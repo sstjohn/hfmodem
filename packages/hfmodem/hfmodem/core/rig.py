@@ -177,6 +177,10 @@ class RigError(Exception):
     """The rig could not be reached or refused a command."""
 
 
+class RigBusy(RigError):
+    """The key is down or a contact pins the dial; the retune can go once it lets go."""
+
+
 class IdentityMismatch(RigError):
     """CAT read the radio's identity, and it is not the configured one."""
 
@@ -545,9 +549,9 @@ class Rig:
             return
         with self.cat.hold(), self._lock:
             if self.keyed:
-                raise RigError("refusing to retune while keyed")
+                raise RigBusy("refusing to retune while keyed")
             if self._dial_pins:
-                raise RigError("refusing to retune a pinned dial")
+                raise RigBusy("refusing to retune a pinned dial")
             dial = band.dial_hz(centre_hz)
             self.cat.set_freq(dial)
             self._cache_dial(self.cat.freq())
@@ -561,9 +565,9 @@ class Rig:
         with self.cat.hold():
             with self._lock:
                 if self.keyed:
-                    raise RigError("refusing to retune while keyed")
+                    raise RigBusy("refusing to retune while keyed")
                 if self._dial_pins:
-                    raise RigError("refusing to retune a pinned dial")
+                    raise RigBusy("refusing to retune a pinned dial")
                 self.configured_dial_hz = dial
                 if self._dial_at is None:
                     self._dial_hz = dial

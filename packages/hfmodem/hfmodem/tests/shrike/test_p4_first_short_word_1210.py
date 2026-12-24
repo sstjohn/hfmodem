@@ -41,14 +41,13 @@ FLIGHTS = {
 # Class B: these are our replay's counts, not stock-SCS observations. Rows
 # 3/34/46 retain every owned slot after the first changed answer. The 12-10
 # captures 3047309f (K4MSU) / 70611d31 (WS8EOC) give 5/4 receiver words,
-# then 6 robust shorts, 3 NORMALs, 9/10 LONGs and 6/7 chirps to the ceiling.
-# The old 28/29 totals missed one owned slot; see the 12-17 P4 stack notes.
-SLOTS = {'k4msu-40-1210-2220': 29, 'ws8eoc-80-1210-2222': 30}
+# then 6 robust shorts and 3 NORMALs. An untaken form below them is announced
+# (rows 3/12/14, WS8EOC-40 12-19 22:39Z), so 10/12 more shorts walk down
+# before the 12/13 chirps to the ceiling.
+SLOTS = {'k4msu-40-1210-2220': 55, 'ws8eoc-80-1210-2222': 56}
 OWNED_PHASES = {
-    'k4msu-40-1210-2220': ((Kind.WORD, 5), (Kind.SHORT, 6), (Kind.NORMAL, 3),
-                          (Kind.LONG, 9), (Kind.CHIRP, 6)),
-    'ws8eoc-80-1210-2222': ((Kind.WORD, 4), (Kind.SHORT, 6), (Kind.NORMAL, 3),
-                          (Kind.LONG, 10), (Kind.CHIRP, 7)),
+    'k4msu-40-1210-2220': ((Kind.WORD, 5), (Kind.SHORT, 3), (Kind.NORMAL, 47)),
+    'ws8eoc-80-1210-2222': ((Kind.WORD, 4), (Kind.SHORT, 3), (Kind.NORMAL, 49)),
 }
 
 
@@ -96,7 +95,7 @@ def test_every_owned_slot_is_keyed_from_the_first_word_until_the_link_ends(fligh
     first = round(FLIGHTS[name][0][0] * FS)
     sent = [e for e in keys(probe) if e['at'] > first - CYCLE // 2]
     at = [e['at'] for e in sent]
-    assert len(at) == SLOTS[name] and probe.reason == 'session ceiling'
+    assert len(at) == SLOTS[name] and probe.reason == 'no decode in 16 cycles'
     assert [e['kind'] for e in sent] == [
         kind for kind, count in OWNED_PHASES[name] for _ in range(count)]
     word_count = OWNED_PHASES[name][0][1]

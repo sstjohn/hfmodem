@@ -474,12 +474,11 @@ length is ever inferred from undecoded audio.
 | 5 | DISC | 10 | CAPS |
 
 Type 11 is DATAGRAM (§8), connectionless and 22 bytes. Type 48 is the presence
-beacon. Other unassigned types are ignored; the block-type registry is
-`NEGOTIATION.md`. Types 0x00 and 0xFF are invalid on receive, as
-is any session block whose byte 1 is not wire version 3 or whose 64-bit session
-identifier is zero. The reference logs a CRC-clean CONNECT or CONNECT_ACK of
-another wire version instead of answering it, so the mismatch has a name on the
-listening side; the caller sees only an unanswered connect.
+beacon. Other unassigned types are ignored; the block-type registry is §6.1. Types 0x00 and
+0xFF are invalid on receive, as is any session block whose byte 1 is not wire version 3 or
+whose 64-bit session identifier is zero. The reference logs a CRC-clean CONNECT or CONNECT_ACK
+of another wire version instead of answering it, so the mismatch has a name on the listening
+side; the caller sees only an unanswered connect.
 
 CONNECT and CONNECT_ACK use bytes 0–9 for type, wire discriminator and session
 ID; byte 10 is reserved zero. Byte 11 contains the count of trailing CAPS
@@ -1047,7 +1046,7 @@ resolve whether unacknowledged application bytes arrived.
   Byte 1 is the addressee (all-call 0 / group-net-id / unicast), never a session
   tag, so it is routed before the session-0 canary. It carries the station's
   advertised capability bitmap so a listener learns a peer without a
-  session (`HOST-API.md` §8).
+  session (`HOST-API.md` §3).
 
 - **Narrow-tone beacon** — a *different object* from the presence beacon above,
   and the two must not be conflated. A narrow-tone sub-mode carrying a **9-byte**

@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Fast, exact P4 C2 direct-gather permutations.
 
-SL6--10 use the seeded c2proof constructor and a validated persistent cache.
+SL6--10 use tables built by the seeded c2proof constructor, packaged or cached.
 Lower profiles retain their column-walk/correction-swap representation; these
 swaps are not the original accepted proposal trace. The 1160 seed/session
 remains unknown. See docs/protocols/pactor/pactor4-c2-derivation.md.

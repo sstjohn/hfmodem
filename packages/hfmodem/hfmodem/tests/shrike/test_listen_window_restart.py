@@ -37,7 +37,7 @@ def test_window_keeps_only_contiguous_samples_after_capture_advances(monkeypatch
 
     rx = SimpleNamespace(
         feed=feed, bridge=lambda audio: advance('bridge'),
-        sl3_prekey_expected=lambda: boundary == 'prepare',
+        sl3_body_due=lambda: boundary == 'prepare',
         prepare_p3_sl3=lambda audio, origin: advance('prepare'))
     host = SimpleNamespace(arq=SimpleNamespace(
         state=arq.State.CONNECTING if boundary == 'tail' else arq.State.CONNECTED))

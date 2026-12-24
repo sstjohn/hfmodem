@@ -20,6 +20,70 @@ def mode_root(name):
     return data_root() / 'working' / name
 
 
+MODES = ('pactor', 'vara', 'ardop', 'rpr')
+
+
+def read_roster(path):
+    return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {'peers': []}
+
+
+def write_atomic(path, text):
+    """Replace a file whole, so a reader or an interruption never meets half of it."""
+    path = path.resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f'.{path.name}.{os.getpid()}')
+    try:
+        temporary.write_text(text, encoding='utf-8')
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def write_roster(path, listing):
+    write_atomic(path, json.dumps(listing, indent=2, ensure_ascii=False) + '\n')
+
+
+def other_rosters(name):
+    """Where else this mode's list may be when HFMODEM_DATA_DIR names no folder.
+
+    A git worktree has no operator data of its own, and an installed hfmodem
+    keeps its data in the user's folder rather than in a checkout.
+    """
+    if 'HFMODEM_DATA_DIR' in os.environ:
+        return []
+    from hfmodem.core.paths import installed_data
+    roots = [installed_data()]
+    link = ROOT / '.git'
+    if link.is_file():
+        worktree = Path(link.read_text(encoding='utf-8').partition('gitdir:')[2].strip())
+        if worktree.parent.name == 'worktrees':
+            roots.insert(0, worktree.parents[2] / 'operator-data')
+    return [root / 'working' / name / 'peers.json' for root in roots]
+
+
+def roster_file(name):
+    """The one list of stations a mode has, for everything that reads or writes it.
+
+    With no stations here, the first other place that has some supplies them, and
+    the whole list is copied here with the fields the operator added.
+    """
+    path = mode_root(name) / 'peers.json'
+    try:
+        here = read_roster(path)
+    except ValueError:
+        return path  # Unreadable is not empty; whoever reads the stations says so.
+    if not here['peers']:
+        for other in other_rosters(name):
+            found = read_roster(other)
+            if found['peers']:
+                try:
+                    write_roster(path, {**here, **found, 'copied_from': str(other)})
+                except OSError:
+                    return other
+                break
+    return path
+
+
 def settings():
     path = data_root() / 'operator.toml'
     return tomllib.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
@@ -59,14 +123,14 @@ def build_parser():
     sub = parser.add_subparsers(dest='action', required=True)
     sub.add_parser('init', help='create empty per-mode rosters without replacing existing data')
     imp = sub.add_parser('import-roster', help='validate and import an explicitly named JSON roster')
-    imp.add_argument('mode', choices=('pactor', 'vara', 'ardop', 'rpr'))
+    imp.add_argument('mode', choices=MODES)
     imp.add_argument('path', type=Path)
     imp.add_argument('--replace', action='store_true', help='replace an existing nonempty roster')
-    refresh = sub.add_parser('refresh', help='load current public Winlink gateway channels, '
+    refresh = sub.add_parser('refresh', help='bring one mode\'s stations up to date, as `console peers refresh MODE`, '
                              'or with kiwi the public KiwiSDR witness inventory')
-    refresh.add_argument('mode', choices=('pactor', 'vara', 'ardop', 'rpr', 'kiwi'))
-    refresh.add_argument('--csv', type=Path, help='use a downloaded Winlink channel CSV instead')
-    field = sub.add_parser('field', help=argparse.SUPPRESS)
+    refresh.add_argument('mode', choices=(*MODES, 'kiwi'))
+    refresh.add_argument('--csv', type=Path, help='read a saved winlink.org channel CSV and download nothing')
+    field = sub.add_parser('field')
     field.add_argument('name', choices=('mycall', 'grid', 'data-root', 'witness-inventory'))
     return parser
 
@@ -80,7 +144,7 @@ def run(argv):
         return 0
     if args.action == 'refresh':
         from . import gateways
-        gateways.refresh(args.mode, csv_path=args.csv)
+        print('\n'.join(gateways.refresh([args.mode], csv_path=args.csv)))
         return 0
     if args.action == 'field':
         value = (data_root() if args.name == 'data-root' else witness_inventory()
@@ -88,13 +152,11 @@ def run(argv):
         print(value)
         return 0
     if args.action == 'init':
-        for name in ('pactor', 'vara', 'ardop', 'rpr'):
-            directory = mode_root(name)
-            directory.mkdir(parents=True, exist_ok=True)
-            path = directory / 'peers.json'
+        for name in MODES:
+            path = roster_file(name)
             if not path.exists():
-                path.write_text(json.dumps({'peers': []}, indent=2) + '\n', encoding='utf-8')
-        print(f'Operator data: {data_root()}')
+                write_roster(path, {'peers': []})
+        print(f'Operator data: {data_root()}\nFetch the stations to call: console peers refresh')
         return 0
     from hfmodem.core.band import DIAL_OFFSET_HZ
     data = json.loads(args.path.read_text(encoding='utf-8'))
@@ -117,11 +179,10 @@ def run(argv):
                 or not isinstance(peer['centre_hz'], int) or not isinstance(peer['dial_hz'], int)
                 or peer['dial_hz'] != peer['centre_hz'] - DIAL_OFFSET_HZ):
             raise ValueError('Invalid peer identity or frequencies; dial must be centre minus 1500 Hz.')
-    target = mode_root(args.mode) / 'peers.json'
-    if target.exists() and json.loads(target.read_text(encoding='utf-8')).get('peers') and not args.replace:
+    target = roster_file(args.mode)
+    if read_roster(target)['peers'] and not args.replace:
         raise ValueError('Roster already contains peers; use --replace to replace it.')
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+    write_roster(target, data)
     print(f'Imported {len(seen)} peers into {target}')
     return 0
 

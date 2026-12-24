@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -47,7 +48,7 @@ def dependencies(install=False):
     names = ('rigctl', 'rigctld', 'flac', 'ffmpeg') if windows else ('rigctl', 'rigctld', 'flac', 'nc')
     if windows:
         if sys.maxsize <= 2**32:
-            raise ValueError('32-bit Python is unsupported on Windows; use x64 CPython for hfmodem 0.7.2.')
+            raise ValueError('32-bit Python is unsupported on Windows; use x64 CPython.')
         windows_tools.refresh_path()
 
     def available(name):
@@ -195,19 +196,23 @@ def write_station(path, *, rig, call, grid, cat, ptt, audio_in, audio_out, licen
 
 def setup_parser():
     parser = argparse.ArgumentParser(prog='hfmodem console setup', description='Set up a Hamlib radio. Nothing here transmits.')
-    parser.add_argument('--rig', choices=('ftdx10', 'ft891', 'generic'))
-    parser.add_argument('--hamlib-model', type=int)
-    parser.add_argument('--cat-baud', type=int)
-    parser.add_argument('--ptt-line', choices=('rts', 'dtr'))
-    for name in ('mycall', 'grid', 'cat-port', 'ptt-port', 'audio-in', 'audio-out'):
-        parser.add_argument('--' + name)
-    parser.add_argument('--licence', choices=('technician', 'general', 'advanced', 'extra'))
-    parser.add_argument('--regulatory', choices=('part97', 'unregulated'))
+    parser.add_argument('--rig', choices=('ftdx10', 'ft891', 'generic'), help='the radio')
+    parser.add_argument('--hamlib-model', type=int, help='Hamlib model number, for a generic radio')
+    parser.add_argument('--cat-baud', type=int, help='CAT serial speed')
+    parser.add_argument('--ptt-line', choices=('rts', 'dtr'), help='the serial line that keys the radio')
+    for name, said in (('mycall', 'your callsign'), ('grid', 'your grid locator'),
+                       ('cat-port', 'serial port for CAT'), ('ptt-port', 'serial port that keys the radio'),
+                       ('audio-in', 'audio input from the radio'), ('audio-out', 'audio output to the radio')):
+        parser.add_argument('--' + name, help=said)
+    parser.add_argument('--licence', choices=('technician', 'general', 'advanced', 'extra'),
+                        help='US licence class')
+    parser.add_argument('--regulatory', choices=('part97', 'unregulated'),
+                        help='the rules hfmodem applies when it sends')
     parser.add_argument('--because', help='required explanation when limits are applied outside hfmodem')
     parser.add_argument('--drive', type=float, default=0.25, help='initial audio drive, 0–1; verify ALC on your radio')
     parser.add_argument('--power', type=float, default=20, help='actual radio RF power in watts, for emission checks')
     parser.add_argument('--transmit', action='store_true', help='enable later explicit calls; setup itself never keys')
-    parser.add_argument('--replace', action='store_true')
+    parser.add_argument('--replace', action='store_true', help='replace the saved station')
     parser.add_argument('--install-system-deps', action='store_true', help='install missing radio tools (Windows: winget and a verified Hamlib download)')
     return parser
 
@@ -278,23 +283,20 @@ def setup(argv=None):
 
 
 def eligible(peers, cfg, mode, band=None):
-    from hfmodem.core.occupied import keyed_hz
-    from hfmodem.core.regulatory import Emission, NotPermitted
     from . import roster
+    permitted = roster.licensed(mode, cfg)
     result = []
     for peer in peers:
+        if peer.get('inactive_since'):
+            continue
         if mode == 'pactor' and peer.get('advertised_mode') and not re.search(r'\b[34]\b', peer['advertised_mode']):
             continue
         if band and peer['band_m'] != band:
             continue
         if not roster.hours_open(peer.get('hours', ''), datetime.now(timezone.utc).hour)[0]:
             continue
-        lo, hi = keyed_hz(mode, str(peer.get('bw_hz', '')))
-        try:
-            cfg.profile.check(Emission(peer['dial_hz'], lo, hi, power_w=cfg.declared_power_w), control=cfg.control)
-        except NotPermitted:
-            continue
-        result.append(peer)
+        if permitted(peer):
+            result.append(peer)
     if cfg.station.grid and result:
         from hfcapture import grid_to_latlon, distance_km
         home = grid_to_latlon(cfg.station.grid)
@@ -322,6 +324,32 @@ def compose_mail(cfg, recipient, subject, body):
     return path
 
 
+def answered(profile, call, path, mid, since):
+    """Whether the call flown since then holds the gateway's final word on this message.
+
+    A gateway that already holds it, or refuses it, has answered: sending again
+    changes nothing.
+    """
+    from logbook_view import link
+    from . import logbook
+    for record in logbook.records(profile, call=call):
+        if logbook.started(record) < since:
+            return False
+        log = Path(record.get('directory') or '') / 'arm.log'
+        if str(path) in record.get('command', ()) and log.is_file():
+            text = link.ANSI.sub('', log.read_text(encoding='utf-8', errors='replace'))
+            return (mid in link.mail(text)['sent'] or re.search(
+                rf'not transmitted {re.escape(mid)} — proposal (?:duplicate|rejected|format error)', text) is not None)
+    return False
+
+
+def resend_command(mode, args, path):
+    words = ['hfmodem', 'winlink', mode, *([args.peer] if args.peer else []),
+             *(['--band', str(args.band)] if args.band else []),
+             *([f'--sid={args.sid}'] if args.sid else []), '--send', str(path)]
+    return subprocess.list2cmdline(words) if sys.platform == 'win32' else shlex.join(words)
+
+
 def inbox():
     """Show received mail directly, without a logbook server or file format tools."""
     from hfmodem.winlink.message import Message, MessageError
@@ -346,17 +374,22 @@ def inbox():
     return 0
 
 
+MAIL_MODEMS = [('PACTOR-3: the most gateways, and steady when signals are weak or fading', 'pactor'),
+               ('VARA HF: fast when signals are good, with fewer gateways', 'vara'),
+               ('ARDOP: many gateways, usually slower; suits short messages', 'ardop')]
+
+
 def winlink_parser():
     parser = argparse.ArgumentParser(prog='hfmodem winlink', description='Set up, choose a gateway and exchange Winlink mail. Ctrl-C stops the session.')
-    parser.add_argument('mode', nargs='?', choices=('pactor', 'vara'))
+    parser.add_argument('mode', nargs='?', choices=('pactor', 'vara', 'ardop'), help='mail modem')
     parser.add_argument('peer', nargs='?', help='gateway callsign or full channel ID')
-    parser.add_argument('--band', type=int)
+    parser.add_argument('--band', type=int, help='only gateways on this band, in metres')
     parser.add_argument('--sid', default='', help='client name and version to announce; defaults to [station] client_sid')
-    parser.add_argument('--refresh', action='store_true', help='reload current gateway channels')
-    parser.add_argument('--csv', type=Path, help='load saved Winlink gateway CSV')
+    parser.add_argument('--refresh', action='store_true', help='bring the station list up to date first')
+    parser.add_argument('--csv', type=Path, help='read a saved winlink.org channel CSV and download nothing')
     parser.add_argument('--dry-run', action='store_true', help='preview the mail call without opening hardware')
     parser.add_argument('--execute', action='store_true', help='start the reviewed call without another prompt')
-    parser.add_argument('--install-system-deps', action='store_true')
+    parser.add_argument('--install-system-deps', action='store_true', help='install missing radio tools')
     parser.add_argument('--send', type=Path, help='advanced: send a saved B2F message and also fetch mail')
     parser.add_argument('--to', help='send a text message to this callsign or email address')
     parser.add_argument('--subject', help='subject for --to')
@@ -383,12 +416,12 @@ def winlink(argv=None):
     if not operator.station_file().is_file():
         setup(['--install-system-deps'] if args.install_system_deps else [])
     cfg = config.load(operator.station_file())
-    mode = args.mode or choose('Mail modem', [('PACTOR-3', 'pactor'), ('VARA HF', 'vara')])
+    mode = args.mode or choose('Mail modem', MAIL_MODEMS)
     from . import roster, modes
     profile = modes.resolve(mode)
     if args.refresh or args.csv or not roster.peers(profile):
-        print('Loading public Winlink gateways…')
-        gateways.refresh(mode, csv_path=args.csv)
+        print('Loading the Winlink stations on the air now…')
+        print('\n'.join(gateways.refresh([mode], csv_path=args.csv)))
     candidates = eligible(roster.peers(profile), cfg, mode, args.band)
     if not args.band and not args.peer and sys.stdin.isatty() and candidates:
         bands = sorted({p['band_m'] for p in candidates}, reverse=True)
@@ -401,7 +434,7 @@ def winlink(argv=None):
         raise ValueError('No listed gateways fit your selected band, licence and operating hours. Try another band or refresh. '
                          'The Technician profile offers HF data only on 10 m; propagation and gateway availability still matter.')
     peer = choose('Choose a gateway' + (' (nearest first)' if cfg.station.grid else ''), [(f'{p["call"]} · {p["band_m"]}m · '
-                  f'{p["dial_hz"]/1000:.3f}kHz USB · {p["qth"]}', p) for p in candidates[:12]])
+                  f'{p["dial_hz"]/1000:.3f}kHz USB' + (f' · {p["qth"]}' if p.get('qth') else ''), p) for p in candidates[:12]])
     send = args.send
     recipient = args.to
     if not send and not recipient and sys.stdin.isatty():
@@ -418,7 +451,9 @@ def winlink(argv=None):
     if mode == 'pactor':
         words += ['--p3-mail']
     else:
-        words += ['--bw', str(peer['bw_hz']), '--direction', 'tx' if send else 'rx']
+        words += ['--bw', str(peer['bw_hz'])]
+    if mode == 'vara':
+        words += ['--direction', 'tx' if send else 'rx']
     if send:
         words += ['--send', str(send)]
     print(f'{mode.upper()} mail via {peer["call"]}, {peer["dial_hz"]/1000:.3f}kHz USB. '
@@ -428,6 +463,9 @@ def winlink(argv=None):
         return console(words + ['--dry-run'])
     dependencies(args.install_system_deps)
     print(f'The call will set DATA USB, the radio data-audio route, RTS PTT and {cfg.declared_power_w:g} W RF power.')
+    if mode == 'ardop':
+        print('After connecting, ARDOP can wait about 20 seconds to learn whether the gateway has Burst, '
+              'its faster mode. That pause is normal.')
     if not args.execute and ask('Start this mail call? (y/n)', 'y').lower() not in ('y', 'yes'):
         print('Cancelled; nothing transmitted.')
         return 0
@@ -444,6 +482,15 @@ def winlink(argv=None):
         os.environ[config.PASSWORD_ENV] = password
         del password
         prompted = True
+    message = None
+    if send:
+        from hfmodem.winlink.message import Message, MessageError
+        send = Path(send).expanduser().resolve()
+        try:
+            message = Message.parse(send.read_bytes())
+        except (OSError, MessageError):
+            pass        # the call itself says what is wrong with the file
+    since = datetime.now(timezone.utc)
     try:
         from hfmodem.operator.bootstrap import console
         result = console(words + ['--execute'])
@@ -452,3 +499,6 @@ def winlink(argv=None):
     finally:
         if prompted:
             os.environ.pop(config.PASSWORD_ENV, None)
+        if message and not answered(profile, peer['call'], send, message.mid, since):
+            print('The gateway did not confirm your message. This command resends the same message, '
+                  f"so it can't arrive twice:\n  {resend_command(mode, args, send)}")

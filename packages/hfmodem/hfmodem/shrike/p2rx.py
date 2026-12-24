@@ -888,10 +888,7 @@ def cs_table(robust: bool = False) -> np.ndarray:
     PACTOR-2 renderer and reader that read them the other way round would agree
     with each other and with nothing else. Reversing the words preserves every
     pairwise distance -- the set stays equidistant either way -- so nothing about
-    the table looks wrong when the orientation is; only a link does.
-
-    This module transcribed them most-significant-first until 2026-09-02, which
-    reached nothing but `analyze`."""
+    the table looks wrong when the orientation is; only a link does."""
     return np.array([[(w >> i) & 1 for i in range(CS_BITS)]
                      for w in (spec.ROBUST_CONTROL_SIGNALS if robust
                                else spec.CONTROL_SIGNALS)], np.uint8)
@@ -960,12 +957,15 @@ def _cs_lanes(phasors: np.ndarray, bin_pair: int, frame: int,
         idx = frame - lead + np.arange(bits + 1) * FRAMES_PER_SYMBOL
         if idx[0] < 0 or idx[-1] >= len(phasors):
             return None
-        y = phasors[idx, b]
-        lanes.append(np.conj(y[1:] * np.conj(y[:-1])))
+        lanes.append(_cs_differentials(phasors[idx, b]))
+    return np.array(lanes)
+
+
+def _cs_differentials(pulses: np.ndarray) -> np.ndarray:
     # Controls use the inverse of the data alphabet: zero at 315 degrees,
     # one at 135. AI4Y's two controls in k4mck-0925-kiwi-robust-p3.wav
     # read at zero errors on this alphabet; the data mapping mislabels CS1.
-    return -np.array(lanes) * np.exp(3j * np.pi / 4)
+    return -np.conj(pulses[..., 1:] * np.conj(pulses[..., :-1])) * np.exp(3j * np.pi / 4)
 
 
 def cs_softs(phasors: np.ndarray, bin_pair: int, frame: int,
@@ -991,21 +991,28 @@ def cs_distances(lanes: np.ndarray, table: np.ndarray
     left of it correlates alone -- and two to four symbols on, one codeword is
     within a few bits of another: CS1 shifted two is CS4's first eighteen at
     four errors."""
-    lanes = lanes * np.exp(-.5j * np.angle(np.sum(lanes * lanes)))
-    energy = np.abs(lanes).sum(axis=0)
-    quarters = np.sqrt(np.abs(lanes)).sum(axis=0).reshape(4, -1).sum(axis=1)
-    if not quarters.min() > CS_SPREAD * quarters.max():
-        return None
-    sign = 1 - 2 * table.astype(float)
+    held, soft, forty, twenty = _cs_distances(lanes[None], table)
+    return (soft[0], forty[0], twenty[0]) if held[0] else None
+
+
+def _cs_distances(lanes: np.ndarray, table: np.ndarray):
+    """`cs_distances` over `(offset, carrier, bit)`, and which offsets hold a word."""
+    turn = np.angle(np.sum(lanes * lanes, axis=(1, 2)))
+    lanes = lanes * np.exp(-.5j * turn)[:, None, None]
+    size = np.abs(lanes)
+    quarters = np.sqrt(size).sum(axis=1).reshape(len(lanes), 4, -1).sum(axis=2)
+    held = quarters.min(axis=1) > CS_SPREAD * quarters.max(axis=1)
     re = lanes.real
-    soft = CS_BITS * (1 - (sign[:, None, :] * re).sum(axis=(1, 2)) / energy.sum())
-    errors = (table[:, None, :] != (re < 0)).sum(axis=2)
-    weights = np.abs(lanes).sum(axis=1)
-    weighted = 2 * (errors * weights).sum(axis=1) / weights.sum()
-    forty = errors.sum(axis=1)
-    twenty = (table != (re.sum(axis=0) < 0)).sum(axis=1)
+    weights = size.sum(axis=2)
+    total = weights.sum(axis=1)[:, None]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        soft = CS_BITS * (1 - re.sum(axis=1) @ (1. - 2 * table).T / total)
+        errors = (table[:, None, :] != (re < 0)[:, None]).sum(axis=3)
+        weighted = 2 * (errors * weights[:, None]).sum(axis=2) / total
+    forty = errors.sum(axis=2)
+    twenty = (table != (re.sum(axis=1) < 0)[:, None]).sum(axis=2)
     forty = np.where(twenty == 0, np.minimum(forty, weighted), forty)
-    return soft, forty, twenty
+    return held, soft, forty, twenty
 
 
 CS_FRAME_LAG = -12
@@ -1086,22 +1093,28 @@ def control_signal_at(audio: np.ndarray, at: int, fs: int = FS_DEFAULT, *,
     early, late = ((CS_SLACK_FRAMES, CS_SLACK_FRAMES) if reach is None else
                    (round(n / fs * ACQ_RATE) for n in reach))
     table = cs_table(True)[list(entries)]
-    best = None
     z = phasors if sense > 0 else np.conj(phasors)
-    for d in range(-early, late + 1):
-        lanes = _cs_lanes(z, bin_pair, frame + d, swapped ^ (sense < 0))
-        got = None if lanes is None else cs_distances(lanes, table)
-        if got is None:
-            continue
-        soft, forty, twenty = got
-        soft = np.where(forty <= CS_MAX_BIT_ERRORS, soft, np.inf)
-        j = int(np.argmin(soft))
-        if soft[j] <= CS_MAX_DISTANCE and (best is None or (soft[j], abs(d)) < best[0]):
-            best = ((soft[j], abs(d)), entries[j], int(twenty[j]), d)
-    if best is None:
+    pulses = np.arange(CS_BITS + 1) * FRAMES_PER_SYMBOL
+    lo = max(frame - early, LANE_LEAD_FRAMES)
+    hi = min(frame + late, len(z) - 1 - int(pulses[-1]))
+    if hi < lo:
         return None
-    _, cs, errors, d = best
-    return cs, errors, round((frame + d - CS_FRAME_LAG) / ACQ_RATE * fs)
+    # Every offset at once: one at a time costs a silent reply window 14 ms in
+    # front of the next key.
+    at_frame = np.arange(lo, hi + 1)
+    lanes = np.stack([_cs_differentials(z[(at_frame - lead)[:, None] + pulses, b])
+                      for b, lead in zip(lane_tones(bin_pair, swapped ^ (sense < 0)),
+                                         (0, LANE_LEAD_FRAMES))], axis=1)
+    held, soft, forty, twenty = _cs_distances(lanes, table)
+    soft = np.where(held[:, None] & (forty <= CS_MAX_BIT_ERRORS), soft, np.inf)
+    j = np.argmin(soft, axis=1)
+    nearest = soft[np.arange(len(j)), j]
+    d = at_frame - frame
+    row = np.lexsort((d, np.abs(d), nearest))[0]
+    if not nearest[row] <= CS_MAX_DISTANCE:
+        return None
+    return (entries[j[row]], int(twenty[row, j[row]]),
+            round((frame + int(d[row]) - CS_FRAME_LAG) / ACQ_RATE * fs))
 
 
 def hunt_control_signals(bitstream: np.ndarray, max_dist: int = 3):

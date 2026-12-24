@@ -39,9 +39,9 @@ class Recorder(ModemObserver):
 
 
 def _pair(air: StepAir):
-    caller = BesraModem(bandwidth=500)
+    caller = BesraModem(bandwidth=500, burst=False)
     caller.set_mycall("W9SSJ")
-    responder = BesraModem(bandwidth=500)
+    responder = BesraModem(bandwidth=500, burst=False)
     responder.set_mycall("K7ABC")
     responder.set_listen(True)
     ca, ra = Recorder("caller"), Recorder("responder")
@@ -64,8 +64,9 @@ def test_connect_transfer_disconnect_clean_channel():
     # An empty caller now announces IDLE at its first post-connect poll.
     assert caller.state == P.ArdopState.IDLE and responder.state == P.ArdopState.IRS
 
+    # The answerer leaves a first IDLE unanswered, so the data waits for its repeat.
     caller.transmit(b"hello winlink over ardop")
-    air.run(max_time=60)
+    air.run(max_time=20, quiet_ticks=200)
     assert bytes(ra.rx) == b"hello winlink over ardop", f"got {bytes(ra.rx)!r}"
 
     caller.disconnect()
@@ -87,7 +88,7 @@ def test_connect_and_transfer_over_awgn():
     assert caller.connected and responder.connected
 
     caller.transmit(b"weak signal work")
-    air.run(max_time=90)
+    air.run(max_time=90, quiet_ticks=80)
     assert bytes(ra.rx) == b"weak signal work"
 
 
@@ -113,9 +114,9 @@ def test_mail_shaped_exchange_three_turnarounds():
     disconnect: proposal out, answer back, body out, acknowledgement back —
     every payload delivered exactly once, both queues drained."""
     air = StepAir()
-    caller = BesraModem(bandwidth=500)
+    caller = BesraModem(bandwidth=500, burst=False)
     caller.set_mycall("W9SSJ")
-    responder = BesraModem(bandwidth=500)
+    responder = BesraModem(bandwidth=500, burst=False)
     responder.set_mycall("K7ABC")
     responder.set_listen(True)
     ca = Answering("caller", {b"FS Y": b"body"})
@@ -155,9 +156,9 @@ def test_arqbw_reaches_the_next_connect():
     after `ARQBW 2000MAX` that still goes out as ConReq500 negotiates a quarter
     of the bandwidth the operator asked for, silently."""
     air = StepAir()
-    caller = BesraModem(bandwidth=500)
+    caller = BesraModem(bandwidth=500, burst=False)
     caller.set_mycall("W9SSJ")
-    responder = BesraModem(bandwidth=2000)
+    responder = BesraModem(bandwidth=2000, burst=False)
     responder.set_mycall("K7ABC")
     responder.set_listen(True)
     ca, ra = Recorder("caller"), Recorder("responder")

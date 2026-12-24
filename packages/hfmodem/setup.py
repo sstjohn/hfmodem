@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Include the reviewed operator tools in wheels and source distributions."""
+"""Include the reviewed operator tools and the generated C2 tables in distributions."""
 from pathlib import Path
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -48,10 +49,31 @@ class OperatorBuild(build_py):
         if resources.exists():
             shutil.rmtree(resources)
         copy_operator(resources)
+        # An editable install reads the checkout, where build-native.sh puts them.
+        if not self.editable_mode:
+            self.package_c2_tables()
+
+    def package_c2_tables(self):
+        assets = Path(self.build_lib).resolve() / 'hfmodem/shrike/assets'
+        assets.mkdir(parents=True, exist_ok=True)
+        provided = os.environ.get('HFMODEM_C2_TABLES')
+        for table in Path(provided or HERE / 'hfmodem/shrike/assets').glob('c2-*.table.z'):
+            shutil.copy2(table, assets)
+        status = subprocess.run(
+            [sys.executable, str(HERE / 'native/c2_tables.py'), '--package', str(assets),
+             *(['--check'] if provided else ['--timeout', '1800'])]).returncode
+        # Installing the source distribution must not demand a compiler; the
+        # status is p4c2generated.NO_COMPILER.
+        if status == 3 and not provided and (HERE / '_operator_source').is_dir():
+            self.warn('no C compiler: this install is limited to PACTOR-4 SL5. For SL6-10, install a '
+                      'release wheel, or a compiler and run python -m hfmodem.shrike.p4c2generated')
+        elif status:
+            raise RuntimeError('required PACTOR-4 SL6-10 C2 tables were not generated or did not validate')
 
     def get_outputs(self, include_bytecode=1):
         return super().get_outputs(include_bytecode) + [str(p) for p in
-            (Path(self.build_lib) / 'hfmodem/_operator').rglob('*') if p.is_file()]
+            (Path(self.build_lib) / 'hfmodem/_operator').rglob('*') if p.is_file()] + [
+            str(p) for p in (Path(self.build_lib) / 'hfmodem/shrike/assets').glob('c2-*.table.z')]
 
 
 class OperatorSdist(sdist):
@@ -79,6 +101,10 @@ if not pure:
         raise RuntimeError('Windows native wheels require x86_64-pc-windows-msvc')
     os.environ.pop('RUSTFLAGS', None)
     os.environ.pop('CARGO_ENCODED_RUSTFLAGS', None)
+    if sysconfig.get_platform().endswith('-universal2'):
+        # python.org's interpreter carries both architectures; cargo builds one.
+        machine = 'x86_64' if target.startswith('x86_64') else 'arm64' if target else platform.machine()
+        os.environ['_PYTHON_HOST_PLATFORM'] = sysconfig.get_platform().removesuffix('universal2') + machine
 
 native_options = {}
 if not pure:

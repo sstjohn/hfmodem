@@ -250,6 +250,8 @@ class ProtocolConfig:
     table_banks: dict = field(default_factory=dict)
     port: int = 0
     pty: str = ""
+    # pactor only: whether the PTC answers calls while no program is attached to it.
+    answers_alone: bool = True
     # Private broker credential for a supervised Windows TCP/serial adapter. This is
     # a file path, never the secret itself in configuration/descriptions.
     auth_token_file: str = ""
@@ -485,6 +487,7 @@ _PROTOCOL_HOSTS = {
     "bateleur": ("bateleur", "s5066"),
     "ale": ("ale",),
     "selcall": ("selcall",),
+    "dsc": ("dsc",),
     "rpr": ("kiss", "mail", "tracker", "tracker-managed", "agwpe"),
 }
 
@@ -1137,9 +1140,8 @@ def _validate(cfg: StationConfig) -> None:
         elif not lo <= audio.input_gain <= hi:
             raise ConfigError(
                 f"[audio]: input_gain {audio.input_gain} is outside {lo}–{hi}. The "
-                "measured working point at this station is 0.040; it has been wrong "
-                "at 0.51, 0.50, 0.18 and 0.118, and a hot input presents as a working "
-                "radio that decodes nothing.")
+                "measured working point at this station is 0.040; a hot input "
+                "presents as a working radio that decodes nothing.")
 
     enabled = {n: p for n, p in cfg.protocols.items() if p.enabled}
 
@@ -1168,9 +1170,8 @@ def _validate(cfg: StationConfig) -> None:
     # PTT itself.
     if rig.ptt.backend == "rigctld":
         raise ConfigError(
-            "[rig.ptt]: backend = \"rigctld\" is not implemented, and this "
-            "station would key RTS regardless — a transmitter keyed by a route "
-            "other than the configured one. Use backend = \"rts\" with the PTT "
+            "[rig.ptt]: backend = \"rigctld\" is not supported; the station keys "
+            "the radio itself. Use backend = \"rts\" with the PTT "
             "interface's own port.")
     choice(rig.ptt.backend, ("rts", "i2c", "cat"), "[rig.ptt]", "backend")
     choice(rig.ptt.line, ("rts", "dtr"), "[rig.ptt]", "line")
@@ -1185,4 +1186,4 @@ def _validate(cfg: StationConfig) -> None:
     generic_cat = cfg.selected_rig == "generic" and rig.cat == "rigctld"
     if not generic_cat and (rig.ptt.backend == "cat") != (rig.cat == "x6100_pc"):
         raise ConfigError('[rig]: cat = "x6100_pc" and [rig.ptt] backend = "cat" '
-                          'must be selected together; X6100 PC profiles no longer support cat = "civ"')
+                          'must be selected together; X6100 PC profiles do not support cat = "civ"')

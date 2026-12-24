@@ -524,6 +524,58 @@ def test_paired_violations_are_caught(tr):
     assert by["listen_off_side_effect_free"].verdict == PASS
 
 
+def test_a_second_connected_for_one_session_is_caught(tr):
+    def wire_a(fa, fb):
+        def on_a(cmd):
+            parts = cmd.split()
+            if parts[0] == "CONNECT":
+                connected = f"CONNECTED {parts[1]} {parts[2]} 500"
+                for line in ("PENDING", connected, connected):
+                    fb.notify(line)
+                return ["OK", connected]
+            if parts[0] == "DISCONNECT":
+                fb.notify("DISCONNECTED")
+                return ["OK", "BUFFER 0", "DISCONNECTED"]
+            return None
+        return on_a
+
+    fa, fb, ca, cb = paired_setup(tr, wire_a, deliver=True)
+    try:
+        by = run_pair(ca, cb)
+    finally:
+        ca.close(); cb.close(); fa.stop(); fb.stop()
+    assert by["connected_fields"].verdict == FAIL
+    assert "B reported CONNECTED 2 times for one session" in by["connected_fields"].evidence
+
+
+def test_abort_waits_for_the_callees_connected(tr):
+    """A link is up once both ends say so; an abort between the two leaves the
+    callee's CONNECTED to land in the next probe's window."""
+    peer_up, aborted_with_peer_up = threading.Event(), []
+
+    def wire_a(fa, fb):
+        def on_a(cmd):
+            parts = cmd.split()
+            if parts[0] == "CONNECT":
+                connected = f"CONNECTED {parts[1]} {parts[2]} 500"
+                threading.Timer(0.3, lambda: (peer_up.set(), fb.notify(connected))).start()
+                return ["OK", connected]
+            if parts[0] == "ABORT":
+                aborted_with_peer_up.append(peer_up.is_set())
+                fb.notify("DISCONNECTED")
+                return ["OK", "DISCONNECTED"]
+            return None
+        return on_a
+
+    fa, fb, ca, cb = paired_setup(tr, wire_a)
+    try:
+        finding = probe("abort_prompt")(make_ctx(ca, mycall="N0CRE", dst="K7CRE", peer=cb))
+    finally:
+        ca.close(); cb.close(); fa.stop(); fb.stop()
+    assert finding.verdict == PASS, finding
+    assert aborted_with_peer_up == [True]
+
+
 def test_paired_no_session(tr):
     fa, fb, ca, cb = paired_setup(tr, lambda fa, fb: (lambda cmd: None))
     try:

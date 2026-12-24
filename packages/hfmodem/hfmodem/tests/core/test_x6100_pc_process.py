@@ -297,7 +297,7 @@ def select_ready(stream, timeout):
 
 
 @pytest.mark.parametrize('fake_daemon', [{'f': 'blocked'}], indirect=True)
-def test_blocked_ordinary_has_no_backlog_and_cancelled_on_never_reaches_daemon(opened):
+def test_blocked_ordinary_has_no_backlog_and_cancelled_on_never_reaches_daemon(opened, monkeypatch):
     import threading
     t = opened
     result = []
@@ -312,8 +312,14 @@ def test_blocked_ordinary_has_no_backlog_and_cancelled_on_never_reaches_daemon(o
     with pytest.raises(pc.RigError, match='busy'):
         t.cat.mode()
     line = t.cat.keying_line()
-    on = line.submit(True, 1)
-    off = line.submit(False, 1)
+    # One write carries both, so the ON is still unwritten when its OFF arrives.
+    posted = []
+    with monkeypatch.context() as held:
+        held.setattr(t.cat, '_post', lambda message: posted.append(message) or True)
+        on = line.submit(True, 1)
+        off = line.submit(False, 1)
+    assert [message['on'] for message in posted] == [True, False]
+    t.cat._outbox.append(b''.join(json.dumps(message).encode() + b'\n' for message in posted))
     assert on.wait(10) and on.state == 'unknown'
     assert off.wait(16) and off.state == 'accepted'
     thread.join(10)

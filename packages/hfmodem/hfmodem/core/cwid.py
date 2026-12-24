@@ -8,10 +8,9 @@ station's configured cadence, and each modem's closing identification. Morse
 can be read without decoding the modem's data frames; a callsign carried inside
 a data frame needs that modem's decoder.
 
-The rig's arm gate is deliberately not a caller. An earlier version keyed the
-callsign in Morse on the RTS line during the PTT proof, but keying a sideband
-transmitter with no audio produces no RF, so nothing identifiable went out. The proof now says what
-it is — a keying test that identifies nothing (`Rig._prove_ptt`).
+The rig's arm gate is deliberately not a caller. Keying a sideband transmitter
+with no audio produces no RF, so Morse on the RTS line during the PTT proof would
+identify nothing; the proof is a keying test only (`Rig._prove_ptt`).
 
 Timing is PARIS: a dit is 1.2 s / WPM, a dah is three dits, one dit separates the
 elements of a character, three separate characters, seven separate words. The tone

@@ -142,6 +142,11 @@ class Connection:
         self.pending.extend(payload[i:i + self.paclen] for i in range(0, len(payload), self.paclen))
         self.accepted += len(payload)
 
+    def clear_unsent(self):
+        """Drop what no frame has carried yet; frames sent keep their numbers."""
+        self.discarded += sum(map(len, self.pending))
+        self.pending.clear()
+
     def disconnect(self):
         if self.state is State.DISCONNECTED:
             return

@@ -9,7 +9,8 @@ and P2 grant between them. We stand in the callee's place: the standby search
 finds the call, and every word we would key is placed against the one the
 stock callee keyed. K4MCK's callsign is at counter 1, and AI4Y, a PACTOR-3
 station, granted it with entry 6, as we do. KJ5XF's is at counter 2, asking
-PACTOR-4, and NC3Z granted it with entry 7, which we cannot follow yet.
+PACTOR-4, and NC3Z granted it with entry 7, as we do; the PACTOR-4 opening
+behind it is `test_p4_robust_callee_1222`.
 """
 from __future__ import annotations
 
@@ -35,11 +36,6 @@ TAPES = {
     "ai4y": (FIXTURES / "k4mck-0925-kiwi-robust-p3.wav", "AI4Y", 6),
 }
 """Tape, the station called, and the word it granted the callsign with."""
-STOCK_GRANTS = [
-    pytest.param("nc3z", marks=pytest.mark.xfail(
-        strict=True, reason="entry 7 grants PACTOR-4 robust: no robust PACTOR-4 callee yet")),
-    "ai4y",
-]
 SPREAD_N = round(.004 * FS)
 """How far a stock callee's P2 words may stand from ours once both are counted
 from their own station's FSK answer: the exact-word cluster's half-width."""
@@ -116,16 +112,16 @@ class _Tx:
         self.keyed.append((self.slot, "P2 changeover", status, payload))
 
 
-def _host(tx, mycall="NC3Z", **settings):
+def _host(tx, mycall="NC3Z", *, p4=True, **settings):
     host = PtcHost(tx, mycall=mycall)
-    host.robust_callee = True
+    host.robust_callee, host.robust_p4_callee = True, p4
     for name, value in settings.items():
         host._store(name, value)
     host.arq.on_host_listen(True)
     return host
 
 
-def _bridged(tape):
+def _bridged(tape, **settings):
     """Our callee in the stock callee's place: the call, our keys, the tape
     compensated to the call's offset, and the grid."""
     path, mycall, _ = TAPES[tape]
@@ -135,7 +131,7 @@ def _bridged(tape):
     heard = p3acquire.compensate(live.audio, call.offset_hz) if call.offset_hz else live.audio.copy()
     live = onair._Retuned(live, call.offset_hz)
     tx = _Tx()
-    host = _host(tx, mycall)
+    host = _host(tx, mycall, **settings)
     raster = onair._called_grid(start, call, tx.settle, offset_n=0)
     tx.aim(raster, 0)
     host.on_rx_event(rxfront.Event(0.0, "connect", call.report(), connect=call))
@@ -144,7 +140,7 @@ def _bridged(tape):
     return start, call, heard, tx, host, raster
 
 
-@pytest.mark.parametrize("tape", STOCK_GRANTS)
+@pytest.mark.parametrize("tape", TAPES)
 def test_the_recorded_robust_call_is_answered_and_bridged_where_the_stock_callee_keyed(tape):
     start, call, air, tx, host, raster = _bridged(tape)
     _, _, granted = TAPES[tape]
@@ -181,20 +177,16 @@ def _caller_packet(host, tx, raster, slot, protocol, sl, status):
     return [form for at, form, *_ in tx.keyed if at == slot]
 
 
-def test_a_counter_2_callsign_is_acknowledged_and_the_link_holds_in_pactor2():
-    """KA3ZAI's callsign at counter 2 (2026-12-11) asked PACTOR-4 and ignored
-    our entry 6 twenty-six times. Short of a robust PACTOR-4 callee it gets the
-    ordinary P2 acknowledgement, CS1 for an even counter, and the link carries
-    host traffic in PACTOR-2."""
-    start, call, air, tx, host, raster = _bridged("nc3z")
+def test_a_counter_2_callsign_is_granted_pactor3_by_a_station_without_pactor4():
+    """KA3ZAI's callsigns at counter 2 took our entry 6 into PACTOR-3 on
+    2026-12-11 at 21:23Z and 21:28Z. NC3Z's sat out 73 CS1s (12-21 15:51Z)."""
+    start, call, air, tx, host, raster = _bridged("nc3z", p4=False)
     assert [(slot, form, entry) for slot, form, entry, _ in tx.keyed] == [
-        (0, "FSK", 0), (1, "P2", 0), (2, "P2", 0)]
-    assert host.protocol is Protocol.PACTOR2 and not host.robust_entry_due()
-    assert not any("grant keyed" in line for line in host.log_lines)
-    host.arq.on_host_data(b"away\r")
-    host.arq.on_host_breakin()
-    assert _caller_packet(host, tx, raster, 3, Protocol.PACTOR2, 2, 0x03) == ["P2 changeover"]
-    assert host.protocol is Protocol.PACTOR2
+        (0, "FSK", 0), (1, "P2", 0), (2, "P2", 6)]
+    assert host.protocol is Protocol.PACTOR2 and host.robust_entry_due()
+    assert not host.robust_p4_entry_due()
+    assert _caller_packet(host, tx, raster, 3, Protocol.PACTOR3, 1, 0x1b) == ["P3"]
+    assert host.protocol is Protocol.PACTOR3
 
 
 def test_host_traffic_waits_for_the_granted_entry_and_follows_it_into_pactor3():

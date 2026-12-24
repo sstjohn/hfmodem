@@ -10,10 +10,8 @@ errors, because the flag was launched beside `--pactor1-only` and `_take_grant`
 refuses under that -- a combination no test could reach, since no test ran the
 session's own loop with the session's own flags.
 
-AND A SESSION'S OWN FLAGS ARE USUALLY NONE. Answering the grant was an opt-in
-until 2026-08-27, so every caller that did not know to pass the flag -- the mail
-command `station.mail` prints among them -- decoded the grant and threw it away.
-That is what `the_default_answers_the_grant` is here for: it runs the session the
+AND A SESSION'S OWN FLAGS ARE USUALLY NONE, so answering the grant is the default
+and not an opt-in. That is what `the_default_answers_the_grant` is here for: it runs the session the
 way a caller with nothing to say about upgrades runs it.
 
 So this runs the whole thing: `shrike.onair --replay` against a scripted station
@@ -233,9 +231,9 @@ def the_default_answers_the_grant(tmp: Path) -> None:
     """A session with nothing said about upgrades at all -- which is most of them.
 
     THE ONE THE MAIL PATH FLIES. `station.mail` prints a `shrike.onair` line with
-    the mail flags and no level flags, so this is that line's upgrade behaviour,
-    and until 2026-08-27 it was "decode the grant and discard it" -- at gateways
-    like WS8EOC, which serves nothing below PACTOR-2, that was the whole session.
+    the mail flags and no level flags, so this is that line's upgrade behaviour.
+    At gateways like WS8EOC, which serves nothing below PACTOR-2, it is the whole
+    session.
 
     `GRANT_ENTRY_SL` is 1 and `entry_sl` is 3, so a level-1 packet on the air is
     a grant that was acted on and nothing else can produce one.

@@ -141,8 +141,9 @@ def test_c4_policy_source_and_actual_association(kind, context, variant):
                 assert (later.kind, later.state, later.status, later.payload) == (Kind.BODY, State.ISS_GRANT, 0x40, b'')
         else:
             assert later is not None and (later.kind, later.state) == (Kind.WORD, State.IRS_ANSWER)
-            # The seed drew X27, so the next packet read draws V27 (S2 29.960).
-            assert later.word == 'V27'
+            # The seed drew X27, so the next packet read draws V27 (S2 29.960),
+            # and a second chirp T27 (WS8EOC 12-17 05:26Z 121.612).
+            assert later.word == ('T27' if kind == Kind.CHIRP else 'V27')
             assert later.accepted_target == current and later.current_slot == current
             assert later.ack_identity[1] == o.frame.data
     elif variant != 'weak_full':

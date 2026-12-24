@@ -151,7 +151,7 @@ def test_a_beacon_keyed_longer_than_the_wait_is_sent_and_says_what_was_keyed(tmp
     s.until(lambda: s.lines('one-shot beacon sent') or s.lines('beacon not sent'))
     keyed_s = unproto.keyed_seconds(sc.envelope(1, 'N0CALL', '0A', 'EN52WX'))
     assert keyed_s > 20 and s.now >= keyed_s
-    assert s.lines('one-shot beacon sent') == [f'one-shot beacon sent (RUP + P1, {keyed_s:.1f} s)']
+    assert s.lines('one-shot beacon sent') == [f'one-shot beacon sent (RUP + P1 unproto 100 Bd, {keyed_s:.1f} s)']
     assert not s.lines('beacon not sent')
 
 
@@ -199,6 +199,20 @@ def test_a_ptc_without_unproto_sends_nothing_and_says_so(tmp_path):
     s.do('/cq')
     s.until(lambda: s.session.steps is None)
     assert s.keyed == [] and s.lines('error: CQFRAME rejected')
+
+
+def test_a_beacon_the_station_refuses_on_80_m_says_why_and_pactor_carries_on(tmp_path):
+    from hfmodem.tests.shrike.test_ptc_unproto import RefusingPeer
+    s = Station(tmp_path, channel=Channel('pchat80', 'pactor', 80, 3_610_000, 3_610_000, 'pchat'))
+    s.peer.send_unproto = RefusingPeer.send_unproto.__get__(s.peer)
+    for n in (1, 2):
+        s.do('/beacon now')
+        s.until(lambda: len(s.lines('unproto not sent')) == n and s.session.steps is None)
+    assert s.keyed == [] and s.link.idle
+    for refused in s.lines('unproto not sent'):
+        assert re.fullmatch(r'unproto not sent: refused by part97: part97 placement: '
+                            r'3\.6\d{5}-3\.6\d{5} MHz is outside the data segments selected by '
+                            r'licence=general\. Nearest: 3\.5250-3\.6000 MHz', refused), refused
 
 
 def test_cq_names_no_slot_and_waits_on_the_calling_dial(tmp_path):
@@ -296,7 +310,8 @@ def test_slot_12_is_above_the_calling_dial(tmp_path, line):
 def test_a_beacon_is_answered_whatever_its_check_says_and_shows_it(tmp_path, raw, mark):
     s = Station(tmp_path)
     s.heard(raw)
-    assert s.said[-1].endswith(mark)
+    # Rank 0 letter A: the '@' services table reads VMail.
+    assert s.said[-1].endswith(f'{mark}  services: VMail')
     s.do('/answer 1')
     connected(s)
     s.until(lambda: s.received == OPENING)
@@ -453,6 +468,35 @@ def test_broadcast_to_all_and_a_heard_broadcast(tmp_path):
     assert s.lines('[message 7120.000 kHz · P1 unproto 100 Bd] NC3Z → KJ5XF: ') == [
         "[message 7120.000 kHz · P1 unproto 100 Bd] NC3Z → KJ5XF: '<SMP>' "
         "(VMail waiting; check ✓; RF-declared identity; no connected session)"]
+
+
+@pytest.mark.parametrize('command, to, body, rows', [
+    ('/all QRV 40 m', 'ALL', 'QRV 40 m', 44),
+    ('/all Not many folks on 40 right now', 'ALL', 'Not many folks on 40 right now', 86),
+    ('/vmail notify NC3Z', 'NC3Z', '<SMP>', 44),
+])
+def test_a_broadcast_or_message_keys_its_robust_lead_then_its_p1_copy_once(tmp_path, monkeypatch,
+                                                                           command, to, body, rows):
+    from hfmodem.shrike import onair, pchat_lead
+    s = Station(tmp_path)
+    s.do('/all cf')
+    s.do(command)
+    s.until(lambda: s.lines('Broadcast: a host transmission matching this frame followed'))
+    copy = sc.envelope(3, 'N0CALL', to, base64.b64encode(body.encode()).decode())
+    assert s.peer.unproto == [(copy, 100, 1)]
+    what = 'broadcast' if to == 'ALL' else f'message to {to}'
+    assert s.lines('TX ') == [
+        f'TX {what} (robust lead + P1 unproto 100 Bd, {unproto.keyed_seconds(copy, 100, 1):.1f} s)']
+    # The station keys the job the console handed it: the lead, the gap, then the copy.
+    keyed = []
+    monkeypatch.setattr(onair.session, 'write_wav', lambda path, audio: keyed.append(np.asarray(audio)))
+    onair.RadioTx(None, transmit=False, outdir=tmp_path).send_unproto(*s.peer.unproto[0])
+    audio, = keyed
+    obs, = pchat_lead.observe(audio[:16 * onair.FS], onair.FS)
+    inner = f'4|N0CALL|{to}|{body}'.encode()
+    assert len(obs.raw) == rows and obs.envelope == b'<' + inner + b'|' + sc.check_char(inner) + b'>'
+    assert not audio[obs.end_sample:obs.end_sample + round(.7 * onair.FS)].any()
+    assert decoded(audio[obs.end_sample:]) == decoded(audio) == copy
 
 
 def lead(s, body=b'<SMP>', to=b'N0CALL', at=1):
@@ -740,7 +784,7 @@ def test_service_letters_and_session_tags_read_as_the_manual_gives_them(tmp_path
                 + PROFILE.frame('<CB:Net at 0100Z>') + PROFILE.frame('73 <DISC>'))
     s.until(lambda: s.lines('OE8RGL will disconnect once this is delivered'))
     assert s.lines('OE8RGL advertises: VMail with attachments, email gateway, BBS, cluster')
-    assert s.lines('OE8RGL asked for PACTOR level 3; <SPJ> sent, level change is not implemented here')
+    assert s.lines('OE8RGL asked for PACTOR level 3; <SPJ> sent, keeping the current level')
     assert s.lines('OE8RGL asks its cluster to broadcast: Net at 0100Z')
     s.until(lambda: s.received.endswith(PROFILE.frame('<SPJ>')))
 
@@ -865,12 +909,12 @@ def test_a_type4_call_sets_the_ptc_entry_type_for_that_link_only(tmp_path):
     assert s.host.settings['ENTRYTYPE'] == '6'
 
 
-def test_help_lists_the_call_options_where_the_link_takes_them(tmp_path):
+def test_help_names_the_pactor_call_options(tmp_path):
     s = Station(tmp_path)
-    s.do('/help')
-    commands = s.lines('commands: ')[0]
-    assert '/answer N [p1|p2|p3|p4] [normal|robust|longpath], ' in commands
-    assert '/call CALL [SLOT|cf] [p1|p2|p3|p4] [normal|robust|longpath], ' in commands
+    for command in ('/help answer', '/help call'):
+        s.do(command)
+        assert s.lines('  On PACTOR, add p1, p2, p3 or p4')
+        s.said.clear()
 
 
 def test_answer_normal_on_the_calling_dial_sends_a_bare_connect(tmp_path):
@@ -1090,3 +1134,26 @@ def test_synthetic_operator_collection_receives_mail_on_a_working_pactor_link(tm
     assert len(s.session.mailbox.entries()) == 1
     assert not s.session.service_ready('mail')
     assert not s.session.service_ready('mail', advertisement=True)
+
+
+def test_clear_empties_our_queue_and_the_ptcs(tmp_path):
+    station = Station(tmp_path)
+    station.link.outbox += b'FS +\r'
+    station.host.arq._queue(b'FS +\r')
+    station.link.clear()
+    assert not station.link.outbox and not station.host.arq._outbuf
+
+
+def test_auto_off_leaves_a_pactor_call_unanswered_until_auto_on(tmp_path):
+    s = Station(tmp_path)
+    s.do('/auto off')
+    s.session.tick()
+    s.called_by('OE8RGL')
+    for _ in range(40):
+        s.session.tick()
+    assert not s.link.connected and s.host.called_by is None
+    s.peer._far.on_host_disconnect()
+    s.do('/cq')
+    s.until(lambda: len(s.peer.unproto) == 2)
+    s.called_by('OE8RGL')
+    connected(s)

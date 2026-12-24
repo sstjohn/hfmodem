@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from scipy.io import wavfile
 
+from hfmodem.core.beacon_services import status_letter
 from hfmodem.shrike import p1rx, pchat_unproto as sc, unproto
 from hfmodem.tests import evidence
 from hfmodem.tests.shrike.test_unproto_stream import observation
@@ -20,7 +21,7 @@ FIXTURES = Path(__file__).parent / 'fixtures' / 'unproto-1203'
 
 #: Every distinct envelope body heard so far.
 HEARD = [
-    "<1|4Z1AC|||j>", "<1|DB0BES|0C|JO62TF|L>", "<1|KJ5XF|0A|EM00WA|O>", "<1|KM6CQ|1O|DM09CH|S>",
+    "<1|DB0BES|0C|JO62TF|L>", "<1|KJ5XF|0A|EM00WA|O>", "<1|KM6CQ|1O|DM09CH|S>",
     "<1|N1ZZZ|0I|FN21BG|l>", "<1|NC3Z|1K|FM15QD|'>", "<1|OE1EKG|0E|JN88DE|T>", "<1|OE3FQU|0O|JN78LD|->",
     "<1|OE8RGL|0A|JN66XN|'>", "<1|OK2ZAW|0K|JO80CF|V>", "<1|VY2XU|||)>", "<1|WB2YZX|0A|FN20VN|V>",
     "<2|KJ5XF-12|||k>", "<2|N7FUL-2|||n>", "<2|WB2YZX-1|||=>",
@@ -59,13 +60,26 @@ def test_the_builder_refuses_fields_it_cannot_frame(fields):
         sc.envelope(*fields)
 
 
-@pytest.mark.parametrize('raw,rank,services', [('0I', 0, 'BBS'), ('1K', 1, 'email BBS'), ('0A', 0, 'none')])
+@pytest.mark.parametrize('raw,rank,services', [('0I', 0, 'VMail BBS'), ('1K', 1, 'VMail email BBS'), ('0A', 0, 'VMail')])
 def test_beacon_services_keep_raw(raw, rank, services):
     tag = sc.beacon_tag(raw)
     assert (tag.raw, tag.rank, tag.status_letter, tag.services) == (raw, rank, raw[1], services)
     message, = parse(f'<1|N1ZZZ|{raw}|FN21BG|l>'.encode())
     assert f'services {services}' in message.render()
     assert raw in message.render()
+
+
+@pytest.mark.parametrize('heard,announced', [(b"<1|NC3Z|1K|FM15QD|'>", 'VEBC'), (N1ZZZ, 'VB')])
+def test_a_stock_beacon_letter_is_the_stations_own_services(heard, announced):
+    message, = parse(heard)
+    assert message.tag.status_letter == status_letter(announced)
+
+
+@pytest.mark.parametrize('offered,aux,services', [('V', '0A', 'VMail'), ('VEB', '0K', 'VMail email BBS'),
+                                                  ('B', '0H', 'BBS')])
+def test_our_pchat_beacon_letter_reads_back_as_the_services_offered(offered, aux, services):
+    assert '0' + status_letter(offered) == aux
+    assert sc.beacon_tag(aux).services == services
 
 
 @pytest.mark.parametrize('raw', ['', 'ALL', '1Q', '10I', '0@'])
@@ -188,13 +202,13 @@ def test_station_updates_empty_fields_occurrences_boundedness_and_age():
 def test_blank_rup_locator_clears_previous_station_locator():
     from hfmodem.shrike import rup
     stations = sc.StationList()
-    p1, = parse(b'<1|4Z1AC|0I|KM72JA|?>')
+    p1, = parse(b'<1|0Z0ZZ|0I|KM72JA|?>')
     stations.heard(p1)
-    raw = bytes.fromhex('2276a44192280da48209e090')
+    raw = bytes.fromhex('0b6399d18c786d1c8209d502')
     obs = rup.Observation(raw, rup.decode_fields(raw), 24000, 188480,
                           0., -3., 'recording')
     station = stations.heard_rup(obs, 12000)
-    assert station.advertised_call == b'4Z1AC'
+    assert station.advertised_call == b'0Z0ZZ'
     assert station.locator is None
     assert station.raw_metadata == (b'0A', b'')
     assert station.check_status == 'CRC valid' and station.occurrences == 2

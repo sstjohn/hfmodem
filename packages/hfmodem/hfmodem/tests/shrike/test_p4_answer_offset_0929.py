@@ -50,7 +50,7 @@ def test_default_offset_replays_the_recorded_v27_keys(arm, count):
 def test_offset_moves_every_recorded_v27_key(offset):
     for onset, decision_at, keyed in recorded_answers('1235'):
         due = onset+round(offset*FS)
-        early = answer(onset, due-LEAD-1, answer_offset=offset)
+        early = answer(onset, due-LEAD-FS//1000-1, answer_offset=offset)
         assert early is None
         p = answer(onset, due-LEAD, answer_offset=offset)
         assert (p.word, p.stream_sample) == ('X27', due)

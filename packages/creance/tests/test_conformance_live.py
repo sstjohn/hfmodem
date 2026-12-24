@@ -126,9 +126,7 @@ def _serving(pair) -> bool:
 
     A cmd-only connect would consume the accept of these one-app-at-a-time
     servers and desync the cmd/data pairing, so readiness has to be probed as a
-    pair. `supervisor.probe` is exactly that and is what `selftest` already uses;
-    an earlier version of this file shelled out to `lsof` to avoid connecting at
-    all, which worked but reinvented a primitive that was one import away."""
+    pair. `supervisor.probe` is exactly that and is what `selftest` already uses."""
     cmd_port, data_port = pair
     return probe("127.0.0.1", cmd_port, data_port, 1.0)
 

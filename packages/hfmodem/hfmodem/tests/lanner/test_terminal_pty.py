@@ -319,7 +319,7 @@ def test_pipe_on_nine_puts_back_what_it_found(nine):
 
 
 @pytest.mark.realtime
-def test_the_ownership_pipe_survives_the_launchers_rig_claim(tmp_path):
+def test_the_ownership_pipe_survives_the_launchers_rig_claim(tmp_path, tools):
     """The rig claim takes descriptor 9 in the launcher, which is where a bare
     os.pipe() lands when the lower ones are busy."""
     rtty = pytest.importorskip('consolelib.rtty')

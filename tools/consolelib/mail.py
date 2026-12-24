@@ -578,7 +578,7 @@ def response_template(message, *, forward=False, to=()):
 def run_namespace(argv):
     if argv[:1] == ['mail']:
         return run(argv[1:])
-    parser = argparse.ArgumentParser(prog='console wl', description='Winlink functions')
+    parser = argparse.ArgumentParser(prog='console wl', description='Winlink mail: `console wl mail --help` lists the commands.')
     parser.add_argument('function', choices=['mail'])
     parser.parse_args(argv)
     return 0
@@ -590,7 +590,7 @@ def run(argv):
         options = ['--mail', *argv[1:]]
         capability.flight('chat', chat.parser(None).parse_args(options))
         return chat.run(options, protocol=None)
-    parser = argparse.ArgumentParser(prog='console wl mail', description='Read and compose Winlink mail offline.')
+    parser = argparse.ArgumentParser(prog='console wl mail', description='Read and write Winlink mail offline, or answer stations that call with it.')
     sub = parser.add_subparsers(dest='action', required=True)
     sub.add_parser('listen', help='answer P2P mail beside chat on one multimode listener')
     new = sub.add_parser('new', help='edit a plain To/Cc/Subject/body template in EDITOR')

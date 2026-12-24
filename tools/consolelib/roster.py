@@ -17,6 +17,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
+from hfmodem.core import config
 from hfmodem.core.band import DIAL_OFFSET_HZ
 
 HOURS = re.compile(r'(\d{1,2})\s*-\s*(\d{1,2})')
@@ -116,6 +117,11 @@ def advertised_levels(peer):
     return None
 
 
+def retrieved_utc(name):
+    from . import operator
+    return operator.read_roster(operator.roster_file(name)).get('retrieved_utc')
+
+
 def load(mode):
     listing = read_json(mode.roster) if mode.roster.is_file() else {'peers': []}
     if mode.name == 'pactor':
@@ -176,11 +182,13 @@ def peer_for(mode, name, band, args=None):
         if args is not None and hasattr(args, 'bw') and args.bw is None:
             args.bw = (previous.get('adjustments') or {}).get('bw_hz', previous_peer.get('bw_hz'))
     if not listed:
-        raise ValueError(f'No {mode.name} peers. Run console data init, then console data import-roster {mode.name} FILE.')
+        raise ValueError(nothing(mode))
     wanted = name.upper()
     ranked = [(fit, p) for p in listed if wanted in (p['id'].upper(), p['call'].upper())
               and (band is None or p['band_m'] == band)
               and (fit := rank(mode, p, args)) is not None]
+    # A call means the channels it has now; a full ID still names one that is gone.
+    ranked = [(fit, p) for fit, p in ranked if not p.get('inactive_since')] or ranked
     best = min((fit for fit, _ in ranked), default=None)
     matches = [p for fit, p in ranked if fit == best]
     if len(matches) != 1:
@@ -231,6 +239,28 @@ ORDERS = {
 }
 
 
+def licensed(name, cfg):
+    """Whether this station's profile allows a mode's whole emission, for each channel asked.
+
+    The listing is worldwide, and the launcher refuses such a channel in a way
+    that ends a campaign.
+    """
+    from hfmodem.core.occupied import keyed_hz
+    from hfmodem.core.regulatory import Emission, NotPermitted
+    if cfg is None or cfg.station.regulatory == 'unregulated':
+        return lambda peer: True
+
+    def permitted(peer):
+        low, high = keyed_hz(name, '' if name == 'pactor' else str(peer.get('bw_hz', '')))
+        try:
+            cfg.profile.check(Emission(peer['dial_hz'], low, high, power_w=cfg.declared_power_w),
+                              control=cfg.control)
+        except NotPermitted:
+            return False
+        return True
+    return permitted
+
+
 def channels(mode, bands, now, skip=(), limit=0, order='roster', args=None):
     """The channels a campaign may call this hour, in the order it should scan them.
 
@@ -267,8 +297,13 @@ def channels(mode, bands, now, skip=(), limit=0, order='roster', args=None):
     unknown = 0
     allowed = getattr(args, 'pactor', None) if mode.name == 'pactor' else None
     generation_dropped = 0
+    from . import operator
+    path = operator.station_file()
+    permitted, barred = licensed(mode.name, config.load(path) if path.is_file() else None), 0
     for peer in candidates:
         if wanted and not wanted & {peer['call'].upper(), peer['id'].upper()}:
+            continue
+        if peer.get('inactive_since') and peer['id'].upper() not in wanted:
             continue
         if peer['band_m'] not in set(bands):
             continue
@@ -288,6 +323,9 @@ def channels(mode, bands, now, skip=(), limit=0, order='roster', args=None):
             notes.append(f'{peer["id"]}: {note}')
         if not open_now:
             continue
+        if not wanted and not permitted(peer):
+            barred += 1
+            continue
         distance = distance_km(peer)
         if geographic and not math.isfinite(distance):
             unknown += 1
@@ -300,6 +338,9 @@ def channels(mode, bands, now, skip=(), limit=0, order='roster', args=None):
     if allowed:
         notes.append(f'--pactor {",".join(map(str, allowed))}: dropped '
                      f'{generation_dropped} channel(s) with no advertised allowed generation.')
+    if barred:
+        notes.append(f'{barred} channel(s) are outside the station\'s licence segments; '
+                     'name one with --only to include it.')
     within = ORDERS[order]
     place = {band: index for index, band in enumerate(bands)}
     chosen.sort(key=within if order in CROSSES_BANDS else
@@ -360,6 +401,9 @@ def peer_arguments(parser):
     parser.add_argument('--open-now', action='store_true', help='channels open at the current UTC hour')
     parser.add_argument('--near', type=float, metavar='MILES', help='within this distance of the station grid')
     parser.add_argument('--auto-ok', action='store_true', help='whole mode emission, with drift, within a Part 97.221 automatic segment')
+    parser.add_argument('--all', action='store_true', help='include the stations no source lists any more')
+    parser.add_argument('--refresh', action='store_true',
+                        help='first bring this list up to date, as `console peers refresh MODE`')
     parser.add_argument('--best', nargs='?', const=5, type=int, metavar='N', help='show only the top N channels (default 5)')
 
 
@@ -472,6 +516,8 @@ def selected_peers(mode, args, *, now=None, history=None):
         receipts = []
     selected = []
     for peer in candidates:
+        if peer.get('inactive_since') and not getattr(args, 'all', False):
+            continue
         if getattr(args, 'band', None) is not None and peer['band_m'] != args.band:
             continue
         if level and (level not in (advertised_levels(peer) or []) if mode.name == 'pactor'
@@ -489,16 +535,55 @@ def selected_peers(mode, args, *, now=None, history=None):
     return selected[:best] if best else selected
 
 
+def nothing(mode):
+    return f'No {mode.name} peers in {mode.roster}. Fetch the stations on the air now: console peers refresh'
+
+
+def ago(then, now):
+    """How long since an ISO time, in the one unit that says it."""
+    try:
+        then = datetime.fromisoformat(then)
+    except (TypeError, ValueError):
+        return '?'
+    seconds = max(0, (now - then.replace(tzinfo=then.tzinfo or timezone.utc)).total_seconds())
+    return (f'{seconds / 60:.0f} min' if seconds < 5400 else f'{seconds / 3600:.0f} h' if seconds < 172800
+            else f'{seconds / 86400:.0f} days')
+
+
+def provenance(mode, now=None):
+    """Where a mode's list is, where it came from, and how old it is."""
+    now = now or datetime.now(timezone.utc)
+    listing = load(mode)
+    if not listing['peers']:
+        return nothing(mode)
+    gone = sum(bool(peer.get('inactive_since')) for peer in listing['peers'])
+    when = listing.get('retrieved_utc') or listing.get('compiled_utc')
+    said = (f'{mode.name}: {len(listing["peers"]) - gone} active'
+            + (f', {gone} inactive' if gone else '')
+            + f', from {listing.get("source") or "a saved list"}, '
+            + (f'{ago(when, now)} old' if when else 'of unknown age') + f': {mode.roster}')
+    if listing.get('copied_from'):
+        said += f'\n  copied from {listing["copied_from"]}'
+    return said
+
+
 def spell_peers(mode, args=None):
     from types import SimpleNamespace
-    yield 'Channel ID\tBand\tDial Hz\tLevels / BW\tHours UTC\tMiles\tLast result\tDate'
+    now = datetime.now(timezone.utc)
+    yield provenance(mode, now)
+    if not peers(mode):
+        return
+    yield 'Channel ID\tBand\tDial Hz\tLevels / BW\tHours UTC\tMiles\tReported\tLast result\tDate'
     for peer in selected_peers(mode, args or SimpleNamespace()):
         levels = advertised_levels(peer) if mode.name == 'pactor' else None
         level = ','.join(f'P{n}' for n in levels) if levels else str(peer.get('bw_hz', '?'))
         distance = distance_km(peer) / 1.609344
         miles = f'{distance:.0f}' if math.isfinite(distance) else '?'
+        reported = f'{ago(peer["reported_utc"], now)} ago' if peer.get('reported_utc') else '?'
         yield (f'{peer["id"]}\t{peer["band_m"]}\t{peer["dial_hz"]}\t{level}\t'
-               f'{peer.get("hours", "?")}\t{miles}\t{peer["our_last_result"]}\t{peer["our_last_date"]}')
+               f'{peer.get("hours", "?")}\t{miles}\t{reported}\t{peer["our_last_result"]}\t{peer["our_last_date"]}')
+        if peer.get('inactive_since'):
+            yield f'  inactive: no source lists it since {peer["inactive_since"][:10]}'
         if peer.get('offset_hz'):
             yield f'  centre {peer["centre_hz"]}{offset(peer)}; listed dial {peer["dial_hz"]}'
         if peer.get('warning'):

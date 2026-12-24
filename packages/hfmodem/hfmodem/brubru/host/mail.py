@@ -18,7 +18,7 @@ class MailHost:
         self.pending = deque()
         self.closing = self.connected = self.down = False
         self.alive = True
-        self.client = MailClient(session, self.send)
+        self.client = MailClient(session, self.send, self.clear)
         engine.state_changed = self._state
         engine.receive = self.client.on_link_data
         engine.can_accept = lambda: self.alive
@@ -26,6 +26,10 @@ class MailHost:
 
     def send(self, data):
         self.pending.append(bytes(data))
+
+    def clear(self):
+        self.pending.clear()
+        self.engine.clear_unsent()
 
     def _state(self, state, remote, reason):
         if state is State.CONNECTED:

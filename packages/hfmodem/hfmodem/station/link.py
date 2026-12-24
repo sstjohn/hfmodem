@@ -37,6 +37,7 @@ from contextlib import contextmanager, nullcontext
 
 from hfmodem.bateleur.spec import FS as BATELEUR_RATE
 from hfmodem.bateleur.ale.fsk import FS as ALE_RATE
+from hfmodem.bateleur.dsc.fsk import FS as DSC_RATE
 from hfmodem.bateleur.selcall.fsk import FS as SELCALL_RATE
 
 import numpy as np
@@ -62,10 +63,8 @@ from hfmodem.station.arbiter import LIVE, ERRAND, Refused, RequestState, TxReque
 class Waveform:
     """What a protocol occupies, in the terms the emission-profile check asks about.
 
-    The passband is looked up rather than restated here. It used to be four pairs
-    of literals beside four class definitions, and three of the four were inside
-    the emission they described — pactor by 43 Hz at the bottom, sabir by 222 at
-    the top, VARA BW2300 by 184 at the bottom, all measured at -26 dB against the
+    The passband is looked up rather than restated here, so that it is one figure
+    for each emission, measured at -26 dB against the
     modulators themselves. Every one of those is a segment edge the gate would
     have reported us safely inside while the emission straddled it.
 
@@ -109,9 +108,12 @@ class ProtocolLink:
         inherit_boundaries(self, station)
         self.lane = self.make_lane(depth)
         self.refusals = deque(maxlen=256)
+        #: The arbiter declined the last untransmitted burst; the rig did not fail.
+        self.refused = False
         self.sent = 0
         self._dial_pin = None
         self._pin_users = 0
+        self._moving = False
         self._pin_lock = threading.RLock()
 
     def pin_active(self):
@@ -122,7 +124,7 @@ class ProtocolLink:
         if not getattr(rig, "asynchronous", False):
             return
         with self._pin_lock:
-            active = self._pin_users or self.pin_active()
+            active = not self._moving and (self._pin_users or self.pin_active())
             if active and self._dial_pin is None:
                 pin = rig.pin_dial()
                 pin.__enter__()
@@ -137,6 +139,19 @@ class ProtocolLink:
             pin, self._dial_pin = self._dial_pin, None
             if pin is not None:
                 pin.__exit__(None, None, None)
+
+    @contextmanager
+    def moving_dial(self):
+        """Our own retune: the lane's pin stays off until the rig is on the new dial."""
+        with self._pin_lock:
+            self._moving = True
+            self.release_dial_pin()
+        try:
+            yield
+        finally:
+            with self._pin_lock:
+                self._moving = False
+            self.sync_dial_pin()
 
     @contextmanager
     def dial_exchange(self):
@@ -214,6 +229,7 @@ class ProtocolLink:
             end = arb.submit(req)
         except (Refused, RigError) as exc:
             self.refusals.append(str(exc))
+            self.refused = isinstance(exc, Refused)
             return None
         self.sent += 1
         return end
@@ -238,6 +254,7 @@ class BesraLink(ProtocolLink):
         self._muted_spans = deque(maxlen=16)
         self._capture_next = None
         self._keyed_at = -1
+        self._quieted = False
         self.modem = modem or self._modem(station)
         super().__init__(station, **kw)
         self._decoder = DecoderProcess()
@@ -246,14 +263,30 @@ class BesraLink(ProtocolLink):
         self._reset_decoder(0)
         self.modem.receive_poll = self._poll_receive
 
+    @classmethod
+    def validate_options(cls, options):
+        if (not isinstance(options, dict) or set(options) - {'burst'}
+                or not isinstance(options.get('burst', True), bool)):
+            raise ConfigError('ARDOP supports only burst = true or false')
+
     def _modem(self, station):
         from hfmodem.besra.station_runtime import StationArdopModem
         from hfmodem.station.contact import ContactOwner
-        return StationArdopModem(
+        cfg = getattr(getattr(station, 'cfg', None), 'protocols', {}).get('ardop')
+        burst = True
+        if cfg is not None:
+            self.validate_options(cfg.options)
+            burst = cfg.options.get('burst', True)
+        modem = StationArdopModem(
             self._output, capture_position=lambda: int(station.audio.samples),
             ptt_from_station=True, contact=ContactOwner(station.arbiter, 'ardop'),
             recording_boundaries=getattr(station, 'recording_boundaries', None),
             recording_positions=getattr(station, 'recording_positions', None))
+        modem.set_burst(burst)
+        rig = getattr(getattr(station, 'cfg', None), 'rig', None)
+        if (limit := getattr(rig, 'max_key_s', None)) is not None:
+            modem.core.longest_key_s = longest_burst_s(limit, rig.ptt.settle_s)
+        return modem
 
     def restart(self):
         """A fresh session owner in place of one that stopped; the decoder carries on."""
@@ -296,26 +329,30 @@ class BesraLink(ProtocolLink):
         for chunk in self.lane.poll():
             with self._decoder_lock:
                 generation, boundary = self.modem.receive_boundary
-                flushed = any(f.cause == 'flush' for f in chunk.faults)
-                if (any(f.cause != 'flush' for f in chunk.faults)
-                        or self._capture_next is not None
-                        and chunk.at != self._capture_next and not flushed):
-                    self._reset_decoder(chunk.at)
-                    self.modem.receive_fault()
-                elif flushed:
+                if any(f.cause == 'flush' for f in chunk.faults):
                     self._reset_decoder(chunk.at)
                 if generation != self._decoder_generation:
                     self._reset_decoder(max(chunk.at, boundary))
-                skip = max(0, self._next - chunk.at)
-                samples = chunk.samples[skip:]
+                if self._capture_next is None:
+                    self._next = max(self._next, chunk.at)
+                # Missed air, as PACTOR and VARA take it: the lost card indices
+                # reach the decoder as silence, so its positions stay the card's
+                # and a contact meets the hole as a fade.
+                hole = max(0, chunk.at - self._next)
+                samples = chunk.samples[max(0, self._next - chunk.at):]
                 if len(samples):
-                    samples = np.array(samples, dtype=np.float32, copy=True)
-                    at = chunk.at + skip
+                    samples = np.concatenate((np.zeros(hole, np.float32), samples),
+                                             dtype=np.float32)
+                    at = self._next
+                    ours = np.zeros(len(samples), dtype=bool)
                     for start, end in self._muted_spans:
                         lo, hi = max(0, start-at), min(len(samples),
                             (end if end is not None else at+len(samples))-at)
                         if hi > lo:
                             samples[lo:hi] = 0
+                            ours[lo:hi] = True
+                    if self.modem.burst:
+                        self._deliver_audio(samples, ours)
                     accepted = self._decoder.submit(
                         self._decoder_serial, self._decoder_generation,
                         self._decoder_channel_epoch, at, samples,
@@ -323,10 +360,27 @@ class BesraLink(ProtocolLink):
                     self._next += len(samples)
                     if not accepted and self._decoder.failure is None:
                         self._reset_decoder(self._next)
-                        self.modem.receive_fault()
+                        if self._decoder.ready:
+                            self.modem.receive_fault()
+                        else:
+                            # A busy machine can take longer to start the child than
+                            # the queue holds. That audio goes unheard; nothing has failed.
+                            self._decoder.discard()
+                            logging.getLogger(__name__).warning(
+                                'ARDOP decoder is still starting; ARDOP hears nothing yet')
                 self._capture_next = chunk.at + len(chunk.samples)
         self._poll_receive()
         return []
+
+    def _deliver_audio(self, samples, ours):
+        heard = samples[~ours]
+        if ours.any():
+            if self._quieted and not heard.size:
+                return
+            heard = np.concatenate((np.zeros(CARD_RATE_HZ // 10, np.float32), heard))
+        self._quieted = bool(ours.any())
+        self.modem.deliver_audio(heard, generation=self._decoder_generation,
+                                 channel_epoch=self._decoder_channel_epoch)
 
     def _poll_receive(self, *, force=False):
         with self._decoder_lock:
@@ -347,7 +401,8 @@ class BesraLink(ProtocolLink):
                                 on_ptt=self.modem.notify_ptt, gain=self.modem.drive_scale,
                                 authority=self.modem.authority, fence=self.modem.control_fence)
             if end is None:
-                raise OSError(self.refusals[-1])
+                from hfmodem.besra.host.modem_core import TransmitRefused
+                raise (TransmitRefused if self.refused else OSError)(self.refusals[-1])
         finally:
             with self._decoder_lock:
                 span[1] = int(self.station.audio.samples)
@@ -401,7 +456,8 @@ class ShrikeLink(ProtocolLink):
             from hfmodem.shrike.station_runtime import StationPtcRuntime
             self.validate_options(cfg.options)
             self.runtime = StationPtcRuntime(self,
-                drive_reference_mv=cfg.options.get('drive_reference_mv', 3000))
+                drive_reference_mv=cfg.options.get('drive_reference_mv', 3000),
+                answers_alone=cfg.answers_alone)
 
     @property
     def active(self):
@@ -412,6 +468,12 @@ class ShrikeLink(ProtocolLink):
         if self._native:
             return StreamLane(self.waveform.rate, depth=depth)
         return super().make_lane(depth)
+
+    @contextmanager
+    def moving_dial(self):
+        with super().moving_dial(), (self.runtime.moving_dial() if self.runtime is not None
+                                     else nullcontext()):
+            yield
 
     def start(self):
         if self.runtime is not None:
@@ -426,7 +488,8 @@ class ShrikeLink(ProtocolLink):
         from hfmodem.shrike.station_runtime import StationPtcRuntime
         old = self.runtime
         old.stop()
-        self.runtime = StationPtcRuntime(self, drive_reference_mv=old.drive_reference_mv)
+        self.runtime = StationPtcRuntime(self, drive_reference_mv=old.drive_reference_mv,
+                                         answers_alone=old.answers_alone)
         self.runtime.start()
 
     def poll(self):
@@ -884,6 +947,22 @@ class SelcallLink(_ThreadedModemLink):
 
 
 
+class DscLink(_ThreadedModemLink):
+    """Maritime DSC, on whatever channel the radio is on. It never moves the radio."""
+
+    waveform = Waveform("dsc", DSC_RATE)
+
+    def __init__(self, station, **kw) -> None:
+        from hfmodem.bateleur.dsc.modem import DscModem
+        p = station.cfg.protocols["dsc"]
+        self.modem = DscModem(list(p.addresses), send=self._send, card_rate=CARD_RATE_HZ,
+                              invert=p.invert, acknowledge=p.acknowledge, emergency=p.emergency,
+                              max_key_s=longest_burst_s(station.cfg.rig.max_key_s,
+                                                        station.cfg.rig.ptt.settle_s),
+                              log=lambda m: print(m, file=sys.stderr))
+        super().__init__(station, **kw)
+
+
 @dataclass
 class RprRequest:
     identifier: int
@@ -1308,5 +1387,6 @@ LINKS = {
     "bateleur": BateleurLink,
     "ale": AleLink,
     "selcall": SelcallLink,
+    "dsc": DscLink,
     "rpr": RprLink,
 }

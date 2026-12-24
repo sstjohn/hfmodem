@@ -381,6 +381,21 @@ def test_chat_qsy_releases_exchange_pin_and_uses_configured_missing_read(radio):
     lane.sync_dial_pin()
 
 
+def test_station_poll_inside_a_lanes_own_retune_leaves_the_dial_free_until_it_lands(radio):  # noqa: F811
+    rig, cat, line, clock = radio
+    st, _ = station(rig)
+    lane = Link(st)
+    lane.active = True
+    lane.sync_dial_pin()
+    with lane.moving_dial():
+        lane.sync_dial_pin()
+        assert rig._dial_pins == 0 and not cat._intervals
+        rig.tune(14_286_500)
+    assert rig._dial_pins == 1 and rig.dial() == 14_285_000
+    lane.active = False
+    lane.sync_dial_pin()
+
+
 def test_healthy_station_fatal_drains_generation_once_without_recovery_owner(radio, monkeypatch):  # noqa: F811
     from hfmodem.station import process
     rig, cat, line, clock = radio

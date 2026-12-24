@@ -15,11 +15,13 @@ from hfmodem.besra.host.protocol import ArdopState
 from hfmodem.besra.phy import modulator
 from hfmodem.besra.phy.demodulator import DecodedFrame
 from hfmodem.besra.decoder_process import Decoded
+from hfmodem.besra.host.modem_core import TransmitRefused
 from hfmodem.besra.station_runtime import StationArdopModem
 from hfmodem.core.audio import Block
 from hfmodem.core.resample import to_card
 from hfmodem.station.link import BesraLink
-from hfmodem.station.arbiter import Identity, TxArbiter
+from hfmodem.core.rig import RigError
+from hfmodem.station.arbiter import Identity, Refused, TxArbiter
 from hfmodem.station.chat import OwnFence
 from hfmodem.station.sessions import Registry
 
@@ -44,7 +46,7 @@ def station():
     st = SimpleNamespace(audio=SimpleNamespace(samples=0),
                          rig=SimpleNamespace(dial=lambda: 7100000),
                          cfg=SimpleNamespace(declared_power_w=10, rig=SimpleNamespace(
-                             power_w=10, ptt=SimpleNamespace(settle_s=0))),
+                             power_w=10, max_key_s=30., ptt=SimpleNamespace(settle_s=0))),
                          arbiter=None)
     st.arbiter = TxArbiter(st.audio, st.rig)
     st.arbiter.submit = lambda req: sent.append(req) or 48000
@@ -325,12 +327,13 @@ def test_birth_floor_survives_successive_polls_of_capture_backlog():
         link.stop()
 
 
-def test_own_transmit_flush_keeps_the_live_contact_and_real_loss_retires_it(monkeypatch):
+def test_own_transmit_flush_and_missed_air_keep_the_live_contact(monkeypatch):
     st, _ = station()
     link = BesraLink(st)
     monkeypatch.setattr(modulator, 'render_frame',
                         lambda *a, **kw: np.array([-1000, 0, 1000], dtype='<i2'))
-    link.modem.start(Observer())
+    observer = Observer()
+    link.modem.start(observer)
     try:
         link.modem.set_mycall('W9SSJ')
         link.modem.transmit(b'original')
@@ -343,13 +346,18 @@ def test_own_transmit_flush_keeps_the_live_contact_and_real_loss_retires_it(monk
         assert not link.modem._fault.is_set()
         assert link.modem.generation == generation
         assert link.active
-        st.audio.samples = 16000
-        link.lane.fault(16000, 'timestamp loss')
-        link.lane.push(Block(0, 16000, np.zeros(4800, np.float32)))
+        st.audio.samples = 20000
+        serial = link._decoder_serial
+        link.lane.fault(14800, 'timestamp loss')
+        link.lane.resync(16000)
+        link.lane.push(Block(0, 16000, np.zeros(4000, np.float32)))
         link.poll()
-        wait_for(lambda: not link.active)
-        assert link.modem.core._session.last_unconfirmed == b'original'
-        assert link.modem.core._session.confirmed_total == 0
+        # The owner applies a pending fault before its next command.
+        link.modem.set_leader(240)
+        assert not [event for event in observer.events if event[0] == 'modem_fault']
+        assert link.modem.generation == generation
+        assert link.active
+        assert link._decoder_serial == serial and link._next == 20000
     finally:
         link.stop()
 
@@ -370,3 +378,84 @@ def test_station_refusal_does_not_publish_logical_ptt(monkeypatch):
         assert not link.active
     finally:
         link.stop()
+
+
+@pytest.mark.parametrize('error, event', [(TransmitRefused, 'modem_refused'), (OSError, 'modem_fault')])
+def test_an_answer_that_fails_as_a_frame_is_read_is_told_apart_from_one_declined(monkeypatch, error, event):
+    from hfmodem.besra import decoder_process
+    results = []
+    monkeypatch.setattr(decoder_process, 'DecoderProcess', lambda: SimpleNamespace(
+        poll=lambda: [results.pop(0)] if results else [], failure=None, close=lambda: None))
+    st, _ = station()
+    link = BesraLink(st)
+    observer = Observer()
+    link.modem.start(observer)
+    try:
+        def answer(frames):
+            raise error('refused by part97')
+        link.modem.core.receive_frames = answer
+        results.append(Decoded(link._decoder_serial, link.modem.generation, link.modem.channel_epoch, 96000,
+                               [(12000, DecodedFrame(type=S.BREAK, session_id=1, ok=True, offset=12000))]))
+        wait_for(lambda: any(name in ('modem_refused', 'modem_fault') for name, _, _ in observer.events))
+        assert [name for name, _, _ in observer.events if name in ('modem_refused', 'modem_fault')] == [event]
+    finally:
+        link.stop()
+
+
+def test_a_burst_the_station_declines_is_not_sent_and_the_modem_carries_on():
+    """2026-12-20 02:53Z: an FEC beacon outside the licence's data segments stopped ARDOP."""
+    st, _ = station()
+    def decline(req):
+        raise Refused('refused by part97')
+    st.arbiter.submit = decline
+    link = BesraLink(st)
+    observer = Observer()
+    link.modem.start(observer)
+    try:
+        link.modem.set_mycall('W9SSJ')
+        link.modem.transmit(b'beacon')
+        link.modem.fec_send(True, '4FSK.500.100', 0, False)
+        wait_for(lambda: any(name == 'modem_refused' for name, _, _ in observer.events))
+        assert [args for name, args, _ in observer.events if name == 'modem_refused'] == [
+            ('not sent: refused by part97',)]
+        assert not [event for event in observer.events if event[0] == 'modem_fault']
+        assert link.modem.state == ArdopState.DISC and link.modem.queued == 0
+        def fail(req):
+            raise RigError('keying line did not read back')
+        st.arbiter.submit = fail
+        link.modem.transmit(b'beacon')
+        link.modem.fec_send(True, '4FSK.500.100', 0, False)
+        wait_for(lambda: any(name == 'modem_fault' for name, _, _ in observer.events))
+    finally:
+        link.stop()
+
+
+def test_a_reply_written_as_a_link_drops_never_reaches_the_next_caller():
+    modem = StationArdopModem(lambda samples: None)
+    modem.set_mycall('W9SSJ')
+    modem.core.start(Observer())
+    session = modem.core._session
+    session._state = ArdopState.IRS
+    session._sub = S._Sub.IRS_DATA
+    modem.reply(b'on the link')
+    assert modem.core.queued == len(b'on the link')
+    session._teardown(notify=True)
+    assert modem.core.queued == 0
+    modem.reply(b'after the drop')
+    assert modem.core.queued == 0
+    modem.transmit(b'ahead of a link')
+    assert modem.core.queued == len(b'ahead of a link')
+    modem.stop()
+
+
+def test_audio_captured_before_the_owner_starts_is_no_receive_fault():
+    modem, observer = StationArdopModem(lambda samples: None), Observer()
+    for _ in range(300):
+        modem.deliver_audio(np.zeros(2400, np.float32), generation=modem.generation,
+                            channel_epoch=modem.channel_epoch)
+    modem.start(observer)
+    try:
+        modem.set_mycall('W9SSJ')
+        assert not [event for event in observer.events if event[0] == 'modem_fault']
+    finally:
+        modem.stop()

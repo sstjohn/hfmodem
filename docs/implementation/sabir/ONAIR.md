@@ -56,9 +56,8 @@ A recording must cover the whole beacon. Disable lossy audio coding when
 possible, record the sample rate, and preserve sufficient margin to avoid
 clipping. The decoder resamples the WAV to its working sample rate.
 
-The shared `../offair` capture tool is an above-noise burst detector. Use a
-continuous recording for sub-noise narrow-tone beacons. Decode memory grows
-with recording duration because processing includes the full complex audio.
+Use a continuous recording for sub-noise narrow-tone beacons. Decode memory
+grows with recording duration because processing includes the full complex audio.
 For long recordings, use overlapping pieces with overlap greater than the
 longest beacon being searched.
 

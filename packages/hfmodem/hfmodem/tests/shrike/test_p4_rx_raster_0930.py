@@ -132,18 +132,19 @@ def test_first_recorded_long_opens_capture_and_retains_long_raster(monkeypatch, 
               and row.get('status') is not None and not row['provisional']]
     keys = [row for row in tx.p4_probe.link_events if row['event'] == 'Keyed']
     if arm == '2138':
-        # This unread control retains the original hold-only behavior.
+        # Row 42, S2 78.712: both SF8 copies place unread at 0.37 and 0.36.
+        # The first holds the word and the second draws Z27.
         assert not frames and not delivered
-        assert tx.p4_probe.emissions and all(e['word'] == 'V27' for e in tx.p4_probe.emissions)
+        assert [e['word'] for e in tx.p4_probe.emissions] == ['V27', 'Z27']
         assert all(not e.get('current_slot_accepted', True) for e in keys)
         return
     # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: exact C1/C2
     # recovery retains the same taking word on a decoded repeat.
     expected = {
         '1917': ([2568147, 2748212], 0x61, '2', 40,
-                 '9e2a9dd79c7502836cef42e45055a08c889b610c161afc407271d7e038904ef2', ('X27', 'X27'), 1),
-        '1303': ([2147856], 0x02, 'SL4-long', 141,
-                 '6f39372a173091db2a8efa13dccb21c2aa9192ae82cb95d8b6365430b18289bb', ('X27', 'X27'), 2),
+                 '9e2a9dd79c7502836cef42e45055a08c889b610c161afc407271d7e038904ef2', ('X27', 'X27'), 0),
+        '1303': ([2147856, 2327856], 0x02, 'SL4-long', 141,
+                 '6f39372a173091db2a8efa13dccb21c2aa9192ae82cb95d8b6365430b18289bb', ('X27', 'X27'), 1),
     }
     onsets, status, form, length, digest, words, tier = expected[arm]
     assert [row['onset_sample'] for row in frames] == pytest.approx(onsets, abs=48)
@@ -162,13 +163,6 @@ def test_first_recorded_long_opens_capture_and_retains_long_raster(monkeypatch, 
                and event['crc_valid'] and event['timely'] and not event['relaxed'] for event in engines)
     assert len(keys) == len(tx.p4_probe.emissions) == 2
     assert [key['word'] for key in keys] == list(words)
-    if arm == '1303':
-        # The second physical copy remains unread. Its held answer stays
-        # associated with the first validated identity, not current acceptance.
-        held = keys[1]
-        assert held['at'] == frames[0]['onset_sample']+343200
-        assert held['accepted_target'] == frames[0]['onset_sample']
-        assert not held['current_slot_accepted']
 
 
 def test_off_raster_word_preserves_heads_and_following_crc_normals():

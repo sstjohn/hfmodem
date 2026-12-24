@@ -445,9 +445,8 @@ def demodulate_tones(signal: np.ndarray, channels: tuple[int, ...],
         # 'full' result to 2e-15, and hard bit decisions bit-identical from 30 dB
         # down to -6 dB SNR.
         #
-        # Deliberately NOT quoting a speedup factor here. The figure that used to
-        # sit in this comment was measured on the station board while three other
-        # benchmarks were resident, and contention does not cancel between the two
+        # Deliberately NOT quoting a speedup factor here. Contention on the station
+        # board does not cancel between the two
         # arms: the direct form is arithmetic-bound over a tiny working set while
         # the transform streams ~600 kB arrays, so a busy board compresses the
         # ratio by 20-25% in one direction. Any number worth pinning has to come

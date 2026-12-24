@@ -18,8 +18,6 @@ there may still be the grant word and the body is kept."""
 
 from dataclasses import replace
 
-import pytest
-
 from hfmodem.shrike.p4observation import Kind, Registered, RegisteredObservation
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as tapes
 from hfmodem.tests.shrike.test_p4_ack_x27_1113 import key_packet
@@ -75,8 +73,6 @@ def test_2208_c1_draws_x27(monkeypatch):
     every_slot_keyed(probe, 16.931)
 
 
-@pytest.mark.xfail(strict=True, reason='open: after a V27-word grant, a held V27 to our first '
-                   'body may be the grant word, not proof the body was read')
 def test_1549_first_body_settles_on_the_first_v27_and_the_next_packet_goes_out(monkeypatch):
     probe = replay('ws8eoc-1549', monkeypatch)
     sent = [(str(getattr(e['kind'], 'value', e['kind'])), e.get('payload'), e['at'] / FS)
@@ -86,7 +82,8 @@ def test_1549_first_body_settles_on_the_first_v27_and_the_next_packet_goes_out(m
     acks = [e for e in probe.link_events if e['event'] == 'IssAck' and e['word'] == 'V27'
             and body[2] < e['at'] / FS < body[2] + 1.25]
     assert [e['verdict'] for e in acks] == ['ack']
-    assert sent[1][:2] != body[:2]
+    # V27 grants the turn: the shorts follow and re-send the bytes (row 14).
+    assert sent[1][0] == 'short' and not sent[1][1]
 
 
 def test_ve3kpg_2215_long_chain_still_alternates(monkeypatch):

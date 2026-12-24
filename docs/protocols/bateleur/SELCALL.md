@@ -23,7 +23,6 @@ voice channel: a 4-digit selcall on the CCIR 493-4 pattern, and the UN's open
   common to 4-digit radios, and that 4 and 6 digits are told apart
   automatically.
 
-
 ## The waveform
 
 | Part | Where |
@@ -75,11 +74,10 @@ M.493 layout of six 125s against 111 through 106, then 105 and 104 under two
 format specifiers. The receiver now finds the first format specifier and
 accepts either layout, including the repeated format specifier.
 
-The M.493 path is pinned by a synthetic symbol sequence and waveform. It
-is **unverified against a foreign implementation**. A foreign recording
-with the full phasing sequence, repeated format specifier, known caller
-and destination, and end characters would settle it. The three cited
-land-mobile recordings do not establish maritime M.493 interoperability.
+The M.493 path is pinned by a synthetic symbol sequence and waveform, and it
+reads every character of a coast station's call in the recording that
+[DSC.md](DSC.md#evidence) describes. The call itself is maritime, so
+`code.decode` makes nothing of it; `bateleur.dsc` does.
 
 The receiver caches tone windows across audio chunks and tries both tone
 polarities. It emits calls to its observer without keeping an unread
@@ -87,11 +85,6 @@ history list. This implementation remains in `bateleur.selcall`; moving
 its FSK code into `lanner` is a separate change.
 
 ## Measured
-
-The earlier call-success table retained no measurement command, seeds or
-raw output. Its fading results used the old per-burst-normalized channel;
-those figures are withdrawn. The corrected-channel PHY harness does not
-measure selcall call-success rates.
 
 A minute of noise alone makes no call. Calls survive a clock 2% out and 40 Hz
 of offset. All three published recordings decode: 3000 (all stations
@@ -112,6 +105,9 @@ the last 40 Hz off with its clock 1% fast.
 
 Host connections use the [normal host opening](../../implementation/bateleur/HOST-API.md#host-connections).
 `EMERGENCY` is refused unless `emergency = true` is configured.
+`VERSION` and `STATUS` answer with the dialect's version and the lane's
+settings. A call is answered `OK <KIND> <address>`, then reported as
+`SENT <KIND> TO <address>` or `SEND FAILED <KIND> <reason>`.
 
 The lane listens on whatever channel the radio is on and never moves it. A
 network that scans for selcall uses the radio's own scanning or the ALE

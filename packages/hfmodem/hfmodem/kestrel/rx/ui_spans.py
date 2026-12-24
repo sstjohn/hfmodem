@@ -146,10 +146,13 @@ class UISpanLedger:
     def classify(self, frame_origin):
         if frame_origin.tune_epoch != self.tune_epoch:
             return CLEAR
+        # UI bodies are BW500, so no retired span can have covered a wide frame.
+        if frame_origin.bandwidth_hz != 500:
+            return CLEAR
         origin = frame_origin.training_origin
         if origin < self._floor:
             return STALE
-        if frame_origin.bandwidth_hz != 500 or frame_origin.level not in PERIOD:
+        if frame_origin.level not in PERIOD:
             return CLEAR
         for span in self._spans.values():
             if span.level != frame_origin.level or origin >= span.classification_end:

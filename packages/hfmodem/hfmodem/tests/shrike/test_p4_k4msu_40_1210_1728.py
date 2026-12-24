@@ -17,8 +17,9 @@ decisions found too late to read before the key.
 
 The V27s at 40.360, 41.610 and 42.860 were read behind our next key and
 counted for nothing, so the request waited for 46.935. A V27 read behind the
-key now stands in the run it belongs to: the replay asks at 41.935, one slot
-after the second copy of the run, and the V27 at 42.860 is its grant."""
+key now stands in the run it belongs to, and with nothing queued that run
+hands us the turn without a request (row 46): v13 goes out 0.325 s after the
+V27 at 40.360, then walks down under the unchanged word."""
 
 import json
 from bisect import bisect_right
@@ -42,8 +43,8 @@ NAME = 'k4msu-40-1210-1728'
 CAPTURE = OPERATOR_DATA / 'captures' / flights.CAPTURES[NAME]
 # Rule 3 / rows 1–2, KB5LZK 05:33Z: K4MSU's taken body copies keep
 # their word, moving the first control answer and standing run two slots
-# earlier. Rows 26/46 then use the recorded 40.360 V27 as the grant.
-REQUEST, GRANT, LAST_V27 = 39.435, 40.360, 80.36
+# earlier. Row 46 then takes the turn on the recorded 40.360 V27.
+GRANT, TURN, LAST_V27 = 40.360, 40.685, 80.36
 READ, LAG, SLOW = .009, .020, .087
 
 
@@ -116,21 +117,14 @@ def keys(probe, after=0., before=1e9):
             if e['event'] == 'Keyed' and after * FS <= e['at'] < before * FS]
 
 
-def test_the_request_goes_out_a_slot_after_the_second_v27_of_the_run(probe):
-    request = next(e for e in keys(probe) if e['kind'] == Kind.BODY)
-    assert (request['status'], request['purpose']) == (0x40, 'gateway-irs')
-    assert request['at'] / FS == pytest.approx(REQUEST, abs=.002)
-
-
-def test_the_v27_after_the_request_draws_v13(probe):
-    turn = [e for e in probe.link_events if e['event'] == 'turn']
-    assert [e['word'] for e in turn] == ['V27']
-    first = next(e for e in keys(probe, REQUEST + .1) if e['kind'] == Kind.SHORT)
-    assert first['value'] == 13
-    slots = (first['at'] / FS - REQUEST) / 1.25
-    assert slots == pytest.approx(round(slots), abs=.004) and round(slots) in (1, 2)
-    between = keys(probe, REQUEST + .1, first['at'] / FS)
-    assert [(e['kind'], e['status']) for e in between] == [(Kind.BODY, 0x40)] * (round(slots) - 1)
+def test_the_second_v27_of_the_run_draws_v13_in_its_slot(probe):
+    turn, = [e for e in probe.link_events if e['event'] == 'turn']
+    assert turn['word'] == 'V27'
+    # Row 46 / W05 05:24Z (2d6917fd8): no empty request goes out first.
+    assert all(e['kind'] == Kind.WORD for e in keys(probe, 38, TURN - .1))
+    first = keys(probe, GRANT)[0]
+    assert (first['kind'], first['value'], first['header']) == (Kind.SHORT, 13, 'A')
+    assert first['at'] / FS == pytest.approx(TURN, abs=.002)
 
 
 def empty_slots(probe):
@@ -148,28 +142,18 @@ def test_every_owned_slot_is_keyed_while_the_gateway_is_on_the_air(probe):
     assert not empty_slots(probe)
 
 
-def test_v13_drawing_v27_is_keyed_again_on_header_b_and_announces_nothing(probe):
-    # Rows 2/3, mon 4000.717-4008.223: unchanged V27 takes no rung;
-    # both headers of v13, v49 and v53 precede the empty chirp run.
+def test_an_empty_turn_drawing_v27_stays_on_the_shorts(probe):
+    # An empty turn has nothing to walk down for: v13, then the empty normal's
+    # offer until it is asked (k0003 1483.060-1488.061).
     after = keys(probe, GRANT)
     shorts = [e for e in after if e['kind'] == Kind.SHORT]
-    assert [(e['value'], e['header']) for e in shorts[:2]] == [(13, 'A'), (13, 'B')]
     assert shorts[1]['at'] - shorts[0]['at'] == pytest.approx(CYCLE, abs=.004 * FS)
-    assert [(e['value'], e['header']) for e in shorts] == [
-        (13, 'A'), (13, 'B'), (49, 'A'), (49, 'B'), (53, 'A'), (53, 'B')]
-    chirps = [e for e in after if e['kind'] == Kind.CHIRP]
-    assert chirps and all(e['status'] == 0x41 for e in chirps)
-    assert all(b['at'] - a['at'] == 3 * CYCLE for a, b in zip(chirps, chirps[1:]))
-    # Class B / rows 18/26 (k0003 1488.061), coordinator audit 4:
-    # the old no-LONG assertion excluded the required capped empty NORMAL
-    # descent. Every cut remains empty, at the same counter and on its raster.
-    packets = [e for e in after if e['kind'] != Kind.SHORT]
-    forms = [(Kind.NORMAL, None)] * 3 + [
-        (Kind.LONG, level) for level in (4, 3, 2) for _ in range(3)] + [(Kind.CHIRP, None)] * 30
-    assert [(e['kind'], e.get('level')) for e in packets] == forms[:len(packets)]
-    assert len(packets) > 12
-    assert all((e['status'], e.get('payload'), e['purpose']) == (0x41, '', 'fill')
-               for e in packets)
+    assert [(e['value'], e['header']) for e in shorts] == [(13, 'A'), (13, 'B'), (13, 'A')]
+    packets = after[3:]
+    assert len(packets) >= 5 and all(
+        (e['kind'], e['status'], e.get('payload'), e['purpose']) == (Kind.NORMAL, 0x41, '', 'fill')
+        for e in packets)
+    assert all(b['at'] - a['at'] == CYCLE for a, b in zip(packets, packets[1:]))
 
 
 @pytest.mark.parametrize('slow_at', (37.3, 38.5, 39.8, 41., 43.5, 45.2))
@@ -181,18 +165,10 @@ def test_one_slow_read_costs_its_own_slot_and_no_other(slow_at):
     slow = Partial(slow_at)
     probe = replay(slow)
     assert [e['word'] for e in probe.link_events if e['event'] == 'turn'] == ['V27']
-    request = next(e for e in keys(probe) if e['kind'] == Kind.BODY)
-    asked = request['at'] / FS
-    assert request['status'] == 0x40
-    if slow_at in (37.3, 38.5):
-        # Rows 34/46: missing an initial V27 leaves later consecutive words
-        # and requests at 41.935 / 43.185. Their publication cadence has no
-        # stock late-decoder tape and does not share the timely run's phase.
-        assert request['at'] == (2012898 if slow_at == 37.3 else 2072898)
-    else:
-        assert REQUEST - .002 < asked < REQUEST + 1.252
-    shorts = [e for e in keys(probe, asked) if e['kind'] == Kind.SHORT]
-    assert shorts[0]['value'] == 13 and shorts[0]['at'] / FS < asked + 3 * 1.25 + .01
+    # Row 46: a read lost to the slow one leaves the run a word shorter, and
+    # the turn a slot later.
+    first = next(e for e in keys(probe, GRANT) if e['kind'] == Kind.SHORT)
+    assert first['value'] == 13 and TURN - .002 < first['at'] / FS < TURN + 1.252
     assert all(0 < before + 1.25 - slow.slow_read < .4 and after - before < 2.51
                for before, after in empty_slots(probe))
 
@@ -202,8 +178,6 @@ can_key = p4turn.P4Turn.can_key
 
 def retired_copy(machine, proposal):
     """Admission as flown: the request's copy is retired at its key."""
-    # Row 26 now takes 42.860's grant without the former retry. Inject
-    # the flown retirement fault at the replay's 41.935 request, including its purpose.
     if (proposal.kind, proposal.state) == (Kind.BODY, p4turn.State.IRS_BREAKIN):
         machine._recover_peer_turn(machine.breakin_due(proposal.stream_sample - machine.lead))
         return False
@@ -220,7 +194,19 @@ def standing(machine, proposal):
 def test_a_refused_request_leaves_no_slot_empty(patches):
     # Live, V27 held 48.185 for the refused copy; the word recovery had left
     # for that slot was served again for 49.435 and refused, and nothing keyed.
-    probe = replay(**patches)
+    # Row 46 takes this turn without a request now; the run asks as flown.
+    asked = []
+
+    def asking(machine, reg, now):
+        obs = reg.observation
+        if asked or obs.word != 'V27' or obs.provisional or obs.stream_sample < 46.5 * FS:
+            return False
+        asked.append(obs)
+        machine._gateway_irs_request(obs, now)
+        return True
+
+    probe = replay(_standing_v27_turn=asking,
+                   _held_word_v27_run=lambda machine, reg, now: False, **patches)
     assert [e for e in probe.link_events if e['event'] == 'Refused']
     assert not empty_slots(probe)
 
@@ -234,6 +220,6 @@ def test_the_link_stays_up_until_the_gateway_falls_silent(probe):
     closing = [e for e in keys(probe) if (e.get('status') or 0) & 0x20
                or e.get('purpose') in ('close-request', 'close-grant')]
     assert not closing
-    # Row 3's chirps use the long raster; sixteen silent cycles exceed
-    # this 17:28Z capture's suffix, so its bounded replay reaches the ceiling.
-    assert probe.reason == 'session ceiling'
+    # An empty turn stays on the short raster, where sixteen silent cycles fit
+    # in the rest of this 17:28Z capture.
+    assert probe.reason == 'no decode in 16 cycles'

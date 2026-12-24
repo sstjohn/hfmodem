@@ -108,17 +108,3 @@ samples, counted from the burst's first symbol). "Rnd" is the 24-bit LCG already
 - The lead is a 2-D window of one pattern: row j+4 equals row j shifted by one bin. That makes it a 1-D
   sequence laid out bin-major, 4 symbols per bin, and a 2^24 search finds `Int(Rnd*4)` through the LUT
   on 196/196 cells.
-
-## What must change
-
-| where | change |
-|---|---|
-| `rx/tablegen.py` (with `whitener`, :99) | add the scramble table: `Int(Rnd*129)` continuing from seed 29318, 409 columns per FFT-bin row, rows from bin 0. It shares its states with the whitener's first draws. Add the per-record gap cell `7 + Int(Rnd*142)` (PSK) or pilot row `Int(Rnd*19)` (QAM) from the 49-draw gap after each of records 9-15. |
-| `rx/tablegen.py:429-441` (`_cross32` docstring) | All 32 pos-4 labels are observed in recordings. |
-| `rx/varahf2300.py:246-252` (records 9-15) | span 49, first_bin 8. Lead 4 (PSK) or 5 (QAM). 153 symbols at PSK; 5 + 154·frames at QAM, where L16 carries 1 or 2 frames per over. `frame_bytes` stays payload + 3, with the third byte the control byte (fix the "payload + 2-byte CRC" comment at :299-301 accordingly). |
-| `rx/varahf2300.py:326-341` (`const_points`) | use `range(2**bpc)` at every pos. The PSK Gray pass is a second Gray and disagrees with the recorded waveform. |
-| `rx/varahf2300.py:523` (`_demod_const`), `:548` (`burst_length`) | rewrite to the raster above: descramble, per-carrier differential at PSK, pilot-referenced at QAM, bin-major gather, frame length from the lead + frame rows. |
-| `coding/turbo.py:226-260` (`_punct_keep`, `encode_punctured`, `decode_punctured`) | replace with the group law: k from N/(coded−N−12), parity alternating p1/p2 by group, tail after the groups, zero pad at the end. |
-| `tx/varahf2300_tx.py:164-170` | route rates other than 1/2 and 1/3 through the group puncture. |
-| `tx/varahf2300_tx.py:202-226` (`_synth_const`) | emit the lead (session Rnd, `LUT[Int(Rnd·2^bpc)]`, bin-major), then the reference or pilots, and the bin-major data (differential at PSK, plus repeat/extra cells), all times `exp(−j2πS/128)` on bins 8..56. Add the edge taper. |
-| `tx/varahf2300_tx.py:142-151` (`build_frame`) | take the control byte explicitly, and the `14 xx … 06` short-frame fill when the ARQ layer supplies it. |

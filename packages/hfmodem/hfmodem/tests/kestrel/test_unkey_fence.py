@@ -11,7 +11,6 @@ import pytest
 from . import corpora
 
 rig_client = corpora.harness("rig_client")
-kestrel_connect = corpora.harness("kestrel_connect")
 
 
 class Keyer:
@@ -36,9 +35,7 @@ class Keyer:
 def fence(monkeypatch):
     monkeypatch.setattr(rig_client, "LineKeyer", Keyer)
     rig = rig_client.Rig(None, False, lambda _: None, ptt_device="/dev/fake", line_ptt=True)
-    io = object.__new__(kestrel_connect.AudioVaraIO)
-    io.rig, io._timing_key_active = rig, False
-    yield rig, io.unkey_confirmed
+    yield rig, corpora.vara_io(rig=rig).unkey_confirmed
     rig.retire()
 
 

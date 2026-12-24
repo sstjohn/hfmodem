@@ -41,29 +41,17 @@ def turn(name, monkeypatch, **options):
 @pytest.mark.parametrize('name', TURNS)
 def test_the_ladder_follows_the_hand_back_body_in_every_slot(name, monkeypatch):
     after = turn(name, monkeypatch, p4_turn_entry='ladder')
-    # Rows 3/46: o0802 1716.160-1723.666, mon 4000.717-4008.223
-    # walk down under unchanged V27; v53/A,B precede the chirp (mon).
-    ladder = after[:6]
-    assert [(e['kind'], e['value'], e['state']) for e in ladder] == [
-        ('short', value, 'ISS_LADDER') for value in (13, 13, 49, 49, 53, 53)]
-    assert [e['header'] for e in ladder] == ['A', 'B', 'A', 'B', 'A', 'B']
-    # Class B / rows 18/26 (k0003 1488.061) and coordinator audit 4:
-    # the old empty chirp-only suffix skipped the normal offer and its cap.
-    # Its exact owned-slot cadence remains asserted by turn(). The empty
-    # normal offer gets three copies; its descent goes behind announcing
-    # shorts (rows 4/14/16, S1 92.100 Z27 -> v8 -> v59), and each V27, a
-    # plain take of the announcer, announces again at the next counter.
-    # WS8EOC never answered U27, so the walk reaches the chirp floor.
-    packets = after[6:]
-    assert len(packets) >= 14
-    forms = [('normal', None)] * 3 + [
-        ('short', value) for value in (8, 59, 63, 51, 55) for _ in 'AB'] + [('chirp', None)] * 30
-    assert [(e['kind'], e.get('value')) for e in packets] == forms[:len(packets)]
-    assert [e['header'] for e in packets[3:13]] == ['A', 'B'] * 5
-    assert all((e['status'], e['payload'], e['purpose']) == (0x41 if e['kind'] == 'normal' else 0x43, '', 'fill')
-               for e in packets if e['kind'] != 'short')
-    assert all(e['state'] == {'normal': 'ISS_HOLD', 'short': 'ISS_LADDER'}.get(e['kind'], 'ISS_DATA')
-               for e in packets)
+    # A drained turn stays on the short raster and ends in the offering
+    # normal at the short's counter (k0003 1483.060-1488.061); no tape walks an
+    # empty turn down to a chirp.
+    ladder, offers = after[:3], after[3:15]
+    assert [(e['kind'], e['value'], e['header'], e['state']) for e in ladder] == [
+        ('short', 13, header, 'ISS_LADDER') for header in 'ABA']
+    assert [(e['kind'], e['status'], e['payload'], e['state']) for e in offers] == [
+        ('normal', 0x41, '', 'ISS_HOLD')] * 12
+    assert [e['header'] for e in offers] == ['A'] + ['B'] * 11
+    assert (after[15]['kind'], after[15]['status']) == ('body', 0x40)
+    assert not any(e['kind'] in ('long', 'chirp') for e in after)
     assert not any(e['state'] == 'ISS_CLOSE' for e in after)
 
 
@@ -109,14 +97,16 @@ def test_row3_unchanged_or_unheard_answers_walk_down_with_or_without_source(hear
     # Row 3, o0802 1716.160-1723.666: short A/B pairs step down
     # without spending thirty copies at each rung; mon repeats v53 on B.
     m, last = seeded('long', queued)
-    for value, header in ((13, 'A'), (13, 'B'), (49, 'A'), (49, 'B'), (53, 'A'), (53, 'B')):
+    rungs = ((13, 'A'), (13, 'B')) + (
+        ((49, 'A'), (49, 'B'), (53, 'A'), (53, 'B')) if queued else ((13, 'A'),))
+    for i, (value, header) in enumerate(rungs):
         assert (last.kind, last.value, last.header) == (Kind.SHORT, value, header)
         if heard is None:
             due = last.stream_sample + round(1.25 * FS)
             assert m.armed_repeat() == due
             m._repeat(due - m.lead, silent=True)
             assert m._next.stream_sample == due
-            if header == 'A':
+            if (value, 'B') in rungs[i+1:]:
                 assert m.armed_repeat() == due
             last = m.keyed()
         else:

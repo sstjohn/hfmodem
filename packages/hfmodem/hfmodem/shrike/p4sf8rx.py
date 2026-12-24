@@ -7,7 +7,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import p4frame, p4longdecode, p4robustrx
+from . import p4frame, p4longdecode, p4robustrx, p4rx
+from .p4sig import SPREAD16
 
 SYMBOLS = 696
 SYSTEMATIC = 1160
@@ -21,6 +22,58 @@ class Reception:
     fields: np.ndarray
     quarter_turn: int
     correction: str
+
+
+SYMBOL_SAMPLES = 8*p4rx.SAMPLES_PER_CHIP
+_HEADER_SAMPLES = 320*p4rx.SAMPLES_PER_CHIP
+
+
+def header(observed, shift=0):
+    """The best header match in front of a recovery, or of one `shift` later."""
+    start = observed.reference_start+shift-_HEADER_SAMPLES
+    if start < 0:
+        return p4robustrx.Header('RQ', 20, 0., 0.)
+    (symbols,), _ = p4rx.despread(observed.matched, (start,), 20, SPREAD16)
+    return p4robustrx.read_header(symbols[1:]*symbols[:-1].conj(), starts=(20,))
+
+
+def settle(observed, due):
+    """The recovery at the packet's own symbol.
+
+    A start one whole symbol early or late despreads as well as the right one.
+    The SF16 header in front fits only the right one, and with no clear header
+    it is the start nearest the raster.
+    """
+    shifts = [shift for shift in (0, -SYMBOL_SAMPLES, SYMBOL_SAMPLES)
+              if observed.chip_indices[0]+shift >= 0
+              and observed.chip_indices[-1]+shift < len(observed.matched)]
+    headers = {shift: header(observed, shift) for shift in shifts}
+    clear = [shift for shift in shifts if headers[shift].clear]
+    shift = (max(clear, key=lambda shift: headers[shift].score) if clear else
+             min(shifts, key=lambda shift: abs(observed.reference_start+shift-due)))
+    return p4rx.restarted(observed, observed.reference_start+shift) if shift else observed
+
+
+def paths(observed, count):
+    """The symbols on each path around a recovery's start, and the paths' weights."""
+    span = count*SYMBOL_SAMPLES+len(p4rx.RRC_TAPS)
+    starts = observed.reference_start+p4rx.PATH_OFFSETS
+    starts = starts[(starts >= 0) & (starts+span <= len(observed.matched))]
+    symbols, power = p4rx.despread(observed.matched, starts, count, p4rx.SPREAD8)
+    coherence = 8*np.sum(abs(symbols)**2, axis=1)/np.maximum(np.sum(power, axis=1), 1e-30)
+    return starts-observed.reference_start, symbols, p4rx.path_weights(coherence, 8), np.mean(power)
+
+
+def field(observed, tail=None):
+    """The 696 differential symbols of a recovery, or of a prefix and its tail."""
+    offsets, symbols, weights, power = paths(observed, len(observed.symbols))
+    if tail is None:
+        return p4rx.combine_paths(symbols, weights)/max(power, 1e-30)
+    late, last, _, _ = paths(tail, len(tail.symbols))
+    both, head, end = np.intersect1d(offsets, late, return_indices=True)
+    split = SYMBOLS+1-len(tail.symbols)
+    return np.concatenate((p4rx.combine_paths(symbols[head, :split+1], weights[head]),
+                           p4rx.combine_paths(last[end], weights[head])))/max(power, 1e-30)
 
 
 def _scores(differential, *, amplitude, stride):

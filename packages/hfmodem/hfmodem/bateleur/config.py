@@ -103,6 +103,18 @@ def validate_selcall(p: "ProtocolConfig", ctx: str, provided: frozenset[str] = f
         raise ConfigError(f"{ctx}: dots_s {p.dots_s} is not 0.2 to 20 seconds")
 
 
+def validate_dsc(p: "ProtocolConfig", ctx: str, provided: frozenset[str] = frozenset()) -> None:
+    if not p.enabled:
+        return
+    ids = list(p.addresses)
+    if not ids or any(not (isinstance(a, str) and a.isascii() and a.isdigit() and len(a) == 9)
+                      for a in ids):
+        raise ConfigError(f"{ctx}: addresses: this station's own nine-digit MMSI, then any group "
+                          f"identities, not {ids!r}")
+    if any(not a.startswith("0") or a.startswith("00") for a in ids[1:]):
+        raise ConfigError(f"{ctx}: addresses: a group identity begins with a single 0")
+
+
 def _ale_address(a) -> bool:
     """MIL-STD-188-141B A.5.2.4.4: 1 to 15 of A-Z and 0-9."""
     return isinstance(a, str) and 1 <= len(a) <= 15 and all(

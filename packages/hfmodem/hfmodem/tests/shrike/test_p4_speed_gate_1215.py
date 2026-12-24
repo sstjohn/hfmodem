@@ -22,7 +22,7 @@ from hfmodem.tests.shrike.test_p4turn import FS, machine
 
 
 @pytest.fixture
-def offline_only(monkeypatch):
+def offline_only(monkeypatch, no_packaged_c2):
     def forbidden(*args, **kwargs):
         pytest.fail('C2 construction reached from a link/cache check')
     for name in ('compile_c', 'run_generator', 'generate'):
@@ -122,21 +122,22 @@ def test_h03_peer_sl6_cold_receiver_skips_upper_members_once(tmp_path, monkeypat
     at = 2_028_703
     audio = wav.read(path, FS, start=at-4800, stop=at+170000)
     receiver = P4Receiver(FS, admitted=True)
-    build = p4longrates.build_members
+    build = p4longrates.member_groups
     domains = []
 
-    def members(observed):
-        result = build(observed)
-        domains.append({m.geometry.speedlevel for m in result})
-        return result
+    def groups(observed):
+        domains.append(set())
+        for group in build(observed):
+            domains[-1].update(m.geometry.speedlevel for m in group)
+            yield group
 
-    monkeypatch.setattr(p4longrates, 'build_members', members)
+    monkeypatch.setattr(p4longrates, 'member_groups', groups)
     for _ in range(2):
         receiver._long_cache.clear()
         receiver.clock = Clock(Expect.PACKET, at, .33, 3.75, 0.)
         observed, _ = receiver._normal_long(audio, at-4800)
         assert observed is None or observed.frame is None
-    assert domains == [{5}, {5}]
+    assert domains == [{5}]  # The second read finds the first one's job.
     header = next(e for e in receiver.live_events if e['event'] == 'long-header')
     assert header['header'] == 'rq' and header['rq'] > .8
     skipped = [e['speedlevel'] for e in receiver.live_events if e['event'] == 'long-profile-unavailable']
@@ -210,7 +211,29 @@ def test_cli_check_accepts_valid_entry_and_explicit_2484(tmp_path, monkeypatch, 
     assert capsys.readouterr().out == 'N=2484 cached=no\n'
 
 
-def test_cli_default_generation_excludes_unreachable_2484(monkeypatch, capsys):
+def test_cli_timeout_bounds_the_constructor_and_publishes_nothing(tmp_path, monkeypatch):
+    import subprocess
+    given = []
+
+    def overrun(command, timeout=None, **kwargs):
+        given.append(timeout)
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setenv('HFMODEM_C2_CACHE', str(tmp_path))
+    monkeypatch.setattr(p4c2generated, 'compile_c', lambda *args: None)
+    monkeypatch.setattr(subprocess, 'run', overrun)
+    monkeypatch.setattr(sys, 'argv', ['p4c2generated', '4140', '--timeout', '30'])
+    with pytest.raises(subprocess.TimeoutExpired):
+        p4c2generated.main()
+    assert len(given) == 1 and 0 < given[0] <= 30
+    assert not list(tmp_path.glob('*.json'))
+
+
+@pytest.mark.parametrize('argv, sizes', [
+    ([], [4140, 8280, 12420, 16560, 20700]),
+    (['--all'], [2484, 4140, 8280, 12420, 16560, 20700]),
+])
+def test_cli_generates_2484_only_on_request(monkeypatch, capsys, argv, sizes):
     called = []
 
     def generated(size, **kwargs):
@@ -218,7 +241,7 @@ def test_cli_default_generation_excludes_unreachable_2484(monkeypatch, capsys):
         return range(size)
 
     monkeypatch.setattr(p4c2generated, 'generate', generated)
-    monkeypatch.setattr(sys, 'argv', ['p4c2generated'])
-    p4c2generated.main()
-    assert called == [4140, 8280, 12420, 16560, 20700]
-    assert len(capsys.readouterr().out.splitlines()) == 5
+    monkeypatch.setattr(sys, 'argv', ['p4c2generated', *argv])
+    assert not p4c2generated.main()
+    assert called == sizes
+    assert len(capsys.readouterr().out.splitlines()) == len(sizes)

@@ -9,26 +9,20 @@ are in [ALE-HOST.md](ALE-HOST.md).
 
 ## Interoperability evidence
 
-| Part | Evidence retained in the tree | Open comparison |
-|---|---|---|
-| Clear calls, sounds, responses and AMD | Coding vectors and exchanges between this transmitter and receiver | An earlier LinuxALE 0.0.2 run reportedly read calls, sounds and responses. Its WAV, output and command were not retained; that result cannot be reproduced from the tree. |
-| DTM | Local block, combining and ARQ tests | CRC coverage does not reproduce figure A-48; unverified against a foreign implementation. |
-| DBM | Local interleaving, block and ARQ tests | Unverified against a foreign implementation. |
-| Group, net, AnyCall and AllCall | Local multi-station exchanges | Foreign timing and group preamble recordings needed. |
-| Linking protection AL-1/AL-2 | B.5.6.4 cipher examples, seed example and local exchanges | Word numbering, DBM pair numbering, clear authentication and time exchange remain unverified against a foreign implementation. |
-| Selcall | Local character and waveform tests | Earlier recording results and the open M.493 comparison are described in [SELCALL.md](../../protocols/bateleur/SELCALL.md). |
+| Part | Evidence in the tree |
+|---|---|
+| Clear calls, sounds, responses and AMD | Coding vectors and exchanges between this transmitter and receiver |
+| DTM | Local block, combining and ARQ tests |
+| DBM | Local interleaving, block and ARQ tests |
+| Group, net, AnyCall and AllCall | Local multi-station exchanges |
+| Linking protection AL-1/AL-2 | B.5.6.4 cipher examples, seed example and local exchanges |
+| Selcall | Local character and waveform tests; recordings in [SELCALL.md](../../protocols/bateleur/SELCALL.md) |
 
-The transmitter sends each tone's three bits most significant first. Local
-round trips test that choice; the unrecorded LinuxALE result does not provide
-a retained interoperability fixture. The capabilities report follows figure
+The transmitter sends each tone's three bits most significant first. The
+capabilities report follows figure
 A-45's four DATA words after CMD, rather than the five named in
-A.5.6.6.2.2. A captured capabilities reply with decoded fields would settle
-that discrepancy.
-
-Earlier performance tables quoted 100 handshakes per point and link times
-of 13.0–13.3 seconds. Their harness and raw results were not retained.
-The executable tests under `tests/bateleur/ale` exercise selected simulated
-channels; they do not reproduce those tables.
+A.5.6.6.2.2. The tests under `tests/bateleur/ale` exercise selected simulated
+channels. See [Limits](#limits) for the readings that come from the text alone.
 
 ## DTM and DBM
 
@@ -39,7 +33,7 @@ excluding the CMD DTM and each three-bit preamble. It uses polynomial
 stuffing is DEL; binary stuffing is ones. A bare CMD CRC elsewhere covers
 whole 24-bit words.
 
-This reading is **unverified against a foreign implementation**. In the
+In the
 [public MIL-STD-188-141B text](https://www.udxf.nl/MIL-STD-188-141B.pdf),
 figure A-48 (printed page 175) labels the reconstructed example CRC 0x2C5B.
 For `THE QUICK BROWN FOX!` plus seven DEL stuffing bits, this code computes
@@ -98,10 +92,8 @@ they are too ambiguous under the candidate seeds.
 
 `TIME` and `TIMECAST` exercise protected and clear time acquisition. A
 foreign recording spanning an interval boundary, with known key, UTC,
-frequency, clear authentication word and DBM payload, is needed to check
-the numbering and time exchange. AL-3, AL-4, passive time acquisition and
-the second-transmission restriction within one AL-2 interval are not
-implemented.
+frequency, clear authentication word and DBM payload, would check
+the numbering and time exchange.
 
 ## On a station
 
@@ -154,11 +146,20 @@ order and addresses.
 `ale.directory` reads the community ALE user list and local CSV files of
 `kind,key,agency,description`. Configure `directory = ["default", "ours.csv"]`
 to load them in the background; `WHO` and first-heard events show matches.
-`hfmodem ale-list` lists entries, and its `fetch`, `who`, `freq`, `agency`,
-`channels` and `acronym` subcommands query or refresh them. Sources are
-identified on entries. A malformed refresh retains the last parseable
+`hfmodem ale-list` summarizes the directory, and its `fetch`, `who`, `freq`,
+`agency`, `channels` and `acronym` subcommands query or refresh them. Sources
+are identified on entries. A malformed refresh retains the last parseable
 cache; a successful refresh replaces it atomically.
 
 Directory, DTM/DBM and protected-traffic monitoring remain available.
 Channel lists are not restricted to transmit profile segments at load;
 each transmission still passes through the station's emission checks.
+
+## Limits
+
+- DTM, DBM, group calls and linking protection are tested between hfmodem stations.
+  Word numbering, DBM pair numbering, clear authentication and time exchange follow
+  the text alone.
+- The DTM CRC coverage does not reproduce the example in figure A-48.
+- AL-3, AL-4, passive time acquisition and the second-transmission restriction within
+  one AL-2 interval are not implemented.

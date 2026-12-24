@@ -59,15 +59,18 @@ def test_2206_extended_counter_three_delivers_and_acks(tmp_path):
     result = replay(tmp_path, '2206', 110, 120)
     assert b' Gateway at Murray ' in [bytes.fromhex(s) for s in result['delivered']]
     # Rule 3 / WS8EOC-80 12-17 14:14:47Z: c2 retains V27;
-    # the new c3 at 114.751 changes the taking word to X27.
+    # the new c3 at 114.751, the second in a row read on its first copy, draws
+    # T27 (WS8EOC 12-17 05:26Z, 121.612).
     assert has_word(result, 'V27', 114.40)
-    assert has_word(result, 'X27', 118.15)
+    assert has_word(result, 'T27', 118.15)
 
 
 def test_2206_recorded_costs_reduce_seven_deferrals(tmp_path):
     result = replay(tmp_path, '2206', None, 119, -1)
     summary = next(e for e in result['events'] if e['event'] == 'DecodeBudgetSummary')
-    assert summary['decisions'] == 29
+    # The v49 repeat at 37.244 draws no word: gateways leave a copy of an
+    # announcing short unanswered (VE3KPG-40 12-12 19:39Z).
+    assert summary['decisions'] == 28
     # B: the last late chirp is ACKed in its own slot instead of deferred.
     assert summary['deferred_decisions'] == 0
 

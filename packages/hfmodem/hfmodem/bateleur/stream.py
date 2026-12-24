@@ -614,6 +614,8 @@ class Receiver4539(_Receiver):
     ref = s4539.SYNC
     after_hit = 287 * SPS + 16 * SPS
     _HOLD_BITS = len(s4539.EOM_BITS) + 8
+    #: Probe error of a frame with no signal in it: 1 or more.
+    _ABSENT = 0.6
 
     def __init__(self, *, bit_order: str = "lsb", **kw) -> None:
         super().__init__(**kw)
@@ -653,6 +655,7 @@ class Receiver4539(_Receiver):
         self._taken = 0
         self._blocks = 0
         self._sent = 0
+        self._doubtful = []             # blocks decoded since the signal was last there
         self._bits = np.zeros(0, dtype=np.uint8)
         self._bytes = Bytes(self.bit_order)
         events.append(Started("4539", mode.name, hit.freq_hz, self._start_at))
@@ -671,11 +674,14 @@ class Receiver4539(_Receiver):
         while len(eq.soft) - self._taken >= per:
             z = np.array(eq.soft[self._taken:self._taken + per])
             s2 = np.array(eq.sig[self._taken:self._taken + per])
+            f = self._taken // s4539.DATA_PER_FRAME
+            absent = min(eq.probe_error[f:f + m.frames]) > self._ABSENT
             self._taken += per
-            self._blocks += 1
-            bits = s4539.decode_block(s4539.demap(z, s2, m), m)
-            if self._decoded(bits, events):
-                return True
+            self._doubtful.append(s4539.decode_block(s4539.demap(z, s2, m), m))
+            while self._doubtful and not absent:
+                self._blocks += 1
+                if self._decoded(self._doubtful.pop(0), events):
+                    return True
         if eq.stopped:
             self._release(self._bits, events)
             events.append(Ended(False, self._snr_db(), "signal lost before EOM"))
@@ -1394,8 +1400,9 @@ class ReceiverFsk:
     have been seen, the timing moves only a little at a time. Character
     framing is a space start bit, eight data bits and a mark stop bit; a
     character whose stop bit is not mark is dropped, and the next looked
-    for. Nothing is taken until eight marks in a row, the idle line, have
-    been read. The signal has gone when the tones have stood no higher than
+    for. A message starts after eight marks in a row, the idle line, or, from
+    a sender that keys no idle line, at the first bits that frame as
+    characters. The signal has gone when the tones have stood no higher than
     the noise for ``_GONE_S``; the bits after the last that stood clearly
     over it are dropped."""
 
@@ -1480,7 +1487,8 @@ class ReceiverFsk:
             if np.median(ratio) > self._ON:
                 self._rx = {"df": df, "start": lo, "next": None, "bits": [],
                             "last_on": lo, "last_strong": lo, "char": None, "out": [],
-                            "sig": [], "seen": False, "idle": 0, "hunt": None}
+                            "sig": [], "seen": False, "idle": 0, "hunt": None,
+                            "early": [], "onset": False, "joined": False}
                 events.append(Started("FSK", self.mode, df, lo))
                 return
 
@@ -1542,16 +1550,19 @@ class ReceiverFsk:
             rx["sig"].append(ratio)
         if ratio > max(self._ON, float(np.sqrt(level))):
             rx["last_strong"] = at
-        rx["bits"].append((bit, at))
+        rx["bits"].append((bit, at, ratio > self._ON))
         while rx["bits"] and rx["bits"][0][1] <= rx["last_strong"]:
-            self._take(events, rx["bits"].pop(0)[0])
+            b, _, on = rx["bits"].pop(0)
+            if rx["idle"] < 8 and not self.m.sync:
+                self._open(events, b, on)
+            else:
+                self._take(events, b)
         if at - rx["last_on"] > self._GONE_S * FS:
             self._finish(events)
 
     def _take(self, events, b: int) -> None:
         rx = self._rx
-        # Nothing is taken until a run of marks, the idle line, has been
-        # seen: the bits read while the signal was coming up are not bits.
+        # The bits read while the signal was coming up are not bits.
         if rx["idle"] < 8:
             rx["idle"] = rx["idle"] + 1 if b == 1 else 0
             return
@@ -1583,6 +1594,76 @@ class ReceiverFsk:
             rx["hunt"] = []
 
     _HUNT = 6
+
+    def _open(self, events, b: int, on: bool) -> None:
+        """The first bits: an idle line, or characters straight away."""
+        rx = self._rx
+        early = rx["early"]
+        early.append((b, on))
+        if not rx["onset"]:
+            while len(early) >= 10 and not (early[0][1] and sum(o for _, o in early[:10]) >= 8):
+                del early[0]
+            if len(early) < 10:
+                return
+            rx["onset"] = True
+        bits = [b for b, _ in early]
+        idle = all(bits[-8:])
+        if idle and (rx["joined"] or bits.count(0) <= 1):
+            rx["idle"], rx["early"] = 8, []
+            return
+        if len(bits) < 10 * self._HUNT + 9:
+            return
+        if not self._characters(events, bits, self._HUNT):
+            for i in range(8, len(bits) + 1):
+                if all(bits[i - 8:i]):
+                    rx["idle"], rx["early"] = 8, []
+                    for x in bits[i:]:
+                        self._take(events, x)
+                    return
+            del early[:10]
+            rx["joined"] = True
+
+    def _characters(self, events, bits, least: int) -> bool:
+        """Take ``bits`` from the first offset at which they frame, or from
+        the idle line that stray bits ahead of it framed with."""
+        for o in range(10):
+            i, got = o, []
+            while i + 10 <= len(bits):
+                if bits[i] == 1 and o == 0:
+                    i += 1
+                    continue
+                if bits[i] == 1 or bits[i + 9] == 0:
+                    got = []
+                    break
+                got.append(bits[i + 1:i + 9])
+                i += 10
+                if len(got) == 1 and self._idle_run(bits, i) or \
+                        len(got) == 2 and bits[i:i + 1] == [1] and self._idle_run(bits, i):
+                    self._rx["idle"], self._rx["early"] = 8, []
+                    for x in bits[i:]:
+                        self._take(events, x)
+                    return True
+            if len(got) >= least:
+                self._rx["idle"], self._rx["early"] = 8, []
+                for c in got:
+                    self._emit(events, c)
+                for x in bits[i:]:
+                    self._take(events, x)
+                return True
+        return False
+
+    @staticmethod
+    def _idle_run(bits, i: int) -> bool:
+        """Whether the stop bit before ``i`` is in a run of eight marks or
+        more that began in the character's data."""
+        if not bits[i - 2]:
+            return False
+        lo = hi = i
+        while bits[lo - 1]:
+            lo -= 1
+        while hi < len(bits) and bits[hi]:
+            hi += 1
+        return hi - lo >= 8
 
     def _hunt(self, events, b: int) -> None:
         """After a stop bit that was not mark: characters sent back to back
@@ -1617,6 +1698,8 @@ class ReceiverFsk:
 
     def _finish(self, events) -> None:
         rx = self._rx
+        if rx["onset"] and rx["idle"] < 8 and not rx["joined"]:
+            self._characters(events, [b for b, _ in rx["early"]], 2)
         sig = float(np.mean(rx["sig"])) if rx["sig"] else 1.0
         # The tones' power over the noise in a bit's bandwidth, put in 3 kHz.
         snr = 10 * np.log10(max(sig - 1, 1e-6) * self.m.baud / 3000)

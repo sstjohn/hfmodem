@@ -1,103 +1,127 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""The station console: one tool for every mode this station flies.
+"""usage: hfmodem console COMMAND [options]   (tools/console in a source checkout)
 
-    console <mode> <verb> [...]        pactor, vara, ardop and rpr
+COMMAND --help lists every option. MODE is pactor, vara, ardop or rpr.
+With --dry-run a command prints its plan and sends nothing; put --execute in its
+place to send. Chat takes --dry-run too, and sends without --execute.
 
-    console attach [STATION]          attach to the service without taking the rig
-    console own [STATION] [--receive]  ask the service to own the rig
-    console release [STATION]         release the rig and wait for observing
+Start here
+  setup                    set up the radio, audio and callsign; sends nothing
+  winlink                  pick a gateway and exchange mail, step by step
+  peers refresh            fetch the stations on the air now
 
-    console pactor peers               the channels this station has worked
-    console pactor levels              the per-phase power presets
-    console pactor status              recent arms and their verdicts
-    console pactor collect --preview   rank receive-only corpus channels
-    console pactor collect --execute   hop idle channels and retain PACTOR exchanges
-    console pactor rig                 the same readback an arm takes, off the air
-    console pactor gain                what the codec gain should be for the band
-    console pactor fly KB5LZK --band 40 --level p3-100 --sense --dry-run
-    console pactor campaign --band 80 --cycles 3 --sense --dry-run
+Listen
+  monitor                  decode every mode on the rig's dial; never sends
+  monitor --freq 7104      set the dial first, in kHz
+  monitor --kiwi HOST --freq 7104
+                           listen through a remote KiwiSDR receiver
+  monitor --wav FILE       decode a recording
+  monitor --arm NAME       decode the recording of one of our own calls
+  MODE monitor             decode one mode only
+  monitor --list-modes     the other modes: rtty, cw, ale, navtex, wwv and more
+  pactor collect --preview
+                           rank the busiest PACTOR channels
+  pactor collect --execute
+                           listen to them in turn and record; never sends
 
-    console vara fly K0SI-40m-7104000-2300 --bw 2300 --sense --dry-run
-    console vara campaign --band 40 --bw 2750 2300 --cycles 3 --sense --dry-run
-    console chat --band 40                     VARA chat and PACTOR chat in one session; /channel, /band N [vara|pactor]
-    console vara chat --band 20                the VARA chat session: heard CQs, /answer N, /cq, /call CALL
-    console pactor chat --channel pchat40        the same session with PACTOR chat stations
-    console vara txcal --band 40 --execute     stepped drives with power and ALC read keyed; --set records one
+Chat
+  chat --band 40           VARA, PACTOR and ARDOP chat in one; answers callers
+  vara chat --band 20      VARA chat alone
+  pactor chat --band 40    PACTOR chat alone
+  rtty qso --freq 14080    type RTTY; nothing is sent until you key
+  voice fly --dial 14.285 --cq --dry-run
+                           speech or CW contact; Enter sends each over
+  voice test               the same through speakers and microphone, no radio
+  voice monitor            transcribe voice or CW; never sends
+  voice levels --wav-out FILE
+                           write a spoken CQ to a WAV file
+  voice channel --payload TEXT
+                           try sending text as chosen words, with no radio
+  hflink|ale station --channels 7102 10145.5 --no-sound --dry-run
+                           automatic ALE station: scan, calls and text
+  selcall station --freq 7102 --no-sound --dry-run
+                           selective calls and text pages on one channel
 
-    console ardop peers [--refresh]
-    console ardop fly W6IDS-40m-7061500-500 --sense --dry-run
-    console ardop campaign --band 80 40 --bw 500 --cycles 2 --sense --dry-run
+Send and receive mail
+  wl mail new              write a message and queue it
+  wl mail list             show the queue
+  wl mail inbox            show received mail; --pending shows what waits
+  wl mail read MID         read a message; --save DIR keeps its attachments
+  wl mail reply|forward MID
+                           answer or pass on a message
+  wl mail listen --band 40
+                           answer stations that call with mail, beside chat
+  MODE fly CALL --band 40 --sense --dry-run
+                           call one gateway; vara also needs --bw 2300
+  MODE fly CALL --sense --send outbox --dry-run
+                           the same, and send the queue
+  MODE campaign --band 80 --cycles 3 --sense --dry-run
+                           call each gateway on a band until it answers
+  campaign --band 80 --sense --dry-run --with pactor --with vara --bw 2300
+                           one campaign in several modes
 
-    console campaign --band 80 --cycles 3 --sense --dry-run \
-        --with pactor --level p3-100 \
-        --with vara --bw 2300
+Stations and past calls
+  peers                    where each mode's station list came from, and its age
+  MODE peers               the stations listed; --refresh updates them first
+  data init                make empty station lists
+  data refresh kiwi        update the list of remote receivers
+  data import-roster vara FILE
+                           use your own station list
+  MODE status              recent calls in one mode and how they ended
+  log --station CALL       every call made, in every mode
+  logbook --export DIR     write the public logbook; --imap ACCOUNT checks mail
+  fingerprints             what past calls show about each station's timing
 
-    console logbook --export DIR              public logbook snapshot
-    console logbook --imap ACCOUNT            confirm mail delivery from the inbox once
-    console wl mail new --to CALL --subject TEXT  edit and queue outgoing Winlink mail
-    console wl mail list                         list queued mail; fly with --send outbox
-    console wl mail inbox [--pending]             received mail or the last CMS check
-    console wl mail read MID                      read in PAGER; --save DIR saves attachments
-    console wl mail reply|forward MID             edit and queue a quoted message
-    console wl mail listen --band 40              answer P2P mail beside chat on one listener
-    console log --station KB5LZK --band 40     every arm, every mode, one view
-    console fingerprints                       what the transcripts measure of each peer
-    console sabir prepare OUT --callsign CALL   render a one-way proof offline
-    console sabir proof MANIFEST [...]          witness a bounded transmission
-    console sabir verify MANIFEST CAPTURE       decode a recording offline
-    console power status|on|off|cycle          mains to the rig, on the station's smartplug
-    console hflink station --help             automatic ALE, calls and native text
-    console selcall station --help            held-channel calls and text pages
+Radio and station
+  MODE rig                 read the rig's settings
+  MODE levels              the power and audio drive presets
+  MODE gain                suggest a receive level; --set applies it
+  vara txcal --band 40 --dry-run
+                           find the transmit audio level; --set saves it
+  power status|on|off|cycle
+                           the radio's mains supply, through a smart plug
+  attach                   connect to the station service; leaves the rig alone
+  own                      give the service the rig, with a short PTT test;
+                           --receive to listen only
+  release                  give the rig back
 
-    console monitor                            listen on the station's receive device
-    console monitor --freq 7104                after setting the rig's dial, once
-    console monitor --kiwi HOST --freq 7104 --span 12000   a remote receiver, any width
-    console monitor --minutes 30               and stop
-    console monitor --wav FILE                 replay a recording, as fast as it decodes
-    console monitor --arm NAME                 rehear one of our arms, our keyings labelled
-    console monitor --dial 7104000             label a run whose CAT is down
-    console monitor --no-record                events only, no audio to disk
-    console monitor --no-rtty-usos             keep RTTY in figures across spaces
-    console monitor --wav FILE --whole-band    only the decoders unshifted over the whole band
-    console monitor --wav FILE --per-track     only each track's own decoders
-
-    console pactor monitor                    PACTOR only, on the current dial
-    console pactor monitor --wav DIR --exhaustive   a capture decoded whole, against its own run
-    console rtty monitor --freq 14080          tune once (kHz), then listen
-    console rtty qso --freq 14080              the RTTY terminal; you key every over
-    console voice test                        speakers/microphone, no rig
-    console voice fly --dial 14.285 --cq --execute   supervised SSB; Enter keys each over
-    console vara monitor NS0A --band 40        listen on a saved peer channel
-    console stanag4285 monitor --mode 1200L    choose the receive rate/interleaver
-    console monitor --list-modes              every single-mode monitor and alias
-
-`monitor` runs the whole-band and the per-track decoders together by default.
-`--per-track` alone is a comparison mode: on this station's own recordings it
-misses frames the whole-band decoders find, our keyings under the mute and the
-answers at the unmute. Under `--arm` a PACTOR-1 connect naming the station the
-arm called is ours, which would mislabel a third station calling that gateway.
-
-One campaign over a band calls every station in the mode that is right for it.
-The words before the first `--with` are the ones every mode reads; the words
-after each `--with` are that mode's own, and are exactly what `console <mode>
-campaign` would take.
-
-A flight requires `--dry-run` or `--execute`. Sabir's dry run reads CAT when
-the channel is omitted; it never tunes, records remotely or transmits.
+Experiments
+  sabir prepare DIR --callsign CALL
+                           make a one-way test transmission, offline
+  sabir proof FILE --sense --dry-run
+                           send it, with a remote receiver recording
+  sabir verify FILE WAV    decode that recording
+  vara tables --help       measure VARA signals in recordings
 """
 from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+from difflib import get_close_matches
+from itertools import takewhile
 import json
 from pathlib import Path
+import re
 import sys
+import textwrap
 
 from consolelib import (arm, campaign, capability, claim, fingerprints, logbook, modes, multimode,
                         power, roster, station)
 
 INTERRUPTED = 130
+
+CAMPAIGN = """usage: console campaign [options] [--with MODE [options]] ...
+
+Call each listed station on a band, in the mode that suits it.
+Options before the first --with go to every mode. Those after each --with are for
+that mode alone. Each mode takes the options of `console MODE campaign`; see its
+--help. With no --with, all the modes run.
+
+  console campaign --band 80 --cycles 3 --sense --dry-run \\
+      --with pactor --level p3-100 \\
+      --with vara --bw 2300
+"""
 
 
 def help_text():
@@ -105,6 +129,71 @@ def help_text():
     if capability.windows():
         text += '\n\nCtrl-C stops the session. Ctrl-Break is the hang-up key.'
     return text
+
+
+def commands():
+    """The help's sections, each with its (command, whole help line) pairs."""
+    found = {}
+    for line in __doc__.splitlines():
+        if re.fullmatch(r'\S[^.:]*', line):
+            section = found.setdefault(line, [])
+        elif re.match(r'  \S', line):
+            command = takewhile(re.compile(r'MODE|[a-z][a-z|-]*').fullmatch, line.split('  ')[1].split())
+            section.append((' '.join(command), line))
+        elif line.startswith('   '):
+            section[-1] = section[-1][0], f'{section[-1][1]}\n{line}'
+    return found
+
+
+def first_words():
+    return {word for rows in commands().values() for command, _ in rows
+            for word in command.split()[0].split('|') if word != 'MODE'} | set(modes.KNOWN)
+
+
+def summary(rows):
+    """A section's commands: the first word alone where several share it, except for a mode's own."""
+    pairs = [command.split()[:2] for command, _ in rows]
+    shared = {first: {tuple(p) for p in pairs if p[0] == first} for first, *_ in pairs}
+    return ', '.join(dict.fromkeys(
+        ' '.join(pair) if pair[0] in ('MODE', *modes.KNOWN) or len(shared[pair[0]]) == 1 and '|' not in pair[-1]
+        else pair[0]
+        for pair in pairs))
+
+
+def nearest(word):
+    """The real command WORD looks like, or none."""
+    from consolelib import monitor_modes
+    near = {name: name for name in first_words()} | {'listen': 'monitor'}
+    listed = [command.split() for rows in commands().values() for command, _ in rows]
+    for command in sorted(listed, key=lambda command: command[0] != 'MODE'):
+        for at, part in enumerate(command[1:], 2):
+            for name in part.split('|'):
+                near.setdefault(name, ' '.join([*command[:at - 1], name]))
+    for name in (*monitor_modes.NAMES, *monitor_modes.ALIASES):
+        near.setdefault(name, f'{name} monitor')
+    guess = get_close_matches(word, near, 1, .7)
+    return near[guess[0]] if guess else None
+
+
+def unknown(argv):
+    """What to type instead of a command that is not one, or not all of one."""
+    from consolelib import monitor_modes
+    word = argv[0]
+    if word in first_words():
+        lines = [line for rows in commands().values() for command, line in rows
+                 if word in command.split()[0].split('|')]
+        if word in monitor_modes.NAMES:
+            lines.append(f'  {f"{word} monitor":<24} receive only')
+        return '\n'.join([f'console {word} needs one of these:', *lines])
+    if word in (*monitor_modes.NAMES, *monitor_modes.ALIASES):
+        return f'{word} is receive only: hfmodem console {word} monitor'
+    guess = nearest(word)
+    said = [f'No command {word!r}.' + (f' Did you mean: {guess}?' if guess else ''), '']
+    for section, rows in commands().items():
+        said += textwrap.wrap(summary(rows), 80, initial_indent=f'  {section:<25}',
+                              subsequent_indent=' ' * 27, break_on_hyphens=False)
+    return '\n'.join([*said, '', f'MODE is {", ".join(modes.KNOWN[:-1])} or {modes.KNOWN[-1]}.',
+                      'All the help: hfmodem console --help'])
 
 
 def vara_gateways():
@@ -154,7 +243,7 @@ def fly_arguments(parser, mode, own, flight):
                              "delivery test, whose body gives the file's name, size and SHA-256; SIZE is "
                              'bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all '
                              'queued messages, oldest first. Accepted messages move to sent/ only '
-                             'after the mail session completes. Default: fetch all waiting mail and close cleanly.')
+                             'after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.')
     from consolelib.mail import receive_arguments
     receive_arguments(flight)
     if mode.name in modes.KNOWN:
@@ -197,28 +286,30 @@ def sections_help(prog):
 
 
 def parser_for(mode):
-    parser = argparse.ArgumentParser(prog=f'console {mode.name}', description=help_text(),
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(prog=f'console {mode.name}',
+                                     description=f'Listen, call and look things up in {mode.name}. '
+                                                 f'`console {mode.name} COMMAND --help` lists the options.')
     commands = parser.add_subparsers(dest='action', required=True)
     commands.add_parser('monitor', parents=[monitor_parser(mode.name)], add_help=False,
-                        help='receive only this protocol, on the current dial or a named channel')
+                        help='decode this mode only; never sends')
     if mode.name == 'pactor':
         import corpus_watch
         commands.add_parser('collect', parents=[corpus_watch.parser()], add_help=False,
-                            help='receive-only corpus watch ranked by Winlink sessions')
-    listed = commands.add_parser('peers', help=f'the {mode.name} channels this station has worked')
+                            help='record the busiest channels, receive only')
+    if mode.name in ('vara', 'pactor'):
+        commands.add_parser('chat', add_help=False, help=f'chat in {mode.name}')
+    if mode.name == 'vara':
+        commands.add_parser('txcal', add_help=False, help='find the transmit audio level')
+        commands.add_parser('tables', add_help=False, help='measure VARA signals in recordings')
+    listed = commands.add_parser('peers', help='the stations listed')
     roster.peer_arguments(listed)
-    if mode.refresh:
-        listed.add_argument('--refresh', action='store_true',
-                            help='rebuild the roster from the live gateway listing and say '
-                                 'what was added, dropped or changed')
-    commands.add_parser('levels', help='the per-phase power presets')
-    level = commands.add_parser('gain', help='what the codec gain should be for what is on the band')
+    commands.add_parser('levels', help='the power and audio drive presets')
+    level = commands.add_parser('gain', help='suggest a receive level for what is on the band')
     level.add_argument('--seconds', type=float, default=20.0, help='how long to listen')
     level.add_argument('--device', help=f'default {station.AUDIO_DEVICE}; name the tap to do the tap')
     level.add_argument('--set', dest='apply', action='store_true',
                        help='write the scalar it recommends; without this it only says')
-    dump = commands.add_parser('rig', help='the same readback an arm takes, off the air')
+    dump = commands.add_parser('rig', help="read the rig's settings")
     dump.add_argument('--json', dest='as_json', action='store_true', help='the raw record')
     dump.add_argument('--against', metavar='ARM',
                       help='an arm name under arms/, or a path to a provenance.json')
@@ -226,11 +317,11 @@ def parser_for(mode):
                       help='re-read every S seconds and print only what moved')
     dump.add_argument('--band', type=int, metavar='M',
                       help="name a band and the codec line reads exactly as an arm's does")
-    recent = commands.add_parser('status', help='recent arms and their verdicts')
+    recent = commands.add_parser('status', help='recent calls and how they ended')
     recent.add_argument('--limit', type=int, default=12,
                         help='how many recent arms to show (default %(default)s)')
 
-    air = commands.add_parser('fly', help='one arm; --dry-run prints it and opens nothing',
+    air = commands.add_parser('fly', help='call one station; --dry-run prints the plan and stops',
                               usage=f'console {mode.name} fly PEER (--sense | --pounce SECONDS | --force) '
                                     '[--dry-run | --execute] [options]',
                               formatter_class=sections_help)
@@ -241,7 +332,7 @@ def parser_for(mode):
     fly_arguments(air, mode, mode.arguments, flight)
 
     many = commands.add_parser(
-        'campaign', help='one arm at each open channel on a band, again until it answers',
+        'campaign', help='call each station on a band until it answers',
         usage=f'console {mode.name} campaign --band BAND [BAND ...] (--sense | --pounce SECONDS | --force) '
               '[--dry-run | --execute] [options]',
         formatter_class=sections_help)
@@ -334,7 +425,8 @@ def monitor_parser(mode=None):
     source.add_argument('--wav', metavar='PATH',
                         help='replay a recording, or the capture directory a monitor or a '
                              'flight wrote, as fast as it decodes')
-    source.add_argument('--arm', metavar='NAME', help='rehear one of our arms off its tap')
+    source.add_argument('--arm', metavar='NAME', help="decode the recording of one of our calls: its folder "
+                                                  "name in the mode's arms/")
     parser.add_argument('--freq', type=float, metavar='KHZ',
                         help="the rig's dial, set once before listening; a Kiwi's dial")
     parser.add_argument('--span', type=int, nargs='+', metavar='HZ',
@@ -361,7 +453,8 @@ def monitor_parser(mode=None):
                        const='whole-band', help='only one of each decoder over the whole '
                                                 'band, unshifted, as `creance monitor` runs them')
     alone.add_argument('--per-track', dest='dispatch', action='store_const',
-                       const='per-track', help="only each track's own decoders")
+                       const='per-track', help="only each track's own decoders, which miss some frames "
+                                              'the whole-band ones find')
     parser.set_defaults(dispatch='both')
     parser.add_argument('--list-modes', action='store_true', help='list passive monitor commands')
     if mode:
@@ -373,10 +466,41 @@ def monitor_parser(mode=None):
                             help='Bateleur character framing (default: raw synchronous bytes)')
         parser.add_argument('--bit-order', choices=('lsb', 'msb'), default='lsb',
                             help='bit order of each received character (default %(default)s)')
-        parser.add_argument('--audio-centre', type=float, default=700, metavar='HZ',
-                            help='CW audio tone (default: 700 Hz)')
+        parser.add_argument('--audio-centre', type=float, metavar='HZ',
+                            help='CW audio tone (default: 700 Hz) or DSC centre (default: 1700 Hz)')
         parser.set_defaults(monitor_mode=mode, dispatch='whole-band')
     return parser
+
+
+def peers_parser():
+    from consolelib.gateways import RADAR, WINLINK
+    parser = argparse.ArgumentParser(
+        prog='console peers', description="Each mode's list of stations to call. With no words, where "
+                                          'each list is, what it came from and how old it is.')
+    commands = parser.add_subparsers(dest='action')
+    refresh = commands.add_parser(
+        'refresh', help='bring in the stations on the air now and say what moved',
+        description=f'Read the stations on the air now from {RADAR}. Your own fields stay, and a '
+                    'station that is no longer listed is kept as inactive.')
+    refresh.add_argument('modes', nargs='*', metavar='MODE',
+                         help=f'{", ".join(modes.KNOWN)}; default all of them')
+    choice = refresh.add_mutually_exclusive_group()
+    choice.add_argument('--winlink', action='store_true',
+                        help=f'also read the list {WINLINK} serves, which stands where the two differ')
+    choice.add_argument('--csv', type=Path, help=f'read a saved {WINLINK} channel CSV and download nothing')
+    return parser
+
+
+def peers(args):
+    if args.action == 'refresh':
+        from consolelib import gateways
+        for name in args.modes:
+            modes.resolve(name)
+        print('\n'.join(gateways.refresh(args.modes or modes.KNOWN, winlink=args.winlink, csv_path=args.csv)))
+        return 0
+    for name in modes.KNOWN:
+        print(roster.provenance(modes.resolve(name)))
+    return 0
 
 
 def log_parser():
@@ -437,8 +561,10 @@ def dispatch(mode, args):
     if args.action == 'rig':
         capability.check(f'{mode.name} rig', 'cat')
     if args.action == 'peers':
-        for line in (mode.refresh(mode) if getattr(args, 'refresh', False)
-                     else roster.spell_peers(mode, args)):
+        if args.refresh:
+            from consolelib import gateways
+            print('\n'.join(gateways.refresh([mode.name])), end='\n\n')
+        for line in roster.spell_peers(mode, args):
             print(line)
         return 0
     if args.action == 'levels':
@@ -473,9 +599,12 @@ def dispatch(mode, args):
 
 def run(argv):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if not argv or argv[0] in ('-h', '--help'):
+    if not argv or argv[0] in ('-h', '--help', 'help'):
         print(help_text().strip())
         return 0 if argv else 2
+    if argv[1:2] != ['monitor'] and argv[0] not in first_words():
+        print(unknown(argv), file=sys.stderr)
+        return 2
     try:
         if argv[0] == 'wl':
             from consolelib import mail
@@ -486,10 +615,13 @@ def run(argv):
             from desk.face import main
             return main(argv[1:])
         if argv[0] in ('attach', 'own', 'release'):
-            parser = argparse.ArgumentParser(prog=f'console {argv[0]}')
-            parser.add_argument('station', nargs='?')
+            parser = argparse.ArgumentParser(prog=f'console {argv[0]}', description={
+                'attach': 'Connect to the station service and show its state. The rig is left alone.',
+                'own': 'Give the station service the rig. A short PTT test keys it, with no audio.',
+                'release': 'Take the rig back from the station service, and wait until it has let go.'}[argv[0]])
+            parser.add_argument('station', nargs='?', help='station file; default the saved one')
             if argv[0] == 'own':
-                parser.add_argument('--receive', action='store_true')
+                parser.add_argument('--receive', action='store_true', help='listen only, with no PTT test')
             args = parser.parse_args(argv[1:])
             if argv[0] == 'own':
                 result = claim.own(args.station, receive=args.receive)
@@ -550,6 +682,8 @@ def run(argv):
         if argv[0] == 'data':
             from consolelib import operator
             return operator.run(argv[1:])
+        if argv[0] == 'peers':
+            return peers(peers_parser().parse_args(argv[1:]))
         if argv[0] == 'log':
             return log(log_parser().parse_args(argv[1:]))
         if argv[0] == 'monitor':
@@ -568,6 +702,9 @@ def run(argv):
             capability.check(argv[0], 'hflink' if argv[0] == 'ale' else argv[0])
             from consolelib import hflink
             return hflink.run(argv[1:], family=argv[0])
+        if argv[0] == 'campaign' and argv[1:] in (['-h'], ['--help']):
+            print(CAMPAIGN.strip())
+            return 0
         if argv[0] == 'campaign':
             chosen = multimode_modes(argv[1:])
             first = chosen[0][1]
@@ -578,6 +715,9 @@ def run(argv):
                 capability.flight('campaign', args)
                 args.console_argv = argv
             return multimode.run(chosen, datetime.now(timezone.utc))
+        if argv[0] not in modes.KNOWN:
+            print(unknown(argv), file=sys.stderr)
+            return 2
         mode = modes.resolve(argv[0])
     except (claim.station_client.ClientError, ValueError, RuntimeError, OSError, KeyError) as error:
         print(f'REFUSED: {error}', file=sys.stderr)

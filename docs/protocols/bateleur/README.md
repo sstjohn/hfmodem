@@ -10,6 +10,7 @@
 - [The 188-110A "mod" waveform](MOD110.md)
 - [Binary FSK: STANAG 4481 and 188-110B 5.1](FSK.md)
 - [HF selcall](SELCALL.md)
+- [Maritime DSC](DSC.md)
 
 The serial waveforms, STANAG 5066, 2G ALE and the host interfaces are described
 with bateleur's implementation in

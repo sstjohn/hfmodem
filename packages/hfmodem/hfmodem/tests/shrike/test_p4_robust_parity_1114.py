@@ -173,15 +173,13 @@ def test_default_ladder_keeps_the_keying_peer_until_the_tape_ends_and_names_the_
     assert 'LINK DOWN: gateway still repeating' not in log, log
 
 
-@pytest.mark.parametrize('parity,last', [('stock', 8)])
-def test_real_link_names_held_answer(tmp_path, monkeypatch, parity, last):
-    _, log, result = _replay(tmp_path, monkeypatch, parity, real_link=True)
-    assert 'LINK DOWN: gateway still repeating robust entry 0 (052D56)' in log, log
-    assert 'retry budget exhausted' not in result['reason']
-    assert 'whole opening plus 2 link slots' in result['reason']
-    assert 'silent 1/16' not in log and 'silent 2/16' not in log
+def test_stock_parity_link_names_held_answer_and_stays_up(tmp_path, monkeypatch):
+    _, log, result = _replay(tmp_path, monkeypatch, 'stock', real_link=True)
+    # A repeated entry is the peer still keying (N5TW 12-16 21:17Z).
+    assert result['reason'] == 'capture ended'
+    assert 'LINK DOWN: gateway still repeating' not in log, log
     repeats = [e for e in result['link_events'] if e['event'] == 'robust entry repeated']
-    assert [e['slot'] for e in repeats] == list(range(last-4, last+1))
+    assert [e['slot'] for e in repeats] == list(range(4, 14))
     assert all(e['entry'] == 0 and e['errors'] == 0 for e in repeats)
     assert all(980 <= e['phase_ms'] <= 986 for e in repeats)
 

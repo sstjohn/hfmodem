@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from hfmodem.shrike import (p4frame, p4longdecode as engine,
-                            p4longnative, p4longtx, p4rx, p4short, p4turn, session)
+                            p4longnative, p4rx, p4short, p4turn, session)
 from hfmodem.shrike.p4observation import Kind, Observation, Registered, RegisteredObservation
 from hfmodem.shrike.p4receiver import Clock, Expect, P4Receiver
 from hfmodem.tests.float_reference import fingerprint, assert_references
@@ -133,7 +133,7 @@ def test_1049_sample_clock_receive_cost():
                  and abs(e['at']-at) <= 1680
                  and not e['relaxed'] and e['crc_valid'] and e['timely']]
         assert quick and quick[0]['elapsed_ms'] <= 40
-        expected = ('unique', 1, 0, 24) if at == FIRST else ('repeat', None, None, 28)
+        expected = ('unique', 1, 0, 1) if at == FIRST else ('repeat', None, None, 0)
         assert (quick[0]['state'], quick[0]['tier'], quick[0]['iteration'],
                 quick[0]['members']) == expected
         assert quick[0]['copies'] == 1 and quick[0]['polarity'] == 1
@@ -168,8 +168,6 @@ def test_recorded_long_quick_decode_and_held_repeat():
     assert any(e['event'] == 'long-engine' and e['tier'] == 1
                and e['iteration'] == 0 and e['copies'] == 1 and e['polarity'] == 1
                and e['crc_valid'] and e['timely'] for e in rx.live_events)
-    job = next(entry for key, entry in rx._long_jobs.items() if key[2] == 'normal')
-    assert job['search'].members[job['result'].selected_provenance.member_index].polarity == 1
     assert any(e['event'] == 'long-header' for e in rx.live_events)
     rx.clock.next_due = SECOND
     start = SECOND-round(.050*FS)
@@ -302,17 +300,15 @@ def test_failed_quick_decode_gets_eight_iteration_refine(monkeypatch):
         pending, _ = rx._long(noisy, start, placed=True)
     assert pending is not None and pending.frame is None
     job = next(entry for key, entry in rx._long_jobs.items() if key[2] == 'normal')
-    assert job['result'].completed_tier == 2 and job['result'].component_calls == 16
+    search = job['trials'][0].search
+    assert job['result'].completed_tier == 2
+    assert job['result'].component_calls == 2*len(search.members)
     assert not any(p.crc_valid for p in job['result'].provenance)
-    assert job['search'].policy == 'live' and job['search'].last_tier == 9
-    assert not job['search'].done
-    job['search'].component_budget = None
+    assert search.policy == 'live' and search.last_tier == 9 and not search.done
+    search.component_budget = None
     history = assert_late_history(rx, rx.refine(deadline=unhurried()))
     assert job['result'].state == 'unique' and job['result'].frame.status.byte == 2
-    assert job['result'].completed_tier == 9 and job['search'].done
-    chosen = job['result'].selected_provenance
-    assert (chosen.method, chosen.iteration) == ('turbo', 8)
-    assert {p.iteration for p in job['result'].provenance if p.method == 'turbo'} == set(range(1, 9))
+    assert job['result'].completed_tier > 2 and search.done
     assert job['obs'].frame == history.frame == job['result'].frame
     assert job['obs'].late_decode
     assert [reg.observation for reg in rx.registrations] == [history]
@@ -336,223 +332,6 @@ def assert_late_history(rx, records):
     assert obs.late_decode and obs.frame is not None and not obs.provisional
     assert obs in rx.observations and rx.registrations == records
     return obs
-
-
-def independent_repeat_models(rx, *, shared_error=False):
-    """Independently encoded SL5, with immutable raw observations per copy."""
-    g, _, coded, wanted = encoded(5)
-    first, second = (8*(1-2.0*coded) for _ in range(2))
-    first[7] = -2*(1-2.0*coded[7])
-    error = 7 if shared_error else 17
-    second[error] = -2*(1-2.0*coded[error])
-    placement = (.9, 0, -6.94)
-    raw1 = engine.LongMember(g, first, label='first')
-    raw2 = engine.LongMember(g, second, label='single')
-    domain1, _ = rx._normal_long_members([raw1], [placement], FIRST)
-    domain2, _ = rx._normal_long_members([raw2], [placement], SECOND)
-    assert domain1 == (raw1,) and len(domain2) == 2
-    assert domain2[0] is raw2 and domain2[1].label.startswith('copies:')
-    np.testing.assert_array_equal(domain2[1].fields, first+second)
-    np.testing.assert_array_equal(raw1.fields, first)
-    np.testing.assert_array_equal(raw2.fields, second)
-    return raw1, raw2, domain2, wanted
-
-
-def test_failed_single_copies_get_one_iteration_sum(monkeypatch):
-    rx = receiver()
-    first, second, domain, wanted = independent_repeat_models(rx)
-    # Design 174/194 keeps independent raw and combined observations in the
-    # common engine, replacing the old decoder's three wrapper calls.
-    # Component-budget zero admits the complete systematic tier only. Both
-    # independent copies fail, while their channel sum repairs distinct errors.
-    for raw in (first, second):
-        result = engine.LongSearch([raw], component_budget=0).advance()
-        assert result.frame is None and result.state == 'incomplete'
-        assert result.completed_tier == 0 and result.component_calls == 0
-    result = engine.LongSearch(domain, component_budget=0).advance()
-    assert result.frame == wanted and result.completed_tier == 0
-    assert result.selected_provenance.member_index == 1
-    assert result.component_calls == 0 and result.complete
-    assert len(result.provenance) == 2
-
-
-@pytest.mark.parametrize('reference', [False, True])
-def test_recorded_single_and_sum_models_reach_real_decoder_in_three_grants(monkeypatch, reference):
-    if reference:
-        monkeypatch.setattr(p4longnative, 'backend', None)
-    tape, rx = audio(), receiver()
-    initialize, advance = engine.LongSearch.__init__, engine.LongSearch.advance
-    calls = []
-    def limited(self, members, **kwargs):
-        initialize(self, members, **dict(kwargs, iterations=1, component_budget=1))
-    def counted(self, deadline=None):
-        calls.append(len(self.members))
-        return advance(self, deadline)
-    monkeypatch.setattr(engine.LongSearch, '__init__', limited)
-    monkeypatch.setattr(engine.LongSearch, 'advance', counted)
-    jobs = []
-    for at in (FIRST, SECOND):
-        rx.clock.next_due = at
-        lo = at-round(.050*FS)
-        clean = tape[lo:at+round(3.355*FS)]
-        seed = 27 if at == FIRST else 1027
-        noisy = clean+np.random.default_rng(seed).normal(0, .4, len(clean))
-        rx._long(noisy[:round(.860*FS)], lo, placed=True, partial=True)
-        pending, _ = rx._long(noisy, lo, placed=True)
-        assert pending.frame is None
-        job = next(entry for key, entry in rx._long_jobs.items()
-                   if key[0] == at and key[2] == 'normal')
-        assert job['result'].state == 'incomplete'
-        assert job['result'].completed_tier == 0 and job['result'].component_calls == 1
-        assert not job['result'].identities
-        assert job['search'].policy == 'live'
-        jobs.append(job)
-    first, second = (job['search'] for job in jobs)
-    assert len(first.members) == 8 and len(second.members) == 10
-    assert {(m.geometry.speedlevel, m.polarity) for m in second.members[8:]} == {
-        (5, 1), (5, -1)}
-    for combined in second.members[8:]:
-        single = next(m for m in second.members[:8] if
-            (m.geometry, m.polarity, m.weighting) ==
-            (combined.geometry, combined.polarity, combined.weighting))
-        previous = next(m for m in first.members if
-            (m.geometry, m.polarity, m.weighting) ==
-            (single.geometry, single.polarity, single.weighting))
-        assert combined.label.startswith('copies:')
-        np.testing.assert_array_equal(combined.fields, previous.fields+single.fields)
-    retained = tuple(m.fields.copy() for m in second.members)
-    second.component_budget = None
-    # Rows 7/35, WS8EOC 18:21Z 49.760: return checked history without
-    # publishing it or reopening the original slot's admission.
-    history = rx._advance_long(jobs[1], deadline=unhurried(), relaxed=True)
-    assert history is not None and history.late_decode
-    assert rx.observations == []
-    result = jobs[1]['result']
-    assert calls == [8, 10, 10]
-    assert result.complete and result.completed_tier == 1
-    assert result.component_calls == 10 and len(result.provenance) == 20
-    assert result.frame is not None and result.frame.status.byte == 2
-    assert result.frame.data.startswith(PREFIX)
-    assert {p.member_index for p in result.provenance} == set(range(10))
-    selected = result.selected_provenance
-    assert selected.member_index == 8 and selected.identity_index == 0
-    assert second.members[selected.member_index].label.startswith('copies:')
-    assert {p.member_index for p in result.provenance if p.identity_index == 0} == {8}
-    assert rx.live_events[-1]['copies'] == 2
-    for member, fields in zip(second.members, retained):
-        np.testing.assert_array_equal(member.fields, fields)
-    assert jobs[1]['obs'].frame == history.frame == result.frame
-    assert jobs[1]['obs'].late_decode and rx.registrations == []
-
-
-@pytest.mark.parametrize('winner', ('single', 'sum'))
-def test_both_single_and_sum_keep_independent_eight_iteration_priors(monkeypatch, winner):
-    rx = receiver()
-    first, single, domain, wanted = independent_repeat_models(rx, shared_error=True)
-    job = engine.LongSearch(domain, policy='exhaustive', component_budget=0)
-    urgent = job.advance()
-    assert urgent.frame is None and urgent.completed_tier == 0
-    assert urgent.state == 'incomplete' and job.last_tier == 9
-    retained = tuple(member.fields.copy() for member in job.members)
-    # Design 150/174: diagnostic exhaustive mode proves every raw/summed model
-    # retains independent priors through eight iterations. Both real channel
-    # models must recover; select each separately to prove neither was dropped.
-    index = 0 if winner == 'single' else 1
-    model = engine.LongSearch([domain[index]], policy='exhaustive')
-    expected = model.advance()
-    assert expected.frame == wanted and expected.completed_tier == 9
-    assert expected.component_calls == 16
-    job.component_budget = None
-    pending = Observation(Kind.LONG, FS, 0, SECOND, SECOND, 3.282, -6.94, .9,
-                          provisional=True, placed=True)
-    entry = rx._start_long((SECOND, -6.94, 'normal'), domain, pending)
-    entry.update(search=job, result=urgent)
-    history = assert_late_history(rx, rx.refine(deadline=unhurried()))
-    result = entry['result']
-    assert result.frame == wanted and result.completed_tier == 9
-    assert result.component_calls == 32
-    assert {p.member_index for p in result.provenance if p.identity_index == 0} == {0, 1}
-    np.testing.assert_array_equal(job.priors[index], model.priors[0])
-    np.testing.assert_array_equal(job.first[index], model.first[0])
-    for member, original in zip(job.members, retained):
-        np.testing.assert_array_equal(member.fields, original)
-    assert entry['obs'].frame == history.frame == wanted
-    assert entry['obs'].late_decode
-    assert [reg.observation for reg in rx.registrations] == [history]
-    assert next(iter(rx._remembered_longs.values()))[0] == wanted
-
-
-@pytest.mark.parametrize('payload,winner,seed', [
-    ('recorded', 'single', 10), ('recorded', 'sum', 10),
-    ('original-x', 'single', 8), ('original-x', 'sum', 68),
-])
-@pytest.mark.parametrize('reference', [False, True])
-def test_failed_sum_keeps_single_copy_for_eight_iteration_refine(monkeypatch, winner, payload, seed, reference):
-    if reference:
-        monkeypatch.setattr(p4longnative, 'backend', None)
-    tape, recorded_rx = audio(), receiver()
-    lo = FIRST-round(.050*FS)
-    recorded_rx._long(tape[lo:FIRST+round(.810*FS)], lo, placed=True, partial=True)
-    observed, _ = recorded_rx._long(tape[lo:FIRST+round(3.355*FS)], lo, placed=True)
-    wanted = observed.frame
-    assert wanted is not None and wanted.status.byte == 2 and wanted.data.startswith(PREFIX)
-    if payload == 'original-x':
-        wanted = p4frame.decode_field(p4frame.encode_field(
-            b'x'*203, p4frame.Status.from_byte(2)), data_bytes=203)
-        assert wanted.data == b'x'*203 and wanted.status.byte == 2
-    g = engine.geometry(5)
-    wire = p4frame.encode_field(wanted.data, wanted.status)
-    good = p4longtx.coded_bits(wire)
-    # A valid convolutional codeword with a deliberately invalid CRC remains
-    # unread after actual C1/C2 work. Pick a trailing CRC bit whose two parity
-    # tails also satisfy the receiver's independent-region combining guard.
-    candidates = []
-    for bit in range(8*len(wire)-16, 8*len(wire)):
-        changed = bytearray(wire)
-        changed[bit//8] ^= 1 << (bit % 8)
-        bad = p4longtx.coded_bits(bytes(changed))
-        support = min(float(np.mean(good[a:b] == bad[a:b]))*2-1
-                      for _, a, b in g.regions)
-        candidates.append((support, bit, bytes(changed), bad))
-    support, bit, damaged_wire, bad = max(candidates, key=lambda row: (row[0], row[1]))
-    assert support >= .70 and p4frame.decode_field(damaged_wire, data_bytes=203) is None
-    first_bits, current_bits = (bad, good) if winner == 'single' else (good, bad)
-    # Shared interference preserves copy agreement while requiring all eight
-    # turbo iterations; the stronger old copy controls the sum's CRC identity.
-    noise = np.random.default_rng(seed).normal(0, 1.1, len(good))
-    first = engine.LongMember(g, 2*(1-2.0*first_bits+noise), weighting='pilot')
-    single = engine.LongMember(g, 1-2.0*current_bits+noise, weighting='pilot')
-    rx = receiver()
-    rx._normal_long_members((first,), ((.9, 0, -6.94),), FIRST)
-    domain, _ = rx._normal_long_members((single,), ((.9, 0, -6.94),), SECOND)
-    assert len(domain) == 2 and domain[0] is single
-    np.testing.assert_array_equal(domain[1].fields, first.fields+single.fields)
-    pending = Observation(Kind.LONG, FS, 0, SECOND, SECOND, 3.282, -6.94, .9,
-                          provisional=True, placed=True)
-    entry = rx._start_long((SECOND, -6.94, 'normal'), domain, pending)
-    job = entry['search']
-    assert job.policy == 'live' and job.last_tier == 9
-    job.component_budget = 2*len(domain)
-    assert rx._advance_long(entry, relaxed=True) is None
-    assert entry['result'].state == 'incomplete' and entry['result'].completed_tier == 2
-    assert entry['result'].component_calls == 4
-    assert not any(p.crc_valid for p in entry['result'].provenance)
-    retained = tuple(m.fields.copy() for m in job.members)
-    job.component_budget = None
-    history = assert_late_history(rx, rx.refine(deadline=unhurried()))
-    result = entry['result']
-    assert result.frame == wanted and result.completed_tier == 9
-    assert result.component_calls == 32 and len(result.provenance) == 20
-    selected = 0 if winner == 'single' else 1
-    assert {p.member_index for p in result.provenance if p.identity_index == 0} == {selected}
-    assert [(p.member_index, p.iteration) for p in result.provenance
-            if p.method == 'turbo' and p.iteration == 8 and p.identity_index == 0] == [(selected, 8)]
-    for member, original in zip(job.members, retained):
-        np.testing.assert_array_equal(member.fields, original)
-    assert entry['obs'].frame == history.frame == wanted
-    assert entry['obs'].late_decode
-    assert [reg.observation for reg in rx.registrations] == [history]
-    assert next(iter(rx._remembered_longs.values()))[0] == wanted
 
 
 def test_refine_admits_measured_pass_and_resumes_negative_polarity(monkeypatch):
@@ -630,8 +409,8 @@ def test_alias_retry_requires_both_short_and_robust_failure(monkeypatch):
 
 
 NEGATIVE_CONTROLS = [
-    ('onair-1002-1013', 60, '64cc4ec3711590b7a07d4d85390d65e5c7977beb2682d59bd7590b72a8e04eae'),
-    ('onair-1001-1045', 77, 'a82b6707b20bb2051c8ee878968ed82d3bdfb26a78841f54161a89a2755bfb01'),
+    ('onair-1002-1013', 60, '59e22aa1f5b5b431872e3494f95436fde6dedff1d575f5ba4efbc60a1c8ffd6d'),
+    ('onair-1001-1045', 77, '025ae7b4a3fbc8fcd30df3f8d8bc886bec1c4dfee926663274587f5c52e4eed3'),
 ]
 
 

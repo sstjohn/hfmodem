@@ -221,7 +221,9 @@ def _establish(ctx: ProbeContext) -> bool:
             return False
         remaining = deadline - time.monotonic()
         if _wait(lambda: ctx.client.connected, min(attempt_s, remaining)):
-            return True
+            # The callee's CONNECTED follows the caller's. Aborting in between
+            # leaves it to arrive among the next probe's lines.
+            return ctx.peer is None or _wait(lambda: ctx.peer.connected, attempt_s)
         if remaining <= attempt_s:
             return False
         _reply(ctx, "ABORT")        # retract the abandoned request first
@@ -591,6 +593,10 @@ def probe_connected_fields(ctx_a: ProbeContext, ctx_b: ProbeContext, ev: dict,
         if c["src"] != ctx_a.mycall or c["dst"] != ctx_b.mycall:
             bad.append(f"{end} saw src/dst {c['src']}/{c['dst']}, "
                        f"expected {ctx_a.mycall}/{ctx_b.mycall}")
+    for end, lines in (("A", la), ("B", lb)):
+        n = sum(l.kind == NOTIFICATION and l.name == "CONNECTED" for _, l in lines)
+        if n > 1:
+            bad.append(f"{end} reported CONNECTED {n} times for one session")
     for end, c in (("A", ca), ("B", cb)):
         if c["bw"] is not None and not c["bw"].isdigit():
             bad.append(f"{end} bw field {c['bw']!r} is not numeric")
@@ -673,9 +679,9 @@ def probe_pending_before_connected(ctx_a: ProbeContext, ctx_b: ProbeContext,
                        "PENDING ordering is off")
     return Finding("pending_before_connected", ABSENT,
                    detail="no PENDING before CONNECTED — this is a paired probe "
-                          "and sabir's ARQ never calls the hook; kestrel's "
-                          "LoopbackModem no longer calls it at all. kestrel's "
-                          "real core does emit it, on the responder and ahead "
+                          "and neither sabir's ARQ nor kestrel's "
+                          "LoopbackModem calls the hook; kestrel's "
+                          "core emits it, on the responder and ahead "
                           "of CONNECTED, whenever the pair links")
 
 
@@ -873,16 +879,14 @@ GOLDEN: dict[str, dict[str, str]] = {
         "pending_before_connected": PASS,
         "listen_off_side_effect_free": PASS,
     },
-    # NO "shrike" ENTRY, deliberately. An earlier one graded shrike against
-    # this catalog -- MYCALL, BW forms, COMPRESSION, LISTEN, BUFFER cadence --
-    # on the premise that shrike would grow a VARA-style TCP server. That
-    # premise was wrong and was dropped: Winlink reaches PACTOR over the SCS PTC
+    # NO "shrike" ENTRY, deliberately. It cannot be graded against
+    # this catalog -- MYCALL, BW forms, COMPRESSION, LISTEN, BUFFER cadence.
+    # Winlink reaches PACTOR over the SCS PTC
     # serial dialect, so shrike emulates a PTC-IIIusb over a pty and will never
     # emit any of these verbs. A table full of expectations an implementation
     # cannot meet is worse than no table, because it looks like coverage.
     #
-    # Grading shrike needs a third dialect client (PTC CRC hostmode) that
-    # creance does not have yet. Until it does, shrike is ungraded and says so.
+    # Grading shrike takes a third dialect client (PTC CRC hostmode).
 }
 
 

@@ -243,7 +243,7 @@ def _redundancy_first(audio: np.ndarray, start: int, sps_r: int,
 def _onsets(tones: "_Tones", sps: int, limit: int = 8) -> list[int]:
     """Candidate burst starts: every rising edge of the FSK-band envelope.
 
-    Taking only the FIRST crossing (the earlier behaviour) locks onto whatever
+    Taking only the FIRST crossing would lock onto whatever
     energy happens to open the window -- noise, a neighbouring signal, the tail of
     a previous burst -- and since the caller only searches a couple of symbols
     either side of it, a real connect a moment later is never found. Measured on a
@@ -453,7 +453,7 @@ search, and replay against it is a cliff and not a margin: 100% inside 3 ms, 59%
 at 4 ms, nothing at 6, and 14 dB more signal buys none of it back
 (`tests.shrike.test_ackplace`).
 
-IT IS NOT THIS READER'S SEARCH WIDTH, and was until 2026-08-28. Nothing we hold
+IT IS NOT THIS READER'S SEARCH WIDTH. Nothing we hold
 tests the far end's tolerance -- 149 acknowledgements in the whole record, the
 largest 2.1 ms out, so no codeword of ours has ever been placed outside it
 (`test_ackoff`) -- while our own reach is measurable and was measured, at
@@ -895,11 +895,10 @@ def _cs_anchored(audio: np.ndarray, t0: float, fs: int,
     A SEARCH AND NOT A WIDER BRACKET. Every alignment is decoded and the
     best-scoring one that IS a codeword wins, which is what the 1990 description
     has its caller do across the receive window (`pactor.txt:272-274`). Taking
-    the best-scoring alignment and decoding it once -- what this did until
-    2026-08-28 -- cannot be widened at all: over the 20 measured answers of
+    the best-scoring alignment and decoding it once cannot be widened at all: over the 20 measured answers of
     2026-07-30 it holds 14 at half a bit, 13 at 7.5 ms and 3 at 10, because past
     one bit period the eye score cannot say which period the word is in. Searched
-    at the same instants it reads all 20, the six it used to miss all landing on
+    at the same instants it reads all 20, the other six all landing on
     the cycle's own shift parity.
 
     Three things separate it from `cs_bits`, and they are one claim about the
@@ -1128,8 +1127,8 @@ def cs_head(audio: np.ndarray, t0: float, fs: int = FS) -> CS | None:
     burst's own first bits, above both terms at every anchor of that cycle.
 
     THE WORD'S OWN LEVEL IS THE TERM THAT CANNOT GO MISSING, and comparing to the
-    material behind alone was wrong for the case the corpus does not hold and the
-    link does: A BARE CS3. A changeover packet has 840 ms of the new sender's data
+    material behind alone does not cover A BARE CS3. A changeover packet has
+    840 ms of the new sender's data
     behind its codeword -- over the 75 real heads on disk that ratio has a median
     of 0.31 -- but a peer whose packet lands outside the window we opened, and
     every rendered codeword a test hands this reader, has SILENCE there. Both
@@ -2001,10 +2000,9 @@ def decode_p1(audio: np.ndarray, fs: int = FS) -> str:
     [header][field][status][CRC-16], 12 bytes at 100 Bd (8-byte field) or 24 at
     200 Bd (20-byte field). Duplicate memory-ARQ copies are emitted once.
 
-    "Only CRC-valid packets contribute text, so this never fabricates a decode"
-    stood here, and it was wrong by a factor of the trial count: the scan reads
-    thousands of alignments a second and a 16-bit checksum passed one of them every
-    1.8 s of pure noise. What makes the claim true is the header and eye gates on
+    A CRC alone does not keep this from fabricating a decode: the scan reads
+    thousands of alignments a second and a 16-bit checksum passes one of them every
+    1.8 s of pure noise. What does is the header and eye gates on
     `decode_p1_packets`; on audio with no clean P1 data packet this now does return
     "", measured over the 902-capture corpus, 10.36 hours.
 

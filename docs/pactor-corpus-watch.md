@@ -9,17 +9,16 @@ tools/console pactor collect --preview
 tools/console pactor collect --execute
 ```
 
-The receiver locator defaults to **EN63bc**, and the CAT port defaults to the
-console's configured station port; no port lookup or environment setup is needed.
+The receiver locator defaults to `[station] grid`; without one, sessions are ranked
+without distance. The CAT port defaults to the console's configured station port.
 `--cat-port` overrides `CAT_PORT`, which overrides the console default.
-The station uses a Yaesu FTDX10. The collector takes its defaults from the
-selected rig profile; select `HFMODEM_RIG=ftdx10` for that station. The FT-891
-profile remains supported with an external `USB Audio Device`. Override these with
+The collector takes its defaults from the selected rig profile: select
+`HFMODEM_RIG=ftdx10` for an FTDX10; the FT-891
+profile uses an external `USB Audio Device`. Override these with
 `--cat-port`, `--model`, `--baud`, and `--device`. `--rigctld host:port` uses an
 existing daemon while still requiring the same CAT-port ownership claim.
-The old `tools/daywatch.sh` and `tools/nightwatch.sh` now launch this collector;
-both accept these options and `--preview`. They no longer use static day/night
-frequency lists or kill an existing rigctld.
+`tools/daywatch.sh` and `tools/nightwatch.sh` launch this collector;
+both accept these options and `--preview`.
 
 The collector claims the same per-CAT-port lock as the transmitting tools. It
 opens an input stream only, checks PTT is inactive before tuning, and checks the
@@ -31,9 +30,8 @@ only that child. It does not change codec gain.
 
 ## Choosing channels
 
-The source is Winlink's completed-session propagation feed, the same source
-used by the station’s earlier channel-ranking tool. The RMS Activity Reporter website is not
-scraped, and gateway heartbeats are not treated as completed sessions. The
+The source is Winlink's completed-session propagation feed; gateway heartbeats
+are not treated as completed sessions. The
 [Winlink propagation announcement](https://winlink.org/content/new_experimental_hf_propagation_map)
 describes the feed's missing-grid and gateway reporting limitations.
 
@@ -46,8 +44,7 @@ times, modes, calls, distances and filter counts. Frequencies remain **exact
 centers**, never clusters spanning neighboring channels; USB dial = center −
 1500 Hz. Recent traffic is evidence of a candidate, not an ongoing session.
 
-The station's existing public-feed configuration is reused. For another
-installation, set `WINLINK_API_KEY`, or pass `--feed-file saved.json` with the
+Set `WINLINK_API_KEY`, or pass `--feed-file saved.json` with the
 feed's `PropagationRecords` object. No key is logged. `--centers 7103500 7102000`
 uses an explicit list without a network request. `--min-hz`, `--max-hz`,
 `--reach-km`, `--hours` and `--channels` narrow the search. Refreshes happen
@@ -101,10 +98,10 @@ ends were audible.
 
 No recordings are silently discarded. Expect about 346 MB/hour, including idle
 visits. Collection stops at `--min-free-gb 2`, on Ctrl-C, or after `--visits N`.
-Run directories are chosen automatically under
-the repository’s local work-data directory, in `pactor-collect/runs/` with
-a UTC timestamp. The `pactor-collect/latest.json` pointer identifies the latest run. Recordings and generated logs there are
-Git-ignored. No output path is required; `--out` optionally selects a new directory.
+Run directories are chosen automatically under `collections/runs/` in the operator
+data directory (`HFMODEM_DATA_DIR`), with a UTC timestamp; `collections/latest.json`
+there identifies the latest run. No output path is required; `--out` optionally
+selects a new directory.
 
 Ctrl-C prints a capture inventory after closing the current recording and
 stopping the receiver daemon. The run directory contains `inventory.txt` and
@@ -124,8 +121,9 @@ tools/console pactor collect --inventory
 ```
 
 This finds the latest run and rebuilds its inventory without tuning or opening
-audio. It also discovers older collector runs under `captures/`. To inspect a
-specific run, pass its directory after `--inventory`.
+audio. It also discovers older collector runs under `captures/` in the
+operator data directory. To inspect a specific run, pass its directory after
+`--inventory`.
 
 Exercise the detector and hold policy without the radio:
 

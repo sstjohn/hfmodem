@@ -141,7 +141,7 @@ def test_the_configured_name_reaches_the_vara_mail_path(station):
         mail_send=None, mail_fetch=True, mycall="W9SSJ", gateway="KX8U",
         mail_to="", mail_subject="", mail_password="", mail_sid="")
     _, session = kestrel_connect.attach_mail(
-        args, types.SimpleNamespace(send=lambda blob: None),
+        args, types.SimpleNamespace(send=lambda blob: None, clean_tx_buffer=lambda: "OK"),
         types.SimpleNamespace())
     assert session.sid == f"[{_SET}-B2FHM$]"
 

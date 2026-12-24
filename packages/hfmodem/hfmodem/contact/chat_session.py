@@ -10,6 +10,7 @@ from dataclasses import replace
 from threading import get_ident
 from uuid import uuid4
 
+from . import chat_help
 from . import chat_state as s
 from .chat_controller import Disposition, TERMINAL
 from . import vchat as v
@@ -437,6 +438,8 @@ class SessionAdapter:
             self._finish(self._beacon_id, 'cancelled', code='beacon-removed')
         elif kind == 'beacon_started':
             self._beacon_running = bool(details['once'])
+        elif kind == 'beacon_requeued':
+            self._beacon_running = False
         elif kind == 'beacon_failed':
             self._finish(self._beacon_id, 'unknown' if self._frame else 'failed',
                          s.BeaconResult('not-sent'), code='beacon-failed', detail=str(details['error']))
@@ -1031,7 +1034,8 @@ class SessionAdapter:
                 se.say(text)
                 disposition = Disposition('done', s.HelpText('chess', text))
             elif isinstance(a, s.ChatHelp):
-                disposition = Disposition('done', s.HelpText(a.topic, '\n'.join(se.COMMANDS)))
+                disposition = Disposition('done', s.HelpText(a.topic, '\n'.join(
+                    chat_help.lines((a.topic or '').split(), screen=True))))
             else:
                 self._apply(a)
                 disposition = (Disposition('running', stage='queued') if isinstance(a, (s.BeaconOnce, s.BroadcastSend))

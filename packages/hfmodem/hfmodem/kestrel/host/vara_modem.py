@@ -258,6 +258,8 @@ class VaraHostModem(ModemCore):
         self.kiss_tx_queue = kiss_tx_queue
         self._cq_forced = False
         self._cq_started = False
+        self._cq_cancelled = False
+        self._cq_keying = False
         self._cq_spoiled = False
         self._cq_rejections = []
         self._cq_reply_lock = threading.Lock()
@@ -550,14 +552,21 @@ class VaraHostModem(ModemCore):
             self._admission_closing = False
             self._intent_active = True
 
-    def transmit(self, blob):
+    def reply(self, blob):
+        """`transmit` on the link that is up. Bytes written as it ends go nowhere,
+        where `transmit` would keep them for the next link."""
+        with self._lock:
+            if self._connected:
+                self.transmit(blob, generation=self.generation)
+
+    def transmit(self, blob, *, generation=None):
         with self._lock:
             if self._admission_closing:
                 raise ConnectionAbortedError('VARA contact is closing')
             if (self._queued_original+self.station.payload_ledger.pending+len(blob)
                     > self.station.payload_ledger.limit):
                 raise ConnectionAbortedError('VARA original payload queue full')
-            self._enqueue(('data', bytes(blob)))
+            self._enqueue(('data', bytes(blob), generation))
             self._queued_original += len(blob)
             self._accepted += len(blob)
 
@@ -737,6 +746,8 @@ class VaraHostModem(ModemCore):
                 self._cq_pending = True
                 self._cq_forced = force
                 self._cq_started = self._cq_spoiled = False
+                self._cq_cancelled = False
+                self._cq_keying = False
 
     def send_beacon(self, text, *, force=False):
         """One KISS broadcast frame, keyed as a CQ is: idle station, clear channel."""
@@ -751,6 +762,15 @@ class VaraHostModem(ModemCore):
                 self._cq_pending = True
                 self._cq_forced = force
                 self._cq_started = self._cq_spoiled = False
+                self._cq_cancelled = False
+                self._cq_keying = False
+
+    def cancel_frame(self):
+        with self._cq_reply_lock:
+            if self._cq_pending and self._cq_keying:
+                return False
+            self._cq_cancelled = self._cq_pending
+            return True
 
     def link_engaged(self):
         """A contact, not a lone CQ or beacon, holds the station: what a capture fault ends."""
@@ -789,6 +809,8 @@ class VaraHostModem(ModemCore):
                 or self.station.state not in (VaraState.DISCONNECTED, VaraState.LISTENING)):
             return
         with self._cq_reply_lock:
+            if self._cq_cancelled:
+                return TxDisposition.REFUSED_BEFORE_KEY
             spoiled, self._cq_spoiled = self._cq_spoiled, False
         if spoiled:
             self.observer.modem_pending()
@@ -797,6 +819,11 @@ class VaraHostModem(ModemCore):
             return TxDisposition.REFUSED_BEFORE_KEY
         beacon = kind == 'beacon'
         audio = synth_beacon(value) if beacon else synth_frame(value)
+        with self._cq_reply_lock:
+            if self._cq_cancelled:
+                return TxDisposition.REFUSED_BEFORE_KEY
+            # Synthesis can stall before keying; cancellation must still win there.
+            self._cq_keying = True
         self.attempt_caller = None
         self.observer.modem_pending()
         def _tx_block_1():
@@ -1041,6 +1068,9 @@ class VaraHostModem(ModemCore):
                         return _tx_after_20()
                     if kind == 'data':
                         self._queued_original -= len(ev[1])
+                        if ev[2] not in (None, self.generation):
+                            self._discarded_before += len(ev[1])
+                            return _tx_after_23()
                         def _tx_resume_24(_tx_value_25):
                             return _tx_after_23()
                         return _completion.then(self.station.send(ev[1]), _tx_resume_24)

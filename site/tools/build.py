@@ -157,7 +157,7 @@ METADATA = {
         'bit/s, with error correction, interleaving and a KISS host interface.'),
     'stanag/index.html': (
         'STANAG 4285, 4529, 4539 and MIL-STD-188-110 in hfmodem',
-        'Experimental STANAG and MIL-STD HF waveforms in hfmodem’s bateleur: frame and '
+        'Alpha STANAG and MIL-STD HF waveforms in hfmodem’s bateleur: frame and '
         'constellation geometry, coding and interleavers.'),
     'rtty/index.html': (
         'RTTY, SITOR-B and NAVTEX in hfmodem: framing and decoding',

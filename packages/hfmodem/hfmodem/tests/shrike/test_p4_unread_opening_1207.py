@@ -22,7 +22,7 @@ FLYING = dict(breakin='stock', answer_offset=ANSWER_S, long_answer_offset=LONG_A
 
 
 @pytest.mark.parametrize('entry', [{}, FLYING], ids=['entry-1125', 'flying'])
-def test_shorts_after_an_unread_opening_body_draw_x27_v27_then_u27_as_receiver(entry):
+def test_shorts_after_an_unread_opening_body_draw_x27_then_u27_as_receiver(entry):
     tape = json.loads(require_input(OPERATOR_DATA / 'captures' / CAPTURE / 'p4-probe.json').read_text())
     head = next(h for h in tape['heard'] if h['word'] == 'Y27' and not h['provisional'])
     shorts = [h for h in tape['heard'] if h['kind'] == 'short' and h['onset_sample'] < 86 * FS]
@@ -61,7 +61,8 @@ def test_shorts_after_an_unread_opening_body_draw_x27_v27_then_u27_as_receiver(e
         m.keyed()
     # Class B, rows 35b/36: VE3KPG-40 12-12 19:39Z, K4MSU-80
     # 12:52Z and WS8EOC-40 14:23Z retain U27 across announcements.
-    assert answers[:3] == [(8, 'A', 'X27'), (8, 'B', 'V27'), (59, 'A', 'U27')]
+    # v8/B repeats v8/A and keeps its word (WS8EOC-40 12-12 21:11Z).
+    assert answers[:3] == [(8, 'A', 'X27'), (8, 'B', 'X27'), (59, 'A', 'U27')]
     assert {value for value, _, _ in answers} == {8, 59, 58, 57}
     replies = [reply for *_, reply in answers[2:]]
     assert set(replies) == {'U27'}

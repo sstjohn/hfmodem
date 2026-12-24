@@ -19,7 +19,7 @@ behaviour on another modem) and puts it back on the air as the first packet of
 its next stint, where the counter now proves nothing. Reproduced at the ARQ seam
 on 2026-09-01, `FC EM ABC 100 50 0` delivered twice.
 
-`besra.arq.session._is_replay` is the guard, and its reasoning carries across
+`besra.arq.session._repeats` is the guard, and its reasoning carries across
 whole: only ever asked about the first packet of a stint, and answered by the
 payload bytes, because across a reversal the bytes are the only identity left.
 Everything that is not byte-exact keeps the trade the reset was made for.

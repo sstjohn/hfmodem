@@ -447,3 +447,23 @@ def test_unavailable_role_close_keeps_host_session_connected(modem):
         assert not modem._closing
     finally:
         for sock in (cmd, appcmd, data, appdata): sock.close()
+
+
+def test_a_reply_written_as_a_link_drops_never_reaches_the_next_caller(modem):
+    modem.set_listen(True)
+    modem.poll()
+    modem.station.state = A.VaraState.CONNECTED
+    modem._connected = True
+    generation = modem.generation
+    modem.station.state = A.VaraState.DISCONNECTED
+    modem.reply(b'before the drop is seen')
+    modem.poll()
+    assert not modem.connected and modem.station.pending_bytes == 0
+    modem.reply(b'after it')
+    with modem._lock:
+        modem.transmit(b'taken before the drop', generation=generation)
+    modem.poll()
+    assert modem.station.pending_bytes == 0
+    modem.transmit(b'ahead of a link')
+    modem.poll()
+    assert modem.station.pending_bytes == len(b'ahead of a link')

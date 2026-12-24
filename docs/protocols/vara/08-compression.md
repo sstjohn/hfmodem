@@ -5,8 +5,7 @@
 VARA HF has two distinct link codecs: TEXT uses static prefix codes;
 FILES uses raw deflate blocks. These findings were measured on 2026-09-27
 between stations, with independently decoded
-CRC-clean overs. Containers, transmitted tables and LSB packing described in an
-earlier version of this document do **not** describe the measured wire format.
+CRC-clean overs.
 
 ## Mode and scope
 

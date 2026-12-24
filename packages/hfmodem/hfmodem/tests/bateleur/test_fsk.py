@@ -105,3 +105,43 @@ def test_the_modem_keys_only_inside_the_declared_span():
             Mode.parse("FSK", name)
     m = Mode.parse("FSK", "75W")
     assert m.seconds(100) == pytest.approx(fsk.transmit(bytes(100), "75W").size / FS)
+
+
+def _without_idle(data, name, lead=()):
+    m = fsk.mode(name)
+    bits = fsk.frame(m, data)[int(fsk.LEAD_S * m.baud):-18]
+    bits = np.r_[np.array(lead, np.uint8), bits]
+    (mark, space), = m.pairs()
+    return np.cos(2 * np.pi * np.cumsum(np.repeat(np.where(bits == 1, mark, space), m.n)) / FS)
+
+
+@pytest.mark.parametrize("name", ["75W", "75N85", "300W"])
+@pytest.mark.parametrize("marks", [0, 1, 3])
+@pytest.mark.parametrize("data", [MSG, b"A\xffB" + MSG, b"HELLO WORLD", b"U" * 40])
+def test_a_sender_that_keys_no_idle_line(name, marks, data):
+    x = np.r_[np.zeros(7000), _without_idle(data, name, [1] * marks), np.zeros(2 * FS)]
+    assert fsk.receive(sim.channel(x, snr_db=15, freq_hz=5.0, seed=6), name).data == data
+
+
+@pytest.mark.parametrize("name", ["75W", "300W"])
+@pytest.mark.parametrize("idle", [8, 12])
+@pytest.mark.parametrize("stray", ["010", "100", "001011", "010110"])
+@pytest.mark.parametrize("data", [b"HELLO WORLD", b"HELLO WORLD " * 3])
+def test_stray_bits_ahead_of_a_short_idle_line_are_not_data(name, idle, stray, data):
+    lead = [int(b) for b in stray] + [1] * idle
+    x = np.r_[np.zeros(7000), _without_idle(data, name, lead), np.zeros(2 * FS)]
+    assert fsk.receive(sim.channel(x, snr_db=15, freq_hz=5.0, seed=6), name).data == data
+
+
+def test_a_pause_after_the_first_character_with_no_idle_line():
+    a, rest = _without_idle(b"A", "75W"), _without_idle(MSG, "75W", [1] * 7)
+    x = np.r_[np.zeros(7000), a, rest, np.zeros(2 * FS)]
+    assert fsk.receive(sim.channel(x, snr_db=20, seed=6), "75W").data == b"A" + MSG
+
+
+def test_the_narrower_shift():
+    assert fsk.mode("75N85").pairs() == [(1957.5, 2042.5)]
+    assert fsk.mode("75n85/2805").pairs() == [(2762.5, 2847.5)]
+    assert fsk.mode("75N85/2805S").name == "75N85/2805S"
+    x = np.r_[np.zeros(4800), fsk.transmit(MSG, "75N85"), np.zeros(9600)]
+    assert fsk.receive(sim.channel(x, snr_db=10, freq_hz=-10.0, seed=1), "75N85").data == MSG

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Explicit unlinked broadcast workflow; never a connected application message."""
+from . import chat_help
 from ..kestrel.broadcast import encode_ui
 from ..kestrel.ui import UIFrame
 from ..kestrel.tx.ui import packetize
@@ -21,12 +22,8 @@ class BroadcastClient:
         self.waiting = None
 
     def help(self):
-        self.session.say('/all cf selects the calling frequency; /all slot N selects a slot without transmitting; '
-                         '/all TEXT broadcasts there, waiting for a clear channel if it is busy; '
-                         '/all force [TEXT] sends now; /all status shows state; '
-                         '/all off returns to CF; /all clear acknowledges possibly outstanding frames. '
-                         'Unlinked, no reception acknowledgement; /stop stops waiting; '
-                         'the host may still key this frame.')
+        for line in chat_help.explain('all'):
+            self.session.say(line)
 
     def status(self):
         place = ('no slot selected' if self.selected is None else
@@ -168,6 +165,7 @@ class BroadcastClient:
             raise HostError('Select a channel first with /all cf or /all slot N; no broadcast sent')
         if not text.isprintable():
             raise ValueError('Broadcast text must be one printable line')
+        c.check_broadcast(text)
         if not force and (c.busy is True or self.waiting is not None):
             replaced = self.waiting is not None
             self.waiting = text
@@ -247,7 +245,7 @@ class BroadcastClient:
         packetize(frame)
         if c.broadcast_submit is None and c.kiss_socket is None and c._kiss_connect is None:
             from .vchat import HostError
-            raise HostError('the host has no KISS port; enable KISS in Kestrel')
+            raise HostError('the VARA host has no KISS port; for Kestrel, set kiss_port under [protocols.vara] in station.toml')
         self.active, self.cancelled, self.result = True, False, None
         self.outcome = None
         self.phase = 'preparing KISS write; nothing written'
@@ -330,6 +328,9 @@ class BroadcastClient:
             # acknowledged it while the wait was active.
             self.possibly_outstanding = max(0, self.possibly_outstanding - 1)
             s.semantic('broadcast_sent')
+            if (keyed := c.keying()) is not None:
+                what = 'broadcast' if frame.destination == 'ALL' else f'message to {frame.destination}'
+                s.say(f'TX {what} ({keyed[0]}, {keyed[1]:.1f} s)')
             self.outcome = 'complete'
             self.result = 'a host transmission matching this frame followed'
             s.say('Broadcast: ' + self.result + '; remote reception is unconfirmed')

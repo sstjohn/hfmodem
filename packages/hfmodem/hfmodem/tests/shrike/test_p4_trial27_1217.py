@@ -4,7 +4,6 @@
 opens no trial (row 10, S2 37.460-44.960)."""
 from functools import cache
 import json
-from pathlib import Path
 
 import pytest
 
@@ -88,7 +87,7 @@ def test_s2_63_to_86_trial_rejection_retains_c1_and_exact_source_prefixes(partia
     next_packet = respond(turn, 'X27', 85.8817, partial)
     check_cut(next_packet, 3, 2, S2[69:138], 86.210)
     assert next_packet.status == 0x62 and queue.tx_acked_bytes == 210
-    # The independent byte oracle must not count X74.632 as a take either.
+    # The independent byte reference must not count X74.632 as a take either.
     from hfmodem.tests.shrike.ledger import Packet, Word, committed
     packets = [Packet.proposal(p) for p in turn._emissions.values()]
     words = [Word(r.observation.stream_sample, r.observation.word, r.responds_to)

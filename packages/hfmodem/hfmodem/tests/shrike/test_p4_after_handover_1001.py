@@ -87,87 +87,60 @@ def test_held_seed_repeats_v13_with_header_b_without_spending_data_refusals():
 
 @pytest.mark.parametrize('arm', ['2028', '2011'])
 @pytest.mark.parametrize('continuation', ['held', 'changed', 'silent'])
-def test_exhausted_word_yield_ladder_sends_close(arm, continuation):
-    """Extend the recorded yield with a held V27 through the walk and thirty v53s."""
+def test_untaken_word_yield_ladder_keeps_its_last_rung(arm, continuation):
+    """Extend the recorded yield with a held V27 through the walk and past thirty v53s."""
     m, a = yielded(arm)
     first = m.keyed()
     assert first.kind == Kind.SHORT and first.value == 13
-    # Each repeat takes the other header (12-11 K4MSU 04:26Z v38 at 11.308, 12.558).
-    # Policy: thirty copies, bounded by k0078b 1605.36 V27 x30;
-    # four-cycle hand-back retains the onair-1001-2104 legacy hold.
-    walk = [(13, 'B'), (49, 'A'), (49, 'B'), (53, 'A')] + [(53, 'BA'[i % 2]) for i in range(29)]
-    for n in range(1, len(walk)+2):
+    # Rows 3/46: each untaken rung goes A then B, and the last one keeps its
+    # slot. A copy count closes no link whose peer still decodes (N5TW
+    # 12-16 21:17Z; rows 47-51).
+    walk = [(13, 'B'), (49, 'A'), (49, 'B'), (53, 'A')] + [(53, 'BA'[i % 2]) for i in range(32)]
+    for n, rung in enumerate(walk, 1):
         at = m.last.stream_sample+round(.93*FS)
         reg = word('V27', at, responds_to=m.last.stream_sample)
         # The receiver marks V27 unexpected while v13 requires X27.
         m.observe(replace(reg, observation=replace(reg.observation, unexpected=True)),
                   now=at+round(.24*FS))
         m.silence(m.last.stream_sample+60000-m.lead)
-        proposal = m.decide(m.last.stream_sample+60000-m.lead)
-        assert proposal is not None
+        assert m.decide(m.last.stream_sample+60000-m.lead) is not None
         short = m.keyed()
-        if n <= len(walk):
-            assert (short.kind, short.value, short.header, short.stream_sample) == (
-                Kind.SHORT, *walk[n-1], first.stream_sample+n*60000)
+        assert (short.kind, short.value, short.header, short.stream_sample) == (
+            Kind.SHORT, *rung, first.stream_sample+n*60000)
         assert not m._data_refusals
-    close = short
-    assert (close.kind, close.status, close.payload, close.stream_sample) == (
-        Kind.BODY, 0x20, b'', first.stream_sample+(len(walk)+1)*60000)
-    assert m.state == State.ISS_CLOSE
-    assert bytes(a._outbuf) == BLOCK and not m.outbox.inflight
 
     if continuation == 'silent':
-        for n in range(1, 4):
-            m.silence(m.last.stream_sample+60000-m.lead)
-            short = m.keyed()
-            assert (short.kind, short.value, short.stream_sample) == (
-                Kind.SHORT, 37, close.stream_sample+n*60000)
         m.silence(m.last.stream_sample+60000-m.lead)
-        assert m.reason == 'close silence'
+        after = m.keyed()
     else:
-        short = answered(m, 'V27' if continuation == 'held' else 'X27')
-        assert (short.kind, short.value, short.stream_sample) == (
-            Kind.SHORT, 37, close.stream_sample+60000)
-        if continuation == 'held':
-            for _ in range(7):
-                short = answered(m, 'V27')
-                assert short.kind == Kind.SHORT and short.value == 37
-            assert answered(m, 'V27') is None
-            assert m.reason == 'close refused'
-        else:
-            assert answered(m, 'V27') is None
-            assert m.reason == 'close acknowledged'
-    assert m.state == State.DOWN
+        after = answered(m, 'V27' if continuation == 'held' else 'X27')
+    if continuation == 'changed':
+        # Row 1: a plain word takes the announcer itself, so the chirp is
+        # announced again one counter on (KB2PCN-8 12-19 14:50Z).
+        assert (after.kind, after.value, after.header) == (Kind.SHORT, 52, 'A')
+    else:
+        assert (after.kind, after.value, after.header) == (Kind.SHORT, 53, 'B')
     assert bytes(a._outbuf) == BLOCK and not m.outbox.inflight
+    assert m.close_context is None and m.reason is None and a.tx_acked_bytes == 0
 
 
 # The U27 that took v53 heard again leaves the chirp unread (mon 4005.717).
+# The chirp is the lowest form: Z27 holds it too (WS8EOC-80 12-16 05:24Z).
 @pytest.mark.parametrize('names', [('Z27', 'Z27'), ('U27', 'Z27'),
                                  ('Z27', 'U27'), ('U27', 'U27')])
-def test_word_yield_returns_to_ladder_once_and_only_for_two_z27(names):
+def test_word_yield_chirp_repeats_whatever_refuses_it(names):
     m, a = yielded()
     m.keyed()
     answered(m, 'X27')
     answered(m, 'U27')
     chirp = answered(m, 'U27')
     assert chirp.kind == Kind.CHIRP and chirp.status == 0x60
-    assert answered(m, names[0]).payload == chirp.payload
-    result = answered(m, names[1])
-    if names == ('Z27', 'Z27'):
-        assert result.kind == Kind.SHORT and result.value == 13
-        assert answered(m, 'X27').value == 49
-        assert answered(m, 'U27').value == 53
-        retry = answered(m, 'U27')
-        assert (retry.kind, retry.status, retry.payload) == (chirp.kind, chirp.status, chirp.payload)
-        answered(m, 'Z27')
-        result = answered(m, 'Z27')
-        assert result.status == 0x20 and result.state == State.ISS_CLOSE
-        assert bytes(a._outbuf) == BLOCK
-    else:
-        # Only Z27 refuses a chirp; any other word repeats it.
-        assert (result.kind, result.payload, result.repeat) == (Kind.CHIRP, chirp.payload, True)
+    for name in names:
+        result = answered(m, name)
+        assert (result.kind, result.status, result.payload, result.repeat) == (
+            Kind.CHIRP, chirp.status, chirp.payload, True)
         assert result.state == State.ISS_DATA and m.outbox.inflight == chirp.payload
-    assert m.counter == 0
+    assert m.counter == 0 and m.close_context is None
 
 
 @pytest.mark.parametrize('arm,last_word,request_at,held', [

@@ -171,7 +171,8 @@ def test_1123_replay_keys_the_flown_words_until_c1_repeats_then_every_slot():
     """Rule 3 / WS8EOC-80 12-17 14:14:47Z: the repeated c1 retains
     its taking V27, as the flight keyed at 29.435 and 31.935. Slots the
     flight left unkeyed key the register: V27 to the unread opening body
-    (w0913 493.5), X27 and V27 to unread normals (k0049 1650-1654)."""
+    (w0913 493.5). The first unread normal holds X27 and the second draws
+    Z27 (row 42)."""
     result = replay_1123()
     original = json.loads((CAPTURES / 'onair-1003-1123' / 'p4-probe.json').read_text())
     emissions = support.prerender(result['emissions'], 'off')
@@ -192,7 +193,7 @@ def test_1123_replay_keys_the_flown_words_until_c1_repeats_then_every_slot():
                for k, e in enumerate(answers[11:]))
     assert len(answers) == 14
     assert [e['word'] for e in answers] == [
-        'V27', 'V27', 'V27', 'X27', 'X27', 'X27', 'V27', 'V27', 'V27', 'X27'] + ['U27']*4
+        'V27', 'V27', 'V27', 'X27', 'X27', 'Z27', 'X27', 'X27', 'X27', 'V27'] + ['U27']*4
 
 
 def test_1123_headerless_v59_cannot_reacquire_inside_the_announced_long():

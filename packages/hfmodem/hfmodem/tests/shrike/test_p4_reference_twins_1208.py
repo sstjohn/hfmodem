@@ -265,20 +265,21 @@ UNREAD = dict(status=None)
 # body's 31 and the c3 long's first are stand-ins, as are the bytes queued
 # behind its second turn's first long.
 CALLER_FIRST = field('k0003', 1460.937) + b'?' * 38 + field('k0003', 1468.437).rstrip(FILL)
-CALLER_SECOND = field('k0003', 1491.487) + b'?' * 69
+CALLER_SECOND = field('k0003', 1491.487) + b'?' * 200
 GREETING = field('s1-1002', 89.5989) + field('s1-1002', 95.849).rstrip(FILL)
 
+# Where data follows the tape's empty request, its bytes are queued just behind it.
 SCENARIOS = {
     # k0003 1456.911-1491.6, the caller: N9VC's SID, offer and grant, our SID
     # and proposal, N9VC's FS, its idle turn, then our second turn.
     'caller': dict(name='k0003', us='C', start=1456.911, end=1491.6, aligned=1469.,
-                   holding={1456.911: CALLER_FIRST, 1486.: CALLER_SECOND},
+                   holding={1459.3: CALLER_FIRST, 1486.: CALLER_SECOND},
                    stock_counters=(1472.786,)),
     # k0003 1468.437-1491.3, N9VC: the caller's last long, our FS turn, our
     # idle turn. The caller's body at 1472.786 has no CRC on the tape; it sits
     # where N9VC's own idle-body grants do (1460.011, 1481.811, 1534.261).
     'n9vc': dict(name='k0003', us='N', start=1468.437, end=1491.3, aligned=1477.6,
-                 holding=b'FS YY\r', assume={1472.786: IDLE_BODY},
+                 holding={1472.1: b'FS YY\r'}, assume={1472.786: IDLE_BODY},
                  stock_counters=(1481.811,)),
     'n9vc-idle': dict(name='k0003', us='N', start=1480.887, end=1491.3),
     'n9vc-idle-late-bytes': dict(name='k0003', us='N', start=1480.887, end=1491.3,
@@ -286,13 +287,15 @@ SCENARIOS = {
     # Rows 18/20 retain the announced idle ending; no stock tape fixes
     # the application enqueue time of these late FF bytes.
     'n9vc-late-bytes': dict(name='k0003', us='N', start=1468.437, end=1491.3,
-                            holding={1468.437: b'FS YY\r', 1484.5: b'FF\r'},
+                            holding={1472.1: b'FS YY\r', 1484.5: b'FF\r'},
                             assume={1472.786: IDLE_BODY}, stock_counters=(1481.811,)),
     'caller-close': dict(name='k0003', us='C', start=1527.411, end=1541.5),
-    's2-a': dict(name='s2-1128', us='A', start=108.38, end=122.6, aligned=116., holding=b'FQ\r'),
+    's2-a': dict(name='s2-1128', us='A', start=108.38, end=122.6, aligned=116.,
+                 holding={112.1: b'FQ\r'}),
     # A's word at 108.020 is seen but not named, 30 ms early by envelope; B's
     # long follows it as A's own long follows U27 at 115.233.
-    's2-b': dict(name='s2-1128', us='B', start=101.21, end=119.1, aligned=108.6, holding=b'FF\r',
+    's2-b': dict(name='s2-1128', us='B', start=101.21, end=119.1, aligned=108.6,
+                 holding={104.9: b'FF\r'},
                  assume={108.02: dict(word='U27', t=108.053)}),
     # A's normal short at 6.840 has no CRC; it ends A's 12, 11, 10, 9 run as
     # N9VC's 0x40 idle normal ends its own (k0003 1488.061).
@@ -419,6 +422,8 @@ def test_no_slot_is_refused_for_the_senders_next_packet(scenario, arm):
     ('s2-a', 108.38), ('s2-b', 101.21)])
 @flown
 def test_an_offer_draws_y27_and_an_idle_body_in_the_answer_slot(scenario, offer, arm):
+    # The caller's own body at k0003 1488.986 carries 31 bytes; ours is empty
+    # and its bytes wait for the grant.
     long = on_tape(scenario, offer, peer=True).kind == 'long'
     got = reply(play(scenario, arm), offer, long=long)
     assert got is not None and (got.kind, got.status, got.text) == ('body', 0x40, b''), f'keyed {got}'
@@ -457,9 +462,6 @@ def test_the_body_grant_before_the_close_draws_the_tapes_body():
     assert got is not None and got.kind == 'body', f'keyed {got}'
 
 
-@departs('our second turn opens 13, 60 and a long c2 as every other taped turn does; the caller '
-         'keyed v61 and a long c1 (k0003 1490.237, 1491.487), and what chooses 61 over 13, 60 '
-         'is undetermined')
 def test_the_callers_second_turn_opens_with_v61_and_a_c1_long():
     keys = play('caller')
     short, long = (slot(keys, t) for t in (1490.237, 1491.487))

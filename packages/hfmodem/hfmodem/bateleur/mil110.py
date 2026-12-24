@@ -9,7 +9,7 @@ unchanged, with 110A's own text consulted where the two differ (below).
 A transmission is a preamble — three 0.2 s segments, or twenty-four ahead of
 the long interleaver — and then frames of data symbols followed by known probe
 symbols, all randomised by the 160-symbol data sequence, until the message,
-its end-of-message pattern and the coder flush have filled a whole number of
+its end-of-message pattern and the 144 flush bits have filled a whole number of
 interleaver blocks. The preamble names the rate and interleave (D1, D2) and
 counts down to the data (C1-C3). At 75 bit/s there are no probes: each coded
 dibit is sent as one of four 32-symbol Walsh sets.
@@ -27,7 +27,7 @@ known mode and count would settle it.
 
 Message bits are the bytes least-significant bit first by default, the order an
 asynchronous serial port puts them on the wire; the standard carries a bit
-stream and says nothing about bytes. The two probe periods before each
+stream and says nothing about bytes. The last two probe periods of every
 interleaver block carry D1 and D2 (5.3.2.3.7.1.2); this receiver decides them
 as BPSK rather than training on them, so it does not depend on their content.
 """
@@ -120,22 +120,15 @@ def _granule(mode: Mode110) -> tuple[int, int]:
     return info, info * step // per_frame
 
 
-def _flush(mode: Mode110) -> int:
-    """5.3.2.3.2: 144 coder-flush zeros, and then whatever completes the
-    block; with no interleaver, only the 144 (none when there is no coder)."""
-    return FLUSH110_BITS if mode.coded else 0
-
-
 def _padded_bits(mode: Mode110, n_bits: int) -> int:
     info, _ = _granule(mode)
-    n = n_bits + len(EOM110_BITS) + _flush(mode)
+    n = n_bits + len(EOM110_BITS) + FLUSH110_BITS
     return n + (-n) % info
 
 
 def data_symbol_count(mode: Mode110, n_bytes: int) -> int:
     """How many symbols ``data_symbols`` makes of an ``n_bytes`` message."""
     return _symbols_for_bits(mode, 8 * n_bytes)
-
 
 
 def symbol_count(mode: Mode110, n_bytes: int) -> int:
@@ -150,7 +143,7 @@ def _symbols_for_bits(mode: Mode110, n_bits: int) -> int:
 
 def _probe(mode: Mode110, frame: int) -> np.ndarray:
     """Pre-randomiser probe symbols of data frame ``frame``: zeros, but D1
-    and D2 in the two probes before each new block (5.3.2.3.7.1.2)."""
+    and D2 in the last two probes of a block (5.3.2.3.7.1.2)."""
     fpb = mode.frames_per_block
     at = frame % fpb
     p = np.zeros(mode.known, dtype=np.int64)
@@ -195,8 +188,7 @@ def data_symbols(mode: Mode110, data: bytes, order: str = "lsb") -> np.ndarray:
         nb = mode.bits_per_symbol
         vals = chan.reshape(-1, nb) @ (1 << np.arange(nb - 1, -1, -1))
         unknown = np.asarray(gray110(nb))[vals].reshape(-1, mode.unknown)
-        sym = np.concatenate([np.concatenate([u, _probe(mode, f)
-                              if f < len(unknown) - 2 else np.zeros(mode.known, dtype=int)])
+        sym = np.concatenate([np.concatenate([u, _probe(mode, f)])
                               for f, u in enumerate(unknown)])
     return (sym + np.resize(_SCR, sym.size)) % 8
 

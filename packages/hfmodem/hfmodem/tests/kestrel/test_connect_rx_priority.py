@@ -92,7 +92,7 @@ def test_deferred_retry_resumes_after_reception_ends_with_same_budget(monkeypatc
 
 def test_stream_tx_does_not_feed_its_old_snapshot_back_to_the_gate(monkeypatch):
     io = _transport(monkeypatch)
-    monkeypatch.setattr(kc, "play_drained", lambda *a: None)
+    monkeypatch.setattr(kc, "play_drained", lambda *a, **kw: None)
     _record(io, np.ones(48000) * .1)
     scans = []
     monkeypatch.setattr(io._seg, "push", lambda x: scans.append(x) or [])

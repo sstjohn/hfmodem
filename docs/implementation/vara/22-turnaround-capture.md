@@ -9,7 +9,7 @@ If the decay has not reached the threshold when playback returns, the detector
 falls back to the capture callback boundary. Both cases can discard recoverable
 receive samples and make the hold calculation sleep longer than intended.
 
-The detector now first looks for a sustained relative drop in the first
+The detector first looks for a sustained relative drop in the first
 difference of the monitored samples. This rejects DC settling without depending
 on the monitor's absolute gain. It requires 12 ms of live audio followed by at
 least 8 ms at least 20 dB below the recent monitor level. The earliest possible

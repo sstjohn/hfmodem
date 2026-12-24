@@ -141,10 +141,10 @@ def rate_fit(points: Sequence[tuple[float, int]], fs: int) -> tuple[float, float
     and not the instant Python reached the callback.
 
     THE SIGMA IS THE SLOPE'S STANDARD ERROR, in the same ppm as the figure it
-    qualifies, and it falls as the baseline grows. It used to be the residual
-    scatter over the rate — a spread in microseconds printed as a ppm, and tight
-    on a short stream for a reason that had nothing to do with how well the rate
-    was known. It is also the whole of the baseline rule: a fixed "under 30 s,
+    qualifies, and it falls as the baseline grows. Residual scatter over the rate
+    would be a spread in microseconds printed as a ppm, and tight on a short
+    stream for a reason that has nothing to do with how well the rate is known.
+    It is also the whole of the baseline rule: a fixed "under 30 s,
     refuse" was one copy's answer and the other's was to print a short fit's ppm
     with a confidence it had not earned, and neither is needed once the error bar
     is honest. `preflight`'s stream is a dozen seconds by the time it asks, and
@@ -238,13 +238,12 @@ def host_report() -> str:
 
 def clock_report(*, samples: int, lost: int, xruns: int, underruns: int,
                  points: Sequence[tuple[float, int]], blocksize: int,
-                 fs: int = CARD_RATE_HZ, breaks: int = 0) -> str:
+                 fs: int = CARD_RATE_HZ, breaks: int = 0, delivery: bool = False) -> str:
     """The line every capture path prints about its own timebase.
 
     One wording, because `tools/clock_shortfall.py` parses it out of every log on
     the record to rank the sessions by milliseconds of missing air. A front end
-    that prints its own phrasing is a front end the ranking cannot see, and until
-    this was shared no VARA recording on the record carried the line at all.
+    that prints its own phrasing is a front end the ranking cannot see.
 
     `xruns` is the driver's opinion and it is not enough: the loss named here is
     the one PortAudio does not flag, so the line has to carry it or `0 xruns`
@@ -262,6 +261,14 @@ def clock_report(*, samples: int, lost: int, xruns: int, underruns: int,
     within 16), and no stretch is where the shortfall is measured.
     """
     ppm, sigma = rate_fit(points, fs)
+    if delivery:
+        fit = (f'{ppm:+.2f} ppm delivery shortfall fit (fit sigma {sigma:.2f})'
+               if np.isfinite(ppm) else 'too short to fit delivery shortfall')
+        fraction = samples / (samples + lost) if samples + lost else 1.
+        return (f'capture delivery: {samples} samples ({samples / fs:.1f} s), '
+                f'{xruns} xruns, {underruns} TX underruns, {fit}; '
+                f'{lost} missing samples ({lost / fs:.3f} s), delivered fraction {fraction:.2%}; '
+                'the fit includes delivery gaps, not a measured codec clock error')
     got = (f"{ppm:+.2f} ppm vs the system clock (fit sigma {sigma:.2f})"
            if ppm == ppm else "too short to measure the clock (a slope needs "
            "three points across a nonzero baseline)")

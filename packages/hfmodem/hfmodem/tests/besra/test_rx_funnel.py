@@ -61,6 +61,8 @@ _MEASURED = (479, 46, 6263, 5)
 class _Sink:
     """Stands in for the modem: takes decoded frames and host STATUS lines."""
 
+    burst = False
+
     def __init__(self):
         self.audio_out = None
         self.frames: list = []

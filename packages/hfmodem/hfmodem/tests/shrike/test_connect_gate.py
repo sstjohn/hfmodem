@@ -62,7 +62,7 @@ ANSWERS = ((5, 98), (13, 100), (25, 99))
 SEARCHED = 13
 
 
-#: `--call-hush 4,6`, the cadence every arm flew until 2026-09-23.
+#: `--call-hush 4,6`.
 CALLS, HUSH = 4, 6
 
 

@@ -650,7 +650,8 @@ def fetch_gateways(mode: str = "VARA") -> str:
 
     opener = urllib.request.build_opener(
         urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-    opener.addheaders = [("User-Agent", "kestrel-field-capture")]
+    from hfmodem import __version__
+    opener.addheaders = [("User-Agent", f"hfmodem/{__version__}")]
 
     def viewstate(html: str) -> dict:
         fields = {}

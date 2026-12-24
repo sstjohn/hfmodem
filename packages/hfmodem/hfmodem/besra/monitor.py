@@ -229,7 +229,7 @@ def _live(demod: Demodulator, device, record: Path) -> None:
     # A window ends however it ends — Ctrl-C, `timeout`, a session teardown. The
     # sidecar is written on close, and a capture without one cannot be shown to
     # have been un-railed, which is the only reason to keep the level record at
-    # all. Measured: SIGTERM used to take the audio and drop the sidecar.
+    # all. SIGTERM therefore ends the capture the way Ctrl-C does.
     signal.signal(signal.SIGTERM, _interrupt)
     try:
         with radio.capture_stream(device, mon.push):

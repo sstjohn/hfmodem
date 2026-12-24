@@ -3,7 +3,6 @@
 """Shared profile/channel service admission and persisted route lookup."""
 from dataclasses import dataclass
 
-
 @dataclass(frozen=True)
 class Readiness:
     allowed: bool

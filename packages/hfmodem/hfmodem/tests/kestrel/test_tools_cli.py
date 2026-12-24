@@ -37,7 +37,7 @@ _TOOLS = _ROOT / "tools"
 pytestmark = pytest.mark.skipif(not _TOOLS.is_dir(),
                                 reason="tools/ not present (installed-wheel run)")
 
-_SKIP = {"channel_busy.py", "conftest.py", "rig_client.py"}   # modules, not CLIs
+_SKIP = {"channel_busy.py", "conftest.py", "p4_decode_stages.py", "rig_client.py"}   # modules, not CLIs
 
 
 def _clis() -> list[Path]:
@@ -73,8 +73,8 @@ def test_the_connect_tool_unkeys_on_termination_signals(monkeypatch):
     """SIGTERM, SIGHUP and SIGINT must each reach the rig's shutdown before the
     process exits: every other unkey hangs off a `finally`, and a `finally`
     runs when Python unwinds, not when the process is killed. A session that
-    was holding the key when it was stopped from outside kept transmitting on
-    2026-08-04 until the operator cut power — and timeout(1), a supervisor and
+    is holding the key when it is stopped from outside would keep transmitting —
+    and timeout(1), a supervisor and
     a dropped terminal are exactly the ordinary ways an unattended run stops."""
     import signal
     import types

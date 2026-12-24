@@ -8,6 +8,10 @@ LEAST_INTERVAL_MINUTES = 5
 DEFAULT_DWELL_MINUTES = 15
 HISTORY_S = 7 * 86400
 USAGE = '/beacon hop [auto] BANDS [every MINUTES], bands named once'
+#: A last number up to this, without `m`, is minutes: 15 is an interval, 15m a band.
+LONGEST_BARE_MINUTES = 15
+#: The HF amateur bands and 6 m, in metres.
+BANDS = (160, 80, 60, 40, 30, 20, 17, 15, 12, 10, 6)
 
 
 def band_number(word):
@@ -19,8 +23,9 @@ def band_number(word):
 def hop_words(words, usage, protocols=None):
     """`[auto] BANDS [PROTOCOL] [every N]` as (auto, bands, protocol, minutes).
 
-    Bands are spelled `80`, `80m`, `80 m` or `80,40`, each named once. A word
-    that fits nowhere is named back to the operator."""
+    Bands are spelled `80`, `80m`, `80 m` or `80,40`, each named once. A last
+    number of 15 or less, or one that is no band, is the minutes unless it has
+    an `m`. A word that fits nowhere is named back to the operator."""
     words = [w for word in words for w in word.split(',') if w]
     auto, bands, protocol, minutes = False, [], None, None
     for at, word in enumerate(words):
@@ -43,6 +48,10 @@ def hop_words(words, usage, protocols=None):
             pass
         else:
             raise ValueError(f"didn't understand {word!r} in /beacon hop; use {usage}")
+    numbers = [w for w in words if w.lower() == 'm' or band_number(w) is not None]
+    if (minutes is None and (auto or len(bands) > 1) and numbers and numbers[-1].isdigit()
+            and (bands[-1] <= LONGEST_BARE_MINUTES or bands[-1] not in BANDS)):
+        minutes = bands.pop()
     return auto, bands, protocol, minutes
 
 
@@ -72,8 +81,6 @@ class BeaconHop:
 
     def configure(self, words):
         auto, bands, _, minutes = hop_words(words, USAGE)
-        if minutes is None and bands and bands[-1] not in self.channels:
-            minutes = bands.pop()
         if minutes is None:
             minutes = max(DEFAULT_DWELL_MINUTES, self.min_minutes)
         bands = tuple(bands) or (self.channels if auto else ())

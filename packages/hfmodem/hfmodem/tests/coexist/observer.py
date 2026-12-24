@@ -523,7 +523,9 @@ class MacOSObserver(_PollingObserver):
         participants = macos_participants(self.run, self.runner)
         descriptors = {}
         if participants:
-            result = self.runner(['lsof', '-nP', '-o', '-a', '-p',
+            # -b leaves out volume checks that change nothing it reports here and
+            # can take it longer than the time allowed.
+            result = self.runner(['lsof', '-b', '-w', '-nP', '-o', '-a', '-p',
                                   ','.join(map(str, sorted(participants))), '-FpcfDino'],
                                  capture_output=True, text=True, timeout=5)
             if result.returncode not in (0, 1) or result.stderr.strip():

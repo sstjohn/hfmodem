@@ -21,8 +21,7 @@ connect_timeout_s = 90
 max_session_s = 900        # hard cap on one session, campaigns included
 on_plain_peer = "disconnect"
 
-# One process fronts both sabir stations. python3 here is a placeholder for the
-# interpreter hfmodem is installed into; add `cwd` if your modem needs one.
+# One process fronts both sabir stations. Add `cwd` if your modem needs one.
 [spawn_group.sabir-pair]
 # @python uses the interpreter running creance (including its virtualenv).
 spawn = ["@python", "-m", "hfmodem.sabir.host.run_server", "--ports", "8320", "8330",

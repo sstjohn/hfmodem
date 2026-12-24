@@ -148,7 +148,6 @@ def test_recorded_seed_can_recover_again_only_after_data_progress(progress):
 def test_0058_empty_hold_offers_once_and_seed_never_confirms_handback(counter):
     m, a = offer_from_0058(counter)
     deadline = m._hold_until
-    close = None
     for seconds in (46.596, 47.846, 49.096):
         obs = recorded_word('0930-0058', seconds)
         # Translate this real seed to the answer slot of our proposed packet.
@@ -156,16 +155,15 @@ def test_0058_empty_hold_offers_once_and_seed_never_confirms_handback(counter):
         m.observe(RegisteredObservation(obs, Registered.NEW, responds_to=m.last.stream_sample),
                   now=obs.stream_sample + round(.30 * FS))
         p = m.decide(obs.stream_sample + round(.30 * FS))
-        if p.state == State.ISS_CLOSE:
-            close = p
-            break
         assert (p.kind, p.status, p.payload, p.state) == (Kind.NORMAL, 0, b'', State.ISS_HOLD)
         m.keyed()
-        assert m.counter == 0 and a._buffer_raw == 0 and m._hold_until == deadline
-    close = close or m.decide(deadline)
-    assert (close.kind, close.status, close.state) == (Kind.BODY, 0x20, State.ISS_CLOSE)
-    assert close.stream_sample <= deadline
-    assert m.counter == 0 and a._buffer_raw == 0
+        assert m.counter == 0 and a._buffer_raw == 0
+    # Row 18: an empty turn is held while the application is live; no stock
+    # tape closes it on a cycle count (N5TW 12-16 21:20Z).
+    held = m.decide(deadline)
+    assert (held.kind, held.status, held.payload, held.state) == (
+        Kind.NORMAL, 0, b'', State.ISS_HOLD)
+    assert m.close_context is None and m.counter == 0 and a._buffer_raw == 0
 
 
 def test_k0003_checked_empty_reply_yields_and_peer_resumes():
@@ -223,7 +221,9 @@ def test_0058_handback_silence_has_four_copy_budget_and_no_ladder_restart():
     now = m.last.stream_sample + CYCLE - m.lead
     m.silence(now)
     p = m.decide(now)
-    assert p.kind == Kind.BODY and p.status == 0x20 and p.state == State.ISS_CLOSE
+    # Row 18: the spent offer returns to the hold; it closes nothing.
+    assert (p.kind, p.status, p.payload, p.state) == (Kind.NORMAL, 0, b'', State.ISS_HOLD)
+    assert m.close_context is None
 
 
 @pytest.mark.parametrize('keyed', [False, True])
@@ -286,7 +286,7 @@ def test_recorded_0117_x27_offer_acceptance_requires_full_associated_word(case):
 
 
 @pytest.mark.parametrize('provisional', [False, True])
-def test_two_recorded_z27_refusals_close_offer_without_four_copies(provisional):
+def test_two_recorded_z27_refusals_end_the_offer_without_four_copies(provisional):
     m, _ = offer_from_0058()
     for copy in range(2):
         obs = recorded_word('0930-0117', 28.447, 'Z27')
@@ -301,9 +301,12 @@ def test_two_recorded_z27_refusals_close_offer_without_four_copies(provisional):
                                        early, responds_to=m.last.stream_sample), now=now)
         m.silence(now)
         p = m.decide(now)
-        assert p.status == (0x40 if copy == 0 else 0x20)
+        # Row 18: a refused offer returns to the hold; it closes nothing.
+        assert (p.kind, p.status, p.state) == (
+            (Kind.BODY, 0x40, State.ISS_HANDBACK) if copy == 0 else
+            (Kind.NORMAL, 0, State.ISS_HOLD))
         m.keyed()
-    assert m.counter == 0
+    assert m.counter == 0 and m.close_context is None
 
 
 def test_recorded_0058_peer_body_after_repeated_grant_starts_with_x27():
@@ -457,7 +460,8 @@ def test_recorded_2118_full_driver_keys_seed_fallback_without_deadline_refusal()
               and e['kind'] == Kind.BODY and e.get('state') == State.ISS_HANDBACK]
     closes = [e for e in events if e['event'] == 'Keyed'
               and e['kind'] == Kind.BODY and e.get('status') == 0x20]
-    assert offers and closes and closes[0]['at'] <= offers[0]['at']+4*CYCLE
+    # Row 18: the spent offer returns to the hold; it closes nothing.
+    assert offers and not closes
     assert not any(e['event'] == 'Refused' and e.get('reason') == 'deadline' for e in events)
     assert len([e for e in events if e['event'] == 'handback-offer']) == 1
     assert len([e for e in events if e['event'] == 'handback-seed']) == 1
@@ -491,9 +495,13 @@ def test_expired_speculative_seeds_keep_four_offer_copy_budget():
         m.observe(RegisteredObservation(early.observation, Registered.EXPIRED,
                                        early.observation, idle.stream_sample,
                                        responds_to=offer.stream_sample), now=idle.stream_sample)
-        assert m._next.status == (0x40 if copy < 3 else 0x20)
-        assert m._hold_until == deadline
+        # Row 18: the spent offer returns to the hold; it closes nothing.
+        assert (m._next.kind, m._next.status) == (
+            (Kind.BODY, 0x40) if copy < 3 else (Kind.NORMAL, 0))
+        if copy < 3:
+            assert m._hold_until == deadline
         m.keyed()
+    assert m.close_context is None
     assert len([e for e in m.link_events if e['event'] == 'handback-offer']) == 1
 
 

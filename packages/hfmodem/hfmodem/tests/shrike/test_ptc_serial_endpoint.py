@@ -385,6 +385,6 @@ def test_named_endpoint_cannot_also_open_a_serial_device(tmp_path, monkeypatch):
     with monkeypatch.context() as scope:
         scope.setattr(os, 'open', lambda *a, **kw: pytest.fail('serial device opened'))
         with pytest.raises(ValueError, match='cannot also open'):
-            endpoint.open('/dev/not-a-device')
+            endpoint.open(str(tmp_path / 'device'))
     assert endpoint.closed and endpoint._replica is None
     assert not (tmp_path / 'ptc').is_symlink()

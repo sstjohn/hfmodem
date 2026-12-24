@@ -331,8 +331,7 @@ def test_the_turn_is_not_taken_anywhere_inside_the_peers_delivery(setting):
 @pytest.mark.parametrize("setting", VA.OVER_CONTINUE_ANSWERS)
 def test_the_ask_goes_out_in_the_peers_own_cadence(setting, monkeypatch):
     """Where the deferred ask ends up: the peer's idle burst opens the only gap
-    wide enough for a 1.37 s frame. Until 2026-09-29 the acknowledgement went
-    again first; a caller asks at the first idle instead and never re-keys
+    wide enough for a 1.37 s frame. A caller asks at the first idle instead and never re-keys
     it."""
     # Freshness is aged by wall time spent decoding; a loaded host must not change the answer.
     monkeypatch.setattr(VA, "time", SimpleNamespace(monotonic=lambda: 1000.0))

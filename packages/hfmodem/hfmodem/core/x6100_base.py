@@ -289,7 +289,8 @@ class GuardLink:
             try:
                 self.heartbeat()
             except OSError as exc:
-                self.failure = exc
+                if not self._stop.is_set():     # a beat that `close` cut off is not a lost link
+                    self.failure = exc
                 return
 
     def heartbeat(self) -> None:

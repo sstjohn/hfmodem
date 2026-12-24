@@ -2,7 +2,8 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # PACTOR-4 mail arms
 
-Beta; P4 mail has been sent and received through SCS gateways. [Support and limits](STATUS.md#pactor-4).
+Beta; P4 mail has been sent and received through SCS gateways.
+[Support](STATUS.md#pactor-4) and [limits](STATUS.md#limits).
 
 The console owns the single mail preset:
 
@@ -19,25 +20,24 @@ hfmodem console pactor fly CALL --band 40 --sense --robust --p4-mail --dry-run
 
 The robust preset selects `--after-robust p4-robust` and opening values `6,9,8`
 instead of `7,38`. Conflicting P2/P3 bridge options are refused before devices
-open. Ordinary-call fallback retains P4 entry. These corrected defaults are
-**not yet flown** as of December 5, 2026.
+open. Ordinary-call fallback retains P4 entry.
 
-The ordinary preset resolves to status bits45=2, stall budget
-12 then opening shorts, `--p4-opening 7,38`, entry timeout 20 s, link timeout
-480 s, hold 16 cycles, answers 0.925 s after a short packet's onset and
+The ordinary preset resolves to status bits45=2, `--p4-opening 7,38`, entry
+timeout 20 s, hold 16 cycles, answers 0.925 s after a short packet's onset and
 3.425 s after a long's, and the stock turn request.
 Data goes as SL3 robust longs after the v13/v60 ladder (`--p4-data long`,
 `--p4-long-level 3`); arms `chain-a` and `chain-b` send body data
-instead. It selects p4-bench, long cycles, QRM guard off and the mail client
-with delivery upload. Explicit console values and later `--modem-arg` values
+instead. It selects p4-bench, long cycles, QRM guard off and the mail client,
+which fetches waiting mail and uploads only what `--send` names. The link has
+no fixed time limit unless `--p4-link-timeout` sets one; it closes after 16
+cycles without a decode. Explicit console values and later `--modem-arg` values
 win. The preset emits no P3 profile settings or P1 hold override.
 
 Answer offsets are air times. Our packets reach the air about 28 ms after
-the modelled key. The preset supplies `--p4-answer-residual-ms 15` unless
+the modelled key. The preset supplies `--p4-answer-residual-ms 30` unless
 the station chain carries its own residual, and the modem keys that much
-earlier for the length of the P4 link: 0.910 s locally after a short packet,
-which the 12-06 VE3KPG and WS8EOC flights decoded in time where 0.900 s did
-not. As the sending station every packet
+earlier for the length of the P4 link: 0.895 s locally after a short packet.
+As the sending station every packet
 keys a whole number of cycles (1.250 s, or 3.750 s after a long or chirp)
 after our own previous packet; the other station's word never moves it. The
 default `--p4-breakin stock` answers every offered turn with Y27 + an idle
@@ -68,7 +68,7 @@ live in one table in `tools/consolelib/pactor.py`:
 
 | Arm | Question / override |
 |---|---|
-| replica | baseline caller sequence; mail delivery unproven |
+| replica | baseline caller sequence |
 | chain-a | does the packet toggle advance at baseline timing? |
 | chain-b | does keying 20 ms earlier advance more packets? |
 | sl2 | does the SL2/v49 pair admit data? |
@@ -88,7 +88,7 @@ latency checks still apply.
 
 The modem has no mail preset. [Opening details](pactor4-entry.md).
 
-## Current behavior and troubleshooting
+## Mail turns and troubleshooting
 
 Greeting recovery at SL7/8 can retain a greeting across shorter retries
 without erasing or duplicating it. Mail waits for a completed greeting and
@@ -97,14 +97,11 @@ remain eligible. Late V27 confirmations count each received word once and use
 the next legal reply slot. A prepared turn request is revoked if its
 supporting evidence changes or mail loses eligibility. Ordinary receive
 replies then resume. Crossing requests retain the current sender's timing
-until a grant transfers the turn. The retained VE3KPG stall is still
-unexplained. [Status](STATUS.md#pactor-4) lists the current limits.
+until a grant transfers the turn.
 
 Inspect late, missed and blocked turn decisions in the transcript. A prepared
 request is not a transmission. Avoid concurrent heavy work during a contact.
-A roughly 400 ms fade that hides a packet head under local TX can still cause
-an early reply; this risk remains unresolved. Measured host-load values do
-not predict timing on another host. Distinguish local timeout from peer close.
+Distinguish local timeout from peer close.
 After an unclosed attempt, wait at least three minutes before recalling the
 same peer. Keep queued or unconfirmed data separate from accepted mail.
 

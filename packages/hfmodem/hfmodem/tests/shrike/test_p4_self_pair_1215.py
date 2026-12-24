@@ -7,11 +7,11 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from hfmodem.shrike import compress, p4robustlongtx, spec
+from hfmodem.shrike import compress, p4robustlongtx, spec, staged_p4
 from hfmodem.shrike import p4frame
 from hfmodem.shrike.arq import State
 from hfmodem.shrike.p4observation import Observation, Registered, RegisteredObservation
-from hfmodem.shrike.p4receiver import Clock, Emission, Expect, P4Receiver, Role
+from hfmodem.shrike.p4receiver import Clock, Emission, Expect, P4Receiver, Role, WORD_SLACK_S
 from hfmodem.shrike.p4turn import Kind, LONG_BYTES, P4Turn, Proposal, State as TurnState
 from hfmodem.shrike.staged_p4 import _Receiver, GatewayTurn, waveform_label
 from hfmodem.shrike.staged_runtime import StagedPactorRuntime, FS
@@ -108,8 +108,8 @@ def test_propagated_word_association_keeps_the_early_guard_and_own_raster(kind, 
     assert turn.next_raster(FS + FS // 2) == FS + round(cycle * FS)
 
 
-@pytest.mark.parametrize('kind,answer', [(Kind.SHORT, .935), (Kind.LONG, 3.403)])
-def test_live_default_response_window_stays_at_35_ms(kind, answer):
+@pytest.mark.parametrize('kind,answer', [(Kind.SHORT, .925), (Kind.LONG, 3.425), (Kind.CHIRP, 3.425)])
+def test_live_window_reads_every_answer_up_to_45_ms_late(kind, answer):
     runtime = StagedPactorRuntime(mycall='N0CALL', level=4)
     runtime.ptc.arq.state = State.CONNECTED
     runtime._enter_p4(True)
@@ -117,12 +117,31 @@ def test_live_default_response_window_stays_at_35_ms(kind, answer):
     receiver = P4Receiver(FS, admitted=True)
     target = Proposal(kind, FS)
     receiver.note_emission(Emission(kind, Role.ISS, FS, .758 if kind == Kind.SHORT else 3.3))
-    at = FS + round((answer + .100) * FS)
-    obs = Observation(Kind.WORD, FS, 0, at, at, .244, 0., .99, word='X27')
-    assert receiver.clock.slack_s == .035
-    assert receiver._response_target(obs) is None
-    turn_answer = .935 if kind == Kind.SHORT else turn.t[kind]
-    assert not turn._in_answer_slot(FS + round((turn_answer + .100) * FS), target)
+    for late, read in ((0., True), (.020, True), (.040, True), (.045, True), (.046, False)):
+        at = FS + round((answer + late) * FS)
+        obs = Observation(Kind.WORD, FS, 0, at, at, .244, 0., .99, word='X27')
+        assert (receiver._response_target(obs) == FS) is read
+        assert (at <= receiver.clock.next_due + round(receiver.clock.slack_s * FS)) is read
+        assert turn._in_answer_slot(at, target) is read
+
+
+@pytest.mark.parametrize('caller', [0, 1], ids=['A', 'B'])
+@pytest.mark.parametrize('roundtrip_ms', [20, 40])
+def test_distant_stations_exchange_both_ways_under_the_live_window(roundtrip_ms, caller, monkeypatch):
+    monkeypatch.setattr(staged_p4, 'RESPONSE_LATE_S', WORD_SLACK_S)
+    pair = connected_pair(caller, delay=roundtrip_ms * FS // 2000, settle_samples=0,
+                          ptt_tail_samples=0, receive_guard_samples=0)
+    other = 1 - caller
+    for side, payload in ((caller, bytes(range(256)) * 6), (other, bytes(reversed(range(256))) * 4),
+                          (caller, b'ok')):
+        for offset in range(0, len(payload), 256):
+            pair.command(side, 'data', payload[offset:offset + 256])
+        pair.until(lambda: all(bytes(pair.received[1-i]) == bytes(pair.sources[i]) for i in (0, 1)))
+    for station in pair.stations:
+        sent = {p.kind for p in station.p4._emissions.values()}
+        assert {Kind.SHORT, Kind.LONG, Kind.WORD, Kind.BODY} <= sent
+    pair.command(caller, 'close')
+    pair.until(lambda: all(s.ptc.arq.state == State.DISCONNECTED for s in pair.stations))
 
 
 @pytest.mark.parametrize('caller', [0, 1], ids=['A', 'B'])
@@ -341,7 +360,7 @@ def test_native_short_and_chirp_rounds_fit_shared_queue(kind, capacity, escaped)
     assert consumed[0] == consumed[1]
 
 
-def test_cold_higher_cache_caps_the_ladder_without_construction(monkeypatch, tmp_path):
+def test_cold_higher_cache_caps_the_ladder_without_construction(monkeypatch, tmp_path, no_packaged_c2):
     from hfmodem.shrike import p4c2generated, p4waveforms
     monkeypatch.setenv('HFMODEM_C2_CACHE', str(tmp_path))
     def forbidden(*args, **kwargs):

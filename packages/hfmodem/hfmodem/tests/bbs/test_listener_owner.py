@@ -142,7 +142,7 @@ def test_work_finishing_as_the_wait_expires_returns_its_result(monkeypatch):
         owner.close()
 
 
-def test_a_slow_owner_at_connect_keeps_the_console_and_the_link(tmp_path, monkeypatch):
+def test_a_slow_owner_at_connect_keeps_the_console_and_the_link(tmp_path, monkeypatch, tools):
     from chat_terminal import terminal
     owner, seen = StationBBS(), []
     try:

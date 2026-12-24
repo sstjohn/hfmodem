@@ -85,7 +85,7 @@ def test_the_read_is_a_search_and_a_displaced_codeword_still_lands():
     hole this cannot fill. What it can do is move OUR anchor off a codeword a real
     gateway really transmitted, which is the same geometry seen from the other
     end, and ask whether the word is still read as itself. At half a bit it is
-    not: past 5 ms the reader that shipped until 2026-08-28 returned nothing at
+    not: past 5 ms a reader held to half a bit returns nothing at
     all, in every one of these windows.
     """
     segs = _windows()
@@ -145,7 +145,7 @@ def test_the_width_is_a_ceiling_and_the_ghost_is_why():
 
 
 def test_the_peers_tolerance_is_not_this_receivers_reach():
-    """One constant cannot be both, and it was one constant until 2026-08-28.
+    """One constant cannot be both.
 
     `CS_ANCHOR_S` is what `_ack_gap_line` assumes of the station receiving our
     acknowledgement -- the reference reader's half bit, untested by anything we

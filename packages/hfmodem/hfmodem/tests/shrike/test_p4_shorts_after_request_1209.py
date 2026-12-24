@@ -57,8 +57,9 @@ def test_every_offer_read_draws_the_request_and_no_ack_word(probe):
     drawn = [next(e for e in keys if abs(e['at'] - onset - round(ANSWER_S * FS)) <= FS // 100)
              for onset in offers(probe)]
     # Class B, row 43 / WS8EOC 12-09 17:49Z: each completed 0x42
-    # copy takes its request, including the 42.26 and 47.26 copies.
-    assert [round(onset / FS, 2) for onset in offers(probe)] == [34.76, 38.51, 42.26, 47.26]
+    # copy takes its request. The later copies start under our own bodies, so
+    # which of them combine to a CRC follows from the spans those bodies mask.
+    assert [round(onset / FS, 2) for onset in offers(probe)] == [34.76, 37.26, 41.01]
     assert all((e['kind'], e['status']) == (Kind.BODY, 0x40) for e in drawn)
 
 

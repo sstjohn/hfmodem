@@ -23,9 +23,9 @@ def test_help_is_local_and_explains_text_and_bbs_limits():
     desk = Desk()
     before = list(desk.texts)
     desk.do('/help')
-    assert any('other text is sent as chat' in x for x in desk.said)
-    assert any('/bbs get N downloads a file (32 KiB compressed limit)' in x for x in desk.said)
+    assert any('Type text and press Enter' in x for x in desk.said)
     desk.do('/help bbs')
+    assert any('32 KiB compressed at most' in x for x in desk.said)
     assert desk.texts == before
 
 
@@ -65,6 +65,7 @@ def test_actual_loop_kf0rkc_wait_cancel_and_ready_snapshot():
     assert status_lines(desk)[1:] == [
         'Operation: connecting: waiting for modem link establishment',
         'Data: no pending text reported (not proof the peer read it)',
+        'Auto-answer: on; calls are answered (/auto off stops that)',
         'No input needed; /stop cancels the attempt.']
     desk.hear('CONNECTED W9SSJ KF0RKC 500')
     desk.receive('Howdy from Colorful Colorado!! de KF0RKC <R-01> <S:VAB>')
@@ -72,7 +73,7 @@ def test_actual_loop_kf0rkc_wait_cancel_and_ready_snapshot():
     assert '14105.000 kHz (calling frequency)' in lines[0]
     assert 'modem link established' in lines[0]
     assert 'waiting for peer auto-QSY readiness' in lines[1]
-    assert 'No input needed' in lines[3]
+    assert 'No input needed' in lines[4]
     assert not any('<Q:' in t or '<BLR>' in t for t in desk.texts)
     before = len(desk.said)
     for _ in range(20):

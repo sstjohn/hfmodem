@@ -8,8 +8,7 @@ one every ARDOP arm on record was pasted as -- `ardop-mail GW CENTRE BW
 --mail-fetch --mail-timeout 420` -- so the console builds that and adds only what
 the substrate adds to every mode.
 
-The roster is the live ARDOP listing for the gateways this station has called or
-ranked, taken whole, so every channel carries the width it is listed at. An arm
+Every channel carries the width it is listed at. An arm
 calls at that width unless `--bw` names another, and a narrower call is one the
 gateway takes: KN4LQN, listed at 2000, has connected six times of six at 500.
 
@@ -20,35 +19,22 @@ leaves by the same exit codes and the same refusals.
 A channel may carry `offset_hz`, where the gateway was found to answer rather
 than where it is listed: KN4LQN answered six of six 8 Hz above its listing. The
 arm calls and senses there; the record keeps the listed centre, the offset and
-the called centre side by side. `console ardop peers --refresh` rebuilds the
-roster from the live listing and keeps `offset_hz` and `last_result` by channel.
+the called centre side by side. A refresh keeps the offset.
 """
 from __future__ import annotations
 
 import argparse
-import csv
-from datetime import datetime, timezone
-import io
-import json
 from pathlib import Path
 import re
 
-from hfcapture import GATEWAYS_URL, distance_km, fetch_gateways, grid_to_latlon
-from hfmodem.core.band import DIAL_OFFSET_HZ
-
 from . import vara
 from .modes import CLEARED, Mode, Readout, highest, spoken
-from .roster import read_json
+from .operator import mode_root
+from .roster import retrieved_utc
 from .station import launcher_command, winlink_password
 
 from .mail import send_flags
-from .operator import mode_root
-HERE = mode_root('ardop')
 BANDWIDTHS = (200, 500, 1000, 2000)
-# The data segments selected for the bands this profile uses.
-SEGMENTS = {80: (3_500_000, 3_600_000), 40: (7_000_000, 7_125_000),
-            30: (10_100_000, 10_150_000), 20: (14_000_000, 14_150_000)}
-HAND_KEPT = ('last_result', 'offset_hz')
 MAIL_TIMEOUT_S = 420
 
 # The rig's own setting on every ARDOP arm on record. Nothing here asks the radio
@@ -140,7 +126,7 @@ def head(mode, peer, args, name):
 
 def flags(peer, level, args, directory, send):
     words = ['--mail-fetch', '--mail-timeout', str(args.mail_timeout),
-             '--mail-sid', args.client_sid]
+             '--mail-sid', args.client_sid, '--mail-out', str(mode_root('ardop') / 'mail')]
     if send:
         words += send_flags(send)
     password = (str(Path(args.mail_password_file).expanduser().resolve())
@@ -151,7 +137,7 @@ def flags(peer, level, args, directory, send):
                        called_centre_hz=called(peer), offset_hz=peer.get('offset_hz', 0),
                        mail_timeout_s=args.mail_timeout, mail_password_file=password,
                        advertised_hours_utc=peer.get('hours'),
-                       roster_retrieved_utc=read_json(mode_root('ardop') / 'peers.json').get('retrieved_utc'))
+                       roster_retrieved_utc=retrieved_utc('ardop'))
 
 
 def ready(mode, plan):
@@ -196,70 +182,10 @@ def readout(mode, record, text):
         caveats=(('the launcher exit code', vara.EXIT_CANNOT_SAY),))
 
 
-def listed(text, calls, home):
-    """The listing's channels for these gateways on this profile's bands, in roster order."""
-    found = []
-    for row in csv.DictReader(io.StringIO(text)):
-        call = row['Callsign'].strip()
-        if call not in calls or not row['Mode'].startswith('ARDOP '):
-            continue
-        khz, unit = row['Frequency'].replace(',', '').split()
-        centre = round(float(khz) * (1000 if unit.lower() == 'khz' else 1_000_000))
-        band = next((band for band, (low, high) in SEGMENTS.items()
-                     if low <= centre <= high), None)
-        if band is None:
-            continue
-        bw, grid = int(row['Mode'].split()[1]), row['GridSquare'].strip()
-        found.append(dict(
-            id=f'{call}-{band}m-{centre}-{bw}', call=call, bw_hz=bw,
-            advertised_mode=row['Mode'], centre_hz=centre, dial_hz=centre - DIAL_OFFSET_HZ,
-            band_m=band, grid=grid,
-            distance_km=round(distance_km(home, grid_to_latlon(grid)), 1),
-            hours=row['Hours'].strip(), qth=row['QTH'].strip(),
-            status_timestamp=row['Timestamp']))
-    order = list(SEGMENTS)
-    return sorted(found, key=lambda peer: (order.index(peer['band_m']), peer['centre_hz'],
-                                           peer['call']))
-
-
-def moved(before, after):
-    return [f'{field} {before.get(field)!r} -> {value!r}' for field, value in after.items()
-            if field != 'status_timestamp' and before.get(field) != value]
-
-
-def refresh(mode):
-    """Rebuild the roster from the live listing, for the gateways it already names.
-
-    A channel keeps its hand-kept fields by id. A channel that moved is a new id,
-    so what was learned at the old one is reported with the drop, not carried.
-    """
-    listing = read_json(mode.roster)
-    was = {peer['id']: peer for peer in listing['peers']}
-    home = grid_to_latlon(listing['station'].split()[-1])
-    calls = {peer['call'] for peer in was.values()}
-    fresh = {peer['id']: dict(peer, **{field: was[peer['id']][field] for field in HAND_KEPT
-                                       if field in was.get(peer['id'], {})})
-             for peer in listed(fetch_gateways('ARDOP'), calls, home)}
-    listing.update(retrieved_utc=datetime.now(timezone.utc).isoformat(timespec='seconds'),
-                   peers=list(fresh.values()))
-    mode.roster.write_text(json.dumps(listing, indent=1, ensure_ascii=False) + '\n')
-    said = [f'added   {name}' for name in fresh if name not in was]
-    said += [f'dropped {name}' + ''.join(f'; its {field} was {was[name][field]!r}'
-                                          for field in HAND_KEPT if field in was[name])
-             for name in was if name not in fresh]
-    said += [f'changed {name}: {", ".join(diff)}' for name, peer in fresh.items()
-             if name in was and (diff := moved(was[name], peer))]
-    return [f'{len(fresh)} channel(s) of {len(calls)} gateway(s) from {GATEWAYS_URL}, '
-            f'written to {mode.roster}'] + (said or ['nothing added, dropped or changed'])
-
-
 PROFILE = Mode(
     name='ardop',
     launcher='ardop-mail',
     entry=('hfmodem.besra.host.run_server',),
-    roster=HERE / 'peers.json',
-    arms=HERE / 'arms',
-    lock=HERE / 'arm.lock',
     bands=(80, 40, 30, 20),
     levels=LEVELS,
     phases=(),
@@ -279,5 +205,4 @@ PROFILE = Mode(
     dwell_floor_s=vara.WINDOW_S,
     outcome=vara.outcome,
     readout=readout,
-    refresh=refresh,
 )

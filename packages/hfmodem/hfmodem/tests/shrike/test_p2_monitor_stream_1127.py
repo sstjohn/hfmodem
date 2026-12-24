@@ -118,7 +118,7 @@ def test_offline_remains_exactly_31_events():
     assert len(got) == len(fields) == 31
     assert hashlib.sha256(b''.join(f for _, f in fields)).hexdigest() == TAPES[0][2]
     path = pactor2.PATHS[2]
-    assert [e.packet for e in got] == [(3, f[-3], spec.field_payload(f[:path.crc_bytes-3]), True) for _, f in fields]
+    assert [e.packet for e in got] == [(3, f[-3], spec.field_payload(f[:path.crc_bytes-3], f[-3]), True) for _, f in fields]
 
 
 @pytest.mark.parametrize('long', [False, True])

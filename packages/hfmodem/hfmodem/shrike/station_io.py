@@ -9,7 +9,7 @@ onair driver's sample indices. Closing the port retires only this contact.
 from __future__ import annotations
 
 from collections import deque
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import math
 import queue
 import threading
@@ -19,6 +19,7 @@ import numpy as np
 
 from hfmodem.core.audio import StreamChunk
 from hfmodem.core import cwid
+from hfmodem.core.rig import RigError
 from hfmodem.core.regulatory import centred
 from hfmodem.station.arbiter import LIVE, MissedIndex, TxRequest
 
@@ -61,7 +62,7 @@ class StationInput:
     The first read/transmit/flush binds the contact owner. All subsequent
     consumer operations, including close, require that same thread object.
     Capture resyncs and dropped buffers are missed air, not contact retirement.
-    Only an exact flush from this port's own completed transmission is authorized.
+    Only a flush across this port's own completed transmission is authorized.
     """
 
     fs = FS
@@ -90,7 +91,7 @@ class StationInput:
         self._birth_fault_serial = getattr(getattr(link, 'lane', None), 'fault_serial', 0)
         self._next = self.pos
         self._skip_before = self.pos
-        self._completed_tx_end = None
+        self._completed_tx = None
         self._frames = _CaptureFrames(maxsize=depth)
         self._stop = threading.Event()
         self._overflow = threading.Event()
@@ -106,7 +107,6 @@ class StationInput:
         self.scannable = scannable
         #: The station contact token this port's link holds, if any.
         self.contact = contact
-        self._dial_epoch = None
         self._scan_token = None
         self.scan_epoch = 0
         self.capture_retired = False
@@ -192,20 +192,47 @@ class StationInput:
         return self._keyed_start
 
     def pin_dial(self):
-        rig = self.link.station.rig
         with self._dial_pin_lock:
-            if self.closed:
-                raise ConnectionAbortedError('PACTOR station input closed')
-            if self._dial_pin is None:
-                if not getattr(rig, "asynchronous", False):
-                    # A CAT round trip: taken once, before the contact keys,
-                    # because one between a placed slot and its key makes the
-                    # key late (capture a40d02).
-                    rig.dial()
-                pin = rig.pin_dial()
-                self._dial = pin.__enter__()
-                self._dial_pin = pin
-                self._dial_epoch = self.channel_epoch
+            self._pin()
+
+    def _pin(self):
+        rig = self.link.station.rig
+        if self.closed:
+            raise ConnectionAbortedError('PACTOR station input closed')
+        if self._dial_pin is None:
+            if not getattr(rig, "asynchronous", False):
+                # A CAT round trip: taken once, before the contact keys,
+                # because one between a placed slot and its key makes the
+                # key late (capture a40d02).
+                rig.dial()
+            pin = rig.pin_dial()
+            self._dial = pin.__enter__()
+            self._dial_pin = pin
+
+    @contextmanager
+    def moving_dial(self):
+        """Our contact's own held retune carries its pin to the new dial.
+
+        Under any other hold the pin stays and the rig refuses the retune. The
+        owner's next key waits on the move rather than pinning the old dial.
+        """
+        arbiter = self.link.station.arbiter
+        if arbiter is None or not arbiter.holds_contact('pactor', self.contact()):
+            yield
+            return
+        with self._dial_pin_lock:
+            pin, self._dial_pin = self._dial_pin, None
+            if pin is None:
+                yield
+                return
+            pin.__exit__(None, None, None)
+            try:
+                yield
+            finally:
+                # Pinned here, not at the next key: a CAT read between a placed
+                # slot and its key makes the key late.
+                with suppress(RigError, ConnectionAbortedError):
+                    self._pin()
 
     def unpin_dial(self):
         with self._dial_pin_lock:
@@ -491,8 +518,15 @@ class StationInput:
         index = int(index)
         if index < self.pos:
             raise ValueError('PACTOR capture cannot move backwards')
-        if index > self.pos and index != self._completed_tx_end:
-            raise ValueError('PACTOR capture flush requires its completed transmission')
+        if index > self.pos:
+            # The caller names our carrier's end on the capture. Across a capture
+            # hole that is the output's end moved by the transmitter's skew
+            # (onair `tx_skew`): a few hundred samples, never a whole burst.
+            # Any other floor leaves the capture unplaceable: a fault of this
+            # contact's capture, which ends the contact and not its owner.
+            tx, self._completed_tx = self._completed_tx, None
+            if tx is None or abs(index - tx[1]) >= tx[1] - tx[0]:
+                self._fail('PACTOR capture flush requires its completed transmission')
         # Preserve a delivered suffix if the floor falls inside that chunk.
         rest_at = self._next - len(self._rest)
         self._rest = self._rest[max(0, index - rest_at):]
@@ -571,8 +605,6 @@ class StationInput:
                 admit()
 
         current()
-        if self._dial_pin is not None and self._dial_epoch != self.channel_epoch:
-            self.unpin_dial()
         self.pin_dial()
         emission = (self.link.waveform.emission(self._dial,
                         power_w=station.cfg.declared_power_w)
@@ -601,7 +633,7 @@ class StationInput:
         first = end - len(samples)
         self.corrected_emission_start, self.corrected_emission_end = first, end
         self._keyed_start = first
-        self._completed_tx_end = end
+        self._completed_tx = first, end
         self._flushes.append(end)
         return first, end
 

@@ -1,30 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""`console vara chat`: an attended Kestrel chat session speaking VARA chat, and its record.
+"""Chat with VARA chat stations.
 
-`console pactor chat` (or a PACTOR channel, `--channel pchatBAND` or a saved one)
-runs the same session with PACTOR chat stations: the rig is claimed and tuned
-the same way, and shrike's PACTOR stack runs in-process in place of VARA.
+The session listens on the band's calling frequency and lists the stations and
+CQs it hears. Type /answer N to answer one, /cq to call CQ, or /call CALL to call
+a station; each goes out on your word. Incoming calls are answered until you type
+/auto off. After a contact the session returns to the calling frequency.
+/help lists the commands, and /help COMMAND explains one.
 
-The session monitors the band's calling frequency and lists the CQs it hears.
-`/answer N` QSYs to that CQ's slot at its bandwidth and connects; `/cq [SLOT]` sniffs
-a slot, calls CQ twice on the calling frequency and waits on the slot, and with
-`repeat` does so until a station connects or `/stop`; `/call CALL
-[SLOT]` connects to a station. After a contact, or a CQ nobody answers, the session
-is back on the calling frequency. Launching it is the attended start; each answer,
-CQ or call is the go-ahead for that transmission. Incoming connects are answered,
-as a VARA chat station answers them, until `/auto off`. `/away [MESSAGE]` is the AWAY mode: a
-caller gets `<AWAY>` and the message, may leave a VMail, is acknowledged with `<SMR>`
-and the link is closed; `/back` says how many arrived. `/vmail` lists the VMail mailbox under the operator-data root, `/vmail N` reads one, and `/vmail send SUBJECT` composes one
-for the linked station. `/vmail pending` lists saved parked-mail notices;
-`/vmail collect [CALL]` (default: the linked station, else the latest notice) connects and QSYs to collect forwarded mail, and
-`/vmail dismiss CALL` removes a notice without deleting mail.
-`/band N` moves the session to another band's calling frequency
-while nothing is linked or going out, and a KiwiSDR witness moves with it.
-`/beacon hop 80 40 20 every 15` rotates through those calling channels;
-`/beacon hop auto` selects from them using locally heard activity and
-periodic exploration. Each arrival requests one clear-channel beacon once the
-band's retune reads back; `/beacon off` stops hopping.
+With `--channel pchatBAND`, or a saved PACTOR channel, it is the PACTOR chat that
+`console pactor chat` runs.
 """
 from __future__ import annotations
 
@@ -47,44 +32,33 @@ PROFILE = ('name', 'qth', 'loc', 'services')
 BANDS = tuple(sorted({*CALLING_HZ, 160, 60, 6}))
 
 
-PACTOR = """`console pactor chat`: a PACTOR chat, in one window.
+PACTOR = """Chat with PACTOR chat stations.
 
-The rig is claimed, tuned to the channel's calling dial in its data mode and
-set to the station power, and shrike's PACTOR stack runs in-process. Heard
-PACTOR chat beacons, CQs and broadcasts list as they come. `--channel pchatBAND`
-picks the PACTOR chat calling dial on a band (pchat40 is 7120 kHz USB), or name a
-saved PACTOR channel with --channels. `/answer N` and `/call CALL` place a
-Robust Connect on the calling dial and an ordinary PACTOR-1 call elsewhere,
-either upgrading to PACTOR-3; `p1` or `p2` after either caps that link's level
-and `normal`, `robust` or `longpath` names the call. A link left on the calling
-dial closes at 4 min, with warnings a minute and half a minute ahead. `/cq`,
-`/beacon` and `/all` go out as PACTOR-1 unproto; incoming calls are answered
-until `/auto off`.
+The session listens on the band's PACTOR calling frequency (7120 kHz USB on 40 m)
+and lists the beacons, CQs and broadcasts it hears. --channel names another
+channel: pchat80, or one saved in the --channels file.
+
+/answer N and /call CALL place a robust call on the calling frequency and an
+ordinary PACTOR-1 call elsewhere; either can rise to PACTOR-3. A contact left on
+the calling frequency closes after 4 minutes, with warnings. Incoming calls are
+answered until you type /auto off.
+/help lists the commands, and /help COMMAND explains one.
+
 A literal \\n in --name or --qth is sent as a line break.
-`/band N` moves to another band's calling dial, `/bye` ends a link and
-`/quit` the session. The rig must read back on the dial before anything keys.
 """
 
 
-ANY = """`console chat`: VARA, PACTOR and ARDOP in one session, on one channel at a time.
+ANY = """Chat in VARA, PACTOR and ARDOP at once, on one frequency at a time.
 
-The rig is claimed once; all three protocols receive on the listener's one dial.
-`vchatBAND` is the VARA chat calling channel on a band and `pchatBAND` the PACTOR chat one;
-`--channels FILE` stands a saved PACTOR channel in for the built-in one of its
-band. `--band` and `--channel` only choose where the session starts (VARA chat on
-the band unless a channel is named).
+All three modes listen together, and incoming calls in any of them are answered
+until you type /auto off. The session starts on the VARA calling frequency of
+--band; --channel starts it elsewhere: vchat20 is VARA's on 20 m, pchat20
+PACTOR's. /channel ID and /band N [vara|pactor] move it.
 
-`/channel ID` and `/band N [vara|pactor]` move, the rig read back before
-anything keys; `/band N` alone keeps the protocol. One heard list holds both
-protocols: `/answer N` moves to the channel N was heard on, and `/call CALL`
-to where CALL was last heard within 15 min (`/call CALL ID` names it). On
-PACTOR, `p1|p2|p3|p4` and `normal|robust|longpath` follow either to set the
-link's highest level and name the call; `p4` lets one call reach PACTOR-4.
-`/beacon hop BANDS [vara|pactor|ardop] [every N]` walks VARA chat then PACTOR chat
-within each band. With no mode named, ARDOP also beacons wherever its FEC form fits;
-`ardop` alone visits both sets of channels. `/beacon hop auto` chooses
-from what was heard, answered and spotted there. `/beacon hop status` shows why.
-This console runs in the line terminal.
+One list holds everyone heard. /answer N answers in the mode that station used,
+moving to its channel first; /call CALL uses the mode CALL was last heard in.
+/mode sets the mode for /cq, /beacon and /call when nothing else decides it.
+/help lists the commands, and /help COMMAND explains one.
 """
 
 
@@ -98,6 +72,16 @@ def parser(protocol='vara'):
     else:
         p.add_argument('--mail', action='store_true', help='also answer P2P mail on this listener')
         p.add_argument('--mail-ssid', help='mail called callsign; overrides [listener] mail_ssid')
+        p.add_argument('--bbs-answer', action='store_true',
+                       help='answer every caller, VARA, PACTOR or ARDOP, into the BBS (/bbs answer off stops it)')
+        p.add_argument('--advertise', metavar='"BANDS [MODES] every N [dwell S]"',
+                       help='from the home --dial, make advertising trips to those bands\' calling frequencies '
+                            '(/advertise)')
+        p.add_argument('--advertise-text', metavar='TEXT',
+                       help='the trip broadcast (default: call, board, home dial, games and modes)')
+    p.add_argument('--no-answer', action='store_true',
+                   help='start with auto-answer off; /auto on turns it on'
+                        + ('; with --mail, calls to the mail callsign are still answered' if protocol is None else ''))
     p.add_argument('--channels', type=Path, help='saved channel JSON file')
     p.add_argument('--channel', help='channel to start on' if protocol is None else 'saved channel to activate')
     if protocol is not None:
@@ -110,7 +94,7 @@ def parser(protocol='vara'):
                    help=f'VARA bandwidth override (default: channel cap in multimode chat, else {DEFAULT_BW}); '
                         '/answer uses the bandwidth the CQ advertised')
     helps = dict(loc='sent as <LOC:...> in the opening and in the beacon '
-                     f'(default [station] grid, else {station.STATION_GRID})',
+                     '(default [station] grid; not sent when there is none)',
                  services='sent as <S:...> in the opening report')
     for field in PROFILE:
         p.add_argument('--' + field, help=helps.get(field, f'sent as <{field.upper()}:...> in the opening'))
@@ -194,6 +178,8 @@ def plan(args, now):
         command += ['--heard-events', str(args.heard_events)]
     if getattr(args, 'ui', 'auto') != 'auto':
         command += ['--ui', args.ui]
+    if getattr(args, 'no_answer', False):
+        command += ['--no-answer']
     if getattr(args, 'dial', None) is not None:
         command += ['--dial', str(dial)]
     if getattr(args, 'no_bbs', False):
@@ -204,6 +190,16 @@ def plan(args, now):
         command += ['--no-bbs-service']
     elif getattr(args, 'bbs_config', None):
         command += ['--bbs-config', args.bbs_config]
+    if getattr(args, 'bbs_answer', False):
+        if not args.bbs_config:
+            raise ValueError('--bbs-answer needs a board: [bbs] config in station.toml or --bbs-config')
+        command += ['--bbs-answer']
+    if getattr(args, 'advertise', None):
+        if args.dial is None:
+            raise ValueError('--advertise needs --dial, the home dial the trips leave from and return to')
+        command += ['--advertise', args.advertise]
+        if args.advertise_text:
+            command += ['--advertise-text', args.advertise_text]
     if getattr(args, 'pskreporter', False):
         command += ['--pskreporter']
     if args.idcall is not None:
@@ -213,7 +209,7 @@ def plan(args, now):
                               or str(station.ROOT / 'station.toml'))
     env['HFMODEM_RECORDING'] = selected.policy
     if args.loc is None:
-        args.loc = station.station_grid(dict(env=env))
+        args.loc = station.station_grid(dict(env=env)) or None
     for field in PROFILE:
         value = getattr(args, field)
         if value is not None:
@@ -221,6 +217,9 @@ def plan(args, now):
             command += ['--' + field, value]
     if selection.RIG_NAME != 'ft891':
         env['HFMODEM_RIG'] = selection.RIG_NAME
+    answers = ('incoming calls are answered until /auto off' if not getattr(args, 'no_answer', False) else
+               'incoming calls go unanswered until /auto on, except calls to the mail callsign'
+               if getattr(args, 'mail', False) else 'incoming calls go unanswered until /auto on')
     if agnostic:
         cfg = selection._STATION_CONFIG
         return dict(arm=f'chat-{stamp}', directory=str(directory), mode='chat', call='',
@@ -235,16 +234,23 @@ def plan(args, now):
                           'all three receiving on one channel',
                           f'starts on {selected_channel.id}; /channel ID and /band N [vara|pactor] move, '
                           'read back before anything keys',
-                          'one heard list: /answer N moves to where N was heard; /call CALL to where CALL '
-                          'was last heard, else the channel default; /call CALL [vara|pactor|ardop]',
+                          'one heard list: /answer N moves to where N was heard; /call CALL uses the mode CALL '
+                          'was last heard in, else the default; /call CALL [vara|pactor|ardop]',
                           '/beacon hop [auto] BANDS [vara|pactor|ardop] [every MINUTES]: VARA chat then PACTOR chat '
                           'within each band, plus ARDOP wherever its FEC form fits; ardop alone visits both; '
                           'beacons on arrival once clear; '
                           'default 15 min, 5 at the lowest',
                           '/cq, /beacon now, /answer and /call act at once and hold the hop until the contact '
                           'ends; a step due during a link waits a full interval',
+                          answers,
                           'a channel whose readback fails leaves the hop until named again; '
-                          'a protocol that stops leaves the other carrying the session'],
+                          'a protocol that stops leaves the other carrying the session',
+                          *(['every caller enters the BBS once its link settles; on a calling channel it types '
+                             'BBS and moves off first; typing here takes a link back']
+                            if getattr(args, 'bbs_answer', False) else []),
+                          *([f'advertising trips {args.advertise} from home {dial} Hz: beacon and broadcast the '
+                             'home dial at each calling frequency, listen, return; a caller is invited home']
+                            if getattr(args, 'advertise', None) else [])],
                     adjustments=dict(kiwi=args.kiwi, witness_seconds=rtty.SESSION_S, retune=True),
                     console_argv=getattr(args, 'console_argv', None), git=arm.git_head(),
                     env=env, command=command, recording=dict(policy=selected.policy, source=selected.source))
@@ -264,8 +270,9 @@ def plan(args, now):
                           'PACTOR-1 call elsewhere, either upgrading to PACTOR-3; '
                           '[p1|p2|p3|p4] [normal|robust|longpath] set the highest level and name the call',
                           'a link left on the calling dial closes at 4 min',
-                          '/cq, /beacon now and /all TEXT: PACTOR-1 unproto on the calling dial',
-                          'incoming calls are answered until /auto off; /bye ends a link, /quit the session'],
+                          '/cq and /beacon now: PACTOR-1 unproto on the calling dial; '
+                          '/all TEXT: a robust lead and its PACTOR-1 copy',
+                          f'{answers}; /bye ends a link, /quit the session'],
                     adjustments=dict(kiwi=args.kiwi, witness_seconds=rtty.SESSION_S, retune=True),
                     console_argv=getattr(args, 'console_argv', None), git=arm.git_head(),
                     env=env, command=command,
@@ -290,10 +297,10 @@ def plan(args, now):
                       'default 15 min, 5 at the lowest; one clear-channel beacon on arrival',
                       '/beacon hop auto [BANDS] [every MINUTES]: choose using local heard activity; '
                       'explore every third choice; /beacon hop status shows the schedule; /beacon off stops hopping',
-                      'incoming connects are answered until /auto off',
+                      answers,
                       '/band N: the calling frequency of band N, refused while linked or keying; '
                       'the filters are set again and read back, and the witness moves with it',
-                      '/away [MESSAGE]: a caller gets <AWAY> and the message, may leave a VMail, is '
+                      '/away [MESSAGE]: turns auto-answer on; a caller gets <AWAY> and the message, may leave a VMail, is '
                       f'acknowledged with <SMR> and closed after it or at {AWAY_LINK_S // 60} min; '
                       '/back counts the new VMails',
                       '/vmail lists the VMail mailbox, /vmail N reads one, /vmail send SUBJECT '
@@ -409,13 +416,14 @@ def fly(plan):
 def header(plan):
     """The launch in one line; the rig readings and the command go to arm.log."""
     power = plan['readings'].get('rfpower')
+    locator = f", locator {plan['locator']}" if plan['locator'] else ', no locator set'
     width = 'in PACTOR' if plan['protocol'] == 'pactor' else f"at {plan['bandwidth_hz']} Hz"
     if 'protocols' in plan:
         return (f"chat on {plan['channel']}: {plan['dial_hz'] / 1e3:.3f} kHz, VARA, PACTOR and ARDOP, "
-                + (f'RFPOWER {power}' if power else 'RFPOWER unread') + f", locator {plan['locator']}")
+                + (f'RFPOWER {power}' if power else 'RFPOWER unread') + locator)
     return (f"{plan['protocol']} chat {plan['band_m']} m: calling frequency {plan['dial_hz'] / 1e3:.3f} kHz "
             f"{width}, " + (f'RFPOWER {power}' if power else 'RFPOWER unread')
-            + f", locator {plan['locator']}")
+            + locator)
 
 
 def run(argv, *, protocol='vara'):

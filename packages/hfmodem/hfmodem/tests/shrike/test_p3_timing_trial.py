@@ -212,7 +212,7 @@ def test_preset_and_conflicts_are_checked_before_io(monkeypatch):
     monkeypatch.setattr(sys, 'argv', ['onair', '--p3-timing-trial', 'B',
                                       '--p3-control-waveform', 'current'])
     assert onair.main() == 0
-    with pytest.raises(SystemExit, match='requires the historical'):
+    with pytest.raises(SystemExit, match='requires the audio-start control'):
         onair._timing_trial_defaults(got[1])
     monkeypatch.setattr(sys, 'argv', ['onair'])
     assert onair.main() == 0

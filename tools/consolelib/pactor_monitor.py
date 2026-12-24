@@ -26,6 +26,7 @@ import threading
 
 import numpy as np
 
+from creance.monitor.switches import Switches
 from hfmodem.core.childproc import lower_priority as _lower_priority, start_single_threaded as _start_single_threaded
 from hfmodem.core import gil
 from hfmodem.core.rates import CARD_RATE_HZ as FS
@@ -60,6 +61,9 @@ SEARCH_EVERY_S = 30
 _CELL = FS // 2
 #: Queued in place of a dial: air the card lost inside a stream that runs on.
 LOSS = 'loss'
+#: What the reader decodes, as `/monitor` switches it: robust is RUP beacons
+#: and the robust leads of messages and broadcasts.
+MODES = ('p1', 'p2', 'p3', 'p4', 'robust')
 
 #: Loss boundaries; the others (a changeover, a QRT, a pause) end a turn cleanly.
 CLEAN = {'changeover', 'QRT', 'retransmission', 'idle', 'pause', 'unobserved interval'}
@@ -136,6 +140,7 @@ class Reader:
         self.medians = deque(maxlen=FLOOR_WINDOWS)
         self.skipped = 0
         self.searched = -SEARCH_EVERY_S
+        self.modes = frozenset(MODES)
         self._fresh()
 
     def _fresh(self):
@@ -155,9 +160,11 @@ class Reader:
         if self.base is None:
             self.base, self.next = n0, n0 + LEAD_S * FS
         self.buf = np.concatenate((self.buf, samples))
-        out += self._p1(self.p1.push(samples, n0))
-        out += [Rup(o) for o in self.rup.push(samples, n0)]
-        out += [Lead(o) for o in self.lead.push(samples, n0)]
+        if 'p1' in self.modes:
+            out += self._p1(self.p1.push(samples, n0))
+        if 'robust' in self.modes:
+            out += [Rup(o) for o in self.rup.push(samples, n0)]
+            out += [Lead(o) for o in self.lead.push(samples, n0)]
         while self.base + len(self.buf) >= self.next + (STEP_S + TAIL_S) * FS:
             start = self.next - LEAD_S * FS
             window = self.buf[start - self.base:start - self.base + WINDOW_S * FS].astype(np.float64)
@@ -206,18 +213,24 @@ class Reader:
 
         def owned(at_s):
             return lo <= start + round(at_s * FS) < hi
-        out = self._calls(audio, start, owned, lo, hi)
+        on = self.modes
+        out = self._calls(audio, start, owned, lo, hi) if 'p1' in on else []
+        if not on & {'p2', 'p3', 'p4'}:
+            return out
         if not self._occupied(audio):
             self.skipped += 1
             return out
-        for row in p2_fields(audio, FS):
+        for row in p2_fields(audio, FS) if 'p2' in on else ():
             if owned(row['offset_s']):
                 out += self._field('P2', start / FS + row['offset_s'], row)
-        for packet in sorted(p3rx.decode_p3_packets(audio, envelope=False).packets, key=lambda p: p.start):
+        packets = p3rx.decode_p3_packets(audio, envelope=False).packets if 'p3' in on else ()
+        for packet in sorted(packets, key=lambda p: p.start):
             if owned(packet.start / FS):
                 at = (start + packet.start) / FS
                 out += self._rows('P3', self.p3.feed(packet, at))
                 out += self._records('P3', self.p3.parser.complete())
+        if 'p4' not in on:
+            return out
         searches = int(lo / FS - self.searched >= SEARCH_EVERY_S)
         if searches:
             self.searched = lo / FS
@@ -308,6 +321,9 @@ def _read(inbox, outbox, mycall):
     try:
         while (message := inbox.get()) is not None:
             kind, dial, n0, payload = message
+            if kind == 'modes':
+                reader.modes = payload
+                continue
             items = (reader.feed(n0, payload) if kind == 'audio' else
                      reader.loss(n0 / FS, payload) if kind == LOSS else reader.gap(n0 / FS, payload))
             if items:
@@ -325,7 +341,8 @@ class CallingMonitor:
     reads: the dial being listened on, or None while nothing may be read. A
     pump thread hands the child contiguous audio every `POLL_S` and collects
     what it read; `deliver` runs on the chat's thread and is the only place
-    items are shown.
+    items are shown. `switches` turns the reader's decoders on and off; the pump
+    tells the child within `POLL_S`.
     """
 
     rate = FS
@@ -338,6 +355,8 @@ class CallingMonitor:
         self._queue, self._queued = deque(), 0
         self._out = deque(maxlen=512)
         self._listening, self._behind = None, False
+        self.switches = Switches(MODES)
+        self._told = self.switches.on
         spawn = multiprocessing.get_context('spawn')
         self._inbox, self._results = spawn.Queue(maxsize=round(BACKLOG_S / POLL_S)), spawn.Queue()
         self._child = spawn.Process(target=_read, args=(self._inbox, self._results, mycall),
@@ -422,6 +441,12 @@ class CallingMonitor:
         """Queued audio to the child, and what it read back; a fraction of a millisecond."""
         with self._lock:
             batch, self._queue, self._queued = self._queue, deque(), 0
+        if (on := self.switches.on) != self._told:
+            try:
+                self._inbox.put_nowait(('modes', None, 0, on))
+                self._told = on
+            except queue.Full:
+                pass                   # the next pump tries again
         for message in self.messages(batch):
             self._send(message)
         while True:

@@ -67,6 +67,8 @@ class _Sink:
     """Stands in for a modem: `RadioLink` hands it each decoded frame, and its
     receive funnel at teardown."""
 
+    burst = False
+
     def __init__(self):
         self.audio_out = None
         self.frames: list = []
@@ -1099,7 +1101,7 @@ class _Station(BesraModem):
 
 
 def _station(call: str, *, listen: bool = False):
-    modem = _Station(bandwidth=500)
+    modem = _Station(bandwidth=500, burst=False)
     modem.set_mycall(call)
     modem.set_listen(listen)
     obs = _Recorder()
@@ -1198,3 +1200,22 @@ def test_close_reports_a_drain_thread_that_outlives_its_join(tmp_path, capsys, m
     if not broken_stderr:
         assert 'recording drain did not stop' in capsys.readouterr().err
     assert link.rx_lane.writer._wav is None
+
+
+def test_burst_answers_on_a_computer_that_is_a_little_behind(monkeypatch):
+    lag = [0.]
+    monkeypatch.setattr(R.RollingDecoder, "behind_s", property(lambda _: lag[0]))
+    monkeypatch.setattr(R.RollingDecoder, "response_pending", property(lambda _: True))
+    sink = _Sink()
+    sink.burst, sink.burst_keys_next = True, False
+    heard = []
+    sink.receive_stream = lambda x: heard.append(x) or False
+    link = R.RadioLink(sink, rig=None)
+    assert link._poll_receive()
+    sink.burst_keys_next = True
+    assert not link._poll_receive()
+    lag[0] = 1.5
+    assert link._poll_receive()
+    link._capture(np.full(_BLOCK, .5, dtype=np.float32))
+    link._poll_receive()
+    assert sum(map(len, heard)) == _BLOCK // 4 and np.concatenate(heard).max() > 16000

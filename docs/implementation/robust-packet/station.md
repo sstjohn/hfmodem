@@ -27,6 +27,7 @@ The optional `[protocols.rpr.options]` table accepts:
 | `persistence` | `63` | Inclusive threshold for a uniform byte draw |
 | `slot_ms` | `100` | Contention slot in milliseconds |
 | `tx_events` | absent | Operator-selected transmit transcript path |
+| `drive_reference_mv` | `3000` | Full-scale reference for the Tracker, AGWPE and mail hosts' drive settings, 30 to 10000 |
 
 KISS TXDELAY and SlotTime use 10 ms units. Persistence uses the byte as sent.
 FullDuplex and SetHardware are accepted without changing station behavior. Other
@@ -36,12 +37,12 @@ drops the oldest unsent frame when full. A send that cannot finish within two
 seconds drops the client. [T: host transport tests]
 
 The inbound queue holds at most 16 outstanding requests. One worker submits them
-in order. Disconnect drops requests still queued; a request already handed to the
-worker completes. Station shutdown cancels waiting requests, disables the protocol,
-and waits for a committed burst. Each outcome carries its request identifier,
-attempt count, and deferral count. With `tx_events` set, the adapter appends the
-existing `tx_event` transcript lines after every outcome; otherwise it retains no
-journal. [T: station tests]
+in order. Disconnect drops requests still queued, and one waiting 60 seconds
+expires; a request already handed to the worker completes. Station shutdown cancels
+waiting requests, disables the protocol, and waits for a committed burst. Each
+outcome carries its request identifier, attempt count, and deferral count. With
+`tx_events` set, the adapter appends the existing `tx_event` transcript lines after
+every outcome; otherwise it retains no journal. [T: station tests]
 
 DCD compares a 480 Hz band with its flanking guards and a qualified noise floor.
 Startup requires two seconds of qualifying windows. Detectable in-band occupancy
@@ -62,7 +63,8 @@ termination. A worker arms the kernel timer before signaling the main thread.
 Once installed, the timer handler needs interpreter progress; software tests establish no physical unkey guarantee. [T: fake resources
 and subprocess tests]
 
-Connected sessions use the Tracker and AGWPE hosts described above; a dedicated
-`mail` host is not implemented.
+Connected sessions use the Tracker and AGWPE hosts described above; `host = "mail"`
+runs hfmodem's own Winlink client over such a session, in process and with no
+network endpoint. See [the console](../../CONSOLE.md#robust-packet-winlink).
 Independent receiver interoperability and sensitivity need their own bench
 measurements; software loopback does not establish them.

@@ -17,6 +17,7 @@ in and asked 0.43 s into it.
 import numpy as np
 import pytest
 
+from hfmodem.kestrel.arq import phy
 from hfmodem.tests.kestrel import held
 from hfmodem.kestrel.vara import vara_arq as VA, vara_frames as VF, vara_mfsk as MK
 from hfmodem.tests.kestrel.test_bw500_answer_window_1021 import _band_noise, _burst, _caller
@@ -46,6 +47,10 @@ def _drive(hs, io, x, start):
     return keyed
 
 
+def _asks(io):
+    return sum(m.startswith("tx session-turn-request") for m in io.msgs)
+
+
 def _released_with_a_write(hs, at):
     _Clock.t = at
     hs.turn = VA._TURN_OURS
@@ -69,6 +74,31 @@ def test_each_poll_draws_the_ask_into_its_turnaround():
     sent = len(io.sent)
     hs.idle_keepalive()
     assert len(io.sent) == sent, "repeated on our own clock behind a poll-drawn ask"
+
+
+@pytest.mark.parametrize("debt", ["lost over", "unread grant"])
+def test_a_poll_with_a_receive_debt_still_draws_the_ask(debt):
+    """WR9R, 2026-12-20 17:23Z: two blocks queued, a NAK keyed for a level-6 over
+    that was noise, and twelve frame-1 polls answered with silence. A sender with
+    an over outstanding queries it instead  [see _no_over_outstanding]."""
+    hs, io = _caller()
+    _released_with_a_write(hs, 0.0)
+    assert hs._tx_turn_request()
+    if debt == "lost over":
+        hs._expect_level = 6
+        hs._irs_nak(phy.LevelRead(6, (), None, 1))
+        assert hs._nak_data_due and hs._expect_level == 5
+    else:
+        hs._traffic_granted = hs._peer_over
+    asks = _asks(io)
+    poll = _burst(VF.control_bursts(CALLER, "500", 1)[1], snr_db=-3.0)
+    keyed = _drive(hs, io, np.r_[_band_noise(0.8, 2), poll, _band_noise(1.5, 3)], 2.0)
+    end = 2.8 + len(poll) / MK.FS
+    assert len(keyed) == 1 and _asks(io) == asks + 1, io.msgs
+    assert VA._ANSWER_HELD_S - 0.03 <= keyed[0] - end <= 0.25, (keyed[0] - end, io.msgs)
+    assert hs._txq and not hs._nak_data_due and hs._rx_resend is None
+    if debt == "lost over":
+        assert hs._expect_level == 6
 
 
 @pytest.mark.skipif(not RECORDING.exists(), reason="recording unavailable")

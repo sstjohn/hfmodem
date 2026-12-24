@@ -42,8 +42,6 @@ TXWITNESS = ROOT / 'tools/txwitness.py'
 VENV = Path(os.environ.get('HFMODEM_PYTHON', sys.executable))
 
 TAP_DEVICE = 'CUBILUX HLMS-C4 Line IN'
-#: Where the station stands when its file declares no grid: the witness is placed from here.
-STATION_GRID = 'EN63bc'
 
 
 def launcher_command(verb, *args, profile=None):
@@ -546,10 +544,8 @@ def differences(before, after):
 def read_environment(*, selection=None, descriptor=None):
     """The station's own state, read at the start of every arm and again at the end.
 
-    A later reader cannot recover any of this from the audio, and until 2026-09-16
-    no arm recorded it: three separate investigations into unread packets had to
-    reason around the receive chain because nobody had written down what it was
-    set to.
+    A later reader cannot recover any of this from the audio, and an unread packet
+    cannot be explained without knowing what the receive chain was set to.
     """
     selection = selection or default_selection()
     try:
@@ -1048,12 +1044,12 @@ def start_tap(plan, directory, *, writer=None, say=None, spawned=None, stop=None
 
 
 def station_grid(plan):
-    """`[station] grid` from the file the plan names, else the station default."""
+    """`[station] grid` from the file the plan names, or an empty string."""
     path = plan.get('env', {}).get(station_config.STATION_ENV) or os.environ.get(station_config.STATION_ENV)
     try:
-        return (station_config.load(path).station.grid if path else '') or STATION_GRID
+        return station_config.load(path).station.grid if path else ''
     except (OSError, ValueError):
-        return STATION_GRID
+        return ''
 
 
 #: Miles from us a witness is sought in, by band. Inside 500 mi a 40 m or 20 m Kiwi
@@ -1083,8 +1079,8 @@ def place_kiwi(plan, directory, *, writer=None, say=None, spawned=None, stop=Non
         say(f'  NO WITNESS: configure witness_candidates ({inventory}).')
         return None
     grid = station_grid(plan)
-    say(f'  witness placed from the station grid {grid}' if grid != STATION_GRID
-        else f'  witness placed from {grid}, the station default; set [station] grid to change it')
+    say(f'  witness placed from the station grid {grid}' if grid
+        else '  witness placed without a station grid; set [station] grid to place it by distance')
     band_m = band_m_of(plan)
     witness_near = plan['adjustments'].get('witness_near', 'us')
     window = WITNESS_MI.get(band_m)

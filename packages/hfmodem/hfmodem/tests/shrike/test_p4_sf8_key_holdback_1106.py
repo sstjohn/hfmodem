@@ -14,7 +14,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from hfmodem.shrike import onair, p4frame, p4longdecode, p4receiver, p4robustlongtx, p4turn
+from hfmodem.shrike import (
+    onair, p4frame, p4longdecode, p4receiver, p4robustlongtx, p4robustrx, p4sf8rx, p4turn)
 from hfmodem.shrike.p4receiver import Clock, Expect, Kind, Observation
 from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike.test_p4_link_0927 import Stream, Tx
@@ -130,6 +131,8 @@ def replay(monkeypatch, row, *, early_ms=0., completion='recorded', key_stall=Fa
         return tail
 
     monkeypatch.setattr(rx, '_recover_sf8', recover)
+    monkeypatch.setattr(p4sf8rx, 'field', lambda *a: symbols[1:]*symbols[:-1].conj())
+    monkeypatch.setattr(p4sf8rx, 'header', lambda *a: p4robustrx.Header('RQ', 20, 0., 0.))
     monkeypatch.setattr(rx, '_sf8_energy_present', lambda *a: True)
     advance = p4longdecode.LongSearch.advance
     cut = row.due-onair._prekey_lead(live, round(tx.settle*FS))

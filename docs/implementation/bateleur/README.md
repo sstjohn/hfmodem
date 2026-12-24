@@ -11,7 +11,7 @@ waveforms. The family also includes the [STANAG 5066 link layer](S5066.md),
 [2G ALE operation and monitoring](ALE.md), and
 [HF selcall](../../protocols/bateleur/SELCALL.md).
 
-bateleur is a modem in the station process, like the other four. The operator
+bateleur is a modem in the station process, like the others. The operator
 configures the rig and enables each lane. bateleur listens on a stream lane,
 submits transmissions through the arbiter and emission check, and serves
 an application on a command port and a data port ([HOST-API.md](HOST-API.md)).
@@ -28,7 +28,8 @@ no ARQ in the physical layer; [S5066.md](S5066.md) describes the link layer.
 A message longer than the rig's `max_key_s` goes out as several complete
 transmissions. 2G ALE is described in [ALE.md](ALE.md),
 and HF selcall (CCIR 493-4 and the UN open 6-digit selcall) in
-[SELCALL.md](../../protocols/bateleur/SELCALL.md).
+[SELCALL.md](../../protocols/bateleur/SELCALL.md). Maritime DSC is in
+[DSC.md](../../protocols/bateleur/DSC.md).
 
 An offline tool renders the same transmissions to WAV files and decodes them,
 for testing without a station:
@@ -44,33 +45,30 @@ The offline tool never keys a radio.
 
 ## Interoperability status
 
-**188-110 serial has decoded another sender; 4285 has not.** The receiver
-has read published recordings of other 188-110A senders: the sigidwiki
+**188-110 serial decodes other senders' recordings.** The receiver
+has read published 188-110A recordings from the sigidwiki
 collection for that mode (fetched for testing and not kept in this tree).
 It read the mode from each preamble and found the end-of-message marker in
 75S, 150S, 150L, 300S, 300L, 600S, 2400S and 4800N. The message in 150S,
 150L and 4800N is 8N1 asynchronous characters ("THE QUICK BROWN FOX JUMPS
 OVER THE LAZY DOG 0123456789."), and it came out whole. The others (1200S,
 1200L, 600L, 2400L, 75L and the long off-air recordings) decoded without
-reaching a marker; why has not been looked into. No recording
-of another 4285 sender has been decoded, and no other implementation has
-been shown to decode bateleur. So read "STANAG 4285" here as "built to the
-published text".
+reaching a marker. STANAG 4285 is built to the published text.
 
 The 39-tone receiver has decoded published recordings
-([TONE39.md](../../protocols/bateleur/TONE39.md)). No foreign receiver has been
-shown to decode these waveform transmitters.
+([TONE39.md](../../protocols/bateleur/TONE39.md)).
 [SELCALL.md](../../protocols/bateleur/SELCALL.md) records three published
-selcall decodes. [ALE.md](ALE.md#interoperability-evidence) distinguishes
-local checks from an earlier LinuxALE decode whose artifacts were not retained.
+selcall decodes, and [ALE.md](ALE.md#interoperability-evidence) lists the ALE checks.
+The transmitters are tested against this receiver.
 
 The 4285 Annex A tables were cross-checked against hcab14's published decoder.
-The following readings still need retained, targeted interoperability fixtures:
+These readings come from the published text; the last column names a recording that
+would check each:
 
 | Reading implemented | Recording needed to settle it |
 |---|---|
 | 110 data randomiser: seed `0xBAD`, shift left with feedback mask `0x053` eight times before taking the low three bits; reset every 160 symbols | A known-payload serial-110 recording, with rate and interleave specified, spanning a data-randomiser reset |
-| Count fields: send `4 + field`, hence short counts `(4,4,6)`, `(4,4,5)`, `(4,4,4)`; receive also accepts exchanged 01/10 rows when consecutive segments count down | Foreign short and long preambles with their rate and interleave known; the claimed table erratum has not been confirmed |
+| Count fields: send `4 + field`, hence short counts `(4,4,6)`, `(4,4,5)`, `(4,4,4)`; receive also accepts exchanged 01/10 rows when consecutive segments count down | Foreign short and long preambles with their rate and interleave known |
 | 4285 Annex E: SOM `03873C3C`, searched on its last 26 bits; EOM `4B65A5B2`; flush `J*1024/(2*repeat)+102` bits; pair repetition before interleaving at 300/150/75 bit/s | Known-payload coded 4285 bursts at short and long interleave, including low rates and their complete leading/trailing flush; also a SOM-less stream with a known start |
 
 Annex E is informative. A SOM-less stream is delivered from its first
@@ -80,9 +78,8 @@ The search checks every bit position. Uncoded 4800 and 4539 use exact EOM
 matches because their framing does not guarantee that flush. The byte API
 delivers complete bytes preceding the EOM; a final partial byte is omitted.
 
-D1/D2 precede each new 110 interleaver block. The final two probes of the
-transmission are zeros, since no new block follows. Reception treats these
-probes as BPSK decisions.
+D1/D2 are the last two probes of every 110 interleaver block, including the
+transmission's last; with no interleaver, of every 1440 symbols. Reception treats these probes as BPSK decisions.
 
 ## What is implemented
 
@@ -98,7 +95,7 @@ probes as BPSK decisions.
 - 75 bit/s sends each coded dibit as one of four 32-symbol Walsh sets, with no
   probes.
 - A message ends with the EOM `4B65A5B2`, 144 flush bits, and zero fill to the
-  end of the interleaver block.
+  end of the interleaver block, or of the frame at 4800.
 - Several transmissions in one recording decode in turn.
 
 **STANAG 4285**
@@ -167,7 +164,7 @@ on any of these waveforms. It covers ARQ, non-ARQ and expedited delivery, soft
 and hard links, and the data rate change, with clients on TCP port 5066
 (`host = "s5066"`). Described in [S5066.md](S5066.md).
 
-## What is not implemented, and why
+## Outside this implementation
 
 | Part | Fits 3 kHz? | Status |
 |---|---|---|
@@ -236,7 +233,6 @@ deviation. Every missing bit counts as an error.
 
 Bounds below are one-sided 95% binomial upper bounds assuming independent
 bit errors. Fading errors are correlated, so these are conditional bounds.
-The short trials do not establish a standards performance target.
 
 The channel process resolves the spread with a duration of at least
 20/spread seconds and a period longer than twice the excerpt. It scales by

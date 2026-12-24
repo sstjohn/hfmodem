@@ -60,9 +60,12 @@ def test_invalid_configuration_preserves_existing_schedule(suffix):
     assert desk.said[-1].startswith('error:')
 
 
-def test_band_numbers_are_not_ambiguous_intervals():
+def test_a_last_number_without_m_is_minutes_up_to_fifteen():
     desk = hopping_desk('/beacon hop 40 20 15')
-    assert desk.session.hopping.bands == (40, 20, 15)
+    assert desk.session.hopping.bands == (40, 20) and desk.session.beacon == 15
+    for bands in ('40 20 15m', '40 20 15 m', '40 20 15 every 15'):
+        desk.do(f'/beacon hop {bands}')
+        assert desk.session.hopping.bands == (40, 20, 15) and desk.session.beacon == 15
     desk.do('/beacon hop 40 20 25')
     assert desk.session.hopping.bands == (40, 20) and desk.session.beacon == 25
     desk.do('/beacon hop auto 40 20 every 30')
@@ -146,7 +149,7 @@ def test_naming_bands_to_hop_is_all_a_fresh_session_needs_to_beacon_on_them():
 def test_band_ready_is_no_command(word):
     desk = Desk()
     desk.do(f'/band {word}')
-    assert desk.said[-1].startswith('commands: ') and '/band ready' not in desk.said[-1]
+    assert desk.said[-1] == 'usage: /band N; /help band says more'
     assert desk.flow.band == 20 and not desk.tunes
 
 

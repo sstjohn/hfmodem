@@ -52,11 +52,12 @@ def test_rows33_38_unserved_rung_keeps_its_physically_keyable_answer():
 @pytest.mark.slow
 def test_rule1_spent_register_word_still_yields_to_the_current_captured_slot():
     probe = flown('ws8eoc-40-1212-1901', 46, Station())
-    # Rule 1 / row 34: the spent 43.137 register proposal has no unserved
-    # read; it must leave 44.987's current V27 and its prior key intact.
+    # Rule 1 / row 28: the register's spent word has no unserved read; it must
+    # leave the slot of the counter repeated at 40.962 to our data body, which
+    # on air went at 43.137 and drew X27.
     keys = [e for e in probe.link_events if e['event'] == 'Keyed']
-    current, = [e for e in keys if e['at'] == 2159378]
-    assert (current['kind'], current['word']) == (Kind.WORD, 'V27')
+    current, = [e for e in keys if abs(e['at'] - n(40.962 + .925)) < n(.002)]
+    assert (current['kind'], current['word'], current['status']) == (Kind.BODY, None, 0)
     previous, = [e for e in keys if abs(e['at'] - n(26.938188)) < n(.002)]
     # Rule 3 / rows 1-2, WS8EOC 19:01Z: c1's repeated V27 precedes
     # the new c2 at 26.013; that packet's taking word is X27.

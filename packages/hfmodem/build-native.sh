@@ -52,3 +52,10 @@ while read -r kind crate module library; do
     cp "$CARGO_TARGET_DIR/release/$library" "$destination/$library"
     printf 'Built %s\n' "$destination/$library"
 done <<< "$targets"
+
+# Without these a station runs PACTOR-4 only to SL5. A checkout keeps them
+# across rebuilds until the generator changes.
+(
+    cd "$SCRIPT_DIR"
+    "$PYTHON" -m hfmodem.shrike.p4c2generated --package hfmodem/shrike/assets --timeout 1800
+)

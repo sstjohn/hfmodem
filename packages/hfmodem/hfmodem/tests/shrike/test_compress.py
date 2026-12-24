@@ -351,6 +351,22 @@ def test_the_data_type_width_follows_the_protocol_not_the_speed_level():
     assert b"moment" not in compress.decompress(P2_ENGLISH, (status >> 2) & 0b11)
 
 
+def test_a_coded_field_keeps_a_last_byte_that_looks_like_fill():
+    text = b"10 de K"
+    field = compress.encode_field(text + b"1ABC", 5, mode=2)
+    assert field.consumed == len(text) and field.data[-1] == spec.IDLE
+    status = spec.status_byte(3, field.data_type)
+    arq, io = _receiving_link()
+    arq.on_rx_packet(1, spec.field_payload(field.data, status), status, True,
+                     protocol=Protocol.PACTOR3)
+    assert bytes(io.delivered) == text
+    # The stock fill of a coded field is IDLE code words, and goes in the decoder.
+    status = spec.status_byte(1, DataType.HUFFMAN)
+    assert compress.decompress(spec.field_payload(P2_HUFFMAN, status),
+                               DataType.HUFFMAN) == b"of the "
+    assert spec.field_payload(b"10 \x1e\x1e", spec.status_byte(3)) == b"10 "
+
+
 def test_the_monitor_reads_p1_status_width_by_protocol():
     """`monitor._Text` must split Datenmodus the same width the link layer does:
     two bits under PACTOR-1, by the packet's own declared protocol, not a fixed

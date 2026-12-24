@@ -15,9 +15,8 @@ def test_row26_first_granted_short_keeps_the_still_keyable_slot():
     shorts = [e for e in flight.keys(probe, 39.5) if e['kind'] == Kind.SHORT]
     assert [(e['at'], e['value'], e['header']) for e in shorts[:2]] == [
         (1952898, 13, 'A'), (2012898, 13, 'B')]
-    # Rows 2/3/46: the next unchanged V27 still owes v13/B and the
-    # remaining ladder; preserving the first key must not take that rung.
-    assert [(e['value'], e['header']) for e in shorts] == [
-        (13, 'A'), (13, 'B'), (49, 'A'), (49, 'B'), (53, 'A'), (53, 'B')]
+    # Rows 2/3/46: the next unchanged V27 still owes v13/B; preserving the
+    # first key must not take that rung. The empty turn walks no further.
+    assert [(e['value'], e['header']) for e in shorts] == [(13, 'A'), (13, 'B'), (13, 'A')]
     assert not flight.empty_slots(probe)
     assert not [e for e in probe.link_events if e['event'] == 'Refused']

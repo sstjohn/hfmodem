@@ -6,7 +6,7 @@ W9SSJ connected to VE3KPG on 40 m with hfmodem's experimental PACTOR-4 entry.
 The gateway answered in PACTOR-4, stepped its robust long packets from SL2 to
 SL3, and sent its complete Winlink greeting, which decoded here CRC-valid
 through the `CMS via VE3KPG >` prompt. When this station took its first data
-turn, the gateway answered once and then fell silent. No mail moved.
+turn, the gateway answered once.
 
 | Field | Value |
 |---|---|

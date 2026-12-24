@@ -41,7 +41,7 @@ def recording(name):
 def test_recorded_break_wins_over_idle(block_ms, poll_phase_ms, deadline):
     audio = recording('break')
     assert len(audio) == 18 * 48000
-    modem = BesraModem(bandwidth=2000)
+    modem = BesraModem(bandwidth=2000, burst=False)
     modem.set_mycall('W9SSJ')
     modem.start(Mock(spec=ModemObserver))
     sent, received = [], []
@@ -112,7 +112,7 @@ def test_recorded_break_wins_over_idle(block_ms, poll_phase_ms, deadline):
 def test_recorded_greeting_dispatch_is_prompt_and_safe(block_ms):
     audio = recording('greeting')
     got = []
-    modem = BesraModem(bandwidth=2000)
+    modem = BesraModem(bandwidth=2000, burst=False)
     modem.set_mycall('W9SSJ')
     modem.start(Mock(spec=ModemObserver))
     sent = []
@@ -177,7 +177,7 @@ def test_first_idle_uses_response_dispatch_not_repeat_delay(after_data):
 
 
 def test_receiving_break_queued_at_timer_poll_precedes_idle():
-    modem = BesraModem()
+    modem = BesraModem(burst=False)
     modem.set_mycall('W9SSJ')
     modem.start(Mock(spec=ModemObserver))
     sent = []
@@ -198,7 +198,7 @@ def test_receiving_break_queued_at_timer_poll_precedes_idle():
 
 
 def test_capture_arriving_during_decode_is_inspected_before_timer():
-    modem = BesraModem()
+    modem = BesraModem(burst=False)
     modem.set_mycall('W9SSJ')
     modem.start(Mock(spec=ModemObserver))
     sent = []
@@ -225,7 +225,7 @@ def test_capture_arriving_during_decode_is_inspected_before_timer():
 
 
 def test_polled_ack_schedules_data_from_current_clock():
-    modem = BesraModem()
+    modem = BesraModem(burst=False)
     modem.set_mycall('W9SSJ')
     modem.start(Mock(spec=ModemObserver))
     sent = []
@@ -249,7 +249,7 @@ def test_polled_ack_schedules_data_from_current_clock():
 
 
 def test_live_timer_refreshes_clock_before_inspecting_due_idle(monkeypatch):
-    modem = BesraModem()
+    modem = BesraModem(burst=False)
     modem.set_mycall('W9SSJ')
     modem.start(Mock(spec=ModemObserver))
     sent = []

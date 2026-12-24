@@ -86,8 +86,8 @@ class RollingRx:
 
         A decode here costs whatever the buffer is long, and the ARQ loop feeds
         its last block of the cycle inside the 25 ms between the peer's control
-        signal ending and its own PTT going up. That feed used to be a `push`,
-        which crosses the slide as often as not and then decodes the whole cycle:
+        signal ending and its own PTT going up. A `push` there
+        crosses the slide as often as not and then decodes the whole cycle:
         67 ms measured, against a 40 ms budget. Held instead, the audio is still
         in the stream for the flush a moment later, which is the decode the slot
         was budgeted for and is capped to 0.75 s.
@@ -98,7 +98,7 @@ class RollingRx:
         """Drop audio held in FRONT of what is about to be decoded.
 
         Held audio rides the same buffer `push` decodes, so anything in front of
-        the fed tail used to be decoded again on every 0.25 s slide -- and the
+        the fed tail would be decoded again on every 0.25 s slide -- and the
         listen window grows by a whole slot every time a slot is handed back.
         Measured on the 2026-09-13 turn, over the arm's own audio: 1026 ms of
         rolling feed on the 2.507 s window a lost slot builds, against 290 ms on
@@ -137,10 +137,10 @@ class RollingRx:
         """Buffer audio; decode every slide, over at most one window of history.
 
         The window is a CAP on how much history each decode sees, not a threshold
-        that must be reached before decoding starts. It used to be the threshold,
-        which is right for a monitor and unusable for ARQ: a session empties this
-        buffer after every transmission, and a 1.25 s cycle never accumulates the
-        4 s that a decode then required, so the state machine would have seen
+        that must be reached before decoding starts. A threshold
+        is right for a monitor and unusable for ARQ: a session empties this
+        buffer after every transmission, and a 1.25 s cycle never accumulates
+        4 s, so the state machine would have seen
         nothing at all for as long as the link was up.
 
         AUDIO FED FOR DECODING REPLACES HELD AUDIO IN FRONT OF IT. See

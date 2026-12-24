@@ -10,9 +10,9 @@ import json
 import numpy as np
 import pytest
 
-from hfmodem.shrike import onair
+from hfmodem.shrike import onair, p4turn
 from hfmodem.shrike.p4observation import PEER_WORD_CFO_HZ
-from hfmodem.shrike.p4receiver import P4Receiver, NO_DECODE_REASON
+from hfmodem.shrike.p4receiver import P4Receiver
 from hfmodem.tests.evidence import RECORD, require_input
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as slots
 from hfmodem.tests.shrike.test_p4_link_0927 import FS, Tx
@@ -65,12 +65,22 @@ def test_k4msu_turn_is_taken_on_the_peers_carrier():
     assert round(turns[0]['at'] / FS, 2) == 137.86
     first = next(e for e in keyed(probe, 136.6) if e['kind'] == 'body')
     assert round(first['at'] / FS, 2) == 140.66
-    # Row 34, K4MSU-40 15:12Z: the heard V27 train keeps the data
-    # alive past the old eight-copy close; this tape then goes silent.
-    assert probe.reason == NO_DECODE_REASON
+    # The unanswered body walks down to chirps, 3.75 s apart, and their silent
+    # slots outlast the tape.
+    data = [e for e in keyed(probe, 136.6) if e['kind'] != 'word']
+    assert [e['kind'] for e in data[:6]] == ['body']*3 + ['short']*2 + ['chirp']
+    assert not [e for e in data if e['state'] == 'ISS_CLOSE']
+    assert probe.reason == 'session ceiling'
 
 
-def test_k4msu_data_turn_keys_every_slot():
+@pytest.fixture
+def held_body(monkeypatch):
+    # The body stays up through the 147.845 burst instead of walking down.
+    monkeypatch.setattr(p4turn, 'SHORT_COPIES', 30)
+    monkeypatch.setattr(slots, '_cache', {})
+
+
+def test_k4msu_data_turn_keys_every_slot(held_body):
     probe = slots.replay('k4msu-1116', **K4MSU)
     # The 146.910 body's answer slot holds a burst on the gateway's V27 raster
     # (146.610 + 1.25) that reads as neither a word nor a packet header; it
@@ -87,16 +97,15 @@ def test_k4msu_data_turn_keys_every_slot():
     assert all(b - a == round(1.25 * FS) for a, b in zip(data, data[1:]))
 
 
-def test_k4msu_data_slot_given_up_to_a_packet_guess_counts_as_missed(monkeypatch):
-    # Read the 147.845 burst as a packet header: the ISS waits out the packet
-    # window, and the 148.160 slot it gives up is counted against our raster.
+def test_k4msu_data_slot_is_keyed_through_a_packet_guess(held_body, monkeypatch):
+    # Read the 147.845 burst as a packet header: a guess costs no data slot.
     monkeypatch.setattr(P4Receiver, '_reply_header', lambda *_: True)
-    monkeypatch.setattr(slots, '_cache', {})
     probe = slots.replay('k4msu-1116', **K4MSU)
     burst = next(e for e in probe.link_events if e['event'] == 'Decision'
                  and round(e['at'] / FS, 3) == 147.845)
     assert (burst['expected'], round(burst['proposed_at'] / FS, 2), burst['missed_slots']) \
-        == ('packet', 149.41, 1)
+        == ('packet', 148.16, 0)
+    assert [e['kind'] for e in keyed(probe, 148.1, 148.2)] == ['body']
 
 
 def test_k4msu_weak_head_slot_repeats_the_held_answer():
@@ -127,17 +136,24 @@ def test_ws8eoc_slow_reads_key_43_18():
 
 
 def test_ve3kpg_word_grant_close_asks_for_the_turn_back_in_word_slots():
-    # Row 34 replaces retry-count closing; seed the application close
-    # at this tape's 73.164 close to retain the close-grant suffix contract.
-    probe = slots.replay('ve3kpg-1116', **VE3KPG, fail_at=73.)
-    slots.assert_keyed_prefix(probe, slots.replay('ve3kpg-1116', **VE3KPG), 73.)
+    # A failed client leaves a decoding peer up (N5TW 12-16 21:17Z), so the
+    # operator closes here, ahead of the gateway's request at 75.365.
+    probe = slots.replay('ve3kpg-1116', **VE3KPG, close_at=71.)
+    slots.assert_keyed_prefix(probe, slots.replay('ve3kpg-1116', **VE3KPG), 71.)
     close = next(e for e in keyed(probe) if e['state'] == 'ISS_CLOSE')
-    assert round(close['at'] / FS, 3) == 73.164
+    assert round(close['at'] / FS, 3) == 71.914
     grant = [e for e in keyed(probe) if e.get('purpose') == 'close-grant']
-    assert grant and grant[0]['kind'] == 'word'
+    assert grant and grant[0]['kind'] == 'word' and round(grant[0]['at'] / FS, 3) == 76.284
     after = keyed(probe, grant[0]['at'] / FS + .1)
     assert after and all(e['kind'] == 'word' for e in after)
     assert after[0]['word'] == 'Y27' and after[0]['purpose'] == 'close-request'
+
+
+def test_ve3kpg_request_is_answered_in_its_own_slot():
+    # The request at 75.365 is timed twice, some samples apart.
+    probe = slots.replay('ve3kpg-1116', **VE3KPG)
+    answer = keyed(probe, 72.)[0]
+    assert (answer['kind'], round(answer['at'] / FS, 3)) == ('body', 76.285)
 
 
 def test_ve3kpg_robust_probe_hands_the_link_its_first_slot(tmp_path, monkeypatch):

@@ -29,6 +29,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
@@ -1395,3 +1397,15 @@ def bw500_capture(name: str):
     if name == "cap6":
         return np.load(rec), bytes(range(256))
     return (np.load(rec), sent.read_bytes()) if sent.exists() else (None, None)
+
+
+def vara_io(**fields):
+    """A real `AudioVaraIO` on a sound host that opens nothing, with `fields` set on it."""
+    kc = harness("kestrel_connect")
+    host = SimpleNamespace(query_devices=lambda *_: {"max_output_channels": 1},
+                           InputStream=lambda **_: SimpleNamespace(stop=lambda: None, close=lambda: None))
+    with mock.patch.dict(sys.modules, sounddevice=host):
+        io = kc.AudioVaraIO("synthetic-out", "synthetic-in")
+    for name, value in fields.items():
+        setattr(io, name, value)
+    return io

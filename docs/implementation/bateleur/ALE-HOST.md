@@ -12,9 +12,9 @@ MIL-STD-188-141B specifies the controller, not how an application drives one.
 This dialect is small, and it is not any radio's remote control.
 
 Connections use the [normal host opening](HOST-API.md#host-connections). A pending
-command that exceeds its five-second wait is cancelled before it can run;
-a command already running returns its actual result. DTM, DBM and protected
-exchanges are self-tested only; see [ALE.md](ALE.md) for unresolved wire
+command waits for the controller, and is cancelled only if its connection
+closes; a command already running returns its actual result. DTM, DBM and protected
+exchanges are tested between hfmodem stations; see [ALE.md](ALE.md) for the wire
 readings and the recording evidence needed.
 
 ## Commands
@@ -57,10 +57,10 @@ other slot plans.
 | `SOUNDED CHANNEL <name>` | A sound completed. |
 | `TUNE_FAILED CHANNEL <name> <reason>` | A channel tune failed; its previous dial is not treated as the requested channel. |
 | `TX_REFUSED CHANNEL <name> <reason>` | A complete frame exceeded the key-up limit. |
-| `STATE <state>` | `AVAILABLE`, `CALLING`, `AWAIT-RESPONSE`, `AWAIT-ACK`, `LINKED`, `SOUNDING`, and for one-to-many calls `COLLECT` (gathering slotted responses) and `AWAIT-SLOT` (waiting for our slot); `CHANNEL BUSY` when a channel is skipped. |
+| `STATE <state>` | `AVAILABLE`, `CALLING`, `AWAIT-RESPONSE`, `AWAIT-ACK`, `LINKED`, `SOUNDING`, `SENDING` (a broadcast on the air), `DTM-WAIT` (a DTM or DBM block sent, waiting for its answer), and for one-to-many calls `COLLECT` (gathering slotted responses) and `AWAIT-SLOT` (waiting for our slot); `CHANNEL BUSY` when a channel is skipped. |
 | `CALLED <station> CHANNEL <name> [(<kind>)]` | A station called us, and we responded; the kind is `net`, `group`, `anycall` or `wildcard` for a slotted response. |
-| `RESPONDED <station> CHANNEL <name>` | A slotted response to our one-to-many call was read. |
-| `SENT <address> CHANNEL <name> allcall[: <text>]` | Our AllCall went out. |
+| `RESPONDED <station> CHANNEL <name> [BER n SINAD n]` | A slotted response to our one-to-many call was read. |
+| `SENT <address> CHANNEL <name> [allcall[: <text>]]` | Our AllCall or broadcast went out. |
 | `LINKED <station> CHANNEL <name> [BER n SINAD n] [(allcall)]` | A three-way handshake completed, or an AllCall linked us. |
 | `CALL FAILED <station> <why>` | Every channel was tried, or the handshake broke off. |
 | `REJECTED <station> CHANNEL <name>` | The station answered with TWAS. |

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Remembered and combined work keeps each physical copy's provenance."""
+"""Remembered work keeps each physical copy's provenance."""
 import numpy as np
 import pytest
 
@@ -35,64 +35,16 @@ def test_remembered_repeat_selects_actual_member_among_equal_provenance():
     assert job['search'].tier == 0  # Agreement did not run a second decoder.
 
 
-@pytest.mark.parametrize('separation', ['reread', 'raster', 'cfo', 'status', 'body', 'gap', 'epoch'])
-def test_unrelated_or_repeated_input_cannot_borrow_previous_channel_evidence(separation):
-    g, _, coded, _ = encoded(5)
-    fields = 8*(1-2.0*coded)
-    rx = P4Receiver(48000, admitted=True, breakin=True)
-    first = p4longdecode.LongMember(g, fields, weighting='pilot')
-    rx._normal_long_members((first,), ((.9, 0, 0.),), 48000)
-    onset, cfo = 228000, 0.
-    current = fields.copy()
-    if separation == 'reread':
-        onset = 48000
-    elif separation == 'raster':
-        onset += 4800
-    elif separation == 'cfo':
-        cfo = 7.5
-    elif separation == 'status':
-        current[8*g.data_bytes] *= -1
-    elif separation == 'body':
-        current[g.systematic:] *= -1
-    elif separation == 'gap':
-        rx.capture_gaps.append((48001, 48002))
-    elif separation == 'epoch':
-        rx.invalidate_long_phase()
-    member = p4longdecode.LongMember(g, current, weighting='pilot')
-    domain, _ = rx._normal_long_members((member,), ((.9, 0, cfo),), onset)
-    assert domain == (member,)
-    np.testing.assert_array_equal(domain[0].fields, current)
-    np.testing.assert_array_equal(first.fields, fields)
-
-
-def test_combining_retains_at_most_four_distinct_physical_copies():
-    g, _, coded, wanted = encoded(5)
-    fields = 8*(1-2.0*coded)
-    rx = P4Receiver(48000, admitted=True, breakin=True)
-    for copy in range(6):
-        member = p4longdecode.LongMember(g, fields, weighting='pilot')
-        domain, _ = rx._normal_long_members((member,), ((.9, 0, 0.),), 48000+180000*copy)
-        assert domain[0] is member
-        if copy:
-            assert len(domain) == 2
-            np.testing.assert_array_equal(domain[1].fields, min(copy+1, 4)*fields)
-            assert len(set(domain[1].label.removeprefix('copies:').split(','))) == min(copy+1, 4)
-            result = p4longdecode.LongSearch(domain, component_budget=0).advance()
-            assert result.frame == wanted and result.completed_tier == 0
-
-
 def test_reply_gap_preserves_repeat_evidence_but_body_gap_invalidates_it():
     g, _, coded, wanted = encoded(5)
     member = p4longdecode.LongMember(g, 8*(1-2.0*coded), weighting='pilot')
     rx = P4Receiver(48000, admitted=True, breakin=True)
     at = 48000
     rx._remember_long(wanted, member, at)
-    rx._normal_long_members((member,), ((.9, 0, 0.),), at)
     rx.note_gap(at+round(3.306*48000), at+round(3.65*48000))
     assert next(iter(rx._remembered_longs.values()))[0] == wanted
-    assert len(rx._normal_long_copies) == 1
     rx.note_gap(at+48000, at+48001)
-    assert rx._remembered_longs == {} and rx._normal_long_copies == []
+    assert rx._remembered_longs == {}
 
 
 def test_expired_frontend_retains_immutable_input_for_bounded_remembered_recovery(monkeypatch):

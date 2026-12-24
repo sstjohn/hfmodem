@@ -33,20 +33,17 @@ def test_scheduler_delay_retains_every_simulated_output_sample(audio):
     waveform = np.linspace(-.5, .5, 960, dtype=np.float32)
     start = audio.reserve_burst(waveform, 0, 48000)
     # A delayed Python fill has not lost samples to an independently running DAC.
-    audio._callback_at = time.monotonic() - .05
+    audio._started_at = time.monotonic() - .05
     audio.check_callbacks()
     chunks = []
     while audio.samples < start + len(waveform):
-        out = np.zeros((480, 1), np.float32)
-        audio._fill(out, 480, audio.samples)
-        chunks.append(out[:, 0].copy())
-        audio.samples += 480
+        chunks.append(audio.play(audio.samples / 48000)[1])
     np.testing.assert_array_equal(np.concatenate(chunks)[start:start+len(waveform)], waveform)
     audio.wait_until_dac(start+len(waveform)-1, healthy=True)
 
 
 def test_stopped_simulated_clock_still_hits_transmit_deadline(audio):
-    audio._callback_at = time.monotonic() - .05
+    audio._started_at = time.monotonic() - .05
     with pytest.raises(BurstInvalidated, match='audio wait deadline expired'):
         audio.wait_until_dac(48000, healthy=True, deadline=time.monotonic()-1)
 

@@ -53,6 +53,7 @@ RATES = (50, 75, 150, 300, 600, 1200)
 HF_CENTRE_HZ = 2000.0
 WIDE_HZ = 850.0
 NARROW_HZ = 170.0
+NARROW85_HZ = 85.0
 #: 4481 C.3: the multi-channel sub-carriers and their shift.
 VFT_SHIFT_HZ = 85.0
 
@@ -89,7 +90,7 @@ class FskMode:
         if self.channel:
             kind = f"V{self.channel}" + ("D" if self.diversity else "")
         else:
-            kind = "W" if self.shift == WIDE_HZ else "N"
+            kind = {WIDE_HZ: "W", NARROW_HZ: "N", NARROW85_HZ: "N85"}[self.shift]
             if self.centre != HF_CENTRE_HZ:
                 kind += f"/{self.centre:g}"
         return f"{self.baud}{kind}" + ("S" if self.sync else "")
@@ -115,18 +116,19 @@ class FskMode:
         return [f for f in out if 150 < f < 3300]
 
 
-_NAME = re.compile(r"^(\d+)(W|N|V(\d+)(D?))(?:/(\d+(?:\.\d+)?))?(S?)$")
+_NAME = re.compile(r"^(\d+)(W|N85|N|V(\d+)(D?))(?:/(\d+(?:\.\d+)?))?(S?)$")
 
 
 def mode(name: str | FskMode) -> FskMode:
     """"75W" (850 Hz shift about 2000 Hz), "75W/1700" (about 1700 Hz),
-    "50N" (170 Hz), "75V3" (multi-channel sub-carrier 3), "75V3D" (with its
-    twin), and an ``S`` after any for the bare synchronous stream."""
+    "50N" (170 Hz), "75N85" (85 Hz, its 2000 Hz centre assumed; "75N85/2805" for
+    another), "75V3" (multi-channel sub-carrier 3), "75V3D" (with its twin), and
+    an ``S`` after any for the bare synchronous stream."""
     if isinstance(name, FskMode):
         return name
     m = _NAME.match(name.strip().upper())
     if m is None:
-        raise ValueError(f"no FSK mode {name!r}: e.g. 75W, 75W/1700, 50N, 75V3, 75V3D, 75WS")
+        raise ValueError(f"no FSK mode {name!r}: e.g. 75W, 75W/1700, 50N, 75N85, 75V3, 75V3D, 75WS")
     baud, kind, ch, div, centre, sync = m.groups()
     baud = int(baud)
     if ch:
@@ -134,7 +136,7 @@ def mode(name: str | FskMode) -> FskMode:
             raise ValueError("a multi-channel sub-carrier's centre is its own")
         n = int(ch)
         return FskMode(baud, VFT_SHIFT_HZ, vft_centre(n), bool(sync), n, bool(div))
-    shift = WIDE_HZ if kind == "W" else NARROW_HZ
+    shift = {"W": WIDE_HZ, "N": NARROW_HZ, "N85": NARROW85_HZ}[kind]
     c = float(centre) if centre else HF_CENTRE_HZ
     if (c - shift / 2) < 300 or (c + shift / 2) > 3000:
         raise ValueError(f"tones about {c:g} Hz fall outside the radio's audio")

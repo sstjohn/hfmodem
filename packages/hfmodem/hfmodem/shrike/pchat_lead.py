@@ -2,19 +2,22 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """PACTOR chat message lead: a robust copy of a message or broadcast, keyed ahead of its P1 envelope.
 
-A station may send a directed message or a broadcast first as this lead, as a
-RUP beacon leads a beacon, with the P1 type-3 envelope following about 0.8 s
-after it ends. It is the RUP construction on a quarter-length chirp: 24-chip
-Chu chirps at 75 Bd centred on 1500 Hz, a reference chirp and RUP's 64-symbol
-DBPSK prefix (its own bytes) ahead of a frame K=9 tail-biting coded and
-interleaved one row per byte.
+A station sends a directed message or a broadcast first as this lead, as a
+RUP beacon leads a beacon, and its P1 type-3 envelope `rup.GAP_S` after the
+lead ends, each field once. The lead is the RUP construction on a
+quarter-length chirp: 24-chip Chu chirps at 75 Bd centred on 1500 Hz, a
+reference chirp and RUP's 64-symbol DBPSK prefix (its own bytes) ahead of a
+frame K=9 tail-biting coded and interleaved one row per byte.
 
-The frame carries a type-4 envelope, whose body is raw UTF-8 and whose check
-is over `4|sender|aux|body`, padded with whatever the sender's buffer held;
-the envelope's length, little-endian; and a CRC-16/CCITT-FALSE over the rest.
-An envelope of up to 40 bytes goes in a 44-byte frame as DBPSK, 769 symbols
-(10.25 s); one of up to 82 bytes in an 86-byte frame as Gray-coded DQPSK,
-753 symbols (10.04 s). NC3Z sent both on 14120 kHz, 2026-12-19.
+The frame carries a type-4 envelope: the type-3 one's sender and aux (`ALL`
+for a broadcast, the called station for a message), its body raw UTF-8
+rather than Base64, and a check over `4|sender|aux|body`. Whatever the
+sender's buffer held pads it, then come the envelope's length, little-endian,
+and a CRC-16/CCITT-FALSE over the rest. An envelope of up to 40 bytes goes in
+a 44-byte frame as DBPSK, 769 symbols (10.25 s); one of up to 82 bytes in an
+86-byte frame as Gray-coded DQPSK, 753 symbols (10.04 s). NC3Z sent both on
+14120 kHz, 2026-12-19. A message too long for a lead keys its P1 envelope
+alone.
 """
 from __future__ import annotations
 
@@ -26,6 +29,7 @@ from scipy import signal
 
 from . import rup
 from .coding import crc16
+from .pchat_unproto import check_char, parse
 
 CHIPS = 24
 PREFIX = np.unpackbits(np.frombuffer(bytes.fromhex('121d12e2ede212e2'), np.uint8))
@@ -65,14 +69,34 @@ def frame(envelope: bytes, fill: bytes = b'') -> bytes:
     return data + crc16(data, 'ccitt-false').to_bytes(2, 'big')
 
 
+def message_frame(data: bytes) -> bytes | None:
+    """The lead frame that goes ahead of `data` when `data` is one checked type-3
+    envelope whose type-4 form fits a lead."""
+    message = parse(data, 0, 0)
+    if message is None or message.type != b'3' or message.check_status != 'valid' or message.body is None:
+        return None
+    inner = b'|'.join((b'4', message.sender, message.fields[2], message.body))
+    envelope = b'<' + inner + b'|' + check_char(inner) + b'>'
+    return frame(envelope) if len(envelope) <= FORMS[-1].rows - 4 else None
+
+
+def form_of(raw: bytes) -> Form:
+    return next(f for f in FORMS if f.rows == len(raw))
+
+
 def baseband(raw: bytes, fs: int) -> np.ndarray:
-    form = next(f for f in FORMS if f.rows == len(raw))
+    form = form_of(raw)
     air = rup.air_bits(raw)
     if form.bits == 2:
         steps = np.exp(.5j * np.pi * np.array([GRAY[tuple(pair)] for pair in air.reshape(-1, 2)]))
     else:
         steps = 1. - 2 * air
     return rup.chirped(np.r_[1., np.cumprod(np.r_[SIGNS, steps])], fs, CHIPS)
+
+
+def waveform(raw: bytes, fs: int = 48000) -> np.ndarray:
+    """`raw` as USB audio centred on 1500 Hz; the keying path sets its level."""
+    return rup.centred(baseband(raw, fs), fs)
 
 
 @dataclass(frozen=True)

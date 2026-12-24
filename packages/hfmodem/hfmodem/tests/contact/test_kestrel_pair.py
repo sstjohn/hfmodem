@@ -249,14 +249,10 @@ def test_two_chats_bbs_vmail_and_disconnect(tmp_path, monkeypatch, bw, snr, chun
         catalog.close()
 
 
-STALLS = pytest.mark.xfail(strict=True, reason='the delivery stalls in the pair harness (10-27)')
-
-
 @pytest.mark.parametrize('caller,callee,bw', [
     ('N0CALL', 'N0CALL-1', 500), ('N0CALL', 'N0CALL-1', 2300), ('N0CALL-1', 'N0CALL', 2300),
     ('N0CALL-1', 'N0CALL', 500),
-    pytest.param('X-N0CALL', 'N0CALL', 500, marks=STALLS),
-    pytest.param('X-N0CALL', 'N0CALL', 2300, marks=STALLS),
+    ('XN0CALL', 'N0CALL', 500), ('XN0CALL', 'N0CALL', 2300),
 ])
 def test_two_calls_of_one_station_chat_on_an_agreed_dial(tmp_path, monkeypatch, caller, callee, bw):
     channel = Channel(None, 65536)
@@ -278,3 +274,10 @@ def test_two_calls_of_one_station_chat_on_an_agreed_dial(tmp_path, monkeypatch, 
                               and p.session.steps is None for p in (a, b)), 'disconnect')
     assert all(p.modem.station.pending_bytes == 0 for p in (a, b))
     assert not [(p.call, detail) for p in (a, b) for kind, detail in p.notices if kind == 'error']
+
+
+@pytest.mark.parametrize('call', ['X-N0CALL', 'X/N0CALL'])
+def test_a_prefix_set_off_by_a_mark_is_refused_before_any_call(tmp_path, call):
+    """The connect frame packs letters, digits and an SSID."""
+    with pytest.raises(v.Unsupported, match=f'MYCALL {call}'):
+        Peer(Channel(None, 65536), call, 500, tmp_path, HostCatalog())

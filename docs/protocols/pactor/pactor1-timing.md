@@ -75,11 +75,10 @@ answer acquisition centres its bracket on the captured window. Both P1 and P3
 also exercise connection, confirmed bidirectional data and CS3 at 50 ms with
 zero settle, tail and receive guard, with either station calling.
 
-Runbook — **NOT YET FLOWN:** before relying on the earlier default CS phase on
-radio, measure the configured PTT lead and recovery, then verify connect, ACKs
-and bidirectional data against an SCS peer. Check received CS completion before
+Before you rely on the default CS phase on a radio, measure the configured PTT lead
+and recovery, then verify connect, ACKs and bidirectional data against an SCS peer.
+Check received CS completion before
 each caller PTT and callee CS placement relative to the received packet end.
-The validation for this change uses offline PCM and fake devices only.
 
 ## 0. The cycle, stated as one grid
 
@@ -325,9 +324,7 @@ is called on every arm of every state.
 
 On a failed receive the caller re-sends **the same packet** in the next cycle and
 decrements a retry counter. Retry exhaustion never resynchronises, and what it
-does instead **splits by role, not by rate** — an earlier revision of this
-paragraph had it splitting by rate, which is wrong in the direction that matters
-to a sending station.
+does instead **splits by role, not by rate**.
 
 hf-pactor enters every **ISS** state at **both** rates with the user's retry
 parameter — `params.pactor.retry = 30`, floored at 4 (`hfterm/src/params.c`) —
@@ -383,8 +380,7 @@ exactly 12 bits starting at the predicted instant, with no scan (`receive_cs`,
 established-link read is performed; what it does say is that the receive window is
 0.29 s wide for a 0.12 s signal, and it has the caller *search* it during setup
 (§3). Treat the point read as what one station is known to do, not as a
-requirement, and note that no recording we hold has ever placed a codeword outside
-a reader's anchor, so the narrow reading has never been tested against a peer.
+requirement. No recording we hold places a codeword outside a reader's anchor.
 
 The tolerance a point read leaves is the matched filter's: at 100 Bd a bit is 10 ms,
 decisions are taken at the bit centres, and error grows from about a quarter-bit.
@@ -505,10 +501,10 @@ instant against a peer at `d = 181 ms`, into a receiver that reads at a fixed of
 with a correction loop whose pull-in is one bit at an eighth gain per cycle. That
 alone fails every packet, indefinitely, while the peer's control signals continue to
 sound perfectly healthy. Any fixed number here is wrong against some peer;
-`TX_OFFSET_S = 0.205` and `D_NOMINAL_S = 0.085` in `onair.py` are not protocol
+`TX_OFFSET_S = 0.185` and `D_NOMINAL_S = 0.105` in `onair.py` are not protocol
 values.
 
-Both halves are implemented in `shrike/onair.py` (`_CallerGrid`): one slot always,
+Both halves are implemented in `shrike/onair.py` (`_MasterGrid`): one slot always,
 an anchor advanced by exactly one cycle and moved by nothing once a control signal
 has been heard, `d` searched over 0-130 ms and thereafter corrected at gain 1/8 from
 `p1rx.cs_time_dev`. `tests/shrike/test_burstlock.py` fails if the transmit anchor ever
@@ -517,7 +513,7 @@ moves during a transmitting cycle.
 **Two divergences from hf-pactor are deliberate, are marked as such in the code, and
 are not what PACTOR specifies**: `d` is released back to searching after three
 silent cycles, where §4 says a station never re-acquires; and the control signal is
-captured over a 20 ms range around the predicted instant, where the protocol reads
+captured over ±15 ms around the predicted instant, where the protocol reads
 at a point. Both are stopgaps that follow from acquiring on an envelope detector
 rather than on a zero-error 12-bit correlation, and both should go when a
 correlator-based acquisition exists.
@@ -528,8 +524,8 @@ silent failure independent of any timing fault. `shrike/ptc.py` selects the rate
 from the answer, and the 200 Bd path decodes end to end against an independent
 monitor (`pactor1-data-packets.md` §6): 200 Bd packets read at speed level 2, a whole
 200 Bd session follows, and a CS4 fallback back down to 100 Bd follows without loss
-of sync. What is untested is on the air: no 200 Bd link has been attempted with a
-real station, and no off-air 200 Bd data packet exists in the corpus.
+of sync. On the air, K0NTS and KB5LZK acknowledged 200 Bd packets on 2026-09-10,
+and gateway packets at 200 Bd read CRC-valid (`test_p1qrt.py`).
 
 **4. The receive window opens at the end of your own data and stays open across the
 whole 290 ms.** Nothing blanks the receiver at the end of a transmission; there is

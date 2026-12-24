@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Exact MAP LONG search over a frozen domain of serialized LLRs."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 import logging
 from math import exp, log
@@ -167,6 +167,11 @@ class LongResult:
     @property
     def complete(self):
         return self.state != 'incomplete'
+
+
+def unread(result):
+    """The same finished search without the frame it had found."""
+    return replace(result, state='unread', frame=None, identities=(), selected_provenance=None)
 
 
 def _check(bits, member, member_index, tier, found):

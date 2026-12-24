@@ -35,8 +35,8 @@ Encoding -- both sections go on air exactly as written, no transform:
      checks secondary[i] against primary[i+1], which this satisfies by construction.
 
 The receiving parser does rotate each byte it locks
-(T[i] = (raw[i]>>1) | (bit0(raw[i+1])<<7)), and this file used to pre-compensate
-for that with an inverse rotate. That was wrong: the rotation is the receiver's
+(T[i] = (raw[i]>>1) | (bit0(raw[i+1])<<7)), and nothing here pre-compensates
+for that: the rotation is the receiver's
 byte lock sitting one bit early, not something the transmitter undoes. See
 `address_bytes` and `redundancy_bytes` for what the air actually carries, and
 docs/protocols/pactor/pactor1-link-request.md for what settled it: four independent lines, why
@@ -98,8 +98,8 @@ def _inverse_rotate(t: bytes) -> bytes:
 def address_bytes(callsign: str) -> bytes:
     """The 9 on-air address bytes, sent at 100 Bd: the image, as-is.
 
-    No transform. `_inverse_rotate` used to be applied here, which shifts the
-    whole byte stream one bit left, and it is not what a real station sends.
+    No transform. An inverse rotate would shift the
+    whole byte stream one bit left, which is not what a real station sends.
     Demodulated from three real sync bursts in the corpus, from first principles
     and independently of this code, the 100 Bd section reads
 
@@ -312,8 +312,7 @@ def connect_signal(
 # The CRC-16 trailer goes out LOW BYTE FIRST; see DATA_CRC, settled against a real
 # off-air packet.
 #
-# Three earlier readings of this block were wrong, and each one looked settled: the
-# CRC was not big-endian, the status byte was not PACTOR-3's, and a packet does not
+# The CRC is not big-endian, the status byte is not PACTOR-3's, and a packet does not
 # need to be sent twice to be accepted. A single copy is read end to end. Memory-ARQ
 # repetition is faithful and costs nothing, but nothing depends on it.
 # See docs/protocols/pactor/pactor1-control-signals.md for what settled each.
@@ -450,7 +449,7 @@ def status_byte(packet_count: int, data_type: int = 0, *,
     0 of 5 -- including an interleaved
     0x21/0x31/0x21 triple inside four minutes on one gateway and centre, where
     only the middle arm was granted and the other two were answered at 2 and 4
-    control signals. Bit 5 alone has never been flown.
+    control signals.
 
     What we declare is not what we send. The transmit path holds no compressor,
     so 0x31 announces PMC German over plain ASCII.
@@ -648,9 +647,8 @@ def control_signal(index: int, *, repeats: int = 1, amp: float = 0.11,
     Both were established off-air rather than reasoned about.
 
     A real station's control signal measures 115-135 ms -- twelve bits at 100 Bd,
-    a SINGLE copy. The earlier reading of ~350 ms as "three copies, as memory-ARQ
-    expects" came from a burst measured with a magnitude detector that smears
-    across transitions; every clean example in the corpus is one copy.
+    a SINGLE copy. A magnitude detector smears across transitions and can read
+    ~350 ms; every clean example in the corpus is one copy.
 
     ONE TONE SENSE FOR THE WHOLE PROTOCOL. `invert` here means exactly what it
     means for `_fsk_burst`: a one sits on SPACE instead of MARK. The codeword goes

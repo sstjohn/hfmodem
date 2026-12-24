@@ -19,12 +19,10 @@ sample to place the acceptance cut against: swept over every pair of a fixed
 width of the gap rather than by a whisker — a recogniser cut low enough to admit
 wrong-callsign bursts passed every other test in this suite.
 
-An earlier version of this file hardcoded 11/15 for the NS0A response and
-asserted the acceptance threshold lay in [0.10, 0.73]. Both came from its own
-hand-rolled timing search, which kept the *earliest* offset attaining maximal
+11/15 for the NS0A response, and a threshold in [0.10, 0.73], would come from a
+timing search which keeps the *earliest* offset attaining maximal
 preamble match rather than the best — and a real gateway answer loses no tones at
-all once it is correctly located. That version therefore failed when the locator
-was fixed, i.e. it defended the defect. It is replaced by this one, which uses the
+all once it is correctly located. This file uses the
 library locator so that a regression in either shows up here.
 """
 from __future__ import annotations

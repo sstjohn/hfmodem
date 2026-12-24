@@ -23,7 +23,7 @@ def test_w05_slot_recovery_owns_its_form_before_unchanged_words_and_unread_slots
             (7363877, 7377194, 7379505, None, None),
             (7423890, 7437000, 7439505, 13, 'A'),
             (7483875, 7497000, 7499505, 13, 'B'),
-            (7543898, 7557000, 7559505, 49, 'A')):
+            (7543898, 7557000, 7559505, 13, 'A')):
         obs = read_word(audio, at, -3.4)
         assert obs.word == 'V27'
         turn.arm(due, now=due-turn.lead)
@@ -39,11 +39,11 @@ def test_w05_slot_recovery_owns_its_form_before_unchanged_words_and_unread_slots
                 Kind.SHORT, value, header, due)
         turn.keyed()
     # Row 46 / K5RAV 22:27Z: the late confirmation kept 7379505's
-    # word; configured-form recovery starts on the next owned slot.
-    for due, value, header in ((7619505, 49, 'B'), (7679505, 53, 'A'),
-                                (7739505, 53, 'B')):
+    # word; recovery starts on the next owned slot. With nothing queued it
+    # ends in the offering normal (k0003 1488.061), not in a lower form.
+    for due, header in ((7619505, 'A'), (7679505, 'B'), (7739505, 'B')):
         turn.arm(due, now=due-turn.lead)
         answer = turn.keyed()
-        assert (answer.kind, answer.value, answer.header, answer.stream_sample) == (
-            Kind.SHORT, value, header, due)
+        assert (answer.kind, answer.status, answer.header, answer.stream_sample) == (
+            Kind.NORMAL, 0x41, header, due)
     assert queue.tx_acked_bytes == 0 and turn.close_context is None

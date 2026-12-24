@@ -186,9 +186,9 @@ that recording: **228 emission columns** of 1024 samples (4.86 s of columns,
 bins, **24 reference columns** at `(104k+93)//11`, and the same coding chain as
 rec3 on its own `il1`/`il2` columns (402 info, 816 coded, rate 1/2). The 228/24
 split is independently fixed by the interleaver stream: rec2's gap holds 252
-`Rnd` draws and closes on rec3's seed, and 204 data columns + 2×24 is the only
-split that spends it. Three recorded overs — two DATA tails and one link-setup
-— decode CRC-clean and reproduce bin-for-bin.
+`Rnd` draws, one per column and one per reference class, and closes on rec3's seed.
+Three recorded overs — two DATA tails and one link-setup — decode CRC-clean and
+reproduce bin-for-bin.
 
 **The 6 training symbols closed 2026-09-02**, off the same recording, which is
 what makes rec2 keyable and not only readable. The preamble runs 6144 samples at
@@ -196,27 +196,20 @@ both records — twelve symbols at rec3, six at rec2 — under the base level's 
 bin law at rec2's geometry, and its allocations are the record's own bin table
 read from index 1, so it costs no table of its own
 (→[`01`](01-physical-layer.md)). One whole over rendered that way correlates
-0.99997 against the tape, its preamble alone 1.000000. Nothing keys it yet: the
-VARA station engine sends every over at base, and the gear-shift that would use
-this is a separate decision.
+0.99997 against the tape, its preamble alone 1.000000. The station engine keys
+it on resends and closes (§6.3).
 
-What is still **not** closed at rec2: the bin table's generator.
-`17 + Int(Rnd*32)` off the same gap lands within −1..+3 of the measured bin on
-203 of 204 data columns and no arrangement of the VB6 stream closes the
-difference, so kestrel ships the measured table
-(→[`table-derivations §5a`](../table-derivations.md)).
+rec2's bin table is generated too, from the draws of its own gap
+(→[`01`](01-physical-layer.md), `tablegen.index_draws`).
 
 **rec1 and rec0 are closed, 2026-09-04**. rec1 has the
 same 228/24 shape by the same gap arithmetic (612 coded at 3 bpc = 204 cells,
 gap 252) and rec0 the same at 124 columns (300 coded at 3 bpc = 100 cells, gap
-148), and both tables are now measured off gear-down tapes — with no known
-plaintext, since 3 bpc at stride 2 leaves most of the comb unreachable from an
-allocation and overs of differing payloads intersect down to one bin a column.
-rec1's 24 reference columns are rec2's, position for position; rec0's are
-`(41k+33)//8`. Both take the rate-1/3 turbo branch (`3N+12`), and kestrel reads
-and renders them (→[`table-derivations §5a`](../table-derivations.md)).
-rec4–8's gaps of 36–41 draws are the tone family's pilots
-([`03 §3.7`](03-coding.md)).
+148). Both tables come from the same generator, and match gear-down tapes read with no
+known plaintext. rec1's 24 reference columns are rec2's, position for position; rec0's
+are `(41k+33)//8`. Both take the rate-1/3 turbo branch (`3N+12`), and kestrel reads and
+renders them (→[`table-derivations §5a`](../table-derivations.md)). rec4–8's gaps of
+36–41 draws are the tone family's pilots ([`03 §3.7`](03-coding.md)).
 
 ## 6.2 The gear-shift on a high speed capable link
 
@@ -255,9 +248,11 @@ are implemented in `vara/vara_arq.py` and `arq/phy.py`:
 - **As ISS** it obeys every step frame on the peer's stream (`_LEVEL_STEP`),
   within 4..top and within `arq/phy.TX_CEILING`, the highest level its renderer
   keys at that bandwidth, and logs the level asked against the level keyed. After
-  a NAK it re-sends one level down from a level a single step reached, one more
-  after a second failure in a row, at the last level that delivered when a jump
-  reached it, two down after an unanswered poll, down to level 1 (`_fall`), where
+  a NAK above level 4 on a wide, high speed capable link it falls three levels
+  behind a climb of six or more, two behind a climb of four or five or when the
+  over went missing, and otherwise one, passing over 7, 8, 11 and 14 at BW2300 and
+  7, 8, 9, 12 and 15 at BW2750 (`_fall`). BW500, a speed limited link and level 4
+  and below follow a table (`_RESEND_LADDERS`), down to level 1, where
   a step frame then never lifts it back to 4 unasked (`_level_space`). It keys two frames an
   over after six delivered singles at the top level. It starts each delivery at
   the level the peer's last close named (`_note_close_level`), or where the last
@@ -272,12 +267,13 @@ are implemented in `vara/vara_arq.py` and `arq/phy.py`:
   never a repeat of the last positive answer, which the peer would take as the
   acknowledgement of the over this station did not read; the resend is then
   expected two levels down (`_nak_owed_over`), under 4 when the peer's last over
-  was (`_irs_floor`). An idle that begins sooner behind
-  our answer than the shortest over (3.67 s) has no over ahead of it: the peer
-  did not hear the answer, and the same answer is keyed again at the same step
-  (`_answer_unheard`; K9KDJ, 80 m, 2026-09-27, whose 745s came 1.5-2.6 s behind
-  our continues and whose resends of delivered overs our NAKs drew). Any other
-  idle in the peer's turn with an over of its due, our last answer a NAK or
+  was. After a climb of twelve or more it also tries a fall of four levels, which
+  some senders may make instead of three, and keeps to the one the peer's first such
+  resend shows (`_note_recovery`). An idle that begins sooner behind our answer than the shortest over (3.67 s) has
+  no over ahead of it: the peer did not hear the answer, and the same answer is keyed
+  again at the same step (`_answer_unheard`; K9KDJ, 80 m, 2026-09-27, whose 745s came
+  1.5-2.6 s behind our continues and whose resends of delivered overs our NAKs drew).
+  Any other idle in the peer's turn with an over of its due, our last answer a NAK or
   nothing at all, draws the over-NAK too and never keepalive-a
   (`_reack_on_idle`; KC9GHZ and K7EK-10, 2026-09-27). At BW500 the caller's
   over-NAK is 60/1117, the frame the caller keyed behind the responder's

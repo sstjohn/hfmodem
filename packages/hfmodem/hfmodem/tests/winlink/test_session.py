@@ -347,6 +347,42 @@ def test_a_repeated_greeting_does_not_unseat_our_proposals():
     assert s.sent_mids == ["MIDMIDMID123"]
 
 
+# VE3KPG's greeting text, 2026-11-25, set between rows of asterisks.
+VE3KPG_BANNER = (b"RMS Trimode 1.4.4.2\r\n"
+                 b"W9SSJ has 119 daily minutes remaining with VE3KPG (FN04VE)\r"
+                 b"{SFI = 88 On 2026-11-25 13:00 UTC}\r\n"
+                 + b"*" * 53 + b"\rKawartha Packet Group\rHiawatha, Ontario\r"
+                 b"MTD Connections: VARA=229 PACTOR=61\r" + b"*" * 54 + b"\r\n")
+CMS_ERROR = (b"*** Error check failed on receiving B2 message. [Received data "
+             b"stream not a correct format] - Disconnecting (98.124.54.160)\r")
+
+
+def _awaiting_fs() -> B2FSession:
+    msg = compose("W9SSJ", "VE3KPG", "hello", "test\r\n", mid="MIDMIDMID123")
+    s = B2FSession("W9SSJ", role="calling", target="VE3KPG", outbox=[msg])
+    assert b"F> " in s.feed(KC9GHZ)
+    return s
+
+
+def test_a_repeated_banner_with_rows_of_asterisks_is_not_a_refusal():
+    s = _awaiting_fs()
+    assert s.feed(VE3KPG_BANNER * 2) == b""
+    assert not s.failure and not s.remote_refusal
+    assert s.feed(b"FS Y\r").startswith(bytes((SOH,)))
+    assert s.sent_mids == ["MIDMIDMID123"]
+    assert s.feed(VE3KPG_BANNER) == b"" and not s.failure
+
+
+@pytest.mark.parametrize("answered", [False, True], ids=["awaiting-fs", "after-body"])
+def test_a_cms_error_line_behind_a_banner_still_refuses(answered):
+    s = _awaiting_fs()
+    if answered:
+        s.feed(b"FS Y\r")
+    s.feed(VE3KPG_BANNER + CMS_ERROR)
+    assert s.remote_refusal == CMS_ERROR.decode().rstrip("\r")
+    assert s.failure == f"remote reported: {s.remote_refusal}"
+
+
 # --------------------------------------------------------------------------- #
 # KX8U over ARDOP: the sentence that cost a rig slot.
 #
@@ -983,14 +1019,16 @@ def test_an_offset_answer_resumes_mid_blob():
     s.feed(KC9GHZ)
     out = s.feed(b"FS A10\r")
     blob = compress(msg.render())
-    assert blob[10:] in out and blob[:10] not in out.replace(blob[10:], b"")
-    assert b"\x00" + b"10" + b"\x00" in out     # the SOH header names the offset
+    head, data = blob[:6], blob[10:]
+    assert out == (bytes((SOH, 9)) + b"hello\x0010\x00" + bytes((STX, 6)) + head
+                   + bytes((STX, len(data))) + data + bytes((EOT, -sum(head + data) & 0xFF)))
 
 
 def test_an_offset_at_the_end_of_the_blob_sends_the_framing_and_no_body():
     """`FS A<csize>` is the far end saying it already holds every byte, and the
-    transfer it is owed is the header and an EOT over nothing. Refusing it
-    ended the session over a message that had already arrived."""
+    transfer it is owed is the header, the restart head and an EOT over the
+    head. Refusing it ended the session over a message that had already
+    arrived."""
     msg = compose("W9SSJ", "KC9GHZ", "hello", "test\r\n", mid="MIDMIDMID123")
     s = B2FSession("W9SSJ", role="calling", target="KC9GHZ", outbox=[msg])
     s.feed(KC9GHZ)
@@ -998,7 +1036,7 @@ def test_an_offset_at_the_end_of_the_blob_sends_the_framing_and_no_body():
     out = s.feed(f"FS A{len(blob)}\r".encode())
     off = str(len(blob)).encode()
     assert out == (bytes((SOH, len(off) + 7)) + b"hello\0" + off + b"\0"
-                   + bytes((EOT, 0)))
+                   + bytes((STX, 6)) + blob[:6] + bytes((EOT, -sum(blob[:6]) & 0xFF)))
     assert s.sent_mids == [msg.mid] and not s.failure
 
 

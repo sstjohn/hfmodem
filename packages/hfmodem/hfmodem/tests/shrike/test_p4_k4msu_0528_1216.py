@@ -4,7 +4,6 @@
 from dataclasses import replace
 from functools import cache
 import json
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -142,13 +141,14 @@ def test_v27_to_our_empty_counter_starts_the_idle_ladder_within_one_cycle(bad, h
         assert proposal.stream_sample == due
         turn.keyed()
         assert turn.state == State.ISS_LADDER and turn.close_context is None
-        # Class B / rows 3/46, o0802 1716.160-1723.666: silence
-        # spends each A/B rung even for an empty BODY-configured sender.
-        for k, (value, header) in enumerate([(13, 'B'), (49, 'A'), (49, 'B'), (53, 'A')], 1):
+        # Three copies of v13, then the offering normal (k0003 1488.061).
+        for k, (kind, value, header) in enumerate([
+                (Kind.SHORT, 13, 'B'), (Kind.SHORT, 13, 'A'),
+                (Kind.NORMAL, None, 'A'), (Kind.NORMAL, None, 'B')], 1):
             at = due+k*n(1.25)
             turn.silence(at-turn.lead, answer_due=at)
             next_packet = turn.decide(at-turn.lead)
-            assert next_packet is not None and (next_packet.kind, next_packet.value, next_packet.header) == (Kind.SHORT, value, header)
+            assert next_packet is not None and (next_packet.kind, next_packet.value, next_packet.header) == (kind, value, header)
             assert next_packet.stream_sample == at
             turn.keyed()
         assert queue.tx_acked_bytes == 0 and turn.close_context is None

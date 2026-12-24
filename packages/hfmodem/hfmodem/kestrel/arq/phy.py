@@ -255,8 +255,8 @@ def close_level(bw) -> int:
     to this station, and was read 93 of 93 each time — what the record buys is
     being read, and record 2 is the one a responder reads from us.
 
-    That leaves the pair we keyed until this was read — ``0x81`` and a base-level
-    close — one no recording holds, and a responder handed it answers with the
+    ``0x81`` with a base-level
+    close is a pair no recording holds, and a responder handed it answers with the
     continue burst and waits for a message that has already ended. The body is
     not the difference: our close is byte-identical to a station's at
     both records.

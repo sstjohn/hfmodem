@@ -14,6 +14,7 @@ recording of a broadcast has been tested against it.
 |---|---|---|
 | Single channel, 850 Hz shift (±425 Hz), space the higher; the mark's offset ends in 75 Hz so that the carrier sits on 100 Hz; the pair about 2000 Hz (110B table IV, HF: mark 1575, space 2425) or about 1700 Hz | `75W`, `75W/1700` | 4481 C.2; 110B 5.1.2, table IV |
 | Single channel, 170 Hz shift about 2000 Hz | `75N`, `50N` | 110B 5.1.1, table IV |
+| Single channel, 85 Hz shift. The default 2000 Hz centre is an assumption; give another after a slash | `75N85`, `75N85/2805` | not in 5.1.1 |
 | Multi-channel: sub-carriers at 255 + 170n Hz, n 1 to 16, each ±42.5 Hz; channel n twinned with n + 8 in diversity; channel 3 the one ships take as a single channel | `75V3`, `75V3D` | 4481 C.3 |
 | Mark is binary one and the lower frequency | all | 110B 4.2.2, table II |
 | Rates: 50 Bd, or 75 × 2^m | 50–1200 Bd | 110B 4.2.1 |
@@ -35,9 +36,10 @@ recording of a broadcast has been tested against it.
   two characters' worth follow. The keying is phase-continuous.
 
 On the station, a mode is keyed only if its tones and keying sidebands lie in
-the span the station declares for bateleur (365–2985 Hz). So multi-channel
-sub-carriers 1, 15 and 16, and any pair twinned with them, are for offline
-work (`offair`) only.
+the span the station declares for bateleur (350–2995 Hz). At 50
+and 75 Bd that leaves out multi-channel sub-carriers 1 and 16 and the pairs
+1/9 and 8/16; faster modes lose more. What is refused is for offline work
+(`offair`) only.
 
 ## The receiver
 
@@ -58,8 +60,13 @@ mode is set beforehand at both ends: nothing on the air says it.
   where one tone has faded counts for little. On the idle line there are no
   edges and the timing goes where it likes; once edges are seen it moves a
   little at a time. Bits are decided 16 bits behind what has arrived.
-- **Characters.** Nothing is taken until eight marks in a row, the idle line,
-  have been read: the bits read as the signal comes up are not bits. After a
+- **Characters.** A message starts after eight marks in a row, the idle line.
+  From a sender that keys no idle line it starts at the first strong bit, once
+  the next six characters (or all of a shorter message, two at least) are framed
+  from there. Stray bits that run into eight marks are dropped with them, so
+  a first character of 0xFF or 0xFE, or one ending in marks ahead of a pause,
+  reads as idle and is lost. A bare
+  synchronous stream still needs the idle line. After a
   stop bit that is not mark, characters sent back to back would let a wrong
   framing pass by chance. So the receiver hunts: it takes the framing under
   which the next six characters all start with a space and stop with a mark.
@@ -91,7 +98,7 @@ The poor channel's two paths, 2 ms apart, fade the mark and space tones
 independently, and nothing here is coded. Even read at the true timing, 75W
 there makes about 0.3% bit errors at 20 dB, which is several percent of
 ten-bit characters. Diversity (`V…D`) is the broadcast's own answer to that.
-Two minutes of noise start nothing. Fed in odd-sized pieces, back-to-back
+A minute of noise starts nothing. Fed in odd-sized pieces, back-to-back
 messages come out whole. On the station, a message from the host port keys
 through the arbiter, split across key-ups at 75 Bd, and decodes back; a
 replayed transmission reaches the host port.

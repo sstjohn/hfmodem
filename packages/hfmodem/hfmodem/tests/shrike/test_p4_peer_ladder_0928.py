@@ -120,10 +120,11 @@ def test_recorded_driver_answers_measured_peer_controls(arm,start,opening,expect
     fields = [p4oracle.robust_at(audio, FS, (start+i*60000)/FS, tx.sessrx.p4.cfo_hz)
               for i in range(len(expected))]
     assert [f['p4_value'] for f in fields] == expected
-    assert [e['word'] for e in replies[:2]] == ['V27', 'X27']
+    # Row 35b, WS8EOC-40 12-12 21:11Z: v13/B repeats v13/A and keeps its word.
+    assert [e['word'] for e in replies[:2]] == ['V27', 'V27']
 
 
-@pytest.mark.parametrize('k,value', [(k,13 if k < 2 else 49) for k in range(15)])
+@pytest.mark.parametrize('k,value', [(k,13 if k < 2 else 49) for k in range(16)])
 def test_later_arm_keeps_repeating_49_without_an_answer(k, value):
     audio = capture('2258')
     at = 1786878+k*60000
@@ -137,19 +138,6 @@ def test_later_arm_keeps_repeating_49_without_an_answer(k, value):
     assert abs(obs.stream_sample-at) <= 12
     assert rx.packet_read['reason'] == 'decoded'
     assert rx.finish_cycle(at) == 0
-
-
-
-def test_unread_later_copy_reports_failed_codeword_instead_of_live_energy():
-    audio = capture('2258')
-    at = 1786878+15*60000
-    rx = receiver(at)
-    origin = at-2400
-    records = rx.read_window(audio[origin:at+round(.846*FS)], origin, whole=True)
-    assert not any(r.observation.value is not None for r in records)
-    assert rx.packet_read['reason'] == 'no-walsh'
-    assert rx.packet_read['walsh_peak'] == 24
-    assert rx.finish_cycle(at) == 1
 
 
 @pytest.mark.parametrize('signal', ['silence', 'noise', 'early', 'late'])

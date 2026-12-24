@@ -21,10 +21,10 @@ if not (TRACE).exists():
 FIXTURE = json.loads(TRACE.read_text())
 INPUTS = FIXTURE['nomination_inputs']
 
-W6IDS_CARRIER_HZ = -9.6 - onair.placement.DIAGONAL_HZ
-"""Where the gateway keyed: its changeover head reads -9.6 Hz, the diagonal's
--12.5 included, and the whole changeover (head and body) fits our rendering of
-the same field at +3.1 to +3.3 Hz on holds 16 and 17."""
+W6IDS_CARRIER_HZ = -9.0 - onair.placement.DIAGONAL_HZ
+"""Where the gateway keyed: its changeover head reads -9.0, -9.3 and -9.0 Hz on
+holds 15-17, the diagonal's -12.5 included. The whole changeover (head and body)
+fits our rendering of the same field at +3.3, +3.3 and +3.1 Hz."""
 
 
 def held(n, arm='onair-1001-0215'):
@@ -57,7 +57,7 @@ def test_first_tracked_changeover_nominates_measured_carrier(n, tmp_path, capsys
     audio, origin = held(n)
     got = p3acquire.changeover(audio, offsets=p3acquire.CONTROL_OFFSETS_HZ)
     assert got is not None and got.event.packet == (1, 0x20, b'RMS', True)
-    assert -10 < got.offset_hz < -9
+    assert got.offset_hz == pytest.approx(3.2 + onair.placement.DIAGONAL_HZ, abs=.4)
     s = _Session(entry_pending=True)
     tx, g = radio(s, tmp_path)
     tx.aim(g, 23+n-15)
@@ -71,7 +71,7 @@ def test_first_tracked_changeover_nominates_measured_carrier(n, tmp_path, capsys
     assert json.loads((tmp_path/'tx_01.json').read_text())['tx_offset_hz'] == 0
     assert s.rx._p3_offset_fixed
     assert s.rx.p3_receive_offset_hz == pytest.approx(got.offset_hz, abs=.2)
-    assert 'follow RX -9.' in capsys.readouterr().out
+    assert f'follow RX {got.offset_hz:+g} Hz' in capsys.readouterr().out
 
 
 def mail_link():
@@ -353,13 +353,13 @@ def test_tracked_packet_reader_nominates_after_control(tmp_path, monkeypatch, re
     tx.emit_pending_cs()
     assert tx.n == 1 and not tx.refused
     assert s.rx._p3_offset_fixed
-    assert s.rx.p3_receive_offset_hz == pytest.approx(-9.4, abs=.1)
+    assert s.rx.p3_receive_offset_hz == pytest.approx(-9.3, abs=.1)
 
 
 @pytest.mark.parametrize('search_ms', [20, 28])
 @pytest.mark.parametrize('deferred', [False, True])
 @pytest.mark.parametrize('reader', ['control', 'repeat', 'packet'])
-@pytest.mark.parametrize('n,hz', [(15, -9.6), (16, -9.4), (17, -9.6)])
+@pytest.mark.parametrize('n,hz', [(15, -9.0), (16, -9.3), (17, -9.0)])
 def test_tracked_nomination_cost_is_after_key(
         tmp_path, monkeypatch, reader, deferred, search_ms, n, hz):
     audio, origin = held(n)
@@ -464,7 +464,7 @@ def test_failed_nomination_retries_only_after_the_next_key(tmp_path, monkeypatch
         assert tx.n == n-14 and not tx.refused
         assert s.rx._p3_offset_fixed == (n == 16)
     assert searched == [1, 2]
-    assert s.rx.p3_receive_offset_hz == pytest.approx(-9.4, abs=.2)
+    assert s.rx.p3_receive_offset_hz == pytest.approx(-9.3, abs=.2)
 
 
 def test_refused_control_does_not_spend_nomination_cost(tmp_path, monkeypatch):
@@ -486,12 +486,12 @@ def test_refused_control_does_not_spend_nomination_cost(tmp_path, monkeypatch):
     assert tx._pending_p3_cs is not None
     tx.emit_pending_cs()
     assert tx.n == 1 and not tx.refused
-    assert s.rx.p3_receive_offset_hz == pytest.approx(-9.6, abs=.2)
+    assert s.rx.p3_receive_offset_hz == pytest.approx(-9.0, abs=.2)
 
 
-@pytest.mark.parametrize('reader,n,hz', [('control', 15, -9.6),
-                                        ('repeat', 16, -9.4),
-                                        ('packet', 17, -9.6)])
+@pytest.mark.parametrize('reader,n,hz', [('control', 15, -9.0),
+                                        ('repeat', 16, -9.3),
+                                        ('packet', 17, -9.0)])
 @pytest.mark.parametrize('retry', ['deferred', 'refused', 'failed'])
 def test_deferred_nomination_owns_audio_across_cycle(
         tmp_path, monkeypatch, reader, n, hz, retry):
@@ -572,7 +572,7 @@ def test_postkey_nomination_cannot_spend_the_next_control_reserve(tmp_path, monk
     tx.send_cs(arq.CS_ACK)
     tx.emit_pending_cs()
     assert tx.n == 2 and not tx.refused and tx.tx_audio_start == due
-    assert s.rx.p3_receive_offset_hz == pytest.approx(-9.6, abs=.2)
+    assert s.rx.p3_receive_offset_hz == pytest.approx(-9.0, abs=.2)
     assert json.loads((tmp_path/'tx_02.json').read_text())['tx_offset_hz'] == 0
 
 
@@ -619,5 +619,5 @@ def test_k4msu_0321_tracked_control_preserves_delivery(tmp_path):
         # Hold 14's tracked CRC delivers RMS even though acquisition fails;
         # hold 15's repeat supplies the first usable carrier measurement.
         assert s.rx._p3_offset_fixed == (n == 15)
-    assert s.rx.p3_receive_offset_hz == pytest.approx(-14.8, abs=.2)
+    assert s.rx.p3_receive_offset_hz == pytest.approx(-14.6, abs=.2)
     assert json.loads((tmp_path/'tx_01.json').read_text())['tx_offset_hz'] == 0

@@ -448,10 +448,10 @@ class DecodeResult:
         """Every frame the recording carried was demodulated, and passed CRC.
 
         This is the question "did the transfer arrive?" and it is not the
-        question the CRCs answer. `all_crc_ok` used to stand here and asked only
+        question the CRCs answer. `all_crc_ok` asks only
         whether the frames that *were* decoded passed: over a 4096-byte transfer
-        where 186 of 269 bursts carried a second frame the demodulator never
-        reached, it read True with 46.5% of the payload missing. A caller has to
+        where 186 of 269 bursts carry a second frame the demodulator never
+        reaches, it reads True with 46.5% of the payload missing. A caller has to
         be able to tell a clean transfer from a partial one, and the CRCs cannot
         tell it — nothing fails a CRC that was never demodulated.
         """
@@ -701,8 +701,8 @@ def _decode_cells(gh, fk: int = 0,
         # Every c0 ran off the end of the cell grid: the burst is shorter than one
         # frame. Reachable from ordinary input — detect_bursts accepts runs from
         # 150000 samples and _CELLS needs column c0+392 — so a recording that ends
-        # mid-burst, or a fade that splits one, used to take decode_stream down with
-        # a TypeError several frames later.
+        # mid-burst, or a fade that splits one, arrives here and is reported as an
+        # unread frame.
         return 0.0, c0, False, b"", False
     dec = _turbo.decode_from_coded_llr(Lc, N_SRC, iters=12, check=_frame_crc_ok)
     by = _dewhiten(dec)

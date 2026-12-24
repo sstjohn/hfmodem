@@ -91,7 +91,7 @@ _NO_LOG = (
     "reading reproduces 28 of the 51 frames the live path reported, losing the ConAck "
     "that opened the session, the END that closed it, eight DATAACKs, three BREAKs and "
     "ten data frames. "
-    "Honest for a recording of somebody else's QSO; for one of ours it is a replay of "
+    "Right for a recording of somebody else's QSO; for one of ours it is a replay of "
     "about half of it")
 
 _NO_ID = (

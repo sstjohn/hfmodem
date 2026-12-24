@@ -158,11 +158,8 @@ def require_char_device(path: str) -> None:
     A stat and not an open, because probing a keying line by opening it asserts
     RTS — that is a key-down. `RtsPtt.open` runs it so a wrong path dies naming
     itself rather than as a failed ioctl, and the transmit tools run it at their
-    arm gates, before a session starts: on 2026-08-10 a placeholder default —
-    ``/dev/cu.usbserial-XXXXB1``, a path that exists on no machine — rode through
-    a full 27-cycle session that logged 22.1 s of carrier while never touching
-    the radio, because nothing between the flag and the ioctl had ever asked
-    whether the line was there.
+    arm gates, before a session starts: a path that exists on no machine would
+    otherwise log a session of carrier without touching the radio.
 
     On Windows, where os.stat cannot inspect a COM port, the name is looked up
     in HARDWARE\\DEVICEMAP\\SERIALCOMM instead: every serial driver that is up
@@ -194,11 +191,10 @@ def arming_refusal(ptt_device: str | None) -> str | None:
 
     The one gate every transmit tool runs before arming, kept here so the flag
     names, the stat and the refusal wording cannot drift apart per tool — each
-    caller keeps its own exit convention and prints what this returns. On
-    2026-08-10 a session was launched armed without `--ptt-device`: rigctld took
-    the unkey and never answered, and the last-resort unkey had nothing to pull
-    down, so the transmitter sat keyed until the operator was told to unkey by
-    hand. A stat and never an open, as `require_char_device` says.
+    caller keeps its own exit convention and prints what this returns. Without
+    `--ptt-device`, an unkey that rigctld never answers leaves the last resort
+    nothing to pull down, and the transmitter keyed.
+    A stat and never an open, as `require_char_device` says.
     """
     if not ptt_device:
         return ("--arm requires --ptt-device: without the keying line, nothing "
@@ -739,16 +735,9 @@ def derive_ptt_port(cat_port: str) -> str:
 def drop_rts(device: str | None, log: Callable[[str], None]) -> bool:
     """Take the keying line down without asking a daemon to. True when it reads low.
 
-    The escape hatch from a key that went through hamlib, and the record of the
-    2026-08-09 incident it exists for. Four unkeys timed out and one session hung
-    after its first burst, all at 50 W into a real antenna, and none of it
-    reproduced off the air -- CAT alone answered 40 of 40, key/unkey without audio
-    15 of 15, CAT under a streaming codec 30 of 30. The same daemon on the same
-    hardware has since answered ``T 0`` in 58 ms and ``t`` in 3 ms with zero
-    failures, holding a 64 ms median under 351 concurrent CAT operations -- so the
-    daemon is not fragile, CAT traffic does not starve PTT, and transmitting is
-    the only condition that has ever produced the failure. Why remains
-    unestablished. Whatever the mechanism, the path that has to work when the
+    The escape hatch from a key that went through hamlib. A daemon can stop
+    answering while the radio transmits, though it answers every request with the
+    transmitter down. The path that has to work when the
     daemon has stopped answering must not travel the link that fails only then,
     and this one does not: `RtsPtt.open` deasserts before it does anything else,
     and `release` deasserts again, reads the line back, and closes.

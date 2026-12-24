@@ -222,12 +222,17 @@ def run_late(monkeypatch, tmp_path, entry_number, lose_first, *, scan_cost=.006,
                 entry_reads=entry_reads, entry_work=work, entry_heads=entry_heads)
 
 
+# Three copies exhaust a granted entry (NC3Z 12-19 16:05Z) unless the link may
+# not fall back: gateway mail, where WS8EOC has taken a later copy.
+GATEWAY_MAIL = ("--no-p3-fallback",)
+
+
 @requires_ws8eoc_p3
 @pytest.mark.parametrize("entry_number", [5, 8])
 @pytest.mark.parametrize("lose_first", [False, True], ids=["reply", "first-lost"])
 def test_late_recorded_changeover_through_complete_session_loop(
         monkeypatch, tmp_path, entry_number, lose_first):
-    got = run_late(monkeypatch, tmp_path, entry_number, lose_first)
+    got = run_late(monkeypatch, tmp_path, entry_number, lose_first, options=GATEWAY_MAIL)
     assert len(got["peer"].entries) >= entry_number
     assert "changeover -> IRS" in got["log"]
     assert got["delivered"] == (
@@ -285,7 +290,7 @@ def test_old_reader_cost_costs_no_slot_and_no_delivery(monkeypatch, tmp_path):
     is probing an empty channel with CS6; not one falls in the payload phase, at
     either reader cost, and the message is byte-identical.
     """
-    slow = run_late(monkeypatch, tmp_path, 5, False, scan_cost=.0162)
+    slow = run_late(monkeypatch, tmp_path, 5, False, scan_cost=.0162, options=GATEWAY_MAIL)
     got = slow
     assert got["delivered"] == (
         b"RMS Trimode 1.4.3.0\r\nW9SSJ has 118 d")
@@ -304,7 +309,7 @@ def test_old_reader_cost_costs_no_slot_and_no_delivery(monkeypatch, tmp_path):
     # a run that reaches here ended on its hold budget rather than on the clock.
     # The unloaded reader is the control: same tape, same loop, and every
     # carrier of the payload phase in the same slot.
-    quick = run_late(monkeypatch, tmp_path, 5, False, scan_cost=.006)
+    quick = run_late(monkeypatch, tmp_path, 5, False, scan_cost=.006, options=GATEWAY_MAIL)
     assert [m for m in LOSS_MARKERS
             if m in before_the_last_delivery(quick["log"])] == []
     assert quick["delivered"] == got["delivered"]

@@ -674,9 +674,9 @@ def test_the_ack_on_the_wire_carries_what_the_demodulator_measured():
     so there is one grade and one ACK to hold against each other.
     """
     air = StepAir(channel=lambda s: add_awgn(s, snr_db=-4, seed=3))
-    caller = BesraModem(bandwidth=500)
+    caller = BesraModem(bandwidth=500, burst=False)
     caller.set_mycall("W9SSJ")
-    responder = BesraModem(bandwidth=500)
+    responder = BesraModem(bandwidth=500, burst=False)
     responder.set_mycall("K7ABC")
     responder.set_listen(True)
     host = _Recorder()
@@ -704,7 +704,8 @@ def test_the_ack_on_the_wire_carries_what_the_demodulator_measured():
     responder.audio_out = record
 
     caller.connect("K7ABC")
-    air.run(max_time=90)
+    # Long enough for the second IDLE, the first that this answerer acknowledges.
+    air.run(max_time=4, quiet_ticks=80)
     assert caller.connected and responder.connected, "the pair never connected"
     on_air.clear()
     caller.transmit(b"ardop, measured")

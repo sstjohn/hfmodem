@@ -375,22 +375,13 @@ interleaver stream past a record's two permutations, the next draws land on the
 | rec2 | `perm(816, 14955604)`, `perm(402, ·)` | **252** | 228 + 24 |
 | rec3 | `perm(1484, 9947396)`, `perm(736, ·)` | **419** | 395 + 24 |
 
-**But the stream is not the table, at any of the three records below the base.**
-`first_bin + Int(Rnd*span)` off a record's own gap lands within **−1..+3** of the
-true bin and no closer. The displacement is a property of the family, measured on
-each record's own table:
+**The gap is the table.** For 0-based column `i` the base bin is
+`first_bin + (p + 2·Int(Rnd*(span/2 + 1))) mod span`, `p` = 1 on even columns and
+0 on odd, one draw per column; 24 reference classes `Int(Rnd*8)` follow, and the
+last draw lands on the next record's seed (`tablegen.index_draws`). It reproduces
+the off-air tables bin for bin.
 
-| record | −1 | 0 | +1 | +2 | +3 | over |
-|---|---:|---:|---:|---:|---:|---|
-| rec0 | 11 | 21 | 36 | 25 | 7 | 100 data columns |
-| rec1 | 3 | 56 | 83 | 50 | 12 | 204 |
-| rec2 | 9 | 57 | 77 | 48 | 13 | 204 |
-
-What displaces it is not a function of the draw, of the column or of the cell
-value, and no `Int(Rnd*n)` stream anywhere in the 2**24 orbit reproduces it. So
-these tables stand as read off the air.
-
-**The tables are measured, and they need no plaintext to be read.** A data column
+**The tables were first measured, and need no plaintext to be read.** A data column
 lights `first_bin + (base + stride·gray) mod span` with `gray` under `2**bpc`, so
 one over admits `2**bpc` bins of the comb and the true base is in every over's
 set. Records 0 and 1 spend 8 values at stride 2 on combs of 64 and 32 bins —
@@ -567,8 +558,7 @@ column `c` is draw `1 + 411·b + c`), plus one constant per row, modulo 128:
 
 Rows 0 and 1 are the BW500 base level's `grid480` reference at indices 0.. and
 471.., each one column longer than that reference. Every band of every row reads
-its own row by band index, so one table serves all three bandwidths. BW2300 L7's last three columns on rows 4 and 5 are
-unmeasured; a transmitter keys those six cells unrotated.
+its own row by band index, so one table serves all three bandwidths.
 
 Coded bits fill band 0's data columns in time order, then band 1's, and so on.
 The coding is rate 1/2 at every tone row (`coded = 2N + 12`), so no puncture is

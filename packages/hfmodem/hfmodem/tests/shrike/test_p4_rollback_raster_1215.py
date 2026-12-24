@@ -97,8 +97,8 @@ class ChannelPair(InteropP4Pair):
 
 @pytest.mark.parametrize('cell,model,snr', [
     ('ede2a637', 'good', 0), ('28dbd24e', 'moderate', 0),
-    ('2b249479', 'flutter', 10), ('949ba5b8', 'flutter', 15),
-    ('53606b56', 'poor-midlat', 10),
+    ('2b249479', 'flutter', 10),
+    ('949ba5b8', 'flutter', 15), ('53606b56', 'poor-midlat', 10),
 ])
 def test_channel_cell_preserves_source_and_key_deadlines(cell, model, snr, record_property):
     # Rule 1 / ede2a637, 28dbd24e, 2b249479, 949ba5b8, 53606b56:

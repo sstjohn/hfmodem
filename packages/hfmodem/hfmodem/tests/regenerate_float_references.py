@@ -15,7 +15,7 @@ import sys
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--suite', choices=('bank', 'k9', 'port'), required=True)
+    parser.add_argument('--suite', choices=('bank', 'burst', 'k9', 'port'), required=True)
     parser.add_argument('--overwrite', action='store_true')
     parser.add_argument('--native-extension', type=Path)
     args = parser.parse_args()
@@ -23,6 +23,7 @@ def main():
         parser.error('references must be generated on macOS')
     root = Path(__file__).parent
     destination = root / {'bank': 'kestrel/default_bank_references.json',
+                          'burst': 'besra/fixtures/burst_vectors.json',
                           'k9': 'shrike/k9_opening_references.json',
                           'port': 'core/rx_native_port_digests.json'}[args.suite]
     if destination.exists() and not args.overwrite:
@@ -30,6 +31,9 @@ def main():
     if args.suite == 'bank':
         from hfmodem.tests.kestrel.test_default_bank_parity import CASES, digests
         result = {name: digests(case) for name, case in CASES.items()}
+    elif args.suite == 'burst':
+        from hfmodem.tests.besra.test_burst_frames import regenerated
+        result = regenerated()
     elif args.suite == 'k9':
         from hfmodem.shrike import pactor2
         from hfmodem.tests.float_reference import fingerprint

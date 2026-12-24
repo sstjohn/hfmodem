@@ -15,10 +15,10 @@ from hfmodem.contact.vchat import Heard, HostError, Session, Unsupported
 from hfmodem.station.listener import Answer, Host, MODES
 from hfmodem.station.listener_chat import Bridge, chat_record, plan
 from hfmodem.tests.besra.test_fec import drain, modem_host
-from hfmodem.tests.station.test_listener import listener  # noqa: F401
+from hfmodem.tests.station.test_listener import listener as listener
 
 
-@pytest.mark.parametrize('record', [b'3 <Q>', b'5 <Q>~#', b'8 <AWAY>~#', b'8 de K1A~#'])
+@pytest.mark.parametrize('record', [b'3 <Q>', b'5 <Q>~#', b'8 <AWAY>~#', b'8 de K1A~#', b'15 de K1ABC <R+25>', b'15 de K1ABC <R-05>'])
 def test_chat_claims_a_complete_first_record(record):
     assert chat_record(record)
     for n in range(len(record)):
@@ -40,8 +40,31 @@ def beacon_session(bridge, channel, *, explicit=True):
     return session
 
 
+def test_ardop_chat_carries_on_through_the_lines_of_a_burst_contact(listener):
+    bridge = Bridge('ardop', 'N0CALL')
+    bridge.listener, bridge.outgoing = listener, True
+    client = bridge.factory()
+    told = ['STATUS BURST-SELECTION PROBING 00000000-0000-0000-0000-000000000000',
+            'CONNECTED K7ABC 2000', 'BW 2400']
+    for line in told:
+        bridge.emit('line', line)
+    for kind, line in bridge.receive():
+        listener.receive('ardop', kind, line)
+    for line in bytes(bridge.command.incoming).decode().split('\r')[:-1]:
+        client._line(line)
+    assert client.connected
+    said = []
+    bridge.session = SimpleNamespace(say=said.append)
+    bridge.command.incoming.clear()
+    bridge.emit('fault', 'BURST DIGEST MISMATCH')
+    bridge.emit('line', 'DISCONNECTED')
+    assert list(bridge.receive()) == [('line', 'DISCONNECTED')]
+    assert len(said) == 1 and 'BURST DIGEST MISMATCH' in said[0]
+    assert bytes(bridge.command.incoming) == b'DISCONNECTED\r' and not bridge.outgoing
+
+
 @pytest.mark.parametrize('kind', ['beacon', 'cq'])
-def test_ardop_chat_fec_and_id_decode_into_the_shared_heard_book(listener, kind):
+def test_one_ardop_chat_frame_names_the_station_in_the_shared_heard_book(listener, kind):
     channel = builtin('vchat40')
     sender, host, _, _, audio = modem_host()
     receiver, receiver_host, _, _, _ = modem_host()
@@ -62,9 +85,8 @@ def test_ardop_chat_fec_and_id_decode_into_the_shared_heard_book(listener, kind)
     drain(sender)
     frames = [decode(np.pad(samples, (2400, 4800)))[0] for samples in audio]
     assert all(frame.ok and frame.session_id == 0xFF for frame in frames)
-    assert frames[-1].name == 'IDFrame'
-    assert frames[-1].caller == 'N0CALL'
-    assert b''.join(frame.payload for frame in frames[:-1]) == expected
+    frame, = frames
+    assert frame.payload == expected and b'N0CALL' in expected
     receiver_host._send_data = lambda tag, payload: listener.receive('ardop', 'fec', payload) if tag == 'FEC' else None
     receiver.receive_frames(frames)
     entry, = listener.heard
@@ -194,6 +216,20 @@ def test_received_retune_uses_the_current_owner_without_queuing_another_owner_ca
     assert set(listener.resets) == set(MODES)
 
 
+def test_a_linked_retune_moves_the_linked_lanes_dial_pin(listener, monkeypatch):
+    moved = []
+    def tune(station, hz, *, lane, retuned, **kwargs):
+        moved.append(lane)
+        retuned()
+    monkeypatch.setattr('hfmodem.station.listener.tune', tune)
+    @contextmanager
+    def hold():
+        yield True
+    listener._tune(14_122_000, 500, hold=hold, at_owner=True, lane='pactor')
+    listener._tune(14_120_000, 500, hold=hold, at_owner=True)
+    assert moved == [listener.station.lanes['pactor'], listener.station.lanes['vara']]
+
+
 def test_pactor_connect_waits_for_the_channels_level_ceiling():
     called = []
     link = SimpleNamespace(mycall='N0CALL', mylevel=1,
@@ -236,9 +272,11 @@ class FakeSession:
     intent = None
     beacon = None
     beacon_pending = False
+    slots = None
+    stoppable = False
 
     def __init__(self):
-        self.operator = SimpleNamespace()
+        self.operator = SimpleNamespace(auto=True)
         self.parking = SimpleNamespace(store=Store())
         self.link = SimpleNamespace(profile=SimpleNamespace(verified_services=()))
         self.client = SimpleNamespace(connected=False, bandwidth=500)
@@ -247,6 +285,7 @@ class FakeSession:
         self.owed = False
         self.idle = True
         self.calls = []
+        self.broadcast = SimpleNamespace(active=False, waiting=None)
 
     def _arrive(self, band, dial, channel):
         self.flow.band, self.flow.dial, self.flow.channel_plan = band, dial, channel
@@ -257,6 +296,9 @@ class FakeSession:
 
     def call(self, call, **kwargs):
         self.calls.append(('/call', call, kwargs))
+
+    def cancel_beacon(self):
+        return False
 
     def end_broadcast_hold(self, purpose):
         pass
@@ -595,7 +637,7 @@ def test_locator_free_ardop_beacon_carries_bbs_services():
     bridge = Bridge('ardop', 'N0CALL')
     bridge.session = SimpleNamespace(flow=SimpleNamespace(services='B'))
     payloads = []
-    bridge._fec = payloads.append
+    bridge._fec = lambda payload, **kwargs: payloads.append(payload)
     bridge._command('CQFRAME N0CALL-9 500')
     assert payloads[0].startswith(b'<1|N0CALL|0H|')
 
@@ -692,7 +734,8 @@ def test_a_failed_runtime_restarts_on_its_channel_with_its_beacon_and_hop_place(
     assert runtimes.started == ['pactor'] and list(roam.stacks) == ['vara', 'pactor', 'ardop']
     session = roam.stacks['pactor'].session
     assert session is not old and listener.hosts['pactor'] is not None
-    assert listener.commands['pactor'] == ['MYCALL N0CALL', 'MYAUX ,', 'LISTEN 1'] and listener.caps == caps
+    assert listener.commands['pactor'] == ['MYLEVEL 3', 'MYCALL N0CALL', 'MYAUX ,', 'CONTYPE 3']
+    assert listener.caps == caps
     assert session.flow.channel_plan.id == 'pchat40' and session.flow.dial == listener.dial_hz == 7_120_000
     assert session.heard is listener.heard and session.operator is roam.operator
     assert session.parking.store is old.parking.store
@@ -772,6 +815,16 @@ def test_an_operator_stop_is_never_restarted(supervised, listener):
     assert roam.command('/quit') is False
 
 
+def test_a_linked_mode_quits_before_one_that_may_owe_an_id(roam):
+    order = []
+    for name, stack in roam.stacks.items():
+        stack.session.quit = lambda name=name: order.append(name)
+    roam.stacks['pactor'].session.client.connected = True
+    roam.active = roam.stacks['pactor']
+    roam.quit()
+    assert order == ['pactor', 'vara', 'ardop']
+
+
 def test_a_failure_while_quitting_is_not_restarted(supervised):
     roam, runtimes, now = supervised
     roam.quit()
@@ -779,3 +832,254 @@ def test_a_failure_while_quitting_is_not_restarted(supervised):
     now[0] += 60
     roam.tick()
     assert runtimes.started == [] and runtimes.retired == [] and not roam.restarts
+
+
+@pytest.mark.parametrize('line, named, rest', [
+    ('/all pactor hello  there', 'pactor', 'hello  there'), ('/all cf pactor', 'pactor', 'cf'),
+    ('/all slot 3 ARDOP', 'ardop', 'slot 3'), ('/all force vchat', 'vara', 'force'),
+    ('/all vara', 'vara', ''), ('/all hello vara', None, 'hello vara'), ('/all cf', None, 'cf'),
+    ('/all', None, '')])
+def test_all_names_its_mode_first_or_after_a_keyword(line, named, rest):
+    from hfmodem.contact.chat_roam import broadcast_args
+    assert broadcast_args(line) == (named, rest)
+
+
+def test_all_with_several_modes_running_and_none_named_sends_nothing_and_says_how(roam, listener):
+    roam.command('/all cf')
+    roam.command('/all hello hello hello')
+    assert all(stack.session.calls == [] for stack in roam.stacks.values())
+    assert listener.warnings[-1] == ('error: vara, pactor, ardop are running; '
+                                     'name the mode, e.g. /all pactor TEXT; nothing sent')
+
+
+def test_the_mode_named_holds_for_every_later_all_line_and_stop(roam):
+    roam.command('/all cf pactor')
+    for line in ('/all hello hello hello', '/all status', '/all force', '/all off'):
+        roam.command(line)
+    assert roam.stacks['pactor'].session.calls == ['/all cf', '/all hello hello hello', '/all status',
+                                                   '/all force', '/all off']
+    roam.command('/all vara QRV 40 m')
+    roam.command('/all status')
+    assert roam.stacks['vara'].session.calls == ['/all QRV 40 m', '/all status']
+    roam.command('/all ardop')
+    roam.command('/all hello')
+    assert roam.stacks['ardop'].session.calls == ['/all hello']
+    roam.stacks['ardop'].session.broadcast.waiting = 'hello'
+    roam.command('/cq vara')
+    roam.command('/stop')
+    assert roam.stacks['ardop'].session.calls[-1] == '/stop'
+
+
+def test_all_with_one_mode_running_needs_none_named(listener):
+    roam = Roam(listener, [Stack('pactor', FakeSession())], builtin('pchat40'), say=listener.warnings.append)
+    roam.command('/all cf')
+    roam.command('/all hello')
+    assert roam.stacks['pactor'].session.calls == ['/all cf', '/all hello']
+
+
+def ptc_session(tmp_path, bridge, channel):
+    """A PACTOR chat session on the PTC emulator, built as the listener builds it."""
+    from hfhost.ptc import PtcClient
+    from hfmodem.contact.pchat import PtcLink, chat
+    from hfmodem.contact.vchat import Mailbox
+    from hfmodem.shrike.ptc import PtcHost, SimPeer
+    from hfmodem.tests.bbs.test_ptc_entrance import Memory
+    peer = SimPeer()
+    host = PtcHost(peer, mycall='OLD')
+    peer.attach(host)
+    link = PtcLink(PtcClient(Memory(host), channel=31), 'N0CALL')
+    link.heard_baud = lambda: host.heard_baud
+    link.open(idle=True)
+    said = []
+    session = chat(link, plan(channel, 'pactor'), say=said.append, mailbox=Mailbox(tmp_path),
+                   profile={'LOC': 'EN52WX'}, sleep=lambda s: host.tick(), client_factory=bridge.factory)
+    bridge.session, bridge.native = session, session.host_bridge
+    return session, host, peer, said
+
+
+def test_all_pactor_on_a_listener_keys_the_robust_lead_and_p1_copy(listener, tmp_path):
+    import base64
+    from hfmodem.shrike import pchat_unproto, unproto
+    channel = builtin('pchat40')
+    bridge = Bridge('pactor', 'N0CALL')
+    bridge.listener = listener
+    bridge.host = listener.hosts['pactor'] = Host(lambda command: None, bridge.receive)
+    session, host, peer, said = ptc_session(tmp_path, bridge, channel)
+    roam = Roam(listener, [Stack('pactor', session), Stack('vara', FakeSession()), Stack('ardop', FakeSession())],
+                channel, say=said.append)
+    try:
+        roam.command('/all cf pactor')
+        roam.command('/all hello hello hello')
+        for _ in range(800):
+            host.tick()
+            session.tick(0)
+            if any(line.startswith('Broadcast: a host transmission') for line in said):
+                break
+        copy = pchat_unproto.envelope(3, 'N0CALL', 'ALL', base64.b64encode(b'hello hello hello').decode())
+        assert peer.unproto == [(copy, 100, 1)]
+        assert [line for line in said if line.startswith('TX ')] == [
+            f'TX broadcast (robust lead + P1 unproto 100 Bd, {unproto.keyed_seconds(copy, 100, 1):.1f} s)']
+        assert not [line for line in said + listener.warnings if 'no KISS port' in line]
+        assert all(stack.session.calls == [] for mode, stack in roam.stacks.items() if mode != 'pactor')
+    finally:
+        session.parking.store.close()
+
+
+def ardop_session(tmp_path, listener, channel):
+    from hfmodem.contact.vchat import Flow, Mailbox
+    from hfmodem.contact.wire_profile import ArdopWireProfile
+    sender, host, _, _, audio = modem_host()
+    bridge = Bridge('ardop', 'N0CALL')
+    bridge.listener, bridge.native = listener, host
+    host._send_cmd = lambda text: bridge.emit('line', text)
+    bridge.host = listener.hosts['ardop'] = Host(host._dispatch, bridge.receive, write=sender.transmit)
+    client = bridge.factory()
+    client.initialize('N0CALL')
+    flow = Flow(client, lambda hz: None, band=channel.band, channel=plan(channel, 'ardop'),
+                wire_profile=ArdopWireProfile())
+    flow.dial = channel.calling_hz
+    said = []
+    session = bridge.session = Session(client, flow, say=said.append, mailbox=Mailbox(tmp_path),
+                                       line_state=lambda: False)
+    client.event = session.handle
+    return session, sender, audio, said
+
+
+def test_all_ardop_keys_one_fec_frame_carrying_the_text_as_its_beacon_does(listener, tmp_path):
+    from hfmodem.contact.pchat import broadcast_payload
+    from hfmodem.kestrel.broadcast import encode_ui
+    from hfmodem.kestrel.ui import UIFrame
+    channel = builtin('pchat40')
+    listener.enter(channel)
+    session, sender, audio, said = ardop_session(tmp_path, listener, channel)
+    roam = Roam(listener, [Stack('ardop', session), Stack('vara', FakeSession()), Stack('pactor', FakeSession())],
+                channel, say=said.append)
+    try:
+        roam.command('/all ardop cf')
+        while session.steps is not None:
+            session.tick(0)
+        roam.command('/all ardop QRV 40 m')
+        session.tick(0)
+        drain(sender)
+        for _ in range(50):
+            session.tick(0)
+            if session.broadcast.outcome is not None:
+                break
+        assert session.broadcast.outcome == 'complete' and not session.client.pending
+        frames = [decode(np.pad(samples, (2400, 4800)))[0] for samples in audio]
+        assert all(frame.ok for frame in frames) and frames[-1].name == 'IDFrame'
+        frame, = frames[:-1]
+        assert frame.name.startswith('4FSK.500.100.')
+        assert frame.payload == broadcast_payload(UIFrame.from_ax25(encode_ui('N0CALL', 'ALL', b'QRV 40 m'), command=1))
+        assert frame.payload == b'<3|N0CALL|ALL|UVJWIDQwIG0=|' + frame.payload[-2:]
+        roam.command('/all ' + 'x' * 34)
+        assert said[-1] == 'error: an ARDOP broadcast is one FEC frame: at most 33 bytes of text'
+        assert all(stack.session.calls == [] for mode, stack in roam.stacks.items() if mode != 'ardop')
+    finally:
+        session.parking.store.close()
+        sender.stop()
+
+
+@pytest.mark.parametrize('line', ['/follow all', '/slots'])
+def test_the_slot_commands_reach_vara_whatever_mode_sent_last(listener, line):
+    channel = builtin('vchat40')
+    listener.enter(channel)
+    said, watching = [], FakeSession()
+    watching.slots = object()
+    roam = Roam(listener, [Stack('ardop', FakeSession()), Stack('vara', watching), Stack('pactor', FakeSession())],
+                channel, say=said.append)
+    roam.command('/beacon now ardop')
+    assert roam.active.protocol == 'ardop'
+    roam.command(line)
+    assert watching.calls[-1] == line
+    roam.command('/beacon help')
+    assert said[-1].startswith('error: use /beacon')
+
+
+def test_the_default_mode_is_the_operators_until_a_channel_is_named(listener):
+    channel = builtin('vchat40')
+    listener.enter(channel)
+    said = []
+    roam = Roam(listener, [Stack(mode, FakeSession()) for mode in ('vara', 'pactor', 'ardop')], channel, say=said.append)
+    calls = {mode: stack.session.calls for mode, stack in roam.stacks.items()}
+    roam.command('/status')
+    assert 'Default mode: vara, from vchat40; also receiving pactor, ardop; /mode changes it' in said
+    roam.command('/mode ardop')
+    assert said[-1].startswith('Default mode: ardop; also receiving vara, pactor')
+    roam.command('/cq')
+    roam.command('/beacon now pactor')
+    assert calls['ardop'][-1] == '/cq' and calls['pactor'][-1] == '/beacon now'
+    roam.command('/beacon now')
+    assert calls['ardop'][-1] == '/beacon now'
+    roam.command('/mode morse')
+    assert said[-1].startswith('error: use /mode') and roam.default_mode == 'ardop'
+    roam.command('/channel vchat20')
+    assert roam.default_mode == 'vara'
+
+
+def test_following_a_slot_leaves_another_modes_contact_on_its_dial():
+    session = SimpleNamespace(contact_elsewhere=lambda: 'ARDOP')
+    with pytest.raises(HostError, match='ARDOP has the contact'):
+        Session._check_follow_retune(session)
+
+
+def test_an_ardop_beacon_the_station_declines_is_said_and_the_stack_stays(listener, tmp_path):
+    """2026-12-20 02:53Z on pchat80: the refusal arrived as a FAULT line and ended ARDOP."""
+    channel = builtin('pchat40')
+    listener.enter(channel)
+    session, sender, audio, said = ardop_session(tmp_path, listener, channel)
+    try:
+        session.monitor()
+        session.command('/beacon force')
+        session.tick(0)
+        assert session.steps is not None
+        sender.abort()
+        session.client.bridge.native.modem_refused('not sent: refused by part97')
+        for _ in range(5):
+            session.tick(0)
+        assert 'ARDOP: not sent: refused by part97' in said
+        assert any(line.startswith('error: ') or 'not sent' in line for line in said)
+        assert session.steps is None and 'ardop' in listener.hosts
+    finally:
+        session.parking.store.close()
+        sender.stop()
+
+
+def test_an_incoming_burst_call_does_not_end_our_own_fec_frame(listener):
+    bridge = Bridge('ardop', 'N0CALL')
+    bridge.fec = 0
+    bridge.emit('line', 'PENDING')
+    bridge.emit('line', 'CANCELPENDING')
+    assert list(bridge.receive()) == [] and not bridge.command.incoming
+    bridge.emit('line', 'NEWSTATE DISC')
+    list(bridge.receive())
+    assert bytes(bridge.command.incoming) == b'CANCELPENDING\r' and bridge.fec is None
+    bridge.emit('line', 'PENDING')
+    assert list(bridge.receive()) == [('line', 'PENDING')]
+
+
+def test_an_ardop_call_the_station_declines_ends_as_a_failed_call(listener):
+    bridge = Bridge('ardop', 'N0CALL')
+    said = []
+    bridge.session = SimpleNamespace(say=said.append)
+    bridge.outgoing = True
+    bridge.emit('line', 'FAULT ARQCALL STATION CHANNEL OWNER BUSY')
+    assert list(bridge.receive()) == []
+    assert said == ['ARDOP: ARQCALL STATION CHANNEL OWNER BUSY']
+    assert bytes(bridge.command.incoming) == b'WRONG\rDISCONNECTED\r' and not bridge.outgoing
+    bridge.emit('fault', 'ARDOP receive failed: decoder')
+    with pytest.raises(HostError, match='receive failed'):
+        list(bridge.receive())
+
+
+def test_an_ardop_session_stops_through_its_abort_fence(listener, tmp_path):
+    """2026-12-20 22:03Z: closing raised `unsupported ARDOP chat command VERSION`."""
+    channel = builtin('pchat40')
+    listener.enter(channel)
+    session, sender, audio, said = ardop_session(tmp_path, listener, channel)
+    try:
+        session.client.finish(session.flow.close_steps(abort_only=True))
+        assert not session.client.connected and session.client.sequence
+    finally:
+        session.parking.store.close()
+        sender.stop()

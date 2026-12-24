@@ -114,8 +114,8 @@ def qam_quality(dphase: np.ndarray, mag: np.ndarray, step_mrad: float) -> int:
     if inner.size == 0 or outer.size == 0 or inner.mean() <= 0:
         # One ring carrying nothing is not scatter: a carrier that dropped out
         # leaves the amplitude half of a QAM symbol unmeasurable, and dividing that
-        # ring's own error by its zero mean made the whole score NaN — which the
-        # plain two-sided clamp below used to read back as a flawless 100.
+        # ring's own error by its zero mean makes the whole score NaN — which a
+        # plain two-sided clamp reads back as a flawless 100.
         return _clip(phase_score)
     mid = (inner.mean() + outer.mean()) / 2.0
     outer_spread = np.abs(outer.mean() - body[body > mid]).sum()

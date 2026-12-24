@@ -3,12 +3,14 @@
 """Native distribution contracts; synthetic archives are never executed."""
 import importlib.util
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 import zipfile
 
 import pytest
 
 PACKAGE = Path(__file__).resolve().parents[2]
+C2_SIZES = (4140, 8280, 12420, 16560, 20700)
 
 
 @pytest.fixture
@@ -25,7 +27,8 @@ def wheel(tmp_path, *, tag='cp313-abi3-win_amd64', missing=None, extra=None, met
     platform = tag.rsplit('-', 1)[1]
     library_suffix = '.dll' if platform == 'win_amd64' else '.dylib' if platform.startswith('macosx_') else '.so'
     names = ['hfmodem/core/_dsp' + dsp_suffix, 'hfmodem/shrike/_p4long_native' + library_suffix,
-             'hfmodem/kestrel/banks/_tablefit_native' + library_suffix]
+             'hfmodem/kestrel/banks/_tablefit_native' + library_suffix,
+             *(f'hfmodem/shrike/assets/c2-{size}.table.z' for size in C2_SIZES)]
     with zipfile.ZipFile(path, 'w') as archive:
         for name in names:
             if name != missing:
@@ -47,6 +50,13 @@ def test_missing_kernel_rejected(support, tmp_path, kernel, platform):
     with pytest.raises(ValueError, match='native artifacts'):
         support.validate_wheel(wheel(tmp_path, tag=f'cp313-abi3-{platform}',
                                      missing=missing, dsp_suffix=dsp_suffix), platform)
+
+
+@pytest.mark.parametrize('size', C2_SIZES)
+def test_missing_c2_table_rejected(support, tmp_path, size):
+    missing = f'hfmodem/shrike/assets/c2-{size}.table.z'
+    with pytest.raises(ValueError, match=f'C2 tables missing.*{size}'):
+        support.validate_wheel(wheel(tmp_path, missing=missing), 'win_amd64')
 
 
 @pytest.mark.parametrize('tag', ['py3-none-any', 'cp313-cp313-win_amd64', 'cp314-abi3-win_amd64',
@@ -132,6 +142,96 @@ def setup_config(monkeypatch):
     monkeypatch.setattr(setuptools_rust, 'RustExtension', lambda *a, **kw: (a, kw))
     runpy.run_path(str(PACKAGE / 'setup.py'))
     return result
+
+
+@pytest.fixture
+def table_build(setup_config, tmp_path, monkeypatch):
+    """`package_c2_tables` against a scratch package whose generator exits with a chosen status."""
+    import subprocess
+    from setuptools import Distribution
+    monkeypatch.delenv('HFMODEM_C2_TABLES', raising=False)
+    build = setup_config['cmdclass']['build_py'](Distribution())
+    build.initialize_options()
+    build.build_lib = str(tmp_path / 'lib')
+    here = tmp_path / 'package'
+    here.mkdir()
+    monkeypatch.setitem(build.package_c2_tables.__globals__, 'HERE', here)
+    warned, commands = [], []
+    monkeypatch.setattr(build, 'warn', warned.append)
+
+    def run(status):
+        def fake(command, **kwargs):
+            commands.append(command)
+            return subprocess.CompletedProcess(command, status)
+        monkeypatch.setattr(subprocess, 'run', fake)
+        build.package_c2_tables()
+        return commands[-1]
+    return SimpleNamespace(run=run, here=here, warned=warned, assets=tmp_path / 'lib/hfmodem/shrike/assets')
+
+
+def test_the_table_build_needs_no_hfmodem_dependency(tmp_path):
+    import subprocess
+    script = '''
+import runpy
+import sys
+for name in ('hfhost', 'creance', 'scipy', 'serial', 'sounddevice'):
+    sys.modules[name] = None
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+'''
+    result = subprocess.run([sys.executable, '-c', script, str(PACKAGE / 'native/c2_tables.py'),
+                             '--package', str(tmp_path), '--check'], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 1, result.stderr
+    assert result.stdout.splitlines() == [f'N={size} packaged=missing' for size in C2_SIZES]
+
+
+@pytest.mark.parametrize('status', [1, 2, 3])
+def test_a_build_without_valid_c2_tables_fails(table_build, status):
+    with pytest.raises(RuntimeError, match='SL6-10 C2 tables'):
+        table_build.run(status)
+
+
+def test_installing_the_sdist_without_a_compiler_warns_of_the_sl5_limit(table_build, monkeypatch, tmp_path):
+    (table_build.here / '_operator_source').mkdir()
+    table_build.run(3)
+    assert 'limited to PACTOR-4 SL5' in table_build.warned[0]
+    with pytest.raises(RuntimeError, match='SL6-10 C2 tables'):
+        table_build.run(1)
+    monkeypatch.setenv('HFMODEM_C2_TABLES', str(tmp_path / 'absent'))
+    with pytest.raises(RuntimeError, match='SL6-10 C2 tables'):
+        table_build.run(3)
+
+
+def test_provided_c2_tables_are_validated_never_generated(table_build, monkeypatch, tmp_path):
+    provided = tmp_path / 'provided'
+    provided.mkdir()
+    (provided / 'c2-4140.table.z').write_bytes(b'shared by the workflow')
+    monkeypatch.setenv('HFMODEM_C2_TABLES', str(provided))
+    command = table_build.run(0)
+    assert command[-3:] == ['--package', str(table_build.assets), '--check']
+    assert (table_build.assets / 'c2-4140.table.z').read_bytes() == b'shared by the workflow'
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Windows reports its platform without the override')
+@pytest.mark.parametrize('reported, target, machine, expected', [
+    ('macosx-10.13-universal2', None, 'arm64', 'macosx-10.13-arm64'),
+    ('macosx-10.13-universal2', None, 'x86_64', 'macosx-10.13-x86_64'),
+    ('macosx-10.13-universal2', 'x86_64-apple-darwin', 'arm64', 'macosx-10.13-x86_64'),
+    ('macosx-10.13-universal2', 'aarch64-apple-darwin', 'x86_64', 'macosx-10.13-arm64'),
+    ('macosx-14.0-arm64', None, 'arm64', 'macosx-14.0-arm64'),
+])
+def test_wheel_platform_names_the_one_architecture_cargo_builds(
+        monkeypatch, request, reported, target, machine, expected):
+    import platform
+    import sysconfig
+    monkeypatch.setenv('_PYTHON_HOST_PLATFORM', reported)
+    monkeypatch.setattr(platform, 'machine', lambda: machine)
+    if target:
+        monkeypatch.setenv('CARGO_BUILD_TARGET', target)
+    else:
+        monkeypatch.delenv('CARGO_BUILD_TARGET', raising=False)
+    request.getfixturevalue('setup_config')
+    assert sysconfig.get_platform() == expected
 
 
 @pytest.mark.parametrize('inplace', [False, True])

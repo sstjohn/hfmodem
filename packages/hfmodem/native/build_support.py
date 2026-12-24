@@ -8,6 +8,7 @@ import tomllib
 import zipfile
 
 PACKAGE = Path(__file__).resolve().parents[1]
+C2_TABLES = {f'hfmodem/shrike/assets/c2-{size}.table.z' for size in (4140, 8280, 12420, 16560, 20700)}
 
 
 def targets(package=PACKAGE):
@@ -77,6 +78,8 @@ def validate_wheel(path, platform_tag, *, python_tag='cp313', pure=False):
         info = Parser().parsestr(archive.read(metadata[0]).decode('utf-8'))
         if info.get_all('Tag') != [tag] or info.get('Root-Is-Purelib') != str(pure).lower():
             raise ValueError(f'wheel metadata tag/purity must match {tag}')
+        if path.name.startswith('hfmodem-') and (absent := C2_TABLES - set(names)):
+            raise ValueError(f'generated C2 tables missing: {sorted(absent)}')
         native = {name for name in names if name.endswith(('.so', '.pyd', '.dll', '.dylib'))}
         matched = set()
         wheel_python, wheel_abi, wheel_platform = info['Tag'].split('-')

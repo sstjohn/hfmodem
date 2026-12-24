@@ -4,7 +4,6 @@
 from dataclasses import replace
 from functools import cache
 import json
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -183,4 +182,7 @@ def test_taken_identity_retains_its_keyed_word_until_a_new_packet(kind, word, ch
     # TRIAL27 / VE3KPG-80 12-18 07:11Z 224.670: the long after a T27 that
     # left V27 is its up-trial, which V27 takes; X27 would refuse it.
     trial = word == 'T27' and kind == Kind.LONG and change == 'counter'
-    assert propose_ack(turn, new).word == ('V27' if word == 'X27' or trial else 'X27')
+    # The second distinct chirp asks up, as WS8EOC 12-17 05:26Z did at 121.612.
+    climbs = word != 'T27' and kind == Kind.CHIRP
+    assert propose_ack(turn, new).word == (
+        'T27' if climbs else 'V27' if word == 'X27' or trial else 'X27')

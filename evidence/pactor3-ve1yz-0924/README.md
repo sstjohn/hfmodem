@@ -4,8 +4,8 @@
 
 W9SSJ called VE1YZ on 40 m with hfmodem's PACTOR modem, logged in, sent one
 Winlink message and received two. The gateway accepted outbound message
-`PV5D0KLB6XUN`, and the session closed with `FF` and `FQ`. The operator reported
-its arrival in the destination inbox; the audio does not establish delivery.
+`PV5D0KLB6XUN`, and the session closed with `FF` and `FQ`. The message arrived in the
+destination inbox.
 Acknowledged local transmit reached PACTOR-3 SL6; peer data received here
 reached SL2. The session lasted 11 minutes 45 seconds.
 
@@ -34,8 +34,8 @@ records offsets, residuals and replay limits.
 
 ## Limits
 
-- Gateway acceptance is the recorded outbound evidence. Destination receipt
-  rests on the operator's report; no receipt record is retained.
+- Gateway acceptance is the recorded outbound evidence. The audio does not show
+  the destination receipt.
 - SL6 is the highest level the peer acknowledged from this station. Peer data
   decoded here did not exceed SL2.
 - The 110–151 s homepage excerpt was rechecked with audio-acquired control

@@ -229,6 +229,7 @@ def test_sustained_false_headers_have_bounded_metadata_and_route_retention(stall
     ledger.publish(old)
     assert old not in ledger.spans
     assert ledger.classify(observation(old, 17)) == STALE
+    assert ledger.classify(observation(old, 17, bandwidth_hz=2300)) == CLEAR
     ledger.set_frontier('stalled', clock + MAX_HORIZON + 1)
     ledger.advance(clock + MAX_HORIZON + 1, clock + MAX_HORIZON + 1)
     assert not ledger.spans and not ledger._retired

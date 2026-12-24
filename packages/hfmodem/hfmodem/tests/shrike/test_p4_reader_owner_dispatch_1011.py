@@ -111,25 +111,30 @@ def test_r1_word_origin_real_packet_evidence_still_completes(kind):
     advance_long = rx._advance_long
     def advanced(entry, **kw):
         seen = len(rx.live_events)
-        search, limits, handed = entry['search'], entry['limits'], []
+        searches = [trial.search for trial in entry['trials']]
+        searches += [entry['search']] if entry['search'] else []
+        limits, handed = entry['limits'], []
         if limits and not kw.get('relaxed') and rx._long_relaxed_deadline is None:
-            def advance(*, deadline=None):
+            def advance(search, *, deadline=None):
                 # The work limit is what the grant has left, less the side
                 # read's reserve when one is open.
                 reserve = .015 if rx._watch_read_generation is not None else 0.
                 handed.append(deadline-(limits.work.wall_deadline-reserve))
                 return type(search).advance(search, deadline=deadline)
-            search.advance = advance
+            for search in searches:
+                search.advance = partial(advance, search)
         try:
             out = advance_long(entry, **kw)
         finally:
-            search.__dict__.pop('advance', None)
+            for search in searches:
+                search.__dict__.pop('advance', None)
         event = rx.live_events[-1] if len(rx.live_events) > seen else {}
         if event.get('event') == 'long-engine' and not event['relaxed']:
             # Budgets only shrink, so what is left just after the call is a
             # floor on what the engine and the publication checks saw.
             obs = entry['obs']
-            engine.append(dict(event, search=search, spent=search.elapsed, cut=handed,
+            engine.append(dict(event, search=entry['search'] or searches[-1],
+                               spent=sum(search.elapsed for search in searches), cut=handed,
                                work_left=limits.work.remaining() if limits else None,
                                publication_left=limits.publication.remaining() if limits else None,
                                sf8_left=rx.sf8_deadline(obs.stream_sample)-.005-time.monotonic()
@@ -231,13 +236,14 @@ def test_r1_word_origin_real_packet_evidence_still_completes(kind):
             else:
                 # Lifted, the same search must still read the packet. Being here
                 # means it needed engine time past what the live grant gave.
-                lifted = ((job, job['search'].advance()) for job in here)
+                lifted = ((job, (job['search'] or job['trials'][-1].search).advance()) for job in here)
                 job, result = next(((job, result) for job, result in lifted
                                     if result.frame is not None and result.frame.status.byte == 0x62),
                                    (None, None))
                 assert result is not None or all(job['obs'].sf8 for job in here), \
                     'no LONG search reads the promoted packet even without a deadline'
-                rows = [row for row in ran if job and row['search'] is job['search']]
+                rows = [row for row in ran if job and row['search'] is (
+                    job['search'] or job['trials'][-1].search)]
                 if rows:
                     # The live engine must have stopped because its work budget
                     # was spent, not on an early limit. It may stop short by its

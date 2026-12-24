@@ -331,10 +331,10 @@ SHORT over : body[0..n-1] = n payload bytes
 In a session called by `W9SSJ`, a 61-byte and a 43-byte short over from the gateway
 both carry `0x14 0xf6`, where `crc16_genibus(b"W9SSJ") >> 8 == 0xf6` — the trailer
 carries the **caller's** identity, not the gateway's, so it identifies the session
-rather than the sender of the frame. A 90-byte over carries payload in every body
-byte including 88/89, so those two positions are trailer fields only when a trailer
-is present. This is the `14 <crc_hi> … 04 <block>` tail of §4.2A with the
-`<crc_hi>` field identified.
+rather than the sender of the frame. A full over carries payload through body[88] and a
+per-frame field in body[89], so those two positions are trailer fields only when a trailer is
+present. This is the `14 <crc_hi> … 04 <block>` tail of §4.2A with the `<crc_hi>` field
+identified.
 
 At every level the byte ahead of the short frame's `82` names the host level
 its sender will read the peer's NEXT delivery at, and a delivery keyed at any
@@ -400,12 +400,6 @@ three 93 of 93. So the byte is not the announcement on its own, and what every
 delivery on tape agrees on is narrower: a receiver reads the close at whichever
 record it was keyed, and a close this station keys at record 2 behind `0x81` is
 read where a base-level one behind the same byte was not.
-
-**Implementation note — kestrel diverges here.** `kestrel/arq/phy.py` reserves
-body[0] for its own control marker and therefore offers 89 payload bytes per over.
-The protocol uses all 90 and puts payload at offset 0. A
-kestrel DATA over will not parse at a real gateway until the marker is dropped and
-the short-over trailer above is emitted instead.
 
 **Receiver behaviour of the zero region.** The 78-byte zero region is not content the
 responder checks. Varying the frame and watching the responder:
@@ -616,11 +610,6 @@ sequence field inside the trailer's zero run. A session running `COMPRESSION TEX
 ([`08`](08-compression.md)) also puts a compressed and framed transform of the host
 payload on the air, so two overs carrying the same payload need not be
 bit-identical.
-
-An earlier revision declared the whole layout unestablished because "the 500 Hz
-soft symbols carry no readable constellation", citing `03 §3.5`. That premise is
-retracted — §3.5's single-band 256-point model is superseded by §3.6, which is
-round-trip-validated and byte-exact on station audio.
 
 ### 4.4.1 The CR is MFSK, not OFDM
 

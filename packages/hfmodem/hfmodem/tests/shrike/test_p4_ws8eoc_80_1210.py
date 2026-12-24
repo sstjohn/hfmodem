@@ -81,10 +81,12 @@ def test_the_weak_head_of_the_unread_greeting_draws_a_repeat_request_in_its_slot
 def test_the_body_read_on_its_repeat_is_acked_and_the_greeting_delivered(probe):
     body = next(h for h in probe.heard if h['kind'] == Kind.BODY and h.get('crc_ok'))
     assert bytes.fromhex(body['data']).startswith(b'RMS Trimode 1.4.4.0\r\nW9SSJ has ')
-    # v13 against register X27 draws V27 (S2 3.11); the gateway's V27 after it
-    # is no packet, so V27 is keyed again (k0055 16.72).
+    # The repeat at 18.511 gave only its Y27 by the decision, and a take
+    # deferred from the first copy never keys into an unread slot (row 34,
+    # WS8EOC-80 12-17 14:14:47Z). v13 then draws X27 (row 33); the gateway's
+    # V27 after it is no packet, so X27 is keyed again (k0055 16.72).
     assert [(round(e['at'] / FS, 2), e['word']) for e in keys(probe, 19)[:3]] == [
-        (19.44, 'X27'), (20.69, 'V27'), (21.94, 'V27')]
+        (19.44, 'V27'), (20.69, 'X27'), (21.94, 'X27')]
 
 
 def test_a_standing_v27_hands_us_an_idle_turn_with_nothing_queued(probe):

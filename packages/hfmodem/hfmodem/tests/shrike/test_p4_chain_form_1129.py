@@ -63,7 +63,7 @@ def test_ws8eoc_1128_0513_unread_normal_long_keys_the_register():
     keys = [key for key in tapes.keyed(probe, 19.3, 19.5)
             if key['kind'] == Kind.WORD]
     assert [(round(key['at'] / FS, 3), key['word'], key.get('answers_counter'))
-            for key in keys] == [(19.410, 'V27', None)]
+            for key in keys] == [(19.410, 'X27', None)]
 
 
 def test_k4msu_1128_1655_unread_form_changes_skip_c2():
@@ -137,8 +137,9 @@ def test_ws8eoc_1128_unread_robust_long_requests_repeat():
     # No stock source-failure wire tape; the prior U27 remains owed.
     assert [(round(key['at'] / FS, 3), key['kind'], key['word'], key.get('status'))
             for key in keys] == [
-        # The complete field's own placement (42.257) now registers the copy.
-        (45.657, Kind.WORD, 'U27', None),
+        # An SF8 field (0.43) on the 46.008 repeat's raster; the SF16 reader
+        # placed it 18 ms early and claims no copy of it.
+        (45.658, Kind.WORD, 'U27', None),
         (49.408, Kind.WORD, 'U27', None),
     ]
     assert turn.application_failure == turn.adapter.failure == (
@@ -147,8 +148,8 @@ def test_ws8eoc_1128_unread_robust_long_requests_repeat():
     assert turn.close_context is None
 
 
-def test_k4spb_1114_unread_robust_long_then_decoded_c3():
-    """K4SPB 11-14 05:11Z: unread longs hold the last announcing word."""
+def test_k4spb_1114_robust_longs_complete_the_greeting():
+    """K4SPB 11-14 05:11Z: c2 reads at 48.514, so c3 at 56.014 leaves no gap."""
     capture = 'onair-20261114T051147493217Z-5e953a6c-b9f9-4a64-b262-a275de796517'
     with patch.dict(offered.CAPTURES, {'k4spb-form': capture}):
         probe, turn, delivered = source_checked_replay('k4spb-form', 86.2)
@@ -156,15 +157,11 @@ def test_k4spb_1114_unread_robust_long_then_decoded_c3():
     selected = [(round(key['at'] / FS, 3), key['word'], key.get('answers_counter'))
                 for key in keys if key['kind'] == Kind.WORD
                 and any(abs(key['at'] / FS - at) < .02 for at in (51.91, 55.66, 59.41, 85.66))]
-    # Class B, rows 1/6, rule 4 / N5TRS 12-16 22:00Z: K4SPB
-    # 11-14 05:11Z's c3 at 56.014 has no preceding c2. The old gap
-    # acceptance was unbacked; its intact 228-byte prefix stays delivered.
-    # Row 34 keeps U27; no stock source-failure wire tape supplies a new word.
     assert [(word, counter) for _, word, counter in selected] == [
-        ('U27', None), ('U27', None), ('U27', None), ('U27', None)]
-    assert turn.application_failure == turn.adapter.failure == (
-        'P4 receive gap: c2 missing between c1 and c3; message incomplete')
-    assert list(map(len, delivered)) == [31, 40, 40, 37, 40, 40]
+        ('X27', 2), ('X27', 2), ('T27', 3), ('X27', 0)]
+    assert turn.application_failure is None and turn.adapter.failure is None
+    assert list(map(len, delivered)) == [31, 40, 40, 37, 40, 40, 46]
+    assert delivered[-1].endswith(b'CMS via K4SPB >\r')
     assert turn.close_context is None
     assert all(abs(actual - expected) < .015 for (actual, _, _), expected in zip(
         selected, (51.910, 55.660, 59.410, 85.660)))

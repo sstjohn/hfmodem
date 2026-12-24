@@ -145,11 +145,9 @@ def test_v38_x27_is_an_answer_but_does_not_release_data():
     # driver's undecoded cycles end the link.
     deadline = FS+round(11*1.25*FS)
     m.silence(deadline)
-    assert m.decide(deadline) is None
-    due = m.last.stream_sample + round(1.25*FS)
-    m.silence(due-m.lead)
-    proposal = m.decide(due-m.lead)
-    assert (proposal.kind, proposal.value, proposal.repeat) == (Kind.SHORT, 38, True)
+    proposal = m.decide(deadline)
+    assert (proposal.stream_sample, proposal.kind, proposal.value, proposal.repeat) == (
+        deadline + round(1.25*FS), Kind.SHORT, 38, True)
     assert m.state == State.ISS_LADDER and m.reason is None
 
 

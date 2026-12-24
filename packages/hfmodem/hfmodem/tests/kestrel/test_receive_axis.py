@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Indexed runtime input with fake capture and no device owners."""
-import threading
 from types import SimpleNamespace
 
 import numpy as np
@@ -136,20 +135,12 @@ def test_recursive_station_chunks_keep_absolute_starts_and_overlap(monkeypatch):
 @pytest.fixture
 def standalone():
     cli = corpora.harness('kestrel_connect')
-    io = cli.AudioVaraIO.__new__(cli.AudioVaraIO)
-    io._buf, io._consumed, io._buffer_start = [], 0, 0
-    io._rx_end, io.burst_start = None, None
-    io._lock = threading.Lock()
-    io._seg = cli._BracketSegmenter()
+    io = corpora.vara_io(receive_context=None, hs=Handshake())
     io._ui_channel = cli.UIChannel(io._seg)
     io._band = SimpleNamespace(push=lambda x: None, restart=lambda: None, busy=False)
-    io._bursts, io._rx_generation = [], 0
-    io._gap, io._gap_from, io._gap_lead = None, None, 0
-    io._rx_inflight = False
     io._report_rx_gap = lambda x: None
     io.channel_active = lambda bw: False
     io.cq_sink = None
-    io.hs, io.samples = Handshake(), 0
     return cli, io
 
 
@@ -196,13 +187,7 @@ def test_standalone_retune_and_mute_guard_survive_empty_buffer(standalone):
 
 def test_standalone_callback_keeps_absolute_base_after_compaction(standalone):
     _, io = standalone
-    io.samples = 90000
-    io._paced, io._ahead, io._fit = None, None, []
-    io._blk, io.lost, io.xruns = 128, 0, 0
-    io.timestamp_limitation = None
-    io._run = threading.Event()
-    io._run.set()
-    io.rec, io.taps, io.offset_hz = None, [], 0
+    io.samples = io._buffer_start = 90000
     status = SimpleNamespace(input_overflow=False, input_underflow=False)
     io._on_rx(np.ones((128, 1)), 128, SimpleNamespace(inputBufferAdcTime=10.), status)
     assert io.samples == 90128 and io._buffer_start == 90000

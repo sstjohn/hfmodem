@@ -154,8 +154,10 @@ def test_k4msu_announcing_repeat_keys_u27_in_its_owned_slot(at):
 def test_ws8eoc_standing_word_keys_all_four_owned_slots(read_window):
     # Rule 1 / row 34: an unread slot retains V27; speculative whole
     # reads of an empty packet phase cannot consume repeat admission.
+    # The slots run from the request heard at 17.262; the gateway's short at
+    # 26.012 follows the last of them by 0.325 s.
     keys = [e for e in replay('ws8eoc', read_window).link_events if e['event'] == 'Keyed']
-    for at in (21.942125, 23.192125, 24.442125, 25.692125):
+    for at in (21.937, 23.187, 24.437, 25.687):
         match = [e for e in keys if abs(e['at']/FS-at) < .004]
         assert len(match) == 1
         assert (match[0]['kind'], match[0]['word']) == ('word', 'V27')

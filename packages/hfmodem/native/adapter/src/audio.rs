@@ -3,8 +3,8 @@
 //! The audio IO callback, with no interpreter on its thread.
 //!
 //! PortAudio calls `stream_callback` directly. It copies capture into rings,
-//! plays an armed burst on the stream's own frame counter and wakes one waiting
-//! thread. It takes no lock, allocates and frees nothing and never enters the
+//! plays an armed burst or feed on the stream's own frame counter and wakes one
+//! waiting thread. It takes no lock, allocates and frees nothing and never enters the
 //! interpreter; the wake is its one call into the OS. A host that finds its IO
 //! cycle over budget skips the cycle, and a skipped cycle moves the session's
 //! grid in both directions.
@@ -15,13 +15,23 @@ use pyo3::types::PyByteArray;
 use std::cell::UnsafeCell;
 use std::ffi::{c_int, c_ulong, c_void};
 use std::ptr::null_mut;
-use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release, SeqCst};
+use std::sync::atomic::{
+    AtomicBool, AtomicI64, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize,
+};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 const INPUT_OVERFLOW: u32 = 2;
+/// Not PortAudio's: set on a block the latch silenced.
+const LATCHED: u32 = 1 << 8;
+/// Latch reasons beside the status bits.
+const NON_FINITE: u32 = 1 << 9;
+const BACKSTEP: u32 = 1 << 10;
+const MUTED: u32 = 1 << 11;
+const UNSET: i64 = i64::MIN;
 
 #[pyfunction]
 fn adc_residual_spread(py: Python<'_>, mut residuals: Vec<f64>) -> f64 {
@@ -126,10 +136,11 @@ struct Block {
     dac: f64,
     now: f64,
     generation: u64,
-    source: u32,
+    source: u64,
     offset: u32,
     count: u32,
     done: bool,
+    starved: bool,
 }
 
 /// Whether a burst plays is settled once, by whichever side gets there first:
@@ -139,10 +150,21 @@ const PENDING: u8 = 0;
 const TAKEN: u8 = 1;
 const LATE: u8 = 2;
 
+/// An open-ended burst: written as it plays, finished once closed and empty.
+struct Feed {
+    ring: Ring<f32>,
+    closed: AtomicBool,
+    /// One writer at a time; the callback never takes it.
+    writer: Mutex<()>,
+}
+
 struct Burst {
     at: i64,
     generation: u64,
     samples: Box<[f32]>,
+    feed: Option<Arc<Feed>>,
+    /// Feed samples played, the callback's alone.
+    fed: AtomicU64,
     fate: AtomicU8,
     /// The callback's, once it holds the burst: the next one waiting to retire.
     next: *mut Burst,
@@ -166,12 +188,26 @@ struct Io {
     /// The generation of a burst that finished in a block the rings had no
     /// room for, until a block that reaches Python can say so.
     unsaid: UnsafeCell<u64>,
+    /// Status bits that silence the output for good, and whether timestamps
+    /// that are not finite or step back do too.
+    latch_mask: AtomicU32,
+    latch_stamps: AtomicBool,
+    /// Why the output went silent, or 0, and the frame the silence began on.
+    latched: AtomicU32,
+    silent_from: AtomicI64,
+    stamps: UnsafeCell<Option<[f64; 3]>>,
+    /// When the last callback was entered, as f64 bits on `now`'s clock.
+    entered: AtomicU64,
     epoch: (Instant, f64),
-    waiter: OnceLock<Thread>,
+    /// The thread the callback wakes: the last to `wait`. Every one ever
+    /// named lives in `waiters` until the `Io` goes, so the callback never
+    /// wakes one freed under it and takes no lock to find it.
+    waiter: AtomicPtr<Thread>,
+    waiters: Mutex<Vec<Box<Thread>>>,
 }
 
-// SAFETY: `playing`, `retiring` and `unsaid` belong to whichever single thread
-// runs `process`; all other shared state is atomic or a `Ring`.
+// SAFETY: `playing`, `retiring`, `unsaid` and `stamps` belong to whichever
+// single thread runs `process`; all other shared state is atomic or a `Ring`.
 unsafe impl Sync for Io {}
 unsafe impl Send for Io {}
 
@@ -234,7 +270,8 @@ impl Io {
         now: f64,
     ) {
         let n0 = self.frames.load(Relaxed);
-        self.horizon.store(n0 + frames as i64, Release);
+        self.horizon.store(n0 + frames as i64, SeqCst);
+        self.entered.store(now.to_bits(), Relaxed);
         let mut block = Block {
             n0,
             frames: frames as u32,
@@ -245,19 +282,25 @@ impl Io {
             now,
             ..Block::default()
         };
-        let mut played: &[f32] = &[];
-        if !output.is_null() {
-            // SAFETY: the caller's contract on `output`.
-            let out = unsafe { std::slice::from_raw_parts_mut(output, frames * self.channels.1) };
-            out.fill(0.0);
-            played = unsafe { self.fill(out, n0, &mut block) };
-        }
+        // SAFETY: the caller's contract on `output`.
+        let out: &mut [f32] = if output.is_null() {
+            &mut []
+        } else {
+            unsafe { std::slice::from_raw_parts_mut(output, frames * self.channels.1) }
+        };
+        out.fill(0.0);
+        let (first, count) =
+            if unsafe { self.latch(n0, flags, (adc, current, dac), output.is_null()) } {
+                block.flags |= LATCHED;
+                (0, 0)
+            } else if out.is_empty() {
+                (0, 0)
+            } else {
+                unsafe { self.fill(out, n0, &mut block) }
+            };
         // SAFETY: only this thread touches `unsaid`.
         let unsaid = unsafe { &mut *self.unsaid.get() };
-        if self.blocks.room() > 0
-            && self.capture.room() >= frames
-            && self.sent.room() >= played.len()
-        {
+        if self.blocks.room() > 0 && self.capture.room() >= frames && self.sent.room() >= count {
             let step = self.channels.0;
             // SAFETY: the caller's contract on `input`.
             self.capture.push(frames, |i| {
@@ -267,8 +310,9 @@ impl Io {
                     unsafe { *input.add(i * step) }
                 }
             });
-            self.sent.push(played.len(), |i| played[i]);
-            if *unsaid != 0 && block.count == 0 && !block.done {
+            let width = self.channels.1;
+            self.sent.push(count, |i| out[(first + i) * width]);
+            if *unsaid != 0 && block.count == 0 && !block.done && !block.starved {
                 (block.generation, block.done) = (std::mem::take(unsaid), true);
             }
             self.blocks.push(1, |_| block);
@@ -280,20 +324,59 @@ impl Io {
                 *unsaid = block.generation;
             }
         }
-        // Only now: Python frees a released burst, and `played` borrows one.
         unsafe { self.release() };
         self.frames.store(n0 + frames as i64, Release);
-        if let Some(waiter) = self.waiter.get() {
-            waiter.unpark();
+        let waiter = self.waiter.load(Acquire);
+        if !waiter.is_null() {
+            // SAFETY: a waiter is freed only with the `Io`, after the host's last call.
+            unsafe { (*waiter).unpark() };
         }
     }
 
+    /// Whether this block goes out silent. Once latched, every block does.
+    ///
+    /// # Safety
+    /// Only the thread in `process`.
+    unsafe fn latch(
+        &self,
+        n0: i64,
+        flags: u32,
+        (adc, current, dac): (f64, f64, f64),
+        input_only: bool,
+    ) -> bool {
+        let mut reason = self.latched.load(SeqCst);
+        if reason == 0 {
+            reason = flags & self.latch_mask.load(Relaxed);
+            if self.latch_stamps.load(Relaxed) {
+                let now = [current, adc, if input_only { current } else { dac }];
+                // SAFETY: the caller's contract.
+                let before = unsafe { &mut *self.stamps.get() };
+                if now.iter().any(|x| !x.is_finite()) {
+                    reason |= NON_FINITE;
+                } else if before.is_some_and(|b| now.iter().zip(b).any(|(x, y)| *x < y)) {
+                    reason |= BACKSTEP;
+                }
+                *before = Some(now);
+            }
+            if reason == 0 {
+                return false;
+            }
+            // Python may have latched since the load, and its reason stands.
+            let _ = self.latched.compare_exchange(0, reason, SeqCst, SeqCst);
+        }
+        let _ = self
+            .silent_from
+            .compare_exchange(UNSET, n0, AcqRel, Acquire);
+        true
+    }
+
     /// The exact intersection of the burst with this block, so a burst that
-    /// begins mid-block begins mid-block. Returns what it wrote.
+    /// begins mid-block begins mid-block. Returns where in the block what it
+    /// wrote starts, and how many frames.
     ///
     /// A burst arrives whole or not at all: one whose first frame has passed
     /// by the time it is taken is retired unplayed, and what was playing goes on.
-    unsafe fn fill<'a>(&'a self, out: &mut [f32], n0: i64, block: &mut Block) -> &'a [f32] {
+    unsafe fn fill(&self, out: &mut [f32], n0: i64, block: &mut Block) -> (usize, usize) {
         // SAFETY: only this thread touches `playing`, and a taken burst lives
         // until Python reaps it, after `release`.
         let playing = unsafe { &mut *self.playing.get() };
@@ -316,33 +399,64 @@ impl Io {
             };
         }
         if playing.is_null() {
-            return &[];
+            return (0, 0);
         }
         let burst = unsafe { &**playing };
         if burst.generation <= self.cancelled.load(Acquire) {
             unsafe { self.retire(std::mem::replace(playing, null_mut())) };
-            return &[];
+            return (0, 0);
         }
-        let end = burst.at + burst.samples.len() as i64;
-        let (lo, hi) = (n0.max(burst.at), (n0 + block.frames as i64).min(end));
         block.generation = burst.generation;
-        let mut played: &[f32] = &[];
-        if hi > lo {
-            played = &burst.samples[(lo - burst.at) as usize..(hi - burst.at) as usize];
-            let width = self.channels.1;
-            let first = (lo - n0) as usize;
-            for (frame, sample) in out[first * width..].chunks_exact_mut(width).zip(played) {
-                frame.fill(*sample);
+        let (frames, width) = (block.frames as i64, self.channels.1);
+        let (first, count, done) = match &burst.feed {
+            None => {
+                let end = burst.at + burst.samples.len() as i64;
+                let (lo, hi) = (n0.max(burst.at), (n0 + frames).min(end));
+                let mut count = 0;
+                if hi > lo {
+                    let played = &burst.samples[(lo - burst.at) as usize..(hi - burst.at) as usize];
+                    for (frame, sample) in out[(lo - n0) as usize * width..]
+                        .chunks_exact_mut(width)
+                        .zip(played)
+                    {
+                        frame.fill(*sample);
+                    }
+                    block.source = (lo - burst.at) as u64;
+                    count = played.len();
+                }
+                (
+                    if count > 0 { (lo - n0) as usize } else { 0 },
+                    count,
+                    n0 + frames >= end,
+                )
             }
-            block.source = (lo - burst.at) as u32;
-            block.offset = first as u32;
-            block.count = played.len() as u32;
-        }
-        if n0 + block.frames as i64 >= end {
+            Some(feed) => {
+                if n0 + frames <= burst.at {
+                    return (0, 0);
+                }
+                let first = (burst.at - n0).max(0) as usize;
+                let want = frames as usize - first;
+                // Closed first: a close seen here follows every sample written before it.
+                let closed = feed.closed.load(Acquire);
+                let count = feed.ring.len().min(want);
+                feed.ring.pop(count, |i, sample| {
+                    out[(first + i) * width..(first + i + 1) * width].fill(sample)
+                });
+                let fed = burst.fed.load(Relaxed);
+                burst.fed.store(fed + count as u64, Relaxed);
+                block.source = fed;
+                let done = closed && feed.ring.len() == 0;
+                block.starved = !done && count < want;
+                (first, count, done)
+            }
+        };
+        block.offset = first as u32;
+        block.count = count as u32;
+        if done {
             block.done = true;
             unsafe { self.retire(std::mem::replace(playing, null_mut())) };
         }
-        played
+        (first, count)
     }
 }
 
@@ -396,7 +510,7 @@ unsafe extern "C" fn stream_callback(
     0
 }
 
-type Sent<'py> = (u64, u32, u32, Bound<'py, PyByteArray>, bool);
+type Sent<'py> = (u64, u64, u32, Bound<'py, PyByteArray>, bool);
 type Popped<'py> = (
     i64,
     u32,
@@ -431,6 +545,61 @@ fn float32(obj: &Bound<'_, PyAny>) -> PyResult<PyBuffer<f32>> {
 struct AudioIo {
     io: Arc<Io>,
     lent: AtomicBool,
+}
+
+impl AudioIo {
+    fn publish(
+        &self,
+        at: i64,
+        generation: u64,
+        samples: Box<[f32]>,
+        feed: Option<Arc<Feed>>,
+    ) -> bool {
+        let io = &self.io;
+        io.reap();
+        // A latched card plays nothing more; a frame it has passed is gone.
+        if io.latched.load(SeqCst) != 0 || at < io.horizon.load(SeqCst) {
+            return false;
+        }
+        let burst = Box::into_raw(Box::new(Burst {
+            at,
+            generation,
+            samples,
+            feed,
+            fed: AtomicU64::new(0),
+            fate: AtomicU8::new(PENDING),
+            next: null_mut(),
+        }));
+        let waiting = io.armed.swap(burst, AcqRel);
+        // The callback that takes the burst published its horizon before it
+        // looked, so it starts no later than the horizon read here, and a
+        // frame at or past that is ahead of it. Short of it, because the card
+        // moved on since the check above, the first to settle the fate
+        // decides. Nothing frees a burst before the next `reap`, which the
+        // GIL keeps behind this call.
+        let on_time = at >= io.horizon.load(SeqCst)
+            || unsafe { &(*burst).fate }.compare_exchange(PENDING, LATE, AcqRel, Acquire)
+                == Err(TAKEN);
+        // SAFETY: the callback takes a burst only by swapping it out of the
+        // slot, so one found in the slot was never seen by it.
+        unsafe {
+            if on_time {
+                if !waiting.is_null() {
+                    drop(Box::from_raw(waiting));
+                }
+            } else if io
+                .armed
+                .compare_exchange(burst, waiting, AcqRel, Acquire)
+                .is_ok()
+            {
+                drop(Box::from_raw(burst));
+            } else {
+                // The callback has the late burst to retire and left the slot empty.
+                io.armed.store(waiting, Release);
+            }
+        }
+        on_time
+    }
 }
 
 #[pymethods]
@@ -475,8 +644,15 @@ impl AudioIo {
                 playing: UnsafeCell::new(null_mut()),
                 retiring: UnsafeCell::new(null_mut()),
                 unsaid: UnsafeCell::new(0),
+                latch_mask: AtomicU32::new(0),
+                latch_stamps: AtomicBool::new(false),
+                latched: AtomicU32::new(0),
+                silent_from: AtomicI64::new(UNSET),
+                stamps: UnsafeCell::new(None),
+                entered: AtomicU64::new(f64::NAN.to_bits()),
                 epoch: (epoch.0, epoch.1),
-                waiter: OnceLock::new(),
+                waiter: AtomicPtr::new(null_mut()),
+                waiters: Mutex::new(Vec::new()),
             }),
             lent: AtomicBool::new(false),
         })
@@ -527,48 +703,75 @@ impl AudioIo {
     /// that frame has passed: nothing of the burst plays, and what was armed
     /// before it stays armed.
     fn arm(&self, samples: &Bound<'_, PyAny>, at: i64, generation: u64) -> PyResult<bool> {
-        let buffer = float32(samples)?;
+        let samples = float32(samples)?.to_vec(samples.py())?.into_boxed_slice();
+        Ok(self.publish(at, generation, samples, None))
+    }
+
+    /// An open-ended burst from output frame `at`, holding at most `capacity`
+    /// samples unplayed: it plays what has been written, and ends once closed
+    /// and played out. None if that frame has passed, as for `arm`.
+    fn arm_feed(&self, at: i64, generation: u64, capacity: usize) -> PyResult<Option<AudioFeed>> {
+        if capacity == 0 {
+            return Err(PyValueError::new_err("capacity must be positive"));
+        }
+        let feed = Arc::new(Feed {
+            ring: Ring::new(capacity),
+            closed: AtomicBool::new(false),
+            writer: Mutex::new(()),
+        });
+        let armed = self.publish(at, generation, Box::new([]), Some(feed.clone()));
+        Ok(armed.then_some(AudioFeed { feed }))
+    }
+
+    /// Silence the output from the next block on, for good, and return the
+    /// frame the silence begins on. A latch already set keeps its own.
+    fn mute(&self, py: Python<'_>) -> i64 {
         let io = &self.io;
-        io.reap();
-        if at < io.horizon.load(Acquire) {
-            return Ok(false);
-        }
-        let burst = Box::into_raw(Box::new(Burst {
-            at,
-            generation,
-            samples: buffer.to_vec(samples.py())?.into_boxed_slice(),
-            fate: AtomicU8::new(PENDING),
-            next: null_mut(),
-        }));
-        let waiting = io.armed.swap(burst, AcqRel);
-        // The callback that takes the burst published its horizon before it
-        // looked, so it starts no later than the horizon read here, and a
-        // frame at or past that is ahead of it. Short of it, because the card
-        // moved on since the check above, the first to settle the fate
-        // decides. Nothing frees a burst before the next `reap`, which the
-        // GIL keeps behind this call.
-        let on_time = at >= io.horizon.load(Acquire)
-            || unsafe { &(*burst).fate }.compare_exchange(PENDING, LATE, AcqRel, Acquire)
-                == Err(TAKEN);
-        // SAFETY: the callback takes a burst only by swapping it out of the
-        // slot, so one found in the slot was never seen by it.
-        unsafe {
-            if on_time {
-                if !waiting.is_null() {
-                    drop(Box::from_raw(waiting));
+        let _ = io.latched.compare_exchange(0, MUTED, SeqCst, SeqCst);
+        // A callback that read no latch may still be filling; its block goes
+        // out. One that started since reads the latch. Its run is microseconds.
+        let deadline = Instant::now() + Duration::from_millis(5);
+        let at = py.detach(|| {
+            loop {
+                let horizon = io.horizon.load(SeqCst);
+                if io.frames.load(SeqCst) == horizon || Instant::now() > deadline {
+                    break horizon;
                 }
-            } else if io
-                .armed
-                .compare_exchange(burst, waiting, AcqRel, Acquire)
-                .is_ok()
-            {
-                drop(Box::from_raw(burst));
-            } else {
-                // The callback has the late burst to retire and left the slot empty.
-                io.armed.store(waiting, Release);
+                std::hint::spin_loop();
             }
+        });
+        match io.silent_from.compare_exchange(UNSET, at, AcqRel, Acquire) {
+            Ok(_) => at,
+            Err(set) => set,
         }
-        Ok(on_time)
+    }
+
+    /// Latch silence on any of `mask`'s status bits and, with `stamps`, on a
+    /// timestamp that is not finite or steps back. Before the stream starts.
+    fn latch_on(&self, mask: u32, stamps: bool) {
+        self.io.latch_mask.store(mask, Relaxed);
+        self.io.latch_stamps.store(stamps, Relaxed);
+    }
+
+    /// Why the output is silent: status bits, or `NON_FINITE`, `BACKSTEP`,
+    /// `MUTED`. 0 while it is not.
+    #[getter]
+    fn latched(&self) -> u32 {
+        self.io.latched.load(SeqCst)
+    }
+
+    /// The frame the latched silence begins on, once a callback or `mute` has said.
+    #[getter]
+    fn silent_from(&self) -> Option<i64> {
+        let at = self.io.silent_from.load(Acquire);
+        (at != UNSET).then_some(at)
+    }
+
+    /// When the last callback was entered, on `time.monotonic`'s clock; NaN
+    /// before the first.
+    #[getter]
+    fn entered(&self) -> f64 {
+        f64::from_bits(self.io.entered.load(Relaxed))
     }
 
     /// Stop every burst armed with `generation` or an earlier one.
@@ -595,9 +798,9 @@ impl AudioIo {
         let input = float32(input)?;
         let frames = input.item_count() / self.io.channels.0;
         let output = output.map(float32).transpose()?;
-        if let Some(output) = &output
-            && (output.readonly() || output.item_count() != frames * self.io.channels.1)
-        {
+        if output.as_ref().is_some_and(|output| {
+            output.readonly() || output.item_count() != frames * self.io.channels.1
+        }) {
             return Err(PyValueError::new_err(
                 "output must be writable and match the input",
             ));
@@ -620,7 +823,20 @@ impl AudioIo {
 
     /// Sleep, without the GIL, until a block is waiting or `timeout` passes.
     fn wait(&self, py: Python<'_>, timeout: f64) -> bool {
-        self.io.waiter.get_or_init(thread::current);
+        let io = &self.io;
+        let me = thread::current();
+        let named = io.waiter.load(Acquire);
+        // SAFETY: every waiter lives as long as the `Io`.
+        if named.is_null() || unsafe { (*named).id() } != me.id() {
+            let mut waiters = io
+                .waiters
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            waiters.push(Box::new(me));
+            let last: &Thread = waiters.last().expect("just pushed");
+            io.waiter
+                .store(last as *const Thread as *mut Thread, Release);
+        }
         let deadline = Instant::now() + Duration::from_secs_f64(timeout.max(0.0));
         py.detach(|| {
             loop {
@@ -647,7 +863,7 @@ impl AudioIo {
         let mut block = Block::default();
         io.blocks.pop(1, |_, popped| block = popped);
         let capture = samples(py, &io.capture, block.frames as usize)?;
-        let sent = if block.count > 0 || block.done {
+        let sent = if block.count > 0 || block.done || block.starved {
             let played = samples(py, &io.sent, block.count as usize)?;
             Some((
                 block.generation,
@@ -667,6 +883,47 @@ impl AudioIo {
             capture,
             sent,
         )))
+    }
+}
+
+/// The writing end of an armed feed.
+#[pyclass(module = "hfmodem.core._dsp")]
+struct AudioFeed {
+    feed: Arc<Feed>,
+}
+
+#[pymethods]
+impl AudioFeed {
+    /// Queue `samples` whole, or nothing and False if they do not fit.
+    fn write(&self, samples: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let buffer = float32(samples)?;
+        let samples = buffer.to_vec(samples.py())?;
+        let _writer = self
+            .feed
+            .writer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if samples.len() > self.feed.ring.room() {
+            return Ok(false);
+        }
+        self.feed.ring.push(samples.len(), |i| samples[i]);
+        Ok(true)
+    }
+
+    /// Nothing more is coming: the feed ends once what was written has played.
+    fn close(&self) {
+        let _writer = self
+            .feed
+            .writer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.feed.closed.store(true, Release);
+    }
+
+    /// Samples written and not yet played.
+    #[getter]
+    fn queued(&self) -> usize {
+        self.feed.ring.len()
     }
 }
 
@@ -701,7 +958,7 @@ impl AudioCard {
         rate: f64,
         latency: usize,
     ) -> PyResult<Self> {
-        if callback == 0 || blocksize == 0 || !latency.is_multiple_of(blocksize) {
+        if callback == 0 || blocksize == 0 || latency % blocksize != 0 {
             return Err(PyValueError::new_err(
                 "a callback, a block and a whole-block latency",
             ));
@@ -796,5 +1053,6 @@ impl Drop for AudioCard {
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(adc_residual_spread, m)?)?;
     m.add_class::<AudioIo>()?;
+    m.add_class::<AudioFeed>()?;
     m.add_class::<AudioCard>()
 }

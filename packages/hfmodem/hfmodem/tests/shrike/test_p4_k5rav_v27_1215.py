@@ -5,7 +5,6 @@ from contextlib import ExitStack
 from dataclasses import fields, replace
 from functools import cache
 import json
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -120,20 +119,21 @@ def test_row46_k5rav_bootstrap_words_do_not_require_a_previously_decoded_packet(
     assert not turn._bytes_waiting() and queue.tx_acked_bytes == 0
     assert (turn.data_kind, turn.long_level) == (Kind.LONG, 3)
     keys = [turn.keyed()]
-    # Class B, rows 2/3/18/46, k0003 1488.061: unchanged V27
-    # walks A/B down; the recovered empty turn offers a normal short.
+    # Rows 2/18/46, k0003 1488.061: unchanged V27 takes no v13, and after
+    # three copies the empty turn offers a normal short.
     for row, obs in words[3:9]:
         turn.observe(RegisteredObservation(obs, Registered.NEW,
                      responds_to=turn.last.stream_sample), now=obs.stream_sample+n(.245))
         at = turn.last.stream_sample+n(1.25)
         if turn._next is None:
             turn.silence(at-turn.lead, answer_due=at)
+            turn.decide(at-turn.lead)
         keys.append(turn.keyed())
     assert [(p.stream_sample, p.kind, p.value, p.header) for p in keys] == [
-        (due+i*n(1.25), Kind.SHORT, value, header)
-        for i, (value, header) in enumerate(((13, 'A'), (13, 'B'), (49, 'A'),
-                                           (49, 'B'), (53, 'A'), (53, 'B')))] + [
-        (2342473, Kind.NORMAL, None, 'A')]
+        (due+i*n(1.25), kind, value, header)
+        for i, (kind, value, header) in enumerate((
+            (Kind.SHORT, 13, 'A'), (Kind.SHORT, 13, 'B'), (Kind.SHORT, 13, 'A'),
+            (Kind.NORMAL, None, 'A')) + ((Kind.NORMAL, None, 'B'),)*3)]
     assert keys[-1].status == 0x41
     assert all(p.payload == b'' for p in keys)
     assert queue.tx_acked_bytes == 0 and turn.close_context is None

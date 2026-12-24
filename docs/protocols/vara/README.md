@@ -32,7 +32,7 @@ campaign’s conditions rather than an implementation speed ceiling.
 |------|--------|-------|-------|
 | Connect-request (CR) generator and synthesis | **Specified** | [`04 §4.2`](04-frame-block-formats.md) | Closed-form `cr_tones(called)` |
 | Connect-response generator and recognizer | **Specified** | [`04 §4.2`](04-frame-block-formats.md) | |
-| Connected-ack and answer bursts | **Specified** | [`04 §4.2C`](04-frame-block-formats.md) | 11 two-tone symbols on a fixed 4-symbol preamble, carrying no callsign; 8-symbol answers whose frame index is a level step |
+| Connected-ack and answer bursts | **Specified** | [`04 §4.2C`](04-frame-block-formats.md) | 11 two-tone symbols on a fixed 4-symbol preamble, the other seven seeded by a callsign; 8-symbol answers whose frame index is a level step |
 | MFSK burst physical layer (tone→freq, stride, WOLA, preambles) | **Specified** | [`04 §4.2.1`](04-frame-block-formats.md) | One grid at all three bandwidths; the payload alphabet is the bandwidth's [`04 §4.2.3`](04-frame-block-formats.md) |
 | CRC-16/GENIBUS (seed and frame CRC) | **Specified** | [`03 §3.4`](03-coding.md) | poly 0x1021, init/xorout 0xFFFF, no reflection |
 | Connect handshake sequence | **Specified** | [`05 §5.3`](05-arq-session-state-machine.md) | CR → response → link-setup (OFDM) → connected-ack |
@@ -64,6 +64,7 @@ campaign’s conditions rather than an implementation speed ceiling.
 | [`06-speed-gearshift.md`](06-speed-gearshift.md) | Per-level tables at every bandwidth, the observed gear-shift, and kestrel's policy |
 | [`07-host-api-mapping.md`](07-host-api-mapping.md) | The TCP host interface: commands, notifications, transport |
 | [`08-compression.md`](08-compression.md) | The payload compression codec |
+| [`20-peer-turn-measurements.md`](20-peer-turn-measurements.md) | What the caller keys during the peer's turn |
 | [`21-data-answer-recovery.md`](21-data-answer-recovery.md) | Measured DATA ACK/NAK detection and state-query recovery after missing feedback |
 | [`22-turnaround-capture.md`](../../implementation/vara/22-turnaround-capture.md) | Monitored transmit-end detection without waiting for codec DC settling |
 | [`23-nak-repacketization.md`](23-nak-repacketization.md) | Solicited NAK recovery with smaller frames and exact byte preservation |
@@ -73,5 +74,8 @@ campaign’s conditions rather than an implementation speed ceiling.
 | [`27-nak-scan-deadline.md`](../../implementation/vara/27-nak-scan-deadline.md) | Scheduling the next receive scan at a partially received NACK tail |
 | [`28-short-final-nak-retry.md`](../../implementation/vara/28-short-final-nak-retry.md) | Lower-rate retry after a missing short-final DATA frame |
 | [`29-low-level-data-nacks.md`](../../implementation/vara/29-low-level-data-nacks.md) | Distinguishing eight-symbol ACK/NACK tails and recovery through host levels 1–4 |
+| [`30-connect-speed-negotiation.md`](30-connect-speed-negotiation.md) | Connect responses select the setup speed |
+| [`31-backlog-overs.md`](../../implementation/vara/31-backlog-overs.md) | Backlogged host writes after rate selection |
+| [`32-post-grant-ask-u1.md`](../../implementation/vara/32-post-grant-ask-u1.md) | Reserving the caller's poll window after a turn grant |
 | [`evidence/`](evidence/README.md) | The measurements the speed levels 5–17 were closed from
 | `hfmodem/kestrel/rx/tablegen.py` (companion implementation) | The constant data tables the waveform depends on — regenerated in code, byte-exact, with how each is known |

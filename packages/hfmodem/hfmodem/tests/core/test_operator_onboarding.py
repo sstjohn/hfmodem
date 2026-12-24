@@ -4,6 +4,7 @@
 import argparse
 import os
 from pathlib import Path
+import time
 from unittest.mock import patch
 
 import pytest
@@ -43,11 +44,16 @@ def test_no_laptop_audio_selected(onboarding):
     assert onboarding.audio_choices('input', devices) == [('USB Audio CODEC', 'USB Audio CODEC')]
 
 
+def normalize(text, mode):
+    from consolelib import gateways
+    return [peer for peer in gateways.from_winlink(text, mode) if peer]
+
+
+LISTED = {'pactor': 'PACTOR 3', 'vara': 'VARA HF 2750', 'ardop': 'ARDOP 1000'}
 CSV = 'Callsign,Frequency,Mode,Hours,GridSquare,QTH\nW1AAA,7101.5 kHz,PACTOR 3,00-24,FN31,Nearby\nW1BBB,28151.5 kHz,PACTOR 3,00-24,FN32,Ten metres\n'
 
 
 def test_technician_gateway_filter(onboarding):
-    from consolelib.gateways import normalize
     peers = normalize(CSV, 'pactor')
     assert [p['call'] for p in onboarding.eligible(peers, station(onboarding, licence='technician'), 'pactor')] == ['W1BBB']
     assert {p['call'] for p in onboarding.eligible(peers, station(onboarding), 'pactor')} == {'W1AAA', 'W1BBB'}
@@ -56,20 +62,44 @@ def test_technician_gateway_filter(onboarding):
 def test_bad_refresh_preserves_saved_roster(onboarding, tmp_path):
     from consolelib import gateways, operator
     good = tmp_path / 'good.csv'; good.write_text(CSV)
-    gateways.refresh('pactor', csv_path=good)
-    assert (operator.data_root() / 'cache/winlink-pactor-gateways.csv').read_text() == CSV
+    gateways.refresh(['pactor'], csv_path=good)
+    assert 'W1BBB,W1BBB,FN32' in (operator.data_root() / 'cache/winlink-pactor-gateways.csv').read_text()
     target = operator.mode_root('pactor') / 'peers.json'; before = target.read_bytes()
     bad = tmp_path / 'bad.csv'; bad.write_text('error page')
     with pytest.raises(ValueError):
-        gateways.refresh('pactor', csv_path=bad)
+        gateways.refresh(['pactor'], csv_path=bad)
     assert target.read_bytes() == before
 
 
 def test_vara_hf_width_and_fm_filter(onboarding):
-    from consolelib.gateways import normalize
     peers = normalize('Callsign,Frequency,Mode\nW1AAA,14101.5 kHz,VARA HF 2750\nW1AAA,145050 kHz,VARA FM 2300\n', 'vara')
     assert len(peers) == 1
     assert peers[0]['bw_hz'] == 2750 and peers[0]['dial_hz'] == 14100000
+
+
+def test_ardop_gateways_by_licence_band_and_distance(onboarding, tmp_path, monkeypatch, capsys):
+    csv = tmp_path / 'ardop.csv'
+    csv.write_text('Callsign,Frequency,Mode,Hours,GridSquare,QTH\n'
+                   'W1FAR,7103.5 kHz,ARDOP 2000,00-24,DM04,Far\nW1AAA,7101.5 kHz,ARDOP 500,00-24,FN31,Near\n'
+                   'W1TEN,28151.5 kHz,ARDOP 500,00-24,FN32,Ten metres\n')
+    peers = normalize(csv.read_text(), 'ardop')
+    calls = lambda licence, band=None: [p['call'] for p in onboarding.eligible(
+        peers, station(onboarding, licence=licence), 'ardop', band)]
+    assert calls('technician') == ['W1TEN']
+    assert calls('general') == ['W1AAA', 'W1TEN', 'W1FAR']
+    assert calls('general', 40) == ['W1AAA', 'W1FAR']
+
+    answers = iter(['3', '1', '1'])         # ARDOP, the nearest gateway, receive mail
+    monkeypatch.setattr(onboarding.sys.stdin, 'isatty', lambda: True)
+    monkeypatch.setattr('builtins.input', lambda prompt: next(answers))
+    onboarding.gateways.refresh(['ardop'], csv_path=csv)
+    seen = []
+    with patch('hfmodem.operator.bootstrap.console', side_effect=lambda words: seen.append(words) or 0):
+        assert onboarding.winlink(['--band', '40', '--dry-run']) == 0
+    assert seen[0][:3] == ['ardop', 'fly', 'W1AAA-40m-7101500-500']
+    assert seen[0][seen[0].index('--bw') + 1] == '500'
+    menu = capsys.readouterr().out
+    assert menu.index('1. PACTOR-3') < menu.index('2. VARA HF') < menu.index('3. ARDOP')
 
 
 def test_password_restored_and_receive_first(onboarding, tmp_path, monkeypatch):
@@ -84,7 +114,7 @@ def test_password_restored_and_receive_first(onboarding, tmp_path, monkeypatch):
     assert os.environ['WINLINK_PASSWORD'] == 'fixture secret'
 
 
-@pytest.mark.parametrize('mode', ['pactor', 'vara'])
+@pytest.mark.parametrize('mode', ['pactor', 'vara', 'ardop'])
 @pytest.mark.parametrize('sid', [None, 'Other-2.0'])
 @pytest.mark.parametrize('dry_run', [False, True])
 def test_winlink_client_sid(onboarding, tmp_path, monkeypatch, capsys, mode, sid, dry_run):
@@ -96,7 +126,7 @@ def test_winlink_client_sid(onboarding, tmp_path, monkeypatch, capsys, mode, sid
     before = path.read_bytes()
     csv = tmp_path / 'peers.csv'
     csv.write_text('Callsign,Frequency,Mode,Hours,GridSquare,QTH\n'
-                   f'W1AAA,7101.5 kHz,{"PACTOR 3" if mode == "pactor" else "VARA HF 2750"},00-24,FN31,Nearby\n')
+                   f'W1AAA,7101.5 kHz,{LISTED[mode]},00-24,FN31,Nearby\n')
     monkeypatch.setenv('WINLINK_PASSWORD', 'fixture secret')
     monkeypatch.setattr(onboarding.sys.stdin, 'isatty', lambda: False)
     monkeypatch.setattr(onboarding, 'dependencies', lambda *args: None)
@@ -125,7 +155,7 @@ def test_winlink_client_sid(onboarding, tmp_path, monkeypatch, capsys, mode, sid
 
 
 @pytest.mark.parametrize('sid', ['[Pat-1.0.0]', 'Pat-1.0.0$', 'Pat\rInjected', 'Pät-1.0', '--example'])
-@pytest.mark.parametrize('mode', ['pactor', 'vara'])
+@pytest.mark.parametrize('mode', ['pactor', 'vara', 'ardop'])
 def test_winlink_invalid_sid_before_setup(onboarding, monkeypatch, sid, mode):
     def forbidden(*args, **kwargs):
         pytest.fail('invalid SID reached setup or hardware')
@@ -170,14 +200,12 @@ def test_native_text_message_round_trip(onboarding, capsys):
     assert 'Hello from the radio.' in capsys.readouterr().out
 
 
-def test_public_plain_vara_service_uses_standard_hf_width(onboarding):
-    from consolelib.gateways import normalize
+def test_plain_vara_is_the_2300_service(onboarding):
     peers = normalize('Callsign,Frequency,Mode\nW1AAA,"14,101.500 KHz",VARA\n', 'vara')
-    assert peers[0]['bw_hz'] == 2750
+    assert peers[0]['bw_hz'] == 2300
 
 
 def test_pactor3_wizard_skips_pactor1_only_gateway(onboarding):
-    from consolelib.gateways import normalize
     cfg = station(onboarding)
     peers = normalize('Callsign,Frequency,Mode\nW1AAA,7101.5 kHz,Pactor 1\nW1BBB,7105.5 kHz,"Pactor 3,4"\n', 'pactor')
     assert [p['call'] for p in onboarding.eligible(peers, cfg, 'pactor')] == ['W1BBB']
@@ -221,3 +249,111 @@ def test_data_preparation_is_verified_before_keying(onboarding, rig, monkeypatch
     monkeypatch.setattr(radio, 'rig_settings', lambda **kwargs: dict(menu=expected, levels={'RFPOWER': '.5'}, mode='PKTUSB 3000'))
     with pytest.raises(ValueError, match='instead of'):
         radio.prepare_radio(plan)
+
+
+def test_ardop_mail_call_from_the_command_to_the_inbox(onboarding, tmp_path, monkeypatch, capsys):
+    """One text message each way, through real modems at both ends, to a gateway without Burst."""
+    from types import SimpleNamespace
+    import console
+    from consolelib import arm
+    from hfmodem.besra.host import run_server
+    from hfmodem.station.mail import ArdopLoopback, ArdopMail
+    from hfmodem.winlink import MailClient, compose
+    station(onboarding)
+    csv = tmp_path / 'peers.csv'
+    csv.write_text('Callsign,Frequency,Mode,Hours,GridSquare,QTH\nW1AAA,7101.5 kHz,ARDOP 1000,00-24,FN31,Nearby\n')
+    monkeypatch.setenv('WINLINK_PASSWORD', 'fixture secret')
+    monkeypatch.setattr(onboarding.sys.stdin, 'isatty', lambda: False)
+    monkeypatch.setattr(onboarding, 'dependencies', lambda *args: None)
+    monkeypatch.setattr(arm, 'source_evidence', lambda: {})
+    monkeypatch.setattr(arm, 'git_head', lambda: {})
+    monkeypatch.setattr('hfmodem.operator.bootstrap.console', console.run)
+    monkeypatch.setattr(run_server, 'time', SimpleNamespace(monotonic=time.monotonic, sleep=lambda s: None))
+    ends = []
+
+    class OnAir:
+        """The calling modem; asking whether it is connected lets the simulated air run on."""
+        def __init__(self, ends):
+            self.ends = ends
+
+        def __getattr__(self, name):
+            return getattr(self.ends.modem, name)
+
+        @property
+        def connected(self):
+            self.ends.air.run(max_time=self.ends.air.clock + 5)
+            return self.ends.modem.connected
+
+    def fly(mode, plan, qualify):
+        words = plan['command'][plan['command'].index('ardop-mail') + 1:]
+        gateway, centre, width, _, _, *flags = words
+        args = run_server.parser().parse_args(
+            ['--call', gateway, '--mycall', 'W1TEST', '--channel', centre, '--bandwidth', width, *flags])
+        assert (args.channel, args.bandwidth) == (7101500, 1000)
+        waiting = compose('W1AAA', 'W1TEST', 'Reply', b'Received over ARDOP.\r\n')
+        call = ArdopLoopback('W1TEST', gateway, rms_outbox=[waiting], bandwidth=args.bandwidth)
+        call.far.set_burst(False)
+        call.far.start(ArdopMail(MailClient(call.rms, call.far.transmit)))
+        call.air.join(call.modem)
+        call.air.join(call.far)
+        ends.append(call)
+        return run_server._run_mail(args, OnAir(call))
+
+    monkeypatch.setattr(arm, 'fly', fly)
+    assert onboarding.winlink(['ardop', 'W1AAA', '--csv', str(csv), '--execute', '--to', 'operator@example.net',
+                               '--subject', 'Radio test', '--body', 'Sent over ARDOP.']) == 0
+    said = capsys.readouterr().out
+    assert said.index('Waiting to learn whether the gateway has Burst') < said.index('Continuing with standard ARDOP')
+    assert [m.body for m in ends[0].rms.inbox] == [b'Sent over ARDOP.']
+    assert onboarding.winlink(['--inbox']) == 0
+    assert 'Received over ARDOP.' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('mode', ['pactor', 'vara', 'ardop'])
+def test_an_unconfirmed_send_shows_the_command_that_resends_it(onboarding, tmp_path, monkeypatch, capsys, mode):
+    import json
+    import shlex
+    from datetime import datetime, timezone
+    import console
+    from consolelib import arm
+    from hfmodem.winlink import B2FSession, load_outbound, summarize
+    monkeypatch.setenv('HFMODEM_DATA_DIR', str(tmp_path / 'my data'))
+    station(onboarding)
+    csv = tmp_path / 'peers.csv'
+    csv.write_text('Callsign,Frequency,Mode,Hours,GridSquare,QTH\n'
+                   f'W1AAA,7101.5 kHz,{LISTED[mode]},00-24,FN31,Nearby\n')
+    monkeypatch.setenv('WINLINK_PASSWORD', 'fixture secret')
+    monkeypatch.setattr(onboarding.sys.stdin, 'isatty', lambda: False)
+    monkeypatch.setattr(onboarding, 'dependencies', lambda *args: None)
+    monkeypatch.setattr(arm, 'source_evidence', lambda: {})
+    monkeypatch.setattr(arm, 'git_head', lambda: {})
+    monkeypatch.setattr('hfmodem.operator.bootstrap.console', console.run)
+    offered = []
+
+    def fly(_, plan, qualify):
+        message = load_outbound(plan['command'][plan['command'].index('--mail-send') + 1], 'W1TEST')
+        call = B2FSession('W1TEST', target='W1AAA', outbox=[message])
+        call.feed(b'[RMS-1.0-B2FHM$]\rRMS>\r')
+        if offered:
+            call.feed(b'FS Y\r')
+            call.feed(b'FF\r')
+        offered.append(message.mid)
+        directory = Path(plan['directory']).with_name(f'{plan["arm"]}-{len(offered)}')
+        directory.mkdir(parents=True)
+        (directory / 'arm.log').write_text(summarize(call), encoding='utf-8')
+        (directory / 'provenance.json').write_text(json.dumps(dict(
+            plan, directory=str(directory), started_utc=datetime.now(timezone.utc).isoformat())), encoding='utf-8')
+        return 0
+
+    monkeypatch.setattr(arm, 'fly', fly)
+    onboarding.winlink([mode, 'W1AAA', '--band', '40', '--csv', str(csv), '--execute',
+                        '--to', 'operator@example.net', '--subject', 'Radio test', '--body', 'Hello'])
+    said = capsys.readouterr().out
+    assert "can't arrive twice" in said
+    line = next(line for line in said.splitlines() if line.startswith('  hfmodem winlink'))
+    words = shlex.split(line)
+    assert words[:7] == ['hfmodem', 'winlink', mode, 'W1AAA', '--band', '40', '--send'] and len(words) == 8
+
+    onboarding.winlink([*words[2:], '--execute'])
+    assert offered[0] == offered[1]
+    assert 'resends' not in capsys.readouterr().out

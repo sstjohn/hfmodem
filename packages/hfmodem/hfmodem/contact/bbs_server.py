@@ -60,11 +60,10 @@ class BBSServer:
         if not s.service_ready('bbs', advertisement=True):
             s.flow.services = None
             return
-        services = (s.flow.services or ('V' if self.catalog is not None else '')).replace('B', '')
-        if (self.catalog is not None and self.catalog.usable
-                or getattr(getattr(s, 'bbs', None), 'core', None) is not None):
-            services += 'B'
-        s.flow.services = services or None
+        bbs = (self.catalog is not None and self.catalog.usable
+               or getattr(getattr(s, 'bbs', None), 'core', None) is not None)
+        offered = s.offered if s.offered is not None else 'V' if bbs or self.catalog is not None else ''
+        s.flow.services = (offered.replace('B', '') + 'B' * bbs) or None
 
     def valid_link(self):
         s, c = self.session, self.session.client

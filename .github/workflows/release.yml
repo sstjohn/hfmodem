@@ -21,9 +21,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The PACTOR-4 SL6-10 tables take minutes to generate and are the same on
+  # every platform, so every wheel job packages this one set.
+  c2-tables:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Generate and validate the C2 tables
+        run: publish/ci/release-check.sh tables c2-tables
+      - uses: actions/upload-artifact@v4
+        with:
+          name: c2-tables
+          path: c2-tables/
+          if-no-files-found: error
+
   build:
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.tag == '')
-    needs: [test]
+    needs: [test, c2-tables]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -58,7 +78,13 @@ jobs:
               if next(iter(versions.values())) != tag[1:]:
                   sys.exit(f"tag {tag} disagrees with {versions}")
           EOF
+      - uses: actions/download-artifact@v4
+        with:
+          name: c2-tables
+          path: c2-tables/
       - name: Build and check distributions
+        env:
+          HFMODEM_C2_TABLES: ${{ github.workspace }}/c2-tables
         run: publish/ci/release-check.sh build dist
       - uses: actions/upload-artifact@v4
         with:
@@ -67,8 +93,8 @@ jobs:
           if-no-files-found: error
 
   windows-wheel:
-    needs: [test]
-    if: ${{ !cancelled() && (needs.test.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')) }}
+    needs: [test, c2-tables]
+    if: ${{ !cancelled() && needs.c2-tables.result == 'success' && (needs.test.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')) }}
     runs-on: windows-2025
     timeout-minutes: 45
     defaults:
@@ -114,7 +140,13 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           rustc --version --verbose
           cargo --version
+      - uses: actions/download-artifact@v4
+        with:
+          name: c2-tables
+          path: c2-tables/
       - name: Build, validate and exercise installed native wheels
+        env:
+          HFMODEM_C2_TABLES: ${{ github.workspace }}/c2-tables
         run: |
           mkdir -p wheel-source/publish/ci
           cp wheel-ci/publish/ci/{release-check.sh,native_wheel_tests.py,constraints.txt} wheel-source/publish/ci/
@@ -128,8 +160,8 @@ jobs:
           if-no-files-found: error
 
   macos-wheel:
-    needs: [test]
-    if: ${{ !cancelled() && (needs.test.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')) }}
+    needs: [test, c2-tables]
+    if: ${{ !cancelled() && needs.c2-tables.result == 'success' && (needs.test.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')) }}
     runs-on: macos-15
     timeout-minutes: 45
     defaults:
@@ -178,7 +210,13 @@ jobs:
           rustc --version --verbose
           cargo --version
           test "$(uname -m)" = arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: c2-tables
+          path: c2-tables/
       - name: Build, validate and exercise installed native wheels
+        env:
+          HFMODEM_C2_TABLES: ${{ github.workspace }}/c2-tables
         run: |
           mkdir -p wheel-source/publish/ci
           cp wheel-ci/publish/ci/{release-check.sh,native_wheel_tests.py,constraints.txt} wheel-source/publish/ci/

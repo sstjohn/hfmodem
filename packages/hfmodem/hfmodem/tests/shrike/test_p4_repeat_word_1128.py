@@ -16,10 +16,12 @@ def test_ws8eoc_unread_long_keys_every_slot():
     # c1 retains its first taking V27.
     probe = replay('ws8eoc-repeat-word', 45.72)
     keys = tapes.keyed(probe)
-    assert len(keys) == 24 and all(key['kind'] == Kind.WORD for key in keys)
+    assert len(keys) == 22 and all(key['kind'] == Kind.WORD for key in keys)
     assert [key['word'] for key in keys[:4]] == ['V27', 'X27', 'V27', 'V27']
     assert all(abs(key['at'] / FS - (14.434 + index * 1.25)) < .015
                for index, key in enumerate(keys[:-1]))
+    # Rows 4/35b/36: after U27 to v59/A at 39.434 the two short slots stay
+    # empty and the next answer is the announced long's.
     assert abs(keys[-1]['at'] / FS - 45.658) < .015
     assert keys[-1]['purpose'] == 'repeat-request'
 
@@ -27,13 +29,13 @@ def test_ws8eoc_unread_long_keys_every_slot():
 def test_k4msu_repeat_requests_rekey_the_last_data_answer():
     # K4MSU 2026-11-28 16:55Z: c1 0x01 was acked V27 at 34.436. The flight,
     # under host load, missed the 34.760 long and keyed T27 then V27, and the
-    # gateway skipped to c3. The replay reads that long (c2) and acks it X27,
-    # so each later unread long must re-key X27, the register.
+    # gateway skipped to c3. The replay reads that long (c2) and its copy at
+    # 38.509 and acks both X27; the unread long after them re-keys X27.
     probe = replay('k4msu-repeat-word', 45.72)
     keys = [key for key in tapes.keyed(probe) if 38.1 <= key['at'] / FS <= 45.7]
     assert [(key['kind'], key['word'], key.get('purpose')) for key in keys] == [
         (Kind.WORD, 'X27', None),
-        (Kind.WORD, 'X27', 'repeat-request'),
+        (Kind.WORD, 'X27', None),
         (Kind.WORD, 'X27', 'repeat-request')]
     assert all(abs(key['at'] / FS - expected) < .015
                for key, expected in zip(keys, [38.159, 41.909, 45.660]))

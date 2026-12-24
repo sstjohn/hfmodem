@@ -16,8 +16,8 @@ import pytest
 
 from hfmodem.tests.core.test_host_teardown import loopback_bind as loopback_bind
 
-KINDS = ("bateleur", "ale", "selcall", "sis")
-PORTS = (("bateleur", 0), ("bateleur", 1), ("ale", 0), ("selcall", 0), ("sis", 0))
+KINDS = ("bateleur", "ale", "selcall", "dsc", "sis")
+PORTS = (("bateleur", 0), ("bateleur", 1), ("ale", 0), ("selcall", 0), ("dsc", 0), ("sis", 0))
 TIMEOUT = 10.0
 
 
@@ -67,7 +67,7 @@ def _exchange(kind, server, conns):
     if kind != "sis":
         cmd.sendall(b"VERSION\r")
         version = {"bateleur": b"bateleur 1", "ale": b"bateleur-ale 1",
-                   "selcall": b"hfmodem-selcall 1"}[kind]
+                   "selcall": b"hfmodem-selcall 1", "dsc": b"hfmodem-dsc 1"}[kind]
         _exact(cmd, b"OK " + version + b"\r\n")
         if kind == "bateleur":
             conns[1].sendall(payload)

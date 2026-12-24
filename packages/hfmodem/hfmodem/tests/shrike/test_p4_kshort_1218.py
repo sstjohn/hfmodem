@@ -310,7 +310,7 @@ def test_driver_recorded_113_168_short_answers_in_their_own_slots():
     decoded = [h for h in replay.heard if h['kind'] == Kind.SHORT
                and h['value'] is not None and not h['provisional']
                and h['outcome'] == Registered.NEW]
-    assert len(decoded) == 41
+    assert len(decoded) == 43
     for heard in decoded:
         at = heard['onset_sample']
         answer, = [e for e in keys if e['at'] == at+round(.925*FS)]
@@ -328,7 +328,7 @@ def test_driver_recorded_113_168_short_answers_in_their_own_slots():
     assert (accounting['acked'], accounting['inflight'], accounting['queued']) == (0, b'', SOURCE)
     assert accounting['keys'] == [(0, 0, b'', SOURCE)]*len(keys)
     unread = [e for e in keys if not e['current_slot_accepted']]
-    assert len(unread) == 3
+    assert len(unread) == 1
     assert all(e['word'] == 'X27' and e['ack_identity'] is None for e in unread)
     assert not [e for e in replay.link_events if e['event'] in ('Refused', 'slot-fault')]
     # The original whole-window confirmation now traverses duplicate handling.

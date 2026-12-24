@@ -152,7 +152,8 @@ def test_ft891_breakin_answer_keys_every_slot(recording, realtime, tmp_path, mon
     del g.rx_due
     g.d_ref_n = 46080
     g.d_n = BREAKINS[41][2] - origin - g.boundary(1) - g.d_ref_n
-    audio = np.pad(recording, (FIRST - origin, 2 * CYCLE))
+    # A replay ends its session with a cycle to go, ahead of slot 7's close.
+    audio = np.pad(recording, (FIRST - origin, 3 * CYCLE))
     timing = resolve_tx_timing(rig='ft891', command_path='generic', environ={})
     # The tape's input holdback was 916 samples. The shorter 660-sample
     # bench opens the parent's window enough to learn an answer clock.

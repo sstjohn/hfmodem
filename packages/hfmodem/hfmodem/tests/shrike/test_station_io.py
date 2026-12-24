@@ -190,6 +190,32 @@ def test_duplicate_capture_never_replays_audio_and_keeps_the_contact():
     assert not live.closed
 
 
+@pytest.mark.parametrize('skew', [128, -52])
+def test_a_flush_after_a_capture_hole_names_our_carriers_end_on_the_moved_grid(skew):
+    """12-19 2217Z: 128 samples of air lost under NC3Z's P1 link moved the grid,
+    the next burst's flush named its end there (`end - tx_skew`), and refusing it
+    failed the session 2.5 s into the link."""
+    live, _ = port()
+    burst = 4800
+    live.feed(chunk(0, np.arange(10000)))
+    first, end = live.transmit(np.full(burst, .1, np.float32), at=2000, settle=.01)
+    assert (first, end) == (2000, 2000 + burst)
+    live.flush_to(end - skew)
+    assert live.read(3).tolist() == list(range(end - skew, end - skew + 3))
+    live.transmit(np.full(burst, .1, np.float32), at=8000, settle=.01)
+    live.flush_to(8000 + burst)
+    # One transmission authorizes one flush, and never one a burst away; a
+    # refused flush is a fault of this contact's capture.
+    with pytest.raises(ConnectionAbortedError, match='completed transmission'):
+        live.flush_to(live.pos + 1)
+    again, _ = port()
+    again.feed(chunk(0, np.arange(10000)))
+    first, end = again.transmit(np.full(burst, .1, np.float32), at=2000, settle=.01)
+    with pytest.raises(ConnectionAbortedError, match='completed transmission'):
+        again.flush_to(end + burst)
+    assert again.capture_broken and again.closed
+
+
 def test_ready_reads_do_not_wait_for_unhanded_capture_or_discard_a_suffix():
     live, st = port()
     st.audio.samples = 10000
@@ -206,9 +232,9 @@ def test_capture_floor_requires_own_completed_transmit():
     live, _ = port()
     live.feed(chunk(0, [0, 1, 2]))
     assert live.read(1).tolist() == [0]
-    with pytest.raises(ValueError, match='completed transmission'):
+    with pytest.raises(ConnectionAbortedError, match='completed transmission'):
         live.flush_to(2)
-    assert live.read(2).tolist() == [1, 2]
+    assert live.capture_broken and live.closed and live.pos == 1
 
 
 def test_capture_overflow_is_a_missed_interval_but_a_stopped_source_is_explicit():
@@ -783,11 +809,9 @@ def test_new_contact_birth_does_not_authorize_an_unowned_capture_flush():
     old.close()
     st.audio.samples = 10000
     fresh = StationInput(old.link)
-    with pytest.raises(ValueError, match='completed transmission'):
+    with pytest.raises(ConnectionAbortedError, match='completed transmission'):
         fresh.flush_to(10001)
-    fresh.feed(chunk(10001, [1]))
-    assert fresh.read(2).tolist() == [0, 1]
-    assert fresh.pos == 10002 and fresh.rx_skipped == 1 and not st.rig.edges
+    assert fresh.capture_broken and fresh.pos == 10000 and not st.rig.edges
 
 
 def test_next_contact_waits_for_a_failed_keyings_conservative_retirement_floor():

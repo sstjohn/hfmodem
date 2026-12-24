@@ -17,9 +17,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from hfmodem.tests.kestrel.corpora import vara_io
 from hfmodem.tests.timing import within
 
-from hfmodem.contact.vchat import Event, HostError, Identification, Session
+from hfmodem.contact import chat_help
+from hfmodem.contact.vchat import Event, HostError, Identification
 from hfmodem.core.capture_identity import _absolute
 
 
@@ -269,19 +271,26 @@ def test_session_on_fakes_stops_host_before_retiring_keyer(launch, monkeypatch, 
     tty = Tty()
     monkeypatch.setattr(launch, 'line_terminal', lambda held, history, ui: tty)
     monkeypatch.setattr(config, 'tx_drive', lambda: .4)
-    audio = SimpleNamespace(taps=[])
+    health = dict(sustained_loss=False, text='synthetic capture delivery')
+    audio = SimpleNamespace(taps=[], capture_health=lambda: health)
+    submit_beacon = lambda text: None
     def make_audio(tx, rx, amplitude, rig_arg, **kwargs):
         assert amplitude == .4 and rig_arg is rig
         assert kwargs['record'] == session / 'receive.wav'
         assert kwargs['offset_hz'] == 0
         return audio
     monkeypatch.setattr(kestrel_connect, 'AudioVaraIO', make_audio)
+    class CheckedSession(launch.Session):
+        def __init__(self, *args, **kwargs):
+            assert kwargs['capture_health']() is health
+            super().__init__(*args, **kwargs)
+    monkeypatch.setattr(launch, 'Session', CheckedSession)
 
     @contextmanager
     def host(transport):
         assert transport is audio
         try:
-            yield SimpleNamespace(server=SimpleNamespace(cmd_port=100, data_port=101),
+            yield SimpleNamespace(server=SimpleNamespace(cmd_port=100, data_port=101, _kiss_text=submit_beacon),
                                   runtime=SimpleNamespace(), retune=lambda callback, valid: callback(),
                                   retire_attachment=lambda deadline: None, arm=lambda on: setattr(rig, 'armed', on),
                                   identify_steps=lambda call, bw, after_peer, say:
@@ -317,6 +326,7 @@ def test_session_on_fakes_stops_host_before_retiring_keyer(launch, monkeypatch, 
     @contextmanager
     def open_client(**kwargs):
         assert kwargs['command_port'] == 100 and kwargs['data_port'] == 101
+        assert kwargs['beacon_submit'] is submit_beacon
         events.append(kwargs['event'])
         client.event = kwargs['event']
         try:
@@ -348,7 +358,7 @@ def test_session_on_fakes_stops_host_before_retiring_keyer(launch, monkeypatch, 
     assert screen.pop(0) == ('VMail parking on; relay notices on; 0 pending; expiry 30 days; '
                              'limits 100/destination, 1000 total')
     assert screen.pop(0) == 'PSKReporter off'
-    assert screen[0].startswith('commands: /status, /help [bbs|email], /answer N, /cq [SLOT] [repeat], /call CALL [SLOT|cf]')
+    assert screen[0] == chat_help.START
     assert screen[1:] == ['  1  WI9YZA   slot 15  14108.750 kHz   500 Hz  SN +11.0  2023-11-14 22:13:20Z',
                           f'monitoring 14105.000 kHz at {bw or 500} Hz, auto-answer on',
                           'Passive transcripts are logged; /follow cf shows calling-frequency activity, '
@@ -589,7 +599,7 @@ def held_busy(tools, tmp_path):
 @pytest.mark.realtime
 def test_the_line_answers_within_a_second_while_the_host_holds_busy(held_busy):
     held_busy.typed(b'/help\r')
-    held_busy.until(b'commands: /status, /help [bbs|email], /answer N', 10, at_most=1)
+    held_busy.until(b'/heard                  list the stations', 10, at_most=1)
 
 
 @pytest.mark.posix_only('requires a controlling POSIX pty with fcntl and termios')
@@ -610,21 +620,6 @@ def test_quit_returns_at_once_and_the_recording_is_stored_after_it(held_busy):
     received = index.parent / stored['source']
     assert received.suffix == '.flac' and received.exists()
     assert not received.with_suffix('.wav').exists()
-
-
-def test_the_session_commands_are_the_terminals_help_line():
-    assert Session.COMMANDS == (
-        '/status', '/help [bbs|email]', '/answer N', '/cq [SLOT] [repeat]',
-        '/call CALL [SLOT|cf]', '/stop (or Enter)', '/heard', '/slots',
-        '/follow all|cf|SLOT|KHZ|off', '/tag TAG [value]', '/qsy SLOT', '/bye [text]',
-        '/clear', '/auto on|off', '/beacon [MINUTES|now|force|off]', '/beacon min MINUTES',
-        '/beacon hop BANDS [every MINUTES]', '/beacon hop auto [BANDS] [every MINUTES]',
-        '/beacon hop status', '/band N',
-        '/away [MESSAGE]', '/back', '/vmail [N | send SUBJECT | send CALL SUBJECT (offline) | park CALL SUBJECT | parked [N] | cancel N | parking on|off | relay on|off | notify CALL | pending | collect [CALL] | dismiss CALL]',
-        '/email send TO_EMAIL REPLY_EMAIL SUBJECT', '/bbs list|get N|request N|capture',
-        '/inquire heard', '/pskreporter [status|off]', '/all [cf|slot N|TEXT|force [TEXT]|status|off|clear]',
-        '/verbose [on|off]', '/power [WATTS]', '/quit',
-        '/chess new WHITE BLACK|list|board GAME|pgn GAME|move GAME MOVE|draw GAME|resign GAME COLOUR')
 
 
 def rigctld(script):
@@ -1549,18 +1544,14 @@ def test_failed_stderr_cannot_kill_the_receive_drain(tools, tmp_path, monkeypatc
 
 
 def test_shutdown_reports_known_paths_after_a_short_interior_segment(tools, tmp_path, monkeypatch, capsys):
-    import threading
     import kestrel_connect as kc
     from hfmodem.core import wav
-    from types import SimpleNamespace
     monkeypatch.setattr(kc, 'FS', 8)
     rec, _, _ = _segmented_recorder(kc, monkeypatch, tmp_path / 'receive.wav', 480)
     monkeypatch.setattr(wav._Pcm, 'writeframes', _fails_with_data(OSError('synthetic write failure')))
     _feed(rec, 481)
-    audio = object.__new__(kc.AudioVaraIO)
-    audio.rec, audio._run, audio.warm_lost = rec, threading.Event(), 0
+    audio = vara_io(rec=rec)
     audio.timestamp_limitation = None
-    audio._stream = SimpleNamespace(stop=lambda: None, close=lambda: None)
     monkeypatch.setattr(kc, '_bounded', lambda *args, **kwargs: None)
     monkeypatch.setattr(kc.rates, 'host_report', lambda: 'host')
     monkeypatch.setattr(audio, 'clock_report', lambda: 'clock')
@@ -1582,18 +1573,16 @@ def test_shutdown_keeps_timestamp_facts_in_the_rx_lane(tools, tmp_path, monkeypa
     monkeypatch.setattr(kc, 'FS', 1000)
     rec, handed, later = _segmented_recorder(kc, monkeypatch, tmp_path / 'receive.wav', 480)
     rec.write(np.zeros(count, np.float32))
-    audio = object.__new__(kc.AudioVaraIO)
-    audio.rec, audio._run, audio.warm_lost = rec, threading.Event(), 0
-    audio._stream = SimpleNamespace(stop=lambda: None, close=lambda: None)
+    audio = vara_io(rec=rec)
     audio.timestamp_limitation = limitation
-    audio.lost, audio.estimated_lost, audio.xruns, audio._fit = 0, 17, 2, []
+    audio.estimated_lost, audio.xruns = 17, 2
     monkeypatch.setattr(kc, '_bounded', lambda *args, **kwargs: None)
     monkeypatch.setattr(kc.rates, 'host_report', lambda: 'host')
     monkeypatch.setattr(kc.rates, 'rate_fit', lambda *args: (12.5, 0.25))
     monkeypatch.setattr(audio, 'clock_report', lambda: 'clock')
     audio.stop()
     expected = dict(timestamp_limitation=limitation, lost_samples=0, estimated_lost_samples=17,
-                    estimated_clock_ppm=12.5, estimated_clock_sigma=0.25,
+                    estimated_delivery_shortfall_ppm=12.5, estimated_delivery_shortfall_sigma=0.25,
                     continuous=None, xruns=2)
     index = json.loads((rec.session.directory / 'recording.json').read_text(encoding='utf-8'))
     row = index['lanes']['rx']

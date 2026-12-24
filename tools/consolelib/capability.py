@@ -7,8 +7,7 @@ import sys
 import threading
 
 
-WARNING = ('Windows support is experimental and not yet flown on air by the project; '
-           'report what you see')
+WARNING = 'Windows support is experimental; please report what you see'
 _warned = False
 _warning_lock = threading.Lock()
 

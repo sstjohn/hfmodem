@@ -190,10 +190,13 @@ def test_c1_reads_by_its_second_copy_and_its_answer_carries_the_sid_up(flight, w
     assert SID in payloads
 
 
-def test_a_slot_lost_to_a_slow_read_leaves_the_link_reading_packets(held):
+def test_a_slow_read_costs_neither_the_slot_nor_the_next_packet(held):
+    # Rule 1, WS8EOC-80 12-17 05:26Z 21.942-25.692: the standing word is
+    # armed ahead of the read and keys its slot whatever the read costs.
     probe, _, _ = held
-    refused = events(probe, 'Refused', 23)[0]
-    assert (refused['kind'], refused['reason'], round(refused['at'] / FS, 3)) == ('word', 'deadline', 23.183)
+    assert not events(probe, 'Refused', 23)
+    key = events(probe, 'Keyed', 23)[0]
+    assert (key['kind'], key['word'], round(key['at'] / FS, 3)) == ('word', 'V27', 23.183)
     assert first_read(probe) < round(24 * FS)
 
 

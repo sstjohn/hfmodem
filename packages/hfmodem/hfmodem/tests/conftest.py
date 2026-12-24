@@ -44,7 +44,8 @@ def unsettled(monkeypatch):
 
 # Tools resolve HFMODEM_DATA_DIR once, on import. One a test imports first under
 # a data directory of its own leaves with that test, or the next reader of it
-# finds the gone directory inside.
+# finds the gone directory inside. A package that stays drops its attribute for
+# it too: `from package import module` reads that before `sys.modules`.
 _DATA_DIR = os.environ.get("HFMODEM_DATA_DIR")
 
 
@@ -65,7 +66,10 @@ def pytest_runtest_protocol(item, nextitem):
             tools = str(TREE / "tools")
             for name in set(sys.modules) - before:
                 if str(getattr(sys.modules[name], "__file__", None) or "").startswith(tools):
-                    del sys.modules[name]
+                    module = sys.modules.pop(name)
+                    package, _, leaf = name.rpartition(".")
+                    if vars(sys.modules.get(package, object)).get(leaf) is module:
+                        delattr(sys.modules[package], leaf)
 
 
 @pytest.fixture
@@ -163,6 +167,15 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.skip(
                 reason="set HFMODEM_AUDIO=1 (sound card, and the machine to "
                        "itself) or HFMODEM_RIG=1 (transmitter)"))
+
+
+@pytest.fixture
+def no_packaged_c2(monkeypatch, tmp_path_factory):
+    """Hide the SL6-10 tables a built checkout or an installed wheel carries."""
+    from hfmodem.shrike import p4c2generated
+    directory = tmp_path_factory.mktemp('no-packaged-c2')
+    monkeypatch.setattr(p4c2generated, 'PACKAGED', directory)
+    return directory
 
 
 @pytest.fixture

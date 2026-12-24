@@ -4,12 +4,10 @@
 from dataclasses import replace
 from functools import cache
 import json
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from consolelib.view import P4Link
 from hfmodem.core.rigs import TxTimingPlan
 from hfmodem.shrike import onair
 from hfmodem.shrike.p4receiver import (
@@ -282,7 +280,9 @@ def test_flight_unread_long_slot_repeats_t27_instead_of_deferred_x27():
                for e in replay.link_events)
 
 
-def test_flight_cancelled_c3_console_line_has_no_stale_defer_time():
+def test_flight_cancelled_c3_console_line_has_no_stale_defer_time(tools):
+    from consolelib.view import P4Link
+
     log = require_input(CAPTURE / (
         'pactor-p4-bench-ws8eoc-80-force-20261217T141447Z-p4-mail-replica--'
         '6434edbb-acf5-49c9-b250-5155dcb9fda5.log')).read_text()

@@ -175,6 +175,18 @@ implements are listed first; the 2017-spec-only / legacy set follows.
 | `USE600MODES` | bool | S/Q | `USE600MODES now TRUE` | Enable 4FSK.2000.600(S) for FM/2 m. Default FALSE. `ArdopHostTnc.cs:1000`; not in 2017 spec |
 | `VERSION` | none | Q | `VERSION ardopcf_1.0.4.1.2` | Program name + version. `HostInterface.c` VERSION; `ArdopHostTnc.cs:1008` |
 
+**besra's additions.** Five commands outside the ardopcf set:
+
+| Command | Arg | Reply |
+|---|---|---|
+| `BESRABURST` | bool | `BESRABURST now TRUE`; FAULT in a session. Turns [Burst](22-BURST.md) on or off; on by default |
+| `BURSTCALL` | call [repeats 1–30, default 5] | Echo; opens with a Burst call. The count applies to this call only. Needs Burst on and a `MAX` bandwidth of 500 or more |
+| `CONNECT` | call | `CONNECT IN PROCESS`; `FAULT Connect Failure` |
+| `CODEC` | bool | `CODEC now TRUE` |
+| `RADIOCTRL` | bool | `RADIOCTRL now TRUE` |
+
+`USE600MODES TRUE` faults: besra has no 600-baud ARQ mode.
+
 ### 3.2 Legacy / 2017-spec commands (Pat knows them; ardopcf mostly does not)
 
 Pat's command constants (`command.go:16-90`) include a large ARDOP_Win legacy set that
@@ -203,7 +215,8 @@ these as unknown; a grader targeting a 2017 ARDOP_Win TNC should accept them.
 `ARQBW` accepts indices 0–7 (not `UNDEFINED`); `CALLBW` accepts all 9. Note the
 suffix is **`FORCED`**, not `FORCE` (the `[doc]` prose says "MAX/FORCE" — a doc error;
 see §6). Pat's bandwidth strings match: `<n>MAX`/`<n>FORCED`, defaulting to `MAX` when
-the suffix is omitted (`ardop.go:72-100`).
+the suffix is omitted (`ardop.go:72-100`). With Burst on, besra's `ARQBW` also takes
+`2400MAX`, which allows 2400 Hz [Burst](22-BURST.md).
 
 **FEC modes** (`FECMODE`) — the host-selectable frame types
 (`strAllDataModes`, `ArdopHostTnc.cs:57`; `[doc]`):
@@ -236,6 +249,7 @@ ASCII.
 | `PTT <bool>` | `PTT TRUE` / `PTT FALSE` | Keydown/keyup, ≤50 ms before the radio should key. Sent via the "quiet" (unlogged) path. `ALSASound.c:1916-1918`, `Waveout.c:954-956` `[code]` |
 | `BUSY <bool>` | `BUSY TRUE` / `BUSY FALSE` | Channel busy-state change (only meaningful in DISC). `ARDOPC.c:2108,2126` `[code]` |
 | `CONNECTED <call> <bw>` | `CONNECTED W1ABC 500` | ARQ session established; remote call + negotiated session bandwidth in Hz. `ARQ.c:1420,2027,2160` (`"CONNECTED %s %d"`) `[code]` |
+| `BW <hz>` | `BW 2400` | Width of the Burst stream that is opening ([Burst](22-BURST.md)); not sent by ardopcf. |
 | `DISCONNECTED` | `DISCONNECTED` | Session ended or connect failed (many causes, §QUIRKS). `ARQ.c:376,1496,…` `[code]` |
 | `PENDING` | `PENDING` | A CONREQ/PING header was detected — early warning to pause scanning. `SoundInput.c:2402` `[code]` |
 | `CANCELPENDING` | `CANCELPENDING` | The prior PENDING was not for us / mis-decoded — resume scanning. `ARDOPC.c:2317`, `ARQ.c:1292`, `SoundInput.c:2918,3023,3051` `[code]` |
@@ -299,6 +313,9 @@ ardopcf's own documented order additionally sets `ARQBW`, and for FEC mode subst
   `DefaultConnectRequests = 10` (`dial.go:18`); the 2017 spec and `[doc]` say 2–15;
   the deployed parser only requires ≥1 (`parse_station_and_nattempts`,
   `HostInterface.c:185`; `ArdopHostTnc.cs:340`).
+- besra also takes `ARQCALL <target>` alone and sends 10. A count applies to its own call
+  and leaves that default as it is. besra's `VERSION` reply has no capability list, so it
+  does not advertise this.
 - The bandwidth used is `CALLBW` if set, else `ARQBW` (`[doc]`,
   `ArdopHostTnc.cs:428`).
 

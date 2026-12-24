@@ -288,6 +288,58 @@ def test_cancel_pending_cq(cancel):
     assert ('PTT ON' in commands) == (cancel == 'abort')
 
 
+@pytest.mark.parametrize('beacon', [False, True])
+def test_acknowledged_frame_cancellation_prevents_delayed_keying(beacon):
+    session, commands, modem = session_mock()
+    if beacon:
+        modem.send_beacon('20AEN63BBW9SSJ')
+    else:
+        modem.send_cq('W9SSJ', 500)
+    session._dispatch('CANCELFRAME')
+    assert commands == ['FRAME CANCELLED']
+    modem.poll()
+    modem.poll()
+    assert 'PTT ON' not in commands and not modem._cq_pending
+
+
+def test_frame_cancellation_after_keying_reports_active(monkeypatch):
+    session, commands, modem = session_mock()
+    def transmit(samples):
+        session._dispatch('CANCELFRAME')
+        assert commands[-1] == 'FRAME ACTIVE'
+    monkeypatch.setattr(modem._transport, 'tx', transmit)
+    modem.send_cq('W9SSJ', 500)
+    modem.poll()
+    assert 'PTT ON' in commands and commands[-2:] == ['PTT OFF', 'CANCELPENDING']
+
+
+def test_cancel_during_frame_preparation_prevents_keying(monkeypatch):
+    from hfmodem.kestrel.host import vara_modem
+    session, commands, modem = session_mock()
+    def prepare(frame):
+        session._dispatch('CANCELFRAME')
+        assert commands == ['FRAME CANCELLED']
+        return np.zeros(480)
+    monkeypatch.setattr(vara_modem, 'synth_frame', prepare)
+    modem.send_cq('W9SSJ', 500)
+    modem.poll()
+    assert 'PTT ON' not in commands and not modem._cq_pending
+
+
+def test_host_close_cancels_a_queued_frame_without_waiting_for_owner(monkeypatch):
+    session, commands, modem = session_mock()
+    for conn in (session._cmd, session._data):
+        conn.shutdown = lambda how: None
+        conn.close = lambda: None
+    monkeypatch.setattr(modem, 'stop', lambda: None)
+    monkeypatch.setattr(modem._transport, 'tx', lambda samples: pytest.fail('abandoned frame keyed'))
+    modem.send_cq('W9SSJ', 500)
+    session.close()
+    assert modem._cq_cancelled
+    modem.poll()
+    assert 'PTT ON' not in commands
+
+
 def test_tx_error_unkeys():
     session, commands, modem = session_mock()
     def fail(x): raise RuntimeError('mock transport failed')

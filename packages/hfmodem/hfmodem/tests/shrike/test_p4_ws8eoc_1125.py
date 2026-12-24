@@ -74,22 +74,20 @@ def test_first_body_after_a_lone_grant_from_a_long_peer_waits_for_its_span():
     assert round(first['at'] / FS, 2) == 74.41
 
 
-def test_turn_back_request_after_our_close_is_granted_in_its_slot():
+def test_turn_back_request_after_our_close_is_granted_in_its_next_slot():
     # The gateway's first Y27 + 0x40 (87.86) decoded only after its answer
-    # instant; its answer falls to the 89.11 copy's slot, 90.03, between our
-    # close slots.
-    # Row 34 replaced eight-copy retry closing; retain the recorded
-    # 85.660 close as an application close for this receive suffix.
-    probe = replica(fail_at=85.4)
+    # instant; its answer falls to the 89.11 copy's slot, 90.03. An operator close at 85.4 stands in for the flight's mail failure,
+    # which no longer closes a decoding peer; our last chirp ends first.
+    probe = replica(close_at=85.4)
     slots.assert_keyed_prefix(probe, replica(), 85.4)
     close = next(e for e in slots.keyed(probe) if e['kind'] == 'body' and e['status'] == 0x20)
-    assert round(close['at'] / FS, 3) == 85.660
+    assert round(close['at'] / FS, 3) == 86.915
     requests = [h['onset_sample'] for h in probe.heard if h['kind'] == 'body'
                 and h.get('status') == 0x40 and not h['provisional'] and h['onset_sample'] > close['at']]
     assert [round(at / FS, 2) for at in requests[:2]] == [87.86, 89.11]
     grant = next(e for e in slots.keyed(probe, close['at'] / FS + .1) if e['state'] != 'ISS_CLOSE')
     assert (grant['kind'], grant['word'], grant['purpose']) == ('word', 'V27', 'close-grant')
-    assert grant['at'] == requests[0] + ANSWER + CYCLE
+    assert grant['at'] == requests[1] + ANSWER
 
 
 def test_peer_v27_run_on_our_held_word_is_logged():
@@ -133,26 +131,26 @@ def test_weak_cut_sits_under_a_real_normal(coherence, discounted):
     assert m.chirp_follows(normal) is discounted
 
 
-def test_run_v27s_after_a_run_taken_turn_do_not_ack_its_first_body():
+def test_run_v27_after_a_run_taken_turn_grants_without_taking_its_first_body():
+    # V27 to the body, whatever run it belongs to, draws v13 and the bytes go
+    # again from the first (k0003 1489.910; VE3KPG-40 12-15 15:43Z).
     m, a = machine(role='irs', data='long', managed_application=True, turn_entry='ladder')
     a.on_host_data(b';FW: W9SSJ\r[Pat-1.0.0-B2FHM$]\r;' + b'B' * 200)
     run = 100 * FS
     m._run_cadence = run
     m._begin_data_turn(run + round(.32 * FS), word_yield=True, grant_word='V27')
     m.decide(run + round(.32 * FS) - m.lead)
+    queued = bytes(a._buffer_raw)
     body = m.keyed()
-    for n in (1, 2):
-        at = run + n * CYCLE
-        early = word('V27', at, partial=True, responds_to=m.last.stream_sample)
-        m.observe(early, now=at + round(.1 * FS))
-        assert m._next is None or m._next.kind != Kind.SHORT
-        m.observe(word('V27', at, outcome=Registered.CONFIRMED, replaced=early.observation,
-                       responds_to=m.last.stream_sample), now=at + round(.3 * FS))
-        assert a.tx_acked_bytes == 0
-        m.decide(at + round(.32 * FS) - m.lead)
-        if m._next is None:
-            m._repeat()
-        assert m.keyed().payload == body.payload
+    at = run + CYCLE
+    early = word('V27', at, partial=True, responds_to=body.stream_sample)
+    m.observe(early, now=at + round(.1 * FS))
+    m.observe(word('V27', at, outcome=Registered.CONFIRMED, replaced=early.observation,
+                   responds_to=body.stream_sample), now=at + round(.2 * FS))
+    first = m.decide(at + round(.32 * FS) - m.lead)
+    assert (first.kind, first.value, first.stream_sample) == (
+        Kind.SHORT, 13, body.stream_sample + CYCLE)
+    assert a.tx_acked_bytes == 0 and bytes(a._buffer_raw) == queued
     # A word the rest of observe rejects does not end the run.
     stray = word('X27', run + 2 * CYCLE + round(.4 * FS), responds_to=None)
     m.observe(replace(stray, observation=replace(stray.observation, unexpected=True)),

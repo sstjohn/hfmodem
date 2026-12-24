@@ -41,7 +41,13 @@ class Host:
     retune: Callable[[Callable], object] = lambda work: work()
     retuned: Callable[[], None] = lambda: None
     write: Callable[[bytes], object] | None = None
+    #: `write` for the contact that is up. A modem whose `write` also takes data
+    #: ahead of a link would hand what is written as one drops to the next caller.
+    reply: Callable[[bytes], object] | None = None
     drained: Callable[[], bool] = lambda: True
+    clear: Callable[[], object] = lambda: None
+    #: A contact is up or being set up in the modem: its identity and answering are left alone.
+    engaged: Callable[[], bool] = lambda: False
 
 
 @dataclass(frozen=True)
@@ -85,6 +91,8 @@ class Registration:
     answer: Answer
     connected: Callable[[Incoming], None]
     poll: Callable[[], None] = lambda: None
+    #: Read on every poll, per mode: while False, that modem answers no call for this client.
+    answers: Callable[[str], bool] = lambda mode: True
 
 
 @dataclass
@@ -108,7 +116,7 @@ class Incoming:
             raise ConnectionError('incoming link is closed')
         if self.host.write is None:
             raise RuntimeError('host has no data writer')
-        return self.host.write(bytes(data))
+        return (self.host.reply or self.host.write)(bytes(data))
 
 
 @dataclass
@@ -138,7 +146,10 @@ class Listener:
         self._pending = {}
         self._targets = {}
         self._armed_calls = {}
+        #: Whether each modem was last told to answer.
+        self._armed = {}
         self._unarmable = {}
+        self._refused = {}
         self.channel = self.dial_hz = None
         self.heard = []
         self.caps = {}
@@ -155,7 +166,7 @@ class Listener:
         """A host that stopped: its mode leaves the listener, whose others carry on."""
         with self._lock:
             self.hosts.pop(mode, None)
-            for book in (self._armed_calls, self._pending, self._targets, self.caps):
+            for book in (self._armed_calls, self._armed, self._pending, self._targets, self.caps):
                 book.pop(mode, None)
             link = self.incoming.pop(mode, None)
             if link is not None:
@@ -180,7 +191,7 @@ class Listener:
         for host in self.hosts.values():
             host.retuned()
 
-    def _tune(self, dial, width, *, hold=None, at_owner=False):
+    def _tune(self, dial, width, *, hold=None, at_owner=False, lane='vara'):
         width = max(width, self.vara_bandwidth or 0)
         def move():
             with (hold() if hold is not None else self.station.arbiter.try_hold()) as held:
@@ -188,7 +199,7 @@ class Listener:
                     raise Refused('station is busy; retune deferred')
                 tune(self.station, dial, deadline=time.monotonic() + 8,
                      bandwidth=width, say=self.warn, retuned=self._retuned,
-                     lane=self.station.lanes.get('vara'))
+                     lane=self.station.lanes.get(lane))
         if at_owner or 'vara' not in self.hosts:
             move()
         else:
@@ -218,7 +229,9 @@ class Listener:
         for mode, cap in modem_caps(channel, vara_bandwidth=self.vara_bandwidth).items():
             if mode not in modes:
                 continue
-            if cap is None or mode == 'pactor' and cap > 3:
+            if mode == 'pactor' and cap == 4:
+                cap = 3  # The served host's own level; robust answers and P4 calls go past it per contact.
+            if cap is None:
                 warnings.append(f'{mode}: no host ceiling for {cap!r} on {channel.id}; setting unchanged')
                 self.caps[mode] = None
                 continue
@@ -239,7 +252,15 @@ class Listener:
             return np.zeros(0, np.float32)
         return self._samples
 
-    def send(self, form, channel, slot, payload: Burst | HostSend, *, override=False):
+    def occupied(self, form):
+        """The margin in dB by which `form`'s audio extent reads busy or unverified, or None."""
+        with self._lock:
+            extent = tuple(AUDIO_CENTRE_HZ + edge for edge in form.extent_hz)
+            occupied, _, margin = busy.is_busy(self._capture_audio(), CARD_RATE_HZ, band=extent)
+            return margin if occupied else None
+
+    def send(self, form, channel, slot, payload: Burst | HostSend, *, override=False, admit=None):
+        """`admit` runs with the transmitter in hand, just before a burst keys, and may refuse it."""
         if isinstance(form, str):
             form = FORMS[form]
         dial = (int(slot[3:]) if isinstance(slot, str) and slot.startswith('hz:') else
@@ -254,8 +275,8 @@ class Listener:
             if self.dial_hz != dial:
                 self._tune(dial, channel.slot_width_hz)
             extent = tuple(AUDIO_CENTRE_HZ + edge for edge in form.extent_hz)
-            occupied, _, margin = busy.is_busy(self._capture_audio(), CARD_RATE_HZ, band=extent)
-            if occupied:
+            margin = self.occupied(form)
+            if margin is not None:
                 warnings.append(f'clear: {form.name} extent {extent} Hz is busy or unverified '
                                 f'(margin {margin:g} dB)')
             contact = self.station.arbiter.contact_protocol
@@ -269,15 +290,17 @@ class Listener:
                 payload.submit()
                 return SendResult(None, tuple(warnings))
 
-            def admit():
+            def ready():
                 if self.station.rig.dial() != dial:
                     raise Refused('station moved before the burst keyed; retry on the new dial')
+                if admit is not None:
+                    admit()
 
             request = TxRequest(ERRAND, 0, protocol=form.protocol,
                 audio=np.asarray(payload.samples), rate=payload.rate,
                 emission=Emission(dial, *extent, technique=form.protocol,
                                   power_w=self.station.cfg.declared_power_w),
-                authority=self.authority, control_fence=self.fence, admit=admit)
+                authority=self.authority, control_fence=self.fence, admit=ready)
             return SendResult(self.station.arbiter.submit(request), tuple(warnings))
 
     def hear(self, mode, entry):
@@ -340,43 +363,85 @@ class Listener:
         return entry
 
     def _listening(self, mode, on):
-        value = ('ON' if on else 'OFF') if mode == 'vara' else (
-            str(int(on)) if mode == 'pactor' else str(on).upper())
-        self.hosts[mode].command(f'LISTEN {value}')
+        # A PTC answers in standby whatever LISTEN says, and LISTEN 0 stops the
+        # heard text; CONType 0 is the setting that takes no calls.
+        self.hosts[mode].command(f'CONTYPE {3 if on else 0}' if mode == 'pactor' else
+                                 f'LISTEN {"ON" if on else "OFF"}' if mode == 'vara' else
+                                 f'LISTEN {str(on).upper()}')
+        self._armed[mode] = on
 
-    def _calls(self, mode):
+    def _calls(self, mode, *, answered=False):
         return sorted({call for registration in self._answers if mode in registration.answer.modes
-                       for call in registration.answer.calls})
+                       and (not answered or registration.answers(mode)) for call in registration.answer.calls})
+
+    @property
+    def answered(self):
+        """Every call the running modems answer for some client."""
+        return sorted({call for mode in self.hosts for call in self._calls(mode, answered=True)})
+
+    def placing(self, mode, mycall):
+        """Before `mode` places a call: ARDOP and PACTOR call under their primary MYCALL."""
+        with self._lock:
+            if mode == 'vara' or mode not in self.hosts or self._armed_calls.get(mode, ())[:1] == (mycall,):
+                return
+            self._listening(mode, False)
+            self.hosts[mode].command('MYCALL ' + mycall)
+            self._armed_calls[mode] = (mycall,)
 
     def _answer_calls(self):
         for mode in self.hosts:
-            calls = self._calls(mode)
-            if mode == 'pactor':
-                unarmable = [call for call in calls if len(call) > PACTOR_CALL_CHARS]
-                calls = [call for call in calls if call not in unarmable]
-                reason = f'callsigns are at most {PACTOR_CALL_CHARS} characters'
-            else:
-                limit = 5 if mode == 'vara' else MAX_AUX_CALLS + 1
-                calls, unarmable = calls[:limit], calls[limit:]
-                reason = 'at most five MYCALLs' if mode == 'vara' else f'at most {MAX_AUX_CALLS} MYAUX calls'
-            if unarmable and self._unarmable.get(mode) != unarmable:
-                self.warn(f'{mode}: {reason}; {", ".join(unarmable)} cannot be armed')
-            self._unarmable[mode] = unarmable
-            if self._armed_calls.get(mode) == tuple(calls):
-                continue
-            if not calls:
-                self._listening(mode, False)
-                self._armed_calls[mode] = ()
-                continue
-            if mode == 'vara':
-                self.hosts[mode].command('MYCALL ' + ' '.join(calls))
-            else:
-                self.hosts[mode].command('MYCALL ' + calls[0])
-                self.hosts[mode].command('MYAUX ' + (','.join(calls[1:]) or ','))
-            self._listening(mode, True)
-            self._armed_calls[mode] = tuple(calls)
+            self._arm(mode)
 
-    def register(self, answer, connected, *, poll=lambda: None):
+    def _arm(self, mode):
+        """Tell `mode`'s modem which calls it answers now. One with a contact is told once that is over."""
+        answered = self._calls(mode, answered=True)
+        # With nothing answered the modem keeps its identity, for the calls we place.
+        calls = answered or self._calls(mode)
+        if mode == 'pactor':
+            unarmable = [call for call in calls if len(call) > PACTOR_CALL_CHARS]
+            calls = [call for call in calls if call not in unarmable]
+            reason = f'callsigns are at most {PACTOR_CALL_CHARS} characters'
+        else:
+            limit = 5 if mode == 'vara' else MAX_AUX_CALLS + 1
+            calls, unarmable = calls[:limit], calls[limit:]
+            reason = 'at most five MYCALLs' if mode == 'vara' else f'at most {MAX_AUX_CALLS} MYAUX calls'
+        if unarmable and self._unarmable.get(mode) != unarmable:
+            self.warn(f'{mode}: {reason}; {", ".join(unarmable)} cannot be armed')
+        self._unarmable[mode] = unarmable
+        on = bool(answered and calls)
+        armed = self._armed_calls.get(mode) == tuple(calls)
+        if armed and self._armed.get(mode) is on or self.hosts[mode].engaged():
+            return
+        if not on:
+            self._listening(mode, False)
+        if armed or not calls:
+            self._armed_calls[mode] = tuple(calls)
+            if on:
+                self._listening(mode, True)
+            return
+        if mode == 'vara':
+            self.hosts[mode].command('MYCALL ' + ' '.join(calls))
+        else:
+            self.hosts[mode].command('MYCALL ' + calls[0])
+            self.hosts[mode].command('MYAUX ' + (','.join(calls[1:]) or ','))
+        if on:
+            self._listening(mode, True)
+        self._armed_calls[mode] = tuple(calls)
+
+    def refresh(self):
+        """Apply what the clients answer now; a modem that refuses is asked again on the next poll."""
+        with self._lock:
+            for mode in self.hosts:
+                try:
+                    self._arm(mode)
+                except Exception as error:
+                    if self._refused.get(mode) != str(error):
+                        self.warn(f'{mode}: the modem did not take the calls to answer: {error}; asking again')
+                    self._refused[mode] = str(error)
+                else:
+                    self._refused.pop(mode, None)
+
+    def register(self, answer, connected, *, poll=lambda: None, answers=lambda mode: True):
         with self._lock:
             for registration in self._answers:
                 calls = answer.calls & registration.answer.calls
@@ -386,7 +451,7 @@ class Listener:
                               f'{", ".join(sorted(modes))}: incoming links wait '
                               f'{self.config.answer_wait_s:g} s for caller bytes, then go to the '
                               'client that speaks first')
-            registration = Registration(answer, connected, poll)
+            registration = Registration(answer, connected, poll, answers)
             self._answers.append(registration)
             self._answer_calls()
             return registration
@@ -415,6 +480,9 @@ class Listener:
         self._pending.pop(mode, None)
         candidates = tuple(r for r in self._answers
                            if mode in r.answer.modes and called.upper() in r.answer.calls)
+        # A client that stopped answering while this call was being set up still gets
+        # it when nobody else would: the link is up.
+        candidates = tuple(r for r in candidates if r.answers(mode)) or candidates
         if not candidates:
             return
         link = Incoming(mode, caller.upper(), called.upper(), bandwidth, self.hosts[mode])
@@ -480,7 +548,7 @@ class Listener:
         elif mode == 'pactor':
             match = re.fullmatch(r'\(\d+\) CONNECTED to ([A-Z0-9/-]+)(?: via ([A-Z0-9/-]+))?', line, re.I)
             if match:
-                calls = self._calls(mode)
+                calls = self._armed_calls.get(mode) or self._calls(mode)
                 called = match[2] or (calls[0] if len(calls) == 1 else None)
                 if called is not None:
                     return self._connected(mode, match[1], called)
@@ -501,6 +569,7 @@ class Listener:
                     self.receive(mode, kind, payload)
                     for registration in tuple(self._answers):
                         registration.poll()
+            self.refresh()
             self._expire()
             for registration in tuple(self._answers):
                 registration.poll()

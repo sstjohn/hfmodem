@@ -27,8 +27,9 @@ from uuid import uuid4
 
 import numpy as np
 
-from hfmodem.core import posix, tx_events
+from hfmodem.core import posix, rsid, tx_events
 from hfmodem.core.audio import CARD_RATE_HZ, BurstInvalidated, StreamLane
+from hfmodem.core.rsid_reader import RsidReader
 from hfhost.waits import join, wait_until
 from hfmodem.lanner import fsk, ita2, rtty
 
@@ -223,7 +224,7 @@ class Session:
                  dial_hz=None, drive=0.5, settle_s=0.04, tr_switch_s=0.07,
                  mycall='', grid='', directory=None, out=None, variant='us',
                  usos=True, dial_reader=None, warnings=(), shout=None, owner=None, parent=None,
-                 recording_selection=None):
+                 recording_selection=None, announce=False):
         self.audio = audio
         self.keyer = keyer
         self.log = log
@@ -264,6 +265,10 @@ class Session:
         self._tr_n = round(tr_switch_s * FS)
         self._tx = None
         self._tx_stream = None
+        self._lead = np.zeros(0, np.float32)
+        self._lead_n = 0
+        self._rsid_code = rsid_code(rate) if announce else None
+        self._rsid = RsidReader(FS) if announce else None
         self._key_index = None
         self._keying_since = 0.0
         self._halted = None
@@ -535,8 +540,12 @@ class Session:
                                             amplitude=self.drive)
                 self._tx_stream = self.audio.arm_stream(now + self._settle_n,
                                                         round(CAPACITY_S * FS))
+                if self._rsid_code and self._over_cq:
+                    self._lead = rsid.audio(self._rsid_code, self.tx_centre, FS, self.drive)
+                self._lead_n = len(self._lead)
                 self.state = 'tx'
                 self._annotate(f'key-down at card {now}, audio from {self._tx_stream.at}, '
+                               + (f'RSID {rsid.MODES[self._rsid_code]} first, ' if self._lead_n else '')
                                + (f'mark RF {self.mark_rf_hz} Hz, ' if self.dial_hz else '')
                                + f'drive {self.drive:.3f}')
                 self._pump()
@@ -701,7 +710,7 @@ class Session:
 
     def _pull(self):
         if self._flight and self._flight[-1][1] is None:
-            self._flight[-1][1] = self._tx.scheduled
+            self._flight[-1][1] = self._lead_n + self._tx.scheduled
         if not self.typeahead:
             return ''
         self._flight.append([self.typeahead.pop(0), None])
@@ -729,6 +738,10 @@ class Session:
             return
         want = round(QUEUE_S * FS) - stream.queued
         if want <= 0:
+            return
+        if len(self._lead):
+            chunk, self._lead = self._lead[:want], self._lead[want:]
+            stream.write(chunk)
             return
         start = tx.position
         chunk = tx.render(want)
@@ -796,6 +809,7 @@ class Session:
         self.typeahead[:0] = [ch for ch, _ in self._flight]
         self._flight.clear()
         self._tx = self._tx_stream = None
+        self._lead = self._lead[:0]
         self._tx_candidate = None
         self._halted = self._cut = None
         self.state = 'rx'
@@ -871,11 +885,23 @@ class Session:
             self._rx_pending, self._rx_pending_n = [], 0
             self.stream.feed(audio, valid=valid)
             self._decoded(self.stream.events)
+            if self._rsid is not None:
+                self._identified(self._rsid.push(audio))
             sense = self.stream.reverse, self.stream.automatic
             if sense != self._sense:
                 if self._sense is not None or self.stream.reverse:
                     self.say(f'rtty: reading {self.polarity}')
                 self._sense = sense
+
+    def _identified(self, bursts):
+        for burst in bursts:
+            centre = burst['centre_hz']
+            self.note(f'RSID {burst["kind"]} at {centre:.0f} Hz')
+            if (burst['grade'] == 'confirmed' and burst['kind'] == rsid.MODES[self._rsid_code]
+                    and self.state == 'rx' and abs(centre - self.tx_centre) <= ACQUIRE_SPAN_HZ):
+                self._retune(centre, 'RSID')
+                self._frames.clear()
+                self._acquire = (self.audio.samples + round(ACQUIRE_S * FS), centre)
 
     def _queue(self, audio, valid):
         self._rx_pending.append((audio, valid))
@@ -1096,6 +1122,14 @@ class Session:
         return said
 
 
+def rsid_code(rate):
+    code = rsid.RTTY.get((rate.baud, rate.shift))
+    if code is None:
+        known = ', '.join(f'{baud:g}/{shift:g}' for baud, shift in rsid.RTTY)
+        raise ValueError(f'RSID has no code for RTTY at {rate}; it has {known}')
+    return code
+
+
 class _Overtaken(Exception):
     pass
 
@@ -1111,6 +1145,8 @@ def parser():
     ap.add_argument('--rate', default=str(rtty.AMATEUR), metavar='BAUD/SHIFT[/STOP]')
     ap.add_argument('--centre', type=float, default=CENTRE_HZ, metavar='HZ',
                     help='audio centre of our tones; mark is centre + shift/2')
+    ap.add_argument('--rsid', action='store_true',
+                    help='send RSID ahead of an over that calls CQ, and tune to one heard')
     ap.add_argument('--dial', type=int, metavar='HZ', help='the dial, for the mark RF figure')
     ap.add_argument('--rig', help='rig profile; default HFMODEM_RIG, else ft891')
     ap.add_argument('--audio-in', required=True)
@@ -1197,6 +1233,8 @@ def _run_terminal(args, admission, held) -> int:
 
     config.require_supported_line_ptt(rig_name=args.rig, error=SystemExit)
     rate = rtty.Rate.parse(args.rate)
+    if args.rsid:
+        rsid_code(rate)
     path = os.environ.get(config.STATION_ENV)
     cfg = config.load(path, rig_name=args.rig) if path and Path(path).is_file() else None
     profile = cfg.resolved_profile if cfg else rigs.resolve_profile(args.rig)[1]
@@ -1282,7 +1320,7 @@ def _run_terminal(args, admission, held) -> int:
                           dial_reader=rigctld_dial if args.dial else None,
                           warnings=args.warn, shout=shout,
                           owner=owner_fd(),
-                          parent=args.launcher,
+                          parent=args.launcher, announce=args.rsid,
                           recording_selection=getattr(args, 'recording_selection', None))
         try:
             return terminal.run(session)

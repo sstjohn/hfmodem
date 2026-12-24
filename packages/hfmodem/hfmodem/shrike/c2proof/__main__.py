@@ -44,11 +44,11 @@ def compile_c(cc, source, binary):
     return command
 
 
-def run_generator(binary, method, seed, calls, cap):
+def run_generator(binary, method, seed, calls, cap, *, timeout=None):
     command = [str(binary), method, str(seed), str(cap)]
     command += [str(v) for call in calls for v in call]
     start = time.monotonic()
-    result = subprocess.run(command, capture_output=True, check=False)
+    result = subprocess.run(command, capture_output=True, check=False, timeout=timeout)
     records = []
     for line in result.stderr.decode("utf-8", errors="replace").splitlines():
         try:

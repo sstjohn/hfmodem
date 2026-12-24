@@ -29,7 +29,7 @@ from pathlib import Path
 
 import numpy as np
 
-from hfmodem.core import config, cwid, levels, wav
+from hfmodem.core import config, cwid, levels, rsid, wav
 from hfmodem.core.occupied import keyed_hz
 from hfmodem.core.rates import CARD_RATE_HZ
 from hfmodem.core.regulatory.part97 import MAX_BANDWIDTH_HZ
@@ -47,6 +47,9 @@ OCCUPIED_AUDIO_HZ = {bw: keyed_hz("bateleur", bw) for bw in ("3000", "3200")}
 #: Between the message and the identification: one key-up, two signals.
 _ID_GAP_S = 0.5
 
+#: 188-110A serial with 8N1 characters, the one bateleur mode RSID has a code for.
+_RSID_110A_8N1 = 172
+
 
 def _payload(a) -> bytes:
     if a.text is not None:
@@ -57,14 +60,17 @@ def _payload(a) -> bytes:
 
 
 def render(standard: str, mode: str, data: bytes, callsign: str | None,
-           bandwidth: str = "3000") -> np.ndarray:
-    """The transmission at ``spec.FS``, peak 1.0, identification behind it.
+           bandwidth: str = "3000", rsid_code: int | None = None) -> np.ndarray:
+    """The transmission at ``spec.FS``, peak 1.0, identification behind it and
+    RSID, when asked for, ahead.
     ``bandwidth`` is the rig's top audio edge: 3000 trims ours to fit under it."""
     x = Mode.parse(standard, mode).render(data, trim=bandwidth == "3000")
     if callsign:
         ident = cwid.audio(callsign.upper(), fs=FS)
         ident = ident / (float(np.abs(ident).max()) or 1.0)
         x = np.concatenate([x, np.zeros(int(_ID_GAP_S * FS)), ident])
+    if rsid_code is not None:
+        x = np.concatenate([rsid.audio(rsid_code, CARRIER_HZ, FS, 1.0), x])
     return x
 
 
@@ -98,11 +104,13 @@ def cmd_modes(a) -> None:
     print(f"  {', '.join(map(str, tone16.RATES))} bit/s, uncoded")
     print("\nBinary FSK: STANAG 4481 broadcast and MIL-STD-188-110B 5.1 (both ends set "
           "the same mode)")
-    print("  <baud>W: 850 Hz shift about 2000 Hz (W/1700: about 1700 Hz); <baud>N: 170 Hz")
+    print("  <baud>W: 850 Hz shift about 2000 Hz (W/1700: about 1700 Hz); <baud>N: 170 Hz; "
+          "<baud>N85: 85 Hz,\n    centre assumed 2000 Hz (N85/2805: about 2805 Hz)")
     print("  <baud>V<n>: multi-channel sub-carrier n (255 + 170n Hz, 85 Hz shift); "
           "V<n>D: twinned with n+8")
     print("  an S after any: the bare synchronous stream, no character framing")
-    print(f"  {', '.join(map(str, fsk.RATES))} Bd; e.g. 75W, 75W/1700, 50N, 75V3, 75V3D, 75WS")
+    print(f"  {', '.join(map(str, fsk.RATES))} Bd; e.g. 75W, 75W/1700, 50N, 75N85, "
+          "75N85/2805, 75V3, 75V3D, 75WS")
     print("\nSTANAG 4529: 4285 at 1200 Bd in 1240 Hz (both ends set the same mode)")
     print(f"  {', '.join(s4529.MODES4529)}; /<Hz> after it for a sub-carrier other "
           f"than 1700 (800-2400 in 100 Hz steps)")
@@ -121,7 +129,10 @@ def cmd_render(a) -> None:
     sent = data
     if a.async_fmt:
         sent = charframe.pack(charframe.frame(data, _char_format(a)))
-    x = render(a.standard, a.mode, sent, a.callsign, a.bandwidth)
+    if a.rsid and (a.standard != "110" or not a.async_fmt or _char_format(a).name != "8N1"):
+        raise SystemExit("--rsid is for 110 with --async 8N1: RSID has no code for the others")
+    x = render(a.standard, a.mode, sent, a.callsign, a.bandwidth,
+               _RSID_110A_8N1 if a.rsid else None)
     drive = config.tx_drive(a.drive)
     card = levels.at_drive(for_card(x, FS), drive)
     wav.write(a.out, card, CARD_RATE_HZ, source="hfmodem.bateleur.offair",
@@ -283,6 +294,8 @@ def build_parser():
     src.add_argument("--text")
     src.add_argument("--input", help="a file, or - for stdin")
     r.add_argument("--callsign", help="append Morse identification")
+    r.add_argument("--rsid", action="store_true",
+                   help="110 with --async 8N1: put the Reed-Solomon identifier ahead of it")
     r.add_argument("--drive", type=float, default=None,
                    help="peak level; default the station file's tx_drive")
     r.add_argument("--async", dest="async_fmt", metavar="FORMAT",

@@ -330,7 +330,7 @@ assert.equal(literal('a\u0000b\n\tc'), 'ab\n\tc');
 ''')
 
 
-def test_browser_consumes_the_shared_controller_scenarios():
+def test_browser_consumes_the_shared_controller_scenarios(tools):
     from hfmodem.contact.chat_fake import SCENARIOS
     capture = _chat_fixture().capture
 
@@ -433,7 +433,7 @@ assert.equal(transport.commands.length,0);
 ''')
 
 
-def test_browser_standalone_artifact_needs_no_server_and_escapes_script_boundaries():
+def test_browser_standalone_artifact_needs_no_server_and_escapes_script_boundaries(tools):
     standalone = _chat_fixture().standalone
 
     bundle = fixture()
@@ -447,7 +447,7 @@ def test_browser_standalone_artifact_needs_no_server_and_escapes_script_boundari
     assert 'await view.mount();' in html
 
 
-def test_browser_scenario_advance_does_not_synthesize_unsubmitted_actions():
+def test_browser_scenario_advance_does_not_synthesize_unsubmitted_actions(tools):
     capture = _chat_fixture().capture
 
     run_js(r'''

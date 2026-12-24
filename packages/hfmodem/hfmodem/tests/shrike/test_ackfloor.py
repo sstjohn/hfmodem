@@ -205,9 +205,9 @@ RECORDED = (
 def test_the_slowest_peers_on_the_record_can_still_be_answered():
     """The receiving side's band is `_d_max_n`, and these are what pays for it.
 
-    `key_refusal` carried a 20 ms margin on this side until 2026-08-28, which
-    closed the workable turnaround at d <= 110 while `_d_max_n` admitted 130 --
-    so a peer answering slowly was one we refused EVERY cycle of, in the role a
+    A 20 ms margin on this side of `key_refusal` would
+    close the workable turnaround at d <= 110 while `_d_max_n` admits 130 --
+    so a peer answering slowly would be one we refused EVERY cycle of, in the role a
     gateway takes to hand us mail. WS8EOC's 114.0 ms is corroborated in its own
     cycle 12; WM4RB's 121.7 is a single-cycle acquire the tracker then read at
     120.9. Both are at this station's 40 ms settle, which is the only settle any

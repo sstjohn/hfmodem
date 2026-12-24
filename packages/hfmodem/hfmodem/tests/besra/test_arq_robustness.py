@@ -428,8 +428,7 @@ def test_a_guess_that_reads_as_a_control_frame_still_asks_for_the_frame_again():
 
     Every control branch in `_rx_irs` needs `ok`, which a guess never has, so a
     frame that arrived and would not read fell through the whole handler and drew
-    neither an acknowledgement nor a repeat request — the silence the operator
-    heard on the monitor. 2 of the 163 header-only frames in the ARDOP corpus read
+    neither an acknowledgement nor a repeat request. 2 of the 163 header-only frames in the ARDOP corpus read
     as a control type; the other 161 read as data and were answered.
     """
     pair = Pair()

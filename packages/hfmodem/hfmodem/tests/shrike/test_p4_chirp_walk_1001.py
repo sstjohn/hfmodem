@@ -345,25 +345,31 @@ def test_2153_witness_u27_admits_crc_valid_data_in_driver(monkeypatch):
                 and e['kind'] == Kind.BODY and e['reason'] == 'waveform not prepared']
     # The unanswered c0 gives way to v13 a slot after it (o0802
     # 1716.160-1717.410), so the gateway's T27, flown behind our next key,
-    # now answers the v53 repeat; any changed word admits the chirp.
-    final = sent[sent.index(first)-1]
-    assert (final.kind, final.value, final.header) == (Kind.SHORT, 53, 'B')
+    # now answers the v53 repeat. A plain word takes that short alone (rows
+    # 1/16, KB2PCN-8 12-19 14:50Z): v52 announces the chirp again one counter
+    # on, and the tape's held T27 leaves the A/B walk to key it.
+    walk = sent[:sent.index(first)][-3:]
+    assert [(p.kind, p.value, p.header) for p in walk] == [
+        (Kind.SHORT, 53, 'B'), (Kind.SHORT, 52, 'A'), (Kind.SHORT, 52, 'B')]
+    final = walk[0]
     full = next(h for h in tx.p4_probe.heard
                 if h['responds_to'] == final.stream_sample and not h['provisional']
                 and h['word'] in ('T27', 'U27', 'X27', 'V27') and not h['weak'] and not h['unexpected'])
-    # The chirp keys 1.256 s behind its announcing short, as on tape.
     slot = final.stream_sample+SHORT
+    assert walk[1].stream_sample == slot
     decision = next(e for e in events if e['event'] == 'Decision'
                     and e['at'] >= full['onset_sample']
                     and e['proposed_at'] == slot)
-    # The chirp keys on the early read of the word, as a long does: waiting
-    # for the whole read left its slot empty (WS8EOC-80 12-12 02:38Z).
-    assert decision['now_sample'] < full['received_at_sample']
+    # The answer is decided no later than the whole read of the word, which
+    # the scripted chirp below need not wait for (WS8EOC-80 12-12 02:38Z).
+    assert decision['now_sample'] <= full['received_at_sample']
     assert decision['scheduled_at'] == slot
+    # The chirp keys 1.256 s behind its announcing short, as on tape.
+    slot = walk[2].stream_sample+SHORT
     assert first.stream_sample == slot+onair.P4_CHIRP_DELAY_N
-    emission = next(e for e in tx.p4_probe.emissions if e.get('status') == 0x61)
+    emission = next(e for e in tx.p4_probe.emissions if e.get('status') == 0x62)
     assert (emission['proposed_at'], emission['keyed_at']) == (slot, first.stream_sample)
-    assert first.status == 0x61 and first.payload == MAIL[:22]
+    assert first.status == 0x62 and first.payload == MAIL[:22]
     assert first.state == State.ISS_DATA
     assert tx.p4_probe.reason != 'retry budget exhausted'
 

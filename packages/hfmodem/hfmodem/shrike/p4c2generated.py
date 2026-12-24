@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Seed-only higher-LONG C2 construction with a persistent, validated cache.
+"""Seed-only higher-LONG C2 tables: packaged with a wheel, or cached from an offline build.
 
-Prewarm before time-sensitive use: ``python -m hfmodem.shrike.p4c2generated``.
-Cold construction needs a C compiler and can take minutes. No permutation or
-correction-swap resource is an input. Cache identity includes constructor source
-and the complete ordered recipe; partial runs never publish a cache entry.
+A wheel carries SL6-10, generated when it was built, and needs nothing more. A
+source checkout prewarms with ``python -m hfmodem.shrike.p4c2generated``.
+Construction needs a C compiler and can take minutes. No permutation or
+correction-swap resource is an input. Table identity includes constructor source
+and the complete ordered recipe; partial runs never publish a table.
 """
 from contextlib import contextmanager
 from functools import cache
@@ -14,8 +15,11 @@ import json
 from numbers import Integral
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import time
+import zlib
 
 import numpy as np
 
@@ -30,6 +34,17 @@ PROPOSALS = {
     20700: (34201459, 49674980, 180811634),
 }
 DEFAULT_SIZES = (4140, 8280, 12420, 16560, 20700)
+PACKAGED = HERE.parent / 'assets'
+UNUSABLE = (OSError, ValueError, KeyError, TypeError, AttributeError)
+NO_COMPILER = 3
+
+
+class NoCompiler(RuntimeError):
+    """The constructor could not be compiled here."""
+
+
+class Unavailable(ValueError):
+    """Neither the package nor the user cache has a usable table."""
 
 
 @contextmanager
@@ -101,20 +116,66 @@ def _entry(size):
 
 @cache
 def _load(target, size):
-    return _validate(json.loads(target.read_text()), size, _identity(size))
+    data = target.read_bytes()
+    if target.suffix == '.z':
+        try:
+            data = zlib.decompress(data)
+        except zlib.error as error:
+            raise ValueError(f'C2 table does not inflate: {error}') from error
+    return _validate(json.loads(data), size, _identity(size))
+
+
+def _table(size, directory=None):
+    return (PACKAGED if directory is None else Path(directory)) / f'c2-{size}.table.z'
+
+
+def packaged(size, directory=None):
+    """Why the packaged table cannot be used, or None when it can."""
+    try:
+        _load(_table(size, directory), size)
+    except FileNotFoundError:
+        return 'missing'
+    except UNUSABLE as error:
+        return f'damaged: {error}'
+    return None
 
 
 def cached(size):
-    _, target = _entry(size)
+    """Whether a table is available without constructing it: packaged, or in the user cache."""
     try:
-        _load(target, int(size))
-    except (OSError, ValueError, KeyError, TypeError):
+        permutation(size)
+    except Unavailable:
         return False
     return True
 
 
-def generate(size, *, overwrite=False):
-    """Load or construct one recipe; overwrite explicitly regenerates a cache."""
+def package(directory, *, timeout=None):
+    """Write the SL6-10 tables a wheel carries, generating those not already there."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    deadline = None if timeout is None else time.monotonic() + timeout
+    for size in DEFAULT_SIZES:
+        if packaged(size, directory) is None:
+            continue
+        table = _table(size, directory)
+        table.unlink(missing_ok=True)
+        generate(size, timeout=None if deadline is None else max(0, deadline - time.monotonic()))
+        record = json.loads(_entry(size)[1].read_text())
+        # Without the timings, one recipe always packs to the same record.
+        record = dict({k: record[k] for k in ('identity', 'sha256', 'u16le')},
+                      stages=[{k: r[k] for k in ('status', 'n', 's', 'swaps', 'pairs')}
+                              for r in record['stages']])
+        pending = table.with_suffix('.partial')
+        pending.write_bytes(zlib.compress(json.dumps(record, sort_keys=True).encode(), 9))
+        os.replace(pending, table)
+        if problem := packaged(size, directory):
+            raise ValueError(f'packaged C2 table {size} {problem}')
+
+
+def generate(size, *, overwrite=False, timeout=None):
+    """Load or construct one recipe; overwrite explicitly regenerates a cache.
+
+    `timeout` bounds the constructor, in seconds."""
     identity, target = _entry(size)
     directory = target.parent
     directory.mkdir(parents=True, exist_ok=True)
@@ -123,9 +184,12 @@ def generate(size, *, overwrite=False):
             return _validate(json.loads(target.read_text()), size, identity)
         with tempfile.TemporaryDirectory(prefix='generate-', dir=directory) as temp:
             binary = Path(temp) / ('cml_generate.exe' if os.name == 'nt' else 'cml_generate')
-            compile_c(os.environ.get('CC', 'cc'), HERE / 'cml/cml_generate.c', binary)
+            try:
+                compile_c(os.environ.get('CC', 'cc'), HERE / 'cml/cml_generate.c', binary)
+            except (OSError, subprocess.CalledProcessError) as error:
+                raise NoCompiler(f'C2 generation needs a working C compiler (cc, or CC): {error}') from error
             result, stages, seconds = run_generator(
-                binary, 'cached', identity['seed'], identity['calls'], 0)
+                binary, 'cached', identity['seed'], identity['calls'], 0, timeout=timeout)
             if result.returncode:
                 raise RuntimeError(f'C2 generation failed: {stages}')
             record = dict(identity=identity, stages=stages, seconds=seconds,
@@ -138,36 +202,65 @@ def generate(size, *, overwrite=False):
 
 
 def permutation(size):
+    """The packaged table, else the user cache's."""
     _, target = _entry(size)
+    size = int(size)
     # Rule 1 / cache gate: construction during a link misses slots;
     # higher-level negotiation has no stock tape. Only the offline CLI builds.
     try:
-        return _load(target, int(size))
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        raise ValueError(f'C2 permutation {size} is not cached; prewarm offline') from error
+        return _load(_table(size), size)
+    except UNUSABLE:
+        pass
+    try:
+        return _load(target, size)
+    except UNUSABLE as error:
+        raise Unavailable(f'C2 permutation {size} is not cached; prewarm offline') from error
 
 
 def main():
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('sizes', type=int, nargs='*', default=DEFAULT_SIZES)
+    parser.add_argument('sizes', type=int, nargs='*')
+    parser.add_argument('--all', action='store_true', help='every recipe, including the research-only 2484')
     parser.add_argument('--overwrite', action='store_true', help='regenerate existing cache entries')
     parser.add_argument('--check', action='store_true', help='check cache entries without constructing')
+    parser.add_argument('--package', type=Path, metavar='DIR',
+                        help='write the SL6-10 tables a wheel carries into DIR; with --check, only validate them')
+    parser.add_argument('--timeout', type=float, metavar='SECONDS',
+                        help='give up when all sizes together take longer')
     args = parser.parse_args()
     if args.check and args.overwrite:
         parser.error('--check cannot be combined with --overwrite')
+    if args.all and args.sizes:
+        parser.error('choose explicit sizes or --all')
+    if args.package and (args.all or args.sizes or args.overwrite):
+        parser.error('--package always takes the SL6-10 sizes')
+    args.sizes = args.sizes or (tuple(PROPOSALS) if args.all else DEFAULT_SIZES)
     if any(size not in PROPOSALS for size in args.sizes):
         parser.error('unsupported generated C2 size')
+    if args.package:
+        if not args.check:
+            package(args.package, timeout=args.timeout)
+        problems = [packaged(size, args.package) for size in args.sizes]
+        for size, problem in zip(args.sizes, problems):
+            print(f'N={size} packaged={problem or "yes"}', flush=True)
+        return 1 if any(problems) else 0
     if args.check:
         ready = [cached(size) for size in args.sizes]
         for size, found in zip(args.sizes, ready):
             print(f'N={size} cached={"yes" if found else "no"}', flush=True)
         return 0 if all(ready) else 1
+    deadline = None if args.timeout is None else time.monotonic() + args.timeout
     for size in args.sizes:
         started = time.monotonic()
-        order = generate(size, overwrite=args.overwrite)
+        order = generate(size, overwrite=args.overwrite,
+                         timeout=None if deadline is None else max(0, deadline - started))
         print(f'N={size} bijection={len(order)} seconds={time.monotonic()-started:.3f}', flush=True)
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except NoCompiler as error:
+        print(error, file=sys.stderr)
+        raise SystemExit(NO_COMPILER)

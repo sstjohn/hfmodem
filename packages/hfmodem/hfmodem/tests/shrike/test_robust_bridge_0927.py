@@ -343,7 +343,7 @@ def test_inverted_callsign_marker_is_k4mcks():
 
 
 @pytest.mark.parametrize('parser', ['modem', 'console'])
-def test_k9_opening_precedes_the_callsign_packet(parser):
+def test_k9_opening_precedes_the_callsign_packet(tools, parser):
     from hfmodem.shrike.robust import Bridge
     if parser == 'modem':
         args = onair.build_parser().parse_args([])

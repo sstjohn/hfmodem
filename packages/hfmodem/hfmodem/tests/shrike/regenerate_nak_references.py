@@ -38,6 +38,7 @@ def main():
                 patch.setattr(p4turn.P4Turn, '_handback_seed', lambda self, reg, now: False)
             if mode == 'off':
                 without_neutral_requests(patch)
+                patch.setattr(p4turn.P4Turn, 'held_answer', lambda *a: None)
             with neutral_keys() as neutral, waveform_keys() as waves:
                 result = normal.recorded(args.arm, (60 if args.arm == 'onair-1002-1013' else 77) * 48000)
             records[mode] = result, neutral, waves

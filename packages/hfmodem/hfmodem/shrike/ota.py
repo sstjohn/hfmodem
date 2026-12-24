@@ -200,12 +200,14 @@ def drain(stream, errors: deque | None = None) -> None:
 
 def cat_once(argv, timeout, *, own_session=False, descriptor=None):
     """One rigctl invocation under the launch admission, answered as
-    `subprocess.run(..., capture_output=True, text=True)` answers."""
+    `subprocess.run(..., capture_output=True, text=True)` answers. The timeout
+    includes the spawn, which on a busy machine alone outlasts the deadman's margin."""
     from ..core.native import spawn_native
 
-    child = spawn_native(argv, claim_fd=descriptor, own_session=own_session)
+    deadline = time.monotonic() + timeout
+    child = spawn_native(argv, claim_fd=descriptor, own_session=own_session, timeout=timeout)
     try:
-        out, err = child._process.communicate(timeout=timeout)
+        out, err = child._process.communicate(timeout=max(0., deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         child._process.kill()
         child._process.communicate()
@@ -290,7 +292,10 @@ class Rig:
             try:
                 buf = buf[os.write(fd, buf):]
             except BlockingIOError:
-                pass
+                # A full pipe can still select as writable on macOS.
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(.002)
             if buf and not select.select([], [fd], [],
                                          max(0.0, deadline - time.monotonic()))[1]:
                 return False

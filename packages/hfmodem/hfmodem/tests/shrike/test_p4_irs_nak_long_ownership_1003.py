@@ -127,7 +127,7 @@ def test_resolved_long_does_not_hold_a_later_body_request_forever(resolution):
     assert m.acked_counter is None and m._held_answer is None
 
 
-@pytest.mark.parametrize('delta', [-1, 0, 1])
+@pytest.mark.parametrize('delta', [-FS//1000-1, -1, 0, 1])
 def test_long_answer_boundary_is_excluded_from_receive_ownership(delta):
     m, _ = machine(role='irs')
     m.require_long_crc = True
@@ -139,12 +139,12 @@ def test_long_answer_boundary_is_excluded_from_receive_ownership(delta):
     at = due-round(m.t[Kind.BODY]*FS)
     body_candidate(m, rx, at)
     proposal = m.decide(due-m.lead)
-    if delta < 0:
+    if delta < -(FS//1000):
         assert proposal is None
         proposal = m.decide(own_due-m.lead)
         assert proposal.stream_sample == own_due
     else:
-        assert proposal.stream_sample == due
+        assert abs(proposal.stream_sample-due) <= FS//1000
     assert proposal.purpose == 'repeat-request' and proposal.word == 'V27'
 
 

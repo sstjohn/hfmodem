@@ -4,16 +4,17 @@
 """STANAG 4539's high-rate waveform (MIL-STD-188-110B appendix C): its tables
 against the text, and end to end through the channels in ``bateleur.sim``.
 
-Self-consistency only, as for 188-110 and 4285: no other implementation has
-decoded this one, nor has it decoded another.
+Self-consistency only, as for 188-110 and 4285.
 """
 from __future__ import annotations
 
 import numpy as np
 import pytest
+from scipy.signal import butter, sosfilt
 
 from hfmodem.bateleur import fec, phy, s4539 as S, sim, stream
 from hfmodem.bateleur.modem import Mode
+from hfmodem.bateleur.spec import FS
 
 MSG = bytes(np.random.default_rng(39).integers(0, 256, 600, dtype=np.uint8))
 
@@ -194,3 +195,69 @@ def test_through_the_corner_of_c64s_doppler_sweep():
     f = sim.sweep(a.size + skip, rate_hz_s=3.5, limit_hz=75.0)[skip:]
     r = S.receive(sim.channel(a, snr_db=24, freq_hz=f, seed=2))
     assert r.mode.name == "9600S" and r.data == MSG * 16
+
+
+# -- audio filters and damaged endings ----------------------------------------------
+
+def _filtered(data, mode, *, lo=300, hi=2900, tail=FS, **ch):
+    audio = sosfilt(butter(6, [lo, hi], btype="band", fs=FS, output="sos"),
+                    np.r_[S.transmit(data, mode, trim=False), np.zeros(400)])
+    return sim.channel(np.r_[np.zeros(4800), audio, np.zeros(tail)], **ch)
+
+
+@pytest.mark.parametrize("seed", [0, 2])
+def test_a_long_block_through_an_audio_filter(seed):
+    data = np.random.default_rng(seed + 100).bytes(4096)
+    r = S.receive(_filtered(data, "9600S", snr_db=21, freq_hz=3.0, clock_ppm=20, seed=seed))
+    assert r.eom and r.data == data
+
+
+def test_an_audio_filter_and_fading_together():
+    data = np.random.default_rng(1).bytes(5000)
+    r = S.receive(_filtered(data, "9600L", snr_db=36, preset="poor", seed=1))
+    assert r.eom and r.data == data
+
+
+@pytest.mark.parametrize("mode", ["3200S", "4800S", "6400S", "9600L"])
+@pytest.mark.parametrize("filtered", [False, True])
+def test_short_messages_at_20_db(mode, filtered):
+    data = np.random.default_rng(7).bytes(512)
+    ch = dict(snr_db=20, freq_hz=3.0, clock_ppm=20, seed=7)
+    r = S.receive(_filtered(data, mode, **ch) if filtered else _air(data, mode, **ch))
+    assert r.eom and r.data == data
+
+
+def test_a_long_6400_message_through_an_audio_filter():
+    data = np.random.default_rng(8).bytes(8192)
+    r = S.receive(_filtered(data, "6400S", snr_db=20, freq_hz=3.0, clock_ppm=20, seed=8))
+    assert r.eom and r.data == data
+
+
+def test_a_damaged_eom_ends_an_8_kb_message(monkeypatch):
+    eom = np.array(S.EOM_BITS, dtype=np.uint8)
+    eom[[3, 20]] ^= 1
+    monkeypatch.setattr(S, "EOM_BITS", eom)
+    data = np.random.default_rng(9).bytes(8192)
+    a = _air(data, "9600VS", snr_db=30, seed=9)
+    monkeypatch.undo()
+    noise = np.random.default_rng(4).normal(0, float(np.std(a)), 3 * FS)
+    r = S.receive(np.r_[a, noise])
+    assert r.eom and r.data == data
+
+
+def test_noise_after_a_message_without_an_eom_is_not_data(monkeypatch):
+    monkeypatch.setattr(S, "EOM_BITS", ())
+    data = np.random.default_rng(3).bytes(432 * 19)
+    a = _air(data, "9600VS", snr_db=30, seed=3)
+    monkeypatch.undo()
+    noise = np.random.default_rng(4).normal(0, float(np.std(a)), 3 * FS)
+    r = S.receive(np.r_[a, noise])
+    assert not r.eom and r.data == data
+
+
+def test_a_damaged_eom_ends_a_message_only_ahead_of_fill():
+    eom = np.array(S.EOM_BITS, dtype=np.uint8)
+    eom[[3, 20]] ^= 1
+    data = np.random.default_rng(6).integers(0, 2, 400, dtype=np.uint8)
+    assert S.find_eom(np.r_[data, eom, np.zeros(200, np.uint8)]) == 400
+    assert S.find_eom(np.r_[data, eom, data]) == -1

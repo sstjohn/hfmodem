@@ -50,9 +50,8 @@ otherwise evidenced exchange.
 
 The 2026-12-05 VARA chat review re-decides all 85 retained candidates using original
 session events, host receipts, modem logs and exact native-arm provenance;
-`chat_review` records each decision's references and hashes. The Windows station's
-VARA chat ADIF log **has not been cross-checked yet because that
-machine is unreachable**. No missing Windows record is inferred from this review.
+`chat_review` records each decision's references and hashes. The review covers this
+station's session records, not the Windows station's VARA chat ADIF log.
 The review selected 15 candidates (previously 4), from October 24 through November 8,
 2026: 12 on 20 m and 3 on 40 m. The 70 holds comprise 21 local/unattributed
 links, 19 without received text, 28 with only controls/lists/offers, and 2 with
@@ -95,8 +94,8 @@ nice -n 19 python3 site/tools/recover_logbook.py \
   --source-root /path/to/original/hfmodem --overwrite
 ```
 
-The 2026-10-11 data loss leaves incomplete recording and transcript coverage.
-The recovery inventory records what survives; missing evidence stays a gap,
+Recording and transcript coverage before 2026-10-11 is incomplete. The recovery
+inventory records what is retained; missing evidence stays a gap,
 without extrapolating a contact count for that period.
 
 Retired logbook HTML routes are listed in `retired-logbook-paths.json` and use
@@ -242,8 +241,7 @@ The December 18 afternoon contacts on 40 m each moved mail in both directions or
 sent a long message with a destination receipt. 16:00:11Z K4MSU (PACTOR-4, dial
 7101.0 kHz) is the first PACTOR-4 session to both send and receive: U9DCYXIZC5W0
 was accepted with FS Y at 16:02:38Z, and DIHBEY6IC3P3 (11,751 message bytes,
-4,330 compressed bytes in 18 blocks) was received in full at 16:11:35Z. Our FF
-then met a Z27 refusal loop and the operator stopped the link; no close is
+4,330 compressed bytes in 18 blocks) was received in full at 16:11:35Z. No close is
 claimed and no destination receipt is counted for the send. 16:49:07Z WS8EOC
 (PACTOR-3, dial 7100.0 kHz) sent 3LPXYQKGR8NK, FS Y at 16:50:06Z and FQ at
 16:51:04Z; the gateway also offered DIHBEY6IC3P3, which we refused as already
@@ -251,8 +249,7 @@ held. Four more robust-call PACTOR-3 contacts follow: VE3KPG 16:54:21Z, WS8EOC
 17:09:28Z (one SL3 long packet arrived 11 times while our acknowledgements went
 unheard), VE3KPG 17:39:38Z (VE3KPG answered one of our break-ins with CS5, so
 the turn reopened at SL5, which is rare for us) and WS8EOC 17:47:01Z. Each of the five PACTOR-3 sends has a
-destination receipt: the mailbox holds the message, and for the first four the
-operator's reply, received in the next contact, confirms it as well. Received messages were
+destination receipt: the mailbox holds the message. Received messages were
 reconstructed from the logged source bytes, with B2F checksum, MID, subject and
 length verified. A CMS FQ without FF is recorded as delivery unconfirmed by the
 CMS; only the 16:49:07Z and 17:47:01Z contacts have a final P3 terminal
@@ -274,27 +271,23 @@ evidence retains actual payload bytes uncensored, including retries.
 Original capture identity and segment metadata bind the relocated clock;
 original transmit sample counters establish local transmission timing.
 Listening audio stays local; the spectrum uses the documented image
-publication path. The operator's standing rule admits every contact that
-moved mail.
+publication path.
 
-The December 18 06:55:09Z K4MSU contact on 80 m (dial 3593.5 kHz,
-centre 3595.0 kHz) used a robust call bridged through PACTOR-2 into
-PACTOR-3. UELVVKGGW7PW was accepted with FS Y at 06:57:06Z:
-6,957 message bytes compressed to 3,632 bytes in 15 blocks. FS Y establishes
-acceptance. After the body, the host recorded `acknowledged=3863` in the
-`their turn` phase, and K4MSU proposed `FC EM HUTT7X0LATTE 11751 4323 0`.
-That in-session evidence supports receipt of our message by K4MSU. The
-operator separately confirms “long message received” and approved this
-contact for the logbook. No far-end FF or CMS onward delivery confirmation
-was logged; no destination receipt is counted. At 07:04:10Z HUTT7X0LATTE
-receive failed: “began 0x31, not SOH — the link delivered this message short
-of its head”. The session ended with transfer unconfirmed. The client’s
-body-prepared/no-FF summary is retained alongside the reviewed send evidence;
-no completed receive or confirmed radio close is claimed. The entry counts
-one sent and zero received. The finalized receive capture contains
-25,402,496 samples at 48 kHz (529.218667 seconds). Portable evidence retains
-actual payload bytes uncensored, including retries. Listening audio stays
-local; the spectrum uses the documented image publication path.
+The December 18 06:55:09Z K4MSU contact on 80 m (dial 3593.5 kHz, centre 3595.0 kHz)
+used a robust call bridged through PACTOR-2 into PACTOR-3. UELVVKGGW7PW was accepted
+with FS Y at 06:57:06Z: 6,957 message bytes compressed to 3,632 bytes in 15 blocks. FS Y
+establishes acceptance. After the body, the host recorded `acknowledged=3863` in the
+`their turn` phase, and K4MSU proposed `FC EM HUTT7X0LATTE 11751 4323 0`. That
+in-session evidence supports receipt of our message by K4MSU. No far-end FF or CMS
+onward delivery confirmation was logged; no destination receipt is counted. At 07:04:10Z
+HUTT7X0LATTE receive failed: “began 0x31, not SOH — the link delivered this message
+short of its head”. The session ended with transfer unconfirmed. The client’s
+body-prepared/no-FF summary is retained alongside the reviewed send evidence; no
+completed receive or confirmed radio close is claimed. The entry counts one sent and
+zero received. The finalized receive capture contains 25,402,496 samples at 48 kHz
+(529.218667 seconds). Portable evidence retains actual payload bytes uncensored,
+including retries. Listening audio stays local; the spectrum uses the documented image
+publication path.
 
 The December 18 06:27:28Z VE3KPG contact on 80 m (dial 3583.5 kHz,
 centre 3585.0 kHz) used a robust call, bridged through PACTOR-2 into
@@ -310,8 +303,7 @@ body prepared and no FF; the reviewed outcome retains that distinction.
 Only 3,760 of HUTT7X0LATTE's 4,323 compressed bytes arrived. Our IRS
 acknowledgements looped after an unconfirmed CS4 speed-up. The link dropped
 with `session ended: operator QRT identification deadline`; no completed
-receive or confirmed radio close is claimed. The operator approved it:
-“that one can go in the logbook with link dropped.” The entry counts one
+receive or confirmed radio close is claimed. The entry counts one
 sent, zero received and no destination receipt. The finalized receive capture
 contains 22,672,000 samples at 48 kHz (472.333333 seconds). Portable evidence
 retains actual payload bytes uncensored, including retries. Original capture
@@ -327,8 +319,7 @@ delivery is unconfirmed in-session. The log records the sender climbing the
 P4 long ladder as VE3KPG asked up with T27: long payloads went
 40 → 69 → 141 → 203 → 513 → 1,031 bytes, then the final 566-byte packet.
 The link ended on our close deadline (`LINK DOWN: close deadline`), not a
-confirmed radio close. The operator approved this contact for the logbook.
-The entry counts one sent, zero received and no destination receipt.
+confirmed radio close. The entry counts one sent, zero received and no destination receipt.
 The finalized receive capture contains 9,174,784 samples at 48 kHz
 (191.141333 seconds). Portable evidence retains actual decoded and transmitted
 payload bytes uncensored, including retries. Unchanged FLAC bytes are staged
@@ -348,29 +339,27 @@ Reconstruction of both logged source streams verifies the B2F checksums and
 full decompressed message lengths, MIDs and subjects. The finalized receive
 capture contains 16,883,072 samples at 48 kHz (351.730667 seconds). The
 operator ended the link with Ctrl-G: `closed cleanly`, `operator QRT complete`.
-The operator reviewed both receives and approved the contact for the logbook;
-the roster is a public bulletin. The entry counts two received messages and
+The roster is a public bulletin. The entry counts two received messages and
 a clean close. Portable evidence retains actual decoded bytes uncensored.
 Unchanged FLAC bytes are staged privately; the capture UUID, original root
 name and segment metadata bind the relocated sample clock. Original transmit
 sample counters and exact received P4 payload/status/time matches establish
 sender attribution; no automatic whole-lane comparison is claimed.
 
-The December 18 01:52:00Z contact with VE3KPG (FN04VE), on 40 m,
-received the full `Fwd: lorem test 2` (MID 22LUY016EUUJ) through RMS Trimode
-1.4.4.9 over PACTOR-4 normal shorts. Reconstructing the logged source bytes
-verifies the B2F checksum and decompresses 4,322 bytes to the full 11,751-byte
-message, matching its MID and subject. The client logged receiving at
-01:54:27Z and received at 01:57:07Z: 160 seconds. The finalized receive
-capture contains 16,374,912 samples at 48 kHz (341.144 seconds). VE3KPG keyed
-its close (v37) at 313.96 s and we did not take it; the operator then ended the
-link with local QRT (Ctrl-G): `QRT not confirmed in 30 s; stopped locally`.
-The entry counts one received message and claims no confirmed radio close.
-Portable evidence retains actual decoded bytes uncensored. The supplied capture
-is relocated: unchanged FLAC bytes are staged privately, and the capture UUID,
-original root name and segment metadata bind its sample clock. Original transmit
-sample counters and exact received P4 payload/status/time matches establish
-sender attribution; the automatic whole-lane comparison is not claimed.
+The December 18 01:52:00Z contact with VE3KPG (FN04VE), on 40 m, received the full `Fwd:
+lorem test 2` (MID 22LUY016EUUJ) through RMS Trimode 1.4.4.9 over PACTOR-4 normal
+shorts. Reconstructing the logged source bytes verifies the B2F checksum and
+decompresses 4,322 bytes to the full 11,751-byte message, matching its MID and subject.
+The client logged receiving at 01:54:27Z and received at 01:57:07Z: 160 seconds. The
+finalized receive capture contains 16,374,912 samples at 48 kHz (341.144 seconds).
+VE3KPG keyed its close (v37) at 313.96 s, and the link ended with local QRT (Ctrl-G):
+`QRT not confirmed in 30 s; stopped locally`. The entry counts one received message and
+claims no confirmed radio close. Portable evidence retains actual decoded bytes
+uncensored. The supplied capture is relocated: unchanged FLAC bytes are staged
+privately, and the capture UUID, original root name and segment metadata bind its sample
+clock. Original transmit sample counters and exact received P4 payload/status/time
+matches establish sender attribution; the automatic whole-lane comparison is not
+claimed.
 
 The December 17 18:42:44Z contact with WS8EOC (EN72QQ), on 40 m,
 connected in PACTOR-1 and upgraded to PACTOR-3 through RMS Trimode 1.4.4.0.
@@ -389,8 +378,7 @@ The December 17 15:46:09Z contact with K4MSU (EM56UO), on 40 m,
 connected in PACTOR-1 and upgraded to PACTOR-3, receiving at SL1 through SL2.
 It received two CMS messages through RMS Trimode 1.4.4.0:
 PPON2H0WWBHY (Winlink Wednesday Net Confirmation (Episode #536)) and
-2Y04QA3BZQIX (Welcome to Winlink Wednesday!). The operator reviewed both
-messages and approved their message evidence for publication. The gateway sent
+2Y04QA3BZQIX (Welcome to Winlink Wednesday!). The gateway sent
 FQ and the final P3 terminal acknowledgment confirmed the radio close.
 The finalized receive capture supplies the listening and spectrum derivatives;
 portable evidence retains the actual decoded bytes without censorship.

@@ -7,7 +7,12 @@ import logging
 import os
 import queue
 import threading
+import time
 from dataclasses import dataclass
+
+from hfmodem.core.rates import CARD_RATE_HZ
+
+MAX_LAG_S = 0.5
 
 
 @dataclass
@@ -17,6 +22,18 @@ class Decoded:
     channel_epoch: int
     end: int
     frames: list
+
+
+class _Lag:
+    """How far decoding trails the capture: seconds behind the least delay seen."""
+
+    def __init__(self):
+        self._least = None
+
+    def __call__(self, end):
+        delay = time.monotonic() - end / CARD_RATE_HZ
+        self._least = delay if self._least is None else min(self._least, delay)
+        return delay - self._least
 
 
 def _parent_watch():
@@ -38,7 +55,7 @@ def _decode(inbox, results):
             logging.getLogger(__name__).warning('ARDOP decoder priority unchanged: %s', exc)
         session, epoch = None, 0
         demod = Demodulator(expect_session=lambda: session, rx_epoch=lambda: epoch)
-        serial, decoder = None, None
+        serial, decoder, lag = None, None, _Lag()
         results.send('ready')
         while (message := inbox.recv()) is not None:
             current, generation, channel_epoch, at, samples, session, epoch = message
@@ -48,8 +65,13 @@ def _decode(inbox, results):
                 decoder._n = decoder._pushed = decoder._decoded_to = at
                 serial = current
             decoder.push(samples)
-            decoder.pump()
-            results.send(Decoded(serial, generation, channel_epoch, at + len(samples), frames))
+            end = at + len(samples)
+            # A window can cost more than the air it adds: 2.35 s for each 0.25 s while
+            # an unproto beacon was keyed (2026-12-20 03:44Z). Audio already waiting
+            # then joins the next pass, so the backlog stays near one pass's cost.
+            if not (lag(end) > MAX_LAG_S and inbox.poll()):
+                decoder.pump()
+            results.send(Decoded(serial, generation, channel_epoch, end, frames))
     except EOFError:
         pass
     except Exception as exc:
@@ -122,7 +144,10 @@ class DecoderProcess:
                 self.failure = 'ARDOP decoder exited'
 
     def submit(self, serial, generation, channel_epoch, at, samples, session, epoch):
-        if self._closed or self.failure is not None or self._pending >= 128:
+        if self._closed or self.failure is not None:
+            return False
+        # A child that has just started needs room for more while it catches up.
+        if self._pending >= (128 if self.ready else 96):
             return False
         try:
             self._inbox.put_nowait((serial, generation, channel_epoch, at, samples,
@@ -141,6 +166,15 @@ class DecoderProcess:
                 break
             self._pending -= 1
         return out
+
+    def discard(self):
+        """Drop the audio still waiting for the child."""
+        while True:
+            try:
+                self._inbox.get_nowait()
+            except queue.Empty:
+                return
+            self._pending -= 1
 
     def close(self):
         if self._closed:

@@ -316,6 +316,10 @@ class AleHost(Observer):
             hits = d.who(ev.peer)
             if hits:
                 lines.append(f"WHO {ev.peer} " + " | ".join(_who(e) for e in hits))
+        self._tell(*lines)
+
+    def _tell(self, *lines: str) -> None:
+        """Log event lines, and write them to the application if there is one."""
         self.log.extend(lines)
         with self._lock:
             conn = self._conn

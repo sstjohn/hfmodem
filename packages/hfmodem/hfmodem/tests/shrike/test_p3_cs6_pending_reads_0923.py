@@ -71,6 +71,8 @@ def test_recorded_long_repeat_remains_audible_until_its_control_slot(
     live = _CallbackBench(seconds=0, holdback=916, lat_in=788)
     live.LAT = live._lat = 1268
     live.tx_latency_n = live.geometry_n = 960
+    # A replay ends its session with a cycle to go; the close is read after that.
+    audio = np.pad(audio, (0, 3 * 60000))
     live.audio, live.limit = audio, len(audio)
     live.now = opening['audio_end'] + 788
     live.flush_to(opening['audio_end'])

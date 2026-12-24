@@ -28,7 +28,9 @@ import argparse
 import atexit
 import csv
 import datetime as _dt
+from collections import deque
 from functools import partial
+from types import SimpleNamespace
 import os
 import sys
 import threading
@@ -45,7 +47,7 @@ from vara_monitor import (GATEWAY_LIST, SEG_FRAME, Segmenter, Session, classify,
 from rig_client import (CAT_UNKEY_CONFIRMED_STATUSES, CAT_UNKEY_UNCONFIRMED,
                         Rig, _install_unkey_handlers)
 
-from hfmodem.core import band, config, cwid, identification, levels, rates
+from hfmodem.core import audio_io, band, config, cwid, identification, levels, rates
 from hfmodem.core.audio import (WARM_S, drop_output, hold_output, host_api_name, play_drained,
                                 timestamp_limitation, warm_output)
 from hfmodem.core.busy import (DEAF_DBFS, MUTE_DROP_DB, POUNCE_WINDOW_S, level_range,
@@ -389,6 +391,8 @@ STOP_BUDGET_S = 2.0
 #: output stream costs [see AudioVaraIO._warm_transmit_path] is not a warning.
 PACE_TOLERANCE = .02
 PACE_WINDOW_S = 1.0
+CAPTURE_HEALTH_WINDOW_S = 30.0
+CAPTURE_NOTICE_S = 60.0
 
 
 class AudioWedged(RuntimeError):
@@ -422,7 +426,29 @@ class _AnyCancelled:
         return True
 
 
-def _bounded(budget_s: float, *calls, cancelled=None, delivered=None) -> None:
+class _PlaybackWatch:
+    def __init__(self, delivered, native=None):
+        self.delivered = delivered
+        self.native = native
+        self('queueing', 'helper dispatch', 0)
+
+    def __call__(self, phase, operation, queued):
+        self.state = (phase, operation, queued, time.monotonic(), self.delivered(),
+                      self.native() if self.native is not None else None)
+
+    def report(self):
+        phase, operation, queued, began, before, native_before = self.state
+        elapsed = time.monotonic() - began
+        share = (self.delivered() - before) / FS / max(elapsed, 1e-9)
+        native = ((self.native() - native_before) / FS / max(elapsed, 1e-9)
+                  if native_before is not None else None)
+        return (f'{phase} ({operation}) stalled for {elapsed:.2f} s; '
+                f'capture pump delivered {share:.0%} of real time during that phase; '
+                + (f'native capture advanced {native:.0%}; ' if native is not None else '') +
+                f'{queued} output samples submitted (not measured device delivery)')
+
+
+def _bounded(budget_s: float, *calls, cancelled=None, delivered=None, playback=None) -> None:
     """Run `calls` in order on a helper thread, raising `AudioWedged` if they
     have not all returned within `budget_s`.
 
@@ -461,7 +487,9 @@ def _bounded(budget_s: float, *calls, cancelled=None, delivered=None) -> None:
         # would hang the interpreter's exit on the same mutex.
         atexit.unregister(sd._exit_handler)
         moved = delivered() - before if delivered is not None else 0
-        if moved > 0:
+        if playback is not None:
+            why = f'playback watchdog exceeded {budget_s:.2f} s: {playback.report()}'
+        elif moved > 0:
             share = moved / FS / (time.monotonic() - began)
             why = (f"the audio device delivered {share:.0%} of real time; "
                    f"the stream did not drain within {budget_s:.1f} s")
@@ -517,9 +545,8 @@ CHANNEL_BUSY = 4
 # A pre-key refusal that touched real state -- rigctld unreachable, the wrong
 # radio, a tune that did not take, a gateway listed at a waveform this call
 # cannot use -- and never got near argparse. `refuse_usage_error` in onair.sh
-# reads exit 2 as "the launcher passed kestrel a bad argument", which used to be
-# every one of these too: a transient CAT dropout came back exit 2 and onair.sh
-# reported it as its own bug rather than the ordinary refusal it was. Nothing
+# reads exit 2 as "the launcher passed kestrel a bad argument", which a transient
+# CAT dropout is not: that is an ordinary refusal. Nothing
 # was transmitted either way, so this is not CHANNEL_BUSY's retryable occupancy
 # refusal -- just a code of its own, off the one argparse actually owns.
 PREKEY_REFUSED = 7
@@ -828,10 +855,13 @@ class Recorder:
         from hfmodem.core.recording import lane_positions
         return lane_positions(self.session)
 
-    def write(self, frame, first_sample=None, *, times=None, overflow=False, captured_at=None):
+    def write(self, frame, first_sample=None, *, times=None, overflow=False, captured_at=None, missing=0, timing=None):
         """A callback block carries `captured_at`; its `times` is None where stamps carry no converter time."""
-        if captured_at is not None:
-            self.rx.push_adc(frame, times, overflow=overflow, captured_at=captured_at)
+        if timing is not None:
+            self.rx.push(self.position if first_sample is None else first_sample, frame, timing=timing)
+        elif captured_at is not None:
+            options = {'missing': missing} if missing else {}
+            self.rx.push_adc(frame, times, overflow=overflow, captured_at=captured_at, **options)
         else:
             self.rx.push(self.position if first_sample is None else first_sample, frame)
 
@@ -1011,6 +1041,7 @@ class AudioVaraIO(_MailSeam, VaraIO):
                  tx_tail: float = TX_IDLE_HOLD_S, warm: bool = False,
                  trace_timing: bool = False, offset_hz: int = 0, resolved=None):
         import sounddevice as sd
+        self._hs = None
         self.tx_device = tx_device
         self.rx_device = rx_device
         self.amp = amplitude
@@ -1023,6 +1054,7 @@ class AudioVaraIO(_MailSeam, VaraIO):
         self._tx_metadata = {}
         self._tx_key_confirmed = False
         self._tx_key_sample = None
+        self._cat_completed = []
         self.bursts_sent = 0               # played under a key-up the rig confirmed
         self.burst_level: tuple[float, float] | None = None   # (sounding RMS, peak drive)
         self._trace_timing_enabled = trace_timing
@@ -1036,18 +1068,20 @@ class AudioVaraIO(_MailSeam, VaraIO):
         #: devices are different, which is what sizes the echo guard and what
         #: decides whether the output stream may be held  [see tx, start].
         self._monitored = tx_device == rx_device
-        self._buf: list[np.ndarray] = []   # unconsumed RX frames (front-compacted)
-        self._consumed = 0                 # RX samples already scanned, into _buf
+        self._buf = deque()                # pump-owned until handed to the receiver
+        self._rx_buffers = deque()
+        self._rx_size = 0
+        self._consumed = 0                 # RX samples already scanned, into _rx_buffers
         self._buffer_start = 0
         self._rx_end = None
         self.tune_epoch = self._decoder_epoch = 0
         self.burst_start = None
         self._rx_generation = 0           # advances when TX invalidates pending RX
-        self._lock = threading.Lock()      # _buf is shared with the recorder thread
+        self._lock = threading.Lock()      # the capture pump and receiver share _buf
         from hfmodem.kestrel.rx.receive_context import ReceiveContext
         self.receive_context = ReceiveContext()
         self._seg = _BracketSegmenter()    # scanned audio -> keyed bursts
-        self._ui_channel = UIChannel(self._seg, getattr(self, "receive_context", None))
+        self._ui_channel = UIChannel(self._seg, self.receive_context)
         self._band = BandGate()            # scanned audio -> BUSY at BW500
         self._rx_inflight = False          # a region the gate holds open, declared
         self._bursts: list[np.ndarray] = []            # closed, not yet handed over
@@ -1057,14 +1091,26 @@ class AudioVaraIO(_MailSeam, VaraIO):
         self._refused = False                          # the rig would not key this burst
         self.hs = None                                 # connect() sets it; log() reads the turn
         self._run = threading.Event(); self._run.set()
-        self._stream = sd.InputStream(device=rx_device, channels=1, samplerate=FS,
-                                      dtype="float32", callback=self._on_rx)
+        self._io = audio_io.make(1, 0, 30 * FS)
+        self._native_end = self._ring_lost = 0
+        from hfmodem.core.recording import AdcClock
+        self._capture_clock = AdcClock(FS)
+        self._capture_source_end = 0
+        # Buffer cursors count PCM; source positions also count missing frames.
+        self._source_shift = 0
+        self._capture_gaps = deque()
+        self._admission_gap = None
+        self._pump_stop = threading.Event()
+        self._pump_thread = None
+        self._pump_fault = None
+        self._stream, self._native = audio_io.open_stream(
+            sd, self._io, self._fallback_rx, duplex=False,
+            device=rx_device, channels=1, samplerate=FS, dtype="float32")
         self.timestamp_limitation = timestamp_limitation(host_api_name(self._stream))
         self._stamps = not self.timestamp_limitation
-        # The recording's own timebase, taken where the recording is written.
-        # Until this was here no VARA capture on the record carried a reading of
-        # it, on the same interpreter and the same PortAudio that cost a shrike
-        # arm 293 ms with `input_overflow` false on every callback that ran.
+        # The recording's own timebase, taken where the recording is written:
+        # PortAudio can lose 293 ms of an arm with `input_overflow` false on
+        # every callback that ran.
         self.samples = 0
         self.xruns = 0
         self.lost = 0             # captured, timestamped, never handed to Python
@@ -1078,6 +1124,9 @@ class AudioVaraIO(_MailSeam, VaraIO):
         self._blk = 128
         self._paced: tuple[float, int] | None = None   # (callback instant, samples)
         self._slow = False
+        self._pace_marks = deque(maxlen=3)
+        self._capture_share = None
+        self._capture_notice_at = float('-inf')
         self.rec = Recorder(record, resolved=resolved) if record is not None else None
         if self.rec is not None:
             self.recording_boundaries = self.rec.boundaries
@@ -1091,19 +1140,19 @@ class AudioVaraIO(_MailSeam, VaraIO):
 
     @property
     def hs(self):
-        return getattr(self, '_hs', None)
+        return self._hs
 
     @hs.setter
     def hs(self, value):
         old = self.hs
         if value is not old:
-            self._decoder_epoch = max(getattr(self, '_decoder_epoch', 0),
+            self._decoder_epoch = max(self._decoder_epoch,
                                       getattr(old, '_decoder_epoch', 0)) + 1
             if value is not None and hasattr(value, 'bind_capture'):
-                value.bind_capture(getattr(self, 'tune_epoch', 0), self._decoder_epoch)
+                value.bind_capture(self.tune_epoch, self._decoder_epoch)
         self._hs = value
         if value is not None:
-            value.receive_context = getattr(self, "receive_context", None)
+            value.receive_context = self.receive_context
             if value.receive_context is not None:
                 value.cq_detector = value.receive_context.detector
 
@@ -1111,38 +1160,107 @@ class AudioVaraIO(_MailSeam, VaraIO):
         self.receive_context = context
         self._ui_channel = UIChannel(self._seg, context)
 
-    def _on_rx(self, indata, frames, t, status):
+    def _fallback_rx(self, indata, frames, t, status):
+        times = SimpleNamespace(inputBufferAdcTime=t.inputBufferAdcTime,
+                                currentTime=getattr(t, 'currentTime', t.inputBufferAdcTime),
+                                outputBufferDacTime=getattr(t, 'outputBufferDacTime', 0.))
+        flags = SimpleNamespace(input_overflow=status.input_overflow,
+                                input_underflow=status.input_underflow, output_underflow=False)
+        audio_io.feed(self._io, self._io.frames, indata, None, times, flags, time.monotonic())
+        self._drain_capture()
+
+    def _drain_capture(self):
+        for n0, flags, stamps, entered, frame, _ in audio_io.blocks(self._io):
+            missing = max(0, n0 - self._native_end)
+            self._native_end = n0 + len(frame)
+            times = SimpleNamespace(inputBufferAdcTime=stamps[0], currentTime=stamps[1],
+                                    outputBufferDacTime=stamps[2])
+            status = SimpleNamespace(input_overflow=bool(flags & audio_io.INPUT_OVERFLOW),
+                                     input_underflow=bool(flags & audio_io.INPUT_UNDERFLOW))
+            self._on_rx(frame[:, None], len(frame), times, status,
+                        captured_at=entered, missing=missing)
+
+    def _pump(self):
+        try:
+            while not self._pump_stop.is_set():
+                self._io.wait(.1)
+                self._drain_capture()
+            self._drain_capture()
+        except BaseException as exc:
+            self._pump_fault = exc
+            print(f"VARA capture pump stopped at sample {self.samples}: {exc!r}", flush=True)
+
+    def _check_capture(self):
+        if self._pump_fault is not None:
+            raise RuntimeError('VARA capture pump stopped') from self._pump_fault
+
+    def _on_rx(self, indata, frames, t, status, *, captured_at=None, missing=0):
         frame = indata[:, 0].copy() if self._run.is_set() else None
         with self._lock:
             n0 = self.samples
+            tuned = self.tune_epoch
             self.samples = n0 + frames
-            self._paced = (time.monotonic(), self.samples)
-            if frame is not None and self.rec is not None:
-                self.rec.write(frame, n0, times=t if self._stamps else None,
-                               overflow=status.input_overflow or status.input_underflow,
-                               captured_at=self._paced[0])
+            self._paced = (time.monotonic() if captured_at is None else captured_at, self.samples)
         self._blk = frames
-        if status.input_overflow or status.input_underflow:
+        overflow = status.input_overflow or status.input_underflow
+        if overflow:
             self.xruns += 1
-        ahead = t.inputBufferAdcTime - n0 / FS
+        if missing:
+            self.xruns += 1
+        self._ring_lost += missing
+        ahead = t.inputBufferAdcTime - (n0 + self._ring_lost) / FS
         step = rates.lost_step(ahead, self._ahead, frames, FS)
         if self.timestamp_limitation:
             self.estimated_lost += step
         else:
             self.lost += step
+        self.lost += missing
         self._ahead = ahead
-        # One point a second is ample over the minutes an attempt runs, and keeps
-        # a list that lives as long as the session from growing into a leak.
+        clock = self._capture_clock
+        if clock.origin is None:
+            clock.position = max(clock.position, n0)
+        source_before = clock.position
+        clock.push_adc(indata[:, 0], t if self._stamps else None,
+                       overflow=overflow,
+                       captured_at=self._paced[0], missing=missing)
+        source_start = clock.position - frames
+        gap = source_start - source_before
+        self._capture_source_end = clock.position
         if not self._fit or t.inputBufferAdcTime - self._fit[-1][0] >= 1.0:
             self._fit.append((t.inputBufferAdcTime, n0))
         if frame is not None:
+            if self.rec is not None:
+                self.rec.write(frame, source_start, timing=clock.timing())
+            with self._lock:
+                stale = tuned != self.tune_epoch
+                if stale:
+                    self._capture_gaps.append((n0 + frames, self._capture_source_end))
+            if stale:
+                for tap in self.taps:
+                    notify = getattr(tap, 'gap', None)
+                    if notify is not None:
+                        notify(gap + frames)
+                if self.offset_hz:
+                    self._heard_shift.gap(gap + frames)
+                return
             for tap in self.taps:
+                if gap or overflow:
+                    notify = getattr(tap, 'gap', None)
+                    if notify is not None:
+                        notify(gap)
                 tap(frame)
             if self.offset_hz:
+                if gap or overflow:
+                    self._heard_shift.gap(gap)
                 frame = self._heard_shift(frame)
             with self._lock:
-                if not self._buf:
-                    self._buffer_start = n0
+                if tuned != self.tune_epoch:
+                    self._capture_gaps.append((n0 + frames, self._capture_source_end))
+                    if self.offset_hz:
+                        self._heard_shift.gap(0)
+                    return
+                if gap or overflow:
+                    self._capture_gaps.append((n0, source_start))
                 self._buf.append(frame)
 
     def clock_report(self) -> str:
@@ -1152,26 +1270,72 @@ class AudioVaraIO(_MailSeam, VaraIO):
         # reading out of the record's ranking.
         if self.timestamp_limitation:
             ppm, sigma = rates.rate_fit(self._fit, FS)
-            return (f"capture clock: {self.samples} samples ({self.samples / FS:.1f} s), "
+            fraction = self.samples / (self.samples + self.lost) if self.samples + self.lost else 1.
+            return (f"capture delivery: {self.samples} samples ({self.samples / FS:.1f} s), "
                     f"{self.xruns} xruns, 0 TX underruns; "
-                    f"uncertain stamp estimate {ppm:+.2f} ppm (fit sigma {sigma:.2f}); "
+                    f"uncertain delivery shortfall fit {ppm:+.2f} ppm (fit sigma {sigma:.2f}); "
+                    f"{self.lost} confirmed missing samples, delivered fraction {fraction:.2%} "
+                    f"from confirmed counts; "
                     f"timestamp loss estimate {self.estimated_lost} samples, "
                     f"not confirmed capture loss: {self.timestamp_limitation}")
         return rates.clock_report(
             samples=self.samples, lost=self.lost, xruns=self.xruns, underruns=0,
-            points=self._fit, blocksize=self._blk, fs=FS)
+            points=self._fit, blocksize=self._blk, fs=FS, delivery=True)
+
+    def capture_health(self):
+        share = self._capture_share
+        window = self._pace_marks[-1][0] - self._pace_marks[0][0] if self._pace_marks else 0.
+        recent = (f'{share:.1%} of real time over {window:.0f} s'
+                  if share is not None else 'recent delivery not yet measured')
+        fraction = self.samples / (self.samples + self.lost) if self.samples + self.lost else 1.
+        text = (f'capture delivery: {recent}; {self.lost} missing samples '
+                f'({self.lost / FS:.3f} s), total delivered fraction {fraction:.2%}; '
+                f'{self._ring_lost} ring drops')
+        if self.timestamp_limitation:
+            text += f'; timestamp loss estimate {self.estimated_lost} samples (unconfirmed)'
+        return dict(sustained_loss=self._slow, delivered_fraction=share,
+                    missing_samples=self.lost, ring_drops=self._ring_lost, text=text)
 
     def _compact(self) -> None:
         """Drop whole leading frames already scanned, so _buf stays bounded to
         the unconsumed tail rather than the whole session (O(1) amortised)."""
-        with self._lock:
-            drop = 0
-            while self._buf and drop + len(self._buf[0]) <= self._consumed:
-                drop += len(self._buf.pop(0))
-            self._buffer_start = getattr(self, '_buffer_start', 0) + drop
+        buffers = self._receive_buffers()
+        drop = 0
+        while buffers and drop + len(buffers[0]) <= self._consumed:
+            drop += len(buffers.popleft())
+        self._rx_size -= drop
+        self._buffer_start += drop
         self._consumed -= drop
 
+    def _receive_buffers(self):
+        with self._lock:
+            incoming, self._buf = self._buf, deque()
+        self._rx_buffers.extend(incoming)
+        self._rx_size += sum(map(len, incoming))
+        return self._rx_buffers
+
+    def _receive_audio(self, *, limit=None, tail=None, handoff=True):
+        buffers = self._receive_buffers() if handoff else self._rx_buffers
+        target = tail if tail is not None else limit if limit is not None else self._rx_size
+        if target <= 0:
+            return np.zeros(0)
+        selected, size = [], 0
+        for frame in reversed(buffers) if tail is not None else buffers:
+            selected.append(frame)
+            size += len(frame)
+            if size >= target:
+                break
+        if tail is not None:
+            selected.reverse()
+        audio = np.concatenate(selected) if selected else np.zeros(0)
+        return audio[-tail:] if tail is not None else audio[:limit]
+
     def start(self):
+        if audio_io.AudioIo is None:
+            print("VARA capture runs in Python because the native audio adapter is unavailable", flush=True)
+        if self._native and self._pump_thread is None:
+            self._pump_thread = threading.Thread(target=self._pump, name='vara-capture-pump', daemon=True)
+            self._pump_thread.start()
         self._stream.start()
         threading.Thread(target=self._watch_pace, name="capture-pace", daemon=True).start()
         if self._warm:
@@ -1179,38 +1343,36 @@ class AudioVaraIO(_MailSeam, VaraIO):
         self._hold_transmit_path()
 
     def _watch_pace(self) -> None:
-        """Say so, loudly, while the capture runs off its rate against `time.monotonic()`.
-
-        A codec can come back from a USB re-enumeration clocking far from 48 kHz
-        and still read LIVE on every startup check: on 2026-10-28 the FT-891's
-        delivered 368640 samples in 13 s and nothing said so until a beacon's
-        drain overran. A playback on the same codec runs on that clock, so this
-        is the line to read before the first key-up. It warns and nothing else.
-        """
-        marks: list[tuple[float, int]] = []
+        self._observe_capture(time.monotonic())
         while self._run.is_set():
             time.sleep(PACE_WINDOW_S)
-            if self._paced is None or (marks and self._paced[0] == marks[-1][0]):
-                continue
-            marks = (marks + [self._paced])[-3:]
-            if len(marks) < 3:
-                continue
-            shares = [(b[1] - a[1]) / FS / (b[0] - a[0]) for a, b in zip(marks, marks[1:])]
-            off = [abs(share - 1) > PACE_TOLERANCE for share in shares]
-            share = (marks[-1][1] - marks[0][1]) / FS / (marks[-1][0] - marks[0][0])
-            if all(off) and not self._slow:
-                self._slow = True
-                text = (f"!! CAPTURE RATE: {self.rx_device} is delivering {share:.0%} of "
-                        f"real time ({share * FS:.0f} samples/s against {FS}); re-plug the "
-                        f"radio's USB cable or power-cycle the radio to restart its USB audio")
-            elif not any(off) and self._slow:
-                self._slow = False
-                text = f"capture rate: {self.rx_device} is back at {share:.0%} of real time"
-            else:
-                continue
-            print(f"  {text}", flush=True)
-            self._diagnostic("capture_rate", text=text, device=self.rx_device,
-                             share=round(share, 4), slow=self._slow)
+            if not self._run.is_set():
+                return
+            self._observe_capture(time.monotonic())
+
+    def _observe_capture(self, now):
+        marks = self._pace_marks
+        if marks and now - marks[-1][0] < CAPTURE_HEALTH_WINDOW_S:
+            return
+        marks.append((now, self.samples))
+        if len(marks) < 3:
+            return
+        shares = [(b[1] - a[1]) / FS / (b[0] - a[0]) for a, b in zip(marks, list(marks)[1:])]
+        off = [share < 1 - PACE_TOLERANCE for share in shares]
+        self._capture_share = (marks[-1][1] - marks[0][1]) / FS / (marks[-1][0] - marks[0][0])
+        if all(off):
+            self._slow = True
+        elif not any(off):
+            self._slow = False
+        if (not self._slow or self._capture_share >= 1 - PACE_TOLERANCE
+                or now - self._capture_notice_at < CAPTURE_NOTICE_S):
+            return
+        self._capture_notice_at = now
+        text = self.capture_health()['text'] + '; capture delivery is slow'
+        if getattr(self, 'diagnostic', None) is None:
+            print(f'  {text}', flush=True)
+        self._diagnostic('capture_rate', text=text, device=self.rx_device,
+                         share=round(self._capture_share, 4), slow=self._slow)
 
     def _hold_transmit_path(self) -> None:
         """Leave the transmit stream running, where the capture does not pay for it.
@@ -1283,14 +1445,19 @@ class AudioVaraIO(_MailSeam, VaraIO):
         # Before the stream is torn down and the lanes let go, because that is
         # the state whose thread count is the one the capture ran under.
         print(f"  {rates.host_report()}", flush=True)
-        self._run.clear()
         try:
-            _bounded(STOP_BUDGET_S, drop_output, self._stream.stop, self._stream.close,
+            _bounded(STOP_BUDGET_S, drop_output,
+                     lambda: audio_io.close_stream(self._stream, self._io, self._native),
                      delivered=lambda: self.samples)
         except AudioWedged as wedged:
             print(f"  {wedged}", flush=True)
         except Exception:
             pass
+        finally:
+            self._pump_stop.set()
+            if self._pump_thread is not None:
+                self._pump_thread.join(STOP_BUDGET_S)
+            self._run.clear()
 
     def stop_recording(self):
         """Finish recording after audio teardown and any radio-owner cleanup."""
@@ -1300,8 +1467,8 @@ class AudioVaraIO(_MailSeam, VaraIO):
                 self.rec.rx.row.update(
                     timestamp_limitation=self.timestamp_limitation,
                     lost_samples=self.lost, estimated_lost_samples=self.estimated_lost,
-                    estimated_clock_ppm=ppm if np.isfinite(ppm) else None,
-                    estimated_clock_sigma=sigma if np.isfinite(sigma) else None,
+                    estimated_delivery_shortfall_ppm=ppm if np.isfinite(ppm) else None,
+                    estimated_delivery_shortfall_sigma=sigma if np.isfinite(sigma) else None,
                     continuous=None, xruns=self.xruns)
             self.rec.close()
             print(f"  recording {self.rec.session.policy}: {self.rec.session.directory}", flush=True)
@@ -1319,14 +1486,14 @@ class AudioVaraIO(_MailSeam, VaraIO):
         Capture counts include callback accounting; buffer cursors are relative
         to the current compacted buffer, not absolute WAV sample indices.
         """
-        if not getattr(self, "_trace_timing_enabled", False):
+        if not self._trace_timing_enabled:
             return
         self._timing_events.append((event, time.monotonic(), {
             "key_seq": self._timing_key_seq, "tx_seq": self._timing_tx_seq,
             **fields}))
 
     def _flush_timing(self) -> None:
-        if not getattr(self, "_trace_timing_enabled", False):
+        if not self._trace_timing_enabled:
             return
         events, self._timing_events = self._timing_events, []
         lines = []
@@ -1351,11 +1518,11 @@ class AudioVaraIO(_MailSeam, VaraIO):
         self._tx_metadata = metadata
 
     def _flush_tx_events(self, unkey_confirmed=None):
-        journal = getattr(self, "_tx_events", None)
+        journal = self._tx_events
         if journal is not None:
             for event in journal.pending:
                 event["unkey_confirmed"] = unkey_confirmed
-                event["ptt_end_sample"] = getattr(self, "samples", None) if unkey_confirmed else None
+                event["ptt_end_sample"] = self.samples if unkey_confirmed else None
             lines = journal.lines()
             if lines:
                 print("\n".join(lines), flush=True)
@@ -1383,10 +1550,10 @@ class AudioVaraIO(_MailSeam, VaraIO):
         self._seg.restart(sample_start)
         self._rx_end = sample_start
         self.burst_start = None
-        self._ui_channel = UIChannel(self._seg, getattr(self, "receive_context", None))
+        self._ui_channel = UIChannel(self._seg, self.receive_context)
         self._band.restart()
         self._bursts.clear()
-        context = getattr(self, "receive_context", None)
+        context = self.receive_context
         if context is not None:
             context.gap(sample_start)
             if context.ledger.tune_epoch != self.tune_epoch:
@@ -1394,15 +1561,38 @@ class AudioVaraIO(_MailSeam, VaraIO):
         if self.hs is not None and hasattr(self.hs, 'rx_gap'):
             self.hs.rx_gap(sample_start)
 
+    def before_step(self):
+        self._check_capture()
+        with self._lock:
+            gaps = self._capture_gaps
+            if not gaps:
+                return
+            latest = gaps[-1]
+            at = (self._rx_end if self._rx_end is not None else
+                  self._buffer_start + self._consumed + self._source_shift)
+        if latest is not None and latest != self._admission_gap:
+            self._admission_gap = latest
+            # Polling may transmit before it reads the queued audio.
+            self._restart_receive(at)
+
+    def _source_position(self, delivered):
+        gaps = self._capture_gaps
+        while gaps and gaps[0][0] <= delivered:
+            at, source = gaps.popleft()
+            self._source_shift = source - at
+        return delivered + self._source_shift
+
     def retuned(self):
         """Owner-only receive boundary after CAT; keep recording and ARQ debt."""
-        self.tune_epoch = getattr(self, 'tune_epoch', 0) + 1
         with self._lock:
+            self.tune_epoch += 1
             self._buf.clear()
+            self._rx_buffers.clear()
+            self._rx_size = 0
             self._buffer_start = self.samples
             self._consumed = 0
             self._rx_generation += 1
-            self._restart_receive(self._buffer_start)
+            self._restart_receive(self._source_position(self._buffer_start))
             self._gap = self._gap_from = None
             self._gap_lead = 0
             self._rx_inflight = False
@@ -1410,7 +1600,7 @@ class AudioVaraIO(_MailSeam, VaraIO):
 
     def key(self, on: bool) -> bool | None:
         unwinding = sys.exc_info()[1]
-        if getattr(self, "_trace_timing_enabled", False) and on:
+        if self._trace_timing_enabled and on:
             self._timing_key_seq += 1
         if on:
             self._tx_key_confirmed = False
@@ -1433,7 +1623,7 @@ class AudioVaraIO(_MailSeam, VaraIO):
                                 ok="none" if keyed is None else int(bool(keyed)))
         if on:
             self._tx_key_confirmed = keyed is not None and bool(keyed)
-            self._tx_key_sample = getattr(self, "samples", None)
+            self._tx_key_sample = self.samples
         if on and self.rig is not None:
             # A disarmed rig intentionally refuses PTT while loopback audio still
             # plays. Armed refusals suppress only this keyed region's waveform.
@@ -1444,14 +1634,14 @@ class AudioVaraIO(_MailSeam, VaraIO):
                 # A pending ON can fail even after audio drains, while OFF is pending.
                 accepted = bool(keyed) and self._tx_key_confirmed and not cut.is_set()
                 if accepted:
-                    completed = getattr(self, '_cat_completed', [])
+                    completed = self._cat_completed
                     self.bursts_sent += len(completed)
                     for level in completed:
                         if level is not None:
                             self.burst_level = level
                 else:
                     self._tx_key_confirmed = False
-                journal = getattr(self, '_tx_events', None)
+                journal = self._tx_events
                 if journal is not None:
                     for event in journal.pending:
                         if event['outcome'] == 'unconfirmed':
@@ -1474,12 +1664,13 @@ class AudioVaraIO(_MailSeam, VaraIO):
 
     def tx(self, samples: np.ndarray, drive: float | None = None, *,
            identification: bool = False, cancelled=None, marks=None) -> None:
-        if getattr(self, "_trace_timing_enabled", False):
+        self._check_capture()
+        if self._trace_timing_enabled:
             self._timing_tx_seq += 1
-        self.trace_timing_event("tx_entry", capture_samples=getattr(self, "samples", None))
+        self.trace_timing_event("tx_entry", capture_samples=self.samples)
         outcome = "returned"
-        metadata, self._tx_metadata = getattr(self, "_tx_metadata", {}), {}
-        self._tx_event_seq = getattr(self, "_tx_event_seq", 0) + 1
+        metadata, self._tx_metadata = self._tx_metadata, {}
+        self._tx_event_seq += 1
         audio_start = audio_end = waveform_samples = None
         cut = getattr(self.rig, 'burst_cancelled', None)
         if cut is not None:
@@ -1504,7 +1695,7 @@ class AudioVaraIO(_MailSeam, VaraIO):
             if cut is not None and cancelled.is_set():
                 raise InterruptedError('transmission cancelled')
             peak = self.amp if drive is None else drive
-            if getattr(self, "offset_hz", 0):
+            if self.offset_hz:
                 from hfmodem.contact.slots import shift_burst
                 samples = shift_burst(samples, -self.offset_hz)
             s = levels.at_drive(samples, peak)
@@ -1513,37 +1704,42 @@ class AudioVaraIO(_MailSeam, VaraIO):
             block[:, 0] = s
             if self.tx_channels > 1:
                 block[:, 1] = block[:, 0]
+            self._receive_buffers()
+            playing_from = self._rx_size
             with self._lock:
-                playing_from = sum(len(b) for b in self._buf)
-                audio_start = getattr(self, "samples", None)
+                audio_start = self.samples
                 source_start = (getattr(self.rec, 'position', audio_start)
                                 if self.rec is not None else audio_start)
             self.trace_timing_event("play_start", waveform_samples=len(s),
                                     capture_samples=audio_start,
-                                    buffer_samples=playing_from, cursor=getattr(self, "_consumed", None))
+                                    buffer_samples=playing_from, cursor=self._consumed)
             self.progress.inflight("tx", len(s) / FS + self.tx_tail)
             self._diagnostic('tx_start', identification=identification,
-                             keyed=bool(getattr(self, '_tx_key_confirmed', False)), **metadata)
-            playback = {'cancelled': cancelled.is_set} if cancelled is not None else {}
+                             keyed=self._tx_key_confirmed, **metadata)
+            native = (lambda: self._io.frames) if self._native else None
+            watch = _PlaybackWatch(lambda: self.samples, native)
+            playback = {'progress': watch}
+            if cancelled is not None:
+                playback['cancelled'] = cancelled.is_set
             if marks is not None:
                 playback['marks'] = marks
             if self.rec is not None:
                 tx_start = max(self.rec.tx.position, source_start)
                 playback['submitted'] = lambda offset, block: self.rec.tx.push(tx_start + offset, block)
             waiting = {'cancelled': cancelled} if cancelled is not None else {}
-            if getattr(self, "_monitored", False):
-                # One codec both ways: its capture count is the playback's clock.
+            if self._monitored:
                 waiting['delivered'] = lambda: self.samples
             _bounded(len(block) / FS + STOP_BUDGET_S,
-                     lambda: play_drained(block, FS, self.tx_device, **playback), **waiting)
+                     lambda: play_drained(block, FS, self.tx_device, **playback),
+                     playback=watch, **waiting)
             if cut is not None and cancelled.is_set():
                 raise InterruptedError('transmission cancelled')
-            audio_end = getattr(self, "samples", None)
+            audio_end = self.samples
             if self._tx_key_confirmed and cut is None:
                 self.bursts_sent += 1
                 if not identification:
                     self.burst_level = (levels.sounding_rms(s), peak)
-            self.trace_timing_event("play_return", capture_samples=getattr(self, "samples", None))
+            self.trace_timing_event("play_return", capture_samples=self.samples)
             # The rig monitors its own transmit into the RX codec, so our burst
             # echoes into the input. Skip everything recorded through the end of our
             # TX, plus the keyed idle hold and a codec-latency margin
@@ -1568,17 +1764,17 @@ class AudioVaraIO(_MailSeam, VaraIO):
             # OVER_CONTINUE_ANSWERS] and the 0.10 s guard lands inside the head of its
             # frame — 24 of 24 reference columns became 19, twice in four fetches, on
             # a clean channel with nothing else wrong.
+            audio = self._receive_audio()
+            end = _tx_end_in_capture(audio, playing_from + len(s))
+            guard = (self.tx_tail + RX_ECHO_GUARD_S) if self._monitored else 0.0
+            gap_from = _tx_last_sample(audio, end) if end < len(audio) else end
             with self._lock:
-                audio = np.concatenate(self._buf) if self._buf else np.zeros(0)
-                end = _tx_end_in_capture(audio, playing_from + len(s))
-                guard = (self.tx_tail + RX_ECHO_GUARD_S) if self._monitored else 0.0
                 self._consumed = end + int(guard * FS)
                 self._rx_generation += 1
-                resume = getattr(self, '_buffer_start', 0) + self._consumed
+                resume = self._source_position(self._buffer_start + self._consumed)
                 self._restart_receive(resume)
                 self._gap = np.zeros(0)        # measure how long the input stays dead
-                self._gap_from = (_tx_last_sample(audio, end) if end < len(audio)
-                                  else end)    # ...our own last sample, not the cursor
+                self._gap_from = gap_from
                 self._gap_lead = self._consumed - self._gap_from
                 # HOW LATE THE DRAIN CAME BACK, in the capture's own currency: our
                 # last radiated sample is at `_gap_from` and the buffer reaches
@@ -1589,9 +1785,9 @@ class AudioVaraIO(_MailSeam, VaraIO):
                 # on the rig, and the key was held TX_IDLE_HOLD_S past THAT rather
                 # than past the transmission.
                 late = (len(audio) - self._gap_from) / FS if self._monitored else 0.0
-                self.trace_timing_event("capture_cursor", capture_samples=getattr(self, "samples", None),
+                self.trace_timing_event("capture_cursor", capture_samples=self.samples,
                                         buffer_samples=len(audio), tx_end_in_buffer=end,
-                                        cursor=getattr(self, "_consumed", None), guard_samples=int(guard * FS))
+                                        cursor=self._consumed, guard_samples=int(guard * FS))
             # Hold the key idle past the audio (see TX_IDLE_HOLD_S). It happens here,
             # inside the burst, because the handshake keys down the moment this returns
             # and PTT is not ours to hold from anywhere else.
@@ -1616,7 +1812,7 @@ class AudioVaraIO(_MailSeam, VaraIO):
                                            'identification cancelled')
             else:
                 time.sleep(tail)
-            self.trace_timing_event("tail_end", capture_samples=getattr(self, "samples", None))
+            self.trace_timing_event("tail_end", capture_samples=self.samples)
             if cut is not None:
                 # The handshake commits queued payload before it asks us to unkey.
                 self._tx_key_confirmed = (self._tx_key_confirmed
@@ -1631,26 +1827,26 @@ class AudioVaraIO(_MailSeam, VaraIO):
             raise
         finally:
             self.progress.inflight_done("tx")
-            journal = getattr(self, "_tx_events", None)
+            journal = self._tx_events
             result = ("refused" if outcome in ("key_refused", "retired") else
                       "error" if outcome == "error" else
                       "dry_run" if self.rig is None or not self.rig.armed else
-                      "sent" if cut is None and getattr(self, "_tx_key_confirmed", False) else "unconfirmed")
+                      "sent" if cut is None and self._tx_key_confirmed else "unconfirmed")
             self._diagnostic('tx_end', outcome=result, identification=identification, **metadata)
             if journal is not None:
-                recorder = getattr(self, "rec", None)
+                recorder = self.rec
                 journal.record("completed", self._tx_event_seq, outcome=result,
                     recording=str(recorder.path) if recorder is not None else None,
                     sample_rate=FS, waveform_samples=waveform_samples,
-                    ptt_start_sample=getattr(self, "_tx_key_sample", None),
+                    ptt_start_sample=self._tx_key_sample,
                     audio_start_sample=audio_start, audio_end_sample=audio_end,
                     timing_basis="host callback counters at playback calls; not measured RF",
                     **metadata)
             self.trace_timing_event("tx_return", outcome=outcome,
-                                    capture_samples=getattr(self, "samples", None))
+                                    capture_samples=self.samples)
             # Standalone no-key bench writes also produce a complete trace.
             # Normal handshake calls flush only after key(False) returns.
-            if not getattr(self, "_timing_key_active", False):
+            if not self._timing_key_active:
                 self._flush_timing()
                 self._flush_tx_events()
 
@@ -1778,8 +1974,9 @@ class AudioVaraIO(_MailSeam, VaraIO):
         acceptable operating practice, and this tool had no check at all — it went
         straight to keying."""
         time.sleep(secs)
-        with self._lock:
-            audio = np.concatenate(self._buf) if self._buf else np.zeros(1)
+        audio = self._receive_audio(tail=max(1, int(secs * FS)))
+        if not len(audio):
+            audio = np.zeros(1)
         take = int(secs * FS)
         busy, _per_sec, margin = _is_busy(audio[-take:] if len(audio) > take else audio,
                                           FS, occupied_hz("vara", bw))
@@ -1794,8 +1991,9 @@ class AudioVaraIO(_MailSeam, VaraIO):
         Neither shows up as a PortAudio status flag — the stream is perfectly
         healthy, the audio simply is not there.
         """
-        with self._lock:
-            audio = np.concatenate(self._buf) if self._buf else np.zeros(1)
+        audio = self._receive_audio(tail=max(1, int(secs * FS)))
+        if not len(audio):
+            audio = np.zeros(1)
         take = int(secs * FS)
         return level_range(audio[-take:] if len(audio) > take else audio, FS)
 
@@ -1819,8 +2017,7 @@ class AudioVaraIO(_MailSeam, VaraIO):
         ack has gone by, which is why the attempts that needed a second request
         all succeeded and why this reads as intermittent rather than broken.
         """
-        with self._lock:
-            audio = np.concatenate(self._buf) if self._buf else np.zeros(0)
+        audio = self._receive_audio()
         fresh = audio[self._consumed:]
         if len(fresh):
             self._consumed += len(fresh)
@@ -1853,16 +2050,9 @@ class AudioVaraIO(_MailSeam, VaraIO):
             return True
         if self._seg.nf is None:
             return False
-        with self._lock:
-            n, tail = 0, []
-            for b in reversed(self._buf):
-                tail.append(b)
-                n += len(b)
-                if n >= SEG_FRAME:
-                    break
-            if n < SEG_FRAME:
-                return False
-            frame = np.concatenate(tail[::-1])[-SEG_FRAME:]
+        frame = self._receive_audio(tail=SEG_FRAME)
+        if len(frame) < SEG_FRAME:
+            return False
         return float(np.sqrt((frame ** 2).mean())) > self._seg.nf * self._seg.enter
 
     def channel_active(self, bw: str) -> bool:
@@ -1878,8 +2068,7 @@ class AudioVaraIO(_MailSeam, VaraIO):
         """What the gate read at a BUSY edge, so a live session's BUSY can be replayed."""
         seg = self._seg
         db = lambda v: f"{20 * np.log10(max(v, 1e-12)):.1f}" if v else "none"
-        with self._lock:
-            tail = np.concatenate(self._buf)[-SEG_FRAME:] if self._buf else np.zeros(0)
+        tail = self._receive_audio(tail=SEG_FRAME)
         frame = float(np.sqrt((tail ** 2).mean())) if len(tail) else None
         held = f"{float(np.median(seg.iheld)):.2f}" if seg.iheld else "none"
         return (f"floor {db(seg.nf)} dBFS, frame {db(frame)} dBFS, held {held}, "
@@ -1918,20 +2107,26 @@ class AudioVaraIO(_MailSeam, VaraIO):
         deadline = time.time() + timeout
         self.burst_start = None
         while True:
+            self._check_capture()
+            self._receive_buffers()
             with self._lock:
-                buffer_start = getattr(self, '_buffer_start', 0)
-                audio = np.concatenate(self._buf) if self._buf else np.zeros(0)
-            fresh_start = buffer_start + self._consumed
-            limit = 4800 if getattr(self, "receive_context", None) is not None else len(audio)
+                buffer_start = self._buffer_start
+                delivered_start = buffer_start + self._consumed
+                gaps = self._capture_gaps
+                discontinuous = bool(gaps and gaps[0][0] <= delivered_start)
+                fresh_start = self._source_position(delivered_start)
+                boundary = gaps[0][0] - delivered_start if gaps else None
+            limit = 4800 if self.receive_context is not None else self._rx_size
+            if boundary is not None:
+                limit = min(limit, boundary)
+            audio = self._receive_audio(limit=self._consumed + limit, handoff=False)
             fresh = audio[self._consumed:self._consumed + limit]
-            backlog = len(audio) > self._consumed + len(fresh)
+            backlog = self._rx_size > self._consumed + len(fresh)
             if len(fresh):
-                previous = getattr(self, '_rx_end', None)
-                if previous is not None and fresh_start != previous:
-                    self._seg.restart(fresh_start)
-                    self._ui_channel = UIChannel(self._seg, getattr(self, "receive_context", None))
-                    self._bursts.clear()
-                    if hs is not None and hasattr(hs, 'rx_gap'):
+                previous = self._rx_end
+                if previous is not None and (fresh_start != previous or discontinuous):
+                    self._restart_receive(fresh_start)
+                    if hs is not self.hs and hs is not None and hasattr(hs, 'rx_gap'):
                         hs.rx_gap(fresh_start)
                 elif previous is None:
                     self._seg.capture_start = fresh_start
@@ -1947,7 +2142,7 @@ class AudioVaraIO(_MailSeam, VaraIO):
                     self._report_rx_gap(fresh)
                 self._consumed += len(fresh)
                 generation = self._rx_generation
-                context = getattr(self, "receive_context", None)
+                context = self.receive_context
                 # An attached handshake decodes against a classified block; one
                 # that is not gets the block only if its recognition kept it.
                 if context is not None and getattr(hs, 'receive_context', None) is context:
@@ -2066,16 +2261,14 @@ def mail_session(hs: VaraStationHandshake, io, client, timeout: float,
     link alive [spec 05 §5.5]. Returns True only after a successful exchange
     and acknowledgement of its queued output, including the final FQ.
 
-    Progressing, and not arriving. This clock used to restart on any burst the
-    gate bracketed, which is a cadence a live band can hold open indefinitely:
+    Progressing, and not arriving. Restarting this clock on any burst the
+    gate brackets is a cadence a live band can hold open indefinitely:
     replaying the 102 s after the 2026-08-20 NAK hands it 42 brackets at a longest
-    gap of 8.50 s, every one of them audio the handshake could not name. Nothing
-    was ever keyed into that, so `_MAX_WITHOUT_PROGRESS` — the budget that closes
-    a link nobody is answering on — never spent a tick, and the session was still
-    CONNECTED when the operator stopped it. It fired the other way too, and that
-    is what cost the session: ten seconds after the loop started, with the modem
-    having answered an over in between, it keyed a keepalive 3.7 s into the
-    gateway's next over  [see ``VaraStationHandshake._key``].
+    gap of 8.50 s, every one of them audio the handshake could not name, and
+    `_MAX_WITHOUT_PROGRESS` — the budget that closes
+    a link nobody is answering on — would never spend a tick. Nor may it run
+    through an answered over, or a keepalive lands inside the
+    gateway's next one  [see ``VaraStationHandshake._key``].
 
     ``hs.progress`` is the handshake's own count of the link moving forward, so
     both readings come from the one definition instead of from a burst arriving.
@@ -2194,7 +2387,7 @@ def attach_mail(args, hs: VaraStationHandshake, io):
                          grid=config.grid(), comment=False,
                          client_sid=config.client_sid(args.mail_sid),
                          **session_options(args))
-    mail = MailClient(session, hs.send)
+    mail = MailClient(session, hs.send, hs.clean_tx_buffer)
     io.client = mail
     print(f"mail: announcing as {session.sid}", flush=True)
     return mail, session
@@ -2613,11 +2806,7 @@ def build_parser():
                     help="what the second and later connect-requests key: `full` "
                          "is this station's 41-symbol request (the default), "
                          "`rekey32` the 32-symbol one a caller re-keys — "
-                         "one preamble tone and the same 31 payload tones. "
-                         "Observed in recorded exchanges and flown on 2026-09-17: all 16 arms of "
-                         "that campaign that transmitted re-keyed `rekey32`, the "
-                         "KB8AY session that reached an accepted login among "
-                         "them")
+                         "one preamble tone and the same 31 payload tones")
     ap.add_argument("--max-link-setups", type=int, default=_LINKSETUP_MAX_TX,
                     help="link-setup transmissions per connect exchange, including "
                          "the first (default 3); also bounded by --timeout")
@@ -2634,17 +2823,10 @@ def build_parser():
                     type=_over_continue, default=None,
                     help="the same choice for every delivery after the turn "
                          "has been ours and gone back; unset, `short`. A "
-                         "gateway that read the generated frame through its "
-                         "greeting idled at it on the first over it keyed after "
-                         "the handover, five arms at three gateways on "
-                         "2026-09-06, and a responder re-keys 1.37-1.43 s "
-                         "after its unkey in that phase, inside the 1.366 s "
-                         "frame. `short` and `burst` both end early and both "
-                         "carried six consecutive post-handover overs "
-                         "byte-exact; `short` is the lattice family a "
-                         "gateway reads, and the burst as one link's copy is "
-                         "what VE3KPG refused. Nothing has been keyed at a "
-                         "gateway after a handover but the generated frame")
+                         "responder re-keys 1.37-1.43 s after its unkey in "
+                         "that phase, close behind the 1.366 s `generated` "
+                         "frame. `short` and `burst` both end early; `short` "
+                         "is the lattice family a gateway reads")
     ap.add_argument("--cr-interval", type=float, default=None,
                     help="seconds of listening between connect-requests. Derived "
                          "from --timeout and --max-cr so the ladder covers the "
@@ -2953,7 +3135,7 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
             # The transmitter first, and only then the audio. `io.stop()` closes the
             # input and joins a recorder thread that is given ten seconds; an exception
             # escaping the session with PTT asserted — reachable, since a failed unkey
-            # returns False rather than raising — used to hold the key through all of
+            # returns False rather than raising — would hold the key through all of
             # it, with only the atexit hook and MAX_KEY_S behind that. A retired rig has
             # already had that ladder run and reported, and running it again would buy
             # nothing but bury the reason the attempt ended.
@@ -2997,7 +3179,7 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
                   f"BW{hs.bw} connect offers (frames {frames}); "
                   "setup was not confirmed", flush=True)
     # "No response" and "an answer we could not put a name to" are different
-    # findings about the band, and the second used to read as the first: both
+    # findings about the band, and the second must not read as the first: both
     # routes that accept an answer are keyed to the callsign we dialled, so a
     # connect-response addressed to anybody else reached nothing and the attempt
     # reported silence. It happened on both KB3AC-10 arms of 2026-08-26 and was

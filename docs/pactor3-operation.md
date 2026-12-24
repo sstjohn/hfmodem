@@ -55,25 +55,18 @@ beta. A named mail preset, a generation ceiling, protocol shaping
 options or `--modem-arg` disable automatic preset selection; `--pactor` then
 filters peers. Read the preview's selection and warnings before execution.
 
-## Outcomes and current limits
+## Results and closing
 
-P3 mail has crossed in both directions through K4MSU and VE3KPG. The VE3KPG
-contact used long cycles and closed normally. See [status](STATUS.md#pactor)
-and the [recorded exchange](../evidence/pactor3-ve3kpg-1116/README.md).
-Body acceptance, a saved inbound message, destination delivery and confirmed
-link close are separate results. A local timeout proves none of the others.
-Keep unconfirmed bytes for review; do not treat them as delivered.
+P3 mail has moved in both directions through several gateways, K4MSU and VE3KPG
+among them; the [logbook](https://hfmodem.ssj.lol/examples/logbook/) records
+each contact and how it closed. See [status](STATUS.md#pactor)
+and the [recorded VE3KPG exchange](../evidence/pactor3-ve3kpg-1116/README.md).
 
-P3 mail has moved in both directions through several gateways since
-December 5; the [logbook](https://hfmodem.ssj.lol/examples/logbook/) records
-each contact and how it closed. The 0.9.1 changes above come from the
-December 17–18 contacts. Staged waveform and session checks are simulations.
-Their throughput and faint-signal behavior remain unproven on air.
-
-Closing during unconfirmed granted entry allows one P1 goodbye opportunity
-clear of peer transmissions. It then closes locally. Peer shutdown and pending
-bytes remain unconfirmed. This bounded close is **not yet flown** and is
-separate from the earlier normal closes.
+Closing while a granted entry is unconfirmed allows one P1 goodbye clear of peer
+transmissions, then closes locally. Body acceptance, a saved inbound message,
+destination delivery and a confirmed link close are separate results. After a
+local close or timeout, keep unconfirmed bytes for review; do not treat them as
+delivered.
 
 Use the [traffic diagnostic key](implementation/pactor/console-traffic.md)
 to distinguish prepared replies from actual transmissions and to inspect

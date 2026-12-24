@@ -450,7 +450,7 @@ def test_late_offered_turn_confirmation_cannot_roll_a_cycle(name, requester):
     onset = request.stream_sample + at(.924)
     due = request.stream_sample+at(1.25)
     reg = rx.register(word(name, onset, extent=.245, responds_to=None).observation)
-    m.observe(reg, now=due-m.lead+1)
+    m.observe(reg, now=due-m.lead+FS//1000+1)
     if name == 'W27':
         assert not any(e['event'] == 'turn' for e in m.link_events)
         assert m._next is None

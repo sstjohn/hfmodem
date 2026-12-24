@@ -119,12 +119,11 @@ def test_a_grant_withdrawn_after_v13_keyed_keeps_the_turn_and_keys_v13_again(res
     m, a, rx, onset, heard, v13 = keyed_on_a_provisional_grant()
     queued = a._buffer_raw
     m.observe(word(resolved, onset, outcome=outcome, replaced=heard.observation,
-                   answered=v13.stream_sample, extent=.245, responds_to=None),
+                   answered=v13.stream_sample, extent=.245, responds_to=heard.responds_to),
               now=v13.stream_sample + at(.01))
     assert m.state == State.ISS_LADDER and m.index == 0
+    # The request was empty, so neither word takes any bytes.
     assert a.tx_acked_bytes == 0 and a._buffer_raw == queued
-    withdrawn = [e for e in m.link_events if e['event'] == 'turn-withdrawn']
-    assert withdrawn and withdrawn[-1]['keyed']
     due = v13.stream_sample + at(1.25)
     m.silence(due - m.lead, answer_due=due)
     again = m.decide(due - m.lead)
@@ -132,8 +131,8 @@ def test_a_grant_withdrawn_after_v13_keyed_keeps_the_turn_and_keys_v13_again(res
         Kind.SHORT, 13, 'B', due)
     assert m.can_key(again)
     m.keyed(again.stream_sample)
-    # The grant was real: X27 to the repeat moves the ladder on.
-    m.observe(word('X27', again.stream_sample + at(.925), extent=.245,
+    # The changed word to the repeat moves the ladder on.
+    m.observe(word('V27' if resolved == 'X27' else 'X27', again.stream_sample + at(.925), extent=.245,
                    responds_to=again.stream_sample), now=again.stream_sample + at(1.2))
     v60 = m.decide(again.stream_sample + at(1.25) - m.lead)
     assert (v60.kind, v60.value, v60.stream_sample) == (

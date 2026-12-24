@@ -222,20 +222,3 @@ Interior cells against the chain, frames with no raw bit error: max |z - expecte
 | 20260926T052250Z-ladder | L12 @1110740 | L11 @1323982 | 55 |
 | 20260926T052202Z-ladder | L12 @1108495 | L13 @1321475 | 55 |
 | 20260926T052337Z-ladder | L12 @1109842 | L12 @1322818 | 55 |
-
-## What must change
-
-Paths under `packages/hfmodem/hfmodem/kestrel/`.
-
-| where | change |
-|---|---|
-| `rx/tablegen.py:99` (`whitener`), with the BW2300 item | a shared scramble table `Int(Rnd*129)` from seed 29318, 409 columns per bin row from bin 0. BW500 reads rows 27..37. |
-| `rx/tablegen.py:510` (`_bw500_gap`) | add the gap-cell generator for records 6-12: 4 cells per carrier, bin-major, repeats redrawn, `7 + Int(Rnd*142)` (PSK) or pilot row `Int(Rnd*19)` (QAM). It must close on `BW500[rec+1][0]`. Make it one function with the BW2300 per-carrier cell (count 1, 49 carriers). |
-| `rx/tablegen.py:117-122` (`BW500`) | no change: seeds, N and coded for records 6-12 are right as held. |
-| `rx/varahf500.py:200-228` (`IndexRecord`, `INDEX_RECORDS`) | add a const-law record type for host levels 7-13 (the rows above: rec, pos, bpc, n_info, coded, frame = N//8, span 11, first_bin 27, dw 1152, cp 128, lead 4+ref or 5, QAM flag). `frame` stays payload + 3. |
-| `rx/varahf500.py:249-254` (`BASE_LEVEL`, `_PAYLOAD`) | extend the level numbering and payload map to 7-13 (194/260/312/392/471/591/710). |
-| `rx/varahf500.py:287` (`frames_carried`), `:759` (`decode_burst_frames`) | const-law demod: CP grid (1152), window 112 into the symbol, descramble, differential from the reference (PSK) or pilot-equalised (QAM), bin-major gather skipping gap cells, then il1 gather, group depuncture, turbo on il2, dewhiten, CRC. Frame count from the burst length (1 or 2 at L13). |
-| `tx/varahf500_tx.py:81-99` (`build_frame`, `encode_coded`) | frame = payload + control byte + CRC at N//8 bytes per record. Encode via the group puncture. |
-| `tx/varahf500_tx.py:139-160` (`synth_burst`) | a const-law branch: lead `LUT[Int(Rnd·2^bpc)]` from the session stream (44 draws per PSK over, 55 per QAM frame), reference or pilots and gap cells, bin-major data, `× exp(−j2πS/128)` on bins 27..37, 1024 IFFT + 128 CP, edge taper. |
-| `coding/turbo.py:226-260` (`_punct_keep`, `encode_punctured`, `decode_punctured`) | the group law, shared with BW2300 (see its change list). At BW500, records 7-12 need it. |
-| `vara/vara_ofdm.py:71-72, 114-118` (`_BW500_RECORDS`) | map BW500 records 6-12 to the new levels 7-13. |

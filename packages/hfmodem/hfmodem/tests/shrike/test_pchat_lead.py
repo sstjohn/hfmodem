@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""The PACTOR chat message lead: our own construction, and NC3Z's <SMP> lead off the air."""
+"""The PACTOR chat message lead: our own construction, and NC3Z's leads off the air."""
+import base64
 from pathlib import Path
 
 import numpy as np
@@ -8,8 +9,8 @@ import pytest
 from scipy.io import wavfile
 from scipy.signal import resample_poly
 
-from hfmodem.shrike import pchat_lead, rup
-from hfmodem.shrike.pchat_unproto import check_char, parse
+from hfmodem.shrike import pchat_lead, rup, unproto
+from hfmodem.shrike.pchat_unproto import check_char, envelope, parse
 from hfmodem.tests.evidence import require_input
 
 FIXTURES = Path(__file__).parent / 'fixtures'
@@ -102,3 +103,61 @@ def test_nc3z_leads_to_km6cq_1219(name, envelope, at):
     assert obs.envelope == envelope
     assert abs(obs.first_sample - at * 2 * rate) < .01 * 2 * rate
     assert pchat_lead.frame(envelope, obs.raw[len(envelope):-4]) == obs.raw
+
+
+def p1_copy(type4):
+    """The P1 type-3 envelope a type-4 one is the lead of: the same fields, the body in Base64."""
+    _, sender, aux, body = parse(type4, 0, 0).fields[:4]
+    inner = b'3|' + sender + b'|' + aux + b'|' + base64.b64encode(body)
+    return b'<' + inner + b'|' + check_char(inner) + b'>'
+
+
+@pytest.mark.parametrize('copy, lead', [
+    # Each P1 copy as heard after its lead: 12-12 16:51Z and 12-19 17:42:54Z and 17:43:59Z.
+    (b'<3|NC3Z|W9SSJ|PFNNUD4=|#>', SMP),
+    (b'<3|NC3Z|KM6CQ|wqtSLTAxwrs=|0>', '<4|NC3Z|KM6CQ|«R-01»|p>'.encode()),
+    (b'<3|NC3Z|KM6CQ|wqtSKzA5wrs=|p>', '<4|NC3Z|KM6CQ|«R+09»|z>'.encode()),
+    (p1_copy(LONG), LONG),
+    # The 12-12 broadcast lead, read from its last 139 symbols.
+    (p1_copy('<4|NC3Z|ALL|KM6CQ»text|n>'.encode()), '<4|NC3Z|ALL|KM6CQ»text|n>'.encode()),
+])
+def test_a_message_or_broadcast_leads_with_its_own_fields_as_type_4(copy, lead):
+    assert parse(copy, 0, 0).check_status == 'valid'
+    assert pchat_lead.message_frame(copy) == pchat_lead.frame(lead)
+
+
+@pytest.mark.parametrize('data', [
+    envelope(1, 'N0CALL', '0A', 'EN52WX'), envelope(2, 'N0CALL'), SMP,
+    b'<3|NC3Z|W9SSJ|PFNNUD4=|$>', envelope(3, 'NC3Z', 'W9SSJ', 'not base64'), b'<3|NC3Z|W9SSJ|PFNNUD4=|#>\r',
+    envelope(3, 'N0CALL', 'ALL', base64.b64encode(bytes(67)).decode()),
+])
+def test_only_a_checked_type_3_that_fits_a_lead_has_one(data):
+    assert pchat_lead.message_frame(data) is None
+
+
+def test_a_lead_takes_the_smallest_form_that_holds_it():
+    # `<4|N0CALL|ALL||c>` is 17 bytes around the body.
+    sizes = [pchat_lead.message_frame(envelope(3, 'N0CALL', 'ALL', base64.b64encode(b'x' * n).decode()))
+             for n in (23, 24, 65, 66)]
+    assert [s and len(s) for s in sizes] == [44, 86, 86, None]
+
+
+def heard(x, fs):
+    """A message lead and each P1 field a receiver reads in `x`, both in seconds from its start."""
+    obs, = pchat_lead.observe(x[:16 * fs], fs)
+    collector = unproto.Collector()
+    events = collector.push(np.r_[resample_poly(x, 48000 // fs, 1), np.zeros(4 * 48000)], 0) + collector.flush()
+    fields = [e.observation for e in events if e.kind == 'observation']
+    return obs, obs.end_sample / fs, [(f.first_sample / 48000, f.wire) for f in fields]
+
+
+def test_nc3z_keys_the_lead_the_gap_then_each_field_of_the_copy_once_1212():
+    """14120 kHz, 17:51:06Z: NC3Z's <SMP> to us, lead and P1 copy whole."""
+    rate, pcm = wavfile.read(require_input(FIXTURES / 'nc3z-1212-smp-lead-and-copy.wav'))
+    obs, end, fields = heard(resample_poly(pcm / 32768., 2, 1), 2 * rate)
+    copy = b'<3|NC3Z|W9SSJ|PFNNUD4=|#>'
+    assert obs.envelope == SMP and pchat_lead.frame(SMP, obs.raw[len(SMP):40]) == obs.raw
+    assert [wire for _, wire in fields] == unproto.packets(copy)
+    starts = np.array([at for at, _ in fields])
+    assert starts[0] - end == pytest.approx(rup.GAP_S, abs=.06)
+    assert np.diff(starts) == pytest.approx(unproto.PERIOD_S, abs=3e-3)

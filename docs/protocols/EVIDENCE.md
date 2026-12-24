@@ -34,17 +34,14 @@ Most claims carry more than one tier, and the combination is the point:
 
 ## A measurement tag states its population
 
-`[P]` and `[T]` are qualified by how much they rest on, in the smallest honest
-form:
+`[P]` and `[T]` are qualified by how much they rest on, in the shortest form:
 
     [P: 4 stations, 2 bands]      four independent transmitters
     [P: 1 clip, 79 s]             one recording of one session
     [T: 1 station, 2026-08-26]    this station, one evening
 
-The count is not decoration. Four stations across two bands and a single
-79-second clip were both written `[MEASURED]` in earlier revisions of these
-documents, and that tag was retired because it made them look alike. A claim
-that cannot state its population is not yet a measurement.
+The count separates four stations across two bands from a single 79-second clip.
+A claim that cannot state its population is not a measurement.
 
 An **absence** — "no station has ever done X" — carries the same burden from the
 other side, and additionally needs the sensitivity it was measured at. A zero

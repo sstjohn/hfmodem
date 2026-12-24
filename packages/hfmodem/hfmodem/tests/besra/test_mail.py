@@ -102,6 +102,8 @@ class _WiredModem:
     feeds the RMS, whose answer comes back through the observer as delivered
     ARQ payload — the same seam the radio uses."""
 
+    burst = False
+
     def __init__(self, rms):
         self.rms = rms
         self.obs = None
@@ -123,6 +125,9 @@ class _WiredModem:
 
     def transmit(self, blob):
         self._deliver(self.rms.feed(blob))
+
+    def purge_buffer(self):
+        pass
 
     def _deliver(self, reply):
         if reply:

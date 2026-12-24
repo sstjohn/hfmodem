@@ -78,8 +78,4 @@ class SelcallHost(AleHost):
             line = f"SENT {c.kind.upper()} TO {c.to}"
         else:
             line = f"{ev.kind.replace('_', ' ')} {c.kind.upper() if c else ''} {ev.text}".strip()
-        self.log.append(line)
-        with self._lock:
-            conn = self._conn
-        if conn is not None:
-            conn.send_later(line.encode("ascii", "replace") + b"\r\n")
+        self._tell(line)

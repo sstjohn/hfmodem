@@ -30,11 +30,13 @@ import math
 import re
 from pathlib import Path
 import signal
+import sys
 import threading
 import time
 
 from creance.monitor import OURS, TRACKER, aggregate, default_specs
 from creance.monitor.activity import CONFIRMED, Detection
+from creance.monitor.switches import Switches
 from hfhost.audio import FS, SAMPLE_WIDTH, AudioError, AudioSource, KiwiSource
 from hfmodem.core import wav
 import numpy as np
@@ -397,9 +399,9 @@ class Recorder:
 class Channel:
     """Every ten seconds of audio, what `core.busy` makes of the last eight."""
 
-    def __init__(self, lines, dial, every_s=CHANNEL_EVERY_S, *, classify=True):
+    def __init__(self, lines, dial, every_s=CHANNEL_EVERY_S, *, classify=True, switches=None):
         from hfmodem.core import busy
-        self.busy, self.lines, self.dial = busy, lines, dial
+        self.busy, self.lines, self.dial, self.switches = busy, lines, dial, switches
         self.every = int(every_s * FS)
         self.keep = int(busy.WINDOW_S * FS)
         self.frames, self.held, self.due = deque(), 0, self.every
@@ -437,6 +439,8 @@ class Channel:
             said += '   DEAF'
         elif fault is not None and self.muted(a, loud, quiet):
             said += '   MUTED'
+        if self.switches and len(self.switches.known) > 1:
+            said += f'   {self.switches.status()}'
         return said
 
     def muted(self, a, loud, quiet):
@@ -602,6 +606,21 @@ class Tapped(AudioSource):
         self.inner.close()
 
 
+def switching(switches, heard, changes):
+    """Typed lines switch decoders while the capture runs on: `p4 only`,
+    `p3 off`, `vara` to flip it, `all`, Enter for the state. Each change is kept
+    with where in the audio it fell."""
+    for line in sys.stdin:
+        before = switches.on
+        try:
+            said = switches.command(line)
+        except ValueError as error:
+            said = str(error)
+        if switches.on != before:
+            changes.append(dict(audio_s=round(heard(), 2), on=sorted(switches.on)))
+        print(f'# {said}', flush=True)
+
+
 def run_directory(args, source):
     if args.arm:
         return Path(source.directory) / 'monitor-runs' / f'monitor-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}'
@@ -658,7 +677,7 @@ def report(args):
             hint = f'  --mode {setting[1]} (default)' if setting and setting[1] else ''
             if name == 'stanag':
                 hint = "  --mode '4285 1200L' (default); choose another standard explicitly"
-            print(f'tools/console {name} monitor{hint}')
+            print(f'hfmodem console {name} monitor{hint}')
         print('Aliases: ' + ', '.join(f'{a}={n}' for a, n in monitor_modes.ALIASES.items()))
         return 0
     chosen = getattr(args, 'monitor_mode', None)
@@ -690,6 +709,7 @@ def report(args):
             # past any whole-band acquisition.
             args.dispatch = 'both'
     capability.monitor(args)
+    switches = Switches(mode for spec in specs for mode in spec.modes)
     if chosen:
         for spec in specs:
             why = spec.unavailable()
@@ -735,7 +755,7 @@ def report(args):
         ours = Ours(source, lines, events) if args.arm else None
         dial = (Cat(dial_hz, descriptor) if described['kind'] == 'rig' and args.dial is None
                 else (lambda: dial_hz))
-        taps = [Channel(lines, dial, classify=not chosen)]
+        taps = [Channel(lines, dial, classify=not chosen, switches=switches)]
         recorder = None
         if live:
             recorder = Recorder(directory, writer=attached_writer, clock_id=attached_events.record['clock_id'], resolved=resolved)
@@ -777,16 +797,24 @@ def report(args):
 
         with stopping() as (stop, caught):
             tapped = Tapped(source, taps, stop, args.minutes and args.minutes * 60)
+            changes = []
+            if switches.known and sys.stdin is not None and sys.stdin.isatty():
+                print(f'# decoders {" ".join(m.upper() for m in switches.known)}: type MODE on|off|only, '
+                      'MODE to flip it, all, or Enter for the state', flush=True)
+                threading.Thread(target=switching, args=(switches, lambda: tapped.heard_s, changes),
+                                 name='monitor-switches', daemon=True).start()
             completed = False
             try:
                 aggregate.run(tapped, specs,
                               live=live, stop=stop,
                               summary_every_s=float('inf'), out=io.StringIO(), sinks=[sink],
-                              dispatch=args.dispatch, cap=args.cap)
+                              dispatch=args.dispatch, cap=args.cap, switches=switches)
                 completed = True
             finally:
                 for row in lines.pchat.station_rows(tapped.heard_s):
                     lines.say(tapped.heard_s, clock(tapped.heard_s, time.time()), 'station', row, True)
+                if changes:
+                    provenance['decoder_switches'] = changes
                 if against:
                     for row in against.lines():
                         print(row, flush=True)

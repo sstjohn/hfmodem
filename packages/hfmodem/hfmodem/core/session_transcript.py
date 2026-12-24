@@ -60,11 +60,12 @@ class SessionTranscript:
         stdout, stderr = sys.stdout, sys.stderr
         previous = os.environ.get(ENVIRONMENT)
         os.environ[ENVIRONMENT] = str(path)
-        sys.stdout, sys.stderr = _Tee(stdout, self), _Tee(stderr, self)
+        out, err = _Tee(stdout, self), _Tee(stderr, self)
+        sys.stdout, sys.stderr = out, err
         try:
             yield
         finally:
-            sys.stdout, sys.stderr = stdout, stderr
+            sys.stdout, sys.stderr = out.stream, err.stream
             if previous is None:
                 os.environ.pop(ENVIRONMENT, None)
             else:
@@ -79,15 +80,36 @@ class _Tee:
     def write(self, text):
         if not getattr(self.transcript._local, 'screen', False):
             self.transcript.write(text)
-        return self.stream.write(text)
+        try:
+            return self.stream.write(text)
+        except BrokenPipeError:
+            self.stream = _ClosedDisplay(self.stream)
+            return len(text)
 
     def flush(self):
         self.transcript.flush()
-        self.stream.flush()
+        try:
+            self.stream.flush()
+        except BrokenPipeError:
+            self.stream = _ClosedDisplay(self.stream)
 
     def writelines(self, lines):
         for line in lines:
             self.write(line)
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+class _ClosedDisplay:
+    def __init__(self, stream):
+        self.stream = stream
+
+    def write(self, text):
+        return len(text)
+
+    def flush(self):
+        pass
 
     def __getattr__(self, name):
         return getattr(self.stream, name)

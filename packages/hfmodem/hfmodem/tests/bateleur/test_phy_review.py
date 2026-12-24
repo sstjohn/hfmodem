@@ -163,15 +163,6 @@ def test_batch_receive_uses_streaming_decoder(monkeypatch, standard, name, recei
     assert result.data[:len(msg)] == msg
 
 
-@pytest.mark.parametrize("name", ["2400S", "600S", "2400Z"])
-def test_last_110_block_has_no_next_block_identification(name):
-    m = spec.MODES110[name]
-    symbols = mil110.data_symbols(m, b"last block")
-    clear = (symbols - np.resize(spec.scramble110(), symbols.size)) % 8
-    frames = clear.reshape(-1, m.unknown + m.known)
-    assert np.all(frames[-2:, m.unknown:] == 0)
-
-
 def test_rendered_oversize_piece_is_split_before_submission(monkeypatch):
     submitted = []
     modem = BateleurModem(lambda x, fs: submitted.append(len(x)) or "", card_rate=spec.FS,

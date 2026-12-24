@@ -383,7 +383,7 @@ compression `[code]` `Packed6.c`, `StationId.c`:
 - An 8‑character field is split into two 4‑character halves; each half → **3 bytes**
   (4 chars × 6 bits = 24 bits) `[code]` `Packed6.c:106‑107`. `COMP_SIZE = 6`
   `[code]` `ARDOPC.h:379`.
-- **Alphabet:** ASCII 32 (space) … 63 (underscore) stored verbatim as value−32;
+- **Alphabet:** ASCII 32 (space) … 95 (underscore) stored as value−32;
   lowercase a–z folded to uppercase; anything else → space (value 0). 6 bits per
   character `[code]` `Packed6.c:26‑44`.
 - Packing is big‑endian within each 3‑byte group (first char occupies the most

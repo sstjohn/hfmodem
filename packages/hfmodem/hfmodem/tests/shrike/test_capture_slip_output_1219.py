@@ -19,7 +19,6 @@ in the session recording, stood about 384 samples earlier in the capture after
 the first event and about 165 after the second; our keys belong where the
 output's stamps put them.
 """
-import numpy as np
 
 from hfmodem.shrike import arq, onair
 from hfmodem.tests.shrike.test_capture_drop_1209 import LEAD, callback

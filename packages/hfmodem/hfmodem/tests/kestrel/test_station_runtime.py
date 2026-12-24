@@ -369,6 +369,7 @@ def test_synthetic_incoming_call_is_decoded_and_answered_by_same_owner():
 
 
 def test_receive_fault_retires_originals_and_reports_the_failed_attempt():
+    from hfmodem.core.audio import AudioError
     st, sent = station()
     link = KestrelLink(st)
     modem, observer = open_modem(link)
@@ -376,7 +377,9 @@ def test_receive_fault_retires_originals_and_reports_the_failed_attempt():
         modem.transmit(b'not confirmed')
         modem.connect('W9SSJ', 'K7ABC')
         wait_for(lambda: sent)
-        link.runtime.transport.fault.set()
+        def alive():
+            raise AudioError('the audio stream is no longer active')
+        st.audio.alive = alive
         # The disconnect notice follows retirement in the same poll iteration.
         wait_for(lambda: observer.closes == 1)
         assert modem.discarded_total == 13
@@ -403,7 +406,130 @@ def test_station_host_factory_is_the_link_owner_factory():
     assert modem.discarded_total == 15 and modem.confirmed_total == 0
 
 
-def test_station_capture_queue_overflow_fails_explicitly():
+TICK = 2400       # what one station tick drains from the lane
+
+
+def _ticks(st, link, n):
+    """The card runs on for `n` station ticks and the station drains each."""
+    for _ in range(n):
+        at = st.audio.samples
+        st.audio.samples += TICK
+        _push(link, at, TICK)
+        link.poll()
+
+
+def _reader(link):
+    heard, missed = [], []
+    hs = SimpleNamespace(on_rx_stream=lambda samples, *, sample_start, backlog:
+                             heard.append((sample_start, len(samples), backlog)),
+                         rx_gap=lambda at: None, rx_missed=missed.append,
+                         _reset_stream=lambda: None, retuned=lambda **kw: None,
+                         role='initiator', state=A.VaraState.CONNECTING,
+                         io=SimpleNamespace(report_ptt=lambda on: None))
+    link.runtime.transport.hs = hs
+    return hs, heard, missed
+
+
+def test_a_key_over_a_deep_backlog_leaves_the_link_listening_from_its_end():
+    st, sent = station()
+    link = KestrelLink(st)
+    transport = link.runtime.transport
+    submit = st.arbiter.submit
+    def key(req):
+        end = submit(req)
+        st.audio.samples -= len(req.audio)
+        _ticks(st, link, len(req.audio) // TICK)
+        return end
+    st.arbiter.submit = key
+    try:
+        hs, heard, missed = _reader(link)
+        _ticks(st, link, 100)
+        transport.tx_metadata(bandwidth_hz=500)
+        transport.tx(np.zeros(40 * TICK, np.float32))
+        assert transport.tx_went_out() and not transport.fault.is_set()
+        end = st.audio.samples
+        _ticks(st, link, 4)
+        transport.next_rx_burst(.01, hs=hs)
+        assert heard[0][0] == end + 4800 and not missed
+        assert sum(n for _, n, _ in heard) == 4 * TICK - 4800
+    finally:
+        link.stop()
+
+
+def test_a_full_receive_queue_resumes_at_the_newest_audio_and_credits_the_rest():
+    st, sent = station()
+    link = KestrelLink(st)
+    transport = link.runtime.transport
+    try:
+        hs, heard, missed = _reader(link)
+        _ticks(st, link, 1)
+        transport.next_rx_burst(.01, hs=hs)
+        assert heard == [(0, TICK, 0)]
+        _ticks(st, link, 140)
+        assert transport.fault.is_set()
+        # What it would answer is older than the queue: nothing keys until it has caught up.
+        transport.tx_metadata(bandwidth_hz=500)
+        transport.tx(np.zeros(TICK, np.float32))
+        assert not transport.tx_went_out() and not sent
+        newest = st.audio.samples
+        transport.next_rx_burst(.01, hs=hs)
+        assert missed == [newest - TICK] and len(heard) == 1
+        _ticks(st, link, 1)
+        transport.next_rx_burst(.01, hs=hs)
+        assert heard[1:] == [(newest, TICK, 0)]
+        assert [m for m in transport.messages if 'overflow' in m] == [
+            f'warning: VARA receive queue overflow: {newest - TICK} samples (7.00 s) unread; '
+            'receive continues']
+        transport.tx(np.zeros(TICK, np.float32))
+        assert transport.tx_went_out() and len(sent) == 1
+    finally:
+        link.stop()
+
+
+def test_a_call_reads_its_answer_after_the_receiver_fell_behind(monkeypatch):
+    st, sent = station()
+    link = KestrelLink(st)
+    transport = link.runtime.transport
+    stalled, release = threading.Event(), threading.Event()
+    read = A.VaraStationHandshake.on_rx_stream
+    def slow(self, *args, **kwargs):
+        if len(sent) == 1 and not release.is_set():
+            stalled.set()
+            release.wait(20)
+        return read(self, *args, **kwargs)
+    monkeypatch.setattr(A.VaraStationHandshake, 'on_rx_stream', slow)
+    kinds, note = [], transport.tx_metadata
+    def record(**details):
+        kinds.append(details['packet_kind'])
+        note(**details)
+    transport.tx_metadata = record
+    modem, observer = open_modem(link)
+    try:
+        modem.connect('W9SSJ', 'K7ABC')
+        wait_for(lambda: sent)
+        wait_for(lambda: not link._transmitting)
+        _ticks(st, link, 4)
+        wait_for(stalled.is_set)
+        _ticks(st, link, 140)
+        assert transport.fault.is_set()
+        release.set()
+        wait_for(lambda: any('overflow' in m for m in transport.messages))
+        assert modem.station.state == A.VaraState.CONNECTING and link.active
+        assert not observer.closes and not observer.warnings
+        answer = np.concatenate([np.zeros(24000), M.synth_burst('K7ABC', F.connect_response('500')),
+                                 np.zeros(48000)]).astype(np.float32)
+        at = st.audio.samples
+        st.audio.samples += len(answer)
+        transport.feed(at, answer)
+        wait_for(lambda: len(sent) > 1)
+        assert kinds[1:] == ['link-setup']
+        assert link.runtime.failure is None and not observer.closes
+    finally:
+        release.set()
+        link.stop()
+
+
+def test_station_capture_queue_is_bounded():
     st, _ = station()
     link = KestrelLink(st)
     transport = StationTransport(link)

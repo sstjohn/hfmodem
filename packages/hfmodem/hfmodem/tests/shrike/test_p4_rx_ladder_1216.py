@@ -148,10 +148,9 @@ def test_recorded_normal_longs_share_the_cache_gated_receiver_policy(cls, enable
 
 
 @pytest.mark.parametrize('ack', [None, 'T27'])
-def test_iab_silent_sl10_goes_three_per_form_and_held_t27_keeps_its_form(ack):
-    # Class B, FAILDOWN: three is policy;
-    # k0029 / row 11 supplies same-counter descent, not a silence count.
-    # Row 7's S2 67.460 T27 keeps its form.
+def test_iab_silent_or_held_t27_sl10_keeps_its_form(ack):
+    # Rows 7/34: silence or a held T27 keys the long again in its form
+    # (S2 67.460 T27); only Z27 lowers it.
     # IAB Q supplies exact bytes; descent above SL4 has no stock tape.
     obs = staged_long(87.9485, 10)
     turn, queue = machine(data='long', normal_long=True,
@@ -168,15 +167,12 @@ def test_iab_silent_sl10_goes_three_per_form_and_held_t27_keeps_its_form(ack):
     first = turn.keyed()
     assert (first.status, first.payload) == (obs.frame.status.byte, obs.frame.data)
     turn.peer_emitted(n(87.673125))
-    for copy in range(1, 30 if ack is None else 13):
+    for copy in range(1, 13):
         turn._repeat(silent=ack is None, heard=ack)
         following = turn.keyed()
-        level = max(1, 10 - copy//3) if ack is None else 10
         assert (following.kind, following.level, following.status, following.payload) == (
-            Kind.CHIRP if level == 1 else Kind.LONG,
-            None if level == 1 else level, first.status,
-            first.payload[:22 if level == 1 else LONG_BYTES[level]])
-        assert following.repeat is (ack is not None or copy % 3 != 0 or level == 1 and copy > 27)
+            Kind.LONG, 10, first.status, first.payload)
+        assert following.repeat
         assert following.stream_sample == first.stream_sample+n(copy*3.75)
         assert queue.tx_acked_bytes == 0
         assert turn.close_context is None

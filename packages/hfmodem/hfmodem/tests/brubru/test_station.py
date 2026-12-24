@@ -15,6 +15,7 @@ from hfmodem.ax25.frame import ui_frame
 from hfmodem.ax25.kiss import Parser, encode
 from hfmodem.brubru import tx
 from hfmodem.brubru.host.server import KissServer
+from hfmodem.core import audio_io
 from hfmodem.core.audio import Block, BurstInvalidated, StationAudio
 from hfmodem.core.config import Recording, Station as StationSettings
 from hfmodem.core.operations import LeaseTimeout, OperationGate, ResourceClosed
@@ -23,6 +24,17 @@ from hfmodem.core.tx_events import read_line
 from hfmodem.station.arbiter import LIVE, RequestState, TxArbiter, TxRequest
 from hfmodem.station.link import LINKS, RprLink
 from hfmodem.tests.brubru.test_host import Socket
+
+
+def _stamps(adc, dac=None):
+    return SimpleNamespace(inputBufferAdcTime=adc, currentTime=adc,
+                           outputBufferDacTime=adc if dac is None else dac)
+
+
+def _block(audio, n, frames, dac_ahead=0):
+    """One block of a card that calls Python, its first frame at capture index n."""
+    audio._callback(np.zeros((frames, 1), np.float32), np.zeros((frames, 1), np.float32), frames,
+                    _stamps(n / 48000, (n + dac_ahead) / 48000), None)
 
 
 class Audio(StationAudio):
@@ -38,8 +50,7 @@ class Audio(StationAudio):
     def step(self):
         out = np.zeros((self.blocksize, 1), np.float32)
         n0 = self.samples
-        self._fill(out, self.blocksize, n0)
-        self.samples += self.blocksize
+        self._callback(np.zeros_like(out), out, self.blocksize, _stamps(n0 / 48000), None)
         self.output.append(out[:, 0].copy())
         if self.on_output is not None:
             self.on_output(n0, out[:, 0].copy())
@@ -223,7 +234,7 @@ def test_timestamp_loss_is_published_without_overflow():
     for timestamp in (1.0, 1 + 256 / 48000 + 0.1):
         timing = SimpleNamespace(currentTime=timestamp, inputBufferAdcTime=timestamp,
                                  outputBufferDacTime=timestamp)
-        audio._body(np.zeros((256, 1)), np.zeros((256, 1)), 256, timing, None)
+        audio._callback(np.zeros((256, 1)), np.zeros((256, 1)), 256, timing, None)
     assert audio.lost > 0 and audio.overflows == 0
     assert st.link.lane.faults[-1].cause == 'timestamp loss'
     assert not st.link.access.eligible(st.link.lane.fault_serial)
@@ -367,10 +378,9 @@ def test_ptt_to_first_card_sample_includes_keying_delay(limiter, key_delay, monk
     assert not rig.keyed
 
 
-def test_reservation_rejects_before_publication_even_with_callback_contending():
+def test_reservation_rejects_before_publication_and_never_holds_the_card():
     audio = Audio()
-    comparing, release, callback_started = threading.Event(), threading.Event(), threading.Event()
-    emitted = []
+    comparing, release = threading.Event(), threading.Event()
     errors = []
     class Deadline:
         def __lt__(self, end):
@@ -382,24 +392,21 @@ def test_reservation_rejects_before_publication_even_with_callback_contending():
             audio.reserve_burst(np.ones(4800), 0, Deadline())
         except BurstInvalidated as exc:
             errors.append(exc)
-    def callback():
-        callback_started.set()
-        out = np.empty((256, 1))
-        audio._fill(out, 256, 768)
-        emitted.extend(out[:, 0])
     reservation = threading.Thread(target=reserve)
     reservation.start()
     assert comparing.wait(10)
-    worker = threading.Thread(target=callback)
-    worker.start()
-    assert callback_started.wait(10)
-    time.sleep(0.01)
-    assert not emitted
-    release.set()
-    reservation.join(10)
-    worker.join(10)
+    try:
+        # The card's callback, while the reservation is being judged.
+        for n0 in range(0, 1536, 256):
+            out = np.ones((256, 1), np.float32)
+            audio_io.feed(audio._io, n0, np.zeros((256, 1), np.float32), out, _stamps(n0 / 48000),
+                          None, time.monotonic())
+            assert not out.any()
+    finally:
+        release.set()
+        reservation.join(10)
     assert len(errors) == 1 and errors[0].displacement == 768
-    assert audio._burst is None and not any(emitted)
+    assert audio._burst is None
 
 
 def test_displaced_burst_ends_committed_error_without_output():
@@ -578,7 +585,7 @@ def test_callback_health_covers_lead_body_and_playback_tail(monkeypatch, stop):
     audio = StationAudio(input_device=None, output_device="fake-output", blocksize=256)
     audio.lat = 4800
     audio._stream = SimpleNamespace(active=True, latency=(0.01, 0.01))
-    audio._callback_at = 0
+    audio._started_at = 0
     audio.sample_now = lambda: round(clock[0] * 48000)
     monkeypatch.setattr(module.time, 'monotonic', lambda: clock[0])
     at, length = 9600, 4800
@@ -591,9 +598,7 @@ def test_callback_health_covers_lead_body_and_playback_tail(monkeypatch, stop):
             stopped = ((stop == 'lead') or (stop == 'body' and n >= 5500) or
                        (stop == 'tail' and audio._consumed == length))
             if not stopped:
-                audio._fill(np.zeros((256, 1)), 256, n)
-                audio.samples = n + 256
-                audio._dac = ((n + audio.loop_lat) / 48000, n)
+                _block(audio, n, 256, audio.loop_lat)
             next_callback[0] += 256 / 48000
     monkeypatch.setattr(module.time, 'sleep', sleep)
     if stop is None:
@@ -909,11 +914,13 @@ def test_dcd_holds_through_actual_frame_fades(duration, depth):
     assert [list(d.frames) for _, d in got] == [frames]
 
 
-def test_completion_rechecks_callback_health_after_playback_wait():
+def test_completion_rechecks_callback_health_after_playback_wait(monkeypatch):
+    import hfmodem.core.audio as module
     audio = Audio()
     at = audio.reserve_burst(np.ones(256), 1000, 10000)
     audio.wait_until(at + 256)
-    audio._callback_at -= 1
+    later = time.monotonic() + 1
+    monkeypatch.setattr(module.time, 'monotonic', lambda: later)
     with pytest.raises(BurstInvalidated, match='callbacks stopped'):
         audio.finish_burst()
     audio.cancel_burst()
@@ -1045,9 +1052,7 @@ def test_callback_health_with_three_ms_rms_delivery_jitter(monkeypatch, stall):
         while next_delivery[0][1] <= clock[0]:
             index, when = next_delivery[0]
             if not stall or when < 0.3:
-                audio._fill(np.zeros((128, 1), np.float32), 128, index * 128)
-                audio.samples = (index + 1) * 128
-                audio._dac = ((index * 128 + audio.loop_lat) / 48000, index * 128)
+                _block(audio, index * 128, 128, audio.loop_lat)
             next_delivery[0] = next(pending)
     monkeypatch.setattr(module.time, 'sleep', sleep)
     for _ in range(50):
@@ -1069,7 +1074,7 @@ def test_callback_allowance_tracks_reported_output_latency(monkeypatch, latency)
 
     audio = StationAudio(input_device=None, output_device="fake-output", blocksize=128)
     audio._stream = SimpleNamespace(active=True, latency=(0.001, latency))
-    audio._callback_at = 0
+    audio._started_at = 0
     timeout = latency + audio.blocksize / module.CARD_RATE_HZ + module.CALLBACK_JITTER_ALLOWANCE_S
     monkeypatch.setattr(module.time, 'monotonic', lambda: timeout - 0.001)
     audio.check_callbacks()

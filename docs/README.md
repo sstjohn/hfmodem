@@ -3,8 +3,7 @@
 # Documentation
 
 Operator guides, protocol references and recorded results. hfmodem is the
-first open-source PACTOR-3 modem. VARA chat and supervised
-voice/CW contacts are included in 0.4.0.
+first open-source PACTOR-3 modem.
 
 Project contact: [hfmodem@ssj.lol](mailto:hfmodem@ssj.lol).
 
@@ -12,12 +11,14 @@ Project contact: [hfmodem@ssj.lol](mailto:hfmodem@ssj.lol).
 
 | Mode | Release status | Implementation | Guide |
 |---|---|---|---|
-| PACTOR | Beta (1, 3 and 4); experimental (2) | shrike | [PACTOR guide](viz/pactor-explained.html), [PACTOR-4 protocol and PRNG](viz/pactor4-explained.html), [PACTOR-4 limits](STATUS.md#pactor-4) |
+| PACTOR | Beta (1, 3 and 4); experimental (2) | shrike | [PACTOR guide](viz/pactor-explained.html), [PACTOR-4 protocol and PRNG](viz/pactor4-explained.html), [PACTOR-4 status](STATUS.md#pactor-4) |
 | VARA | Beta | kestrel | [VARA](viz/vara-explained.html) |
-| ARDOP | Beta | besra | [ARDOP](viz/ardop-explained.html) |
+| ARDOP | Beta; experimental (Burst) | besra | [ARDOP](viz/ardop-explained.html), [Burst](protocols/ardop/22-BURST.md) |
 | Robust Packet | Experimental | brubru | [Illustrated guide](viz/robust-packet-explained.html), [waveform](protocols/robust-packet/waveform.md), [framing](protocols/robust-packet/framing.md), [link boundary](implementation/robust-packet/link.md), [station](implementation/robust-packet/station.md) |
-| RTTY, SITOR-B and NAVTEX | Experimental | lanner | [Illustrated text-mode guide](viz/rtty-explained.html), [implementation limits](implementation/sitor/README.md) |
-| MIL-STD-188-110, STANAG waveforms, 2G ALE and HF selcall | Experimental | bateleur | [Illustrated STANAG and military-waveform guide](viz/stanag-explained.html), [host interfaces](implementation/bateleur/README.md), [ALE and selcall console](console-hflink.md) |
+| RTTY, SITOR-B and NAVTEX | Experimental | lanner | [Illustrated text-mode guide](viz/rtty-explained.html), [implementation](implementation/sitor/README.md) |
+| MIL-STD-188-110, STANAG waveforms, 2G ALE and HF selcall | Alpha | bateleur | [Illustrated STANAG and military-waveform guide](viz/stanag-explained.html), [host interfaces](implementation/bateleur/README.md), [ALE and selcall console](console-hflink.md) |
+| Maritime DSC | Experimental | bateleur | [Calls and distress alerts](protocols/bateleur/DSC.md) |
+| WWV and WWVH time signals | Experimental | melierax | [Time signals](clock.md) |
 | sabir | Experimental | sabir | [Experimental mode](viz/sabir-explained.html) |
 | Voice and CW | Experimental | macagua, merlin | [Supervised contacts](CONSOLE.md#voice-and-cw) |
 
@@ -35,7 +36,7 @@ for an FTDX10 or FT-891 on macOS or Linux.
 |---|---|
 | PACTOR-3 mail and campaigns | [P3 operation](pactor3-operation.md) |
 | PACTOR-4 mail | [Opening](pactor4-entry.md), [mail operation](pactor4-mail-experiment.md) |
-| Robust PACTOR connect | [Setup and limits](pactor-robust.md) |
+| Robust PACTOR connect | [Setup](pactor-robust.md) |
 | Receive-only PACTOR unproto | [PACTOR chat monitor](pactor-unproto.md), [RUP](rup-rx.md) |
 | Console setup, operator data and logbook | [Operator guide](CONSOLE.md) |
 | Station setup and operation | [Station setup](STATION.md), [service and ownership](README-station.md) |
@@ -44,6 +45,8 @@ for an FTDX10 or FT-891 on macOS or Linux.
 | Supervised voice and CW | [Contact commands](CONSOLE.md#voice-and-cw) |
 | VARA transmit calibration | [Calibration](CONSOLE.md#vara-transmit-calibration) |
 | Single-mode receive monitoring | [Console monitor](console-monitor.md) |
+| Mode announcements, sent and read | [RSID](rsid.md) |
+| Setting the clock from WWV, and sending a time signal | [Time signals](clock.md) |
 | Automatic ALE, calls and native text; selcall and paging | [HFLINK console](console-hflink.md) |
 | Application and modem hosts | [Host compatibility](HOST-COMPATIBILITY.md) |
 | Station files | [Configuration](CONFIG.md) |

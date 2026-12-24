@@ -85,21 +85,19 @@ def test_rows34_36_unread_long_cannot_inherit_the_refused_announcement_word(chec
     assert len(delivered) == int(checked) and queue.tx_acked_bytes == 0
 
 
-def test_row23_exhausted_empty_chirp_keeps_the_captured_long_raster_until_silence_ends_it():
+def test_row23_an_empty_turn_keeps_its_offer_on_the_short_raster_until_silence_ends_it():
     from hfmodem.tests.shrike.test_p4_k4msu_40_1210_1728 import replay, keys
 
     probe = replay()
-    # Class B / rows 18/26 (k0003 1488.061), coordinator audit 4:
-    # empty recovery first offers NORMAL, then three copies per form at
-    # the same counter. Its direct LONG-to-chirp recut adds no short onset.
-    # The old 89.440/100.690 phase assumed an immediate empty chirp.
-    before, = [e for e in keys(probe) if abs(e['at'] - n(89.435375)) < n(.002)]
-    after, = [e for e in keys(probe) if abs(e['at'] - n(100.685375)) < n(.002)]
+    # Class B / rows 18/26 (k0003 1488.061): an empty turn repeats its
+    # NORMAL offer and never walks down to a long or chirp.
+    before, = [e for e in keys(probe) if abs(e['at'] - n(90.685)) < n(.002)]
+    after, = [e for e in keys(probe) if abs(e['at'] - n(100.685)) < n(.002)]
     # Row 23 policy, no stock exhaustion tape: empty fill adds no close.
-    assert (before['kind'], before['status'], before.get('payload', '')) == (Kind.CHIRP, 0x41, '')
-    assert (after['kind'], after['status'], after.get('payload', '')) == (Kind.CHIRP, 0x41, '')
-    assert after['at'] - before['at'] == n(3 * 3.75)
-    assert probe.reason == 'session ceiling'
+    assert (before['kind'], before['status'], before.get('payload', '')) == (Kind.NORMAL, 0x41, '')
+    assert (after['kind'], after['status'], after.get('payload', '')) == (Kind.NORMAL, 0x41, '')
+    assert after['at'] - before['at'] == n(8 * 1.25)
+    assert probe.reason == 'no decode in 16 cycles'
 
 
 def test_rule1_expired_word_cannot_displace_the_recorded_current_answer_slot():
@@ -107,8 +105,10 @@ def test_rule1_expired_word_cannot_displace_the_recorded_current_answer_slot():
 
     probe = flown('ws8eoc-40-1212-1901', 46, Station())
     keys = [e for e in probe.link_events if e['event'] == 'Keyed']
-    current, = [e for e in keys if abs(e['at'] - n(44.987042)) < n(.002)]
-    assert (current['kind'], current['word']) == (Kind.WORD, 'V27')
+    # Row 28: the counter repeated at 40.962 owns 41.887, and our data body
+    # answers it there. On air that body went at 43.137 and drew X27 at 44.062.
+    current, = [e for e in keys if abs(e['at'] - n(40.962 + .925)) < n(.002)]
+    assert (current['kind'], current['word'], current['status']) == (Kind.BODY, None, 0)
     assert not [e for e in probe.link_events if e['event'] == 'Refused' and e['reason'] == 'deadline']
     # Rules 1/3, WS8EOC 19:01Z: c1 keeps V27 at 19.438-25.688;
     # the distinct c2 at 26.013 owns X27 in its immediate answer slot.

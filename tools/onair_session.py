@@ -34,8 +34,8 @@ unintended carrier apiece — while the line read low instantly, eight of eight.
 The callsign goes out once, in Morse, by :mod:`hfmodem.core.cwid`, at the end of the
 session and nowhere else — nothing in a connect attempt names this station, since
 the connect-request burst is keyed to the *called* gateway's callsign and our own
-call rides the link-setup, which only goes out after a gateway answers. It used to
-be sent after every attempt, which is Morse in the middle of a run of connect
+call rides the link-setup, which only goes out after a gateway answers. Sent
+after every attempt it would be Morse in the middle of a run of connect
 requests and, on a session that connected, Morse inside somebody's ARQ link: a
 transmission out of turn that corrupts the exchange for the peer. So it is sent at
 the end of a communication, it is not sent at all while a link is still open, and
@@ -553,15 +553,14 @@ def run_attempt(cmd: list[str], window: float, cat: Cat,
 
     The parent drops PTT afterwards whatever happened, because it cannot know
     where in an over the child stopped — and because a `TimeoutExpired` escaping
-    from here used to end the session with a traceback while the transmitter was
+    from here would end the session with a traceback while the transmitter is
     still on the air. Its stderr is merged into its stdout: the caller reads one
     stream, and a child traceback is diagnosis rather than a captured string
     nobody looks at.
 
     Everything it says goes to ``transcript`` as it says it, because the session
     prints only the last ten lines and the rest — every burst logged, every
-    preamble locked, every score that did not quite reach — used to be dropped on
-    the floor. Line by line rather than at the end, so a Ctrl-C mid-attempt still
+    preamble locked, every score that did not quite reach — is wanted too. Line by line rather than at the end, so a Ctrl-C mid-attempt still
     leaves the file behind: the interrupt path exits from inside this call.
     """
     global _child

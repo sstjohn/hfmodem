@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-include native/build_backend.py native/build_support.py
+include native/build_backend.py native/build_support.py native/c2_tables.py
 include native/targets.toml
 include native/Cargo.toml native/Cargo.lock
 include native/adapter/Cargo.toml
@@ -10,3 +10,4 @@ recursive-include native/engine/src *.rs
 include native/p4long/Cargo.toml native/p4long/Cargo.lock
 recursive-include native/p4long/src *.rs
 include native/tablefit/Cargo.toml native/tablefit/Cargo.lock native/tablefit/src/lib.rs
+include hfmodem/shrike/assets/c2-*.swaps.z

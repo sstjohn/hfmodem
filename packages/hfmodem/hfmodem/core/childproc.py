@@ -34,7 +34,10 @@ def lower_priority(increment):
         from . import winproc
         winproc.lower_thread_priority()
         return
-    os.nice(increment)
+    # nice() stops at 19, and macOS runs processes at 20: from there it asks for a
+    # higher priority and is refused.
+    if os.getpriority(os.PRIO_PROCESS, 0) < 19:
+        os.nice(increment)
     # Linux nice is per thread: carry it to any thread an import already started.
     if os.path.isdir('/proc/self/task'):
         nice = os.getpriority(os.PRIO_PROCESS, 0)

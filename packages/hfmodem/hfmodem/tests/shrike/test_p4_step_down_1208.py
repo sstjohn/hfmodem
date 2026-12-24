@@ -176,7 +176,7 @@ def test_a_refused_sf8_long_goes_again_as_an_sl3_long_at_its_counter_with_no_sho
     assert after.payload == TEXT[LONG_BYTES[3]:2 * LONG_BYTES[3]]
 
 
-def unanswered(text):
+def seg0029(text, reply):
     m, a = machine(data='long')
     a.on_host_data(text)
     # Class B / CUTCOUNT: seed the taped SL3 c2/0x42 field directly;
@@ -184,50 +184,45 @@ def unanswered(text):
     m._first_data, m.counter = False, 2
     m._data(round(921.869*FS))
     sl3 = m.keyed()
-    return m, sl3, [sl3] + [silent(m) for _ in range(8)]
+    return m, sl3, [sl3] + [reply(m) for _ in range(6)]
 
 
-def test_a_long_nobody_answers_goes_three_in_each_form_and_then_as_chirps():
+def test_a_long_refused_goes_twice_in_each_form_and_then_as_chirps():
     """Camp seg-0029 921.869-944.400: 35 bytes as an SL3 long twice, an SL2
-    long twice and the first 22 of them as a chirp three times, all c2 and
-    3.72-3.79 s apart, with no short between and nothing heard in answer."""
-    m, sl3, keys = unanswered(CAMP)
-    # Class B, FAILDOWN, row 11/rule 4:
-    # k0029's two-copy observation did not establish a silence timer.
-    counter = sl3.status & 3
-    assert counter == 2
+    long twice and the first 22 of them as a chirp, all c2 and 3.72-3.79 s
+    apart, with no short between. Z27 to each first copy holds its form and
+    Z27 to the second lowers it (rule 4, S3 1.850-4.350)."""
+    m, sl3, keys = seg0029(CAMP, lambda m: answer(m, 'Z27'))
+    assert sl3.status & 3 == 2
     assert [(k.kind, k.level) for k in keys] == (
-        [(Kind.LONG, 3)] * 3 + [(Kind.LONG, 2)] * 3 + [(Kind.CHIRP, None)] * 3)
-    assert [k.status & 3 for k in keys] == [counter] * 9
-    assert [b.stream_sample - a.stream_sample for a, b in zip(keys, keys[1:])] == [round(3.75 * FS)] * 8
+        [(Kind.LONG, 3)] * 2 + [(Kind.LONG, 2)] * 2 + [(Kind.CHIRP, None)] * 3)
+    assert [k.status & 3 for k in keys] == [2] * 7
+    assert [b.stream_sample - a.stream_sample for a, b in zip(keys, keys[1:])] == [round(3.75 * FS)] * 6
     # Class B, CRC-valid camp fields at 921.869/929.369/936.900:
     # a truncated offer loses 0x40 and never acquires the chirp default 0x60.
-    assert [k.status for k in keys] == [0x42] * 6 + [0x02] * 3
-    assert [k.payload for k in keys] == [CAMP] * 6 + [CAMP[:22]] * 3
-    assert [k.repeat for k in keys] == [False, True, True] * 3
+    assert [k.status for k in keys] == [0x42] * 4 + [0x02] * 3
+    assert [k.payload for k in keys] == [CAMP] * 4 + [CAMP[:22]] * 3
     assert m.close_context is None and m.outbox.inflight == CAMP[:22]
 
 
-def test_the_chirps_behind_an_unanswered_long_carry_the_tapes_status():
-    # CUTCOUNT resolves the old strict xfail: the prefix of a 0x42 offer
-    # is not final, and retains c2/ordinary status as at seg-0029 936.900.
-    m, sl3, keys = unanswered(CAMP)
-    assert sl3.status == 0x42 and keys[6].status == 0x02
+def test_a_long_nobody_answers_keeps_its_form():
+    # Rows 7/34: with no Z27 a long goes again in its form. Camp seg-0029
+    # heard no answer to its SL3/SL2 copies; this tree lowers a long only
+    # on Z27, never on a copy count.
+    m, sl3, keys = seg0029(CAMP, silent)
+    assert all((k.kind, k.level, k.status, k.payload) == (Kind.LONG, 3, 0x42, CAMP)
+               for k in keys)
+    assert m.close_context is None
 
 
 def test_a_long_answered_with_another_word_is_not_stepped_down_by_it():
     """A word that is not the acknowledgement asks for the long again
-    (w0913: U27 between two bit-identical SL3 longs)."""
+    (w0913: U27 between two bit-identical SL3 longs; row 7, 18/18)."""
     m, a, _ = sending(data='long')
     sl3 = long(m, 3, 0)
-    # Class B, FAILDOWN, rows 7/11:
-    # two repeats retain w0913's form; a third unchanged U27 spends it.
-    for _ in range(2):
+    for _ in range(6):
         again = answer(m, 'U27')
         assert (again.level, again.payload, again.repeat) == (3, sl3.payload, True)
-    lower = answer(m, 'U27')
-    assert (lower.kind, lower.level, lower.status, lower.payload, lower.repeat) == (
-        Kind.LONG, 2, sl3.status, sl3.payload[:40], False)
 
 
 def test_an_unanswered_v13_walks_to_v49_v53_and_chirps():
@@ -291,18 +286,15 @@ def test_the_form_below_is_rendered_before_it_is_asked_for(level):
                                  refused.chirp_slot, refused.level) in reachable
 
 
-def test_the_chirp_below_an_sl2_long_is_rendered_before_silence_asks_for_it():
+def test_the_chirp_below_an_sl2_long_is_rendered_before_z27_asks_for_it():
     m, a = machine(data='long', long_level=2)
     a.on_host_data(TEXT[:35])
     m.start(0)
     m.keyed()
     long(m, 2, 0)
-    silent(m)
-    # Class B, FAILDOWN, row 11/k0029:
-    # the lower waveform is owed after the third copy, not the second.
-    assert silent(m).level == 2
+    assert answer(m, 'Z27').level == 2
     reachable = p4waveforms.reachable_keys(m)
-    chirp = silent(m)
+    chirp = answer(m, 'Z27')
     assert chirp.kind == Kind.CHIRP
     assert p4waveforms.cache_key(chirp.kind, chirp.word, chirp.value, chirp.header, chirp.payload,
                                  chirp.status, chirp.repeat, chirp.chirp_slot) in reachable

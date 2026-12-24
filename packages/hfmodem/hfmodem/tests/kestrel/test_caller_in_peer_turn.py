@@ -386,7 +386,8 @@ def test_a_turn_request_behind_an_intermediate_over_still_retains_the_turn():
 
 
 
-def _missed_hand_back(monkeypatch):
+def _missed_hand_back(monkeypatch, *, received=b"<QSYR>",
+                      outgoing=(b"de W9SSJ <R-17> <S:VB>",)):
     """AC0AE 2026-12-12 16:26: our frame 1 answered its over, our text queued
     behind it, and its empty hand-back went unread. Its turn-requests every
     5.6 s were each "retained" against a turn that was still its own, and the
@@ -400,12 +401,13 @@ def _missed_hand_back(monkeypatch):
     hs._expect_level, hs._lv_owed = 6, True
     hs._key(False)
     hs._lead = TX.VB6Rnd(VF.lead_state(hs.caller, True, "500"))
-    body = phy.vara_body(b"<QSYR>", hs.caller, body_len=phy.body_size("500", 6), level=6)
+    body = phy.vara_body(received, hs.caller, body_len=phy.body_size("500", 6), level=6)
     over = VA.OF.data_over_tx(body, level=phy.level_key("500", 6), bw="500",
                               lead=TX.VB6Rnd(VF.lead_state(hs.caller, True, "500")))
     _feed(hs, np.r_[np.zeros(MK.FS // 2), over, np.zeros(MK.FS // 2)])
-    assert io.host == [b"<QSYR>"] and len(io.sent) == 1, io.msgs
-    hs.send(b"de W9SSJ <R-17> <S:VB>")
+    assert io.host == [received] and len(io.sent) == 1, io.msgs
+    for payload in outgoing:
+        hs.send(payload)
     assert hs.turn == VA._TURN_PEER and hs._txq
     return hs, io
 
@@ -423,6 +425,31 @@ def test_a_turn_request_with_the_turn_still_the_peers_keys_our_queued_over(monke
     assert len(io.sent[sent]) >= VA._DATA_OVER_MIN, "the first keying was not our DATA over"
     assert hs.turn == VA._TURN_OURS and hs._tx_pending is not None and not hs._txq
     assert not any("answering again for over" in m for m in io.msgs), io.msgs
+
+
+def test_ac0ae_request_keys_all_47_queued_bytes_in_its_turnaround(monkeypatch):
+    """AC0AE arm:144–159, host:100–113: QSYR, three writes, then 1078/1.
+
+    The hand-back is absent here; its faded recording has its own receive pin.
+    The tape diverges at this DATA output, before any peer DATA acknowledgment.
+    """
+    outgoing = (b"22 de W9SSJ <R-17> <S:VB>", b"12 <LOC:EN63BC>", b"5 <BLR>")
+    hs, io = _missed_hand_back(monkeypatch, received=b"6 <QSYR>", outgoing=outgoing)
+    assert hs.payload_ledger.pending == 47 and len(hs._txq) == 2
+    assert hs._tx_pending is None and len(io.sent) == 1
+    ask = MK.synth_burst(hs.caller, VF.for_bw(VF.SESSION_TURN_REQUEST_RESPONDER, "500"))
+    request_end = _Clock.t + 4.5 + len(ask) / MK.FS
+    _peer_asks(hs)
+    assert len(io.sent) == 2 and len(io.sent[-1]) >= VA._DATA_OVER_MIN, io.msgs
+    assert 0 <= io.at[-1] - request_end <= .15, io.msgs
+    assert hs.turn == VA._TURN_OURS and hs._tx_pending is not None and not hs._txq
+    body, _, level = hs._tx_pending
+    assert level == 6 and phy.vara_payload(body) == b"".join(outgoing)
+    assert hs.payload_ledger.pending == 47
+    assert io.host == [b"6 <QSYR>"]
+    assert hs._answer_owed is None and not hs._hand_back_due
+    assert hs.state is VA.VaraState.CONNECTED
+    assert not any("answering again for over" in msg or "tx NAK" in msg for msg in io.msgs)
 
 
 def test_a_missed_hand_back_with_a_close_pending_closes_instead(monkeypatch):

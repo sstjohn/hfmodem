@@ -869,7 +869,7 @@ def test_refusal_is_head_reply_and_does_not_poison():
 # The fake wire replies after 150ms; unkey must beat that real deadline.
 @PTY
 @pytest.mark.wall_clock
-def test_panic_does_not_consume_earlier_tx_reply(timed_out):
+def test_panic_unkeys_and_does_not_take_an_earlier_tx_reply_for_its_own(timed_out):
     with yaesu(replies={'TX;': None}) as (driver, fake):
         thread, result = background(lambda: driver.exchange('TX;', 'TX', timeout=0.04 if timed_out else 1))
         fake.wait_for('TX;')
@@ -881,8 +881,23 @@ def test_panic_does_not_consume_earlier_tx_reply(timed_out):
         assert time.monotonic() - started < 0.15
         join(thread)
         assert isinstance(result[0], RigError)
-        assert 'TX0;' not in fake.log
+        fake.wait_for('TX0;')
+        assert fake.log.count('TX;') == 1
         assert driver.source == 'poisoned'
+
+
+@PTY
+@pytest.mark.parametrize('timed_out', [False, True])
+def test_the_emergency_unkey_goes_out_over_an_unanswered_dial_read(timed_out):
+    with yaesu(replies={'FA;': None}) as (driver, fake):
+        thread, result = background(driver.freq)
+        fake.wait_for('FA;')
+        if timed_out:
+            join(thread)
+        assert driver.emergency_unkey() is None
+        fake.wait_for('TX0;')
+        join(thread)
+        assert isinstance(result[0], RigError)
 
 
 @PTY
@@ -1093,13 +1108,31 @@ def test_get_conf_hangup_cannot_destroy_persistent_connection(monkeypatch):
         assert driver.freq() == 7100000
 
 
+def test_the_emergency_unkey_asks_rigctld_for_nothing_before_the_unkey(monkeypatch):
+    """A daemon busy with a read it cannot finish answers nobody else."""
+    with rigctld() as (driver, fake):
+        fake.ptt, answer, answering = True, fake._reply, threading.Event()
+
+        def held(line):
+            reply = answer(line)
+            answering.wait(10)
+            return reply
+        monkeypatch.setattr(fake, '_reply', held)
+        fake.log.clear()
+        try:
+            assert driver.emergency_unkey() is None
+            assert fake.log[0] == '+T 0' and fake.ptt is False
+        finally:
+            answering.set()
+
+
 def test_old_daemon_cache_refusal_is_not_evidence():
     with rigctld(no_cache=True) as (driver, fake):
         assert not driver.cache_free
         assert driver.freq() == 7100000
         fake.ptt = True
         assert driver.emergency_unkey() is None
-        assert fake.log[-2:] == ['+\\set_cache 0', '+T 0']
+        assert fake.log[-2:] == ['+T 0', '+\\set_cache 0']
         assert fake.ptt is False
 
 
@@ -1110,13 +1143,13 @@ def test_emergency_unkey_always_sends_t0_but_requires_cache_evidence(monkeypatch
     sock.__exit__ = Mock(return_value=False)
     reply = (b'set_cache: 0\nRPRT 0\n' if cache_accepted else
              b'set_cache: 0\nRPRT -1\n')
-    sock.recv.side_effect = [reply, b'set_ptt: 0\nRPRT 0\n',
+    sock.recv.side_effect = [b'set_ptt: 0\nRPRT 0\n', reply,
                              b'get_ptt:\nPTT: 0\nRPRT 0\n']
     driver = RigctldCat()
     monkeypatch.setattr(driver, '_connect', lambda deadline: sock)
     assert driver.emergency_unkey() is (False if cache_accepted else None)
     sent = [call.args[0] for call in sock.sendall.call_args_list]
-    assert sent[:2] == [b'+\\set_cache 0\n', b'+T 0\n']
+    assert sent[:2] == [b'+T 0\n', b'+\\set_cache 0\n']
     assert sent[2:] == ([b'+t\n'] if cache_accepted else [])
     assert driver.poisoned
 

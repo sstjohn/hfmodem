@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from hfmodem.kestrel.arq import phy
+from hfmodem.kestrel.tx.varahf2300_tx import VB6Rnd
 from hfmodem.kestrel.vara import vara_arq as VA
 from .test_resend_ladders_1020 import (
     clock as clock, render as render, receiver, rx_nak, sender, tx_nak,
@@ -113,6 +114,58 @@ def test_clean_lower_retry_is_read(bw, start, level):
     assert hs._rx_read[0] == level
     assert hs._rx_resend is None
     assert not hs._lower_retry(level)
+
+
+@pytest.mark.parametrize('bw,levels', [
+    ('2300', (10, 9, 7)), ('2300', (15, 13, 12)), ('2750', (13, 11, 10)),
+])
+def test_a_pair_read_by_half_is_taken_from_the_lower_resends(bw, levels):
+    """Each NAK lowers the sender, whichever burst carries it."""
+    hs, io = receiver(bw, levels[0])
+    hs._rx_climb = (0, levels[0])
+    size = phy.body_size(bw, phy.level_key(bw, levels[0]))
+    head = phy.vara_body(b'a' * (size - 1), hs.caller, body_len=size, tail=0x99)
+    keyed = [levels[0]]
+    for _ in range(2):
+        hs._rx_read = (keyed[-1], None)
+        naks = len(io.sent)
+        assert hs._accept_data_over(np.zeros(0), [head, None], False,
+            (hs._peer_run_500, hs._peer_paired_500, hs._peer_over_state))
+        assert len(io.sent) == naks + 1 and io.host == [], io.msgs
+        keyed.append(hs._expect_level)
+    assert tuple(keyed) == levels
+    body = _body(hs, keyed[-1], b'the resend')
+    hs._level_read = phy.LevelRead(keyed[-1], (body,), None, 1)
+    assert hs._answer_data_over(np.zeros(0))
+    assert b''.join(io.host) == b'the resend', io.msgs
+    assert hs._rx_resend is None
+
+
+@pytest.mark.parametrize('missed', [1, 2, 3])
+@pytest.mark.parametrize('bw,start', [('2300', 4), ('2300', 7), ('2300', 10), ('2300', 16),
+                                      ('2750', 17)])
+def test_a_sender_that_missed_our_naks_is_read_where_it_was(bw, start, missed):
+    """The resend of a half-read pair comes at the level the pair had."""
+    hs, io = receiver(bw, start)
+    hs._rx_climb = (start - 4, start)
+    key = phy.level_key(bw, start)
+    size = phy.body_size(bw, key)
+    head = phy.vara_body(b'a' * (size - 1), hs.caller, body_len=size, tail=0x99)
+    for _ in range(missed):
+        hs._rx_read = (start, None)
+        assert hs._accept_data_over(np.zeros(0), [head, None], False,
+            (hs._peer_run_500, hs._peer_paired_500, hs._peer_over_state))
+    assert io.host == [] and hs._expect_level < start
+    audio = np.pad(VA.OF.data_over_tx(_body(hs, start, b'the resend'), bw=bw, level=key, lead=VB6Rnd(7)), 4800)
+    if start > 4:
+        assert hs._lv_armed
+        audio = np.pad(audio, (0, hs._expected_window_samples() - len(audio)))
+        audio += np.random.default_rng(1).normal(size=len(audio)) * np.std(audio) * .02
+        hs._read_expected_level(audio)
+    else:
+        assert hs._answer_data_over(audio)
+    assert b''.join(io.host) == b'the resend', io.msgs
+    assert hs._rx_resend is None
 
 
 @pytest.mark.parametrize('bw,start,level,frames,located,high_speed', [

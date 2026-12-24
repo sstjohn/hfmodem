@@ -38,10 +38,11 @@ def clock(monkeypatch):
 
 class IO(A.VaraIO):
     def __init__(self):
-        self.sent, self.logs = [], []
+        self.sent, self.at, self.logs = [], [], []
 
     def tx(self, samples):
         self.sent.append(np.asarray(samples, float))
+        self.at.append(Clock.t)
         Clock.t += len(samples) / M.FS
 
     def log(self, msg):
@@ -84,3 +85,37 @@ def test_each_break_behind_our_f20_is_granted_the_turn():
     answers = io.sent[3:]
     assert len(answers) == 2, io.logs[-6:]
     assert all(np.array_equal(b, drained) for b in answers), io.logs[-6:]
+
+
+def test_the_remaining_recorded_requests_repeat_the_low_record_traffic_grant():
+    """N4WFF arm:957–1029: eight more 1078/1 requests after the clip's two.
+
+    Fits to the receive recording retain its sample clock and capture gap.
+    No peer DATA follows these requests on the tape, so none is acknowledged.
+    """
+    hs, io = call()
+    starts = (30442732, 30658188, 31004012, 31284524, 31630732,
+              31976428, 32322508, 32537728)
+    origin = Clock.t - starts[0] / M.FS
+    request = M.synth_burst('W9SSJ', F.for_bw(F.SESSION_TURN_REQUEST_RESPONDER, '500'))
+    want = F.handshake_tones('N4WFF', F.for_bw(F.SESSION_DRAINED, '500'))
+    assert hs._rec500 == 0 and hs._tx_pending is None
+    for start in starts:
+        Clock.t = origin + start / M.FS
+        request_end = Clock.t + len(request) / M.FS
+        sent = len(io.sent)
+        x = np.r_[request, np.zeros(int(.15 * M.FS))]
+        for at in range(0, len(x), BLOCK):
+            block = x[at:at + BLOCK]
+            Clock.t += len(block) / M.FS
+            hs.on_rx_stream(block)
+        assert len(io.sent) == sent + 1, io.logs[-6:]
+        assert len(io.sent[-1]) == 65568
+        assert M.demod_tones(io.sent[-1], len(want), M.band_for('500')) == want
+        assert 0 <= io.at[-1] - request_end <= .15, io.logs[-6:]
+        assert hs.turn == A._TURN_PEER and hs._tx_pending is None
+        assert hs.payload_ledger.pending == 0
+        assert hs.state is A.VaraState.CONNECTED
+
+    hs.send(b'8 73<DISC>')
+    assert hs.payload_ledger.pending == 10 and hs._tx_pending is None

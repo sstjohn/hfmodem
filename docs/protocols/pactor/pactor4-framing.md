@@ -53,7 +53,7 @@ evidence. Existing empty-field fill remains an explicitly inherited assumption.
 ## Status handling
 
 The layout is `E / S1 S0 / M2 M1 M0 / C1 C0`. Bits 5–6 are one enumeration:
-0 normal, 1 CLOSE (0x20), 2 CHANGEOVER (0x40), 3 speed-up (unobserved).
+0 normal, 1 CLOSE (0x20), 2 CHANGEOVER (0x40), 3 speed-up (0xe2/0xe3).
 The close and changeover names follow CRC-valid N9VC session bodies (0926);
 these are an enumeration, not P3 independent control bits.
 `Status` represents the enumeration explicitly. An extended-status bit is
@@ -67,10 +67,9 @@ removes the three bytes while preserving the raw frame, and logs the prefix.
 Other extensions remain refused; their field meanings and general grammar
 remain unknown.
 
-The production receiver, turn machine and host implement experimental entry,
-robust controls, connected ARQ and host delivery. Coverage remains partial.
-See [P4 operation](../../pactor4-mail-experiment.md) for timing risks, failed
-turns and changes that are not yet flown.
+The production receiver, turn machine and host implement entry,
+robust controls, connected ARQ and host delivery.
+See [P4 operation](../../pactor4-mail-experiment.md).
 
 ## Located normal-short reception
 
@@ -141,7 +140,8 @@ acceptance or a complete mail session.
 symbols, one phase reference and 64 datablock symbols at 1800 chips/s.
 The six-bit value uses a 64-bit Walsh block. `p4robustlongtx` renders
 SL2/3 SF16 and SL4 SF8 data. `p4waveforms` supplies the timed waveform adapter.
-These are implemented transmit paths; the one delivered P4 message went out as chirp packets.
+These are implemented transmit paths; delivered P4 mail has gone out as chirp
+packets and as longs at SL2, SL3 and SL4.
 
 ### The datablock is a [64,6,32] Walsh code
 
@@ -185,46 +185,47 @@ Body and none use no ladder; chirp uses v13/v49/v53. Long uses v49 at SL2,
 v13/v60 at SL3 (default), or v8/v59 at SL4, selected by `--p4-long-level`.
 `--p4-ladder-values V[,V...]` overrides those values. A rung is taken by any
 word different from the last one heard, and U27 takes every rung that announces
-a long.
+a long. A changed U27 also takes a chirp or long whose status has neither more
+bytes nor an offer of the turn; a repeated U27 does not.
 
 After the initial body c0, LONG counters continue at c1. `--p4-spug queued`
-sets S=11 while more bytes remain (`first` and `off` are alternatives); the
-final LONG uses S=10 and its accepted answer hands the turn to the peer.
-Later host output waits for another turn. LONG retries retain the field,
-status, counter and level and use the shared RQ header. Seven repeats or two
-Z27 refusals restart the ladder once, then close with unacknowledged bytes
-requeued. `--p4-iss-u27 repeat|ack` defaults to repeat. Body and chirp retain
+sets S=11 while more bytes remain (`off` is the alternative); the final LONG uses
+S=10 and its accepted answer hands the turn to the peer. Later host output waits
+for another turn. LONG retries retain the field, status, counter and level and use
+the shared RQ header. A repeated word, or none, keys the same LONG again, for
+up to 30 copies; a Z27 to a repeat steps its bytes down to the next form, as far as
+the chirp. `--p4-iss-u27 repeat|ack` defaults to repeat. Body and chirp retain
 their existing status and handback policies.
 
-`--p4-hold-cycles` defaults to 6 and `--p4-link-timeout` to 600 seconds.
+`--p4-hold-cycles` defaults to 6 (16 with the console's `--p4-mail`);
+`--p4-link-timeout` is unset, so only loss of the peer ends the link.
 The mail client supplies outbound payloads through `--mail-send`.
 The normal radio admission and late-key checks remain authoritative.
 
 These are experimental link policies. Recorded decoding and simulated-peer
 traces establish offline behavior; device-loopback timing and the staged
-gateway experiments are required before an interoperability claim. The placed
-chirp receiver is separately opt-in and is not enabled by the link driver.
+gateway experiments are required before an interoperability claim. The link
+driver always enables the placed chirp receiver.
 
 ### Higher LONG ladder (December 15, 2026)
 
 `--p4-speed-ladder` / `--no-p4-speed-ladder` defaults on in both the console
 and modem parsers. Once at SL5, an accepted T27 advances exactly one published
-level through SL10 only when that level's C2 permutation is cached; a cold
-cache caps the ladder at SL5. Prewarm offline with
-`python -m hfmodem.shrike.p4c2generated` and verify with `--check` before a
-session. Turning it off keeps SL5. The existing `--p4-normal-long`
+level through SL10 only when that level's C2 permutation is available. Released
+wheels carry all five; a source install without them stops at SL5 until
+[they are generated](pactor4-c2-derivation.md#fast-runtime-representation). Turning it off keeps SL5. The existing `--p4-normal-long`
 option still controls entry from SL4 or a normal short to SL5. An unchanged
 T27 retains the existing repeat semantics: it does not commit bytes or climb.
 Rejected/missing answers retain unacknowledged bytes; stepping down uses the
 preceding published level. The shared override header does not itself prove an
-acknowledgement. Higher-level negotiation and peer acceptance remain unverified.
+acknowledgement. SCS gateways have asked for these steps and taken longs up to SL8;
+SL9 and SL10 are tested on synthetic audio.
 
-The implementation follows the operator-supplied specification.
 H03 at sample 2,028,703 of the named
 48-kHz recording decodes as SL6: 514 idle bytes (`1e`), status `40`, X-25
 `ef36`. It supports the SL6 body and override header, not profile root 14.
 The regression derives placement and carrier from training. Synthetic checks
 cover all six codecs at high and low symbol SNR, full audio round trips, exact
 field lengths and bits, generated bijections and every specified proposal count.
-No new on-air evidence establishes SL7–10, the unpublished profile, or the
+On-air evidence does not yet cover SL9, SL10, the unpublished profile, or the
 separate 140-active-chip header family.

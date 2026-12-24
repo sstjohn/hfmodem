@@ -13,7 +13,6 @@ from functools import cache
 import subprocess
 
 import numpy as np
-import pytest
 
 from hfmodem.shrike import arq, p3acquire, p3frame, p3rx, rx, spec
 from hfmodem.shrike.ptc import PtcHost

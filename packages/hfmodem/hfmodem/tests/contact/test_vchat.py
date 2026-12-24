@@ -9,6 +9,7 @@ import tempfile
 import pytest
 
 from hfmodem.contact import vchat as v
+from hfmodem.kestrel.host.protocol import VERSION_STRING
 from hfmodem.tests.evidence import RECORD, require_input
 
 SESSIONS = RECORD / 'operator-data' / 'working' / 'vara-chat' / 'sessions'
@@ -66,8 +67,14 @@ class Host:
 
     def respond(self, data):
         command = data.decode().rstrip('\r')
-        response = self.replies.get(command, ['CLEANTXBUFFER BUFFEREMPTY']
-                                    if command == 'CLEANTXBUFFER' else ['OK'])
+        defaults = {'VERSION': ['VERSION 4.9.0'],
+                    'CLEANTXBUFFER': ['CLEANTXBUFFER BUFFEREMPTY']}
+        if self.replies.get('VERSION') == [VERSION_STRING]:
+            defaults['CANCELFRAME'] = ['FRAME CANCELLED']
+        supported = command.split()[0] in (
+            'LISTEN', 'PUBLIC', 'CWID', 'COMPRESSION', 'MYCALL', 'BW500', 'BW2300',
+            'BW2750', 'CHAT', 'CQFRAME', 'CONNECT', 'DISCONNECT', 'ABORT')
+        response = self.replies.get(command, defaults.get(command, ['OK'] if supported else ['WRONG']))
         if callable(response):
             response = response()
         self.lines(*response)
@@ -205,13 +212,17 @@ def test_cq_rejection_or_noop_is_not_transmission(reply, reason):
         host.client.finish(host.client.cq_steps('CQFRAME W9SSJ 500', timeout=.5))
 
 
-def test_cq_dropped_on_a_busy_channel_is_sent_again_once_it_clears():
+@pytest.mark.parametrize('version', ['VERSION 4.9.0', VERSION_STRING])
+def test_cq_dropped_on_a_busy_channel_is_sent_again_once_it_clears(version):
     # 20261023T032225838464Z: OK while BUSY ON, then BUSY OFF 1.8 s later and no key.
     keyed = ['OK', 'PENDING', 'PTT ON', 'PTT OFF', 'CANCELPENDING']
     replies = iter([['OK', 'BUSY OFF'], keyed])
-    host = Host(replies={'CQFRAME W9SSJ-1 500': lambda: next(replies)})
+    host = Host(replies={'VERSION': [version], 'CQFRAME W9SSJ-1 500': lambda: next(replies)})
+    host.client.initialize('W9SSJ')
+    host.command.sent.clear()
     host.client.finish(host.client.cq_steps('CQFRAME W9SSJ-1 500'))
-    assert host.sent == ['CQFRAME W9SSJ-1 500'] * 2
+    assert host.sent == (['CQFRAME W9SSJ-1 500', 'CANCELFRAME', 'CQFRAME W9SSJ-1 500']
+                         if version == VERSION_STRING else ['CQFRAME W9SSJ-1 500'] * 2)
     assert host.now >= v.CLEAR_S
     assert not host.client.ptt
     assert [e for e in host.events if e.kind == 'held'] == [v.Event('held', 'CQ')]
@@ -246,12 +257,17 @@ def test_a_cq_dropped_as_busy_is_not_sent_into_the_20_m_flicker():
     assert [e for e in host.events if e.kind == 'held'] == [v.Event('held', 'CQ')]
 
 
-def test_a_cq_dropped_as_busy_goes_once_the_host_reports_clear_long_enough():
-    host = Host(replies={'CQFRAME W9SSJ-3 500': lambda: ['OK'] if len(host.sent) == 1 else CQ_DONE})
+@pytest.mark.parametrize('version', ['VERSION 4.9.0', VERSION_STRING])
+def test_a_cq_dropped_as_busy_goes_once_the_host_reports_clear_long_enough(version):
+    host = Host(replies={'VERSION': [version],
+                         'CQFRAME W9SSJ-3 500': lambda: ['OK'] if len(host.sent) == 1 else CQ_DONE})
+    host.client.initialize('W9SSJ')
+    host.command.sent.clear()
     host.client.busy = True
     scripted(host, [(1, 'BUSY OFF'), (3, 'BUSY ON'), (4, 'BUSY OFF')])
     host.client.finish(host.client.cq_steps('CQFRAME W9SSJ-3 500'))
-    assert host.sent == ['CQFRAME W9SSJ-3 500'] * 2
+    assert host.sent == (['CQFRAME W9SSJ-3 500', 'CANCELFRAME', 'CQFRAME W9SSJ-3 500']
+                         if version == VERSION_STRING else ['CQFRAME W9SSJ-3 500'] * 2)
     assert 4 + v.CLEAR_S <= host.now < 4 + v.CLEAR_S + 1
 
 
@@ -259,7 +275,7 @@ def test_initialization_leaves_the_host_not_listening_and_reporting_cqs():
     host = Host(replies={'VERSION': ['VERSION test-host']})
     host.client.initialize('w9ssj')
     assert host.sent == ['LISTEN OFF', 'PUBLIC ON', 'CWID OFF', 'COMPRESSION TEXT',
-                         'MYCALL W9SSJ', 'BW500', 'VERSION', 'CHAT ON', 'LISTEN OFF']
+                         'CHAT ON', 'LISTEN OFF', 'MYCALL W9SSJ', 'BW500', 'VERSION']
     host.lines('CQFRAME N9TEST-15 500')
     host.client.poll()
     assert host.events[-1] == v.Event('host', 'CQFRAME N9TEST-15 500')
@@ -272,7 +288,7 @@ def test_initialization_leaves_the_host_not_listening_and_reporting_cqs():
 def test_initialization_sets_the_session_bandwidth(bw):
     host = Host(replies={'VERSION': ['VERSION test-host']})
     host.client.initialize('w9ssj', bw)
-    assert host.sent[5] == f'BW{bw}' and host.client.bandwidth == bw
+    assert f'BW{bw}' in host.sent and host.client.bandwidth == bw
 
 
 def test_initialization_refuses_a_width_vchat_does_not_use():
@@ -542,7 +558,7 @@ class Desk:
 
     def __init__(self, bw=500, mailbox=None, kiss=False, loc=None, mycall=None, session_options=None,
                  **replies):
-        self.host = Host(replies={'VERSION': ['VERSION test-host'],
+        self.host = Host(replies={'VERSION': ['VERSION 4.9.0'],
                                   'DISCONNECT': ['OK', 'DISCONNECTED'], **replies}, kiss=kiss)
         self.host.data.respond = lambda data: self.host.lines('BUFFER 0')
         self.host.client.initialize(mycall or self.host.client.mycall, bw)
@@ -881,7 +897,7 @@ def test_errors_are_said_and_a_failed_call_returns_to_monitoring():
     desk.do('/bogus')
     desk.do('/heard')
     assert desk.legacy_said[1:] == ['error: nothing heard yet',
-                             'commands: ' + ', '.join(v.Session.COMMANDS) + '; anything else is sent when linked',
+                             'No command /bogus. /help lists them.',
                              'nothing heard yet']
     desk.do('/call K7QB')
     desk.tick()
@@ -890,6 +906,20 @@ def test_errors_are_said_and_a_failed_call_returns_to_monitoring():
     assert desk.kinds('error') == [dict(kind='error', text='nothing heard yet'),
                                    dict(kind='error', text='Connection attempt ended without a link')]
     assert [record['state'] for record in desk.kinds('state')][-3:] == ['connecting', 'failed', 'monitoring']
+
+
+def test_a_call_our_own_capture_ended_says_so_and_the_next_does_not():
+    fault = 'VARA link ended by a capture fault (VARA station capture ended: no callbacks)'
+    desk = Desk(**{'CONNECT W9SSJ K7QB': ['OK', fault, 'DISCONNECTED']})
+    desk.do('/call K7QB')
+    desk.tick()
+    said = [record['text'] for record in desk.kinds('error')]
+    assert said == ['Connection attempt ended by a local capture fault: '
+                    'VARA station capture ended: no callbacks']
+    desk.host.replies['CONNECT W9SSJ K7QB'] = ['OK', 'DISCONNECTED']
+    desk.do('/call K7QB')
+    desk.tick()
+    assert desk.kinds('error')[-1]['text'] == 'Connection attempt ended without a link'
 
 
 def test_a_tune_failure_parks_the_session_until_auto_on():
@@ -1372,6 +1402,7 @@ def test_a_beacon_waits_for_a_clear_calling_frequency_and_resends_a_busy_drop():
     wait(desk, v.BEACON_CLEAR_S + 2)
     assert desk.sent.count(BEACON) == 2 and desk.legacy_said[-1] == 'beacon sent; next in 15 min'
     assert desk.legacy_said.count('beacon held: channel busy') == 1
+    assert 'CANCELFRAME' not in desk.sent
 
 
 def test_no_beacon_while_linked_or_calling_and_it_resumes_after():
@@ -1420,7 +1451,7 @@ def test_away_greets_a_caller_keeps_receiving_until_absolute_deadline(tmp_path):
     desk = Desk(mailbox=tmp_path)
     assert desk.do('/away Gone to the shed')
     assert desk.legacy_said[-1] == ('away: a caller gets <AWAY> and "Gone to the shed", may leave VMails, and is '
-                             'closed at 5 min from connection; /back returns')
+                             'closed at 5 min from connection; /away turns auto-answer on; /back returns')
     desk.hear('SN -5.0', 'CONNECTED KB6CIO W9SSJ 500')
     assert desk.texts == ['5 <AWQ>'] and desk.tunes == []
     desk.receive('de KB6CIO <R-05>')
@@ -1493,7 +1524,7 @@ def test_vmail_send_composes_to_a_line_of_dot_and_the_peers_smr_confirms(tmp_pat
 def test_a_command_while_composing_drops_the_vmail_and_a_vmail_needs_a_link(tmp_path):
     desk = answered(mailbox=tmp_path)
     assert desk.do('/vmail send Hi') and desk.do('a line') and desk.do('/bogus')
-    assert desk.legacy_said[-2] == 'VMail dropped' and desk.legacy_said[-1].startswith('commands: ')
+    assert desk.legacy_said[-2] == 'VMail dropped' and desk.legacy_said[-1].startswith('No command ')
     assert desk.session.compose is None
     assert desk.do('.') and desk.texts[-1] == '2 .\n'
     assert desk.do('/vmail send a>b') and desk.legacy_said[-1].startswith('error: A VMail needs a one-line subject')
@@ -1655,6 +1686,7 @@ def test_a_kiss_beacon_dropped_as_busy_is_sent_again_once_clear():
     assert desk.host.kiss.sent == []
     wait(desk, v.BEACON_CLEAR_S + 2)
     assert len(desk.host.kiss.sent) == 2 and desk.legacy_said[-1] == 'beacon sent; next in 15 min'
+    assert 'CANCELFRAME' not in desk.sent
 
 
 def test_the_client_opens_the_kiss_port_only_when_given_one():
@@ -1678,7 +1710,12 @@ def test_a_beacon_status_letter_reads_as_the_services_it_announces():
 
 
 def test_the_beacon_letter_follows_the_services_we_announce():
-    assert [v.status_letter(s) for s in (None, 'V', 'VE', 'VEB', 'VEAB')] == ['A', 'A', 'C', 'K', 'O']
+    assert [v.status_letter(s) for s in (None, 'V', 'VE', 'VEB', 'VEAB', 'B')] == ['A', 'A', 'C', 'K', 'O', 'H']
+
+
+@pytest.mark.parametrize('announced,heard', [('V', '20AEN61EQWK9I'), ('VEB', '20KDM33UQKL7QR'), ('VEAB', '20OEN54FLKG9B')])
+def test_our_vara_beacon_letter_is_stocks_for_the_same_services(announced, heard):
+    assert v.status_letter(announced) == heard[2]
 
 
 # -- the closing CW ID -----------------------------------------------------------------
@@ -1805,7 +1842,7 @@ def test_queued_kiss_without_a_port_names_kestrel():
     frame = UIFrame.from_ax25(encode_ui('W9SSJ', 'ALL', b'hello'), command=1)
     with pytest.raises(v.Unsupported) as refused:
         next(host.client.queued_kiss_steps(frame))
-    assert str(refused.value) == 'the host has no KISS port; enable KISS in Kestrel'
+    assert str(refused.value) == 'the VARA host has no KISS port; for Kestrel, set kiss_port under [protocols.vara] in station.toml'
 
 
 @pytest.mark.parametrize('count', [1, 3, 9])

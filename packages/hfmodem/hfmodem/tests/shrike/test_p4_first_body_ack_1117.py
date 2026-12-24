@@ -85,18 +85,14 @@ def replay(name, monkeypatch, **options):
     return tapes.replay(name, **options)
 
 
-def assert_body_faildown(keys):
-    # Class B / row 16, B1 22:35.217 -> Z27 -> v53 -> chirp c1;
-    # coordinator FAILDOWN gives BODY three copies, not seven. These fixed
-    # gateway tapes cannot predict the peer's response past the changed cut.
-    assert [(e['kind'], e['state']) for e in keys] == (
-        [(Kind.BODY, State.ISS_DATA)] * 3
-        + [(Kind.SHORT, State.ISS_LADDER)] * 2
-        + [(Kind.CHIRP, State.ISS_DATA)])
-    bodies, shorts, chirp = keys[:3], keys[3:5], keys[5]
-    assert all((e['status'], e['payload']) == (0, REPLY.hex()) for e in bodies)
-    assert [(e['value'], e['header']) for e in shorts] == [(53, 'A'), (53, 'B')]
-    assert (chirp['status'], bytes.fromhex(chirp['payload'])) == (0x61, REPLY[:22])
+def assert_body_grants(keys):
+    # Row 14, k0003 1489.910: V27 to the body, whatever word stood before
+    # it, grants the turn. The tapes hold V27 on, which walks the shorts.
+    body, *shorts = keys
+    assert (body['kind'], body['state'], body['status'], body['payload']) == (
+        Kind.BODY, State.ISS_DATA, 0, REPLY.hex())
+    walk = [(value, header) for value in (13, 49, 53) for header in 'AB']
+    assert len(shorts) >= 5 and [(e['value'], e['header']) for e in shorts] == walk[:len(shorts)]
 
 
 def test_ws8eoc_2208_first_body_of_the_turn_goes_on_to_13_under_the_ladder_entry(monkeypatch):
@@ -115,13 +111,13 @@ def test_ws8eoc_2208_first_body_of_the_turn_goes_on_to_13_under_the_ladder_entry
     default = keyed(replay('ws8eoc-2208', monkeypatch), 101.9, 111.)
     assert (default[0]['kind'], default[0]['state'], default[0]['status']) == (
         Kind.BODY, State.IRS_BREAKIN, 0x40)
-    assert_body_faildown(default[1:])
+    assert_body_grants(default[1:])
     assert round(default[0]['at'] / FS, 3) == 101.932
 
 
 def test_k4msu_0518_first_body_after_the_v27_grant_goes_on_to_13(monkeypatch):
     default = keyed(replay('k4msu-0518', monkeypatch), 64., 72.5)
-    assert_body_faildown(default)
+    assert_body_grants(default)
     after = keyed(replay('k4msu-0518', monkeypatch, **STOCK_TURN), 64., 72.5)
     # Row 3, mon 4000.717-4008.223: unchanged V27 takes nothing;
     # v53 must key A and B before the chirp, as v13 and v49 do.

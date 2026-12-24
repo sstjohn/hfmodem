@@ -151,9 +151,7 @@ For connected P3, the robust answer precedes the P2 opening and callsign
 bridge. Both `--after-robust p2` and `p3` require peer entry 6 before P3 SL1.
 An FSK answer alone is not admission. P4 uses `p4-robust`, normally 6,9,8;
 conflicting bridge options are refused before devices open. Ordinary-call
-fallback retains P4 entry. The current admission and P4 defaults are **not yet
-flown** as of December 5, 2026. Earlier robust P3 mail does not establish P4
-mail. See [operating limits](../../pactor-robust.md).
+fallback retains P4 entry. See [robust connect](../../pactor-robust.md).
 
 A peer can hold setup without admitting a data generation. Local stop does
 not prove peer close. Retain unconfirmed bytes and wait at least three minutes

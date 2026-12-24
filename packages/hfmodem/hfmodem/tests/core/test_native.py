@@ -139,6 +139,23 @@ def test_owner_wait_returns_when_either_process_exits(exiting):
                     stream.close()
 
 
+def test_a_one_shot_late_to_exec_ends_at_its_timeout(monkeypatch, owned):
+    late = []
+
+    def helper(_verb, _config, **kwargs):
+        late.append(subprocess.Popen(command("import time; time.sleep(60)"), close_fds=True, **kwargs))
+        return late[0]
+
+    monkeypatch.setattr(native, "_helper", helper)
+    began = time.monotonic()
+    with pytest.raises((claim.ClaimError, subprocess.TimeoutExpired)):
+        native.spawn_native(command("pass"), claim_fd=owned, timeout=.5)
+    assert late[0].wait(timeout=5) < 0
+    assert time.monotonic() - began < native.OPEN_TIMEOUT_S
+    for stream in (late[0].stdin, late[0].stdout, late[0].stderr):
+        stream.close()
+
+
 @pytest.mark.wall_clock
 def test_interrupt_delivers_sigint_on_posix(owned, children):
     child = native.spawn_native(command(

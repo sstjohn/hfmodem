@@ -413,6 +413,12 @@ class TxArbiter:
             self._contact_authority = self._contact_fence = None
 
     @property
+    def contact(self):
+        """The (protocol, token) that has the station, or None; each contact's token is its own."""
+        with self._contact_lock:
+            return self._contact
+
+    @property
     def contact_protocol(self):
         with self._contact_lock:
             return self._contact[0] if self._contact else None
@@ -461,6 +467,10 @@ class TxArbiter:
                     and all(cause == (protocol, token) for cause in causes)):
                 return self._receive_boundary
             return None
+
+    def holds_contact(self, protocol, token):
+        """Whether this contact's own held retune owns the station now."""
+        return token is not None and getattr(self._flight, 'contact', None) == (protocol, token)
 
     def acquire_scan_hold(self, protocol, *, eligible):
         """Grant a retune lease only between keyings and with every lane idle.
@@ -603,11 +613,14 @@ class TxArbiter:
 
         ``paused`` and ``fence`` are lock-free observations supplied by the
         runtime and lifecycle owner. They must describe this captured session.
+        The PACTOR runtime admits its contacts unbound and so holds without an
+        ``authority``.
         """
         self._not_from_owner_poll()
         flight = None
         with self._admit, self._contact_lock:
-            if (protocol in ('vara', 'pactor', 'ardop') and token is not None and authority is not None
+            if (protocol in ('vara', 'pactor', 'ardop') and token is not None
+                    and (authority is not None or protocol == 'pactor')
                     and callable(fence) and callable(paused)
                     and self._contact == (protocol, token)
                     and ((self._contact_authority == authority and self._contact_fence is fence)
@@ -623,6 +636,7 @@ class TxArbiter:
                                         control_fence=fence)
                 self._flight = flight = _Flight(self._owner)
                 flight.runtime_hold = True
+                flight.contact = (protocol, token)
                 self._retire_receive((protocol, token))
         try:
             yield flight is not None
@@ -1275,16 +1289,23 @@ class TxArbiter:
         if self.identity is None or not (self.identity.station_owes if self._attended(None)
                                          else self.identity.due):
             return False
-        with self._contact_lock:
-            held = self._contact_authority
-        if held is not None and self._attended(held[0]):
+        def attended_contact():
+            with self._contact_lock:
+                held = self._contact_authority
+            return held is not None and self._attended(held[0])
+
+        def admit():
+            # One can begin before the errand has the transmitter, and none after.
+            if attended_contact():
+                raise Refused("an attended contact began before the identification keyed")
+        if attended_contact():
             return False
         with self._admit:
             if self._owner is not None or self._closed or (
                     self._errand is not None and self._errand.is_alive()):
                 return False
             request = TxRequest(ERRAND, -1, protocol="ident",
-                                emission=emission, at=at, settle_s=self.settle_s)
+                                emission=emission, at=at, settle_s=self.settle_s, admit=admit)
             def identify():
                 try:
                     if callable(emission):

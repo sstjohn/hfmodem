@@ -139,7 +139,7 @@ def test_console_attachment_keeps_wire_records_in_the_session_log():
     def say(text):
         screen.append(text)
     say.log_only = log.append
-    attachment = SimpleNamespace(session=desk.session, console_say=say)
+    attachment = SimpleNamespace(session=desk.session, console_say=say, answer=True)
     ConsoleAttachment._adapter(attachment, None)
     desk.host.client.send_text('de W9SSJ')
     assert screen == []

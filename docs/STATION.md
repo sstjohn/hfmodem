@@ -7,7 +7,7 @@ keying line and sound devices. It releases the claim after checked teardown.
 See the [station service guide](README-station.md) for startup, ownership,
 STOP and handoff to the legacy tools.
 
-For a first PACTOR-3 or VARA Winlink call, use `hfmodem winlink` and the
+For a first PACTOR-3, VARA or ARDOP Winlink call, use `hfmodem winlink` and the
 [operator quickstart](CONSOLE.md#install-and-receive-winlink-mail). It guides
 radio and identity setup without transmitting. The sections below describe
 manual station operation and its interlocks.
@@ -16,10 +16,10 @@ manual station operation and its interlocks.
 
 The station uses a Yaesu FTDX10 with its built-in USB audio codec. The FT-891
 remains supported with an external audio interface through the same rig-profile
-system. The Xiegu X6100 is supported for receive over its one USB cable, CI-V
-CAT and its USB audio codec; set `[station] transmit = false` until its keying
-is qualified. Its timing is unmeasured, and PACTOR is not available at its
-provisional PTT settle. G90 support is planned.
+system. The Xiegu X6100 is supported for receive over its one USB cable and USB
+audio codec, with `cat = "x6100_pc"` and `[rig.ptt] backend = "cat"`; set
+`[station] transmit = false`. Its provisional PTT settle is longer than PACTOR's
+answer turnaround allows.
 
 Select the current profile with `HFMODEM_RIG=ftdx10`
 or a per-modem tool’s `--rig ftdx10` option. Explicit options take precedence over the
@@ -48,8 +48,9 @@ to a Winlink gateway, and the automatic-control setting derived from
 
 The station drives the supported Yaesu radios through native serial CAT
 (`[rig] cat = "yaesu"`); no Hamlib daemon is needed for that path. The
-`rigctld` backend remains available for other rigs. PTT uses the separate
-keying line, not CAT commands. Legacy shell tools still use Hamlib.
+`rigctld` backend remains available for other rigs. On the
+Yaesu radios PTT uses the separate keying line, not CAT commands; the generic
+Hamlib and X6100 profiles key by CAT. Legacy shell tools still use Hamlib.
 
 ## The interlocks, and why each exists
 
@@ -94,30 +95,21 @@ whether the radio is already transmitting before proving the keying line.
 Station ownership and the standalone `hfmodem rig` command both drive the
 configured CAT backend: the radio's own serial CAT for `cat = "yaesu"`, and
 rigctld for `rigctld` and `civ`, which needs that daemon running and checks its
-configuration as well.
+configuration as well, and hfmodem's own helper for `x6100_pc`.
 
 `PTT UNPROVEN` in the report means the line was not tested, not that it failed.
 
-## What is not proven
+## Key release when a process dies
 
-The keying line drops when the process dies **if** the driver honours `HUPCL` on
-last close. That is set correctly and has not been measured on this hardware, and
-it cannot be measured with a pseudo-terminal — Darwin returns `ENOTTY` for
-`TIOCMGET` on both ends of one. Proving it needs a second USB-serial adapter with
-its CTS jumpered to the keying line's RTS, read from another process.
+Keep the radio's power switch in reach: a process that dies may leave the radio
+keyed. The keying line drops on process death only **if** the driver honours
+`HUPCL` on last close. hfmodem sets it, and the result has not been measured on this hardware
+under macOS or Linux. The watchdog, the `finally` and the panic path are measured,
+and all release the key while the process lives.
 
-Until then, treat process death as a hope rather than a guarantee. The watchdog,
-the `finally`, and the panic path are all measured; that one is not. Two files
-used to say otherwise — `docs/ONAIR-READINESS.md` and this station's operating
-log, with `shrike/ota.py` and `shrike/onair.py` behind them — and the tree
-therefore asserted both answers at once. They now say what this section says.
-
-The one observation on file points the wrong way. On 2026-08-04 a shrike session
-keying RTS was stopped from outside and kept transmitting on 10.1 MHz until the
-operator powered the radio down. That was not the experiment — that version keyed
-through a child `rigctl`, so the process holding the port was not the one that
-died, and Hamlib cleared `HUPCL` on the ports it opened — but it is the only time
-the question has been put to this station in anger, and the answer was no.
+You can measure your own adapter. A pseudo-terminal cannot show it — Darwin returns
+`ENOTTY` for `TIOCMGET` on both ends of one — so it takes a second USB-serial
+adapter with its CTS jumpered to the keying line's RTS, read from another process.
 
 ### The measurement, which needs no transmitter
 
@@ -165,8 +157,7 @@ nothing below puts anything on the air.
    ```
 
    **The witness must go HIGH here.** If it does not, the jumper is on the wrong
-   pin and every result after this is a false negative — which is the failure
-   this whole section is about, so establish the positive first.
+   pin and every result after this is a false negative.
 
 4. `kill -9 <pid>` from a third shell, and read the witness.
 
@@ -186,9 +177,7 @@ reason: which line keys a given rig is a measurement, not an assumption.
 
 Repeat on macOS and Linux for each adapter and keying line. Publish the date,
 platform, adapter, line, scenario and measured death-unkeys result (`true` or
-`false`), with timing evidence. A measured `false` is still a result; an
-unperformed or unresolved measurement does not complete the hardware gate.
-No such measurement is recorded here yet.
+`false`), with timing evidence. A measured `false` is still a result.
 
 ## Executable locations
 

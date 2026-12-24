@@ -14,7 +14,7 @@ from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as tapes
 from hfmodem.tests.shrike.test_p4_client_turn_1125 import SID, at, client, hear_body, answer
 from hfmodem.tests.shrike.test_p4_offered_turn_1128 import CAPTURES, replay
 from hfmodem.tests.shrike.test_p4_part_a_1011 import packet
-from hfmodem.tests.shrike.test_p4turn import machine
+from hfmodem.tests.shrike.test_p4turn import machine, word
 
 
 def test_ve3kpg_retake_replay_repeats_the_request_not_the_body():
@@ -231,7 +231,8 @@ def test_gateway_disconnect_retake_enters_peer_close():
 def test_peer_energy_prevents_close_silence():
     m, _ = machine(app_done=True)
     m._data(0)
-    m.keyed()
+    close = m.keyed()
+    m.observe(word('X27', close.stream_sample+at(.925), responds_to=close.stream_sample))
     for _ in range(3):
         m.silence(at(1))
         m.keyed()

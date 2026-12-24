@@ -11,6 +11,7 @@ same native owner.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 import math
@@ -42,11 +43,13 @@ _ANNOUNCEMENT = {1: 0, 2: 1, 3: 3}
 """Status bits 4-5 of the setup packet per MYLevel. Level 2 is the PTC-II
 ceiling `--pactor2-only` keys: bits45=1, 0x6A9 into P2, never P3 or P4.
 Level 3 offers both, and the callee answers with the level they share: 0x59A
-into P3, or 0x6A9 into P2 from a callee capped there (stock reference facts (12-12) §3)."""
+into P3, or 0x6A9 into P2 from a callee capped there (stock reference facts (12-12) §3).
+There is no level 4: bits45=2 (0x21) promises the PACTOR-4 opening once the callee
+acknowledges it, and this driver cannot key that opening from a PACTOR-1 call."""
 
 
 def _apply_level(host, tx):
-    level = int(host.settings['MYLEVEL'])
+    level = host.level
     host.pactor2_only = level == 2
     host.p2_grant_6a9 = level == 3
     tx.p1_status_bits45 = _ANNOUNCEMENT[level]
@@ -158,8 +161,10 @@ class StationPtcRuntime:
     """One owner, sequential fresh attachments, and fresh contact capture."""
     #: The station's PACTOR owner places Robust Connects (`C %CALL`).
     robust_calls = True
+    #: The highest level its own calls reach.
+    max_level = max(_ANNOUNCEMENT)
 
-    def __init__(self, link, *, drive_reference_mv=3000):
+    def __init__(self, link, *, drive_reference_mv=3000, answers_alone=True):
         if (isinstance(drive_reference_mv, bool)
                 or not isinstance(drive_reference_mv, (int, float))
                 or not math.isfinite(drive_reference_mv) or drive_reference_mv <= 0):
@@ -174,6 +179,8 @@ class StationPtcRuntime:
         from hfmodem.station.contact import ContactOwner
         self.contact = ContactOwner(station.arbiter, 'pactor')
         self.drive_reference_mv = drive_reference_mv
+        #: Whether the PTC answers calls while no program is attached to it.
+        self.answers_alone = answers_alone
         self._stop = threading.Event()
         self._serve = threading.Event()
         self._ready = threading.Event()
@@ -198,6 +205,10 @@ class StationPtcRuntime:
         return self._busy or (host is not None and (getattr(host._owner, 'connect_pending', False)
                     or host.unproto_job is not None
                     or host.arq.state in (State.CONNECTING, State.CONNECTED, State.DISCONNECTING)))
+
+    def moving_dial(self):
+        port = self._port
+        return nullcontext() if port is None else port.moving_dial()
 
     def start(self):
         if self._thread is not None:
@@ -284,6 +295,13 @@ class StationPtcRuntime:
         return self.link.station.arbiter.try_hold(
             scan_token=port.scan_token if port is not None else None, protocol='pactor')
 
+    def contact_hold(self):
+        """The arbiter's hold on our contact for a retune that keeps its link;
+        false until a gap between keyings."""
+        return self.link.station.arbiter.try_contact_hold(
+            'pactor', self.contact.token, authority=None,
+            fence=lambda: not self._stop.is_set(), paused=lambda: self._busy)
+
     def _other_active(self):
         owner = self.link.station.arbiter.contact_protocol
         return (owner is not None and owner != 'pactor') or any(name != 'pactor' and getattr(lane, 'active', False)
@@ -349,6 +367,8 @@ class StationPtcRuntime:
             from .onair import ANSWER_D_S
             if int(arg) * .005 + .010 > ANSWER_D_S:
                 raise ValueError('TXDelay exceeds the native call-answer turnaround')
+        if name == 'MYLEVEL' and int(arg) == 4:
+            _say(f'MYLevel 4: this station places PACTOR calls up to P{self.max_level}')
 
     def _retire_port(self):
         if self.host is not None:
@@ -405,11 +425,13 @@ class StationPtcRuntime:
         tx.validate_host_setting = self._validate_setting
         if self.host is None:
             self.host = PtcHost(tx, mycall=station.cfg.station.mycall)
+            self.host.max_level = self.max_level
             self.host.enable_owner(defer_connect=True)
             self.host._store('MYLEVEL', '3')
             self.host._store('MAXERROR', '70')
             self.host._store('MODE', '2')
             self.host.robust_callee = True
+            self._stand_alone()
         else:
             self.host.peer = tx
             tx.attach(self.host)
@@ -432,6 +454,11 @@ class StationPtcRuntime:
         from . import telemetry
         telemetry.bind(tx, tx.sessrx)
         return port
+
+    def _stand_alone(self):
+        """The program that set what we answer is gone, or has yet to attach."""
+        if not self.answers_alone:
+            self.host._store('CONTYPE', '0')
 
     def _timing_plan(self):
         """The station's transmit timing, as the standalone arm resolves it: a
@@ -702,6 +729,7 @@ class StationPtcRuntime:
                     self._retire_port()
                     endpoint.close()
                 if not self._stop.is_set():
+                    self._stand_alone()
                     self.host.reopen_owner()
                     self._new_transport(self.recovery_root)
                     if self._managed:

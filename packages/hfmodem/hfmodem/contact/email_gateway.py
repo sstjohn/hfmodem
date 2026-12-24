@@ -80,7 +80,7 @@ class EmailClient:
         elif words == ['status']:
             s.say('email: ' + (self.phase or ('composing' if self.draft else 'idle')))
         elif words[:1] in (['get'], ['receive']):
-            s.say('Email reply retrieval is not implemented; use an external reply email address')
+            s.say('Replies go to the external reply email address you give with /email send')
         else:
             s.say('usage: /email send TO_EMAIL REPLY_EMAIL SUBJECT; /email status; external replies only')
 

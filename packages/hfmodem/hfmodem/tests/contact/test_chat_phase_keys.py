@@ -20,6 +20,8 @@ CASES = (
     ('closing', {'_quitting': True}),
     (('closing', 'identification'), {'_closing': True, '_closing_dial': CALLING_HZ[20],
                                      '_closing_id_retry_at': 600.0, 'client.clock': lambda: 0.0}),
+    (('closing', 'identification held'), {'_closing': True, '_closing_dial': CALLING_HZ[20],
+                                          '_id_held': 'VARA has the contact'}),
     ('host-closed', {'client.closed': True}),
     ('settling', {'client.ptt': True, 'flow.state': BackendState.CONNECTED}),
     ('settling', {'line_state': lambda: True, 'flow.state': BackendState.RETURNED}),
@@ -53,6 +55,7 @@ def session(patch):
     s = object.__new__(Session)
     s._closing = s._quitting = s._band_fault = False
     s._closing_dial, s._closing_id_retry_at = None, 0.0
+    s._id_held = None
     s._bbs_waiting = s._opening = s._follow_tuned = False
     s.client = SimpleNamespace(closed=False, connected=False, ptt=False, pending=False, link_generation=0)
     s.mail_ack = MailAckOwner(s)

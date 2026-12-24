@@ -33,9 +33,11 @@ corresponds to a 516.3 kHz USB dial.
 
 The library includes waveform generation for RTTY and collective SITOR-B.
 The monitors only receive; `console rtty qso` is the two-way RTTY
-terminal. SITOR-A ARQ and selective Mode-B addressing are not provided. NAVTEX parsing does not certify a bulletin's operational accuracy.
+terminal.
 
 `tests/lanner/` covers the character tables, modulation/demodulation, stream
 boundaries, tone/sample offsets, noise, time diversity and bulletin assembly.
-These are local software tests. No named independent on-air Lanner result is
-claimed in [implementation evidence](../../STATUS.md#lanner-rtty-sitor-b-and-navtex).
+See [implementation evidence](../../STATUS.md#lanner-rtty-sitor-b-and-navtex).
+
+SITOR-A ARQ and selective Mode-B addressing are outside this package. Do not use
+decoded NAVTEX for navigation: parsing does not certify a bulletin's accuracy.

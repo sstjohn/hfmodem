@@ -93,13 +93,14 @@ def test_k4msu_1512_refused_lowest_form_keeps_its_source():
     assert m.outbox.inflight + bytes(m.outbox.arq._outbuf) == BLOCK[len(c0.payload):]
 
 
-def test_unanswered_close_is_still_silence_after_three_shorts():
+def test_unanswered_close_body_goes_again_then_ends_in_silence():
+    # Rows 48/49: with no X27 the close body goes again, never v37.
     m, a = machine(app_done=True)
     m._data(0)
     m.keyed()
-    for _ in range(3):
+    for _ in range(2):
         m.silence(FS)
-        assert m.keyed().value == 37
+        assert m.keyed().status == 0x20
     m.silence(FS)
     assert m.state == State.DOWN and m.reason == "close silence"
 
@@ -119,12 +120,12 @@ def test_v27_change_to_closing_body_allows_v27_to_v37():
     assert m.reason == 'close acknowledged'
 
 
-@pytest.mark.parametrize('body_answer', [None, 'V27'])
+@pytest.mark.parametrize('body_answer', ['X27', None, 'V27'])
 def test_odd_counter_ack_does_not_hold_v27_through_close(body_answer):
-    """k0003: 0x20 at 1539.207, v37 at 1540.455, V27 at 1541.383.
+    """k0003: 0x20 at 1539.207, X27, v37 at 1540.455, V27 at 1541.383.
 
-    Precede that close with an acknowledged odd-counter packet; also cover
-    a peer that answers 0x20 itself with V27.
+    Precede that close with an acknowledged odd-counter packet. Rows 48/49:
+    a close body left unanswered, or answered V27, goes again before v37.
     """
     m, a = machine(data='body', app_done=True)
     a.on_host_data(b'A'*32)
@@ -139,6 +140,10 @@ def test_odd_counter_ack_does_not_hold_v27_through_close(body_answer):
         m.observe(word(body_answer, close.stream_sample+round(.928*FS),
                        responds_to=close.stream_sample))
     m.silence(round(1540.455*FS)-m.lead)
+    if body_answer != 'X27':
+        again = m.keyed(at=round(1540.455*FS))
+        assert (again.kind, again.status) == (Kind.BODY, 0x20)
+        return
     short = m.keyed(at=round(1540.455*FS))
     assert short.kind == Kind.SHORT and short.value == 37
     m.observe(word('V27', round(1541.383*FS), responds_to=short.stream_sample))
@@ -151,17 +156,18 @@ def test_unassociated_non_v27_close_words_are_refusals(name):
     m, _ = machine(app_done=True)
     m._data(0)
     m.keyed()
-    shorts = 0
+    # Rows 48/49: an unassociated word takes nothing, so the body goes again.
+    bodies = 0
     for _ in range(10):
         at = m.last.stream_sample+round(.935*FS)
         m.observe(word(name, at, responds_to=None))
         m.silence(at+round(.256*FS))
         if m.state != State.DOWN:
-            assert m.keyed().value == 37
-            shorts += 1
+            assert m.keyed().status == 0x20
+            bodies += 1
         else:
             break
-    assert m.state == State.DOWN and shorts == 8 and m.reason == 'close refused'
+    assert m.state == State.DOWN and bodies == 7 and m.reason == 'close refused'
 
 
 def test_changed_stream_can_confirm_the_previous_v37_after_a_repeat_keyed():

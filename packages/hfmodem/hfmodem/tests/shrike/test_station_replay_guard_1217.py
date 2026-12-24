@@ -9,7 +9,7 @@ from hfmodem.core.audio import StationAudio
 from hfmodem.shrike import onair, p1rx, pactor1
 from hfmodem.shrike.arq import State
 from hfmodem.tests.shrike import test_station_runtime as station_tests
-from hfmodem.tests.shrike.test_station_runtime import running
+from hfmodem.tests.shrike.test_station_runtime import running as running
 from hfmodem.tests.shrike.test_station_io import chunk, port
 from hfmodem.tests.shrike.test_p1_irs_breakin_0929 import run_irs
 from hfmodem.tests.shrike.test_p4_link_0927 import FS, Stream, Tx

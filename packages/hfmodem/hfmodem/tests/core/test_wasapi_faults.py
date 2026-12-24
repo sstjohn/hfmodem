@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from hfmodem.core import audio
+from hfmodem.core import audio, audio_io
 from hfmodem.station.arbiter import TxArbiter
 from hfmodem.tests.core.test_arbiter import Card, LineRig, background, joined, lease_of, req
 from hfmodem.tests.core.test_wasapi_streams import backend as backend, card
@@ -66,7 +66,7 @@ def inject(fault, sa, s, monkeypatch, live=None):
     elif fault == 'non-finite':
         tick(float('nan'))
     elif fault == 'callback':
-        monkeypatch.setattr(sa, '_fill', lambda *a: 1 / 0)
+        monkeypatch.setattr(sa, '_block', lambda *a: 1 / 0)
         tick(100.003 if live is None else None)
     elif fault == 'removed':
         # PortAudio reports the stop while the last callbacks are still fresh.
@@ -156,12 +156,21 @@ def test_the_clock_runs_on_and_the_cut_is_held_at_the_fault(stream, monkeypatch)
     assert sa.cut_now() == silent_from
 
 
+def _armed(sa, streaming):
+    if streaming:
+        tx = sa.arm_stream(sa.samples, capacity=48000)
+        tx.write(np.ones(48000, np.float32))
+        return lambda: tx.emitted
+    sa.arm_burst(np.ones(48000, np.float32), at=sa.samples)
+    return lambda: sa._emitted
+
+
 @pytest.mark.parametrize('streaming', [False, True])
 @pytest.mark.parametrize('stalls', ['push', 'push_tx', 'trace'])
-def test_a_callback_that_resumes_after_the_latch_emits_nothing(stream, monkeypatch,
-                                                              streaming, stalls):
+def test_a_latch_set_while_a_reader_stalls_silences_the_next_block(stream, monkeypatch,
+                                                                  streaming, stalls):
     sa, s = stream()
-    entered, release, heard = threading.Event(), threading.Event(), []
+    entered, release = threading.Event(), threading.Event()
 
     def stall(*a):
         entered.set()
@@ -173,23 +182,16 @@ def test_a_callback_that_resumes_after_the_latch_emits_nothing(stream, monkeypat
                 stall()
 
         def push_tx(self, n0, pcm):
-            heard.append((n0, pcm))
             if stalls == 'push_tx':
                 stall()
 
         def flush_to(self, end):
             pass
 
-    if streaming:
-        tx = sa.arm_stream(sa.samples, capacity=48000)
-        tx.write(np.ones(48000, np.float32))
-    else:
-        sa.arm_burst(np.ones(48000, np.float32), at=sa.samples)
+    emitted = _armed(sa, streaming)
     for i in range(40):
         s.tick(100.003 + i * 128 / 48000)
     assert s.out.any(), 'the armed audio must be going out before the stall'
-    went_out = tx.emitted if streaming else sa._emitted
-    silent_from = sa.samples + sa.loop_lat
     sa.subscribe(Stuck())
     if stalls == 'trace':
         sa.trace = SimpleNamespace(stamp=stall)
@@ -197,10 +199,9 @@ def test_a_callback_that_resumes_after_the_latch_emits_nothing(stream, monkeypat
     stalled.start()
     try:
         assert entered.wait(10)
-        assert (tx.emitted if streaming else sa._emitted) == went_out, \
-            'a block that may still be zeroed is not progress'
-        if streaming:
-            assert tx.progress.end <= silent_from and tx.queued == tx.written - went_out
+        assert s.out.any(), 'the card played the block before the reader reached it'
+        went_out = emitted()
+        silent_from = sa.samples + sa.loop_lat
         monkeypatch.setattr(audio, 'CALLBACKS_STOPPED_S', -1.)
         assert sa.fault() is not None
         cut = sa.cut_now()
@@ -208,52 +209,36 @@ def test_a_callback_that_resumes_after_the_latch_emits_nothing(stream, monkeypat
     finally:
         release.set()
         stalled.join(10)
+    s.tick(100.203)
     assert not s.out.any()
-    assert (tx.emitted if streaming else sa._emitted) == went_out
+    assert emitted() == went_out
     assert sa.cut_now() == cut == sa.telemetry()['fault']['sample'] == silent_from
     assert sa.tx_fault() == dict(reason=str(sa.fault()), not_sent_from=silent_from - sa.loop_lat)
-    if stalls != 'push':
-        assert heard[-1][0] == sa.tx_fault()['not_sent_from'] and heard[-1][1].any(), \
-            'the lane keeps the attempted PCM; the marker says it was not sent'
 
 
-def test_a_rearmed_burst_is_not_charged_a_block_staged_for_the_one_before(stream):
+def test_a_rearmed_burst_is_not_charged_a_block_played_for_the_one_before(stream):
     sa, s = stream()
-    entered, release = threading.Event(), threading.Event()
-
-    class Slow:
-        def push(self, block):
-            pass
-
-        def push_tx(self, n0, pcm):
-            if release.is_set():
-                return
-            entered.set()
-            assert release.wait(30)
-
-        def flush_to(self, end):
-            pass
-
     sa.arm_burst(np.ones(48000, np.float32), at=sa.samples)
     for i in range(15):
         s.tick(100.003 + i * 128 / 48000)
     assert sa._emitted
-    sa.subscribe(Slow())
-    slow = threading.Thread(target=lambda: s.tick(100.2))
-    slow.start()
-    try:
-        assert entered.wait(10)
-        sa.cancel_burst()
-        sa.arm_burst(np.ones(48000, np.float32), at=sa.samples + 48000)
-    finally:
-        release.set()
-        slow.join(10)
+    # The card plays a block of this burst that the reader has not reached.
+    out = np.zeros((128, 1), np.float32)
+    stamp = 100.003 + 15 * 128 / 48000
+    audio_io.feed(sa._io, sa._io.frames, np.zeros((128, 1), np.float32), out,
+                  SimpleNamespace(currentTime=stamp, inputBufferAdcTime=stamp - .010,
+                                  outputBufferDacTime=stamp + .014),
+                  SimpleNamespace(), audio.time.monotonic())
+    assert out.any()
+    sa.cancel_burst()
+    sa.arm_burst(np.ones(48000, np.float32), at=sa.samples + 48000)
+    sa._drain()
     assert sa.fault() is None and sa._emitted == sa._consumed == 0
 
 
 @pytest.mark.parametrize('streaming', [False, True])
 @pytest.mark.parametrize('raises', ['push', 'push_tx', 'trace'])
-def test_a_callback_failure_books_only_the_audio_that_went_out(stream, streaming, raises):
+def test_a_reader_failure_books_what_went_out_and_silences_the_rest(stream, streaming, raises):
     sa, s = stream()
 
     class Failing:
@@ -268,14 +253,10 @@ def test_a_callback_failure_books_only_the_audio_that_went_out(stream, streaming
         def flush_to(self, end):
             pass
 
-    if streaming:
-        tx = sa.arm_stream(sa.samples, capacity=48000)
-        tx.write(np.ones(48000, np.float32))
-    else:
-        sa.arm_burst(np.ones(48000, np.float32), at=sa.samples)
+    emitted = _armed(sa, streaming)
     for i in range(40):
         s.tick(100.003 + i * 128 / 48000)
-    went_out = tx.emitted if streaming else sa._emitted
+    went_out = emitted()
     assert went_out and s.out.any()
     n0 = sa.samples
     sa.subscribe(Failing())
@@ -284,19 +265,19 @@ def test_a_callback_failure_books_only_the_audio_that_went_out(stream, streaming
             raise RuntimeError('scripted lane failure')
         sa.trace = SimpleNamespace(stamp=stamp)
     s.tick(100.2)
-    assert not s.out.any()
-    assert (tx.emitted if streaming else sa._emitted) == went_out
-    assert sa.telemetry()['fault']['sample'] == n0 + sa.loop_lat
+    assert s.out.all(), 'the card played this block before the reader failed on it'
+    assert emitted() == went_out + 128
+    assert sa.telemetry()['fault']['sample'] == n0 + 128 + sa.loop_lat
     assert 'scripted lane failure' in str(sa.fault())
     s.tick(100.203)
     assert not s.out.any()
-    assert (tx.emitted if streaming else sa._emitted) == went_out
+    assert emitted() == went_out + 128
 
 
 def test_stopped_callbacks_are_found_by_asking_and_never_by_our_own_close(stream, monkeypatch):
     sa, s = stream()
     monkeypatch.setattr(audio, 'CALLBACKS_STOPPED_S', .25)
-    now = sa._entered_at
+    now = sa._callback_at
     monkeypatch.setattr(audio.time, 'monotonic', lambda: now + .2)
     assert sa.fault() is None
     monkeypatch.setattr(audio.time, 'monotonic', lambda: now + .3)
@@ -350,8 +331,9 @@ def test_a_sustained_timestamp_gap_invalidates_without_claiming_measured_loss(st
     sa.arm_burst(np.ones(48000, np.float32), at=sa.samples)
     caplog.clear()
     for i in range(500):
+        faulted = sa.fault() is not None
         s.tick(100.1 + (i + 1) * 128 / 48000)
-        if sa.fault() is not None:
+        if faulted:
             assert not s.out.any()
     assert sa.lost == 0 and sa.estimated_lost > 0
     assert 'timestamp gap' in str(sa.fault())
@@ -566,3 +548,24 @@ def test_a_fault_cut_is_where_the_silence_began_not_where_the_halt_ran(keyed, mo
     assert lease._flight.done.wait(10)
     assert lease._flight.cut == silent_from
     assert not rig.keyed
+
+
+def test_a_latch_found_before_its_reason_is_still_a_fault(stream):
+    """`fault()` and the reader can see the card muted before `_fault` has said why."""
+    sa, s = stream()
+    sa._io.mute()
+    assert 'muted' in str(sa.fault())
+    sa, s = stream()
+    sa._io.mute()
+    s.tick(100.003)
+    assert 'muted' in str(sa.fault()) and not s.out.any()
+
+
+def test_a_fault_is_on_the_record_before_the_card_is_muted(stream, monkeypatch):
+    sa, s = stream()
+    seen = []
+    mute = sa._io.mute
+    monkeypatch.setattr(sa, '_io', SimpleNamespace(
+        latched=0, mute=lambda: (seen.append(sa._stream_fault), mute())[1]))
+    sa._fault('the audio callbacks stopped')
+    assert str(seen[0]) == 'the audio callbacks stopped'

@@ -4,7 +4,6 @@
 from dataclasses import replace
 from functools import cache
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -15,7 +14,7 @@ from hfmodem.shrike import compress, onair, p4waveforms
 from hfmodem.shrike.p4host import source_payload
 from hfmodem.shrike.p4observation import Kind, Registered, RegisteredObservation
 from hfmodem.shrike.p4receiver import Clock, Expect, P4Receiver
-from hfmodem.shrike.p4turn import State, announcing, short_counter
+from hfmodem.shrike.p4turn import announcing, short_counter
 from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike.test_p4_firstbody_1215 import complete_pending

@@ -242,8 +242,8 @@ vara_try() {
   shift 2
   # THE DAEMON NEVER HOLDS THE KEY, so it is started with ptt_type=None and
   # kestrel drives $PTT_PORT itself — the shape onair.sh's vara and vara-mail
-  # verbs hold. The daemon held RTS on $PTT_PORT here until 2026-08-13, when
-  # that night's wire records said why it may not: rigctld answered every
+  # verbs hold. The wire records of 2026-08-13 say why the daemon may not hold
+  # RTS on $PTT_PORT: rigctld answered every
   # command until the first key-down and then answered nothing, twelve unkeys
   # out of twelve, while the line itself read LOW instantly, eight of eight.
   # Unattended, that is a pass of ~8.4 s carriers nobody is there to hear.

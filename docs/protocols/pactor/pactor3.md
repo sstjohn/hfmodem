@@ -2,10 +2,10 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # PACTOR-III: waveform, coding and framing
 
-Winlink mail has been sent and received through WS8EOC over hfmodem’s
-PACTOR-3. Outbound delivery of message `9WQNVWBDLVOY` was confirmed earlier
-by the operator. See [implementation evidence](../../STATUS.md#pactor).
-Dated experiments below describe the observations available at the time.
+Winlink mail has been sent and received through WS8EOC over hfmodem’s PACTOR-3, with
+destination receipt of message `9WQNVWBDLVOY`. See [implementation
+evidence](../../STATUS.md#pactor). Dated experiments below describe the observations
+available at the time.
 
 The PACTOR-III waveform is published as ITU-R Recommendation M.1798, and facts this
 document shares with the Recommendation are cited to it. What is recorded here is
@@ -281,8 +281,8 @@ and bit 4 is the cycle duration, 0 short and 1 long [M.1798 §4].
 
 Two things in that sentence are the Recommendation's and not the air's, and both
 are load-bearing for anyone reading code against this page. The carrier order is
-the first: this page used to say channel 5 then channel 12, and on five real
-packets the other order fits at 0.94–0.97 where that one reaches 0.49–0.55.
+the first: on five real packets channel 12 then channel 5 fits at 0.94–0.97 where
+the Recommendation's order reaches 0.49–0.55.
 `p3frame.VH_ORDER = (12, 5)` is the measurement. The second is the bit numbering,
 which above is the Recommendation's 1-based count: read 0-based off the word, the
 fields are bit 0 for the request status, **bits 1–2** for the speed level and
@@ -962,9 +962,9 @@ The transmission a grant answers is an ordinary PACTOR-1 data packet, and what
 distinguishes it is **bits 4 and 5 of the PACTOR-1 status byte** — the two the 1990
 description leaves *"noch nicht belegt"*. Both third-party stations observed being
 granted PACTOR-3 set bit 5: `0x35` in this session and `0x31` at W4DNA. This
-station's own record says the same by its absence — every session of its 269 that
-drew a grant is dated to the period when it set both bits, and none has arrived in
-any session since it stopped.
+station's own record agrees: every session that drew a grant set both bits, none
+drew one in the period when it cleared them, and grants came back when it set them
+again.
 
 These bits are treated as the capability field based on their correlation; this
 interpretation remains provisional. One alternative is that bit 4 is the top of a
@@ -988,16 +988,10 @@ it waits. A run of the word on the raster is therefore not a silence — it is t
 peer still asking, once a cycle, and it says that whatever the peer was waiting for
 had not arrived by the last of them.
 
-**That is all it says.** An earlier revision of this section read the run as "the
-peer's PACTOR-3 receiver is open and it has read nothing keyed at it", which turns
-the peer's *emission* into a claim about the peer's *reception*, and no recording
-here carries that step. Only a fraction of what this station keys is known to arrive
-at a gateway at all — in the one session where both directions were caught by a
-third receiver, this station's own reader took sixteen of the thirty-six codewords
-the gateway sent while both ends were on the channel — and in that regime "its
-receiver was open and read nothing" and "little of what we keyed reached it" are the
-same observation. Separating them needs a recording made at the far end, and there
-is none.
+**That is all it says.** It is the peer's *emission*, not a report of the peer's
+*reception*: "its receiver was open and read nothing" and "little of what we keyed
+reached it" are the same observation. Separating them needs a recording made at the
+far end.
 
 ### The entry packet
 
@@ -1191,14 +1185,11 @@ in PACTOR-III would.
 - Whether the helical table is a depth or a literal stride at N = 432: at N = 144 it
   measures as a depth (stride 9), which would make the 432-bit frame's stride 27
   rather than 16.
-- Confirmation that a frame encoded under the case-4 rate-3/4 pattern validates
-  against a clean case-4 frame; the pattern itself is read and the rate arithmetic
-  agrees, but no CRC-passing case-4 frame has been produced from it.
 - The compressed payload formats (Huffman and PMC) that carry real payload content.
-- What fills a data field a station has not filled. Every off-air PACTOR-III packet
-  in the corpus is compressed and fills its field exactly, so none of them shows
-  padding; `hfmodem.shrike.unknowns:P3_IDLE_PADDING` holds the candidates and what
-  would settle it, which is one short field from a real station.
+- What follows the data in a part-filled field. An empty field carries the walking
+  template from byte 0 (fourteen fields of `PIII_Complete_1`); its two part-filled
+  fields resume the template at bytes 4 and 14, which no rule here reproduces, so
+  shrike pads with 0x1E (`hfmodem.shrike.unknowns:P3_IDLE_PADDING`).
 - The mapping of the 8-symbol header router's field selector onto (SL, CYC, RQ).
 - The definition of the 10 ms phase-reference pulse, and the role of the ±410
   bipolar sequence that is no longer carried here.

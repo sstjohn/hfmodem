@@ -27,6 +27,11 @@ ATTRIBUTION
 
 ARDOP is Rick Muething KN6KB's protocol; besra implements it.
 
+The Reed-Solomon identifier is Patrick Lindecker F6CTE's; core/rsid.py sends it and
+core/rsid_reader.py reads it. The code assignments in core/rsid.py are his, with the
+extended list and codes 263 and 275 as David Freese W1HKJ's fldigi assigns them. No fldigi code
+is used.
+
 The Winlink mail layer's secure-login answer (winlink/session.py,
 secure_login_response) is a port of fbb/secure.go in wl2k-go, Martin Hebnes
 Pedersen LA5NTA's Winlink library, at https://github.com/la5nta/wl2k-go. It
@@ -69,6 +74,10 @@ S-random interleaver of the Iterative Solutions Coded Modulation Library,
 copyright 2005-2006 Matthew C. Valenti and Yufei Wu, under the GNU Lesser General
 Public License version 2.1 or later. It is distributed under that licence, with
 its text and attribution beside it in shrike/c2proof/.
+
+The code of ARDOP Burst's discovery frame, generated in besra/burst/code.py,
+reproduces H_256_512_4 as published in Codec 2 by David Rowe and the Codec 2
+contributors, at https://github.com/drowe67/codec2.
 
 The BBS game recipe's source edits (bbs/recipes/frotz_hook.py) patch Frotz, the
 Z-machine interpreter, which is under the GNU General Public License version 2

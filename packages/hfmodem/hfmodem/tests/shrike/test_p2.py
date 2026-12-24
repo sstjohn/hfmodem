@@ -203,8 +203,8 @@ def test_emitted_bandwidth():
     reduces the required bandwidth to less than 500 Hz" -- and s3 puts the figure
     at "around 450 Hz at minus 50 dB". This is the only check on what leaves the
     transmitter rather than on what comes back through our own receiver, and a
-    round trip is blind to occupancy by construction: the rectangular symbols
-    this file emitted until 2026-09-02 decoded byte-exact at every level and put
+    round trip is blind to occupancy by construction: rectangular symbols
+    decode byte-exact at every level and put
     5.0 per cent of their power outside 1250-1750 Hz, with 1899 Hz between the
     -26 dB edges and the whole audio band above -50.
 

@@ -16,7 +16,7 @@ from math import gcd
 
 import numpy as np
 from scipy.fft import fft, ifft, next_fast_len
-from scipy.signal import fftconvolve, firwin, hilbert, resample_poly
+from scipy.signal import fftconvolve, firwin, hilbert, oaconvolve, resample_poly
 
 from .p4sig import CENTRE_HZ, CHIP_RATE, SPREAD16
 from . import p4prepare
@@ -125,11 +125,17 @@ def _filter_spectrum(taps, size):
     return spectrum
 
 
+def convolver(size):
+    """Filters a whole long in blocks, in half the time."""
+    return oaconvolve if size > 2*SAMPLE_RATE else fftconvolve
+
+
 def _convolve(z, taps):
+    convolve = convolver(len(z))
     full = len(z) + len(taps) - 1
     size = next_fast_len(full)
-    if size > _FILTER_CACHED or min(len(z), len(taps)) == 1 or taps.dtype != np.float64:
-        return fftconvolve(z, taps[::-1], mode="full")
+    if convolve is oaconvolve or size > _FILTER_CACHED or min(len(z), len(taps)) == 1 or taps.dtype != np.float64:
+        return convolve(z, taps[::-1])
     spectrum = _filter_spectrum(taps.tobytes(), size)
     return ifft(fft(z, size) * spectrum)[:full]
 
@@ -231,12 +237,57 @@ def recover_robust(baseband, *, reference_start: int, spread_factor: int,
                         chips[k].copy(), symbols[k].copy(),
                         projected[k] / np.maximum(received_energy[k], 1e-30))
     coherence, start, cfo, mf, indices, chips, symbols, symbol_coherence = best
+    return _observation(start, cfo, coherence, np.asarray(candidates), mf, indices, chips,
+                        symbols, symbol_coherence, phases)
+
+
+def _observation(start, cfo, coherence, candidates, mf, indices, chips, symbols,
+                 symbol_coherence, phases):
     differential = symbols[1:] * symbols[:-1].conj()
     magnitude = np.abs(differential)
     unit = differential / np.maximum(magnitude, 1e-30)
     similarity = (unit[:, None] * np.exp(-1j * phases)).real
     ordered = np.sort(similarity, axis=1)
     margin = ordered[:, -1] - ordered[:, -2]
-    return RobustObservation(start, cfo, coherence, np.asarray(candidates), mf,
+    return RobustObservation(start, cfo, coherence, candidates, mf,
                              indices, chips, symbols, symbol_coherence,
                              differential, phases, similarity, margin)
+
+
+def despread(matched, starts, count, spread):
+    """`count` symbols from each start of a matched signal, and their chip power."""
+    n = len(spread)
+    indices = (np.asarray(starts)[:, None] + MATCHED_DELAY
+               + np.arange(count * n) * SAMPLES_PER_CHIP)
+    chips = matched[indices].reshape(len(starts), count, n)
+    return chips @ spread.conj() / np.vdot(spread, spread).real, np.sum(np.abs(chips)**2, axis=2)
+
+
+def restarted(observed, start):
+    """The same recovery read from another chip start of its matched signal."""
+    n = observed.chips.shape[1]
+    spread = SPREAD8 if n == 8 else SPREAD16
+    indices = start + (observed.chip_indices - observed.reference_start)
+    chips = observed.matched[indices].reshape(-1, n)
+    energy = float(np.vdot(spread, spread).real)
+    symbols = chips @ spread.conj() / energy
+    received = np.sum(np.abs(chips)**2, axis=1)
+    projected = np.abs(symbols)**2 * energy
+    return _observation(start, observed.cfo_hz,
+                        float(projected.sum() / max(received.sum(), 1e-30)),
+                        observed.candidates, observed.matched, indices, chips, symbols,
+                        projected / np.maximum(received, 1e-30), observed.phase_alphabet)
+
+
+PATH_OFFSETS = np.arange(-48, 49, 8)
+"""Samples either side of the placed chip start whose paths are added: 1.7 ms."""
+
+
+def path_weights(coherence, spread_factor):
+    """Each path's share: how far its coherence stands above noise's."""
+    return np.maximum(np.asarray(coherence) - 1 / spread_factor, 0.)
+
+
+def combine_paths(symbols, weights):
+    """One differential field from the symbols read on each path."""
+    return np.tensordot(weights, symbols[:, 1:] * symbols[:, :-1].conj(), 1)

@@ -224,11 +224,10 @@ def test_broadcast_metadata_uses_actual_500hz_phy_not_configured_session(rig, in
 
 
 def test_audio_unkey_confirmation_does_not_infer_from_key_call_return(tools):
-    from kestrel_connect import AudioVaraIO
-    audio = object.__new__(AudioVaraIO)
+    from .corpora import vara_io
+    audio = vara_io()
     audio.rig = SimpleNamespace(retired=False, keyed=False, line_held=True,
                                released_low=None, line_state=lambda: False)
-    audio._timing_key_active = False
     assert audio.unkey_confirmed()
     audio._timing_key_active = True
     assert not audio.unkey_confirmed()

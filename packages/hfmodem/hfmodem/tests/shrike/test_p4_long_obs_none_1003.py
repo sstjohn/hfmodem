@@ -95,8 +95,8 @@ def test_weak_full_normal_long_observation_requires_crc(monkeypatch, valid):
     monkeypatch.setattr(p4longrates, 'observe_body', observe)
     wire = p4frame.encode_field(bytes(range(203)), p4frame.Status.from_byte(2))
     fields = 8*(1-2.0*p4longtx.coded_bits(wire)) if valid else np.ones(4968)
-    monkeypatch.setattr(p4longrates, 'build_members', lambda observed:
-                        (p4longdecode.LongMember(p4longdecode.geometry(5), fields),))
+    monkeypatch.setattr(p4longrates, 'member_groups', lambda observed:
+                        [(p4longdecode.LongMember(p4longdecode.geometry(5), fields),)])
     pending, _ = rx._long(np.zeros(FS), AT, placed=True, partial=True)
     # Prefix readiness alone cannot claim complete-body carrier liveness.
     assert pending.provisional and not pending.placed and pending.frame is None
@@ -221,7 +221,7 @@ def test_1112_replay_deduplicates_c2_and_acks_each_repeat_again(monkeypatch):
     assert accepted == [(True, False)] + [(False, True)]*3
     keys = [e for e in result['events'] if e['event'] == 'Keyed']
     first_answer, = [e for e in keys if e['at'] == 1231646]
-    assert first_answer['word'] == 'X27' and first_answer['state'] == 'IRS_ANSWER'
+    assert first_answer['word'] == 'V27' and first_answer['state'] == 'IRS_ANSWER'
     first_decision, = [e for e in result['events']
                        if e['event'] == 'Decision' and e['at'] == 1068446]
     assert first_decision['now_sample'] <= first_decision['decision_at']
@@ -254,7 +254,8 @@ def test_1112_replay_deduplicates_c2_and_acks_each_repeat_again(monkeypatch):
         assert not snapshot['expired'] and snapshot['publishable'] and not snapshot['jobs']
         assert snapshot['watch'] is None
     for snapshot in complete:
-        assert snapshot['onset'] == 1608444 and snapshot['expired']
+        # The clock's own prediction; the copy places five samples earlier.
+        assert snapshot['onset'] == 1608449 and snapshot['expired']
         assert snapshot['now'] > 1771644 and not snapshot['publishable']
         assert not snapshot['jobs']
         assert snapshot['watch'] is None

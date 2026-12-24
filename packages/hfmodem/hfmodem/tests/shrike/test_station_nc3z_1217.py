@@ -48,7 +48,7 @@ def test_station_callback_and_standalone_share_flag_and_stamp_loss_rule():
                             outputBufferDacTime=block * 128 / 48000)
         flag = block == 10
         status = SimpleNamespace(input_overflow=flag, output_underflow=False)
-        card._body(np.zeros((128, 1), np.float32), None, 128, t, status)
+        card._input_callback(np.zeros((128, 1), np.float32), 128, t, status)
     assert card.air_at == [(1280, 128)] and card.air_lost == 128
     assert card.lost == 0  # A flag need not have a timestamp step.
 
@@ -225,6 +225,26 @@ def test_capture_stall_terminal_record_and_console_name_the_local_fault():
     desk.hear('DISCONNECTED')
     assert any('Local link with NC3Z ended on a capture fault: station capture stopped' in line
                for line in desk.said)
+    assert not any('NC3Z disconnected' in line for line in desk.said)
+
+
+def test_a_refused_capture_flush_is_named_as_our_fault_not_the_peers_disconnect():
+    """12-19 2217Z: our capture refused its flush 2.5 s into NC3Z's link and the
+    console said 'NC3Z disconnected'."""
+    from hfmodem.tests.contact.test_vchat import Desk
+    host, _ = granted()
+    live, _ = port()
+    live.host = host
+    why = 'PACTOR capture flush requires its completed transmission'
+    with pytest.raises(ConnectionAbortedError, match=why):
+        live.flush_to(1)
+    host.arq.on_host_abort()
+    assert f': capture fault: {why}' in str(host.channel(host.ptchn).link[-1])
+    desk = Desk()
+    desk.hear('CONNECTED NC3Z W9SSJ 500')
+    desk.host.client.disconnect_reason = lambda: why
+    desk.hear('DISCONNECTED')
+    assert any(f'Local link with NC3Z ended on a capture fault: {why}' in line for line in desk.said)
     assert not any('NC3Z disconnected' in line for line in desk.said)
 
 

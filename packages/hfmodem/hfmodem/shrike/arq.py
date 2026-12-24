@@ -50,9 +50,8 @@ air:
   see `onair._MasterGrid.reverse`.
 
   MEASURED, WS8EOC 2026-08-03 (data/evidence/ec59aa0aec8cf0025fb5e4ee854a70ff8ba2a8ccc71b4abe0bd9bcd18c8c9287): bit 6 is a REQUEST
-  and nothing more. This layer used to treat the ACK of the packet carrying it
-  as the turnaround itself — a derivation from "no CS means changeover granted"
-  — and a real gateway refutes that: it acknowledges the packet and REMAINS the
+  and nothing more. The ACK of the packet carrying it is not the turnaround
+  itself: a real gateway acknowledges the packet and REMAINS the
   IRS. In every session that reached an acknowledged bit-6 packet, the peer went
   on emitting 120-135 ms control signals (CS2 repeated, then CS4) and never
   transmitted a packet — zero 960 ms bursts, zero CRC-valid frames, across every
@@ -192,9 +191,8 @@ class Ladder:
 
     The ARQ layer is protocol-independent everywhere except here. Chunking,
     the CS4 climb, the CS5 drop and the long-cycle ask all need a number that
-    belongs to the waveform the link is in, and every one of them used to read
-    `spec.SPEED_LEVELS` -- PACTOR-3's six rungs -- whatever the link was
-    running. PACTOR-2 has four rungs and smaller fields at every one of them --
+    belongs to the waveform the link is in, and `spec.SPEED_LEVELS` holds only
+    PACTOR-3's six rungs. PACTOR-2 has four rungs and smaller fields at every one of them --
     32 bytes at speed level 3 against PACTOR-3's 59, and 156 long against 276 --
     so a PACTOR-2 link chunked to PACTOR-3's table hands its renderer nearly
     twice what the field holds and settles all of it. `PactorArq._sent` is what
@@ -486,10 +484,8 @@ peer's next grant is taken. A gear command resets it: a peer working the ladder
 is a peer doing its job, not a peer stuck.
 
 UNDER `--no-p3-fallback` THE BOUND ENDS THE LINK INSTEAD. There is no lower rung
-to retreat to once the operator has closed that door, and what the flag used to
-do here was nothing: the retreat was refused, the bound was one-shot, and the
-repeat train carried on. KB5LZK 40 m, 2026-09-15, spent 22 further cycles and
-19 s of carrier on a packet the peer had refused 17 times. So the bound says what
+to retreat to once that door is closed, and repeating past the bound spends
+carrier on a packet the peer has refused 17 times. So the bound says what
 it is doing and QRTs in PACTOR-3 (`_give_up`), which is the same ending every
 other budget in this module has. WHAT A REFERENCE ISS DOES WHEN THE IRS HOLDS ITS
 CODEWORD IS ON NO TAPE WE HAVE -- neither reference session contains a held
@@ -724,7 +720,7 @@ class ArqConfig:
     """What the peer taking the link does to the mail CS4 wait. "yield" handles
     its CS3 or changeover packet as every other break-in is handled: the
     retained field is settled by it, we become the IRS and read the peer.
-    "hold", the 10-03 wait as first built, keeps the field unvalidated, stops
+    "hold" keeps the field unvalidated, stops
     keying and lets the wait run out as transfer unconfirmed. No flag: the
     modem's parser surface is frozen (tools/consolelib/test_parser_surface.py)."""
     speed_up: str = "auto"                         # [ours — "auto" or "hold"]
@@ -835,9 +831,8 @@ class ArqConfig:
     `check_entry_ladder` will not build a ladder holding it, and the arithmetic
     is in the message.
 
-    `data` is flyable and not offered, which is the other half of the same
-    honesty -- no gateway has taken it, so it costs cycles an alternative that
-    has never been tried could have.
+    `data` can be selected and is not in the default ladder: no gateway has
+    taken it, so it costs cycles an alternative could have.
 
     `p2sl1` is a PACTOR-2 speed-level-1 short frame in the entry's slot: two
     100 Bd DPSK carriers at 1400 and 1600 Hz, the tones the peer's PACTOR-1
@@ -845,9 +840,8 @@ class ArqConfig:
     the PACTOR-3 template. In the August 31 entry experiment, the
     general P2-bridge reading was retired on the independent monitor, but every
     gateway that grants us and never takes the entry is a P4dragon, and both
-    completions on tape are against PTC-II class peers -- so the P4dragon-specific
-    form is untested, and this is the one-variable candidate against `template`
-    as control.
+    completions on tape are against PTC-II class peers -- so
+    this is the one-variable candidate against `template` as control.
 
     `p4chirp` is not a PACTOR-3 packet at all: it is PACTOR-4 speed level 1's
     two-tone chirp entry (`p4chirp`), for the possibility seven sessions never
@@ -1905,11 +1899,10 @@ class PactorArq:
         OTHERWISE NOT ONCE THE GOODBYE IS OWED. The QRT follows the packet that
         drains the buffer, so a host still writing keeps postponing it -- and on
         the paths that end a link this end has given up on, the far end is not
-        going to deliver those bytes anyway. A write during teardown used to
-        hold the goodbye off indefinitely, `said_goodbye` never became true, and
-        the teardown had nothing to bound it.
+        going to deliver those bytes anyway. Accepting a write during teardown
+        would hold the goodbye off indefinitely.
 
-        AND IT SAYS SO NOW. Both refusals lose host bytes for good -- the B2F
+        BOTH ARE LOGGED. Both refusals lose host bytes for good -- the B2F
         layer answers a proposal block with one line and has no resend -- and
         the only symptom either produces is a stage that stops advancing.
         `UNREPAIRED_BUDGET` reaches here from inside the receive that hands
@@ -1996,6 +1989,12 @@ class PactorArq:
             self.p4_heard.append(obs)
         return reg
 
+    @_owner_operation
+    def on_p4_link_down(self, *, closed: bool) -> None:
+        """The PACTOR-4 driver's link is over; `closed` when the peer took our close."""
+        self.goodbye_acked = closed
+        self._finish_disconnected()
+
     def lend_bytes(self, n: int) -> bytes:
         """Lend a transparent field to P4 without changing legacy ARQ state."""
         if n < 1:
@@ -2067,6 +2066,13 @@ class PactorArq:
         del self._outbuf[preserve:]
         self._buffer_raw -= removed
         self.io.buffer(self._buffer_raw)
+
+    def clear_unconfirmed(self) -> None:
+        """Clear a receiving station's queue: the packet a changeover left
+        unconfirmed goes with it, since nothing of it may be sent again."""
+        if self.role == IRS and not self._p4_lent:
+            self.requeue_inflight()
+        self.clear_unsent()
 
     @_owner_operation
     def on_host_over(self) -> None:
@@ -3413,8 +3419,7 @@ class PactorArq:
             # an answer it read as ours, and stop-and-wait keeps nothing behind
             # it, so holding asks for a packet that no longer exists. K4MSU
             # 2026-11-14 15:18Z lost seq 2 to fading, then repeated seq 3, an
-            # empty 0x43 invitation, against our hold until the operator gave
-            # up on the changeover.
+            # empty 0x43 invitation, for as long as it was held.
             lost = self._expected_seq
             self.io.log(f"!! P3 seq {lost} lost: counter {seq} after last read "
                         f"counter {self.rx_seq}, "
@@ -4539,7 +4544,7 @@ class PactorArq:
                     history.append(_P3Reception(-op.token, None, False, subcycle=-n-1))
             for n in range(missed, 0, -1):
                 phase = (None if op.packet_phase is None else
-                         op.packet_phase - n * op.cycle_ticks * spec.CYCLE_SHORT_S)
+                         op.packet_phase - n * op.cycle_ticks * self.slot_s)
                 history.append(_P3Reception(op.token, phase, False, subcycle=-n))
             # WHY: stock reference facts (12-12) section 5.5; P3-GEAR-1217 section 4,
             # WS8EOC-40 opportunities 168-181: one failure per expected DATA,
@@ -5123,11 +5128,9 @@ class PactorArq:
                   if self._upgrade_requests else "")
         if not self._upgrade_bursts:
             if self._unreadable_answers:
-                # AND IT IS NOT SILENCE, which is the one thing this branch used
-                # to be able to say. A slot standing over its own floor with no
-                # onset in it is a peer transmitting something this station has
-                # no reader for; calling that "nothing at all" is what made every
-                # `--p1-status-bits45 2` arm on record unreadable.
+                # AND IT IS NOT SILENCE. A slot standing over its own floor with
+                # no onset in it is a peer transmitting something this station
+                # has no reader for, and "nothing at all" would misreport it.
                 return (prefix + f"THE ANSWER SLOT WAS OCCUPIED on "
                         f"{self._unreadable_answers} of the "
                         f"{self._unanswered_upgrade} cycles in the current silent run and "
@@ -5442,7 +5445,7 @@ class PactorArq:
             # transmission has to fall in; nothing else in the cycle counts,
             # however loud.
             #
-            # PRESENCE USED TO DO IT AND MUST NOT. `note_peer_heard` identifies
+            # PRESENCE MUST NOT DO IT. `note_peer_heard` identifies
             # nobody -- it says so in its own first line -- and the two stations
             # it could be call for opposite actions: the peer we are asking to
             # keep transmitting, and an occupant we should be yielding to. Read
@@ -5876,9 +5879,8 @@ class PactorArq:
         the mod-4 counter and acknowledged like any other. That is what a link
         with nothing to carry looks like -- the status byte has a name for it,
         `ptc._status_bytes` reports TRAFFIC or IDLE -- and it is not what a link
-        that has ended looks like. This used to return here on an empty buffer,
-        so an ISS whose host stopped writing transmitted NOTHING, indefinitely,
-        while `on_cycle`'s IRS branch was answering every single cycle.
+        that has ended looks like. So an empty buffer still sends a packet: an ISS
+        that transmits nothing leaves `on_cycle`'s IRS branch answering silence.
 
         The changeover stays the host's to ask for. An empty buffer is not the
         same fact as being finished, and a link that handed the channel back
@@ -6002,6 +6004,25 @@ class PactorArq:
                                   if climb or long else None), long=long,
             preview=True, level=level)
         return level, chunk, status
+
+    def turn_packets(self) -> list[tuple[int, bytes, int]]:
+        """(sl, payload, status) of the packet each answer to our changeover
+        starts: an acknowledgement keeps the turn's level, a CS4 opens it at
+        SL3 or one level up. A preview, as `next_packet`, for the keying seam to render behind
+        the changeover's own carrier."""
+        packet = self._inflight
+        if (self.state != State.CONNECTED or self.role != ISS or self.entry_pending
+                or packet is None or not packet.breakin
+                or getattr(self.io, "protocol", None) != spec.Protocol.PACTOR3):
+            return []
+        # The acknowledgement drops the long cycle before the turn's first
+        # packet is cut (`_on_ack`), and a CS4 climbs one level from SL3 up.
+        opened = (min(3, self._top) if self._sl < min(3, self._top)
+                  else min(self._top, self._sl + 1))
+        return [(level, *self._next_packet(
+                    False, payload_bytes=self._payload_bytes(level=level, long=False),
+                    preview=True, level=level, long=False)[1:3])
+                for level in dict.fromkeys((self._sl, opened))]
 
     def next_breakin_packet(self, payload_bytes: int) -> Optional[tuple[bytes, int]]:
         """Preview the turn's counter-zero field without changing ARQ state."""
@@ -6764,8 +6785,8 @@ class PactorArq:
                 # from the far end asking for the channel, and a handover is a
                 # statement about the far end.
                 #
-                # WS8EOC, 2026-08-26, and it is the measured cost of the old
-                # rule. The gateway sent `0x59A` at zero bit errors on
+                # WS8EOC, 2026-08-26, measures the cost of yielding without that.
+                # The gateway sent `0x59A` at zero bit errors on
                 # thirty-six consecutive cycles and never once keyed a data
                 # packet: it held the receiving role for the whole session. The
                 # yield fired anyway, `reverse` rotated the transmit anchor by
@@ -7248,9 +7269,9 @@ class PactorArq:
         # this end grades against resets with it -- a packet one short of a stale
         # expectation reads as a repeat, and a repeat is acknowledged with its
         # payload thrown away. It has to happen on EVERY path that hands the link
-        # over, which is why it lives here: it used to sit beside two of the four
-        # calls, and the connect answered by a break-in -- a Winlink RMS taking the
-        # channel to send its greeting -- went through neither of them.
+        # over, which is why it lives here and not beside the calls: a connect
+        # answered by a break-in -- a Winlink RMS taking the channel to send its
+        # greeting -- is one of them.
         #
         # Both halves clear together. Until something has been delivered under the
         # new numbering there is nothing for a repeat to be a repeat OF, so the
@@ -7954,9 +7975,8 @@ def _selftest() -> None:
         b_io.on_packet = None
 
     b_io.on_packet = lose_the_answer
-    # ONE cycle, and it used to take two: an ISS whose acknowledgement had left it
-    # with an empty buffer spent the following cycle transmitting nothing at all,
-    # so B's first packet did not go out until the cycle after the host wrote it.
+    # ONE cycle: an ISS whose acknowledgement leaves it with an empty buffer still
+    # transmits in the following cycle, so B's first packet goes out at once.
     run(cycles=1)
     assert B._inflight is not None, "B should be holding an unacknowledged packet"
 
@@ -7990,10 +8010,8 @@ def _selftest() -> None:
     # The probe is still queued at B, which comes out of the recovery as the IRS,
     # so the link has to be turned around once more before it can go out -- and
     # the recovery is only worth anything if the link carries traffic afterwards.
-    # This used to settle without the turnaround, and it settled by the link
-    # DYING: A had an empty buffer, an ISS with an empty buffer transmitted
-    # nothing at all, and B eventually gave up on a silent peer and cleared the
-    # probe out of its own buffer on the way down.
+    # Without the turnaround this would also settle by the link DYING, with the
+    # probe cleared out of B's buffer on the way down.
     if A.role == ISS:
         A.on_host_over()
         run(until=lambda: B.role == ISS)

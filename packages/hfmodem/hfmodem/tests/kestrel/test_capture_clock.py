@@ -103,8 +103,8 @@ def _drive(io, *, seconds: float, drop_every: int = 0) -> None:
 def test_an_attempt_reports_the_timebase_its_recording_is_indexed_on(io):
     _drive(io, seconds=40.0)
     line = io.clock_report()
-    assert line.startswith("capture clock:")
-    assert "no loss we can see" in line
+    assert line.startswith("capture delivery:")
+    assert '0 missing samples' in line and 'delivered fraction 100.00%' in line
     assert "SPLICED" not in line
 
 
@@ -115,7 +115,7 @@ def test_a_starved_kestrel_stream_says_so_where_the_ranking_reads_it(io):
     line = io.clock_report()
     assert io.xruns == 0, "the driver raised the flag this test needs it to miss"
     assert abs(io.lost / FS - 0.293) < 0.02, f"{io.lost} samples short"
-    assert "SPLICED" in line, line
+    assert 'delivery shortfall fit' in line and f'{io.lost} missing samples' in line
     row = clock_shortfall.CLOCK.search(line)
     assert row is not None, (
         "the line has to be the one tools/clock_shortfall.py ranks the record "
@@ -155,7 +155,7 @@ def test_the_constructor_asks_the_stream_for_nothing(monkeypatch):
     io._on_rx(ind, 64, _Times(0.0), _Status())
     io._on_rx(ind, 64, _Times(64 / FS), _Status())
     assert io.lost == 0 and io.samples == 128
-    assert "capture clock:" in io.clock_report()
+    assert "capture delivery:" in io.clock_report()
 
 
 @pytest.mark.parametrize('host', ['Windows WASAPI', 'Core Audio', 'ALSA'])
@@ -189,9 +189,10 @@ def test_kestrel_rig_replay_and_delivery_rate_estimate(monkeypatch, tmp_path, ho
         if host == 'Windows WASAPI':
             assert io.lost == 0 and io.estimated_lost == 1920
             assert 'uncertain' in report and '1920' in report
+            assert 'delivered fraction 100.00% from confirmed counts' in report
             assert 'SPLICED' not in report
         else:
-            assert io.lost == 1920 and 'SPLICED' in report
+            assert io.lost == 1920 and '1920 missing samples' in report
     finally:
         io.stop()
         io.stop_recording()
@@ -200,6 +201,7 @@ def test_kestrel_rig_replay_and_delivery_rate_estimate(monkeypatch, tmp_path, ho
         assert meta['timestamp_limitation'] == io.timestamp_limitation
         assert meta['estimated_lost_samples'] == 1920 and meta['lost_samples'] == 0
         assert meta['continuous'] is None
+        assert 'estimated_delivery_shortfall_ppm' in meta and 'estimated_clock_ppm' not in meta
 
     # Exact 48 kHz samples, delivery age decreasing 2 ms per second:
     # stamps fit +2004 ppm even though no converter samples are missing.
@@ -211,8 +213,17 @@ def test_kestrel_rig_replay_and_delivery_rate_estimate(monkeypatch, tmp_path, ho
     assert ppm == pytest.approx(2004.008, abs=.01)
     report = io.clock_report()
     if host == 'Windows WASAPI':
-        assert 'uncertain stamp estimate +2004.01 ppm' in report
+        assert 'uncertain delivery shortfall fit +2004.01 ppm' in report
         assert 'vs the system clock' not in report
         assert clock_shortfall.CLOCK.search(report) is None
     else:
-        assert '+2004.01 ppm vs the system clock' in report
+        assert '+2004.01 ppm delivery shortfall fit' in report
+
+
+def test_close_out_labels_delivery_shortfall_without_claiming_codec_ppm(io, capsys):
+    _drive(io, seconds=60., drop_every=205)
+    io.stop_recording()
+    line = capsys.readouterr().out
+    assert 'capture delivery:' in line and 'delivery shortfall fit' in line
+    assert f'{io.lost} missing samples' in line and 'delivered fraction' in line
+    assert 'ppm vs the system clock' not in line

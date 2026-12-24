@@ -22,7 +22,9 @@ def test_normal_long_nominal_uses_packet_geometry(monkeypatch):
     assert nominals == [1440 + p4short.GEOM]
 
 
-def test_retained_matched_fit_is_the_same_all_training_fit(long_encoder):
+def test_retained_matched_fit_is_the_same_all_training_fit(monkeypatch, long_encoder):
+    # An unclear header keeps the two carriers a training spacing off.
+    monkeypatch.setattr(P4Receiver, '_settled', lambda *a: False)
     audio, onset = render_long_audio(long_encoder, 5, bytes(range(203)), 0x41,
                                     cfo=.12, seed=111213)
     assert onset == 12137
@@ -66,14 +68,14 @@ def test_causal_normal_preparation_recovers_current_complete_body(long_encoder):
     rx.prepare_sf8(audio[:onset+round(3.230*FS)], 0)
     entry = next(row for row in rx._long_cache.values() if row.get('kind') == 'normal')
     assert 'prepared' in entry and not entry['complete']
-    assert len(entry['prepared']['rows']) == 3
+    assert len(entry['prepared']['rows']) == 1
     assert not rx._long_jobs
     full, _ = rx._normal_long(audio[:onset+round(3.300*FS)], 0, alias=True)
     assert full is not None and full.placed and not full.provisional
     assert full.frame.data == payload and full.frame.status.byte == 0x41
     assert full.speedlevel == 'SL5-long'
     job = next(row for key, row in rx._long_jobs.items() if key[2] == 'normal')
-    assert len(job['search'].members) == 24
+    assert job['search'] is None and len(job['trials']) == 1
     assert job['result'].state == 'unique'
 
 

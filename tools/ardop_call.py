@@ -34,8 +34,8 @@ from hfhost.transcript import Transcript   # noqa: E402
 def parser() -> argparse.ArgumentParser:
     """Built separately from `main` so `--help` costs nothing.
 
-    Everything below used to run at import: asking this tool to describe itself
-    opened a socket to a modem that was not there.
+    Nothing below runs at import, so asking this tool to describe itself opens no
+    socket to a modem.
     """
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("gateway", help="callsign to call")

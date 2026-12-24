@@ -295,10 +295,9 @@ def test_control_signals_round_trip():
 def test_long_cycle():
     """Data mode: 320-pulse frames on the 3.75 s grid, acquired and decoded.
 
-    [SCS] s2 -- the mode a mailbox listing arrives in, and the one this receiver
-    could not reach until 2026-09-02: `burst_grid` filtered every long-frame
-    marker out and `decode_bursts` only ever built a short path, so a peer that
-    set the long-cycle flag went silent as far as this station was concerned.
+    [SCS] s2 -- the mode a mailbox listing arrives in, and the one a peer that
+    sets the long-cycle flag sends: `burst_grid` must keep the long-frame
+    markers and `decode_bursts` must build a long path.
 
     The window the SINGLE-CYCLE path needs is measured here rather than assumed,
     because it is the number a session has to hand it: the long burst is 3.3325 s

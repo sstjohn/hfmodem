@@ -167,8 +167,8 @@ def main(argv: list[str] | None = None) -> int:
     # monitor called the first two windows quiet; `MonitorGate` (2.5x, and
     # mute-aware) bracketed 13 and heard the session's DBPSK control bursts.
     seg = vm.MonitorGate()
-    # The gate is not the instrument for connect-request and connect-response, and
-    # this runner ran without the scanner until 2026-08-14. Measured that day on a
+    # The gate is not the instrument for connect-request and connect-response:
+    # the scanner is. Measured on a
     # 546 s recording of a VARA 500 exchange whose two callsigns an independent
     # source names: the gate path produced 0 kestrel detections over the whole
     # recording, and the scanner read two connect requests off the same audio, at

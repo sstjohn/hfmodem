@@ -47,11 +47,11 @@ change merely because both are negative feedback.
 
 ## Implementation boundary
 
-The new action is scoped to a default BW2300 initiator with a full base-record
-frame pending and a complete delivery boundary queued. The short NACK requires a
-fresh post-DATA window; the long NACK requires a successful, fresh query for the
-same pending frame. Unsupported bandwidths and explicit transmit ladders do not
-acquire this action; a short final frame now does, as its own delivery boundary
+The action needs a full DATA frame pending and a complete delivery boundary
+queued, at any bandwidth. The short NACK requires a fresh post-DATA window; the
+long NACK requires a successful, fresh query for the same pending frame. Explicit
+transmit ladders do not acquire this action; a short final frame now does, as its
+own delivery boundary
 ([29](../../implementation/vara/29-low-level-data-nacks.md)).
 
 Recognition uses the called station's payload, at least 13 exact clear symbols

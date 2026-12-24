@@ -3,20 +3,17 @@
 
 """What audio passband a transmission of ours will actually fill.
 
-One fact the tree kept restating and nowhere held. `station.link.Waveform` used to
-carry its own literals, one pair per protocol, and three of the four were inside
-the emission they described; `core.regulatory.Emission` is per *call* and takes
-the numbers from whoever built it. Neither answered "shrike is about to key here,
+`core.regulatory.Emission` is per *call* and takes the numbers from whoever built
+it. This module holds them: "shrike is about to key here,
 what does that occupy" — which is what the channel sense, the receiver's filter
-and the emission-profile check all need, and all three now read it from here.
+and the emission-profile check all need, and all three read it from here.
 
 Edges are the -26 dB span of this station's own modulators, rounded outward
-for the selected profile's placement check. They were once the outermost
-carrier plus its symbol rate, on the reasoning that a tone's main lobe ends there
-and that this was the safe direction. For the FSK waveforms it was: pactor
-measures 436.9-2568.6 against the 380-2620 that rule gives. For VARA it was not —
+for the selected profile's placement check. The outermost carrier plus its symbol
+rate is not a substitute. For the FSK waveforms it errs on the safe side: pactor
+measures 436.9-2568.6 against the 380-2620 that rule gives. For VARA it does not —
 its handshake alphabet measures 612.4 Hz at the bottom where the lowest carrier
-sits at 679.7, so the rule ran 68 Hz inside the emission rather than outside it.
+sits at 679.7, so the rule runs 68 Hz inside the emission rather than outside it.
 
 The distinction matters because these numbers are what the emission-profile check judges
 a band edge on. A sense band that is too narrow costs a wait; a declared passband
@@ -72,6 +69,7 @@ OCCUPIED_HZ = {
     ("ardop", "500"): (1250.0, 1750.0),
     ("ardop", "1000"): (1000.0, 2000.0),
     ("ardop", "2000"): (500.0, 2500.0),
+    ("ardop", "2400"): (300.0, 2700.0),
     # Sabir's 56-carrier gears centered at 1500 Hz, including shaped skirts.
     # A 32-payload sweep per gear measures 147.9..2852.1 Hz at -26 dB;
     # rounded outward with margin. Carrier endpoints alone are insufficient.
@@ -88,6 +86,8 @@ OCCUPIED_HZ = {
     # HF selcall (CCIR 493-4 land mobile): 1700/1870 Hz FSK at 100 Bd. Calls
     # of every kind and a dot pattern measure 1533.2..2035.2 Hz at -26 dB.
     ("selcall", ""): (1530.0, 2040.0),
+    # Maritime DSC, the same way: every format measures 1443.6..1954.9 Hz.
+    ("dsc", ""): (1440.0, 1960.0),
     ("bateleur", "3200"): (350.0, 3140.0),
 }
 
@@ -124,7 +124,8 @@ def keyed_hz(modem: str, bw: str = "") -> tuple[float, float]:
     name, want = modem.lower(), str(bw)
     if (name, want) in OCCUPIED_HZ:
         return OCCUPIED_HZ[(name, want)]
-    rows = [v for (m, _), v in OCCUPIED_HZ.items() if m == name]
+    # 2400 Hz is Burst's alone, and Burst always pins the bandwidth it keys.
+    rows = [v for (m, b), v in OCCUPIED_HZ.items() if m == name and (m, b) != ("ardop", "2400")]
     if rows and not want:
         return min(lo for lo, _ in rows), max(hi for _, hi in rows)
     known = sorted(b or "(unpinned)" for m, b in OCCUPIED_HZ if m == name)

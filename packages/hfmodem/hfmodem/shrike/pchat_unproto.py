@@ -17,6 +17,8 @@ from dataclasses import dataclass, replace
 import re
 from typing import TYPE_CHECKING
 
+from ..core.beacon_services import services
+
 if TYPE_CHECKING:
     from .rup import Observation
 
@@ -57,10 +59,7 @@ class BeaconTag:
 def beacon_tag(raw: str) -> BeaconTag | None:
     if not re.fullmatch(r'[0-9][A-P]', raw):
         return None
-    bits = ord(raw[1]) - ord('A')
-    names = ((1, 'VMail'), (2, 'email'), (4, 'AI'), (8, 'BBS'))
-    services = ' '.join(name for bit, name in names if bits & bit) or 'none'
-    return BeaconTag(raw, int(raw[0]), raw[1], services)
+    return BeaconTag(raw, int(raw[0]), raw[1], services(raw))
 
 
 def safe_text(data: bytes, *, broadcast: bool = False) -> str:

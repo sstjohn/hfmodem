@@ -4,7 +4,6 @@
 from dataclasses import replace
 from functools import cache
 import json
-from pathlib import Path
 import re
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -210,6 +209,17 @@ def test_failed_p1_mail_does_not_spend_the_hold_but_fq_completion_does():
     mail.session.failure = None
     assert onair._mail_close(host, mail, budget, 14) == 'the mail exchange completed'
     assert budget.closed
+
+
+def test_a_broken_receive_ends_the_p1_hold():
+    cleared = []
+    host = SimpleNamespace(protocol=spec.Protocol.PACTOR1, _txbuf=0,
+                           arq=SimpleNamespace(clear_unconfirmed=lambda: cleared.append(True)))
+    mail = SimpleNamespace(done=True, session=SimpleNamespace(
+        failure='expected STX or EOT, got byte 0x7c', receive_failed=True))
+    budget = onair._HoldBudget(13)
+    assert onair._mail_close(host, mail, budget, 14).startswith('the mail exchange failed')
+    assert budget.closed and cleared
 
 
 def test_n5tw_opening_cannot_be_closed_by_id_or_application_clocks():

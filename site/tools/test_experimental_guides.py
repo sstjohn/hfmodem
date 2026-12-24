@@ -91,11 +91,11 @@ class ExperimentalGuides(unittest.TestCase):
             self.assertEqual(useful,coded*rate)
 
     def test_new_guides_include_diagrams_and_public_reference_paths(self):
-        for name in ('robust-packet','stanag','rtty'):
+        for name,status in (('robust-packet','experimental'),('stanag','alpha'),('rtty','experimental')):
             with self.subTest(mode=name):
                 text=(ROOT/f'docs/viz/{name}-explained.html').read_text()
                 self.assertGreaterEqual(len(re.findall(r'<svg\b',text)),3)
-                self.assertIn('experimental',text.lower())
+                self.assertIn(status,text.lower())
                 self.assertIn('schematic',text.lower())
                 self.assertGreaterEqual(len(re.findall(r'<h2\b',text)),5)
                 self.assertGreaterEqual(len(re.findall(r'<figcaption\b',text)),3)

@@ -3,16 +3,27 @@
 
 """One command, several verbs.
 
+    hfmodem winlink  [pactor|vara|ardop]
+                                        guided Winlink mail call
+    hfmodem console  ...                the operator console
     hfmodem devices                     what sound cards this machine has
     hfmodem config   FILE               load a station file and print what it means
     hfmodem rig      FILE [--arm]       talk to the radio; --arm proves the PTT line
     hfmodem rig      FILE --preflight   measure the station before a session
-    hfmodem station  FILE               run the station
+    hfmodem station  FILE               run the station; `station stop FILE` ends it
+    hfmodem down     [FILE]             stop rig users and prove cleanup
+    hfmodem mail     ...                a Winlink exchange over a station modem
+    hfmodem pat      MODE GATEWAY       Winlink mail with Pat over one station modem
     hfmodem ale-list [ACTION ...]       the ALE monitoring list: who an address
                                         is, who uses a frequency, an agency's
                                         channels (fetched, and kept)
+    hfmodem clock    [FILE] [--set]     check this computer's clock against WWV,
+                                        and set it when told to
+    hfmodem wwv      [FILE] [--wav F]   send a WWV-style time signal, or write
+                                        it to a file
     hfmodem version
-    hfmodem bbs local --config FILE     open the shared BBS without a radio
+    hfmodem bbs local --config FILE     open the shared BBS without a radio; `bbs doors`
+                                        installs games, `bbs messages` manages mail
 
 Every verb that can key a transmitter refuses unless the station file says
 `transmit = true`, and says so rather than doing nothing quietly.
@@ -60,6 +71,16 @@ def cmd_down(args) -> int:
     from hfmodem.core import down
     from hfmodem.station import client
     return down.run(args.file, client)
+
+
+def cmd_clock(args) -> int:
+    from hfmodem.melierax import clock
+    return clock.run(args)
+
+
+def cmd_wwv(args) -> int:
+    from hfmodem.melierax import station_runtime
+    return station_runtime.run(args)
 
 
 def cmd_config(args) -> int:
@@ -323,7 +344,7 @@ def build_parser() -> argparse.ArgumentParser:
     console = sub.add_parser('console', help='operator console: setup, peers, calls and monitors', add_help=False)
     console.add_argument('args', nargs=argparse.REMAINDER)
     console.set_defaults(fn=lambda args: __import__('hfmodem.operator.bootstrap', fromlist=['console']).console(args.args))
-    winlink = sub.add_parser('winlink', help='guided PACTOR-3 or VARA Winlink mail session', add_help=False)
+    winlink = sub.add_parser('winlink', help='guided PACTOR-3, VARA or ARDOP Winlink mail session', add_help=False)
     winlink.add_argument('args', nargs=argparse.REMAINDER)
     winlink.set_defaults(fn=lambda args: __import__('hfmodem.operator.bootstrap', fromlist=['winlink']).winlink(args.args))
 
@@ -340,6 +361,29 @@ def build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("down", help="stop rig users and prove cleanup")
     d.add_argument("file", type=Path, nargs="?")
     d.set_defaults(fn=cmd_down)
+
+    k = sub.add_parser("clock", help="check or set this computer's clock from WWV or WWVH")
+    k.add_argument("file", type=Path, nargs="?",
+                   help="station file, for its audio input and grid (default: $HFMODEM_STATION)")
+    k.add_argument("--set", action="store_true", help="set the clock; without it, only report")
+    k.add_argument("--rtc", metavar="DEVICE",
+                   help="battery clock to save the time in (default on the X6100 itself: /dev/rtc1)")
+    k.add_argument("--device", help="audio input, by name, in place of the station file's")
+    k.add_argument("--channels", type=int, help="input channels to open; the first is read")
+    k.add_argument("--grid", help="your locator, to take off the signal's travel time")
+    k.add_argument("--delay-ms", type=float, default=0.0,
+                   help="how late the radio's audio reaches the computer")
+    k.add_argument("--minutes", type=float, default=15.0, help="give up after this long")
+    k.add_argument("--wav", type=Path, help="read a recording and print what it says; sets nothing")
+    k.set_defaults(fn=cmd_clock)
+
+    w = sub.add_parser("wwv", help="send a WWV-style time signal, set by this computer's clock")
+    w.add_argument("file", nargs="?", type=Path, help="station file (default $HFMODEM_STATION)")
+    w.add_argument("--freq", type=float, metavar="KHZ",
+                   help="USB dial frequency; the carrier is 1.5 kHz above it (default: where the dial is)")
+    w.add_argument("--minutes", type=float, default=5.0, help="how long to send")
+    w.add_argument("--wav", type=Path, help="write the audio here and key nothing")
+    w.set_defaults(fn=cmd_wwv)
 
     c = sub.add_parser("config", help="load a station file and print what it means")
     c.add_argument("file", type=Path)

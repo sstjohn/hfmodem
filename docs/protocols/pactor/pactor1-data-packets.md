@@ -11,9 +11,8 @@ The 1990 Level-1 description by Helfert DL6MAA and Strate DF4KV is normative for
 intent. Where transmissions on the air contradict it, both are recorded: the
 description says what was meant, the air says what a receiver must accept.
 
-Of the PACTOR-1 data packets available off the air, there are exactly **three**,
-from **two** stations, in 12.25 hours of audio. All three are 100 Bd. No off-air
-200 Bd data packet exists.
+Sections 1-5 were settled on three 100 Bd packets from two stations. 200 Bd data
+packets have been read off the air since, from DL6MAA, VE3KPG and WS8EOC (§6).
 
 ## 1. Two stations, byte for byte
 
@@ -43,11 +42,10 @@ decoded without correction because the 100 Bd integration window is 100 Hz wide.
 The 1990 description calls bits 4-5 "noch nicht belegt". W4DNA **sets** them
 (0x31); JN36lf leaves them **clear** (0x03, 0x04). Both conventions are on the air,
 so a receiver that *requires* either value rejects the other station for every
-cycle of a whole session. **Nothing may gate on bits 4-5.**
+cycle of a whole session. **Nothing may gate on bits 4-5**, and mid-link they go out
+clear.
 
-**A transmitter is a different question, and the two were run together for a
-month.** `pactor1.status_byte` used to force them SET, on the ground that this
-reproduced a real station's packet byte for byte. Only one of the two stations here
+**A transmitter is a different question.** Only one of the two stations here
 is being acknowledged:
 
 | | status | bits 4-5 | counter | peer |
@@ -71,7 +69,7 @@ therefore tells a modern gateway that eight bytes of plain ASCII are Markov-
 compressed German and asks for a 3.75 s cycle. The frame is well formed and the CRC
 is valid.
 
-**That misdeclaration is not inert, and reading it as inert was the error.** PMC is
+**That misdeclaration is not inert.** PMC is
 absent from PACTOR-1, whose own compression is Huffman, so a type of 4 declares an
 encoding a PACTOR-1 modem cannot produce — a statement about the generation of the
 transmitter, carried in the field that was already there rather than in the two bits
@@ -81,21 +79,18 @@ Clearing them is correct under **both** readings — 0x01 is counter 1, data typ
 whether the type field is two bits or three — which is what settles it. Setting them
 is safe only against the 1990 text.
 
-**Corrected in scope, 2026-08-30: the transmit rule above is a MID-LINK rule.**
-The corpus splits on packet role, not on station: both stations recorded being
-granted PACTOR-3 set bits 4–5 on the **first packet of the link** — the
-announcement of the 1990 *Levelfestlegung*, `<level digit><call><CR>` — and no
-station on record sets them mid-link. W4DNA's 0x31 read here as "being refused"
-was resolved one word later by the `0x59A` grant, which acknowledged the
-announcement and commanded the upgrade; the P1-level repeat-requests before it
-were never a verdict on the byte. Every `0x59A` grant in this station's own
-record was drawn by a bits-4–5 announcement (0x31/0x35) and none by 0x21 or by
-clear bits. So: receivers still must not gate on them; transmitters clear them
-mid-link; **a station announcing the PACTOR-3 upgrade sets both on the
-announcement**, which is the shipped arm default (`onair.P1_STATUS_ANNOUNCE`).
-**Bit 4 elicits an unassigned codeword; bit 5 selects WHICH ONE.** The full 2x2 has
-been flown on **one** gateway, KB5LZK 10146400 on 2026-08-30, inside nineteen
-minutes:
+**The transmit rule above is a mid-link rule.** The corpus splits on packet role, not on
+station: both stations recorded being granted PACTOR-3 set bits 4–5 on the **first
+packet of the link** — the announcement of the 1990 *Levelfestlegung*, `<level
+digit><call><CR>` — and no station on record sets them mid-link. W4DNA's 0x31 drew the
+`0x59A` grant one word later, which acknowledged the announcement and commanded the
+upgrade. Every `0x59A` grant in this station's own record was drawn by a bits-4–5
+announcement (0x31/0x35) and none by 0x21 or by clear bits. So: receivers still must not
+gate on them; transmitters clear them mid-link; **a station announcing the PACTOR-3
+upgrade sets both on the announcement**, which is the shipped arm default
+(`onair.P1_STATUS_ANNOUNCE`). **Bit 4 elicits an unassigned codeword; bit 5 selects
+WHICH ONE.** The full 2x2 is measured on **one** gateway, KB5LZK 10146400 on 2026-08-30,
+inside nineteen minutes:
 
 | status | bit 4 | bit 5 | codeword returned | our counter |
 |---|---|---|---|---|
@@ -106,17 +101,16 @@ minutes:
 
 So bit 4 without bit 5 draws a real, repeated, zero-error codeword that is not the
 grant — **15 consecutive cycles with no gap**, still arriving when the link went
-down — and only both bits together draw `0x59A`. **Neither bit is a passenger, and a
-reading that credits the grant to bit 4 alone is over-claimed.**
+down — and only both bits together draw `0x59A`. **Neither bit is a passenger.**
 
 `0x6A9` is otherwise indistinguishable from `0x59A`: the same answer slot, onset
 1028–1041 ms after the caller's slot boundary against `0x59A`'s 1030–1033, the same
 117.5–125.0 ms length that 12 bits at 100 Bd gives, and the same cycle-by-cycle shift
-inversion. **What it means is unknown**, and nothing here acts on one.
+inversion. No document says what it means; W6IDS and KC0TPS took a PACTOR-2 entry
+after it (2026-12-07), and shrike acts on it that way where PACTOR-2 is allowed.
 
-**One gateway, one session.** An earlier `x18` attributed to a second gateway has no
-surviving transcript, and of the six sessions from that date whose captures do
-survive, none contains a `0x6A9` — they decode to `0x59A` trains.
+**One gateway, one session.** Six other sessions from that date decode to `0x59A`
+trains and contain no `0x6A9`.
 
 **Every value except the untouched default freezes the packet counter**, so the two
 intermediate cells buy neither a grant nor a working data path.
@@ -210,8 +204,9 @@ both speeds. The 8-byte field `20 32 30 30 1e 1e 1e 1e` reports `LEN: 4`, and a 
 20-byte field ending in CR reports `LEN: 21`. That the IDLE padding is dropped by an
 implementation that is not ours is a second line on §3's `IDLE = 0x1E`.
 
-The 200 Bd frame has not been checked against another station: no off-air 200 Bd
-data packet exists in the corpus, and none has been received from a real station.
+The 200 Bd frame has been checked against other stations: DL6MAA's announcement
+and gateway QRTs from VE3KPG and WS8EOC read CRC-valid
+(`test_p1data.py`, `test_p1qrt.py`).
 
 ## 7. The shift phase is a property of the cycle, not of the transmission
 

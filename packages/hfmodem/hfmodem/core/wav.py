@@ -6,8 +6,7 @@
 `shrike/session.py` used to scale every file it wrote to 0.8 peak. A capture that
 came off the codec with 9.60% of its samples against the rail then measured 0.00%
 railed when read back, so the one fault that makes a recording undecodable no
-matter what the far end did was invisible in the file. Two readers measured saved
-captures and concluded there had been no clipping, and were wrong both times. A
+matter what the far end did is invisible in a normalised file. A
 normalising writer does not lose accuracy, it loses *the* measurement — the level
 a capture had is a property of the receive chain, and once divided out it is not
 recoverable from anything.

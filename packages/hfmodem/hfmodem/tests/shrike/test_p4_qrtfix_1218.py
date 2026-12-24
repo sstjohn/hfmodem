@@ -491,7 +491,7 @@ def refused_chirp(outcome=Registered.CONFIRMED):
 def test_checked_z27_correcting_a_provisional_take_still_defers_operator_close():
     turn, queue, source, requested = refused_chirp(Registered.CONTRADICTED)
     turn.finish_application(requested, operator=True)
-    assert turn._operator_close_pending and turn.outbox.inflight == source
+    assert turn.close_held and turn.outbox.inflight == source
     assert queue.tx_acked_bytes == 0 and turn.close_context is None
 
 
@@ -524,7 +524,7 @@ def test_recorded_outstanding_refusal_is_resolved_before_operator_close(accepted
         assert turn.arm(turn._next.stream_sample) is not None
     qrt.request(watchdog=False)
     qrt.service(turn=turn)
-    assert turn._operator_close_pending and turn.close_context is None
+    assert turn.close_held and turn.close_context is None
     retry = turn.decide(turn._next.stream_sample-turn.lead)
     assert (retry.kind, retry.status, retry.payload) == (Kind.CHIRP, 0x62, source)
     turn.keyed()
@@ -593,7 +593,7 @@ def test_s2_refused_source_tail_still_defers_close_after_the_first_lower_cut_is_
     at = cut.stream_sample+n(3.425)
     turn.observe(word('X27', at, responds_to=cut.stream_sample), now=at+n(.25))
     following = turn.decide(at+n(.25))
-    assert queue.tx_acked_bytes == 69 and turn._operator_close_pending
+    assert queue.tx_acked_bytes == 69 and turn.close_held
     assert following.kind == Kind.LONG and following.payload == source[69:138]
     assert turn.close_context is None and turn.operator_close_keyed is None
 

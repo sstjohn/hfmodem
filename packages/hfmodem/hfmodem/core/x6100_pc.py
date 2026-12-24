@@ -654,6 +654,8 @@ def helper(config):
             if sys.stdout.fileno() in writable:
                 try:
                     del output[:os.write(sys.stdout.fileno(), output)]
+                except BlockingIOError:
+                    time.sleep(.002)
                 except BrokenPipeError:
                     detached = True
                     output.clear()
@@ -1123,7 +1125,12 @@ class X6100PcCat(RigctldCat):
                         stderr = None
                     tail = (tail + data)[-STDERR_TAIL:]
                 if writable:
-                    count = os.write(self._helper.stdin.fileno(), sending)
+                    # A full pipe can still select as writable on macOS.
+                    try:
+                        count = os.write(self._helper.stdin.fileno(), sending)
+                    except BlockingIOError:
+                        count = 0
+                        time.sleep(.002)
                     sending = sending[count:]
                 if readable:
                     while True:

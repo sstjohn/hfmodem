@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from hfmodem.core import levels
 from hfmodem.bateleur import offair
 
@@ -113,3 +115,23 @@ def test_4529_render_then_decode(tmp_path, capsys):
     offair.main(["decode", "4529", str(out), "--mode", "300S/2000", "--output", str(got)])
     assert got.read_bytes() == b"maritime"
     assert "4529 300S/2000" in capsys.readouterr().out
+
+
+def test_an_rsid_announces_110a_with_8n1_and_nothing_else(tmp_path):
+    from hfmodem.core import wav
+    from hfmodem.core.rsid_reader import RsidReader
+
+    out = tmp_path / "tx.wav"
+    offair.main(["render", "110", str(out), "--mode", "600S", "--text", "announced",
+                 "--async", "8N1", "--rsid"])
+    reader = RsidReader()
+    [heard] = reader.push(wav.read(out, target_fs=48000)) + reader.flush()
+    assert heard["kind"] == "110A-8N1" and abs(heard["centre_hz"] - 1800) < 1.5
+    got = tmp_path / "rx.bin"
+    offair.main(["decode", "110", str(out), "--async", "8N1", "--output", str(got)])
+    assert got.read_bytes() == b"announced"
+    for refused in (["110", str(out), "--mode", "600S"],
+                    ["110", str(out), "--mode", "600S", "--async", "7E1"],
+                    ["4285", str(out), "--mode", "600S", "--async", "8N1"]):
+        with pytest.raises(SystemExit, match="--rsid"):
+            offair.main(["render", *refused, "--text", "x", "--rsid"])

@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from hfmodem.bateleur import phy, sim, wbhf as W
+from hfmodem.bateleur import phy, s4539, sim, wbhf as W
 from hfmodem.bateleur.spec import KNOWN_POINTS
 
 MSG = bytes(np.random.default_rng(110).integers(0, 256, 300, dtype=np.uint8))
@@ -154,6 +154,11 @@ def test_walsh_on_the_poor_channel():
 def test_64qam_on_the_poor_channel():
     r = W.receive(_air(MSG * 8, "9600L", snr_db=35, preset="poor", freq_hz=17.0, seed=3))
     assert r.mode.name == "9600L" and r.data == MSG * 8
+
+
+def test_only_4539_learns_the_audio_filter():
+    assert not W.selector(W.MODES_WBHF["9600S"], 0).a.learn_filter
+    assert s4539.selector().a.learn_filter
 
 
 def test_256qam_on_white_noise():

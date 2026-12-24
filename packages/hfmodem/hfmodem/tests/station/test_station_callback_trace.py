@@ -69,11 +69,12 @@ class _Card:
 
     def _run(self):
         indata = np.zeros((BLOCK, 1), np.float32)
-        start, t0 = time.monotonic(), time.monotonic()
+        start = t0 = returned = time.monotonic()
         for n in range(self.blocks):
             if n == self.flag and n:
                 gc.collect()
-                start += LATE_S
+                # From the callback before, not its due time: on a loaded machine that one is late.
+                start = returned + LATE_S - n * BLOCK / FS / 4
             wait = start + n * BLOCK / FS / 4 - time.monotonic()
             if wait > 0:
                 time.sleep(wait)
@@ -81,6 +82,7 @@ class _Card:
             t.currentTime = time.monotonic()
             t.inputBufferAdcTime = t.outputBufferDacTime = t0 + n * BLOCK / FS
             self.callback(indata, BLOCK, t, _Overflow() if n == self.flag else _Status())
+            returned = time.monotonic()
         self.active = False
 
 

@@ -26,6 +26,7 @@ direction-aware. That is a property of the dialect, not a shortcut here.
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -322,14 +323,14 @@ class PtcClient:
 
     # -- terminal mode -----------------------------------------------------
 
-    def command(self, text: str, timeout: float = 2.0) -> str:
+    def command(self, text: str, timeout: float = 2.0, until: bytes | None = None) -> str:
         """Send a terminal-mode command and read whatever comes back before the
         stream goes quiet. Terminal mode has no framing, so quiet is the only
-        available end marker."""
+        available end marker, unless `until` is a pattern the reply ends with."""
         with self._lock:
             self.stream.write(text.encode("ascii") + b"\r")
             self._flush()
-            return self._read_quiet(timeout).decode("latin-1", "replace")
+            return self._read_quiet(timeout, until=until).decode("latin-1", "replace")
 
     def enter_hostmode(self, timeout: float = 2.0) -> None:
         """`JHOST4`, then start the host protocol from scratch: the modem's
@@ -456,8 +457,9 @@ class PtcClient:
         if flush is not None:
             flush()
 
-    def _read_quiet(self, timeout: float, quiet: float = 0.05) -> bytes:
-        """Read until the stream stops producing for `quiet`, or `timeout`."""
+    def _read_quiet(self, timeout: float, quiet: float = 0.05, until: bytes | None = None) -> bytes:
+        """Read until the stream stops producing for `quiet` or, given `until`, until what
+        was read matches it; `timeout` at the latest."""
         end = time.monotonic() + timeout
         out = bytearray()
         last = time.monotonic()
@@ -466,7 +468,9 @@ class PtcClient:
             if chunk:
                 out += chunk
                 last = time.monotonic()
-            elif out and time.monotonic() - last >= quiet:
+                if until is not None and re.search(until, out):
+                    break
+            elif until is None and out and time.monotonic() - last >= quiet:
                 break
             else:
                 time.sleep(0.005)

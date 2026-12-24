@@ -14,7 +14,7 @@ from hfmodem.shrike.p4observation import Kind
 from hfmodem.tests.shrike.p4_chirp_deadline_support import FS, replay
 
 
-GRANT_KEY = 3660622  # 76.26295833333333 s in the original stream coordinates
+GRANT_KEY = 3616530 + round(.920*FS)  # Timed from the request it answers.
 
 
 def assert_grant_body(result):

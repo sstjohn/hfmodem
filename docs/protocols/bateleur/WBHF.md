@@ -67,7 +67,8 @@ rate belongs to one waveform:
 The receiver reads the waveform and interleaver from the preamble, so only
 the sender sets the mode: `MODE WBHF <mode>` on the host port, or `offair
 render WBHF --mode`. The modem always listens for it, as it does for 188-110
-and 4539. A STANAG 5066 node set to it changes rate to any of its rates.
+and 4539. A STANAG 5066 node set to it changes rate to any of
+its rates that a data rate change can name: all up to 9600 but 1600 and 8000.
 
 ## The receiver
 
@@ -77,8 +78,7 @@ other serial waveforms use. This one takes 0.13. Noise alone, searched over
 minutes at three offsets, never went above 0.075. Nor did a 188-110, 4285 or
 4539 transmission. A preamble is taken only once twice its fixed section has
 arrived. The fixed section has sidelobes a Walsh symbol either side, and
-these clear 0.13. Taken any sooner, the search had once settled on one of
-them, and the header read was wrong.
+these clear 0.13. Taken any sooner, the search could settle on one of them.
 
 **The header** is read from a symbol-spaced channel fitted to the fixed
 section. Each count and identifier symbol's four values are scored against
@@ -121,9 +121,9 @@ Table D-LII asks for a coded BER of 1e-5 with the long interleaver and a
 20-superframe preamble, on white noise and on the 2 ms / 1 Hz poor channel.
 Each figure below is from eight transmissions of about 25 s each, through
 `bateleur.sim` with a 23 Hz offset, at the SNR the table gives
-(`python -m hfmodem.bateleur.measure wbhf <mode> <channel> <snr>`). That is
-15 kbit to 3.2 Mbit a point, so the rates are shown to the bits counted, not
-to 1e-5 with any confidence.
+(`python -m hfmodem.bateleur.measure wbhf <mode> <channel> <snr> --output <file>`).
+That is 15 kbit to 3.2 Mbit a point, so the rates are shown to the bits
+counted, not to 1e-5 with any confidence.
 
 | Rate | White noise | at | Poor (2 ms, 1 Hz) | at |
 |---|---|---|---|---|

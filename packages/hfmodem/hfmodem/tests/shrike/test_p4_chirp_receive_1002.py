@@ -83,20 +83,19 @@ def test_x27_v5_path_receives_and_answers_all_five_chirps(monkeypatch):
                for row in complete)
     assert rx.clock.cycle_s == 3.75
     request, *emissions = tx.p4_probe.emissions[2:]
-    # R2 §4 revokes the opening response lease on BODY takeover, so
-    # the greeting's unread first copy keys the V27 register.
-    assert request['word'] == 'V27' and abs(request['audio_start'] - 812590) <= 5
+    # The greeting's first copy is taken in its own slot, its repeat keeps X27.
+    assert request['word'] == 'X27' and abs(request['audio_start'] - 812590) <= 5
     words = [request['word']] + [row['word'] for row in emissions]
-    # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: v5's copy
-    # retains its taking V27; new c1 and its copies then retain X27.
-    assert words == ['V27', 'X27', 'V27', 'V27'] + ['X27'] * len(STARTS)
-    # B: the greeting repeat matches the deferred answer, which keys on the
-    # first copy's raster (768430+.920 s+1.25 s), not the repeat's 5 samples earlier.
-    assert [row['audio_start'] for row in emissions[:3]] == [872590, 932585, 992585]
+    # Rule 3: v5 and its copy draw V27, c1 and its copies X27.
+    assert words == ['X27', 'X27', 'V27', 'V27'] + ['X27'] * len(STARTS)
+    assert [row['audio_start'] for row in emissions[:3]] == [872585, 932585, 992585]
     assert [row['audio_start'] for row in emissions[3:]] == [
         at + round(3.400 * FS) for at in STARTS
     ]
-    assert delivered == [b'RMS Trimode 1.4.4.0 Welcome to ', FIELD]
+    # Rule 7: the c1 chirp re-sends the body's bytes from byte 0, so the host
+    # already holds all of FIELD.
+    greeting, = delivered
+    assert greeting == b'RMS Trimode 1.4.4.0 Welcome to ' and greeting.startswith(FIELD)
 
 
 @pytest.mark.parametrize('data,reused,prearmed,armed', [

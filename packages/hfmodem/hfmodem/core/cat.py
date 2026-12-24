@@ -560,10 +560,15 @@ class SerialTransport(_Driver):
                     self._pending = request
                 if emergency:
                     try:
-                        if self.wedged or self.uncertain or self._owed or self._buf:
+                        if self.wedged:
+                            emergency.finish()
+                            continue
+                        _remaining(emergency.deadline)
+                        if self.uncertain or self._owed or self._buf:
+                            # A reply could belong to the earlier query, so none is asked for.
+                            self._write('TX0;', emergency.deadline)
                             emergency.finish()
                         else:
-                            _remaining(emergency.deadline)
                             self._write(emergency.command, emergency.deadline)
                             self._owed.append('TX')
                             emergency.finish(self._reply('TX', emergency.deadline, emergency=True))
@@ -1011,13 +1016,11 @@ class RigctldCat(_Driver):
         deadline = time.monotonic() + EMERGENCY_S
         try:
             with self._connect(deadline) as sock:
-                cache_free = True
+                # The unkey goes first: a daemon held up by the radio may answer nothing.
+                self._wire(sock, 'T 0', deadline)
                 try:
                     self._wire(sock, '\\set_cache 0', deadline)
                 except _Refused:
-                    cache_free = False
-                self._wire(sock, 'T 0', deadline)
-                if not cache_free:
                     return None
                 reply = self._wire(sock, 't', deadline)
                 return {'0': False, '1': True}.get(self._field(reply, 'PTT'))

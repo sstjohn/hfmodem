@@ -2,11 +2,13 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
 from dataclasses import asdict
+import multiprocessing
 import os
 import select
 import signal
 import subprocess
 import sys
+import threading
 import time
 from types import SimpleNamespace
 
@@ -138,7 +140,7 @@ def test_reset_replaces_partial_capture_and_preserves_absolute_positions(decoder
 
 def fake_modem():
     received, faults = [], []
-    modem = SimpleNamespace(receive_boundary=(0, 0), channel_epoch=0, active=False,
+    modem = SimpleNamespace(receive_boundary=(0, 0), channel_epoch=0, active=False, burst=False,
                             expected_session=lambda: 13, rx_epoch=lambda: 7,
                             deliver_frames=lambda frames, **kw: received.append((frames, kw)),
                             receive_fault=lambda: faults.append(True), stop=lambda: None)
@@ -178,6 +180,44 @@ def test_poll_handoff_under_five_ms_with_stalled_child(link):
         os.kill(link._decoder._child.pid, signal.SIGCONT)
 
 
+@pytest.mark.skipif(os.name != 'posix', reason='SIGSTOP requires POSIX')
+def test_a_decoder_slow_to_start_is_no_receive_fault_and_then_hears(monkeypatch):
+    spawn = DecoderProcess.__init__
+
+    def held(self):
+        spawn(self)
+        # Past the interpreter's own launch, which can drop a stop sent into it.
+        time.sleep(.1)
+        os.kill(self._child.pid, signal.SIGSTOP)
+        assert not self.ready
+    monkeypatch.setattr(DecoderProcess, '__init__', held)
+    modem, received, faults = fake_modem()
+    link = BesraLink(SimpleNamespace(audio=SimpleNamespace(samples=0)), modem=modem)
+    call = to_card(np.concatenate([np.zeros(6000), render_frame(0x4C, payload=b'heard', session_id=13),
+                                   np.zeros(12000)]).astype('<i2'), 12000)
+    at = 0
+
+    def hear(samples):
+        nonlocal at
+        link.lane.push(Block(0, at, np.asarray(samples, np.float32)))
+        link.poll()
+        at += len(samples)
+    try:
+        for _ in range(300):
+            hear(np.zeros(2400))
+        assert not faults
+        os.kill(link._decoder._child.pid, signal.SIGCONT)
+        eventually(lambda: link.poll() or link._decoder.ready)
+        for start in range(0, len(call), 2400):
+            hear(call[start:start + 2400])
+        eventually(lambda: link.poll() or received)
+        assert [frame.payload for (frame,), _ in received] == [b'heard']
+        assert not faults
+    finally:
+        os.kill(link._decoder._child.pid, signal.SIGCONT)
+        link.stop()
+
+
 def test_link_passes_session_epochs_resets_and_muted_capture(link, monkeypatch):
     link, _, faults = link
     sent = []
@@ -200,10 +240,33 @@ def test_link_passes_session_epochs_resets_and_muted_capture(link, monkeypatch):
     assert sent[-1][0] != serial and sent[-1][3] == 12000
     assert not faults
     serial = sent[-1][0]
-    link.lane.push(Block(0, 19200, np.zeros(4800, np.float32)))
+    # An input overflow: the lane resyncs past undrained capture. The decoder
+    # keeps its stream and hears the lost indices as silence.
+    link.lane.push(Block(0, 16800, np.full(2400, .2, np.float32)))
+    link.lane.resync(19200)
+    link.lane.push(Block(0, 19200, np.full(4800, .2, np.float32)))
     link.poll()
-    assert sent[-1][0] != serial and sent[-1][3] == 19200
-    assert faults == [True]
+    serial_after, _, _, at, audio, _, _ = sent[-1]
+    assert (serial_after, at, len(audio)) == (serial, 16800, 7200)
+    np.testing.assert_array_equal(audio[:2400], 0)
+    np.testing.assert_allclose(audio[2400:], .2)
+    link.lane.fault(24000, 'timestamp loss')
+    link.lane.push(Block(0, 24000, np.zeros(4800, np.float32)))
+    link.poll()
+    assert sent[-1][0] == serial and sent[-1][3] == 24000
+    assert not faults
+
+
+def test_link_starts_its_stream_at_the_first_capture_it_is_handed(link, monkeypatch):
+    link, _, faults = link
+    sent = []
+    monkeypatch.setattr(link._decoder, 'submit', lambda *args: sent.append(args) or True)
+    link.lane.push(Block(0, 480000, np.full(4800, .1, np.float32)))
+    link.poll()
+    link.lane.push(Block(0, 484800, np.full(4800, .1, np.float32)))
+    link.poll()
+    assert [(args[3], len(args[4])) for args in sent] == [(480000, 4800), (484800, 4800)]
+    assert not faults
 
 
 def test_link_filters_old_results_and_pre_key_ack_even_without_new_capture(link, monkeypatch):
@@ -248,6 +311,7 @@ def test_close_stops_idle_child_cleanly(decoder):
 
 _PARENT = '''
 import sys
+import threading
 from hfmodem.besra.decoder_process import DecoderProcess
 from hfmodem.tests.besra.test_decoder_process import eventually
 decoder = DecoderProcess()
@@ -295,3 +359,47 @@ def _gone(pid):
     except ProcessLookupError:
         return True
     return False
+
+
+def test_audio_that_waited_behind_a_slow_window_joins_the_next_pass(monkeypatch):
+    """2026-12-20 03:44Z: windows costing more than the air they added put the
+    decoder 26 s behind, and the station's queue refused the capture."""
+    from hfmodem.besra import decoder_process
+    passes = []
+
+    class Slow:
+        def __init__(self, demod, on_frame):
+            self.pushed = 0
+
+        def push(self, samples):
+            self.pushed += len(samples)
+
+        def pump(self):
+            passes.append(self.pushed)
+            time.sleep(.3)
+    monkeypatch.setattr('hfmodem.besra.radio.RollingDecoder', Slow)
+    monkeypatch.setattr('hfmodem.core.childproc.lower_priority', lambda nice: None)
+    monkeypatch.setattr(decoder_process, '_parent_watch', lambda: None)
+    inbox, feed = multiprocessing.Pipe(duplex=False)
+    results, out = multiprocessing.Pipe(duplex=False)
+    child = threading.Thread(target=decoder_process._decode, args=(inbox, out), daemon=True)
+    child.start()
+    assert results.recv() == 'ready'
+    n, block = 60, np.zeros(2400, np.float32)
+    # Drained while the audio goes in, as the station does: a loaded machine
+    # gives a pipe a few KB, and both ends then wait on a full one.
+    ends = []
+    reader = threading.Thread(target=lambda: ends.extend(results.recv().end for _ in range(n)),
+                              daemon=True)
+    reader.start()
+    start = time.monotonic()
+    for i in range(n):
+        time.sleep(max(0, start + (i + 1) * .05 - time.monotonic()))
+        feed.send((1, 0, 0, i * 2400, block, None, 0))
+    sent = time.monotonic()
+    reader.join(10)
+    assert time.monotonic() - sent < 2
+    feed.send(None)
+    child.join(5)
+    assert ends == [(i + 1) * 2400 for i in range(n)]
+    assert passes[-1] == n * 2400 and len(passes) < n / 2

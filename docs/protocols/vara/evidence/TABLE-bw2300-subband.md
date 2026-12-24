@@ -114,28 +114,6 @@ reference and the pilots.
 5. The ladder (bootstrap L5 → L9, then pulses) reads rows 2-9. The final pass decodes everything on the
    full model.
 
-## What must change in the product (not touched here)
-
-- `rx/tablegen.py:586-610`: replace the `_PILOTS` literal with the pilot generator (`co = 5 + Int(Rnd*(ncols-6))`,
-  per sub-band, from the record's gap). One function serves BW500 record 3 and BW2300 records 4-8.
-- `rx/tablegen.py:612, 758`: grid480 gains rows 2-9 as measured literals (from `--rows`), keyed by
-  (row, column), by sub-band and emitted column. Don't count the L7 tails 359..361.
-- `rx/varahf2300.py:169-190`: `Record` has no sub-band law. Add a `SubbandRecord` (below).
-  `:214-217` ("Records 4-8 are absent") is obsolete. `:233` `RECORDS` gains records 4-8. `:548`
-  `burst_length` for these is `nsym*512` plus the pulse tails (measured 196231 = 383·512 + 135 at L5,
-  184103 = 359·512 + 295 at L8). `:565` `_decode_at` needs a sub-band demod:
-  a band-0 lattice lock on grid row 0 (payload-blind, `lock()` here), then least squares on the band model
-  (`design`/`cells_ls`), then de-rotate, increments, LLRs, band-major. `:299` `payload_bytes` stays
-  frame − 2, with the control byte as the last "payload" byte, as at rec3.
-- `tx/varahf2300_tx.py:154`: `frame_to_onair` already works. `:229` `synth_frame` needs a `_synth_subband`:
-  cumulative increments with pilots held, × conj(grid), the table's pulse, centres and staggers. The lead
-  can be a stand-in, as BW500 record 2 does (03 §3.6.6).
-- `tx/bw500_pulse.py`: reused unchanged at L5/L6. The L7-9 pulse needs its own measured-taps module, the
-  L9 fit (`PULSES[9]`).
-- `docs/protocols/vara/06-speed-gearshift.md:114` ("4-8 | LUT constellation | 512 | 16 | QPSK (unit)") is
-  wrong on span and law.
-- Prediction, untested: BW500 L5/L6 (94 Bd, 2/3 carriers) are this family on BW500 record 4/5 seeds.
-
 ## Proposed rows
 
 M = MEASURED here, D = DERIVED, U = UNKNOWN. Every row has law `subband` (M), bpc 2 as differential QPSK

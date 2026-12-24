@@ -48,7 +48,7 @@ def test_auto_and_away_apply_while_closing_without_reopening_the_listener():
     desk = closing()
     sent = len(desk.sent)
     desk.session.command('/auto off')
-    assert desk.said[-1] == 'auto-answer off from the next return to the calling frequency'
+    assert desk.said[-1] == 'auto-answer off; a contact already up goes on'
     assert not desk.session.auto and desk.session._closing and desk.sent[sent:] == []
     desk.session.command('/away gone')
     assert desk.session.away == 'gone' and desk.session.auto and desk.session._closing
@@ -82,7 +82,7 @@ def test_heard_while_the_remote_bbs_owns_the_conversation():
     desk.hear('CQFRAME K7QB-2 500')
     from types import SimpleNamespace
     desk.hear('CONNECTED W9SSJ N0TEST 500')
-    desk.session.bbs.core = SimpleNamespace(close=lambda *args: None)
+    desk.session.bbs.core = SimpleNamespace(session=None, close=lambda *args: None)
     desk.session.bbs.sid = 'test'
     desk.session.command('/heard')
     assert desk.said[-1].startswith('  1  K7QB')

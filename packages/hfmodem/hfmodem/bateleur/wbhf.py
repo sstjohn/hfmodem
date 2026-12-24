@@ -683,6 +683,8 @@ def selector(mode: ModeWbhf, pre: int) -> phy.Selector:
     if mode.walsh:
         return phy.Selector(CHIPS, 0, pre)
     from .blockeq import BlockEqualizer
+    # Learning the filter, as 4539 does, costs 8 to 13% more wrong bytes on
+    # the poor channel.
     return phy.Selector(mode.w.unknown, mode.w.known, pre, path_cls=BlockEqualizer)
 
 

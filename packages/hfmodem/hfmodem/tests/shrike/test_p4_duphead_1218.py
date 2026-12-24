@@ -24,7 +24,7 @@ from unittest.mock import patch
 
 import pytest
 
-from hfmodem.shrike import p4oracle
+from hfmodem.shrike import compress, p4oracle
 from hfmodem.shrike.p4credit import ReceiptContext, SourceReceipt
 from hfmodem.shrike.p4host import P4Host, source_payload
 from hfmodem.shrike.p4observation import Kind, Observation, Registered, RegisteredObservation
@@ -222,18 +222,20 @@ def test_c1_long_restart_needs_its_announced_body_receipt(announced):
     receipt = SourceReceipt(3, (Kind.BODY, 3584153), (body.status.byte, body.data))
     host.accept(body, receipt_context=ReceiptContext(None, Kind.BODY))
     host.candidate(receipt, source_payload(body.status, body.data), 'body')
-    whole = source_payload(long.status, long.data)
+    whole = compress.Supervisor().feed(source_payload(long.status, long.data))
     host.accept(long, body_long=announced, counted=True,
                 receipt_context=ReceiptContext(receipt, Kind.LONG))
     assert host.last_credit == (31 if announced else 0)
-    assert b''.join(chunks).count(HEAD) == (1 if announced else 2)
+    delivered = b''.join(chunks)
+    assert delivered == (whole if announced else HEAD + whole)
+    assert delivered.count(HEAD) == (1 if announced else 2)
 
 
-@pytest.mark.parametrize('offset,owned', [(.925, True), (.925 + 1.25, False)])
-def test_body_read_after_a_held_v27_in_its_own_slot_owns_its_restart(offset, owned):
+@pytest.mark.parametrize('offset', [.925, .925 + 1.25])
+def test_body_read_after_a_held_v27_owns_its_restart(offset):
     # 07:12Z live: the slot's V27 was the driver's held register ("V27
-    # again", purpose repeat-request), not decide's grant; the peer reads
-    # the same word. The replays above cover decide's grant.
+    # again", purpose repeat-request), not decide's grant. Rule 7 ties the
+    # restart to the BODY, not to the word or slot that answered it.
     probe, audio = recording()
     row = next(r for r in probe['heard'] if r['kind'] == 'body' and r.get('crc_ok')
                and r['onset_sample'] == 3584153)
@@ -250,4 +252,5 @@ def test_body_read_after_a_held_v27_in_its_own_slot_owns_its_restart(offset, own
     turn.observe(RegisteredObservation(body, Registered.ENRICHED, responds_to=row['responds_to']),
                  now=3584153 + n(offset + .3))
     assert b''.join(chunks) == HEAD
-    assert (turn._receipt is not None) == owned
+    assert turn._receipt is not None
+    assert turn.adapter._receipts[turn._receipt].live

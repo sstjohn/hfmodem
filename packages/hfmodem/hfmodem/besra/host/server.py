@@ -44,7 +44,7 @@ _BW_SET = (
     "200FORCED", "500FORCED", "1000FORCED", "2000FORCED",
     "200MAX", "500MAX", "1000MAX", "2000MAX",
 )
-ARQBW_VALUES = _BW_SET                       # ARQBW: the 8 tokens
+ARQBW_VALUES = _BW_SET + ("2400MAX",)
 CALLBW_VALUES = _BW_SET + ("UNDEFINED",)     # CALLBW additionally accepts UNDEFINED
 FECMODE_VALUES = (
     "4FSK.200.50S", "4PSK.200.100S", "4PSK.200.100", "8PSK.200.100",
@@ -142,7 +142,7 @@ class HostServer(ModemObserver):
             "DEBUGLOG": "FALSE", "INPUTNOISE": "0", "RXLEVEL": "100",
             "TXLEVEL": "100", "MYAUX": "",
             "CODEC": "TRUE", "RADIOCTRL": "FALSE",
-            "BESRABURST": "TRUE" if getattr(self.modem, "burst", False) else "FALSE",
+            "BESRABURST": "TRUE" if self.modem.burst else "FALSE",
         }
         self._mycall = ""
         self._initializing = False
@@ -404,7 +404,13 @@ class HostServer(ModemObserver):
     def modem_status(self, text: str) -> None:
         self._send_cmd(f"STATUS {text}")
 
+    def modem_width(self, hz: int) -> None:
+        self._send_cmd(f"BW {hz}")
+
     def modem_fault(self, text: str) -> None:
+        self._send_cmd(f"FAULT {text}")
+
+    def modem_refused(self, text: str) -> None:
         self._send_cmd(f"FAULT {text}")
 
     # -- command table -----------------------------------------------------
@@ -569,6 +575,7 @@ class HostServer(ModemObserver):
         # Actions / session verbs.
         t["INITIALIZE"] = self._cmd_initialize
         t["ARQCALL"] = self._cmd_arqcall
+        t["BURSTCALL"] = self._cmd_burstcall
         t["CONNECT"] = self._cmd_connect
         t["PING"] = self._cmd_ping
         t["DISCONNECT"] = self._cmd_disconnect
@@ -603,6 +610,8 @@ class HostServer(ModemObserver):
         elif name == "BESRABURST":
             self.modem.set_burst(value == "TRUE")
         elif name == "ARQBW":
+            if value == "2400MAX" and not self.modem.burst:
+                raise Fault(f"Syntax Err: ARQBW {value}")
             forced = value.endswith("FORCED")
             self.modem.set_bandwidth(int(value[:-6] if forced else value[:-3]), forced)
         elif name == "CODEC":
@@ -642,9 +651,20 @@ class HostServer(ModemObserver):
         return "INITIALIZE"
 
     def _cmd_arqcall(self, args, line):
-        if len(args) != 2:
+        self.modem.connect(*self._call_arguments(args, line, "10"))
+        return line                                       # echo original, case-preserved
+
+    def _cmd_burstcall(self, args, line):
+        target, repeats = self._call_arguments(args, line, "5")
+        if repeats > 30:
+            raise Fault("BURSTCALL repeats must be 1 to 30")
+        self.modem.burst_connect(target, repeats)
+        return line
+
+    def _call_arguments(self, args, line, default):
+        if len(args) not in (1, 2):
             raise Fault(f"Syntax Err: {line}")
-        target, rep = args[0], args[1]
+        target, rep = (*args, default)[:2]
         if not _valid_call(target.upper()):
             raise Fault(f"Syntax Err: {line}")
         if not self._mycall:
@@ -656,8 +676,7 @@ class HostServer(ModemObserver):
             assert repeats >= 1
         except (ValueError, AssertionError):
             raise Fault(f"Syntax Err: {line}")
-        self.modem.connect(target.upper(), repeats)
-        return line                                       # echo original, case-preserved
+        return target.upper(), repeats
 
     def _cmd_connect(self, args, line):
         """Trimode's call-only legacy verb, with the published 2015 reply.

@@ -87,17 +87,19 @@ def test_terminal_ctrl_c_panics_repeatedly_while_the_owner_is_stalled(exit_path)
                 super().quit(unwinding=unwinding)
                 print('OWNER QUIT', flush=True)
 
-        rig = SimpleNamespace(panic=lambda why: print('PANIC ' + why, flush=True),
-                              shutdown=lambda: None)
+        def say(text):
+            os.write(1, (text + '\n').encode())      # a second signal can interrupt the first's
+
+        rig = SimpleNamespace(panic=lambda why: say('PANIC ' + why), shutdown=lambda: None)
         if HARD_EXIT:
             rig.cat = None
             rig._panicked = False
             rig._no_tx = threading.Event()
             rig._arm_deadman = lambda: Rig._arm_deadman(rig)
             rig._panic_exit_status = lambda: Rig._panic_exit_status(rig)
-            rig.unkey_hard = lambda why: print('UNKEY ' + why, flush=True)
+            rig.unkey_hard = lambda why: say('UNKEY ' + why)
             def panic(why):
-                print('PANIC ' + why, flush=True)
+                say('PANIC ' + why)
                 Rig.panic(rig, why)
             rig.panic = panic
         _install_unkey_handlers(rig)
@@ -437,6 +439,9 @@ def runtime(tools, monkeypatch, tmp_path):
         def poll(self):
             return ()
 
+        def gap(self, *args):
+            pass
+
         def close(self):
             note('slots-close')
 
@@ -560,7 +565,6 @@ def runtime(tools, monkeypatch, tmp_path):
         value.parking.store.close, value.monitor = close, monitor
         return value
 
-    session.COMMANDS = original_session.COMMANDS
     monkeypatch.setattr(launch, 'Session', session)
 
     original_open = Path.open
@@ -959,7 +963,6 @@ def test_ordinary_runtime_print_is_line_buffered_before_the_owner_starts(runtime
         def run(self):
             return super().run(headless=True, size=(80, 24))
 
-    session.COMMANDS = original_session.COMMANDS
     monkeypatch.setattr(runtime.launch, 'Session', session)
     monkeypatch.setattr(textual_chat, 'ChatApp', App)
     try:
@@ -1192,3 +1195,29 @@ def test_textual_session_say_keeps_console_log_without_duplicate_notices():
     desk.session.say('session line')
     assert console.getvalue().endswith(' session line\n')
     assert [payload.text for payload, _, _ in port._queued] == ['session line']
+
+
+@pytest.mark.parametrize('line, shown', [('/auto', 'Auto-answer: '), ('/pskreporter', 'enabled: false')])
+def test_a_setting_typed_alone_shows_its_state(line, shown):
+    import asyncio
+    from hfmodem.contact.chat_controller import Controller
+    from hfmodem.contact.chat_fake import FakeSession
+    from hfmodem.ui.textual_chat import ChatApp, Composer, Information
+
+    async def check():
+        fake = FakeSession()
+        controller = Controller(fake, clock=fake.clock)
+        app = ChatApp(controller, exit_on_failure=True)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            app.query_one(Composer).load_text(line)
+            await pilot.press('enter')
+            for _ in range(100):
+                if isinstance(app.screen, Information):
+                    break
+                await pilot.pause(.05)
+            assert shown in app.screen.content
+            app._subscription.close()
+            await asyncio.wrap_future(controller.shutdown())
+            assert controller.join(10)
+    asyncio.run(check())

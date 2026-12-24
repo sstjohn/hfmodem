@@ -472,7 +472,7 @@ def test_an_offset_dial_moves_what_the_modem_hears_and_keys(monkeypatch):
     assert np.array_equal(np.concatenate(raw), air)
     assert np.argmax(abs(np.fft.rfft(np.concatenate(io._buf)))) == 1500
     played = []
-    monkeypatch.setattr(kc, 'play_drained', lambda block, fs, device: played.append(block))
+    monkeypatch.setattr(kc, 'play_drained', lambda block, fs, device, progress=None: played.append(block))
     io.tx(np.cos(2 * np.pi * 1500 * t) * np.hanning(S.FS))
     assert np.argmax(abs(np.fft.rfft(played[0][:, 0]))) == 1850
 
@@ -576,7 +576,7 @@ def test_a_broadcast_reads_through_a_capture_gap_between_its_header_and_body(mon
         if a == 0:
             inbox.put(('gap', n))
     inbox.put(None)
-    monkeypatch.setattr(S.os, 'nice', lambda _: None)
+    monkeypatch.setattr(S, '_lower_priority', lambda _: None)
     S._watch(inbox, outbox, CF, CF, {'mycall': 'W9SSJ'})
     records = [outbox.get_nowait()[1] for _ in range(outbox.qsize())]
     assert [(r[1], r[2].source) for r in records if r[0] == 'broadcast'] == [(1, 'K1ABC')]

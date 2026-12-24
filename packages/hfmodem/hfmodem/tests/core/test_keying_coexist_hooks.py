@@ -64,8 +64,8 @@ termios = posix.module("termios")
 #: denied, POSIX EBUSY) apart from other open failures, so cleanup refuses on a
 #: holder instead of leaving the verdict to CAT (ft891-cat safety review).
 REVIEWED = {
-    'ptt': 'e7e958eab998cbeb06ff5fe7a1f1aed411381097aa4c10ac4856ee91593849b7',
-    'rig': '8b706e3cf5acdc3fd1097a88a82dd2f2b2bc576f91cdc710e763d2cf2ac2ff35',
+    'ptt': 'a98974afdd0b2c9b56ec95ba155cf9405a31768df844ef274b1d0e3778b79547',
+    'rig': '036483e62ec66390f0ea2f55e9c2efd737ffdf50fad8e14ff4f1f81f39340cef',
 }
 GUARD = '''
 if os.environ.get("HFMODEM_COEXIST_HARNESS") == "1" and os.environ.get("HFMODEM_COEXIST_INSTRUMENT") == "1":

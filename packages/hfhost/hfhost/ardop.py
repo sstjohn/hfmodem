@@ -163,6 +163,7 @@ _NOTIFICATIONS = {
     "PTT": _flag,
     "BUSY": _flag,
     "BUFFER": _count,
+    "BW": _count,
     "TARGET": _call,
     "STATUS": _text,
     "FREQUENCY": _count,

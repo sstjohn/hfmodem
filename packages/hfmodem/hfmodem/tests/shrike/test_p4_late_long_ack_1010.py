@@ -21,12 +21,14 @@ C = 'onair-20261010T233501182327Z-54a54140-3f95-46d2-856b-daed7e6f24f7'
 
 def fail_crc_through_engine(monkeypatch):
     """Give the real engine a complete, non-codeword channel domain."""
-    build = p4robustrx.build_members
-    def unreadable(*a, **kw):
-        members = build(*a, **kw)
-        assert members
-        return tuple(replace(member, fields=np.ones_like(member.fields)) for member in members)
-    monkeypatch.setattr(p4robustrx, 'build_members', unreadable)
+    def unreadable(build):
+        def members(*a, **kw):
+            built = build(*a, **kw)
+            assert built
+            return tuple(replace(member, fields=np.ones_like(member.fields)) for member in built)
+        return members
+    for name in ('build_members', 'field_members'):
+        monkeypatch.setattr(p4robustrx, name, unreadable(getattr(p4robustrx, name)))
 
 
 DATA_62 = (b'K4MSU Winlink Gateway at Murray State University\r\n'
@@ -97,8 +99,8 @@ def test_recording_uncached_sf8_gate():
     assert observed.coherence < .40
     rx = receiver(at)
     assert rx.prepare_sf8(audio[:24000+round(3.230*FS)], origin) is None
-    assert rx._sf8_long(audio, origin) is None
-    assert rx._sf8_cache.get((at, -5.01)) is None
+    faint = rx._sf8_long(audio, origin)
+    assert faint is None or faint.frame is None and not faint.placed
     assert not any(row.frame is not None for row in rx.observations)
 
 
@@ -106,22 +108,19 @@ def test_recording_uncached_sf8_gate():
 def test_complete_negative_is_cached_but_incomplete_is_retryable(monkeypatch, reason):
     rx = receiver()
     at = rx.clock.next_due
-    audio = np.ones(round(3.9*FS))
+    audio = np.random.default_rng(1010).normal(0, .02, round(3.9*FS))
     calls = []
 
     def recover(*a, **kw):
         calls.append(kw)
         if reason == 'recovery-error':
             raise ValueError('complete support failure')
-        count = kw['data_symbols']+1
-        return SimpleNamespace(coherence=.2 if reason == 'below-coherence' else .9,
-                               reference_start=kw['reference_start'],
-                               symbols=np.ones(count, complex),
-                               symbol_coherence=np.full(count, .2))
+        return replace(real(*a, **kw), coherence=.2 if reason == 'below-coherence' else .9)
 
+    real = p4rx.recover_robust
     monkeypatch.setattr(p4rx, 'recover_robust', recover)
     monkeypatch.setattr(rx, '_sf8_energy_present', lambda *a: reason == 'below-coherence')
-    prefix = audio[:24000+round(3.230*FS)]
+    prefix = audio[:24000+round(p4oracle.LONG_PREFIX_S*FS)]
     origin = at-24000
     assert rx.prepare_sf8(prefix[:-1], origin) is None
     assert not rx._sf8_prepared and not calls
@@ -136,7 +135,8 @@ def test_complete_negative_is_cached_but_incomplete_is_retryable(monkeypatch, re
         assert rx.prepare_sf8(prefix, origin) is None
         assert rx._sf8_prepared[(at, rx.clock.cfo_hz)] is observed
         assert len(calls) == 1
-        assert rx._sf8_long(audio, origin) is None
+        copy = rx._sf8_long(audio, origin)
+        assert copy.frame is None and not copy.placed
         assert len(calls) == 2
         return
     for _ in range(2):
@@ -156,14 +156,14 @@ def test_negative_keys_phase_gap_pruning_and_positive_selection(monkeypatch):
     rx = receiver()
     at = rx.clock.next_due
     origin = at-24000
-    audio = np.ones(24000+round(3.230*FS))
+    audio = np.random.default_rng(1010).normal(0, .02, 24000+round(3.230*FS))
     calls = []
 
     def recover(*a, **kw):
         calls.append(kw)
-        return SimpleNamespace(coherence=.2, reference_start=kw['reference_start'],
-                               symbols=np.ones(kw['data_symbols']+1, complex))
+        return replace(real(*a, **kw), coherence=.2)
 
+    real = p4rx.recover_robust
     monkeypatch.setattr(p4rx, 'recover_robust', recover)
     monkeypatch.setattr(rx, '_sf8_energy_present', lambda *a: False)
     rx.prepare_sf8(audio, origin)
@@ -269,8 +269,7 @@ def test_crc_hint_provenance_lifecycle_and_failed_slot(monkeypatch):
     calls = count_sf8(monkeypatch)
     next_at = rx.clock.next_due
     assert rx.prepare_sf8(audio, next_at-24000) is None
-    weak = rx._sf8_prepared[(next_at, rx.clock.cfo_hz)]
-    assert weak.coherence < .40
+    assert rx._sf8_prepared[(next_at, rx.clock.cfo_hz)].reason == 'sf16-prefix'
     assert not rx.sf8_prepared()
     rx.prepare_long(audio[:24000+round(3.230*FS)], next_at-24000)
     with monkeypatch.context() as failed:
@@ -278,13 +277,12 @@ def test_crc_hint_provenance_lifecycle_and_failed_slot(monkeypatch):
         rx.read_window(audio, next_at-24000, whole=True)
     job = rx._long_jobs[(next_at, rx.clock.cfo_hz, 'sf16')]
     assert job['result'].state == 'unread' and job['result'].completed_tier == 9
-    # A negative SF8 cache does not follow an SF16 hint: the next
-    # window gets its own opportunity, even while the SF16 hint is retained.
-    assert calls == [680, 24]
+    assert calls == []
     assert rx._long_hint is None
     rx.new_cycle()
     rx.prepare_sf8(audio, rx.clock.next_due-24000)
-    assert calls == [680, 24, 680]
+    # Its own header names SF16, whatever the last hint was.
+    assert calls == []
     rx._long_hint = 'sf16'
     rx.register(replace(obs, kind=Kind.NORMAL, stream_sample=rx.clock.next_due,
                         first_chip=rx.clock.next_due-origin))
@@ -336,13 +334,14 @@ def test_only_positive_sf8_selects_early_driver_read(monkeypatch, format):
     final = at+round((3.280 if sf8 else 3.300 if format == 'normal' else 3.306)*FS)
     assert any(row['stage'] == 'read_window' and row['support_end'] == final
                for row in tx.p4_probe.timing_trace)
-    assert calls == ([680, 24] if sf8 else [680])
+    # A header naming another form leaves SF8 unplaced.
+    assert calls == ([680, 24] if sf8 else [])
     # Repeated cached access shares one
     # preparation owner and unchanged support cannot repeat expensive recovery.
     actual = [event for event in rx.live_events
               if event['event'] == 'long prepare' and event['result'] == 'prepared']
-    # Both viable spreading families are prepared by A+3.230.
-    assert len(actual) == (0 if format == 'normal' else 1)
+    # SF16 is prepared by A+3.230 unless the header or the SF8 prefix rules it out.
+    assert len(actual) == (1 if format == 'sf16' else 0)
     assert preparations == dict(normal=['sf8'], sf8=['sf8', 'long'],
                                 sf16=['sf8', 'long', 'long'])[format]
     assert any(row['event'] == ('sf8-long' if sf8 else 'long-engine' if format == 'normal' else 'long decode')
@@ -352,7 +351,7 @@ def test_only_positive_sf8_selects_early_driver_read(monkeypatch, format):
 def test_prefix_context_keys_phase_and_nonoverlapping_reply_gap():
     at = 1428171
     audio, origin = recording(C, at)
-    prefix = audio[:24000+round(3.230*FS)]
+    prefix = audio[:24000+round(p4oracle.LONG_PREFIX_S*FS)]
     rx = receiver(at)
     assert rx.prepare_long(prefix[:-1], origin) is None
     assert rx.prepare_long(prefix, at) is None
@@ -382,7 +381,8 @@ def test_tail_recovery_uses_all_candidates_and_ranks_completed_statistics(monkey
     power = np.full(len(prefix), p4oracle._SPREAD_ENERGY)
     power[256*np.arange(352)] *= .99
     prepared = dict(onset=1680, lo=0, cfo=0., starts=starts, spread=prefix, power=power,
-                    power_floor=1e-30, fraction=p4oracle._despread_fraction(prefix, power, 1e-30))
+                    power_floor=1e-30, sums=p4oracle._prefix_sums(
+                        starts, p4oracle._despread_fraction(prefix, power, 1e-30)))
     spread = np.ones(110000, complex)
     tail_power = np.full(110000, p4oracle._SPREAD_ENERGY)
     offset = round((1680+round(2.950*FS))*p4rx.SAMPLE_RATE/FS)
@@ -453,7 +453,8 @@ def test_misaligned_prefix_is_rejected(monkeypatch):
     prefix_power = np.full(len(prefix), p4oracle._SPREAD_ENERGY)
     misaligned_prefix = dict(onset=1680, lo=0, cfo=0., starts=np.arange(2017),
         spread=prefix, power=prefix_power, power_floor=1e-30,
-        fraction=p4oracle._despread_fraction(prefix, prefix_power, 1e-30))
+        sums=p4oracle._prefix_sums(np.arange(2017), p4oracle._despread_fraction(
+            prefix, prefix_power, 1e-30)))
     monkeypatch.setattr(p4oracle, '_despread_window', lambda *a: (spread, power, len(spread)))
     diagnostics = {}
     coherence, symbols, first, reason = p4oracle.finish_despread_long(
@@ -873,9 +874,11 @@ def test_b1_chirp_h_unread_steps_repeat_held_v_and_x():
         if at != target:
             assert not answer.current_slot_accepted and not m.pending[at]['accepted']
         words.append(m.keyed(key_at).word)
-    assert words == ['X27', 'V27', 'V27', 'X27', 'X27', 'V27']
     keys = {e['at']: e['word'] for e in probe['link_events'] if e['event'] == 'Keyed'}
-    assert words == [keys[key_at] for _, key_at in steps]
+    assert [keys[key_at] for _, key_at in steps] == ['X27', 'V27', 'V27', 'X27', 'X27', 'V27']
+    # The flight's V27 to the second clean chirp now asks up (WS8EOC 12-17
+    # 05:26Z 121.612); an unread copy still repeats the word before it.
+    assert words == ['X27', 'T27', 'T27', 'X27', 'X27', 'V27']
 
 
 def test_b1_prior_unread_enrichment_keeps_cumulative_count_and_accepts_once():

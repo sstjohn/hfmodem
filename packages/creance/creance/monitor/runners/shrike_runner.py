@@ -26,6 +26,12 @@ that centre and moved to 1500 Hz, offsets are reported from where the track
 sits, the P3 envelope pass is off as every stream caller has it, and
 ``--shape`` names the families the track's width can hold (see ``SHAPES``).
 
+A ``modes`` record narrows what it decodes from the next audio on: ``p1``,
+``p2``, ``p3`` and ``robust`` (RUP beacons, under ``--unproto``), named as
+:mod:`creance.monitor.switches` names them. PACTOR-1 connect frames share
+rxfront's hop loop with the PACTOR-3 header search, so with ``p3`` on and
+``p1`` off that loop still runs and only its PACTOR-1 events are dropped.
+
 ``normalize`` is pure and carries the confidence policy: a PACTOR-3 header or a
 control signal or a PACTOR-1 callsign decoded to certainty is CONFIRMED; a shape
 that was measured but not decoded is TENTATIVE, and carries shrike's own wording
@@ -56,6 +62,8 @@ SWEEP_HZ = (-50.0, -25.0, 25.0, 50.0)
 READ_BYTES = 9600               # ~0.1 s of s16le
 
 CONFIRMED, TENTATIVE = "confirmed", "tentative"
+#: Everything this runner can decode; the flags it was started with narrow it.
+MODES = frozenset(("p1", "p2", "p3", "robust"))
 
 # `detect` is absent on purpose. Its only emitter is shrike's PACTOR-2 carrier
 # pair, which this table used to grade PACTOR-3 -- a fallback default reading as a
@@ -385,10 +393,12 @@ class UnprotoDelivery:
             else:
                 self.messages(self.parser.advance(now))
 
-    def push(self, samples, first_sample, epoch):
-        self.deliver(self.collector.push(samples, first_sample, epoch))
-        self.messages(self.parser.advance(self.collector.decoded_sample / FS))
-        self.rup_observations(self.rup.push(samples, first_sample, epoch))
+    def push(self, samples, first_sample, epoch, modes=MODES):
+        if "p1" in modes:
+            self.deliver(self.collector.push(samples, first_sample, epoch))
+            self.messages(self.parser.advance(self.collector.decoded_sample / FS))
+        if "robust" in modes:
+            self.rup_observations(self.rup.push(samples, first_sample, epoch))
 
     def gap(self, reason, sample, lost_samples=0, epoch=None):
         self.rup_observations(self.rup.gap())
@@ -448,6 +458,7 @@ def main(argv: list[str] | None = None) -> int:
     done = 0                       # samples from base already decoded
     emitted: list[tuple[float, tuple[str, str]]] = []
     block, lookback = int(BLOCK_S * FS), int(lookback_s * FS)
+    on = MODES
 
     def decode(lo: int, hi: int) -> None:
         nonlocal emitted
@@ -465,7 +476,8 @@ def main(argv: list[str] | None = None) -> int:
         audio = buf[lo:hi]
         heard_hz = session = None
         found = []
-        if p3:
+        p1_on, p3_on = "p1" in on, "p3" in on
+        if p3 and p3_on:
             for t, ev, hz, grade, note in p3.read(audio, t0):
                 if not said(t, ev.kind, "PACTOR-3"):
                     found.append((ev, normalize(t, ev.kind, ev.text + note, protocol="PACTOR-3",
@@ -480,15 +492,20 @@ def main(argv: list[str] | None = None) -> int:
             audio = p3acquire.compensate(audio, home)
         options = dict(prune, p2_markers=False, p1_marker_veto=True,
                        monitor_p2_frames=p2.frames(t0, (base + hi) / FS))
-        for ev in rxfront.decode_events(audio, hop_s=hop_s, **options):
+        if not p1_on:
+            options["p1_controls"] = False
+        if not p3_on:
+            options.update(p3_headers=False, p3_packets=False)
+        for ev in rxfront.decode_events(audio, hop_s=hop_s, **options) if p1_on or p3_on else ():
             t = t0 + ev.t
             proto = protocol_of(ev.kind, ev.text, getattr(ev, "protocol", None))
-            if said(t, ev.kind, proto):
+            if (proto == "PACTOR-1" and not p1_on or proto == "PACTOR-3" and not p3_on
+                    or said(t, ev.kind, proto)):
                 continue
             station = getattr(ev.connect, "callsign", "") if ev.connect else ""
             offset = shift(offset_of(buf, lo + max(0, int(ev.t * FS)), ev.kind, proto))
             found.append((ev, normalize(t, ev.kind, ev.text, station, proto, offset, cs=ev.cs)))
-        if args.exhaustive and prune.get("p3_headers", True):
+        if args.exhaustive and p3_on and prune.get("p3_headers", True):
             for hz in SWEEP_HZ:
                 moved = p3acquire.compensate(buf[lo:hi], home + hz)
                 for ev in rxfront.decode_events(moved, hop_s=hop_s, p3_envelope=False,
@@ -505,7 +522,8 @@ def main(argv: list[str] | None = None) -> int:
             _emit(obj)
         if session:
             _emit(session)
-        _emit({"heard": round(min((base + hi) / FS - lookback_s, p2.decoded_s), 3)})
+        _emit({"heard": round(min((base + hi) / FS - lookback_s,
+                                  p2.decoded_s if "p2" in on else float("inf")), 3)})
         cutoff = (base + hi) / FS - (BLOCK_S + lookback_s)
         emitted = [(t, k) for t, k in emitted if t > cutoff]
         dispatch_costs.append(time.monotonic() - started)
@@ -552,7 +570,7 @@ def main(argv: list[str] | None = None) -> int:
         nonlocal buf, done, channel_end, pending_cost
         if args.unproto_only:
             started = time.monotonic()
-            passive.push(x, channel_end, source_epoch)
+            passive.push(x, channel_end, source_epoch, on)
             channel_end += len(x)
             dispatch_costs.append(time.monotonic() - started)
             del dispatch_costs[:-4096]
@@ -562,8 +580,8 @@ def main(argv: list[str] | None = None) -> int:
             part, x = x[:n], x[n:]
             started = time.monotonic()
             if passive:
-                passive.push(part, channel_end, source_epoch)
-            if not args.unproto_only:
+                passive.push(part, channel_end, source_epoch, on)
+            if "p2" in on:
                 emit_p2(p2.push(part, channel_end, epoch=source_epoch))
             pending_cost += time.monotonic() - started
             channel_end += n
@@ -582,6 +600,9 @@ def main(argv: list[str] | None = None) -> int:
     records = read_records(sys.stdin.buffer) if args.indexed_v1 else raw_records(sys.stdin.buffer, READ_BYTES)
     try:
         for record in records:
+            if record.kind == 'modes':
+                on = frozenset(record.pcm.decode().split(',')) - {''}
+                continue
             if record.queued_at:
                 queue_age = max(queue_age, time.time() - record.queued_at)
             if record.kind == 'gap':

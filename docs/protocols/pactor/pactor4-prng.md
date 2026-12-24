@@ -8,9 +8,11 @@ input permutations for twelve of the thirteen runtime sizes. The
 history remain unresolved.
 
 This PRNG constructs fixed permutations; no seed is negotiated per packet.
-SL6–10 now run the bundled constructor on first use and cache the result.
-Prewarm with `python -m hfmodem.shrike.p4c2generated 4140 8280 12420 16560 20700`
-before timing-sensitive operation; a cold cache requires a C compiler.
+Wheel builds run the bundled constructor for SL6–10 and package the result, so
+an installed wheel needs neither a compiler nor a cache. A source checkout runs
+it from `build-native.sh`, or offline into a cache with
+`python -m hfmodem.shrike.p4c2generated`; both need a C compiler. Nothing is
+constructed during a link: without the tables, the link is capped at SL5.
 The packet whitener is a separate Galois register, described in
 [packet framing](pactor4-framing.md).
 
@@ -105,8 +107,8 @@ See the [complete recipes and hashes](pactor4-c2-derivation.md).
 
 Lower-profile runtime permutations start from the column walk and apply stored
 position swaps. Those swaps encode the final permutation, not accepted CML
-proposals. SL6–10 instead execute the seeded recipes above and cache the output
-outside the checkout; all thirteen published runtime sizes retain canonical
+proposals. For SL6–10 the constructor executes the seeded recipes above, for the wheel
+build or an offline cache; all thirteen published runtime sizes retain canonical
 hashes. The offline 2484 codec uses its two-call seed-99 recipe. Neither change
 resolves 1160's original history.
 

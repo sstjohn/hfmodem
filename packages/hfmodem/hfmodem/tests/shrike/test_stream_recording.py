@@ -277,7 +277,9 @@ def test_blocks_the_driver_never_flagged_reach_the_sidecars(tmp_path, monkeypatc
     assert side["lost_samples"] == 4 * BLOCK
     assert side["grid_loss_seen"] is True
     assert side['position'] == 54 * BLOCK
-    assert side['gaps'] == [[20 * BLOCK, 24 * BLOCK]]
+    # Nothing but the stamps shows this hole, so it is placed at the first
+    # block past 20 ms of them, eight blocks behind where it opened.
+    assert side['gaps'] == [[28 * BLOCK, 32 * BLOCK]]
     assert live.samples == 50 * BLOCK
     rx = [segment for segment in live._rec.index['segments'] if segment['lane'] == 'rx']
     assert sum(segment['samples'] for segment in rx) == 50 * BLOCK

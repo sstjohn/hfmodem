@@ -285,8 +285,8 @@ def test_a_turn_never_claimed_stalls_and_the_record_says_so():
 
 
 def test_an_unanswered_grant_is_named_for_the_post_mortem():
-    """The honest edge, rehearsed: kestrel takes the turn on an answer arriving
-    at all, and the BW2300 grant has never been observed off air. Make the
+    """Kestrel takes the turn on an answer arriving
+    at all. Make the
     grant unrecognisable and the stage record must name exactly that — the
     line a live session's post-mortem needs if a real gateway grants some
     other way."""
@@ -300,7 +300,7 @@ def test_an_unanswered_grant_is_named_for_the_post_mortem():
         idle_cadence=True)
     assert not session.done
     assert "turn-request unanswered" in report, report
-    assert "never been observed off air" in report, report
+    assert "takes the turn on any answer arriving at all" in report, report
 
 
 # --------------------------------------------------------------------------- #
@@ -561,7 +561,7 @@ def test_attach_mail_wires_both_seams_or_neither():
     losing either wire fails here rather than silently on the air."""
     import types
     io = kc._DryIO()
-    hs = types.SimpleNamespace(send=lambda b: None)
+    hs = types.SimpleNamespace(send=lambda b: None, clean_tx_buffer=lambda: "OK")
     args = types.SimpleNamespace(mail_send=None, mail_fetch=True, mail_to="",
                                  mail_subject="", mail_password="",
                                  mail_sid="", mycall="W9SSJ",
@@ -569,6 +569,7 @@ def test_attach_mail_wires_both_seams_or_neither():
     mail, session = kc.attach_mail(args, hs, io)
     assert io.client is mail, "deliveries would never reach the client"
     assert mail._send is hs.send, "the session's answers would never key"
+    assert mail._clear is hs.clean_tx_buffer, "a broken receive would leave its FS queued"
     assert session.target == "K7ABC"
 
     io2 = kc._DryIO()

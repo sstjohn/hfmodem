@@ -33,6 +33,9 @@ class BreakinHold:
         self.now = monotonic
         self.decode_times = []
         self.quick_decode_times = []
+        self.behind_decode_times = []
+        self.behind_quick_decode_times = []
+        self._behind = False
         self.reset()
 
     def reset(self, reason=None):
@@ -142,12 +145,23 @@ class BreakinHold:
             return None
         q = float(np.mean(abs(llr)))
         if self.frame is not None:
-            if q >= np.median([m.q if m.inline_q is None else m.inline_q for m in self.members]) and p4breakin.distance(llr, self.codeword) > .45:
+            apart = p4breakin.distance(llr, self.codeword)
+            if apart > .45 and q >= np.median([m.q if m.inline_q is None else m.inline_q for m in self.members]):
                 self.reset('different body')
                 self.last = at
                 self.members.append(Copy(at, offset, head.cfo_hz, q, llr, q))
                 self.work = (z, nominal, head.cfo_hz, at)
                 return None
+            # Row 1: a peer that heard only the repeat of our word moves on. Two
+            # short bodies share their padding, so the next one can sit well
+            # inside the distance above; its own CRC names it.
+            frame = p4breakin.decode_scores(llr) if apart > .10 else None
+            if (frame is not None and frame != self.frame
+                    and self.status_ok(frame, combined=False)):
+                self.reset('different body')
+                self.last = at
+                self.members.append(Copy(at, offset, head.cfo_hz, q, llr, q))
+                return self._accept(frame)
             self.events.append(dict(event='held-same', at=at))
             return self.frame
         self.members.append(Copy(at, offset, head.cfo_hz, q, llr, q))
@@ -171,17 +185,25 @@ class BreakinHold:
                 frame = self._accept(frame)
         return frame
 
+    # A refine runs behind our key, sharing the host with it, so its cost
+    # overstates an in-time decode's (WS8EOC-40 12-12 14:28Z: 8-12 ms there
+    # against 3.4-4.2 ms in time). It still bounds one. Without it the cold
+    # allowance stood for the whole link: VE3KPG-40 12-19 15:39Z declined all
+    # nine first copies on the 12 ms default with 4.7-10.2 ms in hand, while
+    # its refines measured the pass at 1.9 ms.
     @property
     def decode_budget(self):
-        if self.decode_times:
-            return float(np.percentile(self.decode_times, 95))
+        times = self.decode_times or self.behind_decode_times
+        if times:
+            return float(np.percentile(times, 95))
         # Calibrate the cold full pass from the same trellis's one-pass cost.
-        return min(.055, 8*self.quick_decode_budget) if self.quick_decode_times else .055
+        return (min(.055, 8*self.quick_decode_budget)
+                if self.quick_decode_times or self.behind_quick_decode_times else .055)
 
     @property
     def quick_decode_budget(self):
-        return (float(np.percentile(self.quick_decode_times, 95))
-                if self.quick_decode_times else .012)
+        times = self.quick_decode_times or self.behind_quick_decode_times
+        return float(np.percentile(times, 95)) if times else .012
 
     def normal(self, at, offset, cfo, coherence, scores, work, *, deadline=None, first=False):
         self._select('normal')
@@ -253,7 +275,9 @@ class BreakinHold:
                     frame = (self._decode_normal(scores, iterations=1) if iterations == 1
                              else self._decode(scores))
                     elapsed = max(0., self.now()-start)
-                    times = self.quick_decode_times if iterations == 1 else self.decode_times
+                    times = ((self.behind_quick_decode_times if iterations == 1
+                              else self.behind_decode_times) if self._behind else
+                             self.quick_decode_times if iterations == 1 else self.decode_times)
                     times.append(elapsed)
                     del times[:-32]
                     self._normal_results[key] = frame
@@ -318,14 +342,11 @@ class BreakinHold:
         return accepted
 
     def refine(self, *, deadline=None):
-        # A refine runs behind our key, sharing the host with it; its cost
-        # would overstate what an in-time decode needs (WS8EOC-40 12-12
-        # 14:28Z: 8-12 ms there against 3.4-4.2 ms in time).
-        timed = self.quick_decode_times[:], self.decode_times[:]
+        self._behind = True
         try:
             return self._refine(deadline)
         finally:
-            self.quick_decode_times[:], self.decode_times[:] = timed
+            self._behind = False
 
     def _refine(self, deadline):
         if self.kind == 'normal':

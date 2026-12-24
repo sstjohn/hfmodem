@@ -218,7 +218,7 @@ def test_no_kiss_port_has_no_fallback_or_write():
     d.do('/all hello')
     assert d.sent == before and not d.session.broadcast.active
     assert d.session.broadcast.possibly_outstanding == 0
-    assert any('the host has no KISS port; enable KISS in Kestrel' in line for line in d.said)
+    assert any('the VARA host has no KISS port; for Kestrel, set kiss_port under [protocols.vara] in station.toml' in line for line in d.said)
 
 
 @pytest.mark.parametrize('channel', ['slot 11', 'cf'])
@@ -433,7 +433,12 @@ def test_stop_then_retune_warns_once_and_acknowledges(command):
     warning = '1 frames written to the host may still key on the new frequency'
     assert sum(warning in x for x in d.said) == 1
     assert d.flow.dial == dial and d.session.broadcast.possibly_outstanding == 1
-    assert (d.tunes, d.sent, d.session.broadcast.selected) == before
+    if command == '/auto off':
+        # Answering stops at once; only the retune waits for the reply.
+        assert not d.session.auto and set(d.sent[len(before[1]):]) == {'LISTEN OFF'}
+    else:
+        assert d.sent == before[1]
+    assert (d.tunes, d.session.broadcast.selected) == before[::2]
     d.session.command('/all yes')
     assert d.session.broadcast.possibly_outstanding == 0
     assert d.tunes != before[0] or d.session.steps is not None

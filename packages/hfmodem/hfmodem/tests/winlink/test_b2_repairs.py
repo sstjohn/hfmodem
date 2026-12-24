@@ -254,17 +254,40 @@ def test_six_closing_bytes_that_match_the_head_are_still_data(tmp_path):
 
 
 @pytest.mark.parametrize('answer', ['A6', '!6'])
-def test_restart_sender_matches_independent_suffix_wire(answer):
-    """Fixed framing oracle for Pat/wl2k-go's FC suffix rule, not a self-pair.
-
-    The opaque compressed bytes intentionally avoid invoking our codec here.
-    Offset includes CRC+length; STX and EOT must contain only 10 20 30.
-    """
+def test_restart_sender_matches_an_independent_head_wire(answer):
+    """Fixed framing oracle, not a self-pair: the opaque compressed bytes keep
+    our codec out of it. A restart sends the six-byte CRC and length head,
+    then the data from the offset, and the EOT sums both."""
     s = B2FSession('N0CALL', outbox=[message()])
     s.feed(KC9GHZ)
     s._proposed[0].blob = bytes.fromhex('aa bb 03 00 00 00 10 20 30')
     assert s.feed(f'FS {answer}\r'.encode()) == (
-        b'\x01\x0arestart\x006\x00\x02\x03\x10\x20\x30\x04\xa0')
+        b'\x01\x0arestart\x006\x00\x02\x06\xaa\xbb\x03\x00\x00\x00'
+        b'\x02\x03\x10\x20\x30\x04\x38')
+
+
+def test_a_restart_from_499_sends_the_head_then_the_data(tmp_path):
+    """Winlink "Data Flow and Data Packaging", p. 4, in the form RMS Trimode
+    sent it from VE3KPG 40 m, 2026-12-19 06:17Z: FS !499, a block holding the
+    blob's first six bytes (7e0c c8300000), 4159 bytes from the offset, and an
+    EOT checksum of 0x61 over head and data (over the data alone, 0xE3)."""
+    msg = message()
+    blob = compress(msg.render())
+    s = B2FSession('N0CALL', outbox=[msg])
+    s.feed(KC9GHZ)
+    out = s.feed(b'FS !499\r')
+    head, data = blob[:6], blob[499:]
+    stx = b''.join(bytes((0x02, len(data[i:i + 250]))) + data[i:i + 250]
+                   for i in range(0, len(data), 250))
+    assert out == (b'\x01\x0crestart\x00499\x00' + b'\x02\x06' + head + stx
+                   + bytes((0x04, -sum(head + data) & 0xFF)))
+    assert s.proposals[0].blocks == 1 + -(-len(data) // 250)
+
+    receiver = _resuming(tmp_path, blob, 499, msg)
+    receiver.feed(out)
+    assert not receiver.failure, receiver.failure
+    assert receiver.received_blocks == [(msg.mid, blob)]
+    assert [m.render() for m in receiver.inbox] == [msg.render()]
 
 
 @pytest.mark.parametrize('answers', ['HER-N', 'her-n'])

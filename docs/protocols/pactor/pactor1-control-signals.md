@@ -112,9 +112,9 @@ What can be said about them:
     slot 1030.8 ms after the caller's slot boundary, the same 120 ms burst, the
     same per-cycle shift inversion, the same repetition until the caller stops —
     so **bit 5 of the status byte selects which of the two comes back**, and
-    nothing else measured separates them. What 0x06A9 asks for is not known: no
-    recording of two commercial stations contains one, so it has only ever been
-    drawn by a status byte no observed commercial announcement carries;
+    nothing else measured separates them. No document says what 0x06A9 asks
+    for, and no recording of two commercial stations contains one. Two gateways
+    took a PACTOR-2 entry after it on 2026-12-07 (W6IDS, KC0TPS);
   * 0x059A is a bit-reversal palindrome and reads as itself in either bit order,
     so none of those readings is evidence about bit order.
 
@@ -472,9 +472,9 @@ length code and reports a packet with bits 4-5 set as speed level 1 regardless.
 But setting them is not inert: no receiver gates *acceptance* on them, yet an
 independent monitor built after 1990 reads bit 4 as the third bit of the data
 type and bit 5 as the long-cycle request, so status 0x31 declares PMC-German
-compression and asks for a 3.75 s cycle. A transmitter sends them clear —
+compression and asks for a 3.75 s cycle. Mid-link a transmitter sends them clear —
 `pactor1-data-packets.md` §2, which is the normative statement of both rules
-(receivers must not gate on them; transmitters must not set them).
+(receivers must not gate on them; transmitters set them only on the announcement).
 
 Two further packet-level rules bear directly on the control-signal semantics:
 
@@ -655,7 +655,7 @@ and re-chunks the unacknowledged field; at 100 Bd it acknowledges the packet and
 the next one goes out at 200 with the 20-byte field. Consecutive CS4s are a plain
 Request either way, and because the connect answer seeds that comparison, a CS4
 train behind a CS4 answer is the first-block request of §4.3 rather than a speed
-offer. The REJECT arms the other half of the same clause (`_p1_first_block`): the
+offer. The REJECT arms the other half of the same clause: the
 codeword that takes the re-chunked block is read as CS1 outright, so the seed from
 a CS1 answer cannot veto it (§9.3).
 
@@ -668,11 +668,10 @@ mirror (`tx_100_cs2` → `tx_100_200_cs1`). The refusal is therefore the OK-CS
 200 Bd acknowledgement has the same wire value as that earlier CS. The implicit
 acknowledgement carried by CS4 is what separates them.
 
-Shrike now follows those states. Previously it advanced the packet counter on
-CS4 but left its acknowledgement reference unchanged. K0NTS and KB5LZK exposed
-the result on 2026-09-10: both sent CS1 after accepting packet 2 at 200 Bd, and
-shrike repeated packet 2 because it compared that CS1 to the one before CS4.
-The recorded controls and host/ARQ regressions are indexed in
+Shrike follows those states: CS4 moves both the packet counter and the
+acknowledgement reference. K0NTS and KB5LZK on 2026-09-10 both sent CS1 after
+accepting packet 2 at 200 Bd. The recorded controls and host/ARQ regressions are
+indexed in
 `tests/shrike/fixtures/p1-speedup.json` and `tests/shrike/test_p1_speedup_seam.py`
 under `packages/hfmodem/hfmodem/`.
 
@@ -689,11 +688,11 @@ clean by real stations.
 **shrike commits on the first valid connect answer**, following the Level-1
 description rather than hf-pactor's verify cycle (§5.1).
 
-**shrike clears status bits 4-5** (`pactor1.status_byte`). An earlier revision
-set them, on the ground that this reproduced one recorded packet (W4DNA, status
-0x31) byte for byte — but that packet was never acknowledged, and clearing them
-is correct under both the 1990 two-bit reading and the later three-bit one.
-`pactor1-data-packets.md` §2 carries the evidence.
+**shrike clears status bits 4-5** (`pactor1.status_byte`) on every packet but the
+announcement of an arm that can upgrade, which sets both
+(`onair.P1_STATUS_ANNOUNCE`). Clearing them is correct under both the 1990
+two-bit reading and the later three-bit one. `pactor1-data-packets.md` §2 carries
+the evidence.
 
 Interoperating details that follow from the sections above, recorded so they are
 not re-derived: `ptc._answer_link_setup` sets the link to 200 Bd on CS1 and 100 Bd

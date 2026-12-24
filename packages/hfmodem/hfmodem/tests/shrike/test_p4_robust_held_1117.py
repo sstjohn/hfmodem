@@ -85,8 +85,9 @@ def test_held_gateway_gets_v6a_in_every_slot(tmp_path, monkeypatch):
     assert result['reason'] == 'capture ended'
 
 
-def test_stock_parity_keeps_its_opening_and_stops(tmp_path, monkeypatch):
+def test_stock_parity_keeps_its_opening_and_the_link_until_the_tape_ends(tmp_path, monkeypatch):
     _, log, result = _replay(tmp_path, monkeypatch, 'stock')
     assert [(e['value'], e['header']) for e in result['emissions']][:3] == [
         (6, 'A'), (9, 'A'), (8, 'A')], log
-    assert 'whole opening plus 2 link slots' in result['reason']
+    # A repeated entry is the peer still keying (N5TW 12-16 21:17Z).
+    assert result['reason'] == 'capture ended'

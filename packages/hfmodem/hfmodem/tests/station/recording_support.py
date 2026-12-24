@@ -6,6 +6,7 @@ Test-facing metadata uses contacts keyed by ID, lanes keyed by name, and
 descriptors in ``segments``. Lane intervals carry ``requested``/``actual``
 half-open bounds and ``gaps``. Paths are relative to the run directory.
 """
+import contextlib
 import importlib
 import json
 import threading
@@ -66,6 +67,24 @@ def bounded(fn, timeout=TIMEOUT):
     assert not thread.is_alive(), 'recording operation did not finish'
     if errors:
         raise errors[0]
+
+
+@contextlib.contextmanager
+def closing(*closes):
+    """Senders close while the body reads their pipe, which may hold less than one record."""
+    thread = threading.Thread(target=lambda: [close() for close in closes], daemon=True)
+    thread.start()
+    yield thread
+    thread.join(TIMEOUT)
+    assert not thread.is_alive(), 'child control close did not finish'
+
+
+def close_drained(sender, receiver):
+    with closing(lambda: sender.close(timeout=TIMEOUT)) as thread:
+        while thread.is_alive():
+            receiver.drain()
+            thread.join(.01)
+    receiver.drain()
 
 
 def shown(rec):

@@ -103,7 +103,7 @@ WORD = re.compile(r'RX +[\d.]+ +(?:cs|unassigned) +(?:unassigned )?'
 SHIFT = re.compile(r'\[host\] rx (?:unassigned: )?(CS\d|ACK|0x[0-9A-F]{3})[^()]*'
                    r'\(\d+ bit errors, PACTOR-\d, shift (normal|inverted)\)')
 UPGRADED = re.compile(r'\[host\] link upgraded to PACTOR-(\d)')
-# WHAT WE ASKED FOR, which turned out to be the whole of the codeword census.
+# WHAT WE ASKED FOR, which decides the whole of the codeword census.
 # Bits 4-5 of our announcement are the grant request; `--pactor1-only` is the
 # arm that asks and then does not act on the answer.
 ASKED = re.compile(r'--p1-status-bits45[= ](\d+)')

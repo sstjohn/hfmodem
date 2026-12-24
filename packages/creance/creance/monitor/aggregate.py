@@ -37,6 +37,7 @@ from .activity import (STREAM_CLOCK, TRACKER, WALL_CLOCK, ActivityView, Detectio
 from .channelizer import (CAP, PER_TRACK, SAID, WHOLE_BAND, Channelizer, same_frame,
                           tracker_spec)
 from .driver import ModemMonitor, MonitorSpec
+from .switches import Switches
 
 #: Both dispatches at once: every runner over the whole band, and every track's
 #: instances.
@@ -63,7 +64,8 @@ def run(source: AudioSource, specs: Iterable[MonitorSpec], *,
         live: bool | None = None, stop: threading.Event | None = None,
         out=sys.stdout,
         sinks: Iterable[Callable[[Detection], None]] | None = None,
-        dispatch: str = WHOLE_BAND, cap: int = CAP) -> ActivityView:
+        dispatch: str = WHOLE_BAND, cap: int = CAP,
+        switches: Switches | None = None) -> ActivityView:
     """Monitor ``source`` with every spec in ``specs`` until the source ends or
     the operator interrupts, handing every detection to each of ``sinks`` and
     printing periodic summaries. Without ``sinks`` the detections are the live
@@ -75,7 +77,11 @@ def run(source: AudioSource, specs: Iterable[MonitorSpec], *,
     instances of ``specs``, at most ``cap`` at once (see
     :mod:`creance.monitor.channelizer`); or ``both``, where a frame both decode
     is said once, by the track's instance when it said it (see :class:`_Merge`).
-    Every decoder's detection carries the dispatch that produced it in ``via``."""
+    Every decoder's detection carries the dispatch that produced it in ``via``.
+
+    ``switches`` turns decoders on and off while the pass runs: a runner whose
+    modes are all off is fed nothing until one comes back on (see
+    :class:`ModemMonitor`), and the source never stops."""
     if dispatch not in DISPATCHES:
         raise ValueError(f"dispatch is one of {', '.join(DISPATCHES)}, not {dispatch!r}")
     per_track = dispatch != WHOLE_BAND
@@ -116,9 +122,11 @@ def run(source: AudioSource, specs: Iterable[MonitorSpec], *,
 
     detections: "queue.Queue[Detection]" = queue.Queue()
     whole = [] if dispatch == PER_TRACK else [
-        ModemMonitor(s, _Via(detections), backlog_s=backlog_s, lossy=live) for s in specs]
+        ModemMonitor(s, _Via(detections), backlog_s=backlog_s, lossy=live,
+                     switches=switches) for s in specs]
     fanout = (Channelizer(source.window, tracker, specs, detections, cap=cap,
-                          backlog_s=backlog_s, lossy=live) if per_track else None)
+                          backlog_s=backlog_s, lossy=live, switches=switches)
+              if per_track else None)
     monitors = whole + ([fanout] if fanout else [])
     merge = _Merge(fanout) if whole and fanout else None
     order = _Order(monitors, ORDER_S if live else math.inf, merge)
@@ -304,11 +312,9 @@ def _report_losses(monitors: list[ModemMonitor], audio_s: float, wall_s: float,
                    live: bool, dispatched: list[str] = ()) -> None:
     """What this pass did not hear, said out loud.
 
-    Audio goes missing in two places and neither used to leave a trace. The
-    capture drops it before this process sees it — and a runner that falls behind
-    drops it at its own backlog. Both make a channel look quieter than it was,
-    and this project has already published one "no handshake captured" that was
-    really "no handshake in the fraction we kept".
+    Audio goes missing in two places. The capture drops it before this process
+    sees it — and a runner that falls behind drops it at its own backlog. Both
+    make a channel look quieter than it was, so both are reported.
 
     This line is also what caught the capture itself. Six live passes on three
     days read 87.0-87.6% while every session recording beside them was whole,

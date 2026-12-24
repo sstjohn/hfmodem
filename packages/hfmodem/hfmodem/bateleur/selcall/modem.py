@@ -42,7 +42,68 @@ class Observer:
     def event(self, ev: Event) -> None: ...
 
 
-class SelcallModem(ModemWorker):
+class CallModem(ModemWorker):
+    """What selcall and maritime DSC share on a station: calls keyed, and calls
+    heard outside this station's own bursts."""
+
+    Receiver = fsk.Receiver
+
+    def _init_calls(self, *, send, card_rate: int, invert: bool, acknowledge: bool,
+                    observer: Observer | None, log) -> None:
+        self.card_rate = card_rate
+        self.invert = invert
+        self.acknowledge = acknowledge
+        self._send_audio = send
+        self.observer = observer or Observer()
+        self._log = log or (lambda *_: None)
+        self._quiet_until = 0
+        self.reset_receive()
+        self._init_worker()
+
+    def feed(self, at: int, audio: np.ndarray) -> None:
+        """Card-rate audio, from any thread."""
+        self._feed((at, np.asarray(audio, dtype=np.float32)))
+
+    def reset_receive(self) -> None:
+        self.rx = self.Receiver()
+        self._dec = _Decimate(self.card_rate)
+
+    def _key(self, call, audio: np.ndarray) -> bool:
+        end = self._send_audio(audio, fsk.FS)
+        if end is None or isinstance(end, str):
+            self._emit(Event("SEND_FAILED", call, f"transmission refused: {end or 'refused'}"))
+            return False
+        self._quiet_until = max(self._quiet_until, int(end))
+        self._emit(Event("SENT", call, at=int(end)))
+        return True
+
+    def _emit(self, ev: Event) -> None:
+        try:
+            self.observer.event(ev)
+        except Exception as exc:                    # noqa: BLE001
+            self._log(f"{self.worker_name}: observer: {exc}")
+
+    def _audio(self, at: int, x: np.ndarray) -> None:
+        if at < self._quiet_until:
+            x = x.copy()
+            x[:min(x.size, self._quiet_until - at)] = 0.0
+        for h in self.rx.push(self._dec.push(x)):
+            if h.call is None:
+                continue
+            mine = self.concerns(h.call)
+            self._emit(Event("CALLED" if mine else "HEARD", h.call, at=at + x.size,
+                             inverted=h.inverted, freq_hz=h.freq_hz))
+            if mine:
+                self._called(h.call)
+
+    def concerns(self, call) -> bool:
+        raise NotImplementedError
+
+    def _called(self, call) -> None:
+        raise NotImplementedError
+
+
+class SelcallModem(CallModem):
     worker_name = "selcall"
 
     def __init__(self, addresses, *, send, card_rate: int = 48000, dots_s: float = 6.0,
@@ -56,28 +117,9 @@ class SelcallModem(ModemWorker):
         if len({len(a) for a in self.addresses}) != len(self.addresses):
             raise ValueError("at most one address of four digits and one of six")
         self.address = self.addresses[0]
-        self.card_rate = card_rate
         self.dots_s = dots_s
-        self.invert = invert
-        self.acknowledge = acknowledge
-        self._send_audio = send
-        self.observer = observer or Observer()
-        self._log = log or (lambda *_: None)
-        self.rx = fsk.Receiver()
-        self._dec = _Decimate(card_rate)
-        self._quiet_until = 0
-        self._init_worker()
-
-    # -- from any thread ---------------------------------------------------------
-
-    def feed(self, at: int, audio: np.ndarray) -> None:
-        self._feed((at, np.asarray(audio, dtype=np.float32)))
-
-    # -- calls ---------------------------------------------------------------------
-
-    def reset_receive(self):
-        self.rx = fsk.Receiver()
-        self._dec = _Decimate(self.card_rate)
+        self._init_calls(send=send, card_rate=card_rate, invert=invert,
+                         acknowledge=acknowledge, observer=observer, log=log)
 
     def call(self, kind: str, to: str, **fields) -> C.Call:
         """Build and send a call from this station (on the modem's thread)."""
@@ -85,35 +127,13 @@ class SelcallModem(ModemWorker):
         if frm is None:
             raise ValueError(f"no own address of {len(to)} digits to call {to} from")
         c = C.Call(kind, to, frm, **fields)
-        audio = fsk.call_audio(c, dots_s=self.dots_s, invert=self.invert)
-        end = self._send_audio(audio, fsk.FS)
-        if end is None or isinstance(end, str):
-            self._emit(Event("SEND_FAILED", c, f"transmission refused: {end or 'refused'}"))
-        else:
-            self._quiet_until = max(self._quiet_until, int(end))
-            self._emit(Event("SENT", c, at=int(end)))
+        self._key(c, fsk.call_audio(c, dots_s=self.dots_s, invert=self.invert))
         return c
 
-    def _emit(self, ev: Event) -> None:
-        try:
-            self.observer.event(ev)
-        except Exception as exc:                    # noqa: BLE001
-            self._log(f"selcall: observer: {exc}")
+    def concerns(self, call: C.Call) -> bool:
+        return any(C.reaches(call.to, a) for a in self.addresses)
 
-    # -- the receiver ------------------------------------------------------------------
-
-    def _audio(self, at: int, x: np.ndarray) -> None:
-        if at < self._quiet_until:
-            x = x.copy()
-            x[:min(x.size, self._quiet_until - at)] = 0.0
-        for h in self.rx.push(self._dec.push(x)):
-            if h.call is None:
-                continue
-            c = h.call
-            mine = any(C.reaches(c.to, a) for a in self.addresses)
-            self._emit(Event("CALLED" if mine else "HEARD", c, at=at + x.size,
-                             inverted=h.inverted, freq_hz=h.freq_hz))
-            if mine and self.acknowledge and c.end == C.ACK_RQ and c.kind != "ack" \
-                    and c.to.rstrip("0") == c.to:            # individual calls only
-                self.call("ack", c.frm)
-
+    def _called(self, call: C.Call) -> None:
+        if self.acknowledge and call.end == C.ACK_RQ and call.kind != "ack" \
+                and call.to.rstrip("0") == call.to:            # individual calls only
+            self.call("ack", call.frm)

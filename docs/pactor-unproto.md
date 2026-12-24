@@ -15,12 +15,11 @@ The first command listens on the current dial. Neither command replies,
 connects, transmits or automatically retunes. A supplied frequency or peer
 can select a channel once before listening; see [monitoring](console-monitor.md).
 
-| Reception | What is verified | Current limit |
-|---|---|---|
-| P1 text and envelopes | Packet checks and software receive tests | Application checks remain unverified |
-| RUP beacons | Packet CRC; raw 12-byte field retained | Advertised services do not prove reachability |
-| General P2/P3/P4 unproto text | Not supported | P2 framing, checksum and text remain unresolved |
-| P1 unproto transmission | Through the PTC host's `U 1`/`U 2` (`*1`–`*5` copies), keyed once the host ends the job | Never automatic; the console monitor sends nothing |
+| Signal | Handling |
+|---|---|
+| P1 text and envelopes | Packet checks; text and envelope fields shown |
+| RUP beacons | Packet CRC; raw 12-byte field retained |
+| P1 unproto transmission | Through the PTC host's `U 1`/`U 2` (`*1`–`*5` copies), keyed once the host ends the job; never automatic |
 
 The ordinary `pactor monitor` does not enable these subscriptions by default.
 The lower-level monitor runner has `--unproto` for additional output and
@@ -40,13 +39,11 @@ P1 application checks are labelled unverified even when the packet passes.
 RUP retains raw and reserved fields. A blank locator stays blank. X remains
 uninterpreted. Advertised services describe the beacon, not a verified service
 or an invitation to connect. Offset and SNR are approximate; filtering,
-fading and multipath affect them. Synchronous scans are bounded, but neither
-sensitivity nor worst-case latency is established.
+fading and multipath affect them. A gap between P1 fragments leaves a partial
+message; a later complete beacon can still update the station.
 
-As of December 5, 2026, retained recordings and software tests support reception.
-The integrated receive-only monitor is **not yet flown**. For example, a gap
-between P1 fragments leaves a partial message; a later complete beacon can
-still update the station. This is a software outcome, not a new RF contact.
+Recordings and software tests cover reception. Unproto text in P2, P3 and P4
+is not read.
 
 [Detailed RUP fields and limits](rup-rx.md) ·
 [P1 collector and envelope parser](../packages/hfmodem/hfmodem/shrike/unproto.py) ·

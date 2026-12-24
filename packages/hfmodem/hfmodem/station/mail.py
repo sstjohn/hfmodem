@@ -11,8 +11,8 @@ loopback machinery, and the `hfmodem mail` verb that drives them.
 The loopback transports are the rehearsal for a rig slot: a message composed,
 carried across the modem's real byte path — chunked, acknowledged, the channel
 handed back and forth by the link's own law — received by a genuine answering
-session, decompressed and read back. What that leaves untested is the RF and
-the far end's opinion, which is exactly the list a morning session wants.
+session, decompressed and read back. The RF and the far end's opinion are the
+part only a contact exercises.
 """
 from __future__ import annotations
 
@@ -414,9 +414,8 @@ class _VaraPeer:
             # The control burst, which is what answers a DATA over:
             # stations on 2026-08-26 answered
             # every over of three sessions with it and with nothing else, in both
-            # directions, and neither ever keyed a 32-symbol frame at all. This
-            # end used to wait for SESSION_OVER_RESPONSE here, which is a frame
-            # no station in those recordings sends.
+            # directions, and neither ever keyed a 32-symbol frame at all, so
+            # SESSION_OVER_RESPONSE is not what to wait for here.
             pairs = mk.demod_tone_pairs(samples, vf.CONNECTED_ACK_NSYM)
             if all(tuple(sorted(a)) == tuple(sorted(b)) for a, b in
                    zip(pairs, vf.CONNECTED_ACK_PREAMBLE)):
@@ -545,8 +544,7 @@ class VaraLoopback:
         """The link-layer state a dead exchange leaves behind, for the record."""
         if self.hs.turn == self._va._TURN_ASKED:
             return ("vara: turn-request unanswered — kestrel takes the turn on "
-                    "any answer arriving at all, and the BW2300 grant has never "
-                    "been observed off air")
+                    "any answer arriving at all")
         return (f"vara: turn={self.hs.turn}, {len(self.hs._txq)} block(s) "
                 f"queued here, {len(self.peer._outq)} at the peer")
 
@@ -650,7 +648,7 @@ def run(args) -> int:
     """The `hfmodem mail` verb: a full B2F exchange over the chosen modem's
     own byte path, and the on-air command that carries the same exchange to
     a rig."""
-    from hfmodem.winlink import load_outbound, write_inbox
+    from hfmodem.winlink import InboxStore, load_outbound, write_inbox
 
     if not args.send and not args.fetch:
         print("nothing to do: give --send FILE, --fetch, or both.",
@@ -663,7 +661,8 @@ def run(args) -> int:
               for p in args.send or []]
     session = B2FSession(args.mycall, role="calling", target=args.gateway,
                          password=args.password, outbox=outbox,
-                         client_sid=config.client_sid(args.sid))
+                         client_sid=config.client_sid(args.sid),
+                         inbox_store=InboxStore(save_to=args.out))
     # The rehearsal gateway holds a message when a fetch is asked for, so the
     # receive path is proved rather than merely not refused.
     rms_outbox = ([compose(args.gateway, args.mycall, "loopback rehearsal",

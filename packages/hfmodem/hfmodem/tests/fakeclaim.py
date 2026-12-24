@@ -40,7 +40,7 @@ class Child:
 
 
 def spawn(argv, *, claim_fd, cleanup_fd=None, long_lived=False, device=None,
-          own_session=False):
+          own_session=False, timeout=None):
     assert claim_fd is not None and claim._fd(claim_fd) == 9 and cleanup_fd is None
     try:
         process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

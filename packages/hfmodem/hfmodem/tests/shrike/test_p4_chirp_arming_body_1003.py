@@ -484,11 +484,20 @@ def test_word_waveform_digest_mutation_is_rejected():
         assert_word_waveforms(result, waves, pin)
 
 
+# Its reads are charged in real time, as above.
+@pytest.mark.realtime
 def test_charged_chirp_without_neutral_requests_keeps_original_receive(monkeypatch):
     without_neutral_requests(monkeypatch)
     with neutral_keys() as neutral:
         result, calls, delivered = recorded(monkeypatch)
-    assert neutral == []
+    # Row 34: the v5 at 22.260 is unread at its decision, and so is the chirp
+    # head at 29.767 when its decode, timed in real CPU, runs past it. Their own
+    # slots keep the previous word; those answers are owed, not a silent slot's.
+    # Which word that is depends on the slots before it that real CPU made late.
+    assert [key['at'] for key in neutral] in ([1111087], [1111087, 1591992])
+    for key in neutral:
+        assert key['word'] == max((row for row in result['emissions'] if row['audio_start'] < key['at']),
+                                  key=lambda row: row['audio_start'])['word']
     assert result['neutral_refusal_clock'] == []
     guaranteed = [e['at'] for e in result['events'] if e['event'] == 'KeyGuarantee']
     late = [e for e in result['events'] if e['event'] == 'Refused']
@@ -508,6 +517,7 @@ def test_charged_chirp_without_neutral_requests_keeps_original_receive(monkeypat
     assert_charged_chirp_receive(result, calls, delivered, neutral, (1428792,))
 
 
+@pytest.mark.realtime
 def test_recording_pin_fails_with_previous_transmit_option_gate(monkeypatch):
     source = getsource(onair._run_p4_link)
     original = 'receiver.chirp = True'
@@ -521,7 +531,8 @@ def test_recording_pin_fails_with_previous_transmit_option_gate(monkeypatch):
     assert not calls
     assert not [row for row in result['heard'] if row['kind'] == 'chirp']
     # Row 34, onair-1003-1110: the disabled decoder loses the chirp
-    # heads, so its no-decode limit ends the link before the final chirp.
+    # heads, so its sixteenth undecoded slot ends the link inside the final
+    # chirp (stock MAXErr; K4MSU-40 12-17 14:27Z), before it can be read.
     # An independent enabled reader must still acquire that recorded head.
     assert result['reason'] == NO_DECODE_REASON
     onset = 2148862
@@ -533,7 +544,7 @@ def test_recording_pin_fails_with_previous_transmit_option_gate(monkeypatch):
     end = onset + round(.81 * support.FS)
     rx.read_partial(audio[origin:end], origin, deadline=end)
     assert rx.has_chirp_header(onset)
-    assert result['end_sample'] < onset
+    assert onset < result['end_sample'] < onset + round(3.28 * support.FS)
     assert delivered == [b'RMS Trimode 1.4.4.0\r\nW9SSJ has ']
 
 

@@ -231,3 +231,24 @@ def test_clock_error_on_a_fading_channel():
     r = mil110.receive(_air("2400L", data, snr_db=18, preset="poor", clock_ppm=100,
                             freq_hz=23.0, seed=0))
     assert r.eom and r.data == data
+
+
+@pytest.mark.parametrize("n_bytes", [0, 1, 4, 11, 200])
+def test_the_eom_is_followed_by_a_whole_flush_at_4800(n_bytes):
+    m = spec.MODES110["4800N"]
+    frames = mil110.data_symbol_count(m, n_bytes) // (m.unknown + m.known)
+    assert frames * m.unknown * m.bits_per_symbol >= 8 * n_bytes + 32 + 144
+
+
+@pytest.mark.parametrize("mode,n_bytes", [("2400S", 0), ("2400L", 0), ("1200S", 0),
+                                          ("600S", 0), ("300S", 0), ("150S", 0),
+                                          ("2400Z", 158)])    # exactly 1440 symbols
+def test_the_last_block_carries_the_same_probes_as_any_other(mode, n_bytes):
+    m = spec.MODES110[mode]
+    frame = m.unknown + m.known
+    block = m.frames_per_block * frame
+    sym = mil110.data_symbols(m, bytes(n_bytes))
+    assert sym.size % block == 0
+    longer = mil110.data_symbols(m, bytes(2000))[:sym.size]
+    probe = np.arange(block) % frame >= m.unknown
+    np.testing.assert_array_equal(sym[-block:][probe], longer[-block:][probe])

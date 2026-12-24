@@ -43,8 +43,7 @@ Prepared TX is a candidate reply. It has not transmitted. Cancelled TX was
 withdrawn before commitment. Committed TX passed the send decision; use the
 actual emission record to establish what keyed. Skipped slots report the
 reason, such as lateness, overlap, changed evidence or an ineligible reply.
-They are not peer refusals. The staged diagnostics are **not yet flown** as of
-December 5, 2026.
+They are not peer refusals.
 
 Receive-loss reports include audio discarded unread when processing falls
 behind. Such a gap is lost receive time even if no decoder inspected it.

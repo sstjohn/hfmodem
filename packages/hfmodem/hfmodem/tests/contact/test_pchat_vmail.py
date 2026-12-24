@@ -244,3 +244,15 @@ def test_synthetic_saved_notice_collection_connects_and_qsys_without_download_ta
     assert d.tunes[-1] == CF - 2500
     assert d.host.data.sent == [b'8 <QSYD>~#', b'6 <TL>~#', b'7 <SMR>~#', PROFILE.frame('de W9SSJ')]
     assert len(d.mailbox.entries()) == 1 and not d.kinds('error')
+
+
+def test_a_vmail_ending_in_a_bare_signal_report_is_saved_and_acknowledged(tmp_path):
+    # NC3Z 2026-12-20 14:48Z, after a failed QSY; it was retained but not acknowledged.
+    d = linked(tmp_path)
+    arrived(d)
+    receive(d, PROFILE.frame('<QSYR>\r\n<SM><TME:2026-12-19 14:47:09><SBJ:Connection issues>'
+                             '<MSG:Your signal is strong though.>\r\n<R-01>'))
+    assert d.host.data.sent == [b'7 <SMR>~#']
+    saved = d.mailbox.read(1)
+    assert (saved['via'], saved['subject'], saved['body']) == (
+        'NC3Z', 'Connection issues', 'Your signal is strong though.')

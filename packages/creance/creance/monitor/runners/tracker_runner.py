@@ -10,7 +10,7 @@ is a description and never an identification.
 
 Every track narrower than 60 Hz is also handed to the CW reader, from the audio
 of the burst that opened it, and the reader's text records go out beside the
-tracker's.
+tracker's. So do the Reed-Solomon identifiers heard in the window.
 
 ``--span LO HI`` sets the window in audio Hz; the rig's filter, 300 to 2900,
 when it is not given. ``--heard`` adds, each second, ``{"heard": s}``: every
@@ -66,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
 
     import numpy as np
     from hfmodem.monitor.cw import CwReader
+    from hfmodem.core.rsid_reader import RsidReader
     from hfmodem.monitor.tracker import Tracker
 
     ap = argparse.ArgumentParser()
@@ -74,6 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--heard", action="store_true")
     args = ap.parse_args(argv)
     tracker = Tracker(*args.span)
+    rsid = RsidReader(FS, *args.span)
     readers: dict[int, tuple[object, float]] = {}
     ring = np.zeros(0)
     n = 0
@@ -115,12 +117,16 @@ def main(argv: list[str] | None = None) -> int:
         for track, (reader, t0) in list(readers.items()):
             for rec in reader.push(x):
                 _emit(rec | {"t": round(rec["t"] + t0, 3), "track": track})
+        for rec in rsid.push(x):
+            _emit(rec)
         reps = tracker.push(n, x)
         n += len(x)
         reports(reps)
         if args.heard and n // FS > (n - len(x)) // FS:
             _emit({"heard": round(n / FS - REPORT_LAG_S, 3)})
     reports(tracker.flush())
+    for rec in rsid.flush():
+        _emit(rec)
     return 0
 
 

@@ -222,7 +222,7 @@ _DERIVATIONS_DOC = _REPO / "docs" / "protocols" / "table-derivations.md"
 
 
 #: Categories for the shipped asset inventory.
-_CATEGORIES = ("measured", "replay swaps", "authored source")
+_CATEGORIES = ("measured", "replay swaps", "generated", "authored source")
 _AUTHORED_SOURCES = {"hfdesk_chat.mjs", "station_chat.mjs"}
 
 #: Source vocabulary for the measured-asset inventory.
@@ -305,6 +305,7 @@ def test_symbol_pulse_is_generated_and_only_named_c2_replay_data_ships():
 
     Offline CML source and LGPL license are text; every binary other than the
     named C2 replay resources remains a regression. Export gates pin their bytes.
+    `.table.z` files are build-native.sh's output, ignored by git.
     """
     from hfmodem.shrike import tablegen
 
@@ -318,7 +319,7 @@ def test_symbol_pulse_is_generated_and_only_named_c2_replay_data_ships():
     data = sorted(p.relative_to(shrike_pkg).as_posix()
                   for p in shrike_pkg.rglob("*")
                   if p.is_file() and p.suffix not in (".py", ".md", ".c", ".h")
-                  and p.name != "COPYING.LESSER" and "__pycache__" not in p.parts)
+                  and p.name != "COPYING.LESSER" and not p.name.endswith(".table.z") and "__pycache__" not in p.parts)
     expected = sorted(f"assets/c2-{n}.swaps.z" for n in
                       (280,348,352,704,1056,1160,1408,1656,4140,8280,12420,16560,20700))
     assert data == expected, f"unexpected shrike binary inventory: {data}"

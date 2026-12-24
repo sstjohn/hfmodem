@@ -320,7 +320,7 @@ def _wide_window(run, *, reps=4):
 
 def test_the_window_a_lost_slot_builds_costs_only_its_fed_tail(tmp_path,
                                                                monkeypatch):
-    """A lost slot may not cost the next one, and until 2026-09-13 it did.
+    """A lost slot may not cost the next one.
 
     `RollingRx.hold` puts the held audio in the buffer `push` decodes, so a
     window longer than a cycle was re-decoded whole on every 0.25 s slide: the

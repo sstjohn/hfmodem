@@ -433,9 +433,8 @@ def test_arm_refuses_a_line_without_positive_low_readback(monkeypatch, fault):
 #
 # The fallback above only runs if it knows the line, and on 2026-08-10 it did not:
 # the vara launch armed kestrel without --ptt-device, rigctld took the unkey and
-# never answered, and drop_rts had nothing to pull down — the transmitter stayed
-# keyed with no modulation until the operator was told to unkey by hand. The line
-# ran LOW in under a second once it was named. So --arm now refuses to run without
+# never answered, and drop_rts had nothing to pull down — the transmitter stays
+# keyed with no modulation. So --arm refuses to run without
 # it, the same treatment --expect-model gets and for the same reason.
 
 

@@ -225,7 +225,9 @@ def test_k4msu_2326_a_standing_v27_behind_our_words_hands_us_the_turn():
     # cycle apart behind words of ours are a grant: v13 0.325 s after the
     # second, idle rungs after it, and no V27 of ours while the gateway keeps
     # V27. Its V27 at 39.109 is not decoded, and the whole 41.607 read
-    # arrives after the 41.934 decision: v13 belongs to the next 43.184 slot.
+    # arrives after the 41.934 decision: v13 belongs to the next slot of our
+    # own raster, 43.184, one cycle after our last word (0.327 s after the
+    # 42.857 V27; stock spacing is 0.317-0.331, row 26).
     probe = late('k4msu-80-1211-2326')
     assert at(probe, 36.934)['word'] == 'V27'
     turn = next(e for e in probe.link_events if e['event'] == 'turn')
@@ -233,8 +235,6 @@ def test_k4msu_2326_a_standing_v27_behind_our_words_hands_us_the_turn():
     shorts = [(s, e) for s, e in keyed(probe, Kind.SHORT) if s > 36.934]
     first, v13 = shorts[0]
     assert v13['value'] == 13
-    # Class B / rules 1/3/46: retain the recorded grant's next key,
-    # and repeat A/B under an unchanged word before lowering the rung.
     assert first == pytest.approx(43.184, abs=.002)
     whole = next(h for h in probe.heard if h.get('word') == 'V27' and not h['provisional']
                  and abs(h['onset_sample']/FS-41.607) < .003)
@@ -242,8 +242,11 @@ def test_k4msu_2326_a_standing_v27_behind_our_words_hands_us_the_turn():
                     and abs(e['nominal_due']/FS-41.934) < .003)
     assert previous['decision_at'] < whole['received_at_sample'] <= round((first-.030)*FS)
     assert not [s for s, e in keyed(probe, Kind.WORD) if s > first]
-    assert [e['value'] for _, e in shorts[:6]] == [13, 13, 49, 49, 53, 53]
-    assert [e['header'] for _, e in shorts[:6]] == ['A', 'B']*3
+    # With nothing to send, the third v13 (S4 76.29) gives way to a normal that
+    # offers the turn (k0003 1488.061).
+    assert [(e['value'], e['header']) for _, e in shorts] == [(13, 'A'), (13, 'B'), (13, 'A')]
+    offer = at(probe, 46.934)
+    assert (offer['kind'], offer['status']) == (Kind.NORMAL, 0x41)
 
 
 def test_ws8eoc_2328_a_repeated_idle_rung_is_answered_where_its_long_was_due():

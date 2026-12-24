@@ -105,9 +105,9 @@ def _crisp_floor(ftype: int, session: int, expected: int | None) -> float:
 _CFO_DEADBAND = 3.0
 
 # Acquisition works within bounded regions sized off the 12-symbol default leader,
-# and the scan steps past a decoded frame by its known length. Every quantity that
-# used to be global — burst onset, carrier-offset window, leader threshold, the
-# body transform — is measured on one of these local spans instead.
+# and the scan steps past a decoded frame by its known length. Burst onset,
+# carrier-offset window, leader threshold and the body transform are each
+# measured on one of these local spans.
 _LEADER_LEN = _LEADER_SYMS * _SYM_50           # 2880 samples
 _SILENCE_GATE = 0.02                            # energy below this × capture peak is silence
 _CFO_SPAN = _LEADER_LEN + _SYM_50              # leader region handed to the CFO estimate
@@ -128,7 +128,7 @@ class DecodedFrame:
     A bare control frame has no body to measure and leaves it None, exactly as the
     reference leaves ``intLastRcvdFrameQuality`` at the previous frame's reading.
 
-    ``header_only`` separates the two things ``ok=False`` used to say at once: a
+    ``header_only`` separates the two things ``ok=False`` can mean: a
     frame this receiver accepted and whose body the channel destroyed, versus ten
     tones that satisfied the frame-type parity and were reported because nothing
     better decoded. The second is a guess at a type, not a sighting of one, and
@@ -500,6 +500,10 @@ def _header_candidates(au: np.ndarray, lo: int, hi: int, shift: float,
     return sorted(out + unknown, key=lambda c: -c.crisp)
 
 
+_LEADER_MIXED = 0.15
+_LEADER_ALIGNED = 30
+
+
 def _leader_backed(au: np.ndarray, hs: int, shift: float) -> bool:
     """True when the symbol immediately before the header start ``hs`` carries the
     two leader tones *together* — the physical signature that distinguishes a
@@ -526,7 +530,16 @@ def _leader_backed(au: np.ndarray, hs: int, shift: float) -> bool:
     tones = tuple(f + shift for f in detect.FSK_TONES[50])
     peak = detect.tone_mag_series(seg, n, tones).max(axis=0)  # magnitude²
     score = lo * hi / np.maximum(peak, 1e-9)
-    return bool(score.max() >= 0.5)
+    if score.max() < 0.5:
+        return False
+    if score[n // 2 - _LEADER_ALIGNED:].max() >= 0.5:
+        return True
+    # Only a window ahead of the header scored, and two body tones in turn score
+    # there too: a leader is the one symbol more mixed than those that follow it.
+    slots = detect.tone_mag_series(au[hs - n:hs + _HEADER_LEN], n, tones)[
+        :, n * np.arange(1 + _HEADER_SYMS)]
+    pure = slots.max(0) / np.maximum(slots.sum(0), 1e-9)
+    return bool(pure[0] < pure[1:].mean() - _LEADER_MIXED)
 
 
 #: A 20 ms window is leader-like at or above this `detect.leader_presence`, and a
@@ -700,6 +713,7 @@ class Demodulator:
         self._expect_session = expect_session
         self._rx_epoch = rx_epoch
         self._next_at = 0
+        self._arrived = 0
         self.memory = memory.BlockMemory()
         self.funnel = RxFunnel()
 
@@ -727,6 +741,8 @@ class Demodulator:
         expected = self._expect_session() if self._expect_session is not None else None
         self.memory.epoch(self._rx_epoch() if self._rx_epoch is not None else 0)
         self.memory.stream(at)
+        arrived = np.flatnonzero(au)
+        self._arrived = int(arrived[-1]) + 1 if arrived.size else 0
         out: list[DecodedFrame] = []
         cursor = 0
         while cursor < au.size - _HEADER_LEN:
@@ -976,7 +992,8 @@ class Demodulator:
                 continue
             if not _leader_backed(au, c.offset, shift):
                 continue
-            if c.offset >= nominal - 170 or c.session == expected:
+            if (c.offset >= nominal - 170 or c.session == expected
+                    or c.offset + frame_span(c.ftype) > self._arrived):
                 frame = self._decode_body(au, c.offset, c.ftype, c.session, shift)
                 frame.header_only = True
                 return frame

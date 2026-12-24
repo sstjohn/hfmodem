@@ -8,7 +8,6 @@ never supplies repeat_of. Existing sender twins retain the taped recut bytes.
 """
 from dataclasses import replace
 import json
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -96,15 +95,15 @@ def test_one_untaken_non_sf8_copy_recovers_with_plain_word(kind, sf8):
     assert taking.word == 'V27' and b''.join(turn.delivered) == b'mild miss'
 
 
-@pytest.mark.parametrize('register,kind', [('T27', Kind.LONG), ('T27', Kind.NORMAL),
-    ('U27', Kind.LONG), ('W27', Kind.NORMAL)])
-def test_stock_held_t_long_u_and_repeated_w_guards(register, kind):
-    # S2 67.460/71.210; mon 3954.80/3958.55/3962.30; f4739c08.
+@pytest.mark.parametrize('register,kind', [('U27', Kind.LONG), ('W27', Kind.NORMAL)])
+def test_stock_held_long_u_and_repeated_w_guards(register, kind):
+    # mon 3954.80/3958.55/3962.30; f4739c08. T27 holds only one unread
+    # copy (S2 70.882 T, 74.632 X): test_p4_trial_refusal_1220.
     turn, _ = irs(register)
     cycle = 3.75 if kind == Kind.LONG else 1.25
     for i in range(4):
         assert answer(turn, packet(10.+cycle*i, kind=kind,
-            repeat_of=10.+cycle*(i-1) if i and register != 'T27' else None)).word == register
+            repeat_of=10.+cycle*(i-1) if i else None)).word == register
     assert b''.join(turn.delivered) == b''
 
 

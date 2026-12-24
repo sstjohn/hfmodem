@@ -105,10 +105,9 @@ digit **1**: `1dl6maa\r` and `1w4dna\r`, each in a session that reaches Level 3.
 The field is present, well-formed and not carrying the capability at this era's
 stations.
 
-This station has never emitted a level digit at all, and it has reached PACTOR-3
-from a link that declared nothing. Under the 1990 rule an undeclared link stays
-at Level 1, so **the declaration is not what gates the level at these
-stations** — whatever it may still do where it is present, it is not required.
+This station also announces `1`, and it has reached PACTOR-3 from there. Under
+the 1990 rule a link declared at Level 1 stays at Level 1, so **the digit is not
+what gates the level at these stations**.
 
 ## 5. What correlates instead, and what that is worth  [T: 2 gateways]
 
@@ -155,8 +154,8 @@ control-signal table has exactly four words (CS1 `0x4D5`, CS2 `0xAB2`, CS3
 `0x34B`, CS4 `0xD2C`), neither of these among them. Both gateways are Winlink
 infrastructure, so two stations is not two implementations.
 
-There is a specific, cheap thing that would settle it, and it has not been done:
-`0x6A9` has been drawn fifteen times and answered zero times.
+One half has been tried since: on 2026-12-07 W6IDS and KC0TPS each answered a
+PACTOR-2 entry sent after `0x6A9` with a PACTOR-2 control signal.
 
 ## 6. A station that declares nothing is never over-asked  [S]
 
@@ -200,18 +199,17 @@ anybody declared.
 
 ## 8. What this implementation does
 
-Neither half of the published mechanism. This station emits no level digit and
-parses none; it sends no supervisor refusal and would not recognise one. On
-receive it infers nothing about a peer's capability from the peer's status byte:
-bit 4 on a PACTOR-1 packet is masked off and bit 5 is read only as the long-cycle
-flag, so `0x6A9` is decoded, named, and drives nothing (`shrike/ptc.py`,
-`shrike/arq.py`).
+As caller, its first packet carries level digit 1 (`--p1-level-digit`) and
+status bits 4-5: both set on an arm that can upgrade, clear on a mail arm.
+Supervisor blocks go out only when asked for (`--p1-supervisor`). `0x59A` starts
+PACTOR-3. `0x6A9` enters PACTOR-2 where the station allows it
+(`--p2-6a9-grant`, on at MYLevel 3); elsewhere three in a row withdraw the
+announcement and the link stays in PACTOR-1.
 
-The consequence is worth stating plainly, because it is the reverse of the
-usual: **the channel this station transmits on is a channel it does not receive
-on.** If the status bits do carry a declaration, every peer's declaration is
-being discarded here — including a PACTOR-2-only peer's, which is the one case
-where discarding it has a cost.
+As called station it reads the caller's bits, not its digit: both set draw
+`0x59A` where PACTOR-3 is allowed. Bit 4 alone draws an ordinary
+acknowledgement, because the `0x6A9` answer is off by default
+(`PtcHost.grant_pactor2`).
 
 ## 9. Not settled here
 
@@ -224,8 +222,8 @@ where discarding it has a cost.
 - What a stock SCS modem puts in its announcement status byte in general. Two
   samples exist. If every stock station announces the same bits regardless of
   the level its session reaches, the field is not a graded ceiling.
-- Whether the published digit is read anywhere at all in current equipment. No
-  station on record has been sent one from here.
+- Whether the published digit is read anywhere at all in current equipment. This
+  station announces `1` by default.
 - What a PACTOR-2-only station actually does when called. Both ends' ceilings
   would be known, which is the one arrangement that could demonstrate the
   mechanism as the vendor describes it; it needs a cooperating operator with an

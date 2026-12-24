@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from hfmodem.tests import piped
+
 from creance.monitor.activity import TENTATIVE, Detection
 from creance.monitor.runners import tracker_runner as tracker
 
@@ -59,9 +61,8 @@ def _passband():
 
 
 def test_the_runner_reports_the_link_and_reads_the_id():
-    done = subprocess.run([sys.executable, str(Path(tracker.__file__))], input=_passband(),
-                          stdout=subprocess.PIPE, timeout=120, check=True)
-    recs = [json.loads(ln) for ln in done.stdout.splitlines() if ln.strip()]
+    recs = [json.loads(ln) for ln in piped.output_lines(
+        [sys.executable, str(Path(tracker.__file__))], _passband(), timeout=120)]
     dets = [Detection.from_json(r) for r in recs]
     link = [d for d in dets if d.modem == "tracker" and d.cadence_s
             and d.centre_hz is not None and 1300 <= d.centre_hz <= 1700]
@@ -72,3 +73,19 @@ def test_the_runner_reports_the_link_and_reads_the_id():
     text = [d for d in dets if d.modem == "cw"]
     assert [(d.text, d.station, d.track) for d in text] == [("WS8EOC", "WS8EOC", cw_track)]
     assert text[0].t == pytest.approx(28.0, abs=0.1)
+
+
+def test_the_runner_reads_an_rsid_wherever_it_sits():
+    import numpy as np
+    from hfmodem.core import rsid
+
+    x = np.random.default_rng(1).normal(0, 0.003, 10 * 48000)
+    burst = rsid.audio(72, 2300.0)
+    x[5 * 48000:5 * 48000 + len(burst)] += 0.02 * burst
+    done = subprocess.run([sys.executable, str(Path(tracker.__file__))],
+                          input=(x * 32767).astype("<i2").tobytes(),
+                          stdout=subprocess.PIPE, timeout=120, check=True)
+    [d] = [d for d in (Detection.from_json(json.loads(ln)) for ln in done.stdout.splitlines())
+           if d.modem == "rsid"]
+    assert (d.protocol, d.kind, d.track) == ("RSID", "OLIVIA-8-500", None)
+    assert d.t == pytest.approx(5.0, abs=0.05) and d.centre_hz == pytest.approx(2300, abs=1.5)

@@ -80,7 +80,7 @@ def committed(packets, words, *, previous=None):
         p = keys.get(w.answers)
         # Class B, S2 63-86: the old unconditional changed-plain take
         # counted the rejected 203-byte trial as delivered. Keep this
-        # independent oracle's saved plain word and next-counter ownership.
+        # independent reference's saved plain word and next-counter ownership.
         # First-body T trials are inference; W27 opens none (S2 37.460-44.960).
         answers_trial = (trial is not None and p is not None
                          and p.epoch == w.epoch and p.counter == trial[1] and p.at > trial[2])

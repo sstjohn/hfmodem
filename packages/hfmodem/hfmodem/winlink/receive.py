@@ -146,7 +146,7 @@ def session_options(args):
     destination = getattr(args, 'mail_out', None)
     if destination:
         directories.append(destination)
-    result = {'inbox_store': InboxStore(directories)}
+    result = {'inbox_store': InboxStore(directories, save_to=destination)}
     if not options:
         return result
     budget = getattr(args, 'mail_timeout', None)

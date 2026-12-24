@@ -68,6 +68,8 @@ class _Session:
     resume_text: object = None
     resume_bytes: int = 0
     message_view: object = None
+    #: The message left open when the session closed.
+    lost_draft: object = None
     door_pause: bool = False
     door_text: str = ''
     output_utf8: bool = True
@@ -741,6 +743,8 @@ class BBSCore:
             self._leave('close')
             return
         self._stop_adapter(reason)
+        s.lost_draft = (self.mail.state.draft if self.mail.drafting
+                        else self.message_ui.view.draft if self.message_ui.drafting else None)
         self.message_ui.invalidate(drop_draft=True)
         self.mail.invalidate()
         s.state = 'closed'

@@ -190,13 +190,13 @@ MIN_LIVE_S = 2.5
 # module asserts both sides, so the calibration moves with the corpus rather than
 # with an opinion.
 #
-# BURST_DB was 5.5 until 2026-08-10, when a control recording at 6950 kHz —
-# outside the band, verified by readback, nothing there — read busy 3 of 3 over
-# the 10 s windows the survey listens in, at margins +0.5 to +0.9, and so did
-# every amateur channel of the slot. That night's static holds its lifts past
+# BURST_DB is set by a control recording of 2026-08-10 at 6950 kHz —
+# outside the band, verified by readback, nothing there. At 5.5 it reads busy 3 of
+# 3 over the 10 s windows the survey listens in, at margins +0.5 to +0.9, and so
+# does every amateur channel of the slot. Its static holds its lifts past
 # the 0.5 s that separated crashes from overs on 2026-08-09: the control's
 # `burst` reaches 5.93 over 8 s windows and 6.38 over 10 s, against 3.76 for
-# every clear capture the old figure was set on, while the weakest occupant only
+# the quieter clear captures, while the weakest occupant only
 # `burst` catches still reads 7.86. The threshold sits between those two.
 # Overlap: over the whole 30 s the same control accumulates 6.87,
 # so at windows much past the 8-20 s the tools listen in, `burst` alone cannot

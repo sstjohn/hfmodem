@@ -110,6 +110,9 @@ def receiver(request, monkeypatch, tools):
         clock.now = (at + len(block)) / FS
         feed(at, block)
         runtime.step(.001)
+        # A step ends on elapsed time, so a loaded machine may leave the block queued.
+        while request.param == 'station' and not transport.frames.empty() and not keyed:
+            runtime.step(.001)
     return SimpleNamespace(runtime=runtime, transport=transport, modem=modem,
                            queue=queue, push=push, clock=clock, keyed=keyed,
                            delivered=delivered)

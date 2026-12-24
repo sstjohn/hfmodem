@@ -85,7 +85,7 @@ impl RxOwnedBuffer {
                 "expected C-contiguous samples with shape (length,)",
             ));
         }
-        if !(buffer.buf_ptr() as usize).is_multiple_of(align_of::<f32>()) {
+        if buffer.buf_ptr() as usize % align_of::<f32>() != 0 {
             return Err(invalid("unaligned f32 samples"));
         }
         let samples = buffer.to_vec(audio.py())?;

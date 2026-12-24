@@ -9,7 +9,7 @@ from hfhost.config import ConfigError
 
 from hfmodem.core import config
 from hfmodem.station.listener import Answer, MODES
-from hfmodem.tests.station.test_listener import listener
+from hfmodem.tests.station.test_listener import listener as listener
 
 
 def answer(*, calls=('W9SSJ',), modes=MODES, speaks_first=False, claims=lambda data: False):
@@ -125,7 +125,7 @@ def test_silence_without_speaks_first_is_not_given_to_a_random_client(listener):
 def test_no_client_leaves_answering_disabled(listener, mode):
     assert connect(listener, mode) is None
     assert not listener.incoming
-    assert listener.commands[mode] == [{'vara': 'LISTEN OFF', 'pactor': 'LISTEN 0',
+    assert listener.commands[mode] == [{'vara': 'LISTEN OFF', 'pactor': 'CONTYPE 0',
                                        'ardop': 'LISTEN FALSE'}[mode]]
 
 
@@ -150,7 +150,7 @@ def test_answer_call_sets_are_unions_and_unregistration_clears_auxiliaries(liste
         assert listener.commands[mode][-3:-1] == ['MYCALL W9SSJ', 'MYAUX ,']
     listener.unregister(one)
     assert listener.commands['vara'][-1] == 'LISTEN OFF'
-    assert listener.commands['pactor'][-1] == 'LISTEN 0'
+    assert listener.commands['pactor'][-1] == 'CONTYPE 0'
     assert listener.commands['ardop'][-1] == 'LISTEN FALSE'
 
 

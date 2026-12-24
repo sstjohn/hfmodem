@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 from hfmodem.contact.vchat import base_call, callsign
-from hfmodem.winlink import B2FSession, MailClient
+from hfmodem.winlink import B2FSession, InboxStore, MailClient
 from .listener import Answer
 
 
@@ -10,14 +10,15 @@ def mail_call(mycall, configured='', override=''):
 
 
 class MailAnswer:
-    def __init__(self, listener, *, mycall, client_sid, prepare, mail_ssid='', grid=''):
+    def __init__(self, listener, *, mycall, client_sid, prepare, directory, mail_ssid='', grid=''):
         self.listener, self.prepare = listener, prepare
         self.mycall = mail_call(mycall, listener.config.mail_ssid, mail_ssid)
+        self.directory = directory
         self.client_sid, self.grid = client_sid, grid
         self.exchanges = {}
         if self.mycall == base_call(mycall):
-            listener.warn(f'mail and chat share {self.mycall}: what a VarAC or SCL caller does when mail '
-                          'speaks first is not yet recorded; a caller who stays silent gets mail')
+            listener.warn(f'mail and chat share {self.mycall}: '
+                          'mail speaks first to a caller who stays silent')
         self.registration = listener.register(Answer(frozenset({self.mycall}),
             frozenset(listener.hosts), speaks_first=True, claims=lambda data: False),
             self.connected, poll=self.poll)
@@ -28,8 +29,9 @@ class MailAnswer:
         # The station listener announces the mail protocol before its mailbox.
         session = B2FSession(self.mycall, role='answering', target=link.caller,
                             grid=self.grid, client_sid=self.client_sid, outbox=outbox,
-                            greeting_sid_first=True)
-        client = MailClient(session, link.write)
+                            greeting_sid_first=True,
+                            inbox_store=InboxStore([self.directory], save_to=self.directory))
+        client = MailClient(session, link.write, link.host.clear)
         self.exchanges[link.mode] = link, client, finish
         client.link_up()
 
@@ -41,6 +43,8 @@ class MailAnswer:
 
     def poll(self):
         for mode, (link, client, _) in tuple(self.exchanges.items()):
+            if link.closed and not client.session.saves_finished:
+                continue
             if not link.closed:
                 data = link.read()
                 if data:

@@ -3,6 +3,7 @@
 """Contact publication preserves selected lanes and intersecting TX evidence."""
 import json
 from pathlib import Path
+import threading
 import wave
 
 import numpy as np
@@ -12,7 +13,7 @@ from hfmodem.core import wav
 from hfmodem.core.tx_events import TxEvents, read_line
 from hfmodem.station import contactlog
 from hfmodem.tests.station.recording_support import (
-    RATE, audio_files, bounded, flush, index, pcm,
+    RATE, TIMEOUT, audio_files, bounded, flush, index, pcm, push,
 )
 
 
@@ -67,6 +68,33 @@ def test_contactlog_publishes_adapter_result_without_cutting(sessions, monkeypat
         indexed = dict(index(root)['contacts']['c1']['lanes']['rx'])
         assert selected['lanes']['rx'].pop('state') in ('pending', indexed.pop('state'))
         assert selected['lanes']['rx'] == indexed
+
+
+@pytest.mark.parametrize('policy', ('contacts', 'everything'))
+def test_contact_finished_between_index_writes_is_published_with_its_audio_and_gaps(sessions, policy):
+    rows, published = [], threading.Event()
+
+    def publish(row):
+        rows.append(row)
+        published.set()
+
+    rec, _ = sessions(policy, publish=publish)
+    lane = rec.stream('rx', rate=RATE, clock='card')
+    push(rec, lane, 0, 16)
+    rec.begin('c1', {'card': 16}, peer='K9ZZT')
+    push(rec, lane, 16, 24)
+    push(rec, lane, 32, 40)
+    rec.end('c1', {'card': 40})
+    # The index is written as push returns, so the next write is a quarter second away.
+    push(rec, lane, 40, 72)
+    lane.push(72, pcm(72, 80))
+    assert published.wait(TIMEOUT)
+    [row] = rows
+    ref = row['lanes']['rx']
+    assert ref['segments'] and ref['gaps'] == [[24, 32]] and ref['state'] == 'partial'
+    assert row['state'] == 'partial'
+    bounded(rec.close)
+    assert index(rec.directory)['contacts']['c1']['lanes']['rx']['segments'] == ref['segments']
 
 
 @pytest.mark.parametrize('lo,hi,expected', [

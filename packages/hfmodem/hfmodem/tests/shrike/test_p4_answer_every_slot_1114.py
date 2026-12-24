@@ -174,6 +174,9 @@ def test_v53_hold_granted_close_keys_body_then_v37(data, breakin):
     assert (close.kind, close.status, close.state) == (Kind.BODY, 0x20, State.ISS_CLOSE)
     assert m.close_context.reason is None and m.close_context.terminal
     sent = m.keyed()
+    # Row 49: X27 takes the close body before v37.
+    at = sent.stream_sample + round(.925 * FS)
+    m.observe(word('X27', at, responds_to=sent.stream_sample), now=at + round(.25 * FS))
     m.silence(sent.stream_sample + 60000 - m.lead)
     robust = m.decide(sent.stream_sample + 60000 - m.lead)
     assert (robust.kind, robust.value, robust.state) == (Kind.SHORT, 37, State.ISS_CLOSE)

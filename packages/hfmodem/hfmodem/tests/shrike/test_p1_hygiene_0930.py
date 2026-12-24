@@ -104,13 +104,10 @@ def test_2208_pending_announcement_does_not_fall_back_locally(tmp_path, monkeypa
     p1 = [what for _, what in keyed if what.startswith('P1 ')]
     assert len(p1) > 4
     # Class B / 0929-2208 has no CS4 here: its announcement stays at 200.
-    # k0003 admits P4 on acceptance, never a count; after this tape ends,
-    # the normal P1 retry teardown still owes its own 200 Bd QRT packet.
-    qrt = 'P1 pkt#2 200Bd 20B QRT'
-    first_qrt = p1.index(qrt)
-    assert first_qrt > 4
-    assert p1[:first_qrt] == ['P1 pkt#1 200Bd 7B'] * first_qrt, (p1, log)
-    assert p1[first_qrt:] == [qrt] * (len(p1)-first_qrt), (p1, log)
+    # k0003 admits P4 on acceptance, never a count. Neither does a count of
+    # repeats close the link: that takes 70 cycles with nothing decoded, and
+    # this tape is shorter (N5TW 12-16 21:17Z was closed by our own count).
+    assert p1 == ['P1 pkt#1 200Bd 7B'] * len(p1), (p1, log)
     assert 'falls back to 100 Bd' not in log
 
 

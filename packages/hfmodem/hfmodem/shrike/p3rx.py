@@ -18,9 +18,8 @@ constant header each channel is carrying. That last one is not a refinement. The
 specification swaps every virtual carrier to a different tone on every ARQ cycle,
 so a receiver holding one fixed tone order gathers the right energy in the wrong
 order on alternate cycles and, having never applied the swap at all, on all of
-them. This is what stood between shrike and a real data field: 13,148 blind
-trials over speed level, cycle length, tone order and alignment returned nothing,
-because none of those hypotheses was the one that was wrong.
+them. Without it, 13,148 blind
+trials over speed level, cycle length, tone order and alignment return nothing.
 
 The two narrow speed levels have their own codeword to be found by. Sixteen
 published CONSTANT headers are 192 known bits across the whole comb, but only
@@ -289,7 +288,7 @@ def packet_of(field: bytes, path: placement.Path, start: int,
     this line's: a field whose last payload byte is genuinely 0x1E is
     indistinguishable from a short one. The alternative is handing the host a
     field full of fill it cannot identify, and PACTOR-1 has made the same trade
-    here since it was written. The template rule above is not that trade -- a
+    here since it was written. A coded field is not trimmed (`spec.field_payload`). The template rule above is not that trade -- a
     whole field of walking bits is not a payload anything wrote.
 
     `path` is what fixes the field's length, which is why it is an argument and
@@ -298,7 +297,7 @@ def packet_of(field: bytes, path: placement.Path, start: int,
     """
     info = field[:path.crc_bytes - 2]
     body = bytes(info[:-1])
-    return P3Packet(path.speed_level, info[-1], spec.field_payload(body),
+    return P3Packet(path.speed_level, info[-1], spec.field_payload(body, info[-1]),
                     start, trials, body, path.long_cycle,
                     path.tones != placement.SPEED_PATHS[path.speed_level].tones)
 
@@ -1095,8 +1094,8 @@ def _case0_in(seg: np.ndarray, window: range, scan: Scan, Z: dict,
     """The first confirmed case-0 frame in `window`, charging `scan` for the search.
 
     Speed level 1 is the only case-0 path and it is the one that manufactured the
-    corpus's phantoms, because it used to be scanned across a whole burst rather
-    than across a window an envelope had placed. An accept here answers two
+    corpus's phantoms when it is scanned across a whole burst rather
+    than across a window an envelope has placed. An accept here answers two
     questions beyond the CRC: it survives moving the clock, and it lit both of
     its carriers.
     """
@@ -1109,7 +1108,7 @@ def _case0_in(seg: np.ndarray, window: range, scan: Scan, Z: dict,
         if confirmed(at, start, field) and sl1_carriers_present(Z, start, fs=fs):
             scan.trials += 1 + (start - window.start) // window.step
             body = bytes(field[:5])
-            return P3Packet(1, field[5], spec.field_payload(body), start,
+            return P3Packet(1, field[5], spec.field_payload(body, field[5]), start,
                             scan.trials, body)
     scan.trials += len(window)
     return None
@@ -1815,9 +1814,9 @@ def decode_p3_packets(audio: np.ndarray, *, fs: int = FS,
     grid starts. A whole PACTOR-III session -- 34 packets across five speed
     levels -- is 55 trials, about a tenth of the budget.
 
-    Every packet is found inside a window an envelope placed. Speed level 1 used
-    to be exempt, on the grounds that its trellis is cheap enough to sweep a whole
-    burst with; that exemption cost 19,484 trials on one FT8 capture and returned
+    Every packet is found inside a window an envelope placed. Speed level 1 is
+    no exception, though its trellis is cheap enough to sweep a whole
+    burst with: that costs 19,484 trials on one FT8 capture and returns
     a five-byte payload from a band no PACTOR station transmits on. Cheap to run
     is not the same as cheap to believe.
 

@@ -16,6 +16,7 @@ instants."""
 from dataclasses import replace
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 
 from hfmodem.shrike.p4observation import Kind
@@ -190,12 +191,9 @@ def test_an_unread_stock_grant_does_not_preempt_its_answer(answer_state, grant_d
     assert p is not None and m.can_key(p)
     # Rows 28/30, WS8EOC 19:02Z 16.610 -> missed 17.535: an old
     # counter cannot grant data in a later slot without a fresh counter.
-    retry = answer_state == 'deferred' or answer_state == 'pending' and grant_delay > 0
-    # Row 28: an unread counter head still draws the waiting bytes.
-    asked = (0, SID[:31]) if answer_state == 'pending' else (0x40, b'')
-    expected = ((Kind.BODY, asked[0], State.IRS_BREAKIN, asked[1],
-                 grant_due if answer_state == 'deferred' else due) if retry else
-                (Kind.BODY, 0, State.IRS_BREAKIN, SID[:31], grant_due))
+    retry = answer_state == 'deferred'
+    expected = (Kind.BODY, *((0x40, State.IRS_BREAKIN, b'') if retry else
+                             (0, State.IRS_BREAKIN, SID[:31])), grant_due)
     assert (p.kind, p.status, p.state, p.payload, p.stream_sample) == expected
     assert m.keyed(p.stream_sample) == p
     if retry:
@@ -634,14 +632,46 @@ def test_k4msu_taken_long_request_repeat_keeps_its_y27():
     assert abs(copies[1]['onset_sample'] - at(63.526)) <= 30 * MS
     keys = slots.keyed(probe, 62.)
     assert [(e['kind'], e['word'], e['state']) for e in keys] == [
-        ('word', 'Y27', 'IRS_BREAKIN'), ('word', 'Y27', 'IRS_ANSWER')]
+        ('word', 'Y27', 'IRS_BREAKIN'), ('word', 'Y27', 'IRS_BREAKIN')]
     assert [e['at'] for e in keys] == [
         h['onset_sample'] + round(T[Kind.LONG] * FS) for h in copies]
     assert keys[1]['accepted_target'] == copies[1]['onset_sample']
 
 
+@pytest.mark.parametrize('options', [{}, dict(p4_breakin='body', p4_answer_offset=.926)],
+                         ids=['stock', 'body'])
+def test_k4msu_v27_grants_a_request_that_went_again(options):
+    # Read at its first copy, the 0x43 long draws our request at 70.677, which
+    # the peer misses as it does here: it repeats the long, and its V27 at
+    # 75.350 answers the request's second copy.
+    slots, probe = k4msu_1125(**options)
+    asked = slots.keyed(probe, 70., 75.)
+    assert [round(e['at']/FS, 2) for e in asked] == [70.68, 74.43]
+    assert all(e['state'] == 'IRS_BREAKIN' for e in asked)
+    turn, = [e for e in probe.link_events if e['event'] == 'turn' and e['at'] < at(80.)]
+    assert turn['word'] == 'V27' and abs(turn['at']/FS - 75.35) < .05
+    assert turn['responds_to'] == asked[-1]['at']
+
+
 def test_k4msu_old_entry_still_takes_the_v27_as_the_grant():
-    slots, probe = k4msu_1125(p4_breakin='body', p4_answer_offset=.926)
+    # The peer's V27 at 75.350 answers the Y27 we keyed at 74.402, to its second
+    # 0x43 long. The first, at 67.277, went unread live and drew a repeat request.
+    # It reads today, and Y27 goes 3.75 s before the peer on this tape heard one.
+    # Noise at four times its level keeps it unread.
+    from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as slots
+    tape = slots.tape
+
+    def unread_live(path):
+        audio = tape(path).copy()
+        copy = audio[at(67.25):at(70.60)]
+        noise = np.random.default_rng(1125).normal(0, 4*np.std(copy), len(copy))
+        copy[:] = np.clip(copy+noise, -32767, 32767)
+        return audio
+    with patch.object(slots, 'tape', unread_live):
+        slots, probe = k4msu_1125(p4_breakin='body', p4_answer_offset=.926)
+    decoded = [round(h['onset_sample']/FS, 1) for h in probe.heard
+               if h['kind'] == 'long' and h.get('status') == 0x43 and not h['provisional']]
+    assert decoded == [71.0]
     turn = next((e for e in probe.link_events if e['event'] == 'turn'), None)
     assert turn is not None, (probe.reason, probe.heard[-5:], slots.keyed(probe)[-3:])
     # Live it registered at 75.350; the replay's declared clock reads it 30 ms on.

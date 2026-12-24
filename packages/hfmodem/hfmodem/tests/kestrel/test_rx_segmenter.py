@@ -617,7 +617,7 @@ def test_the_cursor_lands_on_our_last_sample_and_not_on_the_drains_return(monkey
     ours = rng.normal(0, 0.05, int(0.47 * FS))       # the control burst, monitored back
     peer = rng.normal(0, 0.05, int(0.48 * FS))       # the release, keyed into our tail
 
-    def _slow_drain(block, fs, device):
+    def _slow_drain(block, fs, device, **kwargs):
         _record(io, np.zeros(int(mute * FS)))        # the key-up mute
         _record(io, ours)
         _record(io, np.zeros(int(0.16 * FS)))        # the blackout behind the unkey
@@ -707,7 +707,7 @@ def test_our_own_burst_leaving_a_muted_receiver_is_not_the_band_coming_back(
     blackout = np.concatenate([leaving, rng.normal(0, 10 ** (-57 / 20),
                                                    int(blind_s * FS) - len(leaving))])
 
-    def drain(_block, _fs, _device):
+    def drain(_block, _fs, _device, **kwargs):
         _record(io, ours)                                  # our over, monitored back
         _record(io, blackout)                              # ...and its way out
         _record(io, rng.normal(0, 0.05, kc.GAP_WINDOW))    # the band, in one step
@@ -787,7 +787,7 @@ def test_the_recorded_buffer_does_not_grow_with_the_session(monkeypatch):
     for _ in range(40):
         _record(io, np.zeros(int(0.25 * FS)))
         io.next_rx_burst(timeout=0.0)
-    assert sum(len(b) for b in io._buf) <= FS, "the RX buffer is accumulating the session"
+    assert io._rx_size + sum(map(len, io._buf)) <= FS, "the RX buffer is accumulating the session"
 
 
 def test_the_real_gateway_answer_arrives_in_time_to_be_answered():

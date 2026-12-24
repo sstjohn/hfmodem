@@ -49,12 +49,10 @@ included.
 bridge entry 6. HB9AK's P2 control signals establish the short-cycle answer
 placement. A completed native P2 link with a responding stock peer is unrecorded.
 
-Three things this file had wrong until 2026-08-01, all invisible to a round trip
-in the same way. The DQPSK alphabet was on multiples of 90 degrees where `p2rx`'s
-own soft demapper reads it off the 45-degree diagonals. The interleaver was
-PACTOR-3's backward helical walk rather than the forward pointer walk Annex II
-prints. And the field was whitened, which PACTOR-2 does not do -- that one came
-from reading PACTOR-3's chain and was carried here by the shared-backend argument.
+Three things are invisible to a round trip in the same way. The DQPSK alphabet
+sits on the 45-degree diagonals `p2rx`'s own soft demapper reads, not on multiples
+of 90 degrees. The interleaver is the forward pointer walk Annex II prints, not
+PACTOR-3's backward helical one. And the field is not whitened, as PACTOR-3's is.
 """
 from __future__ import annotations
 
@@ -84,17 +82,16 @@ transmissions of the same frames at 45-degree spacing, one reference decoder run
 each: it reads the field at 90, 135 and 180 degrees and reads nothing at 45, 225,
 270, 315 or 0. A DBPSK demapper accepts everything within 90 degrees of its own
 axis, so an open window of exactly (45, 225) puts that axis at 135 with no room
-either side -- and puts the PI/4 this file used to emit exactly ON the boundary,
-which is why that decoder's channel softs came back three-quarters zeroed rather
-than wrong."""
+either side -- and puts PI/4 exactly ON the boundary,
+where that decoder's channel softs come back three-quarters zeroed."""
 
 _DQPSK_STEP = {(0, 0): 3 * np.pi / 4, (0, 1): 5 * np.pi / 4,
                (1, 1): 7 * np.pi / 4, (1, 0): np.pi / 4}
 """Dibit -> differential phase step: the diagonals, 90 degrees per Gray step.
 
 Same experiment, same decoder, four transmissions at 90-degree spacing and then
-four more at 22.5: it reads the field at 247.5, 270 and 292.5 degrees from where
-this table used to sit, and reads nothing at 225 or 315. A DQPSK demapper accepts
+four more at 22.5: it reads the field at 247.5, 270 and 292.5 degrees from an
+axis-aligned table, and reads nothing at 225 or 315. A DQPSK demapper accepts
 within 45 degrees of a constellation point, so an open window of exactly
 (225, 315) centres the alphabet at 270 with nothing to fit -- both edges are the
 sector boundary, measured rather than interpolated.
@@ -179,10 +176,9 @@ further in whenever it runs past the end; `channel_of_code` walks the same
 lattice backwards, so it emits each column in reverse and is otherwise that same
 permutation. All four depths divide all eight P2 packet sizes.
 
-The file carried (8, 17, 35, 62) and (39, 79, 159, 279) until this was checked
-against Annex II. Those are a reference decoder's per-level packet FIELD LENGTH
-IN BYTES, taken for a stride -- `Path.crc_bytes` now derives the same eight
-numbers from the geometry. Both tables permute every buffer size, so no round trip
+(8, 17, 35, 62) and (39, 79, 159, 279) are not depths. Those are a reference
+decoder's per-level packet FIELD LENGTH IN BYTES -- `Path.crc_bytes` derives the
+same eight numbers from the geometry. Both tables permute every buffer size, so no round trip
 against ourselves can tell them apart."""
 
 PUNCTURES = (coding.RATE_1_2, coding.RATE_1_2,
@@ -239,7 +235,7 @@ def interleave_pointer(n_buf: int, depth: int) -> np.ndarray:
     end; `>=` is what a 0-based pointer needs, and is what is implemented.
 
     The walk goes FORWARD from 0 and restarts one place further in. It is not the
-    backward helical walk this file used to carry -- that one steps down from the
+    backward helical walk PACTOR-3 uses -- that one steps down from the
     end, so it emits each column reversed, and no start offset turns one into the
     other.
     """
@@ -319,8 +315,8 @@ def cell_steps(bits_per_cell: int) -> np.ndarray:
     one-symbol differential, which is the only thing standing between a
     differential phase and its alphabet. De-rotate by it and each of the eight
     cell values lands on one phase at |r| = 0.995-0.997 over 183-364 symbols --
-    a ladder one whole sector ahead of the `2*pi*(c+1)/m` this file used to emit.
-    Nothing local could have caught that: the receive path enumerates every
+    a ladder one whole sector ahead of `2*pi*(c+1)/m`.
+    Nothing local can show that: the receive path enumerates every
     half-sector rotation, so it absorbs the error, and the marker calibration is
     what makes the measurement absolute rather than one more free rotation.
 
@@ -409,7 +405,7 @@ def _render(walks: list[np.ndarray], tones: tuple[float, float], fs: int,
     shaped baseband rides its tone. `leads` is where each carrier's train starts,
     in samples, which is how the T/2 stagger is expressed.
 
-    Rectangular symbols were what this emitted until 2026-09-02, and they cost
+    Rectangular symbols would put
     5.0 per cent of the radiated power outside 1250-1750 Hz against 0.005 per
     cent shaped, with the -26 dB bandwidth at 1899 Hz rather than 360.
     `tests/shrike/test_p2.py::test_emitted_bandwidth` holds the figures."""

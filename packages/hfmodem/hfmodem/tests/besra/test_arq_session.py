@@ -547,6 +547,72 @@ def test_bytes_queued_mid_handover_ride_the_idle_chirp():
     assert bytes(pair.obs_a.received) == b"raced bytes"
 
 
+class Air:
+    """A transport whose frames each take a second."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[int, bytes]] = []
+
+    def send(self, frame_type: int, payload: bytes, session_id: int) -> float:
+        self.sent.append((frame_type, payload))
+        return 1.0
+
+
+def idling() -> tuple[ArqSession, Air]:
+    air = Air()
+    caller = ArqSession("W9SSJ", air, Recorder(), bandwidth=500)
+    caller.connect("K7ABC")
+    sid = caller._session
+    caller.on_receive(CONACK[500], b"\x18" * 3, sid, True)
+    caller.on_receive(_dataack_for(90), b"", sid, True)
+    caller.tick(0.0)
+    assert caller.state == P.ArdopState.IDLE and air.sent[-1][0] == S.IDLE
+    return caller, air
+
+
+def test_data_queued_while_idle_is_out_waits_for_its_ack():
+    caller, air = idling()
+    sent = len(air.sent)
+    caller.tick(0.3)
+    caller.queue_data(b"after the idle")
+    caller.tick(1.5)
+    assert len(air.sent) == sent
+    caller.on_receive(_dataack_for(90), b"", caller._session, True)
+    assert air.sent[sent:] == [(caller._last_data_type, b"after the idle")]
+    assert caller.confirmed_total == 0
+
+
+def test_data_queued_after_an_unanswered_idle_takes_the_place_of_its_repeat():
+    caller, air = idling()
+    sent = len(air.sent)
+    caller.queue_data(b"after the idle")
+    caller.tick(2.9)
+    assert len(air.sent) == sent
+    caller.tick(3.0)
+    assert air.sent[sent:] == [(caller._last_data_type, b"after the idle")]
+
+
+def test_data_queued_once_idle_is_answered_goes_at_once():
+    caller, air = idling()
+    sent = len(air.sent)
+    caller.tick(1.5)
+    caller.on_receive(_dataack_for(90), b"", caller._session, True)
+    caller.queue_data(b"after the ack")
+    assert air.sent[sent:] == [(caller._last_data_type, b"after the ack")]
+
+
+def test_an_ack_heard_while_a_frame_is_going_out_does_not_retire_it():
+    caller, air = idling()
+    caller.queue_data(b"after the idle")
+    caller.tick(3.0)
+    caller.tick(3.9)
+    caller.on_receive(_dataack_for(90), b"", caller._session, True)
+    assert caller.confirmed_total == 0
+    caller.tick(4.6)
+    caller.on_receive(_dataack_for(90), b"", caller._session, True)
+    assert caller.confirmed_total == 14
+
+
 def test_break_repeats_until_the_concession_is_heard():
     """IRStoISS is half a turnover. If the peer's conceding ACK is lost, the
     BREAK repeats, and an IRS hearing a repeated BREAK re-ACKs — otherwise both

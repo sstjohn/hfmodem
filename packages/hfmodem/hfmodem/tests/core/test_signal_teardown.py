@@ -31,8 +31,10 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -135,6 +137,7 @@ def _no_handler_outlives_its_test(monkeypatch):
 _PRELUDE = """
 import sys, time
 from pathlib import Path
+from types import SimpleNamespace
 
 # On Linux a default audio endpoint resolves through PortAudio; no device here.
 from hfmodem.core import claim
@@ -517,6 +520,7 @@ def test_the_other_stop_signals_exit_with_the_launchers_status(
 _ONAIR_SLOW_STORE = """
 import sys, time
 from pathlib import Path
+from types import SimpleNamespace
 from hfmodem.shrike import onair, ota
 
 ota.DEADMAN_BUDGET_S = onair.UNWIND_REST_S = 0.5
@@ -591,6 +595,7 @@ _TEARDOWN_ONESHOT = {
     "power restore": _CLAIMED + """
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from hfmodem.shrike import onair, ota
 onair._unkey_on_signal()
 ota.find_rigctl = lambda *_a: Path(sys.argv[1])
@@ -727,6 +732,7 @@ def test_a_stop_after_the_teardown_is_answered_at_once(timed_stop_handler, unwin
 _HUNG_RESTORE = _CLAIMED + """
 import signal, sys
 from pathlib import Path
+from types import SimpleNamespace
 from hfmodem.shrike import onair, ota
 
 onair._unkey_on_signal()
@@ -765,6 +771,33 @@ def test_a_hung_power_restore_is_a_reported_failure_not_a_deadman(tmp_path, sig,
     assert done.returncode == status, f"came out as {done.returncode}:\n{said}"
     assert "RFPOWER NOT RESTORED" in said, said
     assert (tmp_path / "started").exists(), f"the restore never reached its rigctl:\n{said}"
+
+
+def test_a_one_shots_timeout_includes_its_spawn(monkeypatch):
+    from hfmodem.core import native
+    from hfmodem.shrike import ota
+
+    now, waits = [0.], []
+
+    class Hung:
+        def communicate(self, timeout=None):
+            if timeout is not None:
+                waits.append(timeout)
+                raise subprocess.TimeoutExpired("rigctl", timeout)
+
+        def kill(self):
+            pass
+
+    def spawn(argv, **_kw):
+        now[0] += spawned
+        return SimpleNamespace(_process=Hung())
+
+    monkeypatch.setattr(ota, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(native, "spawn_native", spawn)
+    for spawned in (.25, 2.):
+        with pytest.raises(subprocess.TimeoutExpired):
+            ota.cat_once(["rigctl"], .75)
+    assert waits == [.5, 0.]
 
 
 #: A stop that never reached the teardown, with captures still queued: the drain
@@ -942,6 +975,40 @@ def test_the_deadman_outlasts_the_slowest_unkey_ladder(monkeypatch):
         f"the ladder took {took} s against a {budget} s deadman")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows bounds the write itself")
+def test_a_line_to_a_full_pipe_ends_at_its_limit(monkeypatch):
+    from hfmodem.shrike import ota
+    unread, stdin = os.pipe()
+    for end in (unread, stdin):
+        os.set_blocking(end, False)
+    now = [0.]
+    monkeypatch.setattr(ota, "time", SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)))
+    monkeypatch.setattr(ota.select, "select", lambda r, w, e, timeout=None: ([], w, []))
+    rig = ota.Rig(1036, "/dev/null", 38400)
+
+    def put():
+        said = []
+        thread = threading.Thread(target=lambda: said.append(rig._put("q\n")), daemon=True)
+        thread.start()
+        thread.join(_DIE_S)
+        assert said, "the write to the child's pipe did not end"
+        return said[0]
+
+    with os.fdopen(unread, "rb", 0), os.fdopen(stdin, "wb", 0) as pipe:
+        rig._proc = SimpleNamespace(stdin=pipe)
+        with pytest.raises(BlockingIOError):
+            while True:
+                os.write(stdin, bytes(64))
+        assert put() is False
+        assert ota.WRITE_TIMEOUT_S <= now[0] <= ota.WRITE_TIMEOUT_S + .01
+        with pytest.raises(BlockingIOError):
+            while True:
+                os.read(unread, 65536)
+        assert put() is True
+        assert os.read(unread, 64) == b"q\n"
+
+
 @pytest.mark.realtime
 def test_a_real_ladder_spawns_nothing_and_ends_inside_the_deadman(monkeypatch):
     """The same ladder against a real rigctl stand-in that will not read its
@@ -1021,7 +1088,7 @@ def test_only_the_power_restore_runs_in_a_session_of_its_own(monkeypatch):
         def communicate(self, timeout):
             return b"7101500\n", b""
 
-    def spawn(argv, *, claim_fd, own_session=False):
+    def spawn(argv, *, claim_fd, own_session=False, timeout=None):
         sessions.append((argv[9], own_session))
         return SimpleNamespace(_process=Answered())
 
@@ -1265,7 +1332,7 @@ def test_a_watchdog_panic_goes_on_to_cat_when_the_keying_line_will_not_answer(
         f"the transmitter up and CAT untried:\n{proc.output()}")
     assert "+T 0" in rigctld.log, (
         f"nothing reached the independent path:\n{proc.output()}")
-    assert rigctld.log.index("+\\set_cache 0") < rigctld.log.index("+T 0") < rigctld.log.index("+t"), (
+    assert rigctld.log.index("+T 0") < rigctld.log.index("+\\set_cache 0") < rigctld.log.index("+t"), (
         f"CAT confirmation must follow an uncached unkey/readback: {rigctld.log}")
     assert proc.poll() is None, (
         f"the watchdog took the process down. A panic that confirmed the "

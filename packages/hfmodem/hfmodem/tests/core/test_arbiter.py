@@ -360,7 +360,7 @@ def test_ardop_drivelevel_reaches_the_recorded_station_output(arb, monkeypatch):
                         lambda *a, **kw: np.array([-10000, 0, 10000], dtype='<i2'))
     station = SimpleNamespace(audio=arb.audio, rig=arb.rig, arbiter=arb,
                               cfg=SimpleNamespace(declared_power_w=1, rig=SimpleNamespace(
-                                  power_w=1, ptt=SimpleNamespace(settle_s=0))))
+                                  power_w=1, max_key_s=30., ptt=SimpleNamespace(settle_s=0))))
     link = BesraLink(station)
     host = HostServer(link.modem, control_port=0, data_port=0, quiet=True)
     events = []
@@ -950,6 +950,21 @@ def test_an_attended_session_leaves_the_station_its_own_id(bench, owed):
     assert bench.identify_if_free(centred(7_100_000, 500)) is True
     joined(bench._errand)
     assert not bench.identity.due and bench.last_sent['ident']
+
+
+def test_the_station_id_gives_way_to_an_attended_contact_that_begins_before_it_keys(bench):
+    bench._attended = lambda session: session in (None, 'human')
+    bench.identity = Identity('N0CALL', interval_s=0)
+    bench.submit(req(protocol='pactor'))
+    keyed, failures = len(bench.rig.calls), []
+
+    def emission():
+        assert bench.claim_contact('vara', authority=bench.authority('human')) is not None
+        return centred(7_100_000, 500)
+    assert bench.identify_if_free(emission, done=failures.append)
+    joined(bench._errand)
+    assert isinstance(failures[0], Refused) and len(bench.rig.calls) == keyed
+    assert bench.identity.due
 
 
 @pytest.mark.parametrize('attended', [True, False])

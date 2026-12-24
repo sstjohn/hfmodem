@@ -441,10 +441,13 @@ def test_provisional_x27_opening_repeats_keep_raster_after_resolution(
         assert m.outbox.inflight == b'' and arq._buffer_raw == len(b'queued mail')
     assert [p.stream_sample for p in keys] == list(range(CYCLE, 10 * CYCLE, CYCLE))
     assert m.decide(deadline[0] - m.lead) is None
-    assert m.decide(deadline[0]) is None
     # Class B / standing rule (27e2193dd), N5TW 12-16 21:17Z: the ten-slot
     # opening wait is no stock link-loss limit and closes nothing; only the
     # driver's undecoded-slot count (621dd2763) or a typed timeout ends it.
+    # The rung goes on in the next slot (rows 34/46).
+    proposal = m.decide(deadline[0])
+    assert (proposal.stream_sample, proposal.kind, proposal.value, proposal.repeat) == (
+        deadline[0] + CYCLE, Kind.SHORT, 38, True)
     assert m.state == State.ISS_LADDER and m.reason is None and m.close_context is None
 
 
@@ -508,13 +511,11 @@ def test_x27_opening_repeats_alternate_their_header_until_body_or_deadline(polic
         # Class B / standing rule (27e2193dd), N5TW 12-16 21:17Z: the ten-slot
         # opening wait is no stock link-loss limit and closes nothing; only the
         # driver's undecoded-slot count (621dd2763) or a typed timeout ends it.
-        if ending == 'wall':
-            # The expired wall leaves the train keying its next copy.
-            assert (proposal.stream_sample, proposal.kind, proposal.value, proposal.repeat) == (
-                keys[-1].stream_sample + CYCLE, Kind.SHORT, 38, True)
-            assert m.can_key(proposal)
-        else:
-            assert proposal is None
+        # The rung goes on in the next slot (rows 34/46).
+        assert (proposal.stream_sample, proposal.kind, proposal.value, proposal.repeat) == (
+            keys[-1].stream_sample + CYCLE if ending == 'wall' else deadline + CYCLE,
+            Kind.SHORT, 38, True)
+        assert m.can_key(proposal)
         assert m.state == State.ISS_LADDER and m.reason is None and m.close_context is None
 
 

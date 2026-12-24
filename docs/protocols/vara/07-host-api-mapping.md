@@ -27,7 +27,7 @@ The implementation of this interface in this repository is
 
 | Command | Arguments | Semantics | Expected response |
 |---------|-----------|-----------|-------------------|
-| `MYCALL` | `c1 [c2..c5]` | Set up to 5 station callsigns | `OK` |
+| `MYCALL` | `c1 [c2..c5]` | Set up to 5 station callsigns; the valid ones stand | `OK`; `WRONG` then `OK` when a call is invalid or a sixth is given; `WRONG` with none |
 | `LISTEN` | `ON` / `CQ` / `OFF` | Arm/disarm inbound connect; `CQ` also enables CQ notifications | `OK` |
 | `CONNECT` | `src dst` (HF/SAT); FM adds `via d1 d2` | Start an ARQ session to `dst` | `OK`; then `PENDING`/`CONNECTED`/`DISCONNECTED` async |
 | `DISCONNECT` | — | Graceful close (flushes TX buffer first) | `OK`; then `DISCONNECTED` |
@@ -37,6 +37,10 @@ The implementation of this interface in this repository is
 | `CHAT` | `ON` / `OFF` | Keep an idle, answering link open; `ON` enables listening and CQ reports; `OFF` preserves listening and suppresses CQ reports | `OK` |
 | `CLEANTXBUFFER` | — | Clear queued data only when not holding the sending turn | `CLEANTXBUFFER BUFFEREMPTY`, `CLEANTXBUFFER FAILED ` (trailing space), or `CLEANTXBUFFER OK` |
 | `CQFRAME` | `src bw` | Send a CQ frame (HF) | `OK`; peers may emit `CQFRAME …` |
+| `WINLINK SESSION` / `P2P SESSION` | — | Select the session type | `OK` |
+| `TUNE` | `n` / `OFF` / `?` | Store a tune level; nothing is keyed | `OK`; `TUNE ?` answers `TUNE <last>`, `-5` at first |
+| `PUBLIC`, `CWID`, `IGNOREKISSDCD`, `GATEWAY` | `ON` / `OFF` | Accepted, no effect | `OK` |
+| `RETRIES`, `DRIVELEVEL` | `n` | Accepted, no effect: the station owns both | `OK` |
 | `VERSION` | — | Query modem version; outside the base command set | `VERSION x`; a host without this command answers `WRONG` |
 
 Most commands reply with `OK` (accepted) or `WRONG` (bad command);
@@ -70,12 +74,12 @@ Its BUFFER count uses original bytes for OFF/TEXT and container bytes for FILES.
 | `CONNECTED src dst [bw]` | ARQ link established (`bw` present on HF/FM, absent on SAT) | on handshake completion |
 | `DISCONNECTED` | session closed by either end | on graceful/abort close |
 | `PTT ON` / `PTT OFF` | key/unkey the radio (host drives PTT) | around every TX burst |
-| `BUFFER n` | bytes remaining in the TX queue | on enqueue and on each ack-drain |
+| `BUFFER n` | bytes remaining in the TX queue | on enqueue and on each ack-drain, only while a link is up |
 | `PENDING` / `CANCELPENDING` | inbound connect detected / aborted (pause scanning) | on CR detect / give-up |
 | `BUSY ON` / `BUSY OFF` | channel busy-detector state | on busy-detector edges |
 | High speed capability (per callsign or link), or speed limited link status | high speed capability status (gates full speed) | at connect |
 | `BITRATE (N)  x bps TX` / `… RX` | current speed level of my next over / the frame I decoded (two spaces after `)`) | RX immediately after `SN` for a decoded data over, once even for two frames; CQ uses level 1 at 18 bps; no RX bitrate for connect or short controls |
-| `IAMALIVE` | host-facing keepalive | ~every 60 s while connected |
+| `IAMALIVE` | host-facing keepalive | every 60 s from host attachment, link or not |
 | `SN x.x` | signal report in dB, independent of chat mode | once per received data over, connect frame or CQ frame; no short-control reports |
 | `CQFRAME src bw` | a CQ frame was decoded | with CQ reports enabled, after `BITRATE (1)  18 bps RX` and `SN` |
 | `REGISTERED [calls]` then `ENCRYPTION DISABLED` | registration (calls named when high speed capable) and station encryption setting | 5 s after each `MYCALL` |
@@ -86,9 +90,9 @@ Its BUFFER count uses original bytes for OFF/TEXT and container bytes for FILES.
 | Attribute                              | Value |
 |----------------------------------------|-------|
 | Buffering / backpressure               | Host writes raw bytes to port 8301; the modem queues them and reports the queue depth as `BUFFER n` on 8300, decrementing per ACKed block. The host throttles on `BUFFER` |
-| `BUFFER` units                          | **raw host bytes still queued** (independent of `COMPRESSION`); each ACKed block clears 43 B at level 4, 34 B at level 3 |
+| `BUFFER` units                          | bytes still queued: host bytes for OFF and TEXT, container bytes for FILES; each ACKed block clears 43 B at level 4, 34 B at level 3 |
 | **The data port is not opaque** | A station ends the link when `FQ\r` is written to the data port, with nothing keyed and no `DISCONNECT` command sent. Measured 2026-08-26. A B2F layer that means `FQ` for its peer has to answer the far end's `FQ` with something else — the links measured here answer `;OK\r` |
-| Relationship of data port to ARQ state | Data port bytes are only transported over the air while `CONNECTED`. Bytes the host writes **before** the link comes up are buffered against the TX queue (and reported via `BUFFER n`), then flushed into the session the moment `CONNECTED` fires — they are **not** dropped. A graceful `DISCONNECT` flushes the queue first; `ABORT` discards it. In this repository, `hfmodem/kestrel/host/modem_core.py`'s `LoopbackModem` is where that pre-connect buffering and flush-on-`CONNECT` behaviour lives |
+| Relationship of data port to ARQ state | Data port bytes are only transported over the air while `CONNECTED`. Bytes the host writes **before** the link comes up are buffered against the TX queue with no `BUFFER` line, then flushed into the session the moment `CONNECTED` fires — they are **not** dropped. A graceful `DISCONNECT` flushes the queue first; `ABORT` discards it. In this repository, `hfmodem/kestrel/host/modem_core.py`'s `LoopbackModem` is where that pre-connect buffering and flush-on-`CONNECT` behaviour lives |
 
 ## 7.5 Mapping to internal state
 

@@ -68,7 +68,7 @@ def test_startup_failure_always_retires_keyer(launch, monkeypatch, tmp_path, sta
     monkeypatch.setattr(kestrel_connect, 'AudioVaraIO', fail if stage == 'audio' else
                         lambda *a, **k: SimpleNamespace(taps=[]))
     monkeypatch.setattr(slots, 'SlotWatch', lambda *a, **k: SimpleNamespace(
-        close=lambda: order.append('slots stopped')))
+        gap=lambda n: None, close=lambda: order.append('slots stopped')))
     monkeypatch.setattr(launch, 'Host', fail)
     rig = SimpleNamespace(shutdown=lambda: order.append('keyer retired'))
     with pytest.raises(RuntimeError, match='startup failed'):
@@ -115,7 +115,7 @@ def test_failed_close_runs_terminal_finally_and_runtime_teardown_before_keyer(
     monkeypatch.setattr(launch, 'Terminal', lambda held, history: tty)
     monkeypatch.setattr(config, 'tx_drive', lambda: .4)
     monkeypatch.setattr(slots, 'SlotWatch', lambda *a, **k: SimpleNamespace(
-        put=lambda frame: None, poll=lambda: [], table=lambda: ([], 0), close=lambda: order.append('slots stopped')))
+        put=lambda frame: None, gap=lambda n: None, poll=lambda: [], table=lambda: ([], 0), close=lambda: order.append('slots stopped')))
     def audio_stop():
         order.append('audio stopped')
         fake.client.ptt = False

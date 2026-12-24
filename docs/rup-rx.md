@@ -7,15 +7,14 @@ The PACTOR chat console view and the existing `--unproto` / `--unproto-only`
 monitor subscriptions include Robust Unproto receptions.
 Use `hfmodem console pchat monitor` on the current dial, or append
 `--wav capture.wav` for a recording. See the [unproto operator guide](pactor-unproto.md)
-for runner flags, message continuity and verification labels. The integrated
-monitor path is **not yet flown** as of December 5, 2026. Recordings and
-software tests support reception; a CRC does not prove advertised reachability. A station retains
+for runner flags, message continuity and verification labels. Recordings and
+software tests cover reception; a CRC does not prove advertised reachability. A station retains
 its latest P1 and RUP beacons together. RUP records show the raw 12 bytes, raw
 tag, rank digit, services, locator and uninterpreted three-bit X. P1 retains
 its raw metadata and unverified application check while also displaying its
-advertised services. The PACTOR chat service mask starts at A; the existing
-service helper starts at @, so the adapter explicitly translates that
-origin and reuses the service names.
+advertised services. The service letter is `@` plus the service bits on PACTOR
+chat as on VARA chat (NC3Z's `<S:VEBC>` beacons `1K`), read by one shared helper;
+the RUP tag's high nibble carries the letter's offset from `A`.
 
 `hfmodem.shrike.rup` accepts mono 12000 or 48000 Hz USB audio without devices or
 contact state. Immutable observations contain raw bytes, decoded fields,

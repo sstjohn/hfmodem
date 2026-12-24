@@ -66,11 +66,8 @@ whole document rather than as a caveat on a paragraph.
     **0.091**, and **M = 4 is the argmax in 34 of 34 packet-carrier pairs** —
     including inside the three frames a reference decoder parameterises as level
     0, which is DBPSK (§5.12);
-  - **the ARQ recording is not read at all** (§7.7). It was previously recorded
-    here as opening DBPSK and climbing to DQPSK, "a live speed-level
-    progression". That reading was taken on a front end fixed at `fs/100` with
-    one grid for both carriers, and it does not survive a front end that measures
-    the period: the clip does not lock at any rate from 60 to 160 Bd.
+  - **the ARQ recording is not read** (§7.7): the clip does not lock at any rate
+    from 60 to 160 Bd.
 - Carriers lock cleanly with a ±30 Hz fine search. A coarse FFT peak lands a few
   Hz off, which is enough to smear a 100 Bd differential constellation.
 - **The symbol alphabet sits on odd multiples of 45°**, not on multiples of 90°.
@@ -250,12 +247,10 @@ either: 8 spliced arms ×
 it acquire the P1 connect in 16 of 16 runs and print nothing for the P2 data
 in any of them — the §5 frame-marker wall, not a verdict.
 
-The CRC-covered field length is derived rather than tabulated:
-`crc_bytes = (trellis steps − 8 flush bits)/8`, where the step count is the coded
-bits opened back out through the level's puncture. It divides exactly on all
-eight paths and reproduces the Field bytes column and Table 1 on all eight. The
-derivation used to assume rate 1/2 and 6 flush bits at every level, which agreed
-at levels 0 and 1 and was short by 9 and 27 bytes at levels 2 and 3 — see §3.
+The CRC-covered field length is derived rather than tabulated: `crc_bytes = (trellis
+steps − 8 flush bits)/8`, where the step count is the coded bits opened back out through
+the level's puncture. It divides exactly on all eight paths and reproduces the Field
+bytes column and Table 1 on all eight.
 
 ---
 
@@ -277,8 +272,7 @@ is also the code PACTOR-3 runs on its own case 0.
   0xFFFF, final complement, little-endian trailer — which with the reflected
   CCITT table is CRC-16/X-25, and is what `coding.crc16` computes and
   `pactor2.build_field` appends. `[SCS]` and `[M.1798]` name only "16-bit CCITT
-  Cyclic Redundancy Check", so this was carried from PACTOR-3 until the SCS protocol
-  reference was read; it is no longer an assumption.
+  Cyclic Redundancy Check".
 - **Whitening: there is none.**  [MEASURED, 2026-08-01 — §5.10]
   No PACTOR document in the reference library — `[SCS]`, `[SCS-P3]`, `[SCS-P4]`,
   PT-III, `[M.1798]` -0/-1/-2, or the Wavecom tables — describes a scrambler,
@@ -365,11 +359,8 @@ no six-word code of 40 consecutive bits is being looked for, and the PACTOR-1
 codewords `0x06A9` and `0x059A` are 12-bit words that cannot be two of these
 (`pactor1-control-signals.md` §3).
 
-An FEC broadcast carries no control signals at all. The excess of low-distance
-codeword matches previously recorded here for the ARQ recording — 15 at distance
-≤2 against ~4 expected — was taken through the same front end §1.1 now retires,
-on a clip that does not demodulate (§7.7), so it is withdrawn rather than
-weakened: it is not evidence either way.
+An FEC broadcast carries no control signals at all, and the ARQ recording does not
+demodulate (§7.7), so it is not evidence either way.
 
 ### 4.1 What is keyed and read, and on what basis  [MEASURED short-cycle CS, 2026-11-22]
 
@@ -403,13 +394,11 @@ channel is outside what it can judge. What the arms do settle is that a codeword
 in the answer slot at either instant costs the packets nothing — no frame and no
 level is lost to it, which is the same result the PACTOR-3 two-sided arm returned.
 
-**A PACTOR-1 connect is what makes the monitor track a PACTOR-2 link**, and that
-correction belongs here: free-running PACTOR-2 bursts were previously read as
-"no `###CONNECT` and no `Level` line", and the missing piece was the connect
-rather than the reverse channel. With a PACTOR-1 connect and an announcement
-packet in front of them the same bursts read `###CONNECT`, `###PLISTEN: Level: 2`
-and a frame number that runs unbroken from the PACTOR-1 packet through all three
-PACTOR-2 speed levels.
+**A PACTOR-1 connect is what makes the monitor track a PACTOR-2 link.** Free-running
+PACTOR-2 bursts print no `###CONNECT` and no `Level` line. With a PACTOR-1 connect and
+an announcement packet in front of them the same bursts read `###CONNECT`, `###PLISTEN:
+Level: 2` and a frame number that runs unbroken from the PACTOR-1 packet through all
+three PACTOR-2 speed levels.
 
 ---
 
@@ -698,8 +687,8 @@ applies to a listen-mode frame however valid it is.
 
 ### 5.11 The detector does fire on a frame we transmit  [MEASURED, 2026-08-01]
 
-§7.2 recorded that a conforming receiver will not detect a transmitter built from
-this document. Against the corrected π/4 alphabet that is too strong. A P1
+A conforming receiver detects a transmitter built from this document with the π/4
+alphabet. A P1
 connect followed by eighteen synthesized P2 bursts on the 1.25 s grid — SL1 and
 SL2, staggered and not, both tone orders, 24.6 s — drove **six** packet decodes
 with the PACTOR-2 coding chain (§5.10).
@@ -745,23 +734,17 @@ resolve.
 ## 7. What this document does not specify
 
 1. **Front-end conventions** are specified in §5.6 and implemented in `p2rx`.
-2. ~~**The frame-marker waveform.**~~ **SETTLED, 2026-08-01,** and specified in
-   §5.4.1: eight chips of a complex 45° codeword on each carrier's differential
-   phase, nine pulses, the lower carrier leading by T/2. Measured both ways —
-   thirteen frame descriptors formed by a conforming receiver off markers this
-   package builds, each on the right bin pair and carrying back the codeword
-   index sent; and the three real markers on the published FEC recording read by
-   `p2rx.find_markers` at the same times and with the same indices that receiver
-   reports. What remains open above it is the packet-confirm state below, not
-   acquisition.
-3. ~~**Packet-confirm state.**~~ **NOT A GATE, 2026-08-03.** This item read that
-   the fields gating payload emission, and the ARQ cycle/counter state behind
-   them, were what stood between a conformant transmission and a printed payload.
-   They are not: a plain stream of data bursts on the 1.25 s grid, with no
-   PACTOR-1 connect in front of it and no session to continue, prints from its
-   FIRST frame once the constellation origin is right (§7.12). The confirm state
-   was never reached because every CRC was failing. Everything between
-   demodulation and CRC is PACTOR-3 backend reuse (§3).
+2. **The frame-marker waveform** is specified in §5.4.1: eight chips of a complex 45°
+   codeword on each carrier's differential phase, nine pulses, the lower carrier leading
+   by T/2. Measured both ways — thirteen frame descriptors formed by a conforming
+   receiver off markers this package builds, each on the right bin pair and carrying
+   back the codeword index sent; and the three real markers on the published FEC
+   recording read by `p2rx.find_markers` at the same times and with the same indices
+   that receiver reports.
+3. **Packet-confirm state** does not gate payload emission: a plain stream of data
+   bursts on the 1.25 s grid, with no PACTOR-1 connect in front of it and no session to
+   continue, prints from its FIRST frame once the constellation origin is right (§7.12).
+   Everything between demodulation and CRC is PACTOR-3 backend reuse (§3).
 4. **Control-signal framing.** AI4Y establishes the alphabet; HB9AK establishes
    short-cycle answer placement. Long-cycle P2 answer placement is unmeasured (§4).
 5. **Soft-bit layout:** channel-order values alternate between the two
@@ -827,8 +810,7 @@ with it. It turned a three-hour arm with no output until the end into four
 minutes with a line per parameter combination.
 
 So the stagger is compensated, on the published value, and it does not decode.
-That does not make it wrong — it is published, and §1.4's crest-factor gap
-corroborates it — but it is no longer the outstanding suspect.
+It is published, and §1.4's crest-factor gap corroborates it.
 
    Every accept is a singleton at one start. The pairs that report a count of two
    are one start reached by two settings that are the same map for a one-bit
@@ -890,10 +872,8 @@ the two carriers are where they should be, 1403.3 and 1602.5 Hz by PSD, 199.2 Hz
 apart. And it is not turnaround gaps: in-band power runs 17–24 dB above an
 off-carrier reference in every 50-symbol block of the clip, with no silence.
 
-Why it does not read is open. What is settled is that a clip that cannot be
-demodulated cannot support a negative, so the ARQ rows of §7.6 are withdrawn from
-the evidence, and so is everything else taken through that front end — the
-speed-level progression of §1.1 and the control-signal excess of §4.
+Why it does not read is open. A clip that cannot be
+demodulated cannot support a negative, so the ARQ rows of §7.6 are not evidence.
 
 ### 7.8 The evidence base is one 12.5-second clip, and that is the binding limit  [P: 1 clip]
 
@@ -1102,32 +1082,25 @@ direction (a contiguous code run maps to contiguous channel runs, which is
 `channel_of_code` and not its transpose), and status-then-CRC-last at rate 2/3
 over 288 steps with 8 flush bits.
 
-**And it decodes.** `p2rx.decode_bursts` now returns 31 CRC-valid fields from
-the 32 bursts (29 when this section was first written; §7.13), and **all 31 are
+**And it decodes.** `p2rx.decode_bursts` returns 31 CRC-valid fields from
+the 32 bursts, and **all 31 are
 byte-exact** against the fields an independent decoder's CRC accepted for the
 same bursts — Hamming distance 0 of 280 graded bits, thirty-one times over.
-~~The twenty-ninth, at 0.650 s, differs in 11 bits and is counted as the false
-accept it is.~~ **RETRACTED, 2026-08-03:** the 0.650 s decode was byte-exact all
-along; the truth it differed from was mis-parsed (§7.14). The run offers 8,192
+The run offers 8,192
 alignments, which buys 0.125 expected false CRC accepts. A CRC accept is worth
 sixteen bits and is therefore not the result; 280 bits of agreement are.
 The comparison runs through the shipped receiver, and `the corpus regression set` carries
 the recording as `pos_p2_sl3_hb9ak`, graded against those bytes.
 
-That was 14 and 13 when this section was first written, every one of them on an
-even cycle; §7.11 is the other half.
-
-**Two faults had held it, and the exhaustive sweeps are what a wrong chain looks
-like.** The first is the boxcar demodulator above. The second is the puncture's
+**Two conditions make it decode.** The first is the matched pulse rather than a
+boxcar demodulator, above. The second is the puncture's
 PHASE: Annex I prints `1011`, and starting that at trellis step 0 gives
 `((1,1),(0,1))` where the truth is `((1,0),(1,1))` — the same four-position
 pattern rotated one place right. A printed vector fixes the pattern, not where it
 starts, and no other rotation returns a single frame. One convention came with it:
 `channel_buffer` takes a cell's three bits LEAST SIGNIFICANT FIRST, the order the
-field's bytes are packed in. That is why sweeping every one of the 40320 maps from
-a symbol's eight phases to its three bits came back at chance, and why 720
-arrangements of the six channel positions did too: they were all run against a
-chain whose puncture was one place out, and no labelling repairs that.
+field's bytes are packed in. No relabelling of a symbol's eight phases or of the six
+channel positions compensates for a puncture that is one place out.
 
 **Receive limit.** One of the 32 HB9AK bursts has no CRC-valid field. The
 8-DPSK alphabet's origin is measured against the marker on decoded HB9AK
@@ -1205,10 +1178,8 @@ monitor reads 9, 26 and 30 frames off them:
 | `_055208`  |     27 |                    13 |           **26** |                  26 |
 | `_055246`  |     32 |                    14 |           **29** |                  30 |
 
-`_055156` grades **9 of its 9** byte-exact against the union of the reference runs:
-the 4.409 s burst that first "matched none of them" carries a field the one
-archived run had missed, and the reference payload that "matched no burst" was one
-that decoder's own CRC had REJECTED (§7.14). `_055246` grades 31 of 31.
+`_055156` grades **9 of its 9** byte-exact against the union of the reference runs
+(§7.14). `_055246` grades 31 of 31.
 `_055208` has no byte-level reference, so its 26 is an agreement of counts and not of
 bytes. `the corpus regression set` carries `_055156` as the `pos_p2_sl3_hb9ak_055156`
 fixture beside the longer one; pinning the receiver back to the home arrangement
@@ -1238,8 +1209,8 @@ out of the recording, so there was nothing to re-render there.
 convention in the chain was already graded by a decode; an origin cannot be,
 because `p2rx.decode_burst` enumerates every half-sector rotation of each carrier
 and `p2rx.burst_window` measures the data grid from the marker time our own
-transmitter put there. Transmit and receive cancelled a constant turn of the
-alphabet and the round trip stayed green while the waveform was wrong.
+transmitter put there. Transmit and receive cancel a constant turn of the
+alphabet, so a round trip cannot show the origin.
 
 | level | origin as this package emitted it | measured origin | how |
 |---|---|---|---|
@@ -1305,7 +1276,7 @@ and none of them a threshold:
 
 With the three together: **31 decodes, 31 byte-exact, 13 of 13 distinct
 payloads** — 16 of 16 distinct fields counting the idle's status-byte variants —
-and `_055156` at 9/9, graded against the corrected reference truth (§7.14). The
+and `_055156` at 9/9, graded against the reference truth (§7.14). The
 ARQ packet counter (status-byte bits 0–1) runs a strict stop-and-wait sequence
 across the decodes and brackets each undecoded slot as a single transmission
 acked first try, so Memory-ARQ combining is refuted for them: there is nothing to
@@ -1314,15 +1285,14 @@ which no single-copy decoder in this comparison survives. How the undecoded slot
 were identified and how the reference decoder was driven are in the project's
 working notes, which are not part of this distribution.
 
-### 7.14 The reference truth was corrected  [MEASURED, 2026-08-03]
+### 7.14 The reference truth  [MEASURED, 2026-08-03]
 
-The byte-level ground truth both PACTOR-2 fixtures grade against was regenerated:
+The byte-level ground truth both PACTOR-2 fixtures grade against is
 whole 35-byte fields — data, status byte and the two CRC bytes — CRC-accepted
 only, taken as the union of several reference runs rather than one, since that
-decoder's yield on identical audio is not deterministic. The earlier truth was
-incorrect. **There is no nine-byte grouping or `0x44` group marker in the
-packet field.** The corrected reference contains complete 35-byte fields and
-excludes CRC-rejected frames; §7.13 gives the resulting comparison.
+decoder's yield on identical audio is not deterministic. **There is no nine-byte
+grouping or `0x44` group marker in the packet field.** §7.13 gives the resulting
+comparison.
 
 ---
 

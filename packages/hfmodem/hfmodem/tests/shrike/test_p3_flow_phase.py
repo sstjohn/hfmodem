@@ -68,10 +68,10 @@ def coherent_quality(audio: np.ndarray, hz: float, at: int, half=4 * SPS):
 
 # WHERE THIS CROP'S CARRIERS ARE, as against the `correction_hz` its manifest
 # records, which is the coarse hypothesis that read the head and not a
-# measurement of it. The head's own twenty symbol pairs put them at -47.5 Hz
-# (`p3acquire._refined`); an independent template fit against nominal 1080/1920
+# measurement of it. The head's own twenty symbol pairs put them at -47.6 Hz
+# (`p3acquire._refined_narrow`); an independent template fit against nominal 1080/1920
 # says -47.56 and a 0.5 Hz quality sweep peaks at -48.5.
-TRUE_HZ = -47.5
+TRUE_HZ = -47.6
 
 
 def test_the_acquisition_reports_the_head_the_recording_holds():

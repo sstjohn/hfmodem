@@ -211,7 +211,7 @@ def test_finite_tx_with_a_stalled_owner_is_left_to_its_owner_as_on_base(baseline
 def test_supervision_and_telemetry_exist_only_on_wasapi():
     sa = audio.StationAudio(input_device=0, output_device=1)
     sa.failure = RuntimeError('a callback failure off WASAPI is not a stream fault')
-    sa._callback_at = sa._entered_at = time.monotonic() - 60
+    sa._started_at = time.monotonic() - 60
     assert sa.fault() is None and sa.telemetry() is None
     assert sa.cut_now() == sa.sample_now()
 

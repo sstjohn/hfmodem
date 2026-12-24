@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from hfmodem.tests import evidence
+from hfmodem.tests import evidence, piped
 from creance.monitor import default_specs, device_source
 from creance.monitor.activity import CONFIRMED, TENTATIVE
 from creance.monitor.runners import besra_runner as besra
@@ -285,10 +285,8 @@ def _run(spec, pcm: bytes) -> list[dict]:
     """Run the real runner over audio, driven exactly as ``ModemMonitor`` drives
     it: 48 kHz s16le on stdin, detection JSON out. A bare ``{"heard": s}`` says
     how far the runner has read, and is not a detection."""
-    done = subprocess.run([spec.interpreter, spec.runner, *spec.args], input=pcm,
-                          cwd=spec.cwd, stdout=subprocess.PIPE, timeout=900,
-                          check=True)
-    rows = [json.loads(ln) for ln in done.stdout.splitlines() if ln.strip()]
+    rows = [json.loads(ln) for ln in piped.output_lines(
+        [spec.interpreter, spec.runner, *spec.args], pcm, cwd=spec.cwd, timeout=900)]
     return [r for r in rows if set(r) != {"heard"}]
 
 

@@ -37,12 +37,19 @@ def test_historical_cs1_matches_frozen_7129_and_is_read_only():
     assert len(placement.control_signal(arq.CS_ACK)) != len(audio)
 
 
+# The recorded changeover burst grades between the CS5 and CS1 bounds, so its
+# answer is CS4 (SL3), as stock answers one like it (test_p3_irsgrade_1218).
+ANSWER = arq.CS_SPEED_UP
+
+
 def _received_reply(tmp_path, monkeypatch, waveform, reference,
-                    follow="none", tail=None, stagger=None, p1_changeover=False):
+                    follow="none", tail=None, stagger=None, p1_changeover=False,
+                    policy="auto", answer=ANSWER):
     if META is None or not META_PATH.with_suffix(".wav").exists():
         pytest.skip("recorded WS8EOC first-changeover fixture is not installed")
     session, tx, live, grid, seg, first = scene(tmp_path)
     session.host.p3_changeover_p1_cs = p1_changeover
+    session.host.p3_changeover_answer = policy
     # The recorded peer sits at -15 Hz, so the shipping carrier follow would
     # move every sample these profiles are compared on. It is its own subject
     # (`test_control_offset_follow`), and nominal is what these A/B arms keyed.
@@ -70,12 +77,12 @@ def _received_reply(tmp_path, monkeypatch, waveform, reference,
     assert [ev.packet[2] for ev in session.packets] == [b"RMS"]
     assert session.host.arq.role == arq.IRS
     assert not session.host.arq.entry_pending
-    assert tx._pending_p3_cs == arq.CS_ACK
+    assert tx._pending_p3_cs == answer
     assert not emitted and not live.emissions
     # Fixed-clock FSK polarity must not determine the P3 control's order.
     monkeypatch.setattr(grid, "shift", lambda slot: False)
     session.host.tick()
-    assert tx._pending_p3_cs == arq.CS_ACK and not emitted
+    assert tx._pending_p3_cs == answer and not emitted
     return session, tx, live, grid, slot, emitted
 
 
@@ -86,22 +93,22 @@ def _received_reply(tmp_path, monkeypatch, waveform, reference,
     ("historical", "pulse-center"),
     ("historical", "audio-start"),
 ])
-def test_recorded_cs3_emits_plain_cs1_with_selected_profile(
+def test_recorded_cs3_emits_plain_cs4_with_selected_profile(
         tmp_path, monkeypatch, waveform, reference):
     session, tx, live, grid, slot, emitted = _received_reply(
         tmp_path, monkeypatch, waveform, reference)
     historical = (waveform or "historical") == "historical"
     audio_start = (reference or "audio-start") == "audio-start"
     if historical:
-        raw = placement.historical_control_signal(arq.CS_ACK)
-        lead = placement.historical_control_pulse_lead(arq.CS_ACK)
+        raw = placement.historical_control_signal(ANSWER)
+        lead = placement.historical_control_pulse_lead(ANSWER)
         reserve = max(placement.historical_control_pulse_lead(ci)
                       for ci in range(6))
     else:
         # Real fixture is peer swapFalse, this side is caller; projected reply
         # is swapTrue. This is independent of the grid.shift override above.
-        raw = placement.control_signal(arq.CS_ACK, swapped=True)
-        lead = placement.control_pulse_lead(arq.CS_ACK, swapped=True)
+        raw = placement.control_signal(ANSWER, swapped=True)
+        lead = placement.control_pulse_lead(ANSWER, swapped=True)
         reserve = onair.P3_CS_KEY_LEAD_N
     # The comb arrives at the reversal half a millisecond past the answer slot,
     # carried from the PACTOR-1 phase. `_regrid` spends that residue where the
@@ -198,12 +205,12 @@ def test_control_flags_key_the_measured_shape_and_name_the_foot(
     # and the flag names it outright.
     swapped = None if stagger == "off" else stagger == "lead-12"
     expected = onair._trim_silence(
-        placement.control_burst(arq.CS_ACK, tail=tail == "repeat",
+        placement.control_burst(ANSWER, tail=tail == "repeat",
                                 swapped=swapped))
     expected = (expected * (tx.drive / max(abs(expected)))).astype(np.float32)
     np.testing.assert_allclose(emitted[0], expected, rtol=0, atol=2e-12)
     lead = placement.control_burst_pulse_lead(
-        arq.CS_ACK, tail=tail == "repeat", swapped=swapped)
+        ANSWER, tail=tail == "repeat", swapped=swapped)
     half = FS // 200
     assert tx.tx_pulse_offsets == (
         (lead, lead) if swapped is None else
@@ -213,7 +220,7 @@ def test_control_flags_key_the_measured_shape_and_name_the_foot(
     shape = (([] if stagger == "off" else [stagger])
              + (["tail"] if tail == "repeat" else []))
     sidecar = json.loads((tmp_path / "tx_01.json").read_text())
-    assert sidecar["control"] == f"CS1 ACK seq=0 [{', '.join(shape)}]"
+    assert sidecar["control"] == f"CS4 SPEED-UP [{', '.join(shape)}]"
     assert not session.host.arq.entry_pending
 
 

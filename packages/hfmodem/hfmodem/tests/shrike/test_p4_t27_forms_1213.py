@@ -88,16 +88,18 @@ def test_rule04_no_new_data_in_the_old_form_after_t27(form, level, up, partial):
     repeated = answer(m, 'T27')
     assert (repeated.kind, repeated.level, repeated.status, repeated.payload, repeated.repeat) == (
         following.kind, up, following.status, following.payload, True)
-    # Stock keys a form twice, then lowers it at its counter (S2
-    # 67.460-74.960): every later copy is c1's prefix, never new bytes. A
-    # normal short's descent goes behind announcing shorts, which supply
-    # the counter (S1 0x01 normal -> protocol-0 c3 behind v8/v59).
+    # Row 7 (18/18), S2 67.460-71.210: held T27 keys a long again in its
+    # form; Z27 alone lowers it. A normal short's descent goes behind
+    # announcing shorts, which supply the counter (S1 0x01 normal ->
+    # protocol-0 c3 behind v8/v59).
     for k in range(12):
-        lower = answer(m, 'T27')
-        if k == 0:
-            assert (lower.kind, lower.level) != (following.kind, following.level)
-        assert lower.kind == Kind.SHORT or following.payload.startswith(lower.payload)
-        assert form == 'body' or lower.status & 3 == 1
+        later = answer(m, 'T27')
+        if form != 'body':
+            assert (later.kind, later.level, later.status, later.payload, later.repeat) == (
+                Kind.LONG, up, following.status, following.payload, True)
+        elif k == 0:
+            assert (later.kind, later.level) != (following.kind, following.level)
+        assert later.kind == Kind.SHORT or following.payload.startswith(later.payload)
         assert arq.tx_acked_bytes == len(first.payload)
 
 

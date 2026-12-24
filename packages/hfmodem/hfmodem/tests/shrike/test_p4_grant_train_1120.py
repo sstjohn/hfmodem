@@ -120,8 +120,8 @@ def test_alias_read_is_read_again_on_the_peer_carrier(ko4hjo, monkeypatch):
 def test_ws8eoc_train_at_its_own_reply_phase_takes_the_turn(monkeypatch):
     # The gateway granted 61.913 at +0.945 and keyed V27 every cycle after.
     # With every energy edge and span proof withheld, the train alone grants:
-    # 70.358 answers our 69.413 Y27 and 71.608 follows it. The members between
-    # the requests go unread while the break-in loop waits out its 7.5 s.
+    # we ask again at 69.413, a slot still keyable (K4MSU 11-16 22:11Z), and
+    # 70.358 and 71.608 are the consecutive members behind that request.
     monkeypatch.setitem(tapes.CAPTURES, 'ws8eoc-1538-no-extent', WS8EOC)
     monkeypatch.setattr(p4oracle, '_extent', lambda *args, **kwargs: None)
     monkeypatch.setattr(p4oracle, '_word_span_supported', lambda *args, **kwargs: False)

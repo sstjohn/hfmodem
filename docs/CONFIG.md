@@ -33,18 +33,16 @@ Configure your own serial endpoints rather than copying another station's
 adapter IDs. Put FTDX10 endpoints and timing in `[rig.profiles.ftdx10]`, and
 input/output devices, drive and measurements in `[audio.chains.ftdx10_usb]`.
 The flat `[audio]` remains the FT-891 chain. The X6100 profile uses Hamlib
-model 3087 at 19200 baud, with CI-V CAT and the radio's USB audio codec on one
-cable. Put its CAT port in `[rig.profiles.x6100]` and the codec's device names
-in `[audio.chains.x6100_usb]`. It is receive-only until its keying line is
-qualified: set `[station] transmit = false`. Its timing is unmeasured, and
-PACTOR is not available at its provisional PTT settle. G90 support is planned.
+model 3087 at 19200 baud, with CAT, CAT keying and the radio's USB audio codec on
+one cable. Put its CAT port in `[rig.profiles.x6100]` and the codec's device names
+in `[audio.chains.x6100_usb]`, and leave out `[rig] cat` and `[rig.ptt] backend`,
+which the profile sets. Use it for receive: set
+`[station] transmit = false`. Its provisional 0.145 s
+PTT settle is longer than PACTOR's answer turnaround allows.
 
-FTDX10 operation was confirmed by the operator on 2026-10-02, including two
-PTT tail checks that recorded the radio identity and clean unkey. Those
-observations apply to that station's configured ports and audio chain; they
-are not calibration measurements for a different installation. Missing
-calibration can use provisional settings and warns accordingly. Existing
-transmit authorization, identity, occupancy, clipping and unkey checks apply.
+Measure drive, gain and timing at each installation. Missing
+calibration can use provisional settings and warns accordingly.
+Transmit authorization, identity, occupancy, clipping and unkey checks apply.
 Help and console dry runs resolve configuration without opening devices.
 
 For console installation, data directories and launch examples, see the
@@ -70,15 +68,14 @@ separate callsigns by default, which needs no wait.
 
 ## Rig and audio selection
 
-The station now uses a Yaesu FTDX10. The FT-891 remains supported through rig
-profiles, as does the X6100 for receive; G90 support is planned. Profile
-entries alone do not establish qualified operation on a rig.
+The Yaesu FTDX10 and FT-891 are supported through rig profiles, and the X6100 for
+receive.
 
 The shared tool resolver uses an explicit `--rig` selection, then `HFMODEM_RIG`,
 then a legacy model selection, with `ft891` as its fallback. Select `ftdx10`
-explicitly for the current station. Profile defaults and station-file overlays
+explicitly for an FTDX10. Profile defaults and station-file overlays
 resolve CAT/PTT endpoints, audio devices and timing; explicit tool options take
-precedence. Inspect resolved settings rather than copying the old rig’s gains
+precedence. Inspect resolved settings rather than copying another rig’s gains
 or timing values to a different audio chain.
 
 ## Transmit power
@@ -105,16 +102,14 @@ power_clamp_w = 25
 ## Keys that are refused, and why
 
 **`dial_hz`** is rejected by name. A gateway list publishes the channel *centre*;
-the dial is derived as centre − 1500 Hz. Every modem in this project has had that
-backwards at some point, and it is silent when wrong — the radio keys, the waveform
-is correct, and nothing is heard in either direction.
+the dial is derived as centre − 1500 Hz. A wrong dial is silent: the radio keys, the
+waveform is correct, and nothing is heard in either direction.
 
-**`input_gain`** outside 0.005–0.10 is refused. The measured working point for this
-station's chain is 0.040; it has been 0.51, 0.50, 0.18 and 0.118 elsewhere, and a
-hot input does not present as an error. It presents as a working radio that decodes
-nothing, which is how it survived so long. The bound is coarse and cannot catch a
-plausible wrong value for a different chain — that is what preflight measurement is
-for.
+**`input_gain`** outside 0.005–0.10 is refused in the FT-891's `[audio]` (without
+its own `gain_range`); a chain in `[audio.chains.*]` is held only to 0–1. The
+measured working point for one FT-891 chain is 0.040. A hot input looks like
+a working radio that decodes nothing. The bound is coarse; use the preflight
+measurement to set the value for your own chain.
 
 **A port used by two protocols** is refused. Kestrel and bateleur use separate
 command and data ports (bateleur with `host = "s5066"` uses one `port`);
@@ -125,7 +120,8 @@ to every enabled protocol.
 protocol's normal opening directly. An HTTP request line closes the
 connection before its body can reach the modem. See
 [host connections](implementation/bateleur/HOST-API.md#host-connections).
-`tx_drive` must be between zero and one, inclusive.
+`tx_drive` must be between zero and one, inclusive; in `[audio.chains.*]` a
+value outside that is ignored with a warning and 0.6 is used.
 
 The station's VARA and ARDOP hosts use their real modem owners and the same
 receive stream and transmit arbiter as the other enabled protocols. A
@@ -137,21 +133,27 @@ PACTOR with `host = "ptc"` mounts the native session driver on a POSIX PTY.
 preserved and startup fails. Each sequential attachment gets a fresh PTY under
 that name. Without `pty`, the endpoint is reported under a private temporary
 directory. This initial station profile requires the transmit arbiter, CW
-identification, Normal calls, MYLevel 1, 2 or 3 and PTT settle plus 10 ms fitting
-the native 90 ms call-answer turnaround. Longer TXDelay and Robust/longpath
-outgoing selections refuse. MODE defaults to 2 and MAXError to 70, from the SCS
-manual. Full stock SCS compatibility remains unqualified.
+identification, MYLevel 1, 2 or 3 and, on a line-keyed rig, PTT settle plus 10 ms
+fitting the native 90 ms call-answer turnaround; longer TXDelay is refused.
+Outgoing calls may be Normal, Robust (`C %CALL`, needs PACTOR-2) or longpath
+(`C !CALL`). MODE defaults to 2 and MAXError to 70, from the SCS
+manual.
 `options.drive_reference_mv` optionally sets the positive calibration reference
 (default 3000 mVpp). Unconfirmed wire bytes and exact original host bytes are
 retained separately under the reported runtime recovery root; sixteen retained
 contact directories stop further calls rather than discard recovery evidence.
 PTC CW identification, scanner holds, terminal controls and delivery recovery
-are implemented. This is not a qualified unattended station profile.
+are implemented. Run it attended.
 See [host compatibility](HOST-COMPATIBILITY.md) for client checks and limits.
 
-Robust Packet also accepts `host = "tracker"` on a POSIX PTY and
-`host = "agwpe"` on a TCP `port`. These hosts provide connected AX.25 sessions.
-The KISS host leaves link control to its client.
+ARDOP offers and answers [Burst](protocols/ardop/22-BURST.md) unless
+`options.burst = false`. Burst is experimental; its results
+are from simulated audio.
+
+Robust Packet also accepts `host = "mail"`, hfmodem's own Winlink client with no
+endpoint, `host = "tracker"` on a POSIX PTY and `host = "agwpe"` on a TCP `port`.
+These hosts provide connected AX.25 sessions. The KISS host leaves link control to
+its client.
 
 Managed hosts are `vara-managed`, `ardop-managed`, `ptc-managed` and
 `tracker-managed`. Each uses a `port` and an `auth_token_file` containing a
@@ -175,6 +177,11 @@ selects TEXT. OFF and FILES remain available.
 address, with `dots_s` between 0.2 and 20 seconds. `acknowledge` and
 `emergency` default to false; `EMERGENCY` requires the latter to be enabled.
 
+**`[protocols.dsc]`** takes your nine-digit MMSI first in `addresses`, then any
+group identities. `acknowledge` answers test calls only. `emergency` permits
+distress alerts and urgency calls. Both default to false. `part97` refuses the
+marine channels. See [DSC](protocols/bateleur/DSC.md).
+
 **`[protocols.ale]`** is refused without `addresses` (1 to 15 of A-Z and 0-9
 each, MIL-STD-188-141B A.5.2.4.4) or without `channels` (dial frequencies in
 Hz, 1.5 to 30 MHz), or with a `scan_rate` outside 0.5 to 10 channels a second.
@@ -183,7 +190,7 @@ Each of `nets` is `{address, member, slot}`: the net's address, the one of
 `lp_level` 1 or 2 turns on linking protection (AL-1 or AL-2), which encrypts
 ALE words using `lp_key`, 14 hex digits. It is off by default. Protected
 reception uses the configured key and clock (to the minute for AL-1, a
-second or so for AL-2); `lp_accept_clear` also permits clear reception.
+second or so for AL-2). A clear individual call is then reported but not answered.
 Choosing `regulatory = "part97"` excludes linking protection: enabled ALE
 lanes with `lp_level` set are refused at configuration load and lane creation,
 and the choice is checked again before transmission. With `unregulated`, a
@@ -204,10 +211,11 @@ default, trims the signal's top edge to fit under it; `"3200"` sends the
 untrimmed pulse. The station uses the selected bandwidth's declared audio
 span for its emission check; measured spans are in `core/occupied.py`.
 
-**`rig.ptt.backend` other than `"rts"`** is refused, and `"rigctld"` is refused by
-name because it is the plausible wrong answer: it is not implemented, and this
-station would key RTS anyway — a transmitter keyed by a route other than the
-configured one.
+**`rig.ptt.backend`** is `"rts"` on the FT-891 and FTDX10, `"cat"` on the X6100 and
+`generic` profiles and `"i2c"` on `x6100_onboard`; a mismatch with `[rig] cat` is
+refused. `"rigctld"` is refused by name because it is the plausible wrong answer: it
+is not implemented, and this station would key RTS anyway — a transmitter keyed by a
+route other than the configured one.
 
 **Missing `control` or `regulatory`** is refused. Neither has a default.
 `regulatory = "part97"` applies the limits the operator chose: a 2.8 kHz
@@ -221,6 +229,31 @@ allowance on both edges. `core.occupied` supplies outward-rounded -26 dB edges,
 which include modulation skirts that carrier span or 99-percent power bandwidth
 can omit. The 60 m power comparison assumes a 0 dBd dipole; the software does not
 measure antenna gain.
+
+## Other tables
+
+| Key | Default | What it sets |
+|---|---|---|
+| `[station] mail_dir` | `~/radio/outbox` | Outgoing Winlink mail |
+| `[station] name`, `qth` | empty | VARA chat profile |
+| `[rig] cat` | the rig profile's | `yaesu`, `civ`, `rigctld`, `none`, `x6100_pc` or `x6100_base` |
+| `[rig] max_watts` | the rig profile's | Watts at full RF power |
+| `[rig] max_key_s`, `voice_max_key_s`, `tune_max_key_s` | 30, 180, 20 | Longest key-down |
+| `[rig.profiles.<rig>] settle`, `tr_switch_s`, `tx_latency_ms` | the rig profile's | Timing; ignored on the X6100 profiles |
+| `[audio.chains.<chain>] p3_drive`, `p4_drive` | `tx_drive` | Drive in PACTOR-3, PACTOR-4 |
+| `[audio.chains.<chain>] p1_drive` | 0.6 | PACTOR-1 drive as a share of the drive above |
+| `[audio] wasapi_mode`, `wasapi_auto_convert` | `exclusive`, false | Windows audio |
+| `[recording] policy` | `everything` | `off`, `contacts` or `everything` |
+| `[beacon] min_interval_min` | 15 | Least minutes between automatic beacons on a band |
+| `[protocols.vara] table_bank` | built in | Table bank directory; `[protocols.vara.table_banks]` sets one per peer |
+
+ARDOP Burst sends its [format 42](protocols/ardop/22-BURST.md#format-42-at-2000-and-2400-hz)
+only when `max_key_s` is 42 or more. The format is one 29-second transmission. With less, Burst
+receives it and sends its other formats.
+
+Identification keys are in [identification](IDENTIFICATION.md), `[voice]` and
+`[desk]` in the [operator guide](CONSOLE.md), `[bbs]` in [BBS](BBS.md), and
+`conventions` and `directory` for ALE in [ALE.md](implementation/bateleur/ALE.md).
 
 ## What the loader cannot check
 
@@ -238,8 +271,8 @@ key a radio is opened at all.
 
 PATH is relative to the directory the station is started from, so an absolute path is
 the safe form for anything started from elsewhere. `~` expands. A bare
-`input = "replay"` is refused: it says to replay without saying what, and the error
-says what to write instead.
+`input = "replay"` is refused when the station starts: it says to replay without
+saying what, and the error says what to write instead.
 
 Any WAV does. The file is read at whatever rate it was written, first channel, and
 resampled to the card rate on the way in, so a 12 kHz capture and a 48 kHz one reach
@@ -254,12 +287,12 @@ kept rather than emitted. The run ends when the recording does.
 ## What this station calls itself to Winlink
 
 **`[station] client_sid`** is the name and version this station announces in its
-B2F SID — `HFM-0.1` by default, on the air as `[HFM-0.1-B2FHM$]`. `--mail-sid`
+B2F SID — `HFM-0.2` by default, on the air as `[HFM-0.2-B2FHM$]`. `--mail-sid`
 overrides it for one run on every mail-capable tool, and `hfmodem config` prints
 the whole SID as it will be sent.
 
 It is here because Winlink's production servers refuse a client type they do not
-recognise. KX8U's CMS answered ours with *Unknown client types are not allowed on
+recognise. They answer *Unknown client types are not allowed on
 production servers*, ahead of the `;PQ:` challenge and ahead of any mail. What a
 station announces is a claim its operator makes about their own station, so the
 value is the operator's; hfmodem ships its own name and no one else's.

@@ -53,7 +53,7 @@ def transport(monkeypatch):
         io.samples = 1000
         played = []
 
-        def play(block, _fs, _device, *, submitted=None):
+        def play(block, _fs, _device, *, submitted=None, progress=None):
             if submitted is not None:
                 submitted(0, block[:, 0])
             advance(.500)
@@ -188,7 +188,7 @@ def test_playback_exception_is_traced_and_propagated(transport, monkeypatch, cap
     kc, _, make = transport
     io, calls, _ = make(True)
 
-    def fail(*_args):
+    def fail(*_args, **kwargs):
         raise RuntimeError("sample payload must never be logged")
 
     monkeypatch.setattr(kc, "play_drained", fail)
@@ -303,11 +303,8 @@ def test_failed_unkey_keeps_output_buffered_until_confirmed(transport, capsys):
     assert [r["ok"] for r in trace if r["event"] == "key_return"] == ["1", "0", "1"]
 
 
-def test_default_trace_does_not_require_constructor_only_fields(monkeypatch, capsys):
-    kc = corpora.harness("kestrel_connect")
-    io = object.__new__(kc.AudioVaraIO)
-    io.rig = None
-    io._refused = True
+def test_the_trace_is_off_unless_asked_for(capsys):
+    io = corpora.vara_io(_refused=True)
     io.key(True)
     io.tx(None)
     io.key(False)

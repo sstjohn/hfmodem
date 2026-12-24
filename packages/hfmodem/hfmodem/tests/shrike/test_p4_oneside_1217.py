@@ -4,7 +4,6 @@
 from dataclasses import replace
 from functools import cache
 import json
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -374,9 +373,9 @@ def test_row28_counter_body_waits_for_its_v27_take_before_v13(partial, retry):
     assert queue.tx_acked_bytes == 0
 
 
-def test_unchanged_v27_does_not_grant_or_credit_a_counter_body():
-    # Rule 3 / k0003 1461.861: V27 grants as a changed taking word,
-    # not as an unconditional grant to a data-bearing counter answer.
+def test_unchanged_v27_grants_a_counter_body_without_credit():
+    # k0003 1461.861 -> 1462.187: V27 to a body is the grant. VE3KPG-40
+    # 12-15 15:43Z keyed it to nine copies of one body, 31.285-41.285.
     start = 1458.5
     audio = k0003(start, 1463.)
     grant = read_word(audio, n(1461.861-start), 3.)
@@ -386,9 +385,9 @@ def test_unchanged_v27_does_not_grant_or_credit_a_counter_body():
     turn._heard = 'V27'
     turn.observe(RegisteredObservation(grant, Registered.NEW,
         responds_to=sent.stream_sample), now=grant.stream_sample+n(.245))
-    assert turn.state == State.IRS_BREAKIN
+    short = turn.keyed()
+    assert (turn.state, short.kind, short.value) == (State.ISS_LADDER, Kind.SHORT, 13)
     assert queue.tx_acked_bytes == 0
-    assert not [e for e in turn.link_events if e['event'] == 'turn']
 
 
 @pytest.mark.parametrize('data', ['body', 'long'])

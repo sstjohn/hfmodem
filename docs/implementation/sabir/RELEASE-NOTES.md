@@ -11,8 +11,8 @@ record integrity, and unacknowledged fragmented objects. Host applications use
 a single framed CBOR connection. No VARA host adapter is provided.
 
 Deterministic tests and audio-channel simulations exercise the protocol.
-[ONAIR.md](ONAIR.md) distinguishes beacon reception, station integration and
-uncompleted two-station session validation. Simulated throughput includes only
+[ONAIR.md](ONAIR.md) covers beacon reception, station integration and
+the two-station session test. Simulated throughput includes only
 the overhead stated for each measurement and is not a measured RF link rate.
 
 Run the Sabir tests with:
@@ -30,5 +30,4 @@ python -m hfmodem.sabir.sim.release --channel good --snr 30 --bytes 30000
 
 These report virtual-air session goodput separately from error-free cycle rate
 and CPU time. The channel option uses a continuous fading trace across packet
-and acknowledgement gaps. A two-station radio session, hardware spectral
-measurements and behavior under real adjacent-channel traffic remain untested.
+and acknowledgement gaps. Sessions are tested in simulation, not between two radios.

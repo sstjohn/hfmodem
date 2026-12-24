@@ -99,7 +99,6 @@ def test_ws8eoc_1521_trial_rejection_inference_retains_c3_source(partial):
     m.counter = 1
     m._data(round(31.93902083333333 * FS))
     packet = m.keyed()
-    previous = 'U27'
     committed = b''
     deltas = []
     for i, obs in enumerate(recorded_words(WS8EOC,
@@ -125,7 +124,6 @@ def test_ws8eoc_1521_trial_rejection_inference_retains_c3_source(partial):
             assert (packet.kind, packet.status, packet.payload, packet.repeat) == (
                 Kind.CHIRP, 0x63, PROPOSAL[44:66], False)
             assert m.counter == 3
-        previous = obs.word
     assert deltas == [22, 22, 0, 0, 22]
     assert committed == PROPOSAL[:66] and arq.tx_acked_bytes == 66
     assert packet.kind == Kind.CHIRP and packet.payload == PROPOSAL[66:88]
@@ -151,7 +149,6 @@ def test_k4msu_1617_trial_rejection_inference_retains_c3_source(partial):
     m._data(3273103)
     packet = m.keyed()
     committed = b''
-    previous = 'U27'
     for i, obs in enumerate(recorded_words(capture,
             (71.610, 75.360, 79.110, 82.860), ('X27', 'T27', 'T27', 'V27'))):
         target, before = packet, arq.tx_acked_bytes
@@ -172,6 +169,5 @@ def test_k4msu_1617_trial_rejection_inference_retains_c3_source(partial):
             assert (packet.kind, packet.status, packet.payload, packet.repeat) == (
                 Kind.CHIRP, 0x63, source[44:66], False)
             assert m.counter == 3
-        previous = obs.word
     assert committed == source[:44] and arq.tx_acked_bytes == 44
     assert m.outbox.inflight + bytes(arq._outbuf) == source[44:]

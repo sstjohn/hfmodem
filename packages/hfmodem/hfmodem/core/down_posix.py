@@ -37,7 +37,10 @@ def station(command):
 
 
 def listeners(port, *, timeout=5):
-    result = subprocess.run(['lsof', '-t', '-nP', f'-iTCP:{port}', '-sTCP:LISTEN'],
+    # -b skips macOS file and volume checks that a socket query has no use for,
+    # which can take lsof more than two seconds.
+    quick = ['-b', '-w'] if sys.platform == 'darwin' else []
+    result = subprocess.run(['lsof', *quick, '-t', '-nP', f'-iTCP:{port}', '-sTCP:LISTEN'],
                             capture_output=True, text=True, timeout=timeout)
     if result.returncode not in (0, 1) or result.stderr.strip():
         raise claim.ClaimError('listener inventory unavailable: ' + result.stderr.strip())

@@ -28,6 +28,7 @@ padded with zeros to whole input blocks (C.5.4.3).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 
 import numpy as np
 
@@ -544,7 +545,12 @@ def demap(z: np.ndarray, sigma2: np.ndarray, mode: Mode4539) -> np.ndarray:
 
 
 def find_eom(bits: np.ndarray) -> int:
-    return spec.find_eom(bits, flush=0, errors=0)
+    """The exact marker; or, where the block's fill follows it, a damaged one."""
+    exact = spec.find_eom(bits, flush=0, errors=0)
+    near = spec.find_eom(bits, flush=64, errors=3)
+    if near >= 0 and np.mean(bits[near + len(EOM_BITS):]) > 1 / 16:
+        near = -1
+    return min((at for at in (exact, near) if at >= 0), default=-1)
 
 
 SYNC = PREAMBLE184
@@ -562,7 +568,8 @@ def selector(pre: int = 287) -> phy.Selector:
     ``pre`` known symbols ahead of the first frame (the synchronisation
     preamble's 287, or a reinserted preamble's 103 on late entry)."""
     from .blockeq import BlockEqualizer
-    return phy.Selector(DATA_PER_FRAME, known_after, pre, path_cls=BlockEqualizer)
+    return phy.Selector(DATA_PER_FRAME, known_after, pre,
+                        path_cls=partial(BlockEqualizer, learn_filter=True))
 
 
 def late_plan(mode: Mode4539, n_frames: int) -> phy.Plan:

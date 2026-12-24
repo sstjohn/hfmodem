@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from hfmodem.shrike import arq, onair, p2rx, pactor2, spec
+from hfmodem.shrike import arq, onair, p2rx, spec
 from hfmodem.tests.shrike.p3_arq_support import calling_station, cs_event, granted
 from hfmodem.tests.shrike.test_p4_link_0927 import Stream, Tx
 from hfmodem.tests.shrike.test_p2session import _burst, _window

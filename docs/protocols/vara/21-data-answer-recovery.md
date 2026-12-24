@@ -112,14 +112,13 @@ Repeated 288/311 answers descended from level 3 to 2 at BW2750, and from levels 
 Thus 288/311 acknowledges the pending DATA and requests a relative speed decrease;
 it is not a NAK or merely a closing-block marker.
 
-The wideband sender now repacks only the unsent current delivery, preserves later
+The wideband sender repacks only the unsent current delivery, preserves later
 host writes, and holds the requested lower record through that delivery. This
 also honors a peer decrease when the operator requested initial level 4. Explicit
-lower-target ladders retain their existing behavior. A refused transmission
+lower-target ladders keep their own behavior. A refused transmission
 retains the repacked bytes and their planned records. Strict query freshness,
 full-payload matching, and pending-block identity checks remain required.
-The partial long-answer reader now schedules its next scan at the reply's tail;
-its earlier return used to bypass the strict query reader's fine scan schedule.
+The partial long-answer reader schedules its next scan at the reply's tail.
 
 Earlier in the same session, noise behind two CRC-clean greeting blocks exceeded
 the window detector's 0.4 relative spectral-peakiness threshold (about 0.53 and

@@ -39,6 +39,7 @@ import threading
 import uuid
 import time
 from dataclasses import replace
+from functools import cached_property
 from pathlib import Path
 
 from hfhost import executables
@@ -54,7 +55,7 @@ from ..core.claim import ClaimError
 from ..core.native import NativeChild
 from ..core.occupied import FILTER_HZ
 from ..core.ptt import LineKeyer
-from ..core.resample import from_card, to_card
+from ..core.resample import FirDecimator, from_card, to_card
 from ..core.config import require_supported_line_ptt
 from ..core.rigs import RIGS
 from hfhost.waits import sleep_until
@@ -127,9 +128,8 @@ class Rig:
         self._keyer: LineKeyer | None = None
         if self.line_ptt:
             if not ptt_device:
-                # Falling back to the daemon here would be the defect wearing the
-                # fix's name: the operator asked for the line and would be told
-                # nothing while every key went back over the link RF disrupts.
+                # Falling back to the daemon here would silently key over the
+                # link RF disrupts.
                 raise ValueError("line_ptt needs a ptt_device — the line to key")
             self._keyer = LineKeyer(ptt_device, log.info, alarm=log.error)
             self._keyer.arm()           # opens deasserted, announces the split
@@ -548,6 +548,13 @@ class RollingDecoder:
         self._pending = []                       # (absolute header position, verdict)
         self._latest_success = -1
         self._busy_until = 0                     # latest acquired body end
+        self._resting = False
+
+    def rest(self, resting: bool) -> None:
+        if resting and not self._resting:
+            self._pending.clear()
+            self._busy_until = 0
+        self._resting = resting
 
     @property
     def funnel(self) -> RxFunnel:
@@ -578,6 +585,10 @@ class RollingDecoder:
         if au.size:
             self._buf = np.concatenate([self._buf, au])
             self._n += au.size
+        if self._resting:
+            self._decoded_to = self._n
+            self._buf = self._buf[-int((self.OVERLAP_S + self.STEP_S) * self._rate):]
+            return au
         ready = (release_pending and self._pending
                  and self._span(self._n) >= self._busy_until + self._peer_trailer_samples
                  + round(self.FRAME_MARGIN_S * SAMPLE_RATE))
@@ -589,6 +600,11 @@ class RollingDecoder:
     def flush(self) -> None:
         """Decode the tail the step cadence never reached."""
         self._decode(final=True)
+
+    @property
+    def behind_s(self) -> float:
+        with self._lock:
+            return (self._pushed - self._n) / self._rate
 
     @property
     def response_pending(self) -> bool:
@@ -692,6 +708,7 @@ class RadioLink:
     serialises us against the modem's own timer pump."""
 
     _PUMP_S = 0.05           # decoder wake-up, well inside RollingDecoder.STEP_S
+    BURST_LAG_S = 1.0
 
     def __init__(self, modem, *, in_device=None, out_device=None, rig: Rig | None = None,
                  max_key_s: float = 30.0, record=None,
@@ -849,9 +866,19 @@ class RadioLink:
             self.rx_lane.push(self.rx_lane.position, block)
         self._rx.push(block, muted=self.muted)
 
+    @cached_property
+    def _decimate(self) -> FirDecimator:
+        return FirDecimator(FS_RADIO, SAMPLE_RATE)
+
     def _poll_receive(self, *, force: bool = False) -> bool:
         with self._arq_lock:
-            self._rx.pump(force=force, release_pending=True)
+            audio = self._rx.pump(force=force, release_pending=True)
+            if not self.modem.burst:
+                self._rx.rest(False)
+                return self._rx.response_pending
+            self._rx.rest(self.modem.receive_stream(32768 * self._decimate.push(audio)))
+            if self.modem.burst_keys_next:
+                return self._rx.behind_s > self.BURST_LAG_S
             return self._rx.response_pending
 
     def _run(self) -> None:

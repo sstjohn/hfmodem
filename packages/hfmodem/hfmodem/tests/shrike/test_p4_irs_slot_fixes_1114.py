@@ -50,11 +50,11 @@ CAPTURES = {
 _cache = {}
 
 
-def replay(name, *, read_window=.004, read_partial=.003, fail_at=None, queued=None,
+def replay(name, *, read_window=.004, read_partial=.003, fail_at=None, close_at=None, queued=None,
            opening_rx_offset=0., unread_normal_at=None, queue=None, **options):
     # A test that slices the tape patches tape(); key on it so a full flight
     # cached first is never returned for the slice.
-    key = (name, tape, read_window, read_partial, fail_at, queued, opening_rx_offset,
+    key = (name, tape, read_window, read_partial, fail_at, close_at, queued, opening_rx_offset,
            unread_normal_at, queue,
            tuple(sorted(options.items())))
     if key in _cache:
@@ -153,6 +153,17 @@ def replay(name, *, read_window=.004, read_partial=.003, fail_at=None, queued=No
                 return decide(machine, now)
 
             stack.enter_context(patch.object(p4turn.P4Turn, 'decide', failing))
+        if close_at is not None:
+            # A failed client leaves a decoding peer up (N5TW 12-16 21:17Z);
+            # the operator's close is what ends the flight here.
+            decide = p4turn.P4Turn.decide
+
+            def closing(machine, now):
+                if now >= close_at * FS and machine.operator_close_requested is None:
+                    machine.finish_application(now, operator=True)
+                return decide(machine, now)
+
+            stack.enter_context(patch.object(p4turn.P4Turn, 'decide', closing))
         stack.enter_context(patch.object(p4host, 'P4Host', lambda host, **kw: adapter(host, terminal=True)))
         onair._run_p4_link(tx, stream, onair._MasterGrid(opening['audio_start'] % 60000,
             60000, 0, packet_n=36000, cs_n=12000, d_max_n=4800))
@@ -174,13 +185,14 @@ def assert_keyed_prefix(actual, expected, end):
 
 
 def test_k4msu_peer_turn_in_our_close_is_answered_with_words_and_asks_before_closing():
-    # Rows 34/46 replaced the eight-copy retry close. An application
+    # Rows 34/46 replaced the eight-copy retry close. An operator
     # close at the 74.414 recorded slot retains this close-receive contract.
-    probe = replay('k4msu', fail_at=74.)
+    probe = replay('k4msu', close_at=74.)
     assert_keyed_prefix(probe, replay('k4msu'), 74.)
     close = next(e for e in keyed(probe) if e['state'] == 'ISS_CLOSE')
-    assert close['at'] == 3571896
-    assert close['at'] == keyed(probe, end=74.)[-1]['at'] + round(1.25 * FS)
+    # The chirp before it keyed 242 samples past its slot; the raster keeps them.
+    assert close['at'] == 3571896 + round(2.5 * FS) + 242
+    assert close['at'] == keyed(probe, end=74.)[-1]['at'] + round(3.75 * FS)
     grant = keyed(probe, 82.4, 82.7)
     assert [(e['kind'], e['word'], e['purpose']) for e in grant] == [('word', 'V27', 'close-grant')]
     after = keyed(probe, 83.)
@@ -193,29 +205,20 @@ def test_k4msu_peer_turn_in_our_close_is_answered_with_words_and_asks_before_clo
 
 def test_k4msu_slow_ack_read_keys_the_armed_repeat_in_every_slot():
     probe = replay('k4msu', read_window=.025)
-    # Class B / row 16 and rules 1/2: BODY is three copies, then v53
-    # A/B and retained c1 chirps. The old 14-copy BODY flight was our own
-    # retry policy. Row 22's taped 81.611 request answers an offered chirp,
-    # retaining the base's BODY-counter option and its own answer slot.
-    bodies = [e for e in keyed(probe) if e['kind'] == 'body']
-    data = [e for e in bodies if e['state'] == 'ISS_DATA']
-    counters = [e for e in bodies if e['state'] == 'ISS_DATA_ACK']
-    assert len(bodies) == 4 and len(data) == 3 and len(counters) == 1
-    assert all(e['status'] == 0 for e in data)
-    assert all(b['at'] - a['at'] == round(1.25 * FS) for a, b in zip(data, data[1:]))
-    between = [e for e in keyed(probe) if data[-1]['at'] < e['at'] < counters[0]['at']]
-    assert [(e['kind'], e['value']) for e in between] == [
-        ('short', 53), ('short', 53), ('chirp', None), ('chirp', None), ('chirp', None)]
-    assert between[0]['at'] == data[-1]['at'] + round(1.25 * FS)
-    assert between[1]['at'] == between[0]['at'] + round(1.25 * FS)
-    assert between[2]['at'] == between[1]['at'] + round(1.25 * FS) + 242
-    assert all(e['status'] == 0x61 for e in between[2:])
-    assert all(b['at'] - a['at'] == round(3.75 * FS)
-               for a, b in zip(between[2:], between[3:]))
-    request = next(h for h in probe.heard if h['kind'] == 'body' and h.get('crc_ok')
-                   and round(h['onset_sample'] / FS, 3) == 81.611)
-    assert counters[0]['at'] == request['onset_sample'] + round(.920 * FS)
-    assert counters[0]['status'] == 0
+    # V27 to the body grants the turn and v13 follows (k0003 1489.910). The
+    # tape's V27s answer another flight's bodies and walk the shorts down to
+    # chirps, one of which covers its 81.611 request.
+    keys = keyed(probe)
+    first = next(i for i, e in enumerate(keys) if e['kind'] == 'body')
+    body, shorts, chirps = keys[first], keys[first+1:first+7], keys[first+7:]
+    assert (body['state'], body['status']) == ('ISS_DATA', 0)
+    assert [(e['kind'], e['value'], e['header']) for e in shorts] == [
+        ('short', value, header) for value in (13, 49, 53) for header in 'AB']
+    assert all(b['at'] - a['at'] == round(1.25 * FS)
+               for a, b in zip(keys[first:first+6], shorts))
+    assert chirps[0]['at'] == shorts[-1]['at'] + round(1.25 * FS) + 242
+    assert all((e['kind'], e['status']) == ('chirp', 0x61) for e in chirps)
+    assert all(b['at'] - a['at'] == round(3.75 * FS) for a, b in zip(chirps, chirps[1:]))
     assert not [e for e in keyed(probe) if e['state'] == 'ISS_CLOSE']
     assert any(e['event'] == 'armed-repeat' for e in probe.link_events)
 
@@ -227,15 +230,16 @@ def test_k4msu_first_body_after_a_bare_y27_turn_carries_c1_only_when_asked():
         assert first['status'] == status
 
 
-def test_k4spb_close_after_mail_failure_asks_in_every_long_slot():
+def test_k4spb_mail_failure_keeps_answering_in_every_long_slot():
     probe = replay('k4spb', fail_at=153.509)
-    asks = keyed(probe, 153.5)
-    assert len(asks) == 9 and all(e['word'] == 'Y27' for e in asks)
-    # The last follows the tape's end, with no long to answer.
-    assert all(e['purpose'] == 'close-request' for e in asks[:-1])
-    assert all(abs((b['at'] - a['at']) - round(3.75 * FS)) <= FS // 50 for a, b in zip(asks, asks[1:]))
-    # It asks until the session ends (k0003 1533.338, 1535.188, 1537.038), never
-    # "peer closed" over registering longs.
+    answers = keyed(probe, 153.5)
+    # A failed client is no close while the peer decodes (N5TW 12-16 21:17Z):
+    # its 0x40 long, read from 149.764 on, keeps the word that took it (row 35b).
+    assert len(answers) == 9 and all(
+        (e['word'], e['ack_identity'][0]) == ('X27', 0x40) for e in answers)
+    assert all(abs((b['at'] - a['at']) - round(3.75 * FS)) <= FS // 50
+               for a, b in zip(answers, answers[1:]))
+    # Never "peer closed" over registering longs.
     assert probe.reason == 'session ceiling'
 
 

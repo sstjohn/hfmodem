@@ -35,7 +35,7 @@ def _keyed(tmp_path, monkeypatch, **kw):
 
     monkeypatch.setattr(onair.pactor1, "control_signal", spy)
     session, tx, live, grid, slot, emitted = _received_reply(
-        tmp_path, monkeypatch, None, None, **kw)
+        tmp_path, monkeypatch, None, None, policy="cs1", answer=arq.CS_ACK, **kw)
     at = grid._p3_peer[0]
     assert grid.boundary(slot) == at + NOMINAL_REPLY_N
     tx.emit_pending_cs()

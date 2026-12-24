@@ -56,7 +56,8 @@ from pathlib import Path
 from typing import Callable
 
 from .message import Message
-from .session import B2FSession, _CHOOSING
+from .session import B2FSession, _CHOOSING, _SAVING
+from .store import file_stem, write_durably
 
 log = logging.getLogger(__name__)
 
@@ -110,10 +111,17 @@ class MailClient:
     something moved, because this runs on the modem's receive thread. The
     first line goes out at construction, so an attempt that never connects
     still names the stage it was waiting in.
+
+    `clear` empties the link's own transmit queue. It is called when a receive
+    fails: the far end reads the next `F` it hears as proof that every message
+    of the block arrived, and a leftover `FS` starts with one.
     """
 
-    def __init__(self, session: B2FSession, send: Callable[[bytes], None]):
+    def __init__(self, session: B2FSession, send: Callable[[bytes], None],
+                 clear: Callable[[], object] = lambda: None):
         self.session = session
+        self._clear = clear
+        self._cleared = False
         self._lock = threading.RLock()
         self._pending = deque()
         self._sending = False
@@ -168,6 +176,10 @@ class MailClient:
         if self.session.stage != self._stage:
             self._stage = self.session.stage
             log.info("mail: stage %s", self._stage)
+        if getattr(self.session, "receive_failed", False) and not self._cleared:
+            self._cleared = True
+            self._pending.clear()
+            self._pending.append(None)      # in turn behind a send under way
 
     def _queue(self, tx: bytes) -> None:
         if tx:
@@ -191,6 +203,9 @@ class MailClient:
                         self._sending = False
                         return
                     tx = self._pending.popleft()
+                if tx is None:
+                    self._clear()
+                    continue
                 self._send(tx)
                 if self.progress is not None:
                     self.progress.update(sent=True)
@@ -201,7 +216,8 @@ class MailClient:
 
     def poll(self):
         with self._lock:
-            if self.session._state == _CHOOSING:
+            if (self.session._state == _CHOOSING
+                    or self.session._state == _SAVING and self.session.saves_finished):
                 self._on_link_data(b'')
         self._drain()
 
@@ -209,6 +225,16 @@ class MailClient:
     def done(self) -> bool:
         self.poll()
         return self.session.done
+
+
+class _SimulatedClient(MailClient):
+    """A simulated link has no clock for a save to overlap, so it waits."""
+
+    def _on_link_data(self, blob):
+        super()._on_link_data(blob)
+        if self.session._state == _SAVING:
+            self.session.wait_saved()
+            super()._on_link_data(b'')
 
 
 class MailExchange:
@@ -236,7 +262,7 @@ class MailExchange:
             self._mark(note)
 
     def run(self) -> str:
-        client = MailClient(self.session, self.transport.send)
+        client = _SimulatedClient(self.session, self.transport.send)
         self.transport.attach(client)
         try:
             self._mark("connect: calling")
@@ -305,6 +331,7 @@ def _delivery(session: B2FSession, m) -> str:
 
 def summarize(session: B2FSession) -> str:
     """Summarize progress, prepared outbound messages, and verified inbound mail."""
+    session.settle()
     lines = [f"mail: stage {session.stage}"
              + (f" — {session.failure}" if session.failure else "")]
     if session.remote_sid:
@@ -348,9 +375,9 @@ def load_outbound(path: str | Path, mycall: str, *, to: str = "",
 
 
 def write_inbox(session: B2FSession, outdir: str | Path) -> list[Path]:
-    """Received mail to disk: a rendered `.b2f` per message, and beside it the
-    compressed block, `.lzh`, for anything the gateway delivered that did not
-    become one.
+    """Received mail to disk: a rendered `.b2f` per message the session did not
+    save as it arrived, and beside it the compressed block, `.lzh`, for anything
+    the gateway delivered that did not become one.
 
     A block that fails its checksum, its decompression, or its parse is the
     only copy of what the far end sent, and the run it came from is not
@@ -361,10 +388,12 @@ def write_inbox(session: B2FSession, outdir: str | Path) -> list[Path]:
 
     A message the link stopped in the middle of gets `<mid>.partial.lzh`: the
     compressed prefix including any bytes retained from an earlier session.
+    A message whose framing broke keeps its prefix up to the last good block.
     InboxStore loads it for the next proposal; completed or invalid partials
     are removed from all directories in that snapshot. Failed complete blocks
     remain diagnostic `.lzh` files and are never used for restart.
     """
+    session.settle()
     if session.receive:
         session.receive.close()
     out = Path(outdir)
@@ -377,25 +406,33 @@ def write_inbox(session: B2FSession, outdir: str | Path) -> list[Path]:
         print('Pending on CMS (last check): MID\tFrom\tSize\tSubject')
         for row in record['messages']:
             print(f'{row["mid"]}\t{row["sender"]}\t{row["size"]}\t{row["subject"]}')
-    read = {m.mid for m in session.inbox}
+    read = {m.mid for m in session.inbox} | {mid for mid, _ in session.unsaved}
     unread = [(mid, blob) for mid, blob in session.received_blocks
               if mid not in read]
-    partial = session.partial_block
+    partials = list(session.unsaved)
+    if session.partial_block:
+        partials.append((session.in_flight[0], session.partial_block))
+    store = session.inbox_store
     written = []
-    if session.inbox or unread or partial:
-        out.mkdir(parents=True, exist_ok=True)
     for msg in session.inbox:
-        p = out / f"{msg.mid or 'NOMID'}.b2f"
-        p.write_bytes(msg.render())
+        p = store.saved.get(msg.mid)
+        if p is None:
+            p = out / f"{file_stem(msg.mid or 'NOMID')}.b2f"
+            write_durably(p, msg.render())
         written.append(p)
-    for mid, blob in unread:
-        p = out / f"{mid or 'NOMID'}.lzh"
-        p.write_bytes(blob)
-        written.append(p)
-    session.inbox_store.remove_discarded(out)
-    if partial:
-        mid, _, _ = session.in_flight
-        p = out / f"{mid}.partial.lzh"
-        p.write_bytes(partial)
-        written.append(p)
+    # None of what follows was acknowledged: the far end still holds it.
+    try:
+        for mid, blob in unread:
+            p = out / f"{file_stem(mid or 'NOMID')}.lzh"
+            write_durably(p, blob)
+            written.append(p)
+        store.remove_discarded(out)
+        for mid, partial in partials:
+            p = out / f"{file_stem(mid)}.partial.lzh"
+            write_durably(p, partial)
+            written.append(p)
+        for mid, count in session.resume_counts.items():
+            store.save_resumes(mid, count)
+    except OSError as e:
+        print(f"mail: what is left of the receive could not be saved: {e}", flush=True)
     return written

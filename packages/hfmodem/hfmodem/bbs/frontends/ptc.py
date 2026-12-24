@@ -78,6 +78,10 @@ class PtyStream:
                 os.close(fd)
 
 
+#: How long setup waits for one reply; a loaded computer can take a second over it.
+REPLY_S = 5
+
+
 def setup(client, mycall, *, idle=False):
     """Recover framing without resetting a contact; configure only proven idle."""
     normalize_address(mycall, protocol_ssid=False)
@@ -93,24 +97,24 @@ def setup(client, mycall, *, idle=False):
         stream.write(b'\x1b')
         client.enter_hostmode(timeout=.2)
     for channel in range(1, 32):
-        stream.deadline = time.monotonic() + 2
-        status = client.status(channel)
+        stream.deadline = time.monotonic() + REPLY_S + 1
+        status = client.status(channel, timeout=REPLY_S, retries=0)
         if status.state or status.unsent or status.unacked or status.rx_frames or status.link_events:
             raise PtcError('PTC setup requires an idle, drained contact')
-    client.leave_hostmode()
+    client.leave_hostmode(timeout=REPLY_S)
     for name, value in (('MYCALL', mycall), ('MYLEVEL', '3'), ('PTCHN', '31'),
                         ('STATUS', '2'), ('PDUPLEX', '1'), ('PDTIMER', '5'), ('LISTEN', '1')):
-        stream.deadline = time.monotonic() + 3
-        answer = client.command(f'{name} {value}', timeout=.2)
-        if 'ERROR' in answer:
-            raise PtcError(answer)
-        answer = client.command(name, timeout=.2)
+        stream.deadline = time.monotonic() + REPLY_S + 1
+        stream.write(f'{name} {value}\r'.encode('ascii'))
+        # Only this name's own readback ends the wait; what an earlier command left is passed over.
+        answer = client.command(name, timeout=REPLY_S, until=rf'\*\*\* (?:{name}: .*|ERROR.*)\n'.encode())
         if not re.search(rf'\*\*\* {name}: {re.escape(value)}\r?\n', answer):
             raise PtcError(f'PTC {name} readback mismatch: {answer!r}')
     client.enter_hostmode(timeout=.2)
     client.channel = 31
-    response = client.ask(f'I {mycall}', channel=0)
-    if response.code != OK or client.ask('I', channel=0).text != mycall:
+    stream.deadline = time.monotonic() + REPLY_S + 1
+    response = client.ask(f'I {mycall}', channel=0, timeout=REPLY_S)
+    if response.code != OK or client.ask('I', channel=0, timeout=REPLY_S).text != mycall:
         raise PtcError('PTC channel-0 MYCALL mismatch')
     if client.status().state:
         raise PtcError('contact arrived during closed admission setup')

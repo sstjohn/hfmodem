@@ -56,8 +56,7 @@ authorize a lower-rate resend, retaining every unconfirmed byte. A paired-modem
 test then completes delivery of the 28-byte QSY message exactly once. Negative
 tests cover insufficient identity, wrong calls, stale queries, incorrect turn
 ownership, and premature transmission. The query limit is a separate safeguard,
-not the synchronization repair. These offline results do not establish an
-on-air recovery or explain why the recorded tail tones were unreadable.
+not the synchronization repair.
 
 ## Receive-side state and queries
 
@@ -159,32 +158,28 @@ An early response does not shorten the existing attempt window. Inbound
 acquisition retains its separate PENDING-based deadline. The recorded ACK and
 owner-clock regressions are in `test_late_connect_setup.py`.
 
-KL7QR's later 2026-10-25 transfer revealed two additional recovery mistakes.
-A CRC-clean L3 frame (samples 35620864–35939328) was rejected while L1 was
-predicted. A quick query had replaced a direct NAK in the inferred history:
+A quick query can replace a direct NAK in the inferred history:
 6,M,M predicts L1, whereas a peer hearing the direct NAK can take 6,N,M to L3.
-Replacement now retains that alternative rate for complete CRC-clean base DATA;
-failed candidates still must match the prediction. No transmit ladder changes.
+Replacement keeps that alternative rate for complete CRC-clean base DATA, as in
+KL7QR's 2026-10-25 transfer (samples 35620864–35939328);
+failed candidates still must match the prediction.
 
-At 22:10:29 and 22:11:00 UTC, peer queries after acknowledged L6 overs drew
-unnecessary NAKs. The subsequent L4/L5 retries contained the already delivered
-143 and 145 bytes respectively. The queries began roughly 3.68 seconds after
-our ACK, past the global shortest-over threshold (3.672 s), but before a new
-L6 DATA frame (4.117 s) could fit. The ACK-recovery decision now uses the
-expected high-speed frame duration. These early queries repeat the ACK;
+The ACK-recovery decision uses the expected high-speed frame duration. In the same
+transfer, peer queries after acknowledged L6 overs began roughly 3.68 seconds after
+our ACK, before a new L6 DATA frame (4.117 s) could fit. Such early queries repeat
+the ACK;
 a query late enough to follow unread DATA still takes the recovery path.
 Recorded tests cover both queries at three callback sizes and the clean L3
 retry, along with duplicate delivery prevention and fresh-history isolation.
 
 
-An observed queued 28-byte QSY response exposed a receive-side final-ACK
-recovery error. Repeated peer idles drew short turn requests even though the
-peer had not retired its last DATA. Between stations, a BW500 CHAT
+Repeated peer idles can mean that the peer has not retired its last DATA. Between
+stations, a BW500 CHAT
 link repeats caller-keyed long turn-idle (850/63) until delivery is
 confirmed, then sends the long turn request (850/1), and sends DATA only after a
 separate grant. Losing eight recovery replies does not change that sequence.
 
-The caller now preserves that distinction explicitly: pending ACK confirmation,
+The caller keeps that distinction explicitly: pending ACK confirmation,
 pending turn grant, and owned transmit turn. Repeated ACKs do not count as
 progress or unanswered turn requests. A refused ACK keeps the delivery debt;
 a refused request retains the confirmed state for a long-request retry.
@@ -201,8 +196,6 @@ cannot deliver bytes or refresh progress. The existing no-progress budget still
 bounds failed recovery.
 
 The recovery confirmation must also be complete before requesting the turn.
-The existing long-frame recognizer can identify a frame from a partial payload;
-using that identity immediately caused a request to overlap the remaining
-confirmation in the first recorded Kestrel-to-peer link. Recovery now waits through the
-last symbol. Prefix-only fixture tests require silence and unchanged progress
+The long-frame recognizer can identify a frame from a partial payload, so recovery
+waits through the last symbol. Prefix-only fixture tests require silence and unchanged progress
 until the rest of each confirmation arrives.

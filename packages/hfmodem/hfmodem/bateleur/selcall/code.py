@@ -14,8 +14,8 @@ position) and 109 down to 104 (the RX position) — and then its characters,
 each sent twice: once in the DX position and again four characters later
 in the RX position. Before the first repeats reach the RX position it
 carries the format character. This is the land-mobile transmit layout,
-not the M.493 repeated-format layout. Reception accepts both; M.493
-reception remains unverified against a foreign implementation (SELCALL.md).
+not the M.493 repeated-format layout. Reception accepts both
+(SELCALL.md).
 
 **The content**, in the DX position: the format (120 for a call to
 stations; 125 for a beacon call), the called address as digit pairs (two

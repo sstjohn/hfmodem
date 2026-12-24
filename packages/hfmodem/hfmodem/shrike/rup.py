@@ -42,7 +42,8 @@ NO_LOCATOR = 20250000
 #: X is stable per station and its meaning is unknown; KJ5XF and KH7JF send 1,
 #: so we send what they do.
 X = 1
-#: RUP end to P1 beacon start: heard at 0.68-0.88 s, 0.79 s on average.
+#: RUP end to P1 beacon start: heard at 0.68-0.88 s, 0.79 s on average; a
+#: message lead's end to its P1 copy, 0.74-0.84 s from NC3Z on 12-12 and 12-19.
 GAP_S = .8
 SECONDS = SYMBOLS * L / RATE
 BEACON = re.compile(rb'<1\|([A-Z0-9]{3,7})\|([0-9][A-P])\|([A-R]{2}[0-9]{2}[A-X]{2})?\|(.)>')
@@ -97,10 +98,14 @@ def baseband(raw: bytes, fs: int) -> np.ndarray:
     return chirped(np.r_[1., np.cumprod(1. - 2 * np.r_[PREFIX, air_bits(raw)])], fs)
 
 
+def centred(z: np.ndarray, fs: int) -> np.ndarray:
+    """Complex baseband as USB audio centred on 1500 Hz."""
+    return np.real(z * np.exp(2j * np.pi * 1500 * np.arange(len(z)) / fs))
+
+
 def waveform(raw: bytes, fs: int = 48000) -> np.ndarray:
     """`raw` as USB audio centred on 1500 Hz; the keying path sets its level."""
-    z = baseband(raw, fs)
-    return np.real(z * np.exp(2j * np.pi * 1500 * np.arange(len(z)) / fs))
+    return centred(baseband(raw, fs), fs)
 
 
 @dataclass(frozen=True)

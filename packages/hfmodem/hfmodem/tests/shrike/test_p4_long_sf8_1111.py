@@ -7,6 +7,7 @@ from hashlib import sha256
 import numpy as np
 import pytest
 
+from hfmodem.shrike import p4robustlongtx
 from hfmodem.shrike.p4receiver import Kind
 from hfmodem.tests.shrike.test_p4_long_replay_1111 import (
     FRAMES, _capture_audio, _fresh,
@@ -44,6 +45,7 @@ def clip_for(row, audio, predicted):
 def receive(row, clip, origin, predicted, *, hint=None):
     receiver = _fresh(predicted, row['cfo_hz'], FS)
     receiver._long_hint = hint
+    receiver._long_named = hint and (predicted-180000, hint)
     def through(seconds):
         return clip[:predicted - origin + round(seconds * FS)]
     prefix_end = predicted + round(.845 * FS)
@@ -149,15 +151,34 @@ def test_sf16_fallback_replaces_failed_spliced_members_and_placement(monkeypatch
     assert rx._long_jobs[(at, 0., 'sf16')]['search'] is not original
 
 
-def test_sf16_hint_prepares_both_forms_and_reads_sf16_first(tape_audio):
+def test_sf16_hint_prepares_and_reads_sf16_alone(tape_audio):
     row = ROWS['captures/onair-1002-2150|1188369']
     predicted = row['onset_sample']
     clip, origin = clip_for(row, tape_audio(row['tape']), predicted)
     receiver, prepared, records = receive(row, clip, origin, predicted, hint='sf16')
-    assert prepared is not None and receiver.sf8_prepared()
+    # An SF16 repeat that also places as SF8 above its knee.
+    assert prepared is None and not receiver.sf8_prepared()
     assert (predicted, row['cfo_hz']) in receiver._long_prepared
     frames = [record.observation for record in records if record.observation.frame is not None]
     assert any(obs.kind == Kind.LONG and not obs.sf8 and obs.placed
                and obs.frame.status.byte == row['status']
                and sha256(obs.frame.data).hexdigest() == row['data_sha256'] for obs in frames)
     assert not any(event['event'] == 'sf8-long' for event in receiver.live_events)
+
+
+@pytest.mark.parametrize('noise', [.0003, .003, .03])
+@pytest.mark.parametrize('cut_s, read', [(None, True), (3.275, False), (3.27925, False)])
+def test_a_clean_sf8_long_is_read_whole_and_never_cut(noise, cut_s, read):
+    """The last samples of a packet are its filter's skirt, far below the packet."""
+    text = b'text over a quiet path'
+    predicted, origin = FS, FS // 2
+    burst = p4robustlongtx.robust_long(text, 0x42, 4, fs=FS)
+    clip = np.zeros(round(3.800 * FS))
+    clip[predicted - origin:predicted - origin + len(burst)] = burst
+    clip += np.random.default_rng(1222).normal(0, noise, len(clip))
+    if cut_s is not None:
+        clip[predicted - origin + round(cut_s * FS):] = 0
+    _, _, records = receive(dict(cfo_hz=0.), clip, origin, predicted)
+    frames = [record.observation.frame.data for record in records
+              if record.observation.frame is not None]
+    assert bool(frames) == read and all(data.startswith(text) for data in frames)

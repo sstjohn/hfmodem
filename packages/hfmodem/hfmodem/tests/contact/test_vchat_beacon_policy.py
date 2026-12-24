@@ -3,7 +3,220 @@
 import pytest
 
 from hfmodem.contact import vchat as v
-from hfmodem.tests.contact.test_vchat import Desk, BEACON, CQ_DONE, wait
+from hfmodem.tests.contact.test_vchat import Desk, Host, BEACON, CQ_DONE, VERSION_STRING, wait
+
+
+@pytest.mark.parametrize('version', [None, 'VERSION 4.9.0', 'VERSION test-host'])
+@pytest.mark.parametrize('reply', [['WRONG'], ['WRONG COMMAND'], []])
+def test_unknown_or_stock_host_never_receives_frame_cancellation(version, reply):
+    host = Host(replies={'CANCELFRAME': reply})
+    if version is not None:
+        host.replies['VERSION'] = [version]
+        host.client.initialize('W9SSJ')
+        host.command.sent.clear()
+    assert not host.client.cancel_frame()
+    assert host.sent == []
+    assert not host.client.pending and not host.client.closed
+
+
+def test_stock_host_rejects_unknown_commands():
+    host = Host()
+    with pytest.raises(v.Unsupported):
+        host.client.request('UNKNOWN')
+    assert host.client.since(0) == ['WRONG']
+
+
+@pytest.mark.parametrize('edges, message', [
+    (['BUSY ON'], 'the calling frequency stayed busy; beacon not sent'),
+    (['BUSY OFF'], 'beacon dropped while busy'),
+    (['BUSY ON', 'BUSY OFF'], 'beacon dropped while busy')])
+def test_stock_beacon_busy_drop_keeps_the_previous_message_and_hold(edges, message):
+    host = Host(kiss=True)
+    host.client.initialize('W9SSJ')
+    host.command.sent.clear()
+    host.kiss.respond = lambda data: host.lines(*edges)
+    with pytest.raises(v.Unsupported, match=message):
+        host.client.finish(host.client.beacon_steps('20AEN63BCW9SSJ', timeout=1))
+    assert host.sent == []
+    assert len(host.kiss.sent) == 1
+    assert not host.client.pending and not host.client.calling
+    assert [e for e in host.events if e.kind == 'held'] == (
+        [] if edges == ['BUSY ON'] else [v.Event('held', 'beacon')])
+
+
+@pytest.mark.parametrize('close', [False, True])
+def test_stock_timeout_and_generator_close_do_not_cancel_or_leave_pending(close):
+    desk = Desk(**{BEACON: ['OK']})
+    client = desk.host.client
+    before = len(desk.sent)
+    steps = client.cq_steps(BEACON, timeout=1, retry=False)
+    next(steps)
+    if close:
+        steps.close()
+    else:
+        desk.host.now += 2
+        with pytest.raises(v.Unsupported, match='accepted but never keyed'):
+            next(steps)
+    assert desk.sent[before:] == [BEACON]
+    assert not client.pending and not client.calling and not client.closed
+
+
+@pytest.mark.parametrize('edges', [['BUSY ON'], ['BUSY ON', 'BUSY OFF']])
+def test_busy_during_listen_off_holds_beacon_and_requires_fresh_clear(edges):
+    desk = Desk(**{BEACON: CQ_DONE})
+    desk.do('/beacon')
+    desk.host.replies['LISTEN OFF'] = edges + ['OK']
+    wait(desk, v.BEACON_CLEAR_S + 1)
+    assert BEACON not in desk.sent
+    held = [line for line in desk.said if line.startswith('beacon held:')]
+    assert len(held) == 1
+    assert 'channel became busy during LISTEN OFF (observed at ' in held[0]
+    assert 'LISTEN CQ' == desk.sent[-1]
+    desk.host.replies['LISTEN OFF'] = ['OK']
+    desk.hear('BUSY OFF')
+    wait(desk, v.BEACON_CLEAR_S - 1)
+    assert BEACON not in desk.sent
+    wait(desk, 2)
+    assert desk.sent.count(BEACON) == 1
+
+
+def test_busy_edge_cancels_an_accepted_beacon_before_client_abandons_it():
+    desk = Desk(**{'VERSION': [VERSION_STRING], BEACON: ['OK', 'BUSY ON', 'BUSY OFF']})
+    desk.do('/beacon now')
+    wait(desk, v.BEACON_CLEAR_S + 1)
+    assert desk.sent.count('CANCELFRAME') == 1
+    assert not desk.kinds('beacon') and not desk.host.client.calling
+    assert any('request cancelled before keying' in line for line in desk.said)
+
+
+@pytest.mark.parametrize('where', ['listen off', 'accepted'])
+def test_a_one_shot_beacon_the_channel_held_goes_out_once_clear(where):
+    desk = Desk(**{'VERSION': [VERSION_STRING], BEACON: CQ_DONE})
+    if where == 'listen off':
+        desk.host.replies['LISTEN OFF'] = ['BUSY ON', 'OK']
+    else:
+        desk.host.replies[BEACON] = ['OK', 'BUSY ON']
+    desk.do('/beacon now')
+    wait(desk, v.BEACON_CLEAR_S + 1)
+    assert desk.session.beacon_pending and not desk.kinds('beacon')
+    assert any(line.startswith('beacon held: channel became busy') and 'goes out' in line for line in desk.said)
+    desk.host.replies.update({'LISTEN OFF': ['OK'], BEACON: CQ_DONE})
+    desk.hear('BUSY OFF')
+    wait(desk, v.BEACON_CLEAR_S - 1)
+    assert not desk.kinds('beacon')
+    wait(desk, 2)
+    assert len(desk.kinds('beacon')) == 1 and not desk.session.beacon_pending
+    wait(desk, 60)
+    assert len(desk.kinds('beacon')) == 1
+
+
+@pytest.mark.parametrize('replies', [['OK', 'BUSY ON', 'BUSY OFF'], ['OK', 'BUSY ON']],
+                         ids=['dropped', 'stayed busy'])
+def test_a_host_that_cannot_cancel_frames_keeps_its_one_shot_beacon_too(replies):
+    desk = Desk(**{BEACON: replies})
+    assert not desk.host.client.supports_frame_cancel
+    desk.do('/beacon now')
+    wait(desk, v.BEACON_CLEAR_S + 25)
+    assert desk.session.beacon_pending or desk.sent.count(BEACON) > 1
+    assert any(line.startswith('beacon held:') and 'goes out' in line for line in desk.said)
+    desk.host.replies[BEACON] = CQ_DONE
+    desk.hear('BUSY OFF')
+    wait(desk, 60)
+    assert len(desk.kinds('beacon')) == 1 and not desk.session.beacon_pending
+
+
+@pytest.mark.parametrize('command', ['/stop', '/beacon off'])
+def test_a_held_one_shot_beacon_can_be_cancelled(command):
+    desk = Desk(**{BEACON: CQ_DONE})
+    desk.host.replies['LISTEN OFF'] = ['BUSY ON', 'OK']
+    desk.do('/beacon now')
+    wait(desk, v.BEACON_CLEAR_S + 1)
+    assert desk.session.beacon_pending
+    desk.host.replies['LISTEN OFF'] = ['OK']
+    desk.do(command)
+    desk.hear('BUSY OFF')
+    wait(desk, 60)
+    assert BEACON not in desk.sent and not desk.session.beacon_pending
+
+
+def test_one_stop_cancels_a_pending_beacon_and_ends_the_link():
+    desk = Desk()
+    desk.hear(f'CONNECTED K1ABC {desk.host.client.mycall} 500')
+    assert desk.host.client.connected
+    desk.session._beacon_now = 'now'
+    desk.do('/stop')
+    assert not desk.session.beacon_pending and not desk.host.client.connected
+
+
+def test_beacon_timeout_and_generator_close_request_acknowledged_cancellation():
+    for close in (False, True):
+        desk = Desk(**{'VERSION': [VERSION_STRING], BEACON: ['OK']})
+        client = desk.host.client
+        steps = client.cq_steps(BEACON, timeout=1, retry=False)
+        next(steps)
+        if close:
+            steps.close()
+        else:
+            desk.host.now += 2
+            with pytest.raises(v.Unsupported):
+                next(steps)
+        assert desk.sent[-1] == 'CANCELFRAME'
+        assert not client.pending and not client.calling
+
+
+def test_active_frame_cannot_be_declared_cancelled_or_admit_a_band_change():
+    desk = Desk(**{'VERSION': [VERSION_STRING], 'CANCELFRAME': ['FRAME ACTIVE']})
+    assert not desk.host.client.cancel_frame()
+    assert desk.host.client.pending and not desk.session.idle
+
+
+def test_completion_in_the_cancellation_reply_is_not_replaced_by_pending_state():
+    desk = Desk(**{'VERSION': [VERSION_STRING], 'CANCELFRAME': ['FRAME ACTIVE', *CQ_DONE[1:]]})
+    assert not desk.host.client.cancel_frame()
+    assert not desk.host.client.pending
+
+
+def test_cancelling_a_frame_does_not_clear_an_incoming_pending_event():
+    desk = Desk(**{'VERSION': [VERSION_STRING]})
+    desk.hear('PENDING')
+    assert desk.host.client.cancel_frame()
+    assert desk.host.client.pending
+
+
+def test_unacknowledged_cancellation_preserves_pending_state():
+    desk = Desk(**{'VERSION': [VERSION_STRING], 'CANCELFRAME': ['WRONG']})
+    with pytest.raises(v.HostError, match='cancellation unconfirmed'):
+        desk.host.client.cancel_frame()
+    assert desk.host.client.pending
+
+
+def test_beacon_off_cancels_a_submitted_request_that_has_not_keyed():
+    desk = Desk(**{'VERSION': [VERSION_STRING], BEACON: ['OK']})
+    desk.session.command('/beacon now')
+    for _ in range(100):
+        desk.tick()
+        if BEACON in desk.sent:
+            break
+    assert desk.session.steps is not None and not desk.host.client.ptt
+    desk.session.command('/beacon off')
+    assert desk.sent[-1] == 'CANCELFRAME'
+    desk.drive()
+    assert not desk.kinds('beacon') and desk.session.steps is None
+
+
+def test_sustained_capture_loss_observed_during_listen_off_holds_automatic_beacon():
+    desk = Desk(**{BEACON: CQ_DONE})
+    health = dict(sustained_loss=False, text='synthetic capture delivery: 95%')
+    desk.session.capture_health = lambda: health
+    def listen_off():
+        health['sustained_loss'] = True
+        return ['OK']
+    desk.host.replies['LISTEN OFF'] = listen_off
+    desk.do('/beacon')
+    wait(desk, 10)
+    assert BEACON not in desk.sent and desk.sent[-1] == 'LISTEN CQ'
+    assert len([line for line in desk.said if line.startswith('automatic beacons held:')]) == 1
+    assert desk.session.beacon_pause_reason() == 'capture-delivery-loss'
 
 
 def test_reconfigure_preserves_expiry_but_off_on_starts_fresh():

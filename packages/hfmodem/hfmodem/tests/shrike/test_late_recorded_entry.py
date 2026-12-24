@@ -20,6 +20,7 @@ from hfmodem.tests.shrike.test_p3_gateway_acquisition import audio
 @pytest.mark.parametrize("requests,silent", [(4, 0), (7, 0), (7, 3)])
 def test_recorded_changeover_at_late_entry_boundaries(requests, silent):
     host, keyed = granted()
+    host.no_p3_fallback = True  # The third copy ends the form otherwise (NC3Z 12-19 16:05Z).
     queued = bytes(host.arq._outbuf)
     # A first-try announcement is acknowledged by the grant itself
     # (`arq.PactorArq.on_rx_grant`), so only the host's bytes remain queued.
@@ -50,6 +51,7 @@ def test_recorded_changeover_at_late_entry_boundaries(requests, silent):
 @requires_ws8eoc_p3
 def test_two_recorded_short_heads_confirm_after_seven_repeat_requests():
     host, keyed = granted()
+    host.no_p3_fallback = True
     for _ in range(7):
         repeat(host)
     queued = bytes(host.arq._outbuf)

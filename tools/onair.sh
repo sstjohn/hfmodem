@@ -20,6 +20,8 @@
 #   ./tools/onair.sh rpr-mail GW CENTRE --mail-timeout S  # Winlink exchange, RPR
 #   ./tools/onair.sh vara-mail GW CENTRE [BW] --mail-…  # Winlink exchange, VARA
 #            # BW is 2300 (the default), 500, or 2750 — 2750 is bench-proven only
+#   ./tools/onair.sh vara-chat | pactor-chat | chat     # chat sessions
+#   ./tools/onair.sh vara-txcal                 # stepped transmit calibration
 #   ./tools/onair.sh sabir 14100000             # ONE-WAY beacon for a WebSDR
 #   ./tools/onair.sh rtty 14080000              # RTTY terminal; you key every over
 #   ./tools/onair.sh pounce vara K9WRA 7103800  # wait out the occupant, then go
@@ -303,10 +305,10 @@ fi
 
 # THE ARM'S TRANSCRIPT IS OPENED HERE, UNDER THE MINUTE THIS RUN OWNS.
 #
-# The runbooks used to end every arm with `| tee ~/<arm>.log`. The shell opens
+# Not with `| tee ~/<arm>.log`: the shell opens
 # that file with O_TRUNC before this script runs a line, so relaunching an arm
-# under the same name destroyed the first run's transcript -- and destroyed it
-# whether or not the second launch was allowed to proceed. That is what happened
+# under the same name destroys the first run's transcript -- and destroys it
+# whether or not the second launch is allowed to proceed. That is what happened
 # to the saved KE8LVA day-02 transcript on 2026-08-28: the relaunch was refused by the rig
 # claim, nothing keyed, and all that was left of the arm was the refusal.
 #
@@ -614,10 +616,8 @@ refuse_usage_error() {
 # from "the receiver dropped at 03:14".
 #
 # STARTED AFTER THE GATE, so a channel the sense refuses costs a volunteer's
-# receiver nothing. It opened ahead of the sense until 2026-09-16, and the
-# refusals threw the placement away: 02:28:36 that morning walked eight
-# candidates, connected, recorded 9.6 s and was told CHANNEL_BUSY -- and a
-# `pounce` re-invokes this file once per attempt, so five refusals placed five.
+# receiver nothing: a `pounce` re-invokes this file once per attempt, so five
+# refusals would place five.
 #
 # PACTOR IS THE EXCEPTION, AND STARTS IT WITH THE GATE. A PACTOR arm is flown to
 # measure our own first burst off the air, and from 12-08 every one keyed before
@@ -880,7 +880,7 @@ gate_channel() {
     a="$1"; shift
     case "$a" in
       --force) KEY_FORCE=--force; flagged=1 ;;
-      force)   die "say --force -- a bare 'force' here used to be swallowed silently" ;;
+      force)   die "say --force -- a bare 'force' is not a flag" ;;
       -*)      KEY_ARGS+=("$a"); flagged=1 ;;
       *)       [ -n "$flagged" ] || die "'$a' is one positional more than this verb \
 takes, and nothing here knows what to do with it -- the usage at the top of \
@@ -963,11 +963,8 @@ gate_rx_level() {
   esac
 }
 
-# WHAT THE TRANSMITTER IS SET TO. No session record in this tree has ever carried
-# it: three ARDOP attempts on 2026-08-14 went out at RFPOWER 0.05 — 5 W — and
-# nothing in the software could say so; it was read off the meter. Every
-# silence recorded before this has to be read with that qualifier, because no
-# record can now say which of them were called into a full-power transmitter.
+# WHAT THE TRANSMITTER IS SET TO. A silence at 5 W and one at 100 W are different
+# results, so the session record carries it.
 #
 # It has to come over CAT. The witness tap cannot supply it: measured the same
 # night, the monitor reads rms 0.3157 at 5 W and 0.3163 at 50 W, because it
@@ -1241,10 +1238,7 @@ vara)    # kestrel drives the keying line itself, the shape vara-mail proved.
   # between the channel clearing and key-down on every pounce down this path.
   rigctld_start none
   rig_power "$((centre - 1500))"
-  # This slot took a bare positional `force` until 2026-08-14, so the flag every
-  # other verb takes was swallowed here without a word -- two refused attempts
-  # and one wrong claim before anyone saw why. The bare word is a loud stop in
-  # gate_channel now. `--force` and the wait budget go on to kestrel, which
+  # A bare positional `force` is a loud stop in gate_channel. `--force` and the wait budget go on to kestrel, which
   # senses after its codec is ready, and everything else reaches it unchanged:
   # --timeout, say, which the connect-request cadence is now derived from, so
   # widening the window widens the ladder instead of leaving it spent in the

@@ -9,7 +9,7 @@ ROOT=$PWD
 PYTHON=${PYTHON:-python}
 
 usage() {
-    echo "Usage: $0 {install|test [PYTEST_ARGS...]|build [DIST]|check-dist [DIST]|smoke [DIST]|lock}" >&2
+    echo "Usage: $0 {install|test [PYTEST_ARGS...]|tables DIR|build [DIST]|check-dist [DIST]|smoke [DIST]|lock}" >&2
     exit 2
 }
 
@@ -83,6 +83,21 @@ for module in (hfmodem, hfhost, creance, p4longnative, fit):
     print(module.__name__, getattr(module, "__version__", None), module.__file__)
 PY
     fi
+    # What a user gets: no compiler, and nothing generated beforehand.
+    HFMODEM_C2_CACHE="$scratch/no-c2-cache" CC=no-compiler "$venv_python" -I - <<'PY'
+import os
+from hfmodem.core import native_capabilities
+from hfmodem.shrike import p4c2, p4c2generated
+
+# A build-only dispatch can check a tag from before wheels carried the tables.
+if hasattr(p4c2generated, "packaged"):
+    ladder = native_capabilities.report()["p4_speed_ladder"]
+    assert ladder["max_speedlevel"] == 10 and set(ladder["packaged"].values()) == {"yes"}, ladder
+    for size in p4c2generated.DEFAULT_SIZES:
+        p4c2.validate(p4c2.permutation(size), size)
+    assert not os.path.exists(os.environ["HFMODEM_C2_CACHE"])
+    print("PACTOR-4 SL6-10 tables:", ladder["packaged"])
+PY
 )
 
 lock() (
@@ -124,6 +139,11 @@ case "$command" in
         ;;
     test)
         export HFMODEM_NATIVE=1 HFMODEM_PURE=0
+        # The hermetic test guard refuses the compiler these tables need.
+        nice -n 19 "$PYTHON" -m hfmodem.shrike.p4c2generated --all --timeout 1800 || {
+            echo 'C2 permutation generation failed; no release tests ran' >&2
+            exit 1
+        }
         selection='not slow and not realtime and not wall_clock and not corpus and not hardware and not ardopcf'
         failed=0
         nice -n 19 "$PYTHON" -m pytest -c pyproject.toml -q -n "${RELEASE_CHECK_WORKERS:-auto}" --dist worksteal --durations=50 \
@@ -137,6 +157,11 @@ case "$command" in
             failed=1
         }
         exit "$failed"
+        ;;
+    tables)
+        [[ $# -eq 1 ]] || usage
+        "$PYTHON" -m pip install -c publish/ci/constraints.txt numpy
+        "$PYTHON" packages/hfmodem/native/c2_tables.py --package "$1" --timeout 1800
         ;;
     build)
         [[ $# -le 1 ]] || usage

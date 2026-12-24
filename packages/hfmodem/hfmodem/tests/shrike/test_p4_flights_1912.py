@@ -129,6 +129,52 @@ def test_ws8eoc_1901_waveform_renders_cost_no_slot():
     assert sum(e['work_ms'].get('prepare_idle', 0) for e in decisions) > 300
 
 
+@pytest.mark.slow
+def test_ws8eoc_1901_requests_across_our_refused_keys_are_answered_in_their_slots():
+    # The gateway's bodies at 34.112 and 40.962 each crossed a key of ours that
+    # was refused. Rule 1: each draws its answer at +0.925.
+    probe = flown('ws8eoc-40-1212-1901', 46, Station())
+    refused = [e['at'] for e in probe.link_events if e['event'] == 'Refused']
+    assert abs(refused[0] - n(33.789)) <= 48
+    keys = [e for e in probe.link_events if e['event'] == 'Keyed']
+    for asked in (34.112, 35.362):
+        key, = [e for e in keys if abs(e['at'] - n(asked + .925)) <= 48]
+        assert (key['kind'], key['word']) == (Kind.WORD, 'V27')
+    # Row 28: 40.962 is the 38.464 counter again, on its own slots. It never
+    # heard our body at 39.389, which goes again; on air the body in answer to
+    # the next repeat (43.137) drew X27 at 44.062.
+    first, again = [next(e for s, e in sent(probe) if abs(s - at) < .002)
+                    for at in (39.389, 40.962 + .925)]
+    assert first['payload'] and (first['kind'], first['status'], first['payload']) == (
+        again['kind'], again['status'], again['payload'])
+
+
+@pytest.mark.parametrize('name,seconds,answers', [
+    ('ve3kpg-40-1212-1939', 125, [3.424, 3.424, 3.424, 3.424, 3.425]),
+    ('ve3kpg-40-1212-1908', 110, [3.422, 3.422])], ids=['long', 'chirp'])
+def test_answers_40_ms_later_are_read_and_cost_no_slot(name, seconds, answers, monkeypatch):
+    def long_class(probe):
+        return [s for s, e in keyed(probe) if e['kind'] in (Kind.LONG, Kind.CHIRP)]
+
+    near = flown(name, seconds, .03)
+    first = long_class(near)[0]
+    tape = owed.tape
+
+    def distant(*args, **kwargs):
+        # The gateway moves 40 ms away while our first long is on the air.
+        audio, at = tape(*args, **kwargs), n(first + 1)
+        return np.concatenate((audio[:at], np.zeros(n(.040), audio.dtype), audio[at:]))
+    monkeypatch.setattr(owed, 'tape', distant)
+    far = flown.__wrapped__(name, seconds, .03)
+    sent_at = long_class(far)
+    assert sent_at == long_class(near)
+    read = [h['onset_sample']/FS-s for s in sent_at for h in far.heard
+            if h['kind'] == Kind.WORD and not h['provisional'] and 3.3 < h['onset_sample']/FS-s < 3.6]
+    assert read == pytest.approx([a+.040 for a in answers], abs=.002)
+    assert not owed.unkeyed(far)
+    assert not [e for e in far.link_events if e['event'] == 'Refused']
+
+
 def first_body(ack_word, *, partial=False):
     """Our first body answering the gateway's 0x40 counter, and
     `ack_word` 0.925 s after it."""
@@ -215,10 +261,9 @@ def test_ve3kpg_1908_a_late_read_word_never_costs_the_repeat_its_slot():
 
     def closing(machine, now, **kwargs):
         # Row 34 keeps the taped U27 peer up past seven chirps. Request
-        # an application close explicitly to retain the v37 timing proof.
-        if now >= n(88) and not machine.app_done:
-            machine.managed_application = True
-            machine.finish_application(now, failure='replay application finished')
+        # an operator close explicitly to retain the v37 timing proof.
+        if now >= n(88) and machine.operator_close_requested is None:
+            machine.finish_application(now, operator=True)
         return decide(machine, now, **kwargs)
 
     with patch.object(P4Turn, 'decide', closing):
@@ -227,15 +272,14 @@ def test_ve3kpg_1908_a_late_read_word_never_costs_the_repeat_its_slot():
     closing = [(s, e) for s, e in sent(probe, 60, 100) if e['state'] == State.ISS_CLOSE]
     close = [s for s, _ in closing]
     # Row 3's v53/B shifts this replay off the flown 19:08Z long phase.
-    # No admissible whole word answers the close; 121ad6e5's quiet-close
-    # policy ends after three v37s. Rows 49/51 still fix their short raster.
+    # No changed word takes the 0x20 body (row 2), so it goes again in every slot
+    # and v37 never follows (row 49 keys v37 to the word that takes it).
     assert len(chirps) >= 5
-    assert [(e['kind'], e.get('status'), e.get('value')) for _, e in closing] == [
-        (Kind.BODY, 0x20, None), *[(Kind.SHORT, 0, 37)] * 3]
-    assert probe.reason == 'close silence'
-    assert not [h for h in probe.heard if h['kind'] == Kind.WORD and h['word'] is not None
-                and not h['provisional'] and not h['weak'] and not h['unexpected']
-                and close[0] * FS <= h['onset_sample']]
+    assert len(closing) >= 7 and all(
+        (e['kind'], e.get('status')) == (Kind.BODY, 0x20) for _, e in closing)
+    # The gateway's U27 is the one it held through the chirps: no new word.
+    assert {h['word'] for h in probe.heard if h['kind'] == Kind.WORD and h['word'] is not None
+            and not h['provisional'] and close[0] * FS <= h['onset_sample']} == {'U27'}
     assert np.diff(chirps) == pytest.approx([3.75] * (len(chirps) - 1), abs=.003)
     assert np.diff(close) == pytest.approx([1.25] * (len(close) - 1), abs=.003)
 
@@ -406,8 +450,9 @@ def test_k4msu_1935_a_failed_client_still_answers_the_packet_it_owes():
 def test_the_packet_that_empties_the_queue_offers_the_turn_and_a_plain_word_keeps_it():
     # The last data packet carries the offer bit (k0003 robust long 0x43, S2
     # 0x41). VE3KPG 19:56Z keyed it 0x02 and then empty normals 0x03, 0x03,
-    # 0x00. A plain word to the offer leaves us the turn: v13, 12, 11, 10
-    # (k0003 1482.737 V27 -> 1483.060).
+    # 0x00. A plain word to the offer leaves us the turn and the idle rungs:
+    # v13, 12, 11, 10 behind a c0 packet (k0003 1482.737 V27 -> 1483.060).
+    # A short carries the next counter, so a c1 packet is followed by v12.
     m, a, body = first_body('X27')
     p = m.decide(body.stream_sample + n(1.25) - m.lead)
     assert (p.kind, p.status, p.payload) == (Kind.NORMAL, 0x41, SID[31:])
@@ -415,7 +460,7 @@ def test_the_packet_that_empties_the_queue_offers_the_turn_and_a_plain_word_keep
     m.observe(word('V27', p.stream_sample + n(.925), responds_to=p.stream_sample),
               now=p.stream_sample + n(1.2) - m.lead)
     nxt = m.decide(p.stream_sample + n(1.25) - m.lead)
-    assert (nxt.kind, nxt.value, nxt.stream_sample) == (Kind.SHORT, 13, p.stream_sample + n(1.25))
+    assert (nxt.kind, nxt.value, nxt.stream_sample) == (Kind.SHORT, 12, p.stream_sample + n(1.25))
     assert a.tx_acked_bytes == len(SID)
 
 

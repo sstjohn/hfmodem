@@ -125,7 +125,7 @@ def find_eom(bits, start: int = 0, *, flush: int = 64, errors: int = 3) -> int:
 
     The serial 110/4285 readers require 60 of the next 64 flush bits to be
     zero: a near marker in random payload alone is too common to end it.
-    4539 has only block fill, possibly empty, and uses an exact marker.
+    4539's block fill may be empty: it takes an exact marker with no flush.
     """
     b = np.asarray(bits, dtype=np.uint8)
     start = max(0, start)

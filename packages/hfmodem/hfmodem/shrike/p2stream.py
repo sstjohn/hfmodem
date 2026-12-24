@@ -396,7 +396,7 @@ class P2Stream:
                 continue
             self.stats.combined_accepts += combined
             status = decoded[seed.path.crc_bytes - 3]
-            data = spec.field_payload(decoded[:seed.path.crc_bytes - 3])
+            data = spec.field_payload(decoded[:seed.path.crc_bytes - 3], status)
             meta = Metadata(decoded, self.source_epoch, self.channel, self.epoch,
                             round(t * 800), tr.bin_pair, seed.sense, swap,
                             bool(seed.k & 8), combined, self.ready)

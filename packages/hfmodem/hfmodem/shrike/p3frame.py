@@ -10,8 +10,8 @@ by row on the speed level's tones. The templates below are read in one direction
 by `read_header` and written in the other by `header_steps`, off the same
 `spec` tables, so a receiver and a transmitter cannot disagree about them.
 
-The seed phasors that used to be applied to every transmitted symbol are gone.
-They spread the eighteen carriers by rotating each 8-symbol block, which lands on
+No seed phasors are applied to the transmitted symbols.
+They would spread the eighteen carriers by rotating each 8-symbol block, which lands on
 one grid row in eight and survives into the differential -- and the real signal
 does not carry them: measured over a real speed-level-3 packet, the lag-1 phase
 residual is 12-17 deg RMS and flat across all eight residue classes, where ours
@@ -149,8 +149,7 @@ magnitude and a rotation is exactly what a magnitude cannot see. A receiver may
 leave it open; a transmitter has to pick one, so the air settles it. Correlating
 each channel against its own published word over five real packets lands at +2.5
 to +5.5 deg of the map written here, spread 1.4 deg across twelve channels --
-residual carrier offset and nothing else. The axis-aligned reading this constant
-used to carry is 45 deg away and would have been transmitted wrong.
+residual carrier offset and nothing else. An axis-aligned reading is 45 deg away.
 
 So the header sits on the same pi/4 diagonals as the data field, which is why
 `placement` takes its DQPSK table from here instead of declaring a second one."""

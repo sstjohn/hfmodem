@@ -419,7 +419,12 @@ def test_rule1_row2_a_read_reserve_cannot_truncate_an_unresolved_y27_head(read_r
             # Class B / rows 13/34: the old fixture assumed the second
             # c0 was unread. Rule 3 now reads it; explicitly deny that read
             # in the negative arm while retaining the physical Y27/raster.
-            if not read_repeat and abs(head.stream_sample-round(4.685*FS)) < 48:
+            # The first c0 is not read in time for its answer slot; without
+            # the repeat it is read only as that slot is decided.
+            if abs(head.stream_sample-round(3.435*FS)) < 48:
+                if read_repeat or stream.pos < round(4.315*FS):
+                    return
+            elif not read_repeat and abs(head.stream_sample-round(4.685*FS)) < 48:
                 return
             return body_read(receiver, head, frame, origin, result)
 

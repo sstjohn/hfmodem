@@ -90,8 +90,7 @@ def test_t27_steps_to_normal_long_only_when_enabled_and_repeats_use_repeat_word(
 
 
 def test_normal_long_option_defaults_on_and_can_revert_to_sl4():
-    # Row 9/rule 4 supports SL4 -> normal long, on by default so flights
-    # test it. Stock acceptance of our constructed waveform is untested on air.
+    # Row 9/rule 4 supports SL4 -> normal long, on by default.
     parser = onair.build_parser()
     assert parser.parse_args([]).p4_normal_long is True
     assert parser.parse_args(['--p4-normal-long']).p4_normal_long is True

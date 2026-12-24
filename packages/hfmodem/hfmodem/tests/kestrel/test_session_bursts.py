@@ -135,10 +135,9 @@ def test_the_keepalive_is_answered_never_originated_and_always_b():
     disconnected on a silence timer.
 
     What is left is the invariant: our own clock keys nothing, and every poll of
-    the peer's draws one keepalive-B  [see _took_poll]. Until 2026-09-28 this
-    asserted one keepalive-A per four polls and never a B; stations
-    that night answered all seven of the callee's polls with keepalive-B, and
-    the 2.3 s polls of 2026-09-03 behind the old reading were the
+    the peer's draws one keepalive-B  [see _took_poll]. Stations
+    answered all seven of the callee's polls with keepalive-B on 2026-09-28, and
+    the 2.3 s polls of 2026-09-03 are the
     same frame, 1080 frame 1, repeated because nothing answered them.
     """
     init, resp, io_i, io_r = _handshake()

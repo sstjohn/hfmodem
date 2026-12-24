@@ -305,9 +305,7 @@ class Rig:
         """(model, frequency) as reported by the rigctld we were actually given.
 
         Either can come back ``"?"``: a daemon that takes the command and never
-        answers — CAT wedged, radio off — used to make the frequency read an
-        IndexError, which took a vara-mail session down as a traceback on
-        2026-08-03. The caller decides what an unreadable rig means; this only
+        answers — CAT wedged, radio off — must not become an IndexError. The caller decides what an unreadable rig means; this only
         reports it.
         """
         model = self.model()
@@ -494,10 +492,13 @@ class Rig:
         """Force the transmitter down now, from any thread, holding nothing."""
         if not self.armed:
             return True
-        self.log(f"force unkey ({why})")
         if self.cat is not None and self._keyer is not None and self.keyed:
             self._keyer.cut(why)
-        return self._unkey()
+        try:
+            return self._unkey()
+        finally:
+            # Last: printing from a signal handler raises when the signal interrupted a print.
+            self.log(f"force unkey ({why})")
 
     def drop(self, why: str) -> bool:
         self.log(f"unkey ({why})")
@@ -540,8 +541,8 @@ class Rig:
         OFF or owner cleanup can still be pending, so its status must reflect the
         cleanup evidence at the time it fires.
 
-        The mechanism is `core.rig`'s, not a second one: this used to start a thread,
-        which takes interpreter locks the interrupted thread may hold.
+        The mechanism is `core.rig`'s, not a second one: starting a thread here
+        would take interpreter locks the interrupted thread may hold.
         """
         if self.cat is None:
             arm_deadman(_DEADMAN_S)
@@ -672,8 +673,8 @@ def _install_unkey_handlers(rig: Rig) -> None:
     """An interrupted transmit tool must leave the transmitter down, however it dies.
 
     `finally:` alone does not survive a Ctrl-C mid-over, and neither it nor atexit
-    runs on a signal at all — a session killed mid-transmission on 2026-08-04 stayed
-    keyed until the operator cut power. SIGTERM is what timeout(1), a supervisor and
+    runs on a signal at all — a session killed mid-transmission would stay keyed.
+    SIGTERM is what timeout(1), a supervisor and
     a cancelled tool call send; SIGHUP is a dropped terminal, which is how a session
     started over ssh ends. The handler goes through the rig's own panic path:
     retire, arm the deadman, unkey, and leave non-zero.

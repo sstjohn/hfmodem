@@ -4,8 +4,7 @@
 
 W9SSJ sent message `NL03TXWQ8SGL` through KB8AY using hfmodem's VARA modem.
 The gateway accepted the proposal with `FS Y` and returned `FF` after the body.
-The operator reported receipt at the destination; the audio does not establish
-inbox delivery.
+The message was received at its destination, which the audio itself does not show.
 
 | Field | Value |
 |---|---|

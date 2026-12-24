@@ -1573,3 +1573,65 @@ def test_following_stays_inside_the_acquisition_span(bench):
     session.rx_centre = qso.CENTRE_HZ + 400
     over(loop, session, 'K1ABC DE W9SSJ K')
     assert session.tx_centre == qso.CENTRE_HZ + qso.ACQUIRE_SPAN_HZ
+
+
+def rsid_heard(audio):
+    from hfmodem.core.rsid_reader import RsidReader
+    reader = RsidReader()
+    return [(r['kind'], round(r['centre_hz'])) for r in reader.push(audio) + reader.flush()]
+
+
+def test_a_cq_is_announced_and_other_overs_are_not(bench):
+    loop, keyer, session, _ = bench(30, announce=True)
+    for ch in 'CQ DE W9SSJ K':
+        session.type(ch)
+    session.turn_over()
+    assert run(loop, session, 9, until=lambda: session.state == 'rx')
+    assert rsid_heard(loop.echo[:loop.sa.samples]) == [('RTTY-45', 2210)]
+    assert text(session, 'tx') == 'CQ DE W9SSJ K\n'
+    assert emitted(loop).endswith('CQ DE W9SSJ K\n')
+    over = loop.sa.samples
+    for ch in 'K1ABC DE W9SSJ':
+        session.type(ch)
+    session.turn_over()
+    assert run(loop, session, 9, until=lambda: session.state == 'rx')
+    assert rsid_heard(loop.echo[over:loop.sa.samples]) == []
+
+
+def test_a_stop_during_the_announcement_keeps_the_text_unsent(bench):
+    loop, keyer, session, _ = bench(announce=True)
+    for ch in 'CQ DE W9SSJ':
+        session.type(ch)
+    session.key()
+    run(loop, session, 1.0)
+    assert keyer.up and text(session, 'tx') == ''
+    session.abort()
+    assert not keyer.up and ''.join(session.typeahead) == 'CQ DE W9SSJ'
+
+
+@pytest.mark.parametrize('centre, code, moves', [(2100.0, 39, True), (1500.0, 39, False),
+                                                 (2100.0, 1, False)])
+def test_an_announcement_of_our_mode_in_reach_moves_the_receive_pair(bench, centre, code, moves):
+    from hfmodem.core import rsid
+    loop, keyer, session, _ = bench(announce=True)
+    burst = 0.3 * rsid.audio(code, centre)
+    loop.far[FS:FS + len(burst)] += burst
+    run(loop, session, 2.9)
+    assert f'RSID {rsid.MODES[code]} at {centre:.0f} Hz' in text(session, 'note')
+    assert session.rx_centre == pytest.approx(centre if moves else 2210.0, abs=1.5)
+    assert session.tx_centre == 2210.0
+
+
+def test_what_an_announcement_moved_to_is_read_from_its_first_character(bench):
+    from hfmodem.core import rsid
+    loop, keyer, session, _ = bench(announce=True)
+    burst = 0.3 * rsid.audio(39, 2060.0)
+    loop.far[FS:FS + len(burst)] += burst
+    loop.place(1 + len(burst) / FS, 'CQ CQ DE K1ABC K1ABC K\n', mark=2145.0, space=1975.0)
+    run(loop, session, 9)
+    assert text(session, 'rx').endswith('CQ CQ DE K1ABC K1ABC K\n')
+
+
+def test_a_rate_rsid_has_no_code_for_cannot_be_announced(bench):
+    with pytest.raises(ValueError, match='no code for RTTY at 75/170'):
+        bench(announce=True, rate=rtty.Rate(75.0, 170.0))

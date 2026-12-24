@@ -293,6 +293,9 @@ def test_2327_recording_then_real_b2f_round_trip(monkeypatch, fs_reply):
                 place(answer, stock.body(b'FF\r', 0x40, cfo=peer_cfo))
             elif phase in ('message', 'closing'):
                 place(answer, stock.body(b'', 0x40, cfo=peer_cfo))
+            elif phase == 'done':
+                # Rule 3: a changed word takes the fill behind our FQ.
+                place(answer, stock.word('V27' if turn._heard == 'X27' else 'X27', cfo=peer_cfo))
         elif p.kind == Kind.WORD:
             if phase == 'grant-fs':
                 # Row 22 grants the completed idle ladder's offer with V27;
@@ -312,6 +315,9 @@ def test_2327_recording_then_real_b2f_round_trip(monkeypatch, fs_reply):
             # Answer its rungs as row 19, k0003 1483.060-1488.061,
             # rather than relying on retry exhaustion to reach the offer.
             place(answer, stock.word('V27' if turn._heard == 'X27' else 'X27', cfo=peer_cfo))
+        elif p.kind == Kind.BODY and p.status == 0x20:
+            # Row 48: the close body draws X27.
+            place(answer, stock.word('X27', cfo=peer_cfo))
         elif p.kind == Kind.SHORT and p.value == 37:
             place(answer, stock.word('V27', cfo=peer_cfo))
         return p
@@ -376,7 +382,8 @@ def test_empty_grant_replies_do_not_extend_the_hold_backstop():
 def test_late_close_word_after_a37_repeat_closes_the_link():
     m, a = machine(data='body',  app_done=True)
     m._data(0)
-    m.keyed()
+    close = m.keyed()
+    m.observe(word('X27', close.stream_sample+T, responds_to=close.stream_sample))
     m.silence(CYCLE-m.lead)
     short = m.keyed()
     early = word('V27', short.stream_sample+T, partial=True, responds_to=short.stream_sample)

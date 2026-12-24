@@ -309,11 +309,11 @@ def test_k4msu_1507_taking_empty_offer_starts_a_fresh_data_copy_budget():
 
 @pytest.mark.parametrize('empty', [False, True])
 @pytest.mark.parametrize('partial', [False, True])
-def test_k4msu_1549_held_t27_lowers_data_after_two_copies_and_empty_offers_at_the_cap(empty, partial):
-    # Row 7 / S2 67.460-74.960: held T27 keys data twice, then its prefix
-    # goes a form down at the counter. ZEMPTY: empty
-    # offers spend three copies, our choice rather than a stock count. K4MSU
-    # 15:49Z supplies the checked T27.
+def test_k4msu_1549_held_t27_keeps_data_in_its_form_and_empty_offers_spend_the_cap(empty, partial):
+    # Rows 2/7, S2 67.460-71.210: held T27 keys a data long again in its
+    # form; the X27 after it lowered S2's NL c1. ZEMPTY: empty offers spend
+    # three copies, our choice rather than a stock count. K4MSU 15:49Z
+    # supplies the checked T27.
     turn, queue = budget.sender(budget.K1549, 70.689625, 'T27')
     source = turn.outbox.inflight
     if empty:
@@ -329,8 +329,7 @@ def test_k4msu_1549_held_t27_lowers_data_after_two_copies_and_empty_offers_at_th
             assert packet.kind == (Kind.CHIRP if i >= 2 else Kind.LONG)
             assert (packet.status, packet.payload) == (0x40, b'')
         else:
-            assert (packet.kind, packet.status, packet.payload) == (
-                (Kind.LONG, 0x40, source) if i == 0 else (Kind.CHIRP, 0x00, source[:22]))
+            assert (packet.kind, packet.status, packet.payload) == (Kind.LONG, 0x40, source)
         assert queue.tx_acked_bytes == 0 and turn.close_context is None
 
 

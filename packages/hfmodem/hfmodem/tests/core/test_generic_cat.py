@@ -62,7 +62,7 @@ def test_station_generic_cat_driver_needs_no_local_model():
 
 
 @pytest.mark.parametrize('site', ['cli', 'voice', 'preflight'])
-def test_cat_entrypoint_passes_its_claim_before_open(monkeypatch, site):
+def test_cat_entrypoint_passes_its_claim_before_open(monkeypatch, tools, site):
     from types import SimpleNamespace as NS
     from hfmodem import cli
     from hfmodem.core import ptt

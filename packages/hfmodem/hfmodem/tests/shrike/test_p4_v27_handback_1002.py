@@ -81,7 +81,7 @@ def test_1027_protocol_zero_chirp_handback():
 
 def test_2104_seeded_hold_keeps_the_link_after_four_cycles():
     result = replay('onair-1001-2104', stop=38*FS)
-    body = handback(result, 31*FS)
+    handback(result, 31*FS)
     closes = [e for e in result['events'] if e['event'] == 'Keyed'
               and e.get('kind') == Kind.BODY and e.get('status') == 0x20]
     # Class B / row 18 and standing rule, N5TW 21:17Z: the old

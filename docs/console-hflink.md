@@ -15,12 +15,13 @@ The existing `ale monitor` and `selcall monitor` commands remain passive.
 
 ## Automatic HFLINK station
 
-Use your station file with the correct rig, rigctld endpoint, separate RTS PTT
-port, callsign, audio devices and drive. `HFMODEM_STATION` selects that file;
-`--config FILE` overrides its path. Select the FTDX10 with `HFMODEM_RIG=ftdx10`
-or `--rig ftdx10`. The console uses the existing shared transmitter, callsign
-identification, emission checks and shutdown path. It claims the same locks as
-console flights and monitors. It does not start rigctld for you.
+Use your station file with the correct rig, `[rig] cat = "rigctld"` and its
+endpoint, a separate RTS PTT port, callsign, audio devices and drive.
+`HFMODEM_STATION` selects that file; `--config FILE` overrides its path. Select
+the FTDX10 with `HFMODEM_RIG=ftdx10` or `--rig ftdx10`. The console uses the
+existing shared transmitter, callsign identification, emission checks and
+shutdown path. It claims the same locks as console flights and monitors. It does
+not start rigctld for you.
 
 Set USB or PKTUSB on the radio before starting. The console checks the sideband,
 preserves the filter, and accepts a 4 kHz receive passband. This does not widen
@@ -76,6 +77,7 @@ call KQ6XA
 msg KQ6XA HELLO FROM W9SSJ
 hangup
 net HFN
+broadcast GPR HELLO ALL
 channel 14109.0
 sound
 scan on
@@ -84,8 +86,9 @@ scan on
 `call ADDRESS [text]` searches the configured channels using measured link
 quality, or sends within an existing link. Incoming individual and supported
 net/group calls are answered by the existing ALE controller. `net HFN` and
-`net HFL` use its HFLINK response-slot convention. `heard` lists recent stations,
-channels and quality; `status` shows link and scan state.
+`net HFL` use its HFLINK response-slot convention. `broadcast NET text` sends a
+one-way AMD to a net. `heard` lists recent stations, channels and quality;
+`status` shows link and scan state.
 
 `channel` accepts the printed channel index or exact name (for example
 `14109.0`); it tunes and stops scanning. A linked or busy controller refuses a
@@ -112,10 +115,9 @@ especially when a long message accompanies a scanning call. A refusal is shown.
 For a peer supporting ALE data messages, `dtm ADDRESS text` and
 `dbm ADDRESS text` use the existing native DTM/DBM ARQ implementation. They
 split text into protocol blocks and acknowledge/retry them. Incoming text
-prints as `DTM` or `DBM`; `DTM SENT`/`DBM SENT` report completed ARQ. These
-paths remain self-tested, with external-radio interoperability limits described
-in [ALE](implementation/bateleur/ALE.md). Both ends need matching support; AMD is
-the first practical HFLINK messaging test.
+prints as `DTM` or `DBM`; `DTM SENT`/`DBM SENT` report completed ARQ. Both ends
+need matching support, so start with AMD. They are tested between hfmodem
+stations; see [ALE](implementation/bateleur/ALE.md).
 
 `OK` means the modem accepted the command. `TX complete` means the burst
 finished. Neither proves the peer received an AMD or page: request a text
@@ -160,8 +162,8 @@ See [selcall formats and evidence](protocols/bateleur/SELCALL.md).
 
 You can enable both lanes on **one held ALE channel** with, for example,
 `console hflink station --freq 7102 --no-sound --selcall 1234 --execute`.
-Selcall alongside a multichannel ALE scan is refused: its receiver cannot yet
-hold an ALE scan throughout a selcall preamble/page. Use a separate
+Selcall alongside a multichannel ALE scan is refused, because a scan would leave
+the channel during a selcall preamble or page. Use a separate
 held-channel selcall session for the published SEL channels. This also keeps
 ALE sounding on the intended ALE channels.
 
@@ -178,6 +180,7 @@ event; `--summary-seconds 60` slows the heartbeat and `0` disables it.
 The console prints its session directory under `[audio] capture_dir`. Every
 event, including hidden repeated reports and retunes, is flushed to
 `events.jsonl`; `plan.json` records the launch settings. `--log-dir PATH`
-selects a new directory explicitly. These files retain exchanged text. This
-station console journals events; it does not record receive audio. Use an
-independent receiver/recording when you need on-air waveform evidence.
+selects a new directory explicitly. These files retain exchanged text. The
+station also records receive and transmit audio in a `capture-*` directory under
+`[audio] capture_dir`; `[recording] policy = "off"` in the station file stops it.
+Use an independent receiver when you need evidence of the transmitted signal.

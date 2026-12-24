@@ -194,6 +194,7 @@ def test_late_prepared_request_remains_revocable_until_key(change, control):
     refined = confirm(m, rx, reg)
     request = m._next
     assert request is not None and m.can_key(request)
+    waiting = bytes(a._buffer_raw)
     if change == 'epoch':
         m._close_receive_epoch('test turn')
         m._open_receive_epoch(828446)
@@ -207,6 +208,7 @@ def test_late_prepared_request_remains_revocable_until_key(change, control):
         m.observe(rx.register(replace(refined.observation, extent_s=.230)), now=860000)
     assert not m.can_key(request)
     assert a.tx_acked_bytes == 0
-    # Class B, row 46 / W05 05:24Z (2d6917fd8): the run already took the
-    # turn, so the revoked key is our ladder's v13, not an IRS request.
-    assert m.state == State.ISS_LADDER and m.close_context is None
+    # Rows 26/46: only the V27 run hands us the turn. A run disqualified
+    # before its key leaves us the receiver we were, our bytes still queued.
+    assert m.state == State.IRS_ANSWER and m.close_context is None
+    assert waiting and bytes(a._buffer_raw) == waiting and not m.outbox.inflight

@@ -3,7 +3,7 @@
 """ISS-only pins for established stock SCS descent and ACK behaviour.
 
 The 1217 stock-ISS receives contain trial returns and changeovers, no IRS CS5.
-Their independently read VH bits must not be used to invent a CS5 oracle.
+Their independently read VH bits must not be used to invent an expected CS5.
 """
 import json
 import os

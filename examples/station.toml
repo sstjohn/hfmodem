@@ -2,7 +2,8 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 # hfmodem station configuration. One file, the whole station.
 #
-# Select this file with HFMODEM_STATION, then switch rigs with HFMODEM_RIG.
+# Select this file with HFMODEM_STATION, then switch between the Yaesus with
+# HFMODEM_RIG. For another rig, delete `cat` and `[rig.ptt] backend` below.
 # The flat audio table is the FT-891 external chain; the built-in codec has its
 # own table below. Configuration warnings are advisory; transmit remains false.
 schema = 1
@@ -41,10 +42,9 @@ closing_cwid  = true            # VARA chat closing CW; distinct CW identity kee
 # and are appended for you.
 #
 # This is your declaration about your own station, so it is yours to make.
-# Winlink's production servers refuse a client type they do not know — the CMS
-# behind KX8U answered ours with "Unknown client types are not allowed on
-# production servers", before the login challenge and before any mail could
-# move. hfmodem ships its own honest name and will never ship anyone else's.
+# Winlink's production servers refuse a client type they do not know, with
+# "Unknown client types are not allowed on production servers", before the
+# login challenge and before any mail moves. hfmodem ships its own name.
 client_sid = "HFM-0.2"
 
 # console wl mail new/list and --send outbox use this outgoing mail directory.
@@ -74,7 +74,7 @@ max_key_s = 30.0                # watchdog ceiling; per-burst deadlines are shor
 
 [rig.ptt]
 # Set the rig's own PTT menu to match line = "rts" (default) or "dtr" (PACTOR-only).
-backend  = "rts"                # rts | rigctld. rts keeps one owner per serial port.
+backend  = "rts"                # rts here; the X6100 and generic profiles set cat or i2c
 settle_s = 0.04
 # `port` IS DELIBERATELY ABSENT, and nothing here will guess it. A device name is
 # per-machine, so a template that carried one shipped a station that looked
@@ -134,7 +134,7 @@ cmd_port  = 8515
 data_port = 8516
 
 [protocols.sabir]
-enabled = true
+enabled = false                 # not served by the station yet
 host    = "hostapi"
 port    = 8320
 listen  = true
@@ -153,7 +153,7 @@ lp_level   = 0                  # linking protection: 0 off, 1 AL-1, 2 AL-2
 lp_key     = ""                 # 14 hex digits when lp_level is set
 
 [protocols.bateleur]
-enabled   = false               # the bateleur modem: 188-110, 4285, 4539, 39- and 16-tone
+enabled   = false               # the bateleur modem: 188-110, 4285, 4529, 4539, WBHF, FSK, 39- and 16-tone
 host      = "bateleur"          # docs/implementation/bateleur/HOST-API.md
 cmd_port  = 8310
 data_port = 8311
@@ -172,6 +172,15 @@ addresses   = ["1234"]
 dots_s      = 6.0
 acknowledge = false
 emergency   = false
+invert      = false
+
+[protocols.dsc]
+enabled     = false             # maritime digital selective calling, MF and HF
+host        = "dsc"             # docs/protocols/bateleur/DSC.md
+port        = 8341
+addresses   = []                # your own MMSI, then any group identities
+acknowledge = false             # answer test calls
+emergency   = false             # permit distress alerts and urgency calls
 invert      = false
 
 [protocols.rpr]

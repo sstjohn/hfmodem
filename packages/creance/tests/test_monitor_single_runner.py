@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Generated transmissions through passive streaming adapters and stdin."""
+import datetime as dt
 import io
 import json
 from types import SimpleNamespace
@@ -73,6 +74,17 @@ def test_selcall_receives_a_page_without_acknowledging():
     x = fsk.call_audio(code.Call('page', '567890', '123456', text='HELLO'))
     rows = heard(R.Packet('selcall'), x, 8000)
     assert any(r.get('station') == '123456' and 'HELLO' in r['detail'] for r in rows)
+
+
+@pytest.mark.parametrize('centre', [None, 500])
+def test_dsc_receives_an_alert_at_the_chosen_centre_and_sends_nothing(centre):
+    from hfmodem.bateleur.dsc import fsk, code as C
+    call = C.Call(C.DISTRESS, '366999999', category=C.DISTRESS, nature=107)
+    x = fsk.modulate(C.air_chars(C.encode(call)), dots=200, centre_hz=centre or 1700)
+    chosen = ['--audio-centre', str(centre)] if centre else []
+    args = R.parser().parse_args(['--protocol', 'dsc', *chosen])
+    row, = heard(R.receiver(args), x, 8000)
+    assert (row['kind'], row['station'], row['grade']) == ('DISTRESS', '366999999', 'confirmed')
 
 
 def test_sabir_receives_a_beacon():
@@ -177,3 +189,49 @@ def test_wide_filter_bateleur_subcarriers_decode_without_transmit_limits(standar
     args = R.parser().parse_args(['--protocol', 'test', '--standard', standard, '--mode', mode])
     rows = heard(R.receiver(args), audio, 9600)
     assert ''.join(r.get('text', '') for r in rows) == 'WIDE FILTER'
+
+
+def test_rsid_names_the_mode_it_announces():
+    from hfmodem.core import rsid
+    args = R.parser().parse_args(['--protocol', 'rsid'])
+    x = np.r_[np.zeros(48000), rsid.audio(39, 1000), np.zeros(48000)]
+    x += np.random.default_rng(44).normal(0, .003, len(x))
+    rows = heard(R.receiver(args), x, 48000)
+    assert [(r['protocol'], r['kind'], r['grade']) for r in rows] == [('RSID', 'RTTY-45', 'confirmed')]
+
+
+def wwv(start, seconds, **code):
+    from hfmodem.tests.melierax import wwv_signal
+    x = wwv_signal.receive(wwv_signal.audio(start, seconds, **code), snr_db=20)
+    return heard(R.receiver(R.parser().parse_args(['--protocol', 'wwv'])), x, 48000)
+
+
+def test_wwv_reports_the_time_it_heard_and_then_ticks():
+    start = dt.datetime(2026, 12, 7, 20, 55, 13, tzinfo=dt.timezone.utc)
+    rows = wwv(start, 150)
+    first, second = [r for r in rows if r['kind'] == 'TIME']
+    ticks = [r for r in rows if r['kind'] == 'CLOCK']
+    assert (first['grade'], second['grade']) == ('tentative', 'confirmed')
+    assert first['station'] == 'WWV'
+    assert rows.index(ticks[0]) > rows.index(second)
+    assert 'US standard time; no leap day this year' in second['detail']
+    assert len(ticks) == int(150 - second['t'])
+    for row in (second, *ticks):
+        said = dt.datetime.strptime(row['detail'][:19], '%Y-%m-%d %H:%M:%S').replace(tzinfo=dt.timezone.utc)
+        assert abs((said - start).total_seconds() - row['t']) < 0.002
+    assert ticks[4]['detail'].endswith('; 5 s since the last reading')
+
+
+@pytest.mark.parametrize('dst,said', [((1, 1), 'US daylight saving time'),
+                                      ((0, 1), 'US daylight saving starts today'),
+                                      ((1, 0), 'US daylight saving ends today')])
+def test_wwv_says_what_the_flags_say(dst, said):
+    row = wwv(dt.datetime(2028, 3, 7, 20, 55, 13, tzinfo=dt.timezone.utc), 80, dst=dst, leap=True)[0]
+    assert row['detail'].endswith(f'; {said}; leap day this year; leap second this month')
+
+
+def test_wwv_stops_ticking_when_the_signal_has_been_gone_too_long():
+    rx = R.TimeSignal()
+    rx.fix = SimpleNamespace(latest=(dt.datetime(2026, 12, 7, 20, 55), 0), period=48000, station='WWV')
+    rx.heard = 48000 * 3600
+    assert len(list(rx.tick())) == 600

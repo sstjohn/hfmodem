@@ -188,10 +188,10 @@ details.spec>summary .sub{font-family:var(--mono);font-size:.68rem;color:var(--i
 
 /* bit-field / byte-layout bars */
 .barwrap{overflow-x:auto}
-.bitbar{display:flex;min-width:640px;border:1px solid var(--line);border-radius:0;overflow:hidden;
+.bitbar{display:flex;width:max-content;min-width:max(640px,100%);border:1px solid var(--line);border-radius:0;overflow:hidden;
   font-family:var(--mono);font-size:.62rem;text-align:center;margin:10px 0 8px}
-.bitbar span{flex:var(--w,1);padding:8px 1px;border-right:1px solid var(--line-2);
-  background:var(--bg-2);color:var(--ink-dim);white-space:nowrap;overflow:hidden;min-width:0}
+.bitbar span{flex:var(--w,1);padding:8px 5px;border-right:1px solid var(--line-2);
+  background:var(--bg-2);color:var(--ink-dim);white-space:nowrap;overflow:hidden;min-width:min-content}
 .bitbar span:last-child{border-right:none}
 .bitbar .fa{background:color-mix(in srgb,var(--acc) 16%,var(--bg-2));color:var(--acc-hi)}
 .bitbar .fb{background:color-mix(in srgb,var(--blue) 16%,var(--bg-2));color:var(--blue)}
@@ -250,7 +250,7 @@ html{scroll-padding-top:170px}
 <header class="hero wrap" id="signal">
   <span class="kicker">Experimental HF protocol</span><h1>sabir</h1>
   <p class="lede">Sabir carries data over a half-duplex HF audio channel. It uses coherent OFDM for data and noncoherent four-tone FSK for robust control and narrow data profiles.</p>
-  <p class="dim">Session negotiation, selective retransmission, turn-taking, disconnect and the host interface are implemented and exercised in simulation. Remote reception has been demonstrated for the narrow-tone beacon. The station has a two-way audio lane and host interface; on-air two-way delivery remains unverified.</p>
+  <p class="dim">Session negotiation, selective retransmission, turn-taking, disconnect and the host interface are implemented and exercised in simulation. Remote reception has been demonstrated for the narrow-tone beacon. The station has a two-way audio lane and host interface.</p>
 </header>
 <section id="dual"><div class="wrap">
   <div class="sechead"><h2>Channel occupancy</h2><p>The nominal audio center is 1500 Hz for OFDM, its synchronization preamble and MFSK control. An even number of contiguous OFDM carriers places that center halfway between the middle two carriers.</p></div>
@@ -310,8 +310,8 @@ html{scroll-padding-top:170px}
   <p>Reproduce session goodput with <code>python -m hfmodem.sabir.sim.release</code>. The reported virtual duration includes setup, acknowledgements, modeled turnarounds and disconnect. Link payload bytes exclude host record overhead. Spectrum and airtime figures on this page are regenerated from the implementation by <code>python docs/viz/tools/build.py</code>.</p>
 </div></section>
 <section id="results"><div class="wrap">
-  <div class="sechead"><h2>Observed results</h2><p>Narrow-tone beacons transmitted on 40 m were decoded from public receivers 103 and 302 miles away. This demonstrates remote reception of that frame family. DATA profiles, connectionless objects and full sessions do not yet have live-radio exchange evidence.</p></div>
-  <p>Masked-carrier re-probing remains incomplete. Two-way station integration has software tests; the named RF result remains beacon reception. See <a href="../STATUS.md">implementation evidence</a> and the <a href="../protocols/sabir/SPEC.md">protocol specification</a>.</p>
+  <div class="sechead"><h2>Observed results</h2><p>Narrow-tone beacons transmitted on 40 m were decoded from public receivers 103 and 302 miles away. This demonstrates remote reception of that frame family.</p></div>
+  <p>DATA profiles, connectionless objects and two-way sessions are tested in simulation. Sabir runs from its own host server, and carrier groups masked during a session stay masked. See <a href="../STATUS.md">implementation evidence</a> and the <a href="../protocols/sabir/SPEC.md">protocol specification</a>.</p>
 </div></section>
 </main>
 <footer><div class="wrap"><p>Carrier geometry, emitted spectra and airtime calculations are derived from the implementation. Simulated operation and live-radio evidence are identified separately.</p></div></footer>

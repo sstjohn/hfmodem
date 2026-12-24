@@ -140,9 +140,8 @@ def exhausted_1535():
         assert packet.status == 0x40 and packet.payload == TAIL
         assert m.counter == 0 and arq.tx_acked_bytes == 0
         assert m.outbox.inflight == TAIL and m.close_context is None
-    # Class B, FAILDOWN, rows 7/11, rule 4 / k0029:
-    # three per form and thirty at chirp replace the untaped twelve-copy
-    # guess; the floor continuation extends beyond K4MSU 15:35Z's tape.
+    # Rows 7/34: held V27 keys the long in its form; thirty copies bound
+    # it, extending beyond K4MSU 15:35Z's tape.
     while m.data_repeats < 29:
         answer(m, replace(obs, stream_sample=m.last.stream_sample + round(3.425 * FS)))
     return m, arq
@@ -176,14 +175,13 @@ def test_k4msu_1535_submitted_and_received_c0_forms_preserve_the_exact_field():
             assert nominal - selected[i - 1]['audio_start'] == CYCLE
 
 
-def test_k4msu_1535_descends_after_three_and_exhausts_thirty_at_the_floor():
-    # Class B, FAILDOWN, rows 7/11 and k0029:
-    # the former twelve-copy budget and its deadline were untaped policy.
+def test_k4msu_1535_keeps_the_long_in_its_form_and_exhausts_thirty():
+    # Rows 7/34: held V27 never lowers the long; no stock tape gives a count.
     m, _ = exhausted_1535()
     held = m.exhausted_hold
     assert held is not None and held.word == m._heard == 'V27'
-    assert (held.packet.kind, held.packet.status, held.packet.payload) == (Kind.CHIRP, 0x40, TAIL)
-    assert held.at == round(261.2944583333333 * FS)
+    assert (held.packet.kind, held.packet.status, held.packet.payload) == (Kind.LONG, 0x40, TAIL)
+    assert held.at == round((141.294458 + 29 * 3.75) * FS)
     assert m.retry_budget() == (29, 30)
     events = [e for e in m.link_events if e['event'] == 'exhausted-hold']
     assert len(events) == 1 and events[0]['at'] == held.at
@@ -199,53 +197,59 @@ def fill_1549():
     source = m.outbox.inflight
     observed = words(K1549, 74, 108)
     assert [o.word for o in observed] == ['T27'] + ['X27'] * 9
-    for i, obs in enumerate(observed):
+    for i, obs in enumerate(observed[:4]):
         packet = answer(m, obs)
         assert arq.tx_acked_bytes == (0 if i == 0 else len(source))
-        # Class B, rows 7/11, rule 4 / k0029:
-        # K4MSU 15:49Z's empty c1 keeps its bytes/counter through descent.
-        assert (packet.kind, packet.level) == ((Kind.LONG, 2) if i < 4 else (Kind.CHIRP, None))
+        assert (packet.kind, packet.level) == (Kind.LONG, 2)
         assert packet.status == (0x40 if i == 0 else 0x41)
         assert packet.payload == (source if i == 0 else b'')
         assert (packet.purpose == 'fill') == (i > 0)
         assert m.retry_budget()[0] < 12 and m.close_context is None
-    return m, arq
+    return m, arq, observed[4]
 
 
-def test_k4msu_1549_changed_x27_commits_once_and_unchanged_x27_holds_fill():
-    fill_1549()
+def offer_normal(m, obs, cycle):
+    now = obs.stream_sample + round(.250 * FS)
+    m.observe(RegisteredObservation(obs, Registered.NEW, responds_to=m.last.stream_sample), now=now)
+    m.silence(now)
+    packet = m.decide(now)
+    assert packet is not None and packet.stream_sample == m.last.stream_sample + cycle
+    assert (packet.kind, packet.status, packet.payload, packet.purpose) == (
+        Kind.NORMAL, 0x41, b'', 'fill')
+    return m.keyed()
 
 
-def test_k4msu_1549_fill_policy_continuation_cannot_renew_the_budget():
-    m, arq = fill_1549()
+def test_k4msu_1549_changed_x27_commits_once_and_the_untaken_fill_offers_a_normal():
+    # Three copies of the empty c1 long, then the normal short that ends a
+    # drained turn (k0003 1488.061), at the same counter.
+    m, arq, obs = fill_1549()
     committed = arq.tx_acked_bytes
-    obs = words(K1549, 104, 108)[-1]
-    # Class B, FAILDOWN, rows 7/11 / k0029: the
-    # untaped twelve-copy guess becomes three per form, thirty at the floor;
-    # this continuation extends beyond K4MSU 15:49Z's interrupted ninth fill.
+    offer_normal(m, obs, CYCLE)
+    assert m.counter == 1 and arq.tx_acked_bytes == committed
+
+
+def test_k4msu_1549_the_offered_normal_stands_under_a_held_x27():
+    m, arq, obs = fill_1549()
+    committed = arq.tx_acked_bytes
+    offer_normal(m, obs, CYCLE)
     for _ in range(30):
-        packet = answer(m, replace(obs, stream_sample=m.last.stream_sample + round(3.425 * FS)))
-        assert packet.status == 0x41 and packet.payload == b'' and packet.purpose == 'fill'
+        offer_normal(m, replace(obs, stream_sample=m.last.stream_sample + round(.925 * FS)),
+                     round(1.25 * FS))
         assert m.counter == 1 and arq.tx_acked_bytes == committed
-        assert m.retry_budget()[0] < m.retry_budget()[1]
         assert m.repeats < m.retry_budget()[1] and m.close_context is None
-    assert m.exhausted_hold is not None and m.exhausted_hold.word == 'X27'
-    assert m.last.kind == Kind.CHIRP and m.retry_budget() == (29, 30)
-    assert len([e for e in m.link_events if e['event'] == 'step-down']) == 1
-    assert len([e for e in m.link_events if e['event'] == 'exhausted-hold']) == 1
 
 
-def test_same_t27_keys_the_long_twice_then_holds_its_prefix_at_the_chirp():
-    # Row 7/rule 3: K4MSU 15:49Z's repeated T27 does not ask another form up.
-    # Stock keys a form twice before lowering it at its counter (S2
-    # 67.460-74.960, S3 1.850-4.350, camp seg-0029); the chirp is the floor.
+def test_same_t27_keeps_the_long_in_its_form():
+    # Rows 2/7, rule 3: K4MSU 15:49Z's repeated T27 neither asks another
+    # form up nor lowers the long (S2 67.460-71.210 keyed NL c1 twice under
+    # T27 and lowered it only on the X27 after).
     m, arq = sender(K1549, 70.689625, 'T27')
     obs = words(K1549, 74, 75)[0]
     source = m.outbox.inflight
     for i in range(35):
         packet = answer(m, replace(obs, stream_sample=m.last.stream_sample + round(3.425 * FS)))
         assert (packet.kind, packet.level, packet.status, packet.payload) == (
-            (Kind.LONG, 2, 0x40, source) if i == 0 else (Kind.CHIRP, None, 0x00, source[:22]))
+            Kind.LONG, 2, 0x40, source)
         assert m.retry_budget()[0] < 30 and arq.tx_acked_bytes == 0
     assert m.close_context is None
 
@@ -275,7 +279,7 @@ def test_exhausted_hold_changed_word_commits_once_and_twenty_second_silence_uses
     # Class B / row 2, K4MSU 15:35Z and standing rule: the former
     # post-budget 0x20 was unbacked policy; link loss belongs to the cycle gate.
     assert (m._next.kind, m._next.status, m._next.payload, m._next.state) == (
-        Kind.CHIRP, 0x40, TAIL, State.ISS_DATA)
+        Kind.LONG, 0x40, TAIL, State.ISS_DATA)
     assert m.exhausted_hold is not None and m.close_context is None
     assert m.outbox.inflight == TAIL
     assert arq.tx_acked_bytes == 0

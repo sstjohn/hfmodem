@@ -107,7 +107,8 @@ def charging(bench, cost, *, slow_ladder=False, charge_feed=False):
     """Wrap each production stage to charge its own duration to `bench`.
 
     The only clock that reproduces work which spends wall time and consumes no
-    audio. `cost` collects each stage's measured milliseconds, keyed by name;
+    audio. The duration is this thread's CPU time, so a machine busy with
+    other work does not charge its waits to the receiver. `cost` collects each stage's measured milliseconds, keyed by name;
     the four MEASURED stages are nested inside charged ones and are timed but
     not charged, so they say which part of a charge costs what.
     """
@@ -119,11 +120,11 @@ def charging(bench, cost, *, slow_ladder=False, charge_feed=False):
         saved.append((owner, name, fn))
 
         def timed(*a, **kw):
-            t0 = time.perf_counter()
+            t0 = time.thread_time()
             try:
                 return fn(*a, **kw)
             finally:
-                took = time.perf_counter() - t0
+                took = time.thread_time() - t0
                 cost[stage].append(took * 1e3)
                 if charge:
                     bench.spend(round(took * onair.FS))

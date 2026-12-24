@@ -245,7 +245,7 @@ def _build_one(name: str, p, station=None) -> Served:
         from hfmodem.sabir.host.hostlink import HostLinkServer
         s = HostLinkServer(_factory, port=p.port)
         return Served(name, s, ("port",), keys=air is not None)
-    if name in ("bateleur", "ale", "selcall"):
+    if name in ("bateleur", "ale", "selcall", "dsc"):
         link = station.lanes.get(name) if station else None
         if link is None:
             raise RuntimeError(f"{name} needs its lane: the modem runs there")
@@ -263,6 +263,9 @@ def _build_one(name: str, p, station=None) -> Served:
         elif name == "ale":
             from hfmodem.bateleur.ale.host import AleHost
             server = AleHost(link.modem, port=p.port)
+        elif name == "dsc":
+            from hfmodem.bateleur.dsc.host import DscHost
+            server = DscHost(link.modem, port=p.port)
         else:
             from hfmodem.bateleur.selcall.host import SelcallHost
             server = SelcallHost(link.modem, port=p.port, emergency=p.emergency)

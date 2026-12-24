@@ -75,6 +75,9 @@ def _server(kind):
     if kind == "selcall":
         from hfmodem.bateleur.selcall.host import SelcallHost
         return SelcallHost(SimpleNamespace(), port=0)
+    if kind == "dsc":
+        from hfmodem.bateleur.dsc.host import DscHost
+        return DscHost(SimpleNamespace(), port=0)
     if kind == "sis":
         from hfmodem.bateleur.s5066.node import Node, Timing
         from hfmodem.bateleur.s5066.server import SisServer
@@ -91,7 +94,7 @@ def _closed(conn):
         conn.close()
 
 
-KINDS = ["bateleur", "ale", "selcall", "sis"]
+KINDS = ["bateleur", "ale", "selcall", "dsc", "sis"]
 
 
 def socketpair_network(monkeypatch):
@@ -152,7 +155,7 @@ def _read(conn, expected):
 def test_http_post_with_valid_command_is_refused_on_every_port(kind, fragmented, listeners):
     srv = _server(kind)
     executed = []
-    if kind in ("bateleur", "ale", "selcall"):
+    if kind in ("bateleur", "ale", "selcall", "dsc"):
         srv.command = lambda line: executed.append(line) or "OK"
         body = b"VERSION\r\n"
     elif kind == "sis":
@@ -208,7 +211,8 @@ def test_normal_opening_without_prelude(kind, listeners):
         else:
             cmd.sendall(b"VERSION\r")
             expected = {"bateleur": b"OK bateleur 1\r\n",
-                        "ale": b"OK bateleur-ale 1\r\n", "selcall": b"OK hfmodem-selcall"}[kind]
+                        "ale": b"OK bateleur-ale 1\r\n", "selcall": b"OK hfmodem-selcall",
+                        "dsc": b"OK hfmodem-dsc"}[kind]
             _read(cmd, expected)
         if kind == "bateleur":
             conns[1].sendall(b"binary\x00\xff")
@@ -541,7 +545,7 @@ def test_closing_releases_a_waiting_producer(ending):
         reader.join(20)
 
 
-@pytest.mark.parametrize("kind", ["bateleur", "ale", "selcall", "sis"])
+@pytest.mark.parametrize("kind", ["bateleur", "ale", "selcall", "dsc", "sis"])
 def test_stalled_host_delivery_does_not_block_modem_work(kind, listeners, monkeypatch):
     import threading
     from hfmodem.bateleur.worker import ModemWorker
@@ -597,7 +601,7 @@ def test_stalled_host_delivery_does_not_block_modem_work(kind, listeners, monkey
         else:
             conns[0].sendall(b"VERSION\r")
             version = {"bateleur": b"bateleur 1", "ale": b"bateleur-ale 1",
-                       "selcall": b"hfmodem-selcall 1"}[kind]
+                       "selcall": b"hfmodem-selcall 1", "dsc": b"hfmodem-dsc 1"}[kind]
             _read(conns[0], b"OK " + version + b"\r\n")
             if kind == "bateleur":
                 conns[1].sendall(b"ready")
@@ -616,7 +620,8 @@ def test_stalled_host_delivery_does_not_block_modem_work(kind, listeners, monkey
             else:
                 conn = server._conn
                 emit = lambda: server.event(SelcallEvent("SEND_FAILED", None, "stalled"))
-                expected = b"SEND FAILED  stalled\r\n"
+                expected = {"selcall": b"SEND FAILED  stalled\r\n",
+                            "dsc": b"SEND FAILED stalled\r\n"}[kind]
         stall.set()
         worker.post(lambda: [emit() for _ in range(256)])
         worker.post(progressed.set)

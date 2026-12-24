@@ -339,7 +339,7 @@ class Segmenter:
     continuous carrier can't grow the buffer without bound.
 
     The floor is the SEG_FLOOR_Q quantile of the last SEG_FLOOR_S of frame RMS
-    *measured between bursts*. It used to be a running minimum, which can only
+    *measured between bursts*. A running minimum can only
     ever go down. One dropout sets it for good — and every off-air session here
     holds them, 1.4 to 5 s of the receiver muted while a transmitter keys: on
     offair/NS0A_2300 the running minimum ends at -78.8 dBFS against a band noise
@@ -1100,8 +1100,8 @@ def _dbpsk_collapse(seg: np.ndarray) -> float:
     the raw collapse's 95th percentile runs 0.92 down to 0.25 — and multiplied by
     sqrt(ncol) it is 3.66 to 4.68, flat across a twentyfold span. That flat number
     is what a threshold can be set against; the raw one cannot be, and the fixed
-    0.35 it used to be compared against passed 100% of 16-column noise and 0.4% of
-    320-column noise for exactly that reason.
+    0.35 passes 100% of 16-column noise and 0.4% of 320-column noise for exactly
+    that reason.
     """
     n, nn = len(seg), np.arange(len(seg))
     best = 0.0
@@ -1163,8 +1163,8 @@ def _index_mod_frame(seg: np.ndarray) -> bool:
     is sending it. It says nothing about who, about role, or about position in a
     session, and the line it produces no longer says any of those either.
 
-    An argmax-spread clause used to be ANDed here; off air it passed 41 of 47
-    bursts against 11 for this one, so it added no separation and is dropped.
+    An argmax-spread clause would add nothing: off air it passes 41 of 47
+    bursts against 11 for this one.
 
     **What it fires on off the air, and what it does not.** Sampled as random
     windows at thirteen widths from 16 to 320 columns, this reads 16% over the
@@ -1219,10 +1219,9 @@ def _unnamed_burst(seg: np.ndarray, dur: float, n: int,
 
     Short VARA rec3 index-mod session-setup frames land here, and so does
     everything else with a one-hot column spectrum — see :func:`_index_mod_frame`,
-    which cannot tell them apart. This line used to read `session-setup ·
-    initiator rec3 short frame`, three claims deep: that the burst was VARA, that
-    it was the caller's, and that it sat before the first data over. The test
-    supports none of them, and one night's log carried five of these against a
+    which cannot tell them apart. So the line does not claim that the burst is
+    VARA, that it is the caller's, or that it sits before the first data over.
+    One night's log carried five of these against a
     gateway that never answered, three of them on our own connect-request cadence.
 
     The DBPSK branch below carried the same defect, one line further down.
@@ -1242,9 +1241,9 @@ def _unnamed_burst(seg: np.ndarray, dur: float, n: int,
     reference,
     2 on the ARDOP suspect — against 9 firings on the three VARA fixtures.
 
-    What it no longer fires on is band noise, and until 2026-08-23 that was most of
-    what it fired on. The threshold was a fixed 0.35 against an un-normalised
-    collapse, so it was thirteen different thresholds at thirteen burst lengths:
+    It does not fire on band noise, because the threshold scales with the burst's
+    length. A fixed 0.35 against an un-normalised
+    collapse is thirteen different thresholds at thirteen burst lengths:
     100% of 16-column noise windows passed it and 0.4% of 320-column ones, and at
     the 32-45 columns the token vocabulary occupies, 84%. On the four 2026-08-23
     arms that reads as 26 `DBPSK burst` lines carrying no burst — the whole of what
@@ -1283,9 +1282,9 @@ def _is_link_setup(fr: RX.Frame2300) -> bool:
 
 # A VARA over fills its channel, and where an undecoded burst sits against the
 # channel is the cheapest thing about it that can be measured without a decode.
-# It used to be measured as a 90%-of-power span over the burst's own 10th
-# percentile, and on a bracket whose in-band energy is mostly noise that measures
-# the noise: the seven KE8LVA bursts of 2026-09-03 came out `~1423-1994 Hz wide`
+# A 90%-of-power span over the burst's own 10th percentile measures the noise on a
+# bracket whose in-band energy is mostly noise: the seven KE8LVA bursts of
+# 2026-09-03 come out `~1423-1994 Hz wide`
 # at centres of 1601-1780 Hz, a band they hold nothing in, and were written up as
 # VARA traffic this receiver could not read. Against a reference window of the
 # band between bursts, their excess runs -2 to +2 dB across 375-1875 Hz and steps

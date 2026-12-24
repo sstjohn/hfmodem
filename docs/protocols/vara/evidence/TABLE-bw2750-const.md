@@ -167,25 +167,3 @@ positions are systematic and what they carry. A 2^24 vectorised filter over stag
 per level (12091152 at L12, 11548315 at L11). The L12 repeat cells on bins 3-5 (108/109, 93/94, 41/42)
 then fixed N = 11556 and the gap origin at bin 3. Chaining L11 → L12 with N = 8667 and 59 draws hit
 12091152 exactly, and every later level decoded off the chain.
-
-## What must change
-
-BW2300's list in `TABLE-bw2300-const.md` applies unchanged (scramble, gap cells, differential PSK, pilots,
-group puncture, LUT without a Gray pass, lead, control byte). BW2750 adds the following:
-
-| where | change |
-|---|---|
-| `rx/tablegen.py:124-130` | add `BW2750` = `BW2300[:9]` + `(15908083, 8944, 4466)` + the seven `(seed, coded, N)` rows above. |
-| `rx/tablegen.py:133`, `:152-176` (`_ROWS`, `interleaver`) | BW2750 L17's stage 1 is 39235 long, beyond the 32585-row grid, so BW2750's permutations come from `permutation()` on its own spec rather than from the 17-column BW2300 array. |
-| `rx/tablegen.py` (scramble table, BW2300 item) | generate at least 62 rows (bins 0..61), not 57. Gap cells: 59 draws per record at BW2750, 49 at BW2300. |
-| `rx/bw2750_allocations.py` | no change: the const levels carry no allocation table. The module docstring (:4-20) can say the high levels need none. |
-| `rx/varahf2300.py:99-103` | add keys 110-116 (and 109 for L10 once its tone raster is closed). |
-| `rx/varahf2300.py:227-231` (comment) | delete "dw50=1152 / cp=128 geometry below is BW2300's … ~1280 samples": BW2750 high levels are 1024 + 128 on bins 3..61. |
-| `rx/varahf2300.py:233-254` (`RECORDS`) | add the rows above: `span 59`, `first_bin 3`, `dw50 1152`, `cp 128`, with the pos, bpc and frame_bytes shown. |
-| `rx/varahf2300.py:169-191` (`Record`), `:304-323` (`turbo_perm`, `chan_perm`) | `il` as a column index into BW2300's 17-column array cannot express BW2750's records. Give the record its interleaver spec (seed, coded, N) or a bandwidth-keyed table, and build the permutations from it. |
-| `rx/varahf2300.py:256-270` (`BASE_LEVELS`, `INDEX_LEVELS_BW`) | add a BW2750 const family so the receiver can try 110-116. |
-| `rx/varahf2300.py:851-857` (`CP_SAMPLES`, `CP_USEFUL`) | the "BW2750 useful 1258-1394" premise is refuted: 1024 at every const level. Narrow `CP_USEFUL` around 1024. |
-| `rx/varahf2300.py:39-52` (module docstring) | the BW2750 high levels are now described. Drop "needs the exact per-cell carrier raster". |
-| `tx/varahf2300_tx.py:154-172` (`frame_to_onair`) | route through the record's own permutations and the group puncture, so BW2750 keys work. |
-| `tx/varahf2300_tx.py:202-226` (`_synth_const`) | the BW2300 rewrite, parametrised by `first_bin` and `span`, so the same code renders 59 carriers on bins 3..61 with 59 gap cells from the record's gap. |
-| `tx/varahf2300_tx.py:142-151` (`build_frame`) | as at BW2300: explicit control byte, short-frame `14 09 … 06` fill. |

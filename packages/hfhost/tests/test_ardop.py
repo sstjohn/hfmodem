@@ -421,6 +421,23 @@ def test_connect_and_disconnect_lifecycle(tnc, lk):
     assert not lk.connected
 
 
+def test_a_burst_width_leaves_the_link_as_it_was(tnc, tr, lk):
+    lk.configure("N0CAL")
+    lk.attach()
+    q = _events(lk)
+    lk.connect("W1ABC")
+    assert tnc.wait_command("ARQCALL W1ABC 10")
+    tnc.answer_call("W1ABC", 2000)
+    tnc.notify("BW 2400")
+    tnc.notify("PTT TRUE")
+    ev = _wait(q, CONNECTED)
+    assert ev.fields["bw"] == 2000
+    _wait(q, PTT)
+    assert lk.connected
+    assert classify("BW 2400").kind == NOTIFICATION
+    assert not [r for r in read_transcript(tr.path)[0] if r.kind == "conf"]
+
+
 def test_ptt_and_busy_are_published(tnc, lk):
     lk.attach()
     q = _events(lk)

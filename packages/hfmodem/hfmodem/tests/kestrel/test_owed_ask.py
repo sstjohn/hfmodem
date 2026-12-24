@@ -90,7 +90,7 @@ def test_a_burst_nothing_names_still_opens_the_turnaround():
 
 
 def test_a_lost_ask_is_asked_again_at_the_next_idle(monkeypatch):
-    """This pinned one ask per owed ask until 2026-09-29. A caller asks at
+    """A caller asks at
     every idle the callee keys while its queue waits, twelve in a row
     [see _owes_turn]."""
     # Freshness is aged by wall time spent decoding; a loaded host must not change the answer.

@@ -82,7 +82,7 @@ def test_recorded_flight_echoes_at_decode_time(monkeypatch):
     # Duplicate/extended registrations may refine a line, never repeat its text.
     arrows = [line for _, line in emissions if '←' in line]
     assert len(arrows) == len(set(arrows))
-    # The old cycle renderer over the same diagnostic facts is the text oracle.
+    # The old cycle renderer over the same diagnostic facts is the text reference.
     legacy = module.P4Link()
     before = ''.join(out for line in transcript.getvalue().splitlines(keepends=True)
                      if '[p4 received]' not in line for out in legacy.feed(line)[0])

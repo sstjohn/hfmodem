@@ -14,8 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from . import (ardop, arm, claim, fingerprints, logbook, modes, multimode, operator, pactor, residency,
-               roster, rtty, station, vara)
+from . import (ardop, arm, claim, fingerprints, logbook, mail, modes, multimode, operator, pactor,
+               residency, roster, rtty, station, vara)
 from hfmodem.core import capture_identity
 from hfmodem.tests.console_fakes import (OfflineChild, install_windows_fixture_cleanup,
                                         windows_fixture_launch)
@@ -67,6 +67,13 @@ class Arm:
 
     def poll(self):
         return 0
+
+
+def inbox_policy():
+    """The words an ordinary mail flight carries: every proposal is taken, and the
+    saved inboxes say which messages are already held or part-received."""
+    return ['--mail-receive',
+            json.dumps({'inbox_dirs': [str(p) for p in mail.inbox_directories()]})]
 
 
 def visible(directory):
@@ -191,7 +198,6 @@ def no_hardware(monkeypatch, tmp_path, operator_data):
     for name in station._DEFAULT_FIELDS:
         monkeypatch.setattr(station, name, getattr(selection, name, ''))
     for module in (pactor, vara, ardop):
-        monkeypatch.setattr(module, 'HERE', operator.mode_root(module.PROFILE.name))
         monkeypatch.setattr(module, 'PROFILE', modes.resolve(module.PROFILE.name))
     monkeypatch.setattr(multimode, 'RECORDS', operator.data_root() / 'campaigns')
     monkeypatch.setattr(fingerprints, 'FOUND', operator.data_root() / 'fingerprints.json')

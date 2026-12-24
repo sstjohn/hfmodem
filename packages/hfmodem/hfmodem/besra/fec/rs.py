@@ -32,6 +32,8 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+import numpy as np
+
 FIELD_POLY = 0x11D
 ORDER = 255                     # nonzero field elements, and the full code length
 
@@ -45,6 +47,7 @@ for _i in range(ORDER):
     if _x & 0x100:
         _x ^= FIELD_POLY
 del _x, _i
+_EXP_NP, _LOG_NP = np.array(_EXP, np.uint8), np.array(_LOG, np.intp)
 
 
 def _mul(a: int, b: int) -> int:
@@ -82,14 +85,17 @@ def rs_parity(data: bytes, r: int) -> bytes:
     return bytes(reversed(work[ORDER - r:]))
 
 
+@lru_cache(maxsize=None)
+def _root_powers(r: int, n: int) -> np.ndarray:
+    """The log of (α^j)^i for the roots j = 1 … r and the powers i = 0 … n - 1."""
+    return np.outer(np.arange(1, r + 1), np.arange(n)) % ORDER
+
+
 def _syndromes(block: bytes, r: int) -> list[int]:
-    out = []
-    for j in range(1, r + 1):
-        x, acc = _EXP[j], 0
-        for byte in reversed(block):
-            acc = _mul(acc, x) ^ byte
-        out.append(acc)
-    return out
+    symbols = np.frombuffer(bytes(block), np.uint8)
+    at = np.flatnonzero(symbols)
+    terms = _EXP_NP[_root_powers(r, len(symbols))[:, at] + _LOG_NP[symbols[at]]]
+    return np.bitwise_xor.reduce(terms, axis=1).tolist()
 
 
 def _locator(synd: list[int]) -> tuple[list[int], int]:
@@ -125,6 +131,14 @@ def _poly_at(coeffs: list[int], x: int) -> int:
     return acc
 
 
+def _error_positions(lam: list[int]) -> list[int]:
+    """The positions p with Λ(α^-p) = 0, over the full code length."""
+    powers = [i for i, c in enumerate(lam) if c]
+    logs = _LOG_NP[[lam[i] for i in powers]]
+    terms = _EXP_NP[(logs[:, None] - np.outer(powers, np.arange(ORDER))) % ORDER]
+    return np.flatnonzero(np.bitwise_xor.reduce(terms, axis=0) == 0).tolist()
+
+
 def rs_correct(block: bytes, r: int) -> tuple[bytes, bool]:
     """Correct up to ``r // 2`` byte errors in ``data ‖ parity``.
 
@@ -146,7 +160,7 @@ def rs_correct(block: bytes, r: int) -> tuple[bytes, bool]:
     if length > r // 2:
         return bytes(block[:d]), False
 
-    positions = [p for p in range(ORDER) if not _poly_at(lam, _EXP[ORDER - p])]
+    positions = _error_positions(lam)
     if len(positions) != length:
         return bytes(block[:d]), False
 

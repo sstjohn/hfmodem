@@ -1142,3 +1142,13 @@ def test_operator_hop_ends_broadcast_hold_and_beacons_on_arrival(roam, desk):
             break
     assert desk.session.broadcast.selected is None
     assert BEACON in desk.sent, (said, desk.said)
+
+
+def test_a_bare_station_broadcasts_only_in_the_active_mode(roam, desk):
+    roam, _, said = roam
+    desk.session.broadcast.idle = lambda **kw: None
+    roam.command('/all pactor cf')
+    assert said[-1] == 'error: /all pactor goes from a pactor channel; /band N pactor moves there'
+    assert desk.session.broadcast.selected is None
+    roam.command('/all cf vara')
+    assert desk.session.broadcast.selected == desk.flow.dial

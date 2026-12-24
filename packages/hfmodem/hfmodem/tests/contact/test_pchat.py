@@ -6,8 +6,9 @@ from types import SimpleNamespace
 import pytest
 
 from hfmodem.contact.pchat import OPENING_HOLD_S, PtcLink, PtcVaraHost, Transmissions
-from hfmodem.contact.vchat import call_options, profile_text
+from hfmodem.contact.vchat import Client, call_options, profile_text
 from hfmodem.contact.wire_profile import PchatWireProfile, VaraWireProfile
+from hfmodem.shrike.pchat_unproto import envelope
 
 PROFILE = PchatWireProfile()
 
@@ -35,6 +36,8 @@ def test_the_profile_keeps_automatic_services_gated_but_can_frame_explicit_mail(
 class LevelLink:
     """A PTC that links in P1 and upgrades when told."""
     mycall, mylevel, connected, idle, answering, robust_calls = 'N0CALL', 3, False, True, False, True
+    max_level = 4
+    unproto_mode = '1'
 
     def __init__(self):
         self.level, self.now, self.peer, self.events = 1, 0.0, None, []
@@ -53,6 +56,18 @@ class LevelLink:
 
 def lines(host):
     return host.command.incoming.decode().split('\r')[:-1]
+
+
+@pytest.mark.parametrize('sending', [False, True])
+def test_ptc_version_keeps_frame_cancellation_available(sending):
+    link = LevelLink()
+    link.sending = sending
+    host = PtcVaraHost(link, sleep=lambda seconds: None)
+    client = Client(host.command, host.data, clock=link.clock, ready=host.ready)
+    client.initialize(link.mycall)
+    assert client.version == 'VERSION PTC' and client.supports_frame_cancel
+    assert client.cancel_frame() is not sending
+    assert client.pending is sending
 
 
 @pytest.mark.parametrize('upgrade', [True, False])
@@ -333,14 +348,26 @@ def test_an_idle_run_open_when_the_link_ends_is_counted_then():
 
 def test_verbose_narrates_through_the_host_and_names_the_beacon():
     link = LevelLink()
-    link.unproto = lambda payload: None
+    link.unproto = lambda payload, copies: None
     host = PtcVaraHost(link, sleep=lambda seconds: None)
     host.transmissions, said = narrated()[0], []
     host.narrate = said.append
     host.beacon('20AEN52WXN0CALL')
-    host.transmissions.records.append(sent('RUP beacon 0123abcd + P1 unproto 100Bd x2 18B'))
+    host.transmissions.records.append(sent('RUP 0123abcd + P1 unproto 100Bd x2 18B'))
     host.pump()
     assert said == ['TX beacon, 18 B x2 (RUP + P1 unproto 100 Bd): sent']
+
+
+def test_verbose_names_a_broadcast_keyed_behind_its_robust_lead():
+    link = LevelLink()
+    link.unproto = lambda payload, copies: None
+    host = PtcVaraHost(link, sleep=lambda seconds: None)
+    host.transmissions, said = narrated()[0], []
+    host.narrate = said.append
+    host._unproto(envelope(3, 'N0CALL', 'ALL', 'UVJWIDQwIG0='))
+    host.transmissions.records.append(sent('robust lead 0123abcd + P1 unproto 100Bd x1 32B'))
+    host.pump()
+    assert said == ['TX broadcast, 32 B x1 (robust lead + P1 unproto 100 Bd): sent']
 
 
 def test_a_lowercase_subsquare_still_beacons_with_its_rup_frame():
@@ -357,3 +384,44 @@ def test_locator_free_beacon_carries_the_configured_service_letter():
     host._unproto = lambda payload: payloads.append(payload)
     host._command(['CQFRAME', 'N0CALL-9', '500'])
     assert payloads[0].startswith(b'<1|N0CALL|0H|')
+
+
+def test_text_queued_when_a_link_drops_never_reaches_the_next_caller():
+    from hfmodem.contact import pchat
+
+    def reply(code, data=b'', text=''):
+        return SimpleNamespace(channel=pchat.CHANNEL, code=code, data=data, text=text)
+
+    class Ptc:
+        stream, state, lines, sent = SimpleNamespace(deadline=0), 4, [], []
+
+        def ask(self, text, channel=None):
+            if text != 'G':
+                answer = reply(pchat.OK)
+            elif channel == 255:
+                answer = reply(pchat.MSG, bytes([pchat.CHANNEL + 1]) if self.lines else b'')
+            else:
+                answer = reply(pchat.LINK, text=self.lines.pop(0)) if self.lines else reply(pchat.OK)
+            answer.channel = channel
+            return answer
+
+        def status(self):
+            return SimpleNamespace(state=self.state, unsent=0, unacked=0, link_events=0)
+
+        def exchange(self, packet):
+            self.sent.append(packet)
+            return reply(pchat.OK)
+
+    ptc = Ptc()
+    link = PtcLink(ptc, 'N0CALL')
+    ptc.lines = [f'({pchat.CHANNEL}) CONNECTED to N1AAA via N0CALL']
+    link.poll()
+    link.write(b'for N1AAA ' * 200)
+    link.poll()
+    assert ptc.sent and link.outbox
+    ptc.state = 0
+    link.poll()
+    ptc.sent.clear()
+    ptc.state, ptc.lines = 4, [f'({pchat.CHANNEL}) CONNECTED to N1BBB via N0CALL']
+    link.poll()
+    assert link.connected and not ptc.sent

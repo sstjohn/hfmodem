@@ -20,6 +20,7 @@ import subprocess
 from urllib.parse import quote
 
 from ..winlink.message import Message, MessageError, compose
+from ..winlink.store import remove_abandoned, write_durably
 from .gateway import GatewayError
 
 FOLDERS = ('in', 'out', 'sent', 'archive')
@@ -86,9 +87,8 @@ class PatBackend:
             return
         message = compose(call, record['to'], record['subject'], record['body'], mid=record['mail_id'],
                           date=datetime.fromtimestamp(record['accepted_at'], timezone.utc))
-        temporary = outbox.parent / f'.{name}.tmp'
-        temporary.write_bytes(message.render())
-        os.replace(temporary, outbox / name)
+        remove_abandoned(outbox)
+        write_durably(outbox / name, message.render())
 
     def posted(self, call, mail_id):
         return (self._folder(call, 'sent') / f'{mail_id}.b2f').exists()

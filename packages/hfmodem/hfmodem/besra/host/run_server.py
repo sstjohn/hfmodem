@@ -39,6 +39,15 @@ from ...winlink import CLIENT_SID
 
 log = logging.getLogger(__name__)
 
+#: What a mail run says beside the host's terse Burst lines. No mail moves until
+#: the offer is settled, which looks like a stall to someone watching.
+BURST_SELECTION = {
+    "BURST-SELECTION PROBING": "Waiting to learn whether the gateway has Burst, the faster "
+                               "ARDOP mode. This can take about 20 seconds.",
+    "BURST-SELECTION NOT ANSWERED": "Continuing with standard ARDOP.",
+    "BURST-SELECTION BURST": "The gateway has Burst; mail will use it.",
+}
+
 
 def record_dir() -> Path:
     return Path(os.environ.get("HFMODEM_DATA_DIR") or installed_data()) / "logs" / "onair"
@@ -53,8 +62,10 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--data-port", type=int, default=None,
                     help="data port (default: control-port + 1)")
     ap.add_argument("--bandwidth", type=int, default=500,
-                    choices=(200, 500, 1000, 2000), help="session bandwidth (Hz)")
-    ap.add_argument("--burst", action="store_true", help="enable besra-only burst hooks")
+                    choices=(200, 500, 1000, 2000, 2400),
+                    help="session bandwidth (Hz); 2400 is 2000 with wider Burst")
+    ap.add_argument("--burst", action=argparse.BooleanOptionalAction, default=True,
+                    help="offer and answer ARDOP Burst (default: on)")
     ap.add_argument("--modem", choices=("loopback", "besra"), default="loopback",
                     help="loopback: the dialect face, no waveform. besra: the real "
                          "PHY+ARQ modem + a radioless echo peer.")
@@ -151,8 +162,8 @@ def main() -> int:
         utf8_console()
     ap = parser()
     args = ap.parse_args()
-    if args.burst and not (args.radio or args.modem == "besra"):
-        ap.error("--burst requires --modem besra or a besra radio backend")
+    if args.bandwidth == 2400 and not (args.burst and (args.radio or args.modem == "besra")):
+        ap.error("--bandwidth 2400 requires a besra modem with Burst on")
     from hfmodem.core.recording import resolve_recording
     try:
         selected = resolve_recording(args.recording, no_record=args.no_record, record=args.record,
@@ -324,6 +335,9 @@ def _mail_observer():
             # The session's own connect verdict, relayed verbatim on the host
             # protocol; "FAILED!" is how it says the retry budget is spent.
             print(f"  {text}", flush=True)
+            for selection, meaning in BURST_SELECTION.items():
+                if text.startswith(selection):
+                    print(f"  {meaning}", flush=True)
             if "FAILED" in text:
                 self.no_link.set()
 
@@ -354,7 +368,7 @@ def _run_mail(args, modem) -> int:
                          password=args.mail_password, outbox=outbox,
                          client_sid=config.client_sid(args.mail_sid),
                          **session_options(args))
-    client = MailClient(session, modem.transmit)
+    client = MailClient(session, modem.transmit, modem.purge_buffer)
     obs = _mail_observer()(client)
     modem.set_mycall(args.mycall.upper())
     modem.start(obs)
@@ -438,7 +452,7 @@ def _radio_modem(args, *, descriptor=None):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     modem = BesraModem(bandwidth=args.bandwidth, threaded=True,
-                       burst=getattr(args, "burst", False))
+                       burst=args.burst)
     dial = center_to_dial(args.channel) if args.channel is not None else args.dial
     rig = (Rig.named(args.radio, args.serial, rigctl=args.rigctl,
                      rigctld=args.rigctld, ptt_device=args.ptt_device,
@@ -448,10 +462,9 @@ def _radio_modem(args, *, descriptor=None):
         # Positive identification before arming — keying the wrong radio is the
         # expensive mistake — and a SIGTERM/SIGHUP unkey, since atexit does not
         # run on either and every other unkey here hangs off a `finally`, which
-        # a signal never reaches. A session killed mid-over on 2026-08-04 kept
-        # transmitting until the operator cut power; the ordinary ways an
-        # unattended run is stopped (timeout(1), a supervisor, a dropped
-        # terminal) are exactly the ways that left it keyed.
+        # a signal never reaches. A session killed mid-over without them stays
+        # keyed, and the ordinary ways an unattended run is stopped (timeout(1),
+        # a supervisor, a dropped terminal) are all signals.
         # Through rigctld the daemon is already bound to a specific rig and \dump_caps
         # reports the netrigctl backend, not the model, so identify returns "?" — that
         # is not a mismatch, only an unreadable model, and must not raise a false alarm.

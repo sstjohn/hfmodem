@@ -156,7 +156,7 @@ def test_stale_er_does_not_confirm_new_send_and_reply_retrieval_is_explicit():
     d.tick()
     assert d.session.email.waiting
     d.session.command('/email get')
-    assert 'not implemented' in d.said[-1]
+    assert 'Replies go to the external reply email address' in d.said[-1]
     d.session.command('/stop')
 
 

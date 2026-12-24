@@ -98,8 +98,7 @@ not state, and the two readings give different codes. Read newest-bit-first the
 strings are (0o753, 0o561), the classic optimum K=9 rate-1/2 pair; read
 oldest-bit-first they are the (0o657, 0o435) here, which is that pair reciprocal.
 `ConvCode._taps` indexes the register newest bit first, so this object is the
-SECOND reading -- the printed strings taken as oldest-bit-first -- and saying it
-is the first was a straight contradiction until 2026-09-02.
+SECOND reading -- the printed strings taken as oldest-bit-first.
 
 The choice is settled from outside twice over, which is why it can be stated as a
 choice: `test_p2.py::test_accepted_vector` pins the 144 channel bits an
@@ -164,7 +163,7 @@ own monitor at speed level 4, idle and text fields, two runs each, inside a link
 the monitor was already tracking at speed level 3. It read the level-3 lock in
 every segment of both runs and not one level-4 frame of 128."""
 
-# kept under the old name for callers; now the confirmed decoder patterns
+# the confirmed decoder patterns, by the name callers use
 CANDIDATE_PUNCTURES: dict[str, Puncture] = {
     "3/4-yasuda": PUNCTURE_3_4,
     "8/9-yasuda": PUNCTURE_8_9,

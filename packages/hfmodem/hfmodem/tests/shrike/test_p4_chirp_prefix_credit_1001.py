@@ -366,11 +366,12 @@ def test_turn_recorded_stream_changes_word_only_for_a_new_packet(name):
         words.append(proposal.word)
     # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: only the next
     # distinct packet changes the taking word; its copies retain that word.
+    # A second clean chirp asks up (WS8EOC 12-17 05:26Z 121.612).
     assert words[0] == row['words'][0] == 'X27'
     assert words == {
-        '0930-2206': ['X27'] * 2 + ['V27'] * 14 + ['X27'],
-        '0930-2226': ['X27', 'X27', 'V27', 'X27'],
-        '1001-0952': ['X27', 'X27', 'V27'],
+        '0930-2206': ['X27'] * 2 + ['V27'] * 14 + ['T27'],
+        '0930-2226': ['X27', 'X27', 'T27', 'X27'],
+        '1001-0952': ['X27', 'X27', 'T27'],
     }[name]
     assert sink.payload == bytes.fromhex(row['expected'])
     assert sink.blocks == []

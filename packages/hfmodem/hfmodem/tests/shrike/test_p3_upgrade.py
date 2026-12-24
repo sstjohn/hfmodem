@@ -1058,9 +1058,7 @@ def _grant_arm(path: Path, check) -> None:
         return
 
     # DECLINING IS WHAT TAKES A FLAG, and this is what it buys: the word is
-    # named in the log and the cycle goes on in PACTOR-1. It was the default
-    # until 2026-08-27, which is why every grant this station was ever sent went
-    # unanswered.
+    # named in the log and the cycle goes on in PACTOR-1.
     host, keyed = _granted_station()
     host.p1_act_on_grant = False
     n = len(keyed)

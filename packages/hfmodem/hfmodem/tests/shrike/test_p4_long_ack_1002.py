@@ -179,7 +179,7 @@ def test_refused_chirp_does_not_advance_either_selection_history():
     assert repeat.word == 'X27'
     turn.keyed()
     third = propose_ack(turn, ack_frame(660000, b'third chirp', 0x63, Kind.CHIRP))
-    assert third.word == 'V27'
+    assert third.word == 'T27'
 
 
 def test_keyed_shared_packet_history_across_body_chirp_long_and_normal():
@@ -265,7 +265,8 @@ def test_physical_key_shift_keeps_admitted_family_history_and_repeats(
     turn.keyed(repeat.stream_sample+delta)
     assert turn._register == repeated_word and turn._last_ack[0] == first.ack_identity
     next_packet = propose_ack(turn, ack_frame(480000, b'different packet', 0x62, Kind.CHIRP))
-    assert next_packet.word == ('V27' if repeated_word == 'X27' else 'X27')
+    # The second distinct chirp in a row asks up (WS8EOC 12-17 05:26Z 121.612).
+    assert next_packet.word == ('T27' if kind == Kind.CHIRP else 'V27')
     assert turn._register == repeated_word
     turn.keyed(next_packet.stream_sample+delta)
     assert turn._last_ack[0] == next_packet.ack_identity
@@ -345,13 +346,14 @@ def test_driver_records_shifted_body_and_chirp_keys_using_actual_writer_sample(m
         0, 60000, 0, packet_n=36000, cs_n=12000, d_max_n=4800))
     emitted = tx.p4_probe.emissions[1:]
     # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: the c1 copy
-    # retains V27, then new c2 takes X27.
-    assert [e['word'] for e in emitted] == ['X27', 'V27', 'V27', 'X27']
+    # retains V27; the new c2, a second clean chirp, takes T27 (WS8EOC
+    # 12-17 05:26Z 121.612).
+    assert [e['word'] for e in emitted] == ['X27', 'V27', 'V27', 'T27']
     assert all(e['keyed_at'] == e['audio_start'] == e['proposed_at']+delta for e in emitted)
     assert not [e for e in tx.p4_probe.link_events if e['event'] == 'Refused']
     turn, = machines
-    assert turn._register == 'X27'
-    assert keyed_history[-1][1] == keyed_history[-1][2][1].word == 'X27'
+    assert turn._register == 'T27'
+    assert keyed_history[-1][1] == keyed_history[-1][2][1].word == 'T27'
     assert [sent.stream_sample for sent, _, _ in keyed_history] == [
         e['audio_start'] for e in emitted]
 

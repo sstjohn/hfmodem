@@ -220,11 +220,9 @@ def probe_error_ref(ctx: Ctx) -> Finding:
     this dialect correlates errors by that reference.
 
     The unhonorable command used here is a Connect with its required peer_id
-    missing, which §4 and §10.2 make unambiguous. An earlier version used
-    DISCONNECT while idle and was wrong to: the spec nowhere says that is an
-    error, and treating a redundant disconnect as idempotent is a defensible
-    reading. A probe must test what the document promises, not what the probe
-    author assumed."""
+    missing, which §4 and §10.2 make unambiguous. DISCONNECT while idle would
+    not do: the spec nowhere says that is an error, and treating a redundant
+    disconnect as idempotent is a defensible reading."""
     ctx.arm()
     sub = ctx.client.subscribe(hostapi.ERROR)
     try:

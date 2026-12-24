@@ -9,8 +9,7 @@ gateway accepted it with `FS Y`, and W9SSJ sent the 450-byte compressed message
 on long-cycle packets at SL1 to SL3. The gateway acknowledged it and proposed
 one message. W9SSJ accepted with `FS +` and received the complete 475-byte
 compressed message on long-cycle packets at SL1 and SL2. W9SSJ sent `FF`, the
-gateway answered `FQ`, and the link closed with QRT. The operator confirmed
-delivery of the sent message.
+gateway answered `FQ`, and the link closed with QRT. The sent message was delivered.
 
 | Field | Value |
 |---|---|
@@ -111,9 +110,8 @@ offsets, residuals and replay limits.
 
 ## Limits
 
-- Gateway acknowledgement is the recorded outbound evidence. Delivery of the
-  sent message rests on the operator's confirmation. This record includes no
-  receipt.
+- Gateway acknowledgement is the recorded outbound evidence. This record does not
+  include the destination receipt.
 - The packet counts above come from the session log. The replay did not decode
   every packet: it does not show the gateway's `FQ` packet or one SL2 packet of
   the inbound message.

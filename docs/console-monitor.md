@@ -29,6 +29,9 @@ hfmodem console ardop monitor --peer W6IDS-40m-7061500-500
 hfmodem console stanag4285 monitor --mode 1200L
 hfmodem console mil110 monitor --framing 7E1
 hfmodem console cw monitor --audio-centre 700
+hfmodem console dsc monitor --freq 8412.8
+hfmodem console rsid monitor
+hfmodem console wwv monitor --freq 9998.5
 hfmodem console monitor --list-modes
 ```
 
@@ -67,6 +70,7 @@ it does not tune the radio.
 | `rpr` | Robust Packet AX.25 frames | Both supported levels; CRC-checked frames |
 | `ale` | 2G ALE words, calls and messages | Receive primitives only; no link controller |
 | `selcall` | HF selcall, pages and other supported call types | No automatic acknowledgment |
+| `dsc` | Maritime digital selective calls, distress alerts among them | 1700 Hz centre, or `--audio-centre`; [dials and limits](protocols/bateleur/DSC.md) |
 | `mil110` | MIL-STD-188-110 serial | Rate and interleaver from preamble |
 | `stanag4285` | STANAG 4285 | `--mode 1200L` by default |
 | `stanag4529` | STANAG 4529 | `--mode 600L` by default; optional carrier suffix supported by Bateleur |
@@ -74,9 +78,11 @@ it does not tune the radio.
 | `wbhf` | MIL-STD-188-110C appendix D, 3 kHz | Waveform and interleaver from preamble |
 | `tone39` | 39-tone parallel waveform | `--mode 600/33/A10.8` by default |
 | `tone16` | 16-tone waveform | `--mode 1200` by default |
-| `fsk` | Bateleur binary FSK | `--mode 75W` by default; e.g. `50N`, `75V3D` |
-| `mod110` | 188-110A MOD channel bits | Payload coding remains unknown; output is packed channel bits |
+| `fsk` | Bateleur binary FSK | `--mode 75W` by default; e.g. `50N`, `75V3D`, or `75N85` (default 2000 Hz centre assumed; `75N85/2805` gives another) |
+| `mod110` | 188-110A MOD channel bits | Output is packed channel bits |
 | `cw` | Morse text | `--audio-centre 700` Hz by default |
+| `rsid` | [Reed-Solomon identifiers](rsid.md) that name another mode | Every code, 200 to 4000 Hz |
+| `wwv` | Date and time from WWV and WWVH, then a tick every second | USB, 1.5 kHz below the station; [time signals](clock.md) |
 
 The dedicated `pactor4` receiver recognizes PACTOR-4 chirps and bursts, and
 decodes normal-short frames from SL5 to SL9/10 within 700 Hz either side of
@@ -107,10 +113,9 @@ third-party mail.
 PACTOR-4 recognition is experimental.
 For opt-in unproto subscriptions, application verification labels, repeated
 copies and incomplete messages, see [PACTOR chat monitor](pactor-unproto.md).
-The integrated receive-only path is not yet flown as of December 5, 2026.
 Sabir's passive
-monitor recognizes its existing beacon and control formats. MOD monitoring
-does not claim to decode the unknown payload coding.
+monitor recognizes its beacon and control formats. MOD output is channel bits;
+its payload coding is unknown.
 
 ## Sources, recordings and stopping
 
@@ -120,9 +125,10 @@ card so a console flight cannot contend for that stream. It never changes
 receive gain, sideband, filter or PTT.
 
 By default a live run saves audio segments, `events.jsonl` and provenance
-under the station's configured `[audio] capture_dir`. `--no-record` disables
-audio recording while keeping events and provenance. Ctrl-C stops the source
-and lets the receiver drain; a second Ctrl-C stops waiting. `--minutes N`
+under the station's configured `[audio] capture_dir`. `--no-record`, or
+`--recording off`, disables audio recording while keeping events and provenance;
+`[recording] policy` in the station file sets the default. Ctrl-C stops the
+source and lets the receiver drain; a second Ctrl-C stops waiting. `--minutes N`
 bounds the audio duration. These commands also accept the existing monitor
 sources and recording options:
 
@@ -139,6 +145,27 @@ retuned with `--freq` or a peer; use `--dial HZ` for its frequency label.
 The selected receiver runs directly over the input audio, without the
 multimode tracker or per-track dispatch. Use the original `hfmodem console
 monitor` when you want all available monitor decoders and track discovery.
+
+While a monitor runs in a terminal, a typed line switches its decoders without
+stopping the capture or the recording. The names are `p1`, `p2`, `p3`, `p4`,
+`vara`, `ardop` and `rtty` for `console monitor`. A single-mode monitor uses
+the names of its own decoders, for example `p1` and `robust` for `pchat`.
+
+```text
+p4 only      PACTOR-4 alone
+p3 off       everything else keeps decoding
+vara         switch VARA on or off
+all          every decoder back on
+```
+
+Press Enter to show the current set. The channel line also shows it. A change
+takes effect at the next audio block. A decoder that is switched off reads no
+audio and uses no CPU. The one exception is that PACTOR-1 connect frames and
+PACTOR-3 headers share a search pass. If `p3` stays on, switching off `p1`
+saves only the PACTOR-1 control-signal search. A decoder that comes back on
+reads up to the last 6 seconds first, so it can decode a transmission that has
+already started. Each change and its position in the audio are saved in
+`provenance.json`.
 
 Detections print in on-air order. Each decoder reads the audio in blocks of its
 own length, so a line waits until every decoder has read past its time; on a

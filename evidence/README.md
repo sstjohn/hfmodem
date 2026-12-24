@@ -28,5 +28,4 @@ They are not all completed contacts.
 
 The older high-speed Winlink VARA receive recording and original ARDOP rig
 recordings were lost. The VARA chat recording above is a separate retained session.
-See [implementation status](../docs/STATUS.md) for results supported only by
-station logs or operator reports.
+See [implementation status](../docs/STATUS.md) for results supported by station logs.

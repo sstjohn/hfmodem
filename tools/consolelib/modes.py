@@ -186,9 +186,6 @@ class Mode:
     launcher: str                               # the verb tools/onair.sh takes
     entry: Sequence[str]                        # what that verb's python imports; the
                                                 # residency probe imports these and no more
-    roster: Path                                # peers.json: channels, spacing, gain points
-    arms: Path                                  # flown arms; it never moves once one is in it
-    lock: Path                                  # the arm lock, shared with anything else flying
     bands: Sequence[int]
     levels: Mapping[str, dict]
     phases: Sequence[str]                       # the level keys that ask the rig for watts
@@ -210,7 +207,10 @@ class Mode:
     records: Callable | None = None             # (mode) -> its arm records, in CORE's spelling
     readout: Callable | None = None             # (mode, record, text) -> Readout
     ladder: Sequence[str] = ()                  # the report's rungs, lowest first; see `rungs`
-    refresh: Callable | None = None             # (mode) -> what moved, rewriting the roster live
+    # `resolve` names these when a command runs, never when a module loads.
+    roster: Path | None = None                  # peers.json: channels, spacing, gain points
+    arms: Path | None = None                    # flown arms; it never moves once one is in it
+    lock: Path | None = None                    # the arm lock, shared with anything else flying
 
 
 def arms_at(mode, args, peer):
@@ -245,12 +245,12 @@ def resolve(name):
         raise ValueError(f'Unknown mode {name!r}; this console flies {", ".join(KNOWN)}.')
     profile = import_module(f'{__package__}.{name}').PROFILE
     if profile is None:
-        raise ValueError(f'{name} is not yet adapted to this console. Its session still '
-                         f'lives in working/{name}-level-air-0915/; consolelib/{name}.py '
+        raise ValueError(f'{name} has no console profile. Its session tools '
+                         f'are in working/{name}-level-air-0915/; consolelib/{name}.py '
                          'names which of its functions map to which substrate piece.')
-    from .operator import mode_root
+    from .operator import mode_root, roster_file
     root = mode_root(name)
-    return replace(profile, roster=root / "peers.json", arms=root / "arms", lock=root / "arm.lock")
+    return replace(profile, roster=roster_file(name), arms=root / "arms", lock=root / "arm.lock")
 
 
 def holder(name):
@@ -259,7 +259,7 @@ def holder(name):
 
 
 def level_for(mode, name):
-    """A preset, checked against what the operator authorised this mode to ask for."""
+    """A preset, checked against the most power this mode may ask for."""
     if name not in mode.levels:
         raise ValueError(f'Unknown level {name!r}; presets are {", ".join(mode.levels)}.')
     level = mode.levels[name]
@@ -267,7 +267,7 @@ def level_for(mode, name):
         watts = level[phase]
         if watts is not None and watts > mode.authorised_watts:
             raise ValueError(f'Preset {name} asks {watts:g} W on {phase[:2].upper()}; '
-                             f'the operator authorised {mode.authorised_watts:g} W.')
+                             f'the limit for this mode is {mode.authorised_watts:g} W.')
     return dict(level, name=name)
 
 

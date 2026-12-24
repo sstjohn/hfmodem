@@ -33,6 +33,7 @@ Software, standards and publications this project relied on, referred to, or sha
 - P. LaRue (AI7YN), *ardopcf* (software), 2024. <https://github.com/pflarue/ardop>
 - Tom (M0LTE), *M0LTE.Ardop* (software), v0.6.0. <https://github.com/M0LTE/M0LTE.Ardop>
 - R. Muething (KN6KB), *Amateur Radio Digital Open Protocol (ARDOP) Specification*, revision 0.3.1, Winlink, 2015. <https://www.winlink.org/sites/default/files/downloads/_ardop_specification.pdf>
+- P. Sherrod (W4PHS), *ARDOP Burst Mode Technical Description*, Winlink, 13 December 2026.
 - R. Muething (KN6KB) and J. Wiseman (G8BPQ), *Host Interface Spec for the ARDOP Protocol*, revision 0.2, Winlink, 2017. <https://winlink.org/sites/default/files/downloads/ardop_tnc_host_mode_interface_spec.pdf>
 - S. Rockliff, *Reed-Solomon coder/decoder* (source code, `rrs.c`), 1991; as carried in ardopcf `lib/rockliff`. <https://github.com/pflarue/ardop/tree/master/lib/rockliff>
 
@@ -65,6 +66,7 @@ Software, standards and publications this project relied on, referred to, or sha
 - NumPy Developers, *NumPy* (software), 2.5.4. <https://numpy.org/>
 - PortAudio community, *PortAudio* (software), v19.7.0. <https://www.portaudio.com/>
 - Python Cryptographic Authority, *cryptography* (software), 50.0.2. <https://github.com/pyca/cryptography>
+- D. Rowe (VK5DGR) et al., *Codec 2* (software), 2026, which publishes the H_256_512_4 code. <https://github.com/drowe67/codec2>
 - SciPy Developers, *SciPy* (software), 1.18.1. <https://scipy.org/>
 - J. Seamons (ZL4VO/KF6VO), *KiwiSDR* (software), 2024. <https://github.com/jks-prv/Beagle_SDR_GPS>
 - J. Seamons (ZL4VO/KF6VO), *kiwiclient* (software), 2026. <https://github.com/jks-prv/kiwiclient>
@@ -230,6 +232,7 @@ Publications on estimating coding, interleaving, scrambling and generator parame
 - V. Le Nir, T. van Waterschoot, M. Moonen and J. Duplicy, "Blind CP-OFDM and ZP-OFDM parameter estimation in frequency selective channels", *EURASIP Journal on Wireless Communications and Networking* 2009, article 315765. doi:[10.1155/2009/315765](https://doi.org/10.1155/2009/315765)
 - H. Li, Y. Bar-Ness, A. Abdi, O. S. Somekh and W. Su, "OFDM modulation classification and parameters extraction", *1st International Conference on Cognitive Radio Oriented Wireless Networks and Communications*, 2006, pp. 1–6. doi:[10.1109/CROWNCOM.2006.363474](https://doi.org/10.1109/CROWNCOM.2006.363474)
 - S. Lin, D. J. Costello Jr. and M. J. Miller, "Automatic-repeat-request error-control schemes", *IEEE Communications Magazine* 22(12), 1984. doi:[10.1109/MCOM.1984.1091865](https://doi.org/10.1109/MCOM.1984.1091865)
+- P. Lindecker (F6CTE), "Technical aspects of RS ID and Call ID and use", *Proceedings of the 29th ARRL and TAPR Digital Communications Conference*, 2010. <https://tapr.org/wp-content/uploads/DCC2010-RS-ID-Call-ID-F6CTE.pdf>
 - K. V. Mardia and P. E. Jupp, *Directional Statistics*, Wiley, 2000. ISBN 978-0-471-95333-3. doi:[10.1002/9780470316979](https://doi.org/10.1002/9780470316979)
 - E. Modiano, "An adaptive algorithm for optimizing the packet size used in wireless ARQ protocols", *Wireless Networks* 5(4), 279–286, 1999. doi:[10.1023/A:1019111430288](https://doi.org/10.1023/A:1019111430288)
 - M. L. Moher and J. H. Lodge, "TCMP—a modulation and coding strategy for Rician fading channels", *IEEE Journal on Selected Areas in Communications* 7(9), 1347–1355, 1989. doi:[10.1109/49.44580](https://doi.org/10.1109/49.44580)

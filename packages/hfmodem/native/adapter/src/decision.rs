@@ -15,8 +15,10 @@ use super::receive::RxOwnedBuffer;
 
 static IDS: AtomicU64 = AtomicU64::new(1);
 fn id() -> PyResult<u64> {
-    IDS.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
-        .map_err(|_| invalid("identity overflow"))
+    match IDS.fetch_add(1, Ordering::Relaxed) {
+        u64::MAX => Err(invalid("identity overflow")),
+        id => Ok(id),
+    }
 }
 fn invalid(message: &str) -> PyErr {
     PyValueError::new_err(message.to_owned())

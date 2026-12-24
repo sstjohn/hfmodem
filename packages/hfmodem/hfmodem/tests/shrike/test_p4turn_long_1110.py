@@ -5,9 +5,8 @@ from dataclasses import replace
 
 import pytest
 
-from hfmodem.shrike import p4frame
 from hfmodem.shrike.p4turn import Kind, State, LONG_LADDERS, announcing, rung_below
-from hfmodem.tests.shrike.test_p4turn import machine, word, body, propose_ack, FS
+from hfmodem.tests.shrike.test_p4turn import machine, word, body, FS
 
 
 # The first long of a turn carries the counter its ladder's last short names:
@@ -162,48 +161,27 @@ def test_u27_and_accepting_word_chain(policy):
     assert m._heard == ('U27' if policy == 'ack' else 'X27')
 
 
-def test_an_unanswered_long_steps_down_to_chirps_and_retains_its_source_at_the_floor():
+def test_an_unanswered_long_keeps_its_form_and_retains_its_source_at_the_bound():
     m, a = caller(b'final')
     sl3 = ladder(m)
     a.on_host_data(b'later')
-    counter = sl3.status & 3
 
     def silent():
         m.silence(m.last.stream_sample + round(3.7*FS))
         return m._next
 
-    p = silent()
-    assert (p.level, p.payload, p.status, p.final, p.repeat) == (3, b'final', sl3.status, True, True)
-    m.keyed()
-    # Class B, FAILDOWN, rows 7/11,
-    # k0029: three per form is policy; later source cannot join this cut.
-    p = silent()
-    assert (p.level, p.payload, p.status, p.final, p.repeat) == (3, b'final', sl3.status, True, True)
-    m.keyed()
-    # Class B / CUTCOUNT: camp k0029's unchanged long cut keeps 0x42.
-    # This full five-byte cut also fits the chirp (row 23's 0x4x final
-    # chirps); later queued source cannot reclassify an already keyed offer.
-    for repeat in (False, True, True):
+    # Rows 7/34: with no Z27 the long goes again in its form; later source
+    # cannot join this cut. Thirty copies bound the patience (no stock count).
+    for _ in range(30):
         p = silent()
-        assert (p.kind, p.level, p.payload, p.status, p.repeat) == (
-            Kind.LONG, 2, b'final', 0x40 | counter, repeat)
-        m.keyed()
-    # Rows 7/34: thirty is the floor bound; neither
-    # D's twelve nor k0029 establishes an exhaustion count.
-    for count in range(30):
-        p = silent()
-        assert (p.kind, p.status, p.payload, p.repeat) == (
-            Kind.CHIRP, 0x40 | counter, b'final', count > 0)
+        assert (p.kind, p.level, p.payload, p.status, p.final, p.repeat) == (
+            Kind.LONG, 3, b'final', sl3.status, True, True)
         assert m.close_context is None
         m.keyed()
-    # Class B, QUIET / rows 7/34: the former
-    # budget-only close had no stock tape. Link loss needs the driver's
-    # no-decode limit; this cut and later source remain separately owned.
-    assert (silent().state, m._next.kind, m._next.status, m._next.payload) == (
-        State.ISS_DATA, Kind.CHIRP, 0x40 | counter, b'final')
+    # QUIET / rows 7/34: link loss needs the driver's no-decode limit.
+    assert (silent().state, m._next.kind, m._next.level) == (State.ISS_DATA, Kind.LONG, 3)
     assert m.exhausted_hold is not None and m.close_context is None
     assert m.outbox.inflight == b'final' and bytes(a._outbuf) == b'later'
-    assert a._buffer_raw == 10
     assert not [e for e in m._emissions.values() if e.kind == Kind.SHORT and e.value >= 48
                 and e.stream_sample > sl3.stream_sample]
 
@@ -233,96 +211,6 @@ def test_refusals_take_the_bytes_down_a_form_at_a_time_without_a_close():
     assert m.close_context is None
     assert [e['verdict'] for e in m.link_events
             if e['event'] == 'IssAck' and e['word'] == 'Z27'] == ['repeat', 'refused']*2
-
-
-def peer_answers(peer):
-    def answer(packet, *, unread=False):
-        reg = body(packet.stream_sample)
-        if packet.kind == Kind.SHORT:
-            obs = replace(reg.observation, kind=Kind.SHORT, frame=None, value=packet.value)
-        else:
-            frame = None if unread else p4frame.decode_field(p4frame.encode_field(
-                packet.payload, p4frame.Status.from_byte(packet.status)),
-                data_bytes=len(packet.payload))
-            obs = replace(reg.observation, kind=Kind.LONG, frame=frame,
-                          speedlevel=str(packet.level))
-        word = propose_ack(peer, replace(reg, observation=obs)).word
-        peer.keyed()
-        return word
-    return answer
-
-
-@pytest.mark.parametrize('policy', ['repeat', 'ack'])
-@pytest.mark.parametrize('reception', ['ack', 'unread', 'lost-ack'])
-def test_c3_stepped_down_unanswered_keeps_its_ack_phase(policy, reception):
-    """A long nobody answers goes again in the form below at its own counter
-    (camp seg-0029 929.369). The tape has no answer to it; our own receiver
-    answers it with the word it did not key last. One whose ack was lost is
-    cut again over bytes the receiver holds, and each byte is still delivered
-    once."""
-    m, a = caller(b'B'*69 + b'C'*69, iss_u27=policy)
-    peer = machine(role='irs')[0]
-    peer_answer = peer_answers(peer)
-    received = lambda: (peer.adapter.result.new_source_bytes,
-                        peer.adapter.result.replayed_source_bytes)
-    first = ladder(m)
-    assert peer_answer(first) == 'X27'
-    reply(m, 'X27')
-    packet = m.keyed()
-    assert packet.status & 3 == 3
-    if reception == 'lost-ack':
-        # Class B, row 39 (af297043e): the second distinct clean SL3 long
-        # in this form asks up with T27.
-        assert peer_answer(packet) == 'T27' and received() == (69, 0)
-    # Class B, FAILDOWN, row 11/k0029:
-    # the old two-copy timer had no stock count; retain two repeat copies.
-    for _ in range(2):
-        previous = m.last
-        # Rule 1: 3.700 + the 74-ms lead is past this slot's deadline.
-        m.silence(m._own_slot() - m.lead)
-        assert m.keyed() == replace(packet, stream_sample=previous.stream_sample + round(3.75*FS),
-                                   repeat=True, retry_of=previous.stream_sample)
-    m.silence(m._own_slot() - m.lead)
-    recut = m.keyed()
-    assert (recut.kind, recut.level, recut.status & 3, recut.payload, recut.repeat) == (
-        Kind.LONG, 2, 3, packet.payload[:40], False)
-    assert bytes(a._outbuf) == packet.payload[40:]
-    assert m._heard == 'X27'
-    if reception != 'ack':
-        # The receiver keys the word we heard last, so the recut goes again.
-        assert peer_answer(recut, unread=reception == 'unread') == 'X27'
-        reply(m, 'X27')
-        assert m.outbox.inflight == recut.payload and m._next.repeat
-        recut = m.keyed()
-    if reception == 'lost-ack':
-        # Class B, row 35b / WS8EOC-80 12-17 14:14:47Z (5924ce251) and
-        # FAILDOWN (41930659e): copies of the re-cut we already took keep
-        # X27, the word this sender last heard, so after three copies it
-        # cuts the bytes down to chirps; each byte is still delivered once.
-        sent = []
-        while True:
-            word = peer_answer(recut)
-            sent.append((recut.kind, recut.status, len(recut.payload), word, received()[0]))
-            reply(m, word)
-            if not (m.outbox.inflight or a._outbuf or a._buffer_raw):
-                break
-            recut = m.keyed()
-        assert sent == [
-            (Kind.LONG, 3, 40, 'X27', 0), (Kind.LONG, 3, 40, 'X27', 0),
-            (Kind.CHIRP, 0x03, 22, 'V27', 0), (Kind.CHIRP, 0x60, 22, 'X27', 0),
-            (Kind.CHIRP, 0x61, 22, 'V27', 0), (Kind.CHIRP, 0x42, 3, 'X27', 0)]
-        assert a.tx_acked_bytes == 138
-        return
-    assert peer_answer(recut) == 'V27'
-    assert received() == (40, 0)
-    reply(m, 'V27')
-    assert m._heard == 'V27' and a._buffer_raw == 29
-    last = m.keyed()
-    assert (last.level, last.status, last.payload) == (2, 0x40, packet.payload[40:])
-    # Class B, row 39 (af297043e): the re-cut and this packet are two
-    # distinct clean SL2 longs in one form, so the second asks up.
-    assert peer_answer(last) == 'T27'
-    assert received() == (29, 0)
 
 
 @pytest.mark.parametrize('answer', ['X27', 'T27'])

@@ -4,12 +4,13 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import time
 
 import numpy as np
 
-from . import compress, p1rx, pactor1, rup, spec
+from . import compress, p1rx, pactor1, pchat_lead, rup, spec
 
 
 @dataclass(frozen=True)
@@ -273,10 +274,33 @@ def seconds(data: bytes, baud: int = 100, copies: int = COPIES) -> float:
     return ((bursts - 1) * round(PERIOD_S * pactor1.FS) + round(spec.P1_PACKET_S * pactor1.FS)) / pactor1.FS
 
 
+@dataclass(frozen=True)
+class Lead:
+    """The robust transmission a PACTOR chat envelope is keyed behind, `rup.GAP_S` ahead of it."""
+    name: str
+    raw: bytes
+    seconds: float
+    waveform: Callable[[bytes, int], np.ndarray]
+    #: Copies of each P1 field behind it: a message's P1 copy goes once, as every recorded one did.
+    copies: int
+
+    def audio(self, fs: int) -> np.ndarray:
+        return self.waveform(self.raw, fs)
+
+
+def lead(data: bytes) -> Lead | None:
+    """A beacon envelope's RUP beacon, or a message's or broadcast's robust lead."""
+    if (raw := rup.beacon_frame(data)) is not None:
+        return Lead('RUP', raw, rup.SECONDS, rup.waveform, COPIES)
+    if (raw := pchat_lead.message_frame(data)) is not None:
+        return Lead('robust lead', raw, pchat_lead.form_of(raw).seconds, pchat_lead.waveform, 1)
+    return None
+
+
 def keyed_seconds(data: bytes, baud: int = 100, copies: int = COPIES) -> float:
-    """How long the job keys: `signal`, behind its RUP beacon and gap when it is a beacon envelope."""
-    lead = rup.SECONDS + rup.GAP_S if rup.beacon_frame(data) else 0
-    return lead + seconds(data, baud, copies)
+    """How long the job keys: `signal`, behind its lead and gap when it has one."""
+    ahead = lead(data)
+    return (ahead.seconds + rup.GAP_S if ahead else 0) + seconds(data, baud, copies)
 
 
 def signal(data: bytes, baud: int = 100, copies: int = COPIES, *, amp: float = .11) -> np.ndarray:
@@ -295,7 +319,7 @@ def signal(data: bytes, baud: int = 100, copies: int = COPIES, *, amp: float = .
 @dataclass
 class Job:
     """Host bytes from `U` until the host ends the job; keyed whole once it does,
-    behind its RUP beacon when it is a PACTOR chat beacon envelope."""
+    behind its lead when it is a PACTOR chat beacon, message or broadcast."""
     baud: int
     copies: int
     max_seconds: float | None = None

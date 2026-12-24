@@ -15,7 +15,7 @@ from hfmodem.shrike.p4observation import Kind, Observation, Registered, Register
 from hfmodem.shrike.p4receiver import Emission, Expect, P4Receiver, Role
 from hfmodem.shrike.p4turn import Proposal, State
 from hfmodem.tests.shrike.test_p4_link_0927 import Stream, Tx
-from hfmodem.tests.shrike.test_p4turn import body, machine
+from hfmodem.tests.shrike.test_p4turn import body, machine, word
 from hfmodem.tests.float_reference import assert_references, fingerprint, assert_fingerprint
 from hfmodem.tests.shrike.r2_replay import (
     BoundaryError, ByteLedger, Clocks, FIXTURES, FS, KeyOutcomes,
@@ -235,7 +235,7 @@ def test_r2_canonical_preserves_live_control_run_provenance():
     run = ControlRun((word('V27', FS-1000), word('V27', FS+59000)),
                      PeerPhase(0, Kind.LONG, 180000, 7, (Kind.LONG, 0, 0x40, b'')),
                      PeerWatch(0, 180000, 0., 8, attempts=1, last_attempt=FS),
-                     FS, 3.75, FS+960000, 3, 7)
+                     FS, 3.75, FS+960000, 3, 7, State.IRS_BREAKIN)
     row = canonical(replace(plain, control_run=run))['control_run']
     assert [r['observation']['stream_sample'] for r in row['words']] == [FS-1000, FS+59000]
     assert row['phase'] == dict(onset=0, kind='long', cycle=180000, generation=7,
@@ -451,6 +451,8 @@ def test_r2_data_exhaustion_branches(kind, state, path, monkeypatch):
     turn.silence(turn._next.stream_sample-turn.lead)
     assert turn._next.status == 0x20
     close = turn.keyed()
+    # Row 49: X27 takes the close body before v37.
+    turn.observe(word('X27', close.stream_sample+round(.925*FS), responds_to=close.stream_sample))
     turn.silence(close.stream_sample+FS)
     assert turn._next.value == 37
     for _ in range(3):
@@ -516,6 +518,18 @@ def test_r2_data_exhaustion_continuations(branch):
     close = turn.keyed()
     rx.note_emission(Emission(close.kind, Role.ISS, close.stream_sample, .798))
     assert turn.state == State.ISS_CLOSE
+    if branch == 'held-v27':
+        # Rows 48/49, 2028: V27 held to the close body takes nothing; the
+        # body goes again, never v37, until the close deadline.
+        turn.observe(word('V27', close.stream_sample+round(.925*FS),
+                          responds_to=close.stream_sample))
+        turn.silence(close.stream_sample+FS)
+        assert (turn._next.kind, turn._next.status) == (Kind.BODY, 0x20)
+        turn.decide(ctx.end)
+        assert turn.state == State.DOWN and turn.reason == 'close deadline'
+        ledger.check()
+        return
+    turn.observe(word('X27', close.stream_sample+round(.925*FS), responds_to=close.stream_sample))
     turn.silence(close.stream_sample+FS)
     short = turn.keyed()
     rx.note_emission(Emission(short.kind, Role.ISS, short.stream_sample, .758))
@@ -526,10 +540,6 @@ def test_r2_data_exhaustion_continuations(branch):
     assert any(r.responds_to == short.stream_sample for r in regs)
     if branch == 'terminal-ack':
         assert turn.state == State.DOWN and turn.reason == 'close acknowledged'
-    elif branch == 'held-v27':
-        assert turn.state == State.ISS_CLOSE and turn.reason != 'close acknowledged'
-        turn.decide(ctx.end)
-        assert turn.state == State.DOWN and turn.reason == 'close deadline'
     else:
         _close_audio(turn, rx, q, p4robusttx.robust_word('Y27'),
                      ready=.810+(ctx.last_request-q)/FS)
@@ -580,11 +590,10 @@ def test_r2_data_exhaustion_preserves_other_budgets(state, ladder):
         turn.keyed()
     turn._repeat()
     if state == State.ISS_DATA_ACK:
-        # No stock sender closes on a form nobody answers: N9VC went down a
-        # form at a time to chirps, no short between (camp seg-0029
-        # 921.869-944.400).
-        assert (turn._next.kind, turn._next.level) == (Kind.LONG, 2) and turn.close_context is None
-        assert turn.outbox.inflight == b'pending'
+        # Rows 7/34: a long nobody answers goes again in its form, and its
+        # spent budget holds it there; Z27 alone lowers it (row 11).
+        assert (turn._next.kind, turn._next.level) == (Kind.LONG, 3) and turn.close_context is None
+        assert turn.exhausted_hold is not None and turn.outbox.inflight == b'pending'
     elif state == State.ISS_LADDER:
         assert turn._next.kind == Kind.CHIRP and turn.close_context is None
     elif state == State.ISS_GRANT and ladder != 'none':
@@ -888,7 +897,7 @@ def test_r2_close_grant_handshake_deferred(delay):
     if delay == 'late':
         records = _close_audio(turn, rx, q, p4robusttx.robust_word('Y27'))
         q = records[0].observation.stream_sample
-        late = q+round(.912*FS)-turn.lead+1
+        late = q+round(.912*FS)-turn.lead+FS//1000+1
         assert turn.decide(late) is None
     else:
         wave = p4breakintx.changeover_packet(b'', 0x40).copy()
@@ -952,7 +961,9 @@ def _breakin_prefix():
     # The long read behind our X27 draws V27 where the tape keyed X27; from here
     # the tape answers that day's word, and only its peer raster is followed.
     assert ack.word == 'V27'
-    assert abs(ack.stream_sample - actual_ack['audio_start']) <= 1
+    # Rule 1: 3.400 s after the onset of the copy it answers. The tape's own
+    # key, from its raster, was 6 samples ahead.
+    assert ack.stream_sample == peer + round(3.400*FS)
     turn.keyed(actual_ack['audio_start'])
     tape.register_recorded(receiver, Emission(Kind.WORD, Role.IRS,
         actual_ack['audio_start'], (actual_ack['audio_end']-actual_ack['audio_start'])/FS),
@@ -1178,7 +1189,8 @@ def test_r2_p3_offset_inputs_are_exact_and_decodable(n):
     got = p3acquire.changeover(audio, offsets=p3acquire.CONTROL_OFFSETS_HZ)
     assert got is not None
     assert got.event.packet == (1, 0x20, b'RMS', True)
-    assert -10 < got.offset_hz < -9
+    # Read against the stock narrow pulse (monitor 12-18 16:17Z).
+    assert -9.5 < got.offset_hz < -8.5
     assert origin == manifest()['fixtures']['1001-0215']['held_windows'][str(n)]['origin']
 
 
@@ -1663,8 +1675,11 @@ def test_r2_passive_elapsed_budget():
     assert fallback is not None and fallback.stream_sample == k8
     assert fallback.value == 7 and fallback.header == 'B'
     turn.keyed()
-    turn.decide(9*round(1.25*FS))
-    assert turn.state == State.DOWN and turn.reason == 'passive train expired'
+    # Rows 34/46: the spent train closes nothing; the rung goes on in its slots.
+    k9 = 9*round(1.25*FS)
+    turn.silence(k9-turn.lead)
+    assert not turn._train_active and turn.state == State.ISS_LADDER
+    assert turn._next.stream_sample == k9 and turn.close_context is None
 
 
 def test_r2_train_lease_gaps_generation_and_enrichment():
@@ -1814,32 +1829,22 @@ def test_r2_recorded_greeting_body_keeps_replacement_authority():
 
 
 def test_r2_passive_data_distinct_keyed_refusals():
+    # Row 16, B1 22:35.217-22:38.047: Z27 to the body announces the form below
+    # with v53, so no passive body train is left to wait on.
     turn, arq = machine(data='body', train_policy='passive')
     arq.on_host_data(b'initial mail')
     turn._begin_data_turn(0)
-    first = turn.keyed()
+    turn.keyed()
     rx = P4Receiver(FS, admitted=True)
     rx.note_emission(Emission(Kind.BODY, Role.ISS, 0, .8, train=True))
     at = round(.935*FS)
     _r2_word(rx, turn, 'Z27', at)
-    assert turn._train_active and len(turn._data_refusals) == 1
+    short = turn._next
+    assert (short.kind, short.value) == (Kind.SHORT, 53) and not turn._train_active
     _r2_word(rx, turn, 'Z27', at+round(1.25*FS))
-    assert len(turn._data_refusals) == 1
-    k8 = 8*round(1.25*FS)
-    turn.silence(k8-turn.lead)
-    fallback = turn.decide(k8-turn.lead)
-    assert fallback.status == first.status and fallback.payload == first.payload
-    turn.keyed()
-    rx.note_emission(Emission(Kind.BODY, Role.ISS, k8, .8,
-                              train=True, train_root=0))
-    _r2_word(rx, turn, 'Z27', k8+at)
-    # Class B, rows 7/11/34/46 / WS8EOC-80 12-16 05:24Z: distinct
-    # keyed refusals retain the source; no stock tape supports two-Z27 close
-    # or this passive BODY-only schedule as a stock continuation.
-    assert len(turn._data_refusals) == 2 and turn._next is None
-    assert turn.state == State.ISS_DATA and turn.close_context is None
-    assert turn.outbox.inflight == first.payload == b'initial mail'
-    assert arq._buffer_raw == len(first.payload) and bytes(arq._outbuf) == b''
+    assert turn._next.value == 53
+    assert turn.outbox.inflight == b'' and bytes(arq._outbuf) == b'initial mail'
+    assert turn.close_context is None and arq.tx_acked_bytes == 0
 
 
 def test_r2_passive_wall_jump_exhausts_without_credit():
@@ -1852,15 +1857,12 @@ def test_r2_passive_wall_jump_exhausts_without_credit():
     rx = P4Receiver(FS, admitted=True)
     rx.note_emission(Emission(Kind.BODY, Role.ISS, 0, .8, train=True))
     _r2_word(rx, turn, 'Z27', round(.935*FS))
-    assert turn._train_active
     wall[0] = 12.
     turn.decide(2*FS)
-    # Class B / rows 34/46, K4MSU 15:35Z: the recent Z27 forbids the
-    # old untaped timeout close; the pending loan stays owed without credit.
-    assert turn._next.payload == b'pending' and turn._next.repeat
+    # Row 16 announced the form below; no wall budget closes the link or
+    # credits what it holds (rows 34/46, K4MSU 15:35Z).
+    assert (turn._next.kind, turn._next.value) == (Kind.SHORT, 53)
     assert turn.close_context is None and arq.tx_acked_bytes == 0
-    turn._exhaust_data(turn.next_raster(22*FS))
-    assert turn._next is not None and turn._next.state == State.ISS_CLOSE
     assert bytes(arq._outbuf) == b'pending'
 
 
@@ -1887,15 +1889,12 @@ def test_r2_retained_x27_after_passive_expiry_cannot_commit(expiry):
     else:
         observed_at = 9*round(1.25*FS)
     turn.observe(ack, now=observed_at)
-    # Class B / rule 3, rows 34/46: the expired train cannot take source,
-    # while its recent peer still forbids the old untaped immediate close.
-    assert turn.outbox.inflight == b'pending mail' and arq.tx_acked_bytes == 0
-    assert turn._next.payload == b'pending mail' and turn._next.repeat
-    assert turn.close_context is None
-    turn._exhaust_data(turn.next_raster(ack_at+21*FS))
-    assert turn.outbox.inflight == b''
+    # Row 16: the refused body went back behind v53, and its late X27 takes
+    # none of it.
+    assert turn.outbox.inflight == b'' and arq.tx_acked_bytes == 0
     assert bytes(arq._outbuf) == b'pending mail'
-    assert turn._next is not None and turn._next.state == State.ISS_CLOSE
+    assert (turn._next.kind, turn._next.value) == (Kind.SHORT, 53)
+    assert turn.close_context is None
 
 
 def test_r2_complete_r8_x27_cannot_take_the_body_after_z27_descent():
@@ -1940,8 +1939,10 @@ def test_r2_passive_fallback_is_one_elapsed_opportunity(case):
         else:
             turn.keyed()
             assert turn._train_fallback_keyed
-    turn.decide(9*cycle-turn.lead)
-    assert turn.state == State.DOWN and turn.reason == 'passive train expired'
+    # Rows 34/46: the spent train closes nothing; the rung goes on in its slots.
+    turn.silence(9*cycle-turn.lead)
+    assert not turn._train_active and turn.state == State.ISS_LADDER
+    assert turn._next.stream_sample == 9*cycle and turn.close_context is None
 
 
 @pytest.mark.parametrize('word_yield,later', [(True, False), (False, True)])

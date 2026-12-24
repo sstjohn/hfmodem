@@ -9,6 +9,14 @@ build/
 .ruff_cache/
 .DS_Store
 
+# Native kernels and generated tables, left beside the source by an in-place build.
+/packages/hfmodem/native/**/target/
+/packages/hfmodem/hfmodem/core/_dsp*
+/packages/hfmodem/hfmodem/shrike/_p4long_native.*
+/packages/hfmodem/hfmodem/kestrel/banks/_tablefit_native.*
+/packages/hfmodem/hfmodem/shrike/assets/c2-*.table.z
+/packages/hfmodem/hfmodem/shrike/assets/c2-*.partial
+
 # On-air session products. shrike's --outdir defaults to captures/onair and
 # ota's to captures/ota; delivered mail lands in logs/mail. Recordings are
 # evidence — keep them somewhere deliberate, not in the checkout.

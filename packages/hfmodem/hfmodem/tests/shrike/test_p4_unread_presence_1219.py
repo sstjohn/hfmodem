@@ -10,7 +10,6 @@ gateway keyed c2 on every cycle from 137.258 s, unread until 193.507 s.
 from dataclasses import replace
 
 import numpy as np
-import pytest
 
 from hfmodem.shrike import p4oracle, p4receiver, p4robustlongtx
 from hfmodem.shrike.p4observation import Kind

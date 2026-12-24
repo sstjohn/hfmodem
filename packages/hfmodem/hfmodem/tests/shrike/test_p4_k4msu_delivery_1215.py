@@ -107,11 +107,11 @@ def test_k0053_full_gateway_source_is_delivered_once_in_the_flown_turns():
 def test_k0053_outbound_mid_is_a_complete_checksummed_message_taken_once():
     # Rows 13/14 and rule 7 / K4MSU 00:53Z, MID 3V19AQUPFF1J:
     # the 492-byte wire message is distinct from the peer's 331-byte text.
-    turn, queue, keys, wire = flight.replay.__wrapped__()
-    assert flight.taken(keys, flight.replies()) == wire
+    turn, queue, keys, wire, answers = flight.replay.__wrapped__()
+    assert flight.taken(keys, answers) == wire
     assert queue.tx_acked_bytes == len(wire) == 492
-    words = [Word(row['onset_sample'], obs.word, row['responds_to'])
-             for row, obs in flight.replies()]
+    words = [Word(obs.stream_sample, obs.word, row['responds_to'])
+             for row, obs in answers]
     check(source=wire, emissions=[Packet.proposal(p) for p in keys.values()],
           words=words, peer_packets=[], delivered=b'', name='k0053-full-message')
     raw = compress.Supervisor().feed(wire)

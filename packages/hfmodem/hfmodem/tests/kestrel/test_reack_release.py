@@ -68,8 +68,7 @@ def test_an_unasked_release_ends_it_with_nothing_asked():
 
 
 def test_with_a_queue_the_first_rung_is_the_ask():
-    """Until 2026-09-29 the first rung was the control burst again and the ask
-    came second. A caller never re-keys the control burst here: it asks at
+    """A caller never re-keys the control burst here: it asks at
     the callee's first idle, 0.08-0.14 s behind it."""
     hs, io = _awaiting_release()
     hs.on_rx_audio(idle())
@@ -80,7 +79,7 @@ def test_with_a_queue_the_first_rung_is_the_ask():
 
 
 def test_every_idle_draws_the_ask_past_the_turn_budget():
-    """This pinned the asks to ``_TURN_MAX_ASK`` until 2026-09-29. The
+    """The asks are not bounded by ``_TURN_MAX_ASK``. The
     caller asked twelve times in a row with no cap; a peer
     that stops keying is still closed by the give-up budget
     [see _MAX_WITHOUT_PROGRESS]."""

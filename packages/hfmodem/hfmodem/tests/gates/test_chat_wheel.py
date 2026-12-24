@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tomllib
 import zipfile
 
@@ -79,6 +80,8 @@ def test_installed_chat_wheel_without_textual(tmp_path):
     # interpreter need not have.
     env.pop('HFMODEM_NATIVE', None)
     env['HFMODEM_PURE'] = '1'
+    # The build validates its C2 tables with numpy, which the base interpreter need not have.
+    env['PYTHONPATH'] = os.pathsep.join(filter(None, [env.get('PYTHONPATH'), sysconfig.get_paths()['purelib']]))
     # setuptools-rust, loaded by every setuptools build, probes for a Rust toolchain.
     hermetic.guard.admit(['rustc'], env)
     result = subprocess.run([sys._base_executable, '-c', OFFLINE_PIP, 'wheel', '--no-index',

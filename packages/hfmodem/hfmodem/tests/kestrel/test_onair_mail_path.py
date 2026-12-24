@@ -404,10 +404,7 @@ def test_arming_without_a_keying_line_is_refused_before_the_rig_is_touched(
         rigctld, tmp_path, mail_argv, line):
     """This exact argv, armed, is what ran on 2026-08-10 with no line named behind
     it: rigctld took the unkey and never answered, the last-resort RTS drop had
-    nothing to pull down, and the transmitter stayed up with no modulation until the
-    operator was told to unkey by hand. Every armed run in this file was built the
-    same way and not one of them noticed, which is the hole this closes from the
-    rehearsal's side.
+    nothing to pull down, and the transmitter stays up with no modulation.
 
     The refusal is at argument parsing, so it costs the fake daemon nothing — an
     armed run that cannot unkey must not get as far as identifying a rig.

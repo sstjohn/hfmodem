@@ -13,7 +13,6 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 import multiprocessing
-import os
 import queue
 import re
 import threading
@@ -723,9 +722,14 @@ class SlotMonitor:
         body = body[:-2]
         # A full frame's kind01 has no trailer. Compressed bytes can contain
         # a literal14, so delimiter-only extraction would truncate clean text.
-        payload = (body[:-1] if body[-1] & 3 == 1 else
-                   phy.vara_payload(body, caller=ev.caller or ev.keyed or ev.cipher_for[1] or None,
-                                    body_len=len(body)))
+        try:
+            payload = (body[:-1] if body[-1] & 3 == 1 else
+                       phy.vara_payload(body, caller=ev.caller or ev.keyed or ev.cipher_for[1] or None,
+                                        body_len=len(body)))
+        except ValueError as error:
+            ev.text, ev.last_chunk = '', None
+            out.append(self._said(ch, 'warning', f'malformed passive data frame: {error}'))
+            return out
         if ev.cipher_mode and ev.cipher is None:
             ev.text = ''
             out.append(self._said(ch, 'payload', f'{CIPHER.kind(ev.cipher_mode)} payload '
@@ -886,6 +890,7 @@ class SlotWatch:
         context = multiprocessing.get_context('spawn')
         self._in, self._out = context.Queue(maxsize=64), context.Queue(maxsize=512)
         self._dropped = 0
+        self._gap_pending = False
         self._hints_lost = 0
         self._commands = deque()
         self._command_lock = threading.Lock()
@@ -933,14 +938,19 @@ class SlotWatch:
                 self._dropped += len(frame)
                 return
             try:
-                if self._dropped:
+                if self._dropped or getattr(self, '_gap_pending', False):
                     self._in.put_nowait(('gap', self._dropped))
                     self._dropped = 0
+                    self._gap_pending = False
                 self._in.put_nowait(frame)
             except queue.Full:
                 self._dropped += len(frame)
         finally:
             self._command_lock.release()
+
+    def gap(self, frames):
+        self._dropped += frames
+        self._gap_pending = True
 
     def retune(self, dial, calling=None):
         if not hasattr(self, '_commands'):
@@ -1072,6 +1082,11 @@ class AudioShift:
         self.zi = np.zeros(self.TAPS - 1)
         self.delay = np.zeros(self.TAPS // 2)
         self.n = 0
+
+    def gap(self, frames):
+        self.zi.fill(0)
+        self.delay.fill(0)
+        self.n = (self.n + frames) % FS
 
     def __call__(self, x):
         x = np.asarray(x, float)

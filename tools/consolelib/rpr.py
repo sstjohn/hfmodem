@@ -1,22 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Robust Packet Winlink arms run the station's own mail client over AX.25."""
-from datetime import datetime, timezone
-import csv
-import io
-import json
 from pathlib import Path
 import re
 
-from hfcapture import GATEWAYS_URL, distance_km, fetch_gateways, grid_to_latlon, mode_name
-from hfmodem.core.band import AMATEUR_HF_BANDS, DIAL_OFFSET_HZ
+from hfmodem.core.band import AMATEUR_HF_BANDS
 from hfmodem.core.regulatory.part97 import DATA_SEGMENTS, Licence
 from hfmodem.core.tx_events import read_line
 
 from .mail import send_flags
-from . import ardop, operator, vara
+from . import ardop, vara
 from .modes import CLEARED, Mode
-from .roster import load, read_json
+from .roster import retrieved_utc
 from .station import launcher_command, ONAIR, winlink_password
 
 
@@ -25,7 +20,6 @@ def band_m(hz):
                  if lo * 1e6 <= hz <= hi * 1e6), None)
 
 
-HERE = operator.mode_root('rpr')
 # Band order and configured General data segments by band.
 SEGMENTS = {band_m(s.lo): (s.lo, s.hi) for s in DATA_SEGMENTS[Licence.GENERAL]}
 # Configured discrete 60 m channel centres.
@@ -70,8 +64,7 @@ def flags(peer, level, args, directory, send):
     return words, dict(bw_hz=500, called_centre_hz=ardop.called(peer),
                        offset_hz=peer.get('offset_hz', 0), mail_timeout_s=args.mail_timeout,
                        mail_password_file=password, advertised_hours_utc=peer.get('hours'),
-                       roster_retrieved_utc=(read_json(operator.mode_root('rpr')/'peers.json').get('retrieved_utc')
-                                             if (operator.mode_root('rpr')/'peers.json').is_file() else None))
+                       roster_retrieved_utc=retrieved_utc('rpr'))
 
 
 def ready(mode, plan):
@@ -146,70 +139,15 @@ def warning(centre, licence):
     return f'outside the configured {name} data segments: {reason}'
 
 
-def listed(text, home=None, *, licence=Licence.GENERAL):
-    found = {}
-    for row in csv.DictReader(io.StringIO(text.lstrip('\ufeff'))):
-        if mode_name(row['Mode'].strip()) != 'Robust Packet':
-            continue
-        khz, unit = row['Frequency'].replace(',', '').split()
-        centre = round(float(khz) * {'khz': 1000, 'mhz': 1_000_000, 'hz': 1}[unit.lower()])
-        call = row['Callsign'].strip()
-        band = band_m(centre)
-        grid = row['GridSquare'].strip()
-        peer = dict(id=f'{call}-{band}m-{centre}-500', call=call, band_m=band,
-                    centre_hz=centre, dial_hz=centre-DIAL_OFFSET_HZ, bw_hz=500,
-                    advertised_mode=row['Mode'], hours=row['Hours'].strip(), grid=grid,
-                    qth=row['QTH'].strip(), status_timestamp=row['Timestamp'])
-        if reason := warning(centre, licence):
-            peer['warning'] = reason
-        if home and grid:
-            peer['distance_km'] = round(distance_km(home, grid_to_latlon(grid)), 1)
-        found[peer['id']] = peer
-    order = {band: index for index, band in enumerate(SEGMENTS)}
-    return sorted(found.values(), key=lambda p: (order.get(p['band_m'], len(order)), p['centre_hz'], p['call']))
-
-
-def rebuild(mode, text, source=None):
-    listing = load(mode)
-    was = {p['id']: p for p in listing['peers']}
-    cfg = operator.identity()
-    assumed = cfg.regulatory != 'part97'
-    licence = Licence.GENERAL if assumed else Licence(cfg.regulatory_settings['licence'])
-    peers = listed(text, grid_to_latlon(cfg.grid), licence=licence)
-    for peer in peers:
-        peer.update({f: was[peer['id']][f] for f in ardop.HAND_KEPT if f in was.get(peer['id'], {})})
-    listing.update(peers=peers, station=f'{cfg.mycall} {cfg.grid}', local_grid=cfg.grid,
-                   source=source or GATEWAYS_URL,
-                   retrieved_utc=datetime.now(timezone.utc).isoformat(timespec='seconds'))
-    mode.roster.parent.mkdir(parents=True, exist_ok=True)
-    mode.roster.write_text(json.dumps(listing, indent=2, ensure_ascii=False)+'\n', encoding='utf-8')
-    fresh = {p['id']: p for p in peers}
-    changes = [f'added   {key}' for key in fresh if key not in was]
-    changes += [f'dropped {key}' + ''.join(f'; its {f} was {was[key][f]!r}' for f in ardop.HAND_KEPT if f in was[key])
-                for key in was if key not in fresh]
-    for key in fresh:
-        if key not in was:
-            continue
-        diff = ardop.moved(was[key], fresh[key])
-        if 'warning' in was[key] and 'warning' not in fresh[key]:
-            diff.append(f'warning {was[key]["warning"]!r} -> None')
-        if diff:
-            changes.append(f'changed {key}: {", ".join(diff)}')
-    marked = [f'marked {p["call"]} centre {p["centre_hz"]}: {p["warning"]}'
-              for p in peers if 'warning' in p]
-    assumption = ['station file records no licence class; assuming US General'] if assumed else []
-    return ([f'{len(peers)} RPR channels from {source or GATEWAYS_URL}, written to {mode.roster}']
-            + assumption + marked + (changes or ['nothing added, dropped or changed']))
-
-
-def refresh(mode):
-    return rebuild(mode, fetch_gateways('Robust Packet'))
+def licence(station):
+    """The class the data segments are read for: the station's, or US General where it records none."""
+    return (Licence(station.regulatory_settings['licence']) if station and station.regulatory == 'part97'
+            else Licence.GENERAL)
 
 
 PROFILE = Mode(name='rpr', launcher='rpr-mail', entry=('hfmodem.station.process', str(ONAIR.parent/'rpr_mail.py')),
-               roster=HERE/'peers.json', arms=HERE/'arms', lock=HERE/'arm.lock',
                bands=tuple(SEGMENTS), levels=LEVELS, phases=(), drives=(),
                authorised_watts=AUTHORISED_WATTS, flags=flags, arguments=arguments,
                campaign_arguments=arguments, milestones=MILESTONES, head=head, ready=ready,
                verdict=verdict, readout=readout, assess=assess, dwell_floor_s=vara.WINDOW_S,
-               disposition=vara.disposition, outcome=vara.outcome, refresh=refresh)
+               disposition=vara.disposition, outcome=vara.outcome)

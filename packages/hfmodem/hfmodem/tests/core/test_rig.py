@@ -644,9 +644,7 @@ def test_proving_the_line_refuses_on_a_retired_rig(fake):
 
 def test_the_proof_needs_no_callsign_because_it_identifies_nothing(fake):
     """The proof keys a sideband transmitter with no audio, which emits no RF.
-    An earlier version required station.mycall on the claim that it sent the
-    callsign; nothing was sent, so requiring a callsign setting did not
-    produce an identification."""
+    No callsign is sent, so a callsign setting is not required."""
     r, ptt = full(fake, mycall="")
     r.arm(prove_ptt=True)
     assert ptt.line is False and not r.keyed

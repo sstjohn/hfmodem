@@ -130,7 +130,7 @@ def test_y27_decides_once(extent, accepted, grant):
         m.observe(body(y, b"", 0x40))
     due = y + round(0.92 * FS)
     decision = due - m.lead
-    assert m.decide(decision - 1) is None
+    assert m.decide(decision - FS//1000 - 1) is None
     p = m.decide(decision)
     assert bool(p) == grant
     if p:
@@ -430,10 +430,11 @@ def test_body_and_chirp_retransmissions_preserve_the_waveform_key():
 
 def test_close_retries_are_v37_and_irs_silence_requests_repeat():
     # No tape repeats a v37; its copies alternate as any robust short's do
-    # (K4MSU-80 12-11 11.308, 12.558).
+    # (K4MSU-80 12-11 11.308, 12.558). Row 49: X27 takes the body first.
     m, a = machine(app_done=True)
     m._data(0)
-    m.keyed()
+    close = m.keyed()
+    m.observe(word('X27', close.stream_sample+round(.925*FS), responds_to=close.stream_sample))
     headers = []
     for _ in range(3):
         m.silence(FS)
@@ -719,7 +720,7 @@ def test_the_register_starts_again_at_v27_when_we_have_sent():
 
 
 @pytest.mark.parametrize('status', (0x61, 0x62, 0x63))
-def test_chirps_and_longs_draw_the_plain_words(status):
+def test_chirps_and_longs_change_the_word_for_a_new_packet(status):
     m, _ = machine(role='irs')
     words = []
     for i, (byte, kind) in enumerate(((status, Kind.CHIRP), (status, Kind.CHIRP),
@@ -729,7 +730,8 @@ def test_chirps_and_longs_draw_the_plain_words(status):
         m.keyed()
     # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: only a new
     # identity changes the word, including across chirp/long form changes.
-    assert words == ['X27', 'X27', 'V27', 'V27' if status == 0x63 else 'X27']
+    # The second distinct chirp asks up (WS8EOC 12-17 05:26Z 121.612).
+    assert words == ['X27', 'X27', 'T27', 'T27' if status == 0x63 else 'X27']
 
 
 def test_the_acknowledgement_policies_are_gone():

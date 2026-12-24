@@ -91,7 +91,7 @@ def audio(tools, monkeypatch):
                            InputStream=lambda **kw: SimpleNamespace(start=lambda: None, stop=lambda: None,
                                                                     close=lambda: None))
     monkeypatch.setitem(sys.modules, 'sounddevice', fake)
-    monkeypatch.setattr(kc, '_bounded', lambda seconds, fn: fn())
+    monkeypatch.setattr(kc, '_bounded', lambda seconds, fn, **kwargs: fn())
     monkeypatch.setattr(kc, 'play_drained', lambda *a, **kw: None)
     rig = SimpleNamespace(armed=True, retired=False)
     io = kc.AudioVaraIO('stub-out', 'stub-in', rig=rig, tx_tail=0)

@@ -198,8 +198,8 @@ def test_the_narrow_stream_takes_it_once():
 
 
 def test_the_release_ladder_is_the_ask_where_the_peer_only_idles(monkeypatch):
-    """With a queue this was the control burst again until 2026-09-29. A
-    caller asks at the callee's 745 instead, every time."""
+    """With a queue, a caller asks at the callee's 745, every time, and does not
+    key the control burst again."""
     # Freshness is aged by wall time spent decoding; a loaded host must not change the answer.
     monkeypatch.setattr(VA, "time", SimpleNamespace(monotonic=lambda: 1000.0))
     hs, io = _awaiting_release()

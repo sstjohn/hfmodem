@@ -1104,24 +1104,34 @@ def _text_score(data: bytes) -> float:
     return sum(32 <= b < 127 or b in (9, 10, 13) for b in data) / len(data)
 
 
-def _formed(bits: np.ndarray, m: Mode39) -> float:
-    """The share of characters framed as B.5.7 frames them (start, parity
-    and stop bits SPACE), or as a sender that leaves them as they were on
-    the line does (start SPACE, stop MARK); nulls and EOM aside, 1 for
-    nothing but idle."""
+def _characters(bits: np.ndarray, m: Mode39) -> np.ndarray:
+    """The characters ahead of the EOM, one a row, less those that say nothing
+    of the framing: nulls, and all MARK or all SPACE."""
     n = bits.size - bits.size % m.char
     c = bits[:n].reshape(-1, m.char)
-    if not c.size:
-        return 0.0
-    null = null_char(m)
-    idle = np.all(c == null, axis=1) | np.all(c == 1, axis=1)
-    c = c[~idle]
-    if not c.size:
-        return 1.0 if idle.any() else 0.0
-    rest = np.delete(c, np.s_[1:1 + m.data_bits], axis=1)
-    spec = float(np.mean(~rest.any(axis=1)))
-    line = float(np.mean((c[:, 0] == 0) & (c[:, -1] == 1)))
-    return max(spec, line)
+    mark = c.all(axis=1)
+    end = np.flatnonzero(mark[:-1] & mark[1:])
+    if end.size:
+        c, mark = c[:end[0]], mark[:end[0]]
+    return c[~(mark | ~c.any(axis=1) | np.all(c == null_char(m), axis=1))]
+
+
+def _formed(bits: np.ndarray, m: Mode39) -> float:
+    """The share of characters that start with SPACE and share one stop bit,
+    SPACE or MARK; 1 for nothing but idle."""
+    c = _characters(bits, m)
+    if not len(c):
+        return float(bits.size >= m.char)
+    return float(max(np.mean((c[:, 0] == 0) & (c[:, -1] == stop)) for stop in (0, 1)))
+
+
+def _width_fits(c: np.ndarray, width: int) -> bool:
+    """Whether the bit after ``width`` data bits is a parity or a stop bit."""
+    if width + 2 >= c.shape[1] or not len(c):
+        return True
+    after = c[:, 1 + width]
+    odd = after ^ (c[:, 1:1 + width].sum(axis=1) & 1)
+    return max(np.mean(v == k) for v in (after, odd) for k in (0, 1)) >= 0.9
 
 
 def detect(x: np.ndarray, part3: int, df: float, *, extended: bool = False,
@@ -1196,7 +1206,8 @@ def detect(x: np.ndarray, part3: int, df: float, *, extended: bool = False,
             by_deg[k] = corrected / m.degree
     if not by_deg:
         return None
-    best_k = max(by_deg, key=lambda k: by_deg[k])
+    # One word can check by chance: at a tie, the most words.
+    best_k = max(by_deg, key=lambda k: (by_deg[k], k[2]))
     rate, div, deg, seq = best_k
     # The character format: of those left, the one that reads as text.
     fmts = [m for _, m in scored if (m.rate, m.diversity, m.degree, m.framing[2]) == best_k]
@@ -1211,8 +1222,10 @@ def detect(x: np.ndarray, part3: int, df: float, *, extended: bool = False,
             # Characters that are framed right say asynchronous; text
             # then says which widths, ten bits of eight the default.
             if mm.char:
-                formed = _formed(raw[0], mm)
-                shape = 1.0 if formed >= 0.9 else -1.0
+                c = _characters(raw[0], mm)
+                # A few characters can look framed by chance.
+                need = 0.75 if len(c) >= 16 else 0.9
+                shape = 1.0 if _formed(raw[0], mm) >= need and _width_fits(c, w) else -1.0
             else:
                 shape = 0.5
             score = shape + _text_score(data) + \
@@ -1230,6 +1243,8 @@ class Decoder:
         self.bits = np.zeros(0)
         self.held = np.zeros(0, dtype=np.uint8)
         self.framing, self.j = True, 0
+        self.starts = self.stops = 0
+        self.stray = bytearray()        # misframed since the last good character
         self.used = self.corrected = self.failed = self.blocks = 0
         self.eom = False
 
@@ -1288,9 +1303,35 @@ class Decoder:
         if n and self.held[n - width:n].all():
             if n < 2 * width or not self.held[n - 2 * width:n - width].all():
                 n -= width
-        out, self.eom = _unchar(self.held[:n], m, self.order)
+        out = self._unchar(self.held[:n].reshape(-1, width))
         self.held = self.held[n:]
         return out
+
+    def _unchar(self, c: np.ndarray) -> bytes:
+        """Characters -> bytes: nulls dropped, stopping at two EOM characters
+        running. Misframed ones count only if the message goes on after them."""
+        m = self.mode
+        null = null_char(m)
+        out = bytearray()
+        for i, ch in enumerate(c):
+            if ch.all() and i + 1 < len(c) and c[i + 1].all():
+                self.eom = True
+                break
+            if np.array_equal(ch, null):
+                continue
+            d = ch[1:1 + m.data_bits]
+            if self.order == "msb":
+                d = d[::-1]
+            byte = int(sum(int(b) << j for j, b in enumerate(d)))
+            if ch[0] == 0:
+                self.starts += 1
+                self.stops += int(ch[-1])
+            usual = 2 * self.stops >= self.starts if ch[-1] else 2 * self.stops <= self.starts
+            self.stray.append(byte)
+            if ch[0] == 0 and usual:
+                out += self.stray
+                self.stray.clear()
+        return bytes(out)
 
 
 def _decode_stream(stream: np.ndarray, m: Mode39, order: str = "lsb", limit: int | None = None,
@@ -1431,22 +1472,3 @@ def late_entry(x: np.ndarray, m: Mode39 | str, *, start: int = 0,
     q = read_elements(x, at + np.arange(min(n_el, (end - at) // T)) * T, df, QUIET_HZ)
     return Reception(m, data, eom, el0, min(end, x.size), df, fixed, failed,
                      0.0, snr_db(z, q))
-
-
-def _unchar(bits: np.ndarray, m: Mode39, order: str = "lsb") -> tuple[bytes, bool]:
-    """Characters -> bytes (their data bits): nulls dropped, stopping at the
-    EOM (two EOM characters running)."""
-    n = bits.size - bits.size % m.char
-    c = bits[:n].reshape(-1, m.char)
-    null = null_char(m)
-    out = bytearray()
-    for i, ch in enumerate(c):
-        if ch.all() and i + 1 < len(c) and c[i + 1].all():
-            return bytes(out), True
-        if np.array_equal(ch, null):
-            continue
-        d = ch[1:1 + m.data_bits]
-        if order == "msb":
-            d = d[::-1]
-        out.append(int(sum(int(b) << j for j, b in enumerate(d))))
-    return bytes(out), False

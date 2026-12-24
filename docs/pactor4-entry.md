@@ -29,10 +29,8 @@ The console's `--p4-link` is a bare switch. Use its `--p4-mail` preset for
 explicit mail-arm settings, or override individual modem options with
 `--modem-arg`. See [P4 mail experiments](pactor4-mail-experiment.md) and [robust connect](pactor-robust.md).
 
-The December 5, 2026 corrected robust default is **not yet flown**. Conflicting
-bridge options are refused before devices open. Ordinary-call fallback retains
-P4 entry. A failed earlier mixed-generation attempt did not establish this path.
+Conflicting bridge options are refused before devices open. Ordinary-call
+fallback retains P4 entry.
 
 `p4-probe.json` records opening emissions, receive windows, link events and
-the stop reason. Grant-to-chirp probes and probe-only packet schedules are
-retired. Every connected IRS reply slot remains keyed on its grid.
+the stop reason. Every connected IRS reply slot is keyed on its grid.

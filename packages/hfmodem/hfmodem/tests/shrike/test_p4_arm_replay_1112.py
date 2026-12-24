@@ -230,11 +230,9 @@ def test_ve3kpg_greeting_opens_chain_and_reads_long_arm():
     keys = [e for e in probe.link_events if e['event'] == 'Keyed']
     greeting = [e for e in keys if 40 < e['at'] / FS < 41]
     assert len(greeting) == 1
-    # WHY row 34, WS8EOC-80 12-17 14:14:47Z:
-    # this is our VE3KPG replay, not stock unread-take evidence. The later
-    # greeting slot was not read and keeps the keyed V27 without ACK credit.
-    assert greeting[0]['word'] == 'V27' and greeting[0]['ack_identity'] is None
-    assert greeting[0]['purpose'] == 'slot-hold' and not greeting[0]['current_slot_accepted']
+    # The 0x61 greeting at 39.763 is taken in its own slot.
+    assert greeting[0]['word'] == 'V27' and greeting[0]['ack_identity'][0] == 0x61
+    assert greeting[0]['purpose'] is None and greeting[0]['current_slot_accepted']
     assert any(h['kind'] == 'normal' and h.get('data') and 41 < h['onset_sample'] / FS < 43
                for h in probe.heard)
     assert sum(h['kind'] == 'long' and h.get('speedlevel') == 'SL4-long' and bool(h.get('data'))

@@ -201,6 +201,8 @@ class Harness:
         for child in self.children:
             if child in stderr:
                 err = stderr[child].read_bytes()
+            elif hasattr(child, 'row_output'):
+                err = (child.row_output / 'stderr').read_bytes()
             elif child.stderr is not None:
                 try:
                     err = child.communicate(timeout=2)[1]

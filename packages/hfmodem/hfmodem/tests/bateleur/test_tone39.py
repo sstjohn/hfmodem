@@ -239,3 +239,58 @@ def test_late_entry_joins_at_the_next_framing(name, cut_s, preset):
 def test_late_entry_finds_nothing_in_noise():
     noise = np.random.default_rng(1).normal(0, 0.1, FS * 20)
     assert tone39.late_entry(noise, "600/33") is None
+
+
+# --------------------------------------------------------------------------
+# Filler round the end of message
+
+BINARY = bytes(np.random.default_rng(8).integers(0, 256, 200, dtype=np.uint8))
+EOM = np.ones(100, np.uint8)
+MISFRAMED = np.tile(np.r_[1, np.zeros(9, np.uint8)], 7)
+
+
+def _ending(monkeypatch, name, data, after, fill):
+    m = tone39.mode(name)
+    _, lead, seq = m.framing
+    bits = np.r_[np.zeros(lead, np.uint8), tone39.chars(data, m), after]
+    bits = np.r_[bits, np.full(-bits.size % m.superblock_data, fill, np.uint8)].astype(np.uint8)
+    blocks = [tone39.encode_superblock(m, b) for b in bits.reshape(-1, m.superblock_data)]
+    monkeypatch.setattr(tone39, "coded_stream", lambda *a: np.concatenate(
+        [tone39.framing_bits(seq), *blocks]).astype(np.uint8))
+    a = np.r_[np.zeros(3000), tone39.transmit(data, m), np.zeros(FS)]
+    return sim.channel(a, snr_db=20, freq_hz=4.0, seed=2)
+
+
+@pytest.mark.parametrize("data", [BINARY, MSG], ids=["binary", "text"])
+@pytest.mark.parametrize("after,fill", [(EOM, 1), (EOM, 0), (np.r_[MISFRAMED, EOM], 1)],
+                         ids=["marks", "spaces", "misframed"])
+def test_the_format_and_the_end_are_found(monkeypatch, data, after, fill):
+    r = tone39.receive(_ending(monkeypatch, "2400/288/A10.8", data, after, fill))
+    assert (r.mode.name, r.eom, r.data) == ("2400/288/A10.8", True, data)
+
+
+def test_misframed_filler_before_the_eom_is_not_data(monkeypatch):
+    audio = _ending(monkeypatch, "2400/288/A10.8", MSG, np.r_[MISFRAMED, EOM], 1)
+    r = tone39.receive(audio, "2400/288/A10.8")
+    assert r.eom and r.data == MSG
+
+
+def test_misframed_characters_inside_a_message_are_kept():
+    m = tone39.mode("2400/72/A10.8")
+    c = tone39.chars(BINARY, m).reshape(-1, 10)
+    c[50, 0], c[90, 9] = 1, 0
+    d = tone39.Decoder(m)
+    assert d._release(np.r_[c.ravel(), EOM]) == BINARY and d.eom
+
+
+@pytest.mark.parametrize("seed", [0, 2, 5])
+def test_a_degree_is_not_taken_on_one_word_that_checks_by_chance(seed):
+    data = np.random.default_rng(1000 + seed).bytes(512)
+    r = tone39.receive(_air("2400/9/S", data, snr_db=20, freq_hz=3.0, seed=seed))
+    assert r.mode.name == "2400/9/S" and r.data.startswith(data)
+
+
+def test_a_short_synchronous_message_is_not_read_as_characters():
+    a = np.r_[np.zeros(3000), tone39.transmit(BINARY[:60], "2400/288/S"), np.zeros(FS)]
+    r = tone39.receive(sim.channel(a, snr_db=25, seed=1))
+    assert r.mode.name == "2400/288/S" and r.data.startswith(BINARY[:60])

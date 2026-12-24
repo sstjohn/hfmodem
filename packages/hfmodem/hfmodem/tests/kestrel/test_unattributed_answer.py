@@ -15,7 +15,7 @@ as an answer nobody can be named for. It never brings a link up; that is what th
 callsign check is for, and this exists because the callsign check said no.
 
 It runs behind :meth:`_peer_answer`, which is what the two KB3AC-10 bursts this
-file was written for turned out to belong to: they carry that gateway's own tones
+file covers belong to: they carry that gateway's own tones
 at another frame of its stream, and `test_peer_answer` holds them now.
 
 The evidence it rests on is in two halves. The preamble is eight carriers taking

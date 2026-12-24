@@ -35,10 +35,9 @@ def test_v5_copies_misread_as_packets_keep_every_answer_slot():
         assert decision['proposed_at'] in keys, decision
         assert abs(decision['proposed_at'] - decision['at'] - round(.920 * FS)) <= 48, decision
     assert keyed_at(probe, 53., 71.) == [round(53.178 + 1.25 * k, 3) for k in range(15)]
-    # Each v5 read draws the plain word we did not key last (S2 3.112), and a
-    # slot with nothing read keys the last word again (mon 4001.97).
-    assert [e['word'] for e in tapes.keyed(probe, 53., 71.)] == (
-        ['X27'] * 7 + ['V27', 'X27'] + ['V27'] * 3 + ['X27', 'V27', 'X27'])
+    # Row 35b: every copy of the taken v5 keeps its V27, and a slot with
+    # nothing read keys it again (row 34, mon 4001.97).
+    assert [e['word'] for e in tapes.keyed(probe, 53., 71.)] == ['V27'] * 15
 
 
 def test_unmeasured_normal_read_does_not_cost_the_held_answer():
@@ -54,8 +53,9 @@ def test_missed_slots_counts_answer_slots_a_held_long_span_skips(monkeypatch):
     held = {round(e['at'] / FS, 3): (round(e['proposed_at'] / FS, 3), e['missed_slots'])
             for e in probe.link_events if e['event'] == 'Decision' and 59. < e['at'] / FS < 67.}
     assert held[59.758] == (63.158, 2)
-    assert held[66.008] == (69.409, 2)
-    assert all(missed == 0 for at, (_, missed) in held.items() if at not in (59.758, 66.008))
+    # Read a whole symbol late, 66.008 is the v5 it is and draws its answer on time.
+    assert held[66.008] == (66.928, 0)
+    assert all(missed == 0 for at, (_, missed) in held.items() if at != 59.758)
 
 
 def test_real_chirp_after_held_v5_is_answered_at_its_span_end(monkeypatch):
@@ -71,7 +71,7 @@ def test_real_chirp_after_held_v5_is_answered_at_its_span_end(monkeypatch):
     assert chirp['status'] == 0x61
     answer, = tapes.keyed(probe, 75.9, 79.6)
     assert abs(answer['at'] - chirp['onset_sample'] - round(3.400 * FS)) <= 48
-    assert answer['word'] == 'V27'  # Row 33: new c1 behind X27.
+    assert answer['word'] == 'X27'  # Row 33: new c1 behind the V27 v5 kept.
 
 
 def test_missed_slots_stays_zero_on_genuine_long_traffic():
@@ -104,6 +104,8 @@ def slot(kind, onset, provisional):
     # K4MSU 11-21 04:32Z: a provisional LONG under a held v5 kept the key to its span end.
     (59.758, 63.158, 63.158, [(Kind.LONG, True)], True, 2),
     (59.758, 60.678, 60.678, [(Kind.LONG, True)], True, 0),
+    # The same held span chosen before any reader had registered the slot.
+    (66.008, 69.408, 69.408, [], True, 2),
     # Without that hold, or once the LONG is confirmed, its span sets the due.
     (59.758, 63.158, 63.158, [(Kind.LONG, True)], False, 0),
     (59.758, 63.158, 63.158, [(Kind.LONG, False)], True, 0),

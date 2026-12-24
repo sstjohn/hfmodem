@@ -129,7 +129,7 @@ def chat_config(cfg: StationConfig, dial: int, rigctld: str | None = None, *, pr
                 ptt_device=None, tx_device=None, rx_device=None, expect_model=None) -> StationConfig:
     """The station file as a console chat owns it: the chat's protocols alone, on `dial`.
 
-    The PTC is private to the console, and VARA serves no host: the console
+    The PTC is private to the console, which alone has it answer calls, and VARA serves no host: the console
     attaches to its lane in process. The launcher's rigctld stays the one CAT
     owner unless the rig keys over CAT, and the devices and model it named are
     the ones this station opens and checks.
@@ -137,7 +137,7 @@ def chat_config(cfg: StationConfig, dial: int, rigctld: str | None = None, *, pr
     from dataclasses import replace
     from hfmodem.core.band import DIAL_OFFSET_HZ
     from hfmodem.core.config import ProtocolConfig
-    hosts = {'vara': dict(host=''), 'pactor': dict(host='ptc', pty=''), 'ardop': dict(host='')}
+    hosts = {'vara': dict(host=''), 'pactor': dict(host='ptc', pty='', answers_alone=False), 'ardop': dict(host='')}
     chosen = {name: replace(cfg.protocols.get(name, ProtocolConfig()), enabled=True, **hosts[name])
               for name in protocols}
     protocols = {name: replace(protocol, enabled=False) for name, protocol in cfg.protocols.items()} | chosen
@@ -519,7 +519,7 @@ class Station:
     @property
     def enabled(self) -> list[str]:
         return [n for n, p in self.cfg.protocols.items()
-                if p.enabled and n in {"bateleur", "ale", "selcall", "rpr", "ardop", "vara", "pactor"}]
+                if p.enabled and n in {"bateleur", "ale", "selcall", "dsc", "rpr", "ardop", "vara", "pactor"}]
 
     def describe(self) -> str:
         cfg = self.cfg

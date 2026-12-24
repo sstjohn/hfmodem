@@ -22,8 +22,7 @@ TWO SOURCES, ONE EAR EACH. The station hears the same air twice and the two are
 not the same evidence: the rear data jack is what the modem decodes, and the
 speaker jack carries the rig's MONITOR, so it holds our own transmission as well
 as the band. Put one in each ear and a difference between them is audible
-immediately rather than after an arm and an analysis -- which is how the operator
-found a receive fault on 2026-09-16 by switching between them by hand.
+immediately rather than after an arm and an analysis.
 
     ./tools/rigaudio.py --left "Line IN" --right "USB Audio Device" \
                         --out "Headphone OUT"

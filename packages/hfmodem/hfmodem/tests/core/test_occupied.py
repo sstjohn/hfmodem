@@ -296,6 +296,7 @@ def test_an_unpinned_call_is_judged_on_the_widest_burst_it_could_reach():
     wrong waits, and a gate that guesses wrong transmits outside the segment."""
     assert keyed_hz("vara") == OCCUPIED_HZ[("vara", "2750")]
     assert keyed_hz("ardop") == OCCUPIED_HZ[("ardop", "2000")]
+    assert keyed_hz("ardop", "2400") == OCCUPIED_HZ[("ardop", "2400")]
     assert keyed_hz("pactor") == OCCUPIED_HZ[("pactor", "")]
     assert occupied_hz("vara") == FULL_BAND
 

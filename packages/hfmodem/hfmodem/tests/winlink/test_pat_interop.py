@@ -91,7 +91,7 @@ def verify_mail(peer, session, wire, sent, received):
 
 @pytest.mark.parametrize('role', ['calling', 'answering'])
 @pytest.mark.parametrize('kind', ['plain', 'seven', 'attachment'])
-def test_bidirectional_mail(peer, role, kind, monkeypatch, capsys):
+def test_bidirectional_mail(peer, role, kind, monkeypatch, capsys, tools):
     count = 7 if kind == 'seven' else 1
     payload = bytes(range(256)) * 13 if kind == 'attachment' else None
     outgoing = [ours(i + 1, attachment=payload) for i in range(count)]

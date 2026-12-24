@@ -4,7 +4,6 @@
 from dataclasses import replace
 from functools import cache
 import json
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -153,7 +152,8 @@ def test_refused_fs_body_retains_prefix_behind_v53_instead_of_fifty_four_copies(
 
 @pytest.mark.parametrize('form', ['body', 'long', 'chirp'])
 def test_ws8eoc_unchanged_v27_advances_try_and_empty_turn_ends_in_normal_offer(form):
-    # Rows 3/18/26/46; WS8EOC 15:09Z's V27 x16 / try=1/30 trap.
+    # Rows 3/18/26/46; WS8EOC 15:09Z's V27 x16 / try=1/30 trap. No stock
+    # sender with nothing queued announces a long (k0003 1483.060-1488.061).
     probe, audio, _ = recording('ws09')
     row = next(h for h in probe['heard'] if h.get('word') == 'V27'
         and not h['provisional'] and h['onset_sample']/FS > 135)
@@ -164,12 +164,12 @@ def test_ws8eoc_unchanged_v27_advances_try_and_empty_turn_ends_in_normal_offer(f
     turn._idle_turn(0, Proposal(Kind.BODY, -60000, status=0x40))
     keys = [turn.keyed()]
     tries = []
-    for _ in range(6):
+    for _ in range(3):
         keys.append(answer(turn, replace(obs, stream_sample=turn.last.stream_sample+n(.925))))
         tries.append(turn.repeats)
-    assert [(p.kind, p.value, p.header) for p in keys[:6]] == [
-        (Kind.SHORT, v, h) for v,h in [(13,'A'), (13,'B'), (49,'A'), (49,'B'), (53,'A'), (53,'B')]]
-    assert tries[:2] == [1, 0]
+    assert [(p.kind, p.value, p.header) for p in keys[:3]] == [
+        (Kind.SHORT, 13, h) for h in 'ABA']
+    assert tries == [1, 2, 0]
     assert (keys[-1].kind, keys[-1].status, keys[-1].payload, keys[-1].purpose) == (
         Kind.NORMAL, 0x41, b'', 'fill')
     assert not queue.tx_acked_bytes
@@ -196,8 +196,10 @@ def test_stock_loaded_chirp_walks_a_b_through_v53_to_its_retained_source():
 
 @pytest.mark.parametrize('held', ['X27', 'V27', None])
 @pytest.mark.parametrize('kind', [Kind.NORMAL, Kind.LONG])
-def test_unchanged_data_words_and_silence_share_three_copy_budget(held, kind):
-    # FAILDOWN / audit 2, rows 7/11: unchanged words have no take credit.
+def test_unchanged_data_words_and_silence_take_nothing(held, kind):
+    # Rows 2/7/12, audit 2: unchanged words have no take credit. A long goes
+    # again in its form; a normal short gives way behind its announcing
+    # shorts after three copies.
     turn, queue = sender()
     source = b'unchanged source prefix'
     queue.on_host_data(source)
@@ -212,7 +214,7 @@ def test_unchanged_data_words_and_silence_share_three_copy_budget(held, kind):
         packet = turn.keyed()
     if kind == Kind.LONG:
         assert (packet.kind, packet.level, packet.status & 3, packet.payload) == (
-            Kind.LONG, 2, 2, source)
+            Kind.LONG, 3, 2, source)
         assert turn.counter == 0
     else:
         # Row 12: a normal short goes down behind v11 (c3) and v58.
@@ -239,7 +241,7 @@ def test_empty_normals_are_counted_and_descend_without_borrowing_new_source(offe
 
 @pytest.mark.parametrize('kind,level', [(Kind.NORMAL,None), (Kind.LONG,3), (Kind.LONG,2)])
 @pytest.mark.parametrize('held', [None, 'T27'])
-def test_expired_successor_has_its_own_three_copies_and_preserves_both_loans(kind, level, held):
+def test_expired_successor_repeats_in_its_form_and_preserves_both_loans(kind, level, held):
     # FAILDOWN / audit 5, rows 7/11; no tape gives speculative-loan timing.
     turn, queue = sender()
     predecessor, successor = b'predecessor', b'successor bytes kept'
@@ -260,11 +262,8 @@ def test_expired_successor_has_its_own_three_copies_and_preserves_both_loans(kin
         packet = turn.keyed()
         assert p4waveforms.cache_key(packet.kind, payload=packet.payload, status=packet.status,
             level=packet.level, repeat=packet.repeat, chirp_slot=packet.chirp_slot, header=packet.header) in reachable
-    # S2 67.460 / coordinator exception: held T27 preserves loaded data. A
-    # normal successor has no unannounced lower form (row 12): it repeats.
-    expected = ((kind, level, 1) if held == 'T27' or kind == Kind.NORMAL else (
-        Kind.CHIRP if level == 2 else Kind.LONG, None if level == 2 else 2 if level == 3 else 4, 1))
-    assert (packet.kind, packet.level, packet.status & 3) == expected
+    # Rows 2/7: neither a held word nor silence lowers the keyed successor.
+    assert (packet.kind, packet.level, packet.status & 3) == (kind, level, 1)
     assert packet.payload == successor
     assert turn._data_packet is old and turn._data_ahead.expired
     assert turn.outbox.inflight == predecessor and bytes(queue._outbuf) == successor
@@ -343,10 +342,10 @@ def test_recorded_receiver_run_recovery_offers_an_empty_normal(name, at):
     assert (packet.kind,packet.value) == (Kind.SHORT,13)
     turn.keyed()
     tries = []
-    for _ in range(6):
+    for _ in range(3):
         packet = answer(turn, replace(obs, stream_sample=turn.last.stream_sample+n(.925)))
         tries.append(turn.repeats+1)
-    assert tries == [2,1,2,1,2,1]
+    assert tries == [2,3,1]
     assert (packet.kind,packet.status,packet.payload) == (Kind.NORMAL,0x41,b'')
     assert queue.tx_acked_bytes == 0
 
@@ -496,7 +495,7 @@ def test_ws8eoc_empty_body_grant_starts_idle_then_normal_offer():
         now=obs.stream_sample+n(.245))
     packet = turn.keyed()
     assert (packet.kind,packet.value,packet.header) == (Kind.SHORT,13,'A')
-    for _ in range(6):
+    for _ in range(3):
         packet = answer(turn,replace(obs,stream_sample=turn.last.stream_sample+n(.925)))
     assert (packet.kind,packet.status,packet.payload) == (Kind.NORMAL,0x41,b'')
     assert queue.tx_acked_bytes == 0

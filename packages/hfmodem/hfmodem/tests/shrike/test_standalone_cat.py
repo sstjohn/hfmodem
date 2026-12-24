@@ -429,7 +429,7 @@ def test_run_local_tr_reaches_p3_control_receive_window(tr):
     rx.host = SimpleNamespace(protocol=spec.Protocol.PACTOR3,
         peer=SimpleNamespace(tr_switch_s=tr), arq=SimpleNamespace(
             unconfirmed_breakin=False, entry_pending=True, _p3_data_inflight=False))
-    rx._p3_answer_at = None
+    rx._p3_answer_at = rx._p3_turn_delay = None
     emitted = round(.810 * onair.FS)
     raster = SimpleNamespace(_p3_keyed_reply=(1, 0, emitted, round(1.25 * onair.FS)),
         keyed_slot=1, sending=True, rx_due=lambda slot: round(.890 * onair.FS))
@@ -455,6 +455,7 @@ def test_station_timing_and_key_limit_are_inherited_without_another_owner(tmp_pa
     runtime._port_lock = threading.Lock()
     runtime._retire_port = lambda: None
     runtime.drive_reference_mv = 3000
+    runtime.answers_alone = True
     monkeypatch.setattr(station_runtime, 'StationInput', lambda *a, **kw: SimpleNamespace())
     monkeypatch.setattr(onair.RadioTx, 'prepare_p1_setup', lambda self: None)
     monkeypatch.setattr(onair, '_SessionRx', lambda host: SimpleNamespace())

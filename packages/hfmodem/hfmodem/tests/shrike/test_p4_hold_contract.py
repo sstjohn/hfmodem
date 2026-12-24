@@ -282,6 +282,22 @@ def test_held_body_quality_floor_uses_inline_estimates(monkeypatch):
     assert hold.events[-1]['reason'] == 'different body'
 
 
+def test_a_weaker_new_body_is_not_the_held_one(monkeypatch):
+    from hfmodem.shrike import p4hold
+    from hfmodem.tests.shrike.test_p4turn import word
+
+    held, llr = scores()
+    following, other = scores(1, b'B'*31)
+    noise = np.random.default_rng(0).normal(size=llr.size)
+    for heard, expected in ((.5*other, following), (.5*noise, held)):
+        hold = p4hold.BreakinHold(48000)
+        hold.members, hold.last = [p4hold.Copy(0, 0, 0., 10., llr, 10.)], 0
+        hold.frame, hold.codeword = held, (llr < 0).astype(np.uint8)
+        monkeypatch.setattr(p4hold.p4breakin, 'body_scores', lambda *a, **kw: heard)
+        frame = hold.inline(np.zeros(48000), 60000, word('Y27', 60000).observation)
+        assert (frame.status.byte, frame.data) == (expected.status.byte, expected.data)
+
+
 def test_independent_fallback_preserves_unsupported_source_for_the_host(monkeypatch):
     from hfmodem.shrike import p4hold
     from hfmodem.tests.shrike.test_p4turn import word, FS

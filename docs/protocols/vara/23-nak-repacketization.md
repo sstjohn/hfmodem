@@ -27,7 +27,8 @@ A subsequent host delivery starts at the normal base record.
 The scope is explicit: a fresh query, an outstanding full base frame, a complete
 queued delivery boundary, and the normal sender. An unsolicited or short NAK,
 an explicit transmit-rate ladder, or another record retains the original retry
-geometry. Continuous SNR-based rate selection remains unimplemented.
+geometry. SNR-based rate selection is a separate path
+([06 §6.3](06-speed-gearshift.md)).
 
 The production sender completed clean and missing-first-DATA exchanges with
 a station at both wide bandwidths: 393 bytes sent and 225 bytes received,

@@ -31,7 +31,7 @@ imports. Within hfmodem, dependencies point down these layers:
 
 1. `core`, `ax25`
 2. Modem families: `bateleur`, `besra`, `brubru`, `kestrel`, `lanner`, `macagua`,
-   `merlin`, `sabir`, `shrike`. Families do not import each other.
+   `melierax`, `merlin`, `sabir`, `shrike`. Families do not import each other.
 3. Family `host/` packages and `station_io`/`station_runtime` adapters, `station`,
    `monitor`
 4. `contact`, `winlink`

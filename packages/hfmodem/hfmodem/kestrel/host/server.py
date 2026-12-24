@@ -153,6 +153,9 @@ class HostSession(ModemObserver):
             self._events.clear()
             self._event_bytes = 0
         try:
+            cancel = getattr(self._modem, 'cancel_frame', None)
+            if cancel is not None:
+                cancel()
             self._modem.abort()
         except Exception:
             pass
@@ -443,6 +446,12 @@ class HostSession(ModemObserver):
                     self.state = previous
                 raise
             self._send_cmd(OK)
+
+        elif up == "CANCELFRAME":
+            cancel = getattr(self._modem, 'cancel_frame', None)
+            if cancel is None:
+                raise ValueError('CANCELFRAME is unsupported')
+            self._send_cmd('FRAME CANCELLED' if cancel() else 'FRAME ACTIVE')
 
         elif up == "ABORT":
             completed_abort = getattr(self._modem, 'abort_with_completion', None)

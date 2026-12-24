@@ -615,8 +615,8 @@ _WIDE_FINAL_QUERY_S = {'initiator': 1.32, 'responder': 2.25}
 # is the gate, read at the instant of the decision  [kestrel_connect.mail_session,
 # AudioVaraIO.receiving], and the interval only decides when to start asking.
 #
-# The ten seconds this used to take were the IDLE cadence's, reached because
-# `_retry_data_over` hangs off `idle_keepalive`: 10 s answers "I have nothing to say,
+# It is not the IDLE cadence's ten seconds, though `_retry_data_over` hangs off
+# `idle_keepalive`: 10 s answers "I have nothing to say,
 # are you there", and a retransmission asks something else. On 2026-09-18 KC9GHZ
 # answered our second DATA over at +0.12 s, asked for the next one in a frame this
 # build could not read, and never transmitted again — the three retries that followed
@@ -940,10 +940,8 @@ _CONNECT_MAX_RESTARTS = 2
 
 # --- the peer's answer to an intermediate over (step 6) --------------------- #
 # The control burst above answers the LAST over of a delivery and only that one.
-# Every over before it draws an eight-symbol burst instead, and until this was read
-# an outbound message longer than one over had nothing to advance it: we would key
-# the first 89 bytes and wait out the answer that arrived. It has never bitten on
-# the air only because the B2F login block is one over.
+# Every over before it draws an eight-symbol burst instead, and that burst is what
+# advances an outbound message longer than one over.
 #
 # THERE IS NO PREAMBLE HERE TO LOCK. Fourteen copies across five recorded
 # sessions share exactly one symbol — the first, which is the control burst's own
@@ -1235,8 +1233,6 @@ def _frame_field(overs_after: int, base_close: bool = False) -> int:
 # gateway sessions, and the verified clear-channel capture — scored against five
 # callsigns each at every alignment on the 32-sample grid, negative starts
 # included: 2,937,720 alignments, of which the best non-response reaches 5 of 15.
-# (288 s stood here until 2026-08-19 — those four recordings less the NS0A
-# session, against an alignment count only the four of them reach.)
 # All four genuine answers in the corpus (KB9MMT twice, NS0A twice — repeating is
 # what gateways do) reach 15 of 15. 13 leaves eight tones of room on either side of
 # that gap, and cannot be met by fewer than 13 comparable symbols.
@@ -1261,8 +1257,7 @@ _RESP_MIN_TONES = 13
 # comparable, and an alignment that confirms every one of at least this many
 # comparable tones is accepted on that.
 #
-# The mute has since been most of the way repaired, and the ceiling that number
-# implied went with it. Read off the recordings themselves as the interval between
+# The mute is shorter on later recordings. Read off the recordings themselves as the interval between
 # the last transmitted sample and the first frame back over _DEAF_DBFS, this
 # station's mute runs 430 ms on 2026-08-02, 420 on 2026-08-06 00:59, 224 three
 # minutes later, 120-130 on 2026-08-09/10, and 167-180 from 2026-08-15 on. 250 ms
@@ -1660,9 +1655,9 @@ def _read_whole(heard: np.ndarray, expected: np.ndarray, head: int = 3) -> bool:
 
     Up to three leading symbols may be cut by the transport's echo guard or
     misread on the peer's key-up (a peer's release on 2026-10-22
-    read 16/17 with its first tone one bin high). Behind them every clear tone
-    used to have to agree, which refused the peer's 32-symbol turn-request six times
-    running at -11.8 dB (2026-10-23), read 29-31 of 32 with one to three tones under the clearance."""
+    read 16/17 with its first tone one bin high). Requiring every clear tone behind
+    them to agree would refuse a 32-symbol turn-request at -11.8 dB, which
+    reads 29-31 of 32 with one to three tones under the clearance."""
     heard, expected = np.asarray(heard)[head:], np.asarray(expected)[head:]
     delivered = heard >= 0
     return (not np.any(delivered & (heard != expected))
@@ -2618,6 +2613,7 @@ class VaraStationHandshake:
         self._rx_hold: tuple[int, int | None] | None = None
         self._peer_steep: bool | None = None
         self._rx_retry_rates: set[int] = set()
+        self._half_read_nak = False
         self._delivery_read = False   # an over of the peer's current delivery was read
         self._rx_failed = False     # the peer's last over was not read
         # The high speed capable session's lead stream  [see _over_lead]; None on a
@@ -2722,8 +2718,8 @@ class VaraStationHandshake:
         self._peer_offset_said = 0.0
         # The same hand-off for the data phase, and raised the same way: by the
         # over search actually running, never by a promise that it will. A
-        # transport that feeds the stream through the connect and then stops —
-        # which is exactly what `mail_session` used to do — leaves this False and
+        # transport that feeds the stream through the connect and then stops
+        # leaves this False and
         # keeps the bracket route it is still relying on.
         self._stream_owns_over = False
         # ...and for the short frames of the data phase, which the stream owns on
@@ -3050,8 +3046,7 @@ class VaraStationHandshake:
         A half-duplex transport stops delivering the channel while we transmit —
         `AudioVaraIO.tx` advances its receive cursor past everything that arrived
         under the burst and the echo guard behind it — so the samples either side
-        of a keying are not one signal and cannot be scored as one. `_ov_buf` used
-        to run straight across the join.
+        of a keying are not one signal and cannot be scored as one.
 
         What that costs is measured on 2026-08-20, where a keepalive went out 3.7 s
         into a gateway's over: the front of the frame spliced to the band behind
@@ -6119,10 +6114,9 @@ class VaraStationHandshake:
         eight-symbol ones for none. The two answers ask for different things, so
         guessing between them is not available.
 
-        THE HALF-BIN CASE IS NOT THIS READER'S TO SOLVE and used to be: KB5LZK's
+        THE HALF-BIN CASE IS NOT THIS READER'S TO SOLVE. KB5LZK's
         carriers lay between our bins on 2026-09-11, its lead pair rounded to
-        (64,67) where the frame keys (63,66), and a real request for the next body
-        frame was discarded. What stood here was a search of the half bin either
+        (64,67) where the frame keys (63,66). The alternative is a search of the half bin either
         side, which is three grids for one frame against a plateau swept on one —
         and it answered for this reader alone, so the same station's control burst
         went on being refused. The link's frequency is measured once now and every
@@ -6408,10 +6402,9 @@ class VaraStationHandshake:
         It is not addressed to us and asks for nothing: a gateway keys it while IT
         holds the turn, on its own clock, whether or not we have said anything.
         What it settles is the one thing `_MAX_WITHOUT_PROGRESS` is counting the
-        absence of — a peer that is still transmitting — and until this was read
-        nothing did. KE8LVA keyed it thirteen times in 47.7 s on 2026-08-23, every
-        3.406 s, and the give-up budget closed the link on a station that had never
-        stopped talking.
+        absence of — a peer that is still transmitting. KE8LVA keyed it thirteen times in 47.7 s on 2026-08-23, every
+        3.406 s; without this reading the give-up budget closes the link on a station
+        that is still talking.
 
         Located by payload, and with no length guard, for :meth:`_peer_drained`'s
         reasons. Measured over both 2026-08-23 tapes, sliding 1.9 s windows every
@@ -9395,8 +9388,7 @@ class VaraStationHandshake:
         Only that bandwidth has the retransmission ladder on tape, so only it
         drives the recovery.
 
-        Widening this to BW2300 on 2026-09-18 was wrong and is recorded here so it
-        is not tried again from the same reasoning. The unread-window recovery and
+        This does not extend to BW2300. The unread-window recovery and
         the caller's own NAK are different mechanisms: at BW2300 an over that will
         not decode is answered with the caller's NAK  [vara_frames.nak]
         [test_vara_nak.py::test_the_caller_keys_its_own_nak_when_an_over_will_not_decode],
@@ -9678,6 +9670,13 @@ class VaraStationHandshake:
                             self._reacks += int(budgeted)
                             self.io.log(f'tx NAK ({self._reacks}/{_REACK_MAX}) — unread window still missing')
                             self._peer_run_500, self._peer_paired_500 = 0, False
+                            if self.bw != '500' and self._link_high_speed:
+                                # The sender lowers its resend on this NAK too.
+                                self._advance_resend(missing=False)
+                                self._half_read_nak = True
+                                self._nak_unkeyed_at, self._nak_unheard = self._clock(), False
+                                self._lv_armed = bool(self._read_levels()
+                                                      + self._unheard_nak_levels())
                         elif self._nak_on_tape() or generated:
                             self.io.log('NAK transmission declined — unread window still owed')
                         return sent
@@ -11020,10 +11019,8 @@ class VaraStationHandshake:
         [vara_frames, SESSION_DISCONNECT_REQ]. A run of 2026-09-02
         confirms it from the other side: after our close its host reports
         DISCONNECTED on its own inactivity timer and its PTT ledger holds no
-        key-up at all, through four more closes of ours. So the acknowledgement
-        this used to wait for — and the `session-disconnect-final` it answered
-        with — is a reading off an early recording and not a frame any peer sends,
-        and waiting for it ended every session `NOT DISCONNECTED`.
+        key-up at all, through four more closes of ours. No peer sends an
+        acknowledgement or a `session-disconnect-final`, so none is waited for.
 
         The close is therefore complete when the burst reaches the air. A burst
         the transport declined puts nothing on the band, so the session stays
@@ -11784,6 +11781,10 @@ class VaraStationHandshake:
         self._input_clock = max(self._input_clock, sample_start)
         self._input_end = sample_start
         self._capture_start = sample_start
+
+    def rx_missed(self, samples):
+        """Air that passed unread: time the stream will never hand over."""
+        self._heard += samples
 
     def set_receive_frontier(self, route, sample):
         self._route_frontiers[route] = sample
@@ -12689,9 +12690,9 @@ class VaraStationHandshake:
         The two are one act. A buffer starting empty carries nothing, so its first
         scan is due the instant it can hold a whole base over and not a sample
         later — making it wait for ``_OVER_CARRY`` would spend the longest record's
-        span on a turnaround that may hold the shortest, and the block that used to
-        sit on top of ``_OVER_NEED`` here spent half a second of every turnaround
-        on a frame that was already whole in the buffer.
+        span on a turnaround that may hold the shortest, and a block on top of
+        ``_OVER_NEED`` would spend half a second of every turnaround on a frame
+        that is already whole in the buffer.
         """
         self._invalidate_receive_decoders()
         self._ov_start = self._capture_start
@@ -13379,7 +13380,8 @@ class VaraStationHandshake:
             read = None
             ownership = {'expect_pair': self._peer_pairs_500} if self.bw == '500' else {}
             levels = ((self._lv_pending.level,) if self._lv_pending is not None
-                      and self._lv_possible_nonqam(self._lv_pending.level) else self._read_levels())
+                      and self._lv_possible_nonqam(self._lv_pending.level)
+                      else self._read_levels() + self._unheard_nak_levels())
             for level in levels:
                 got = _phy.decode_level(buf, self.bw, level, fresh, under,
                                         self._peer_hz, context=self.capture_context(self._lv_start),
@@ -13620,6 +13622,18 @@ class VaraStationHandshake:
         return tuple(level for level in dict.fromkeys(levels)
                      if level > 4 and (bank is banks.BUILTIN or bank.covers(self.bw, level)))
 
+    def _unheard_nak_levels(self) -> tuple[int, ...]:
+        """Where a sender that missed our NAK of a half-read pair resends it. One
+        read finds any row of its waveform family, so each family asked for since
+        the failure is looked for once."""
+        if self._rx_resend is None or not self._half_read_nak:
+            return ()
+        asked = {_phy._family(self.bw, level): level
+                 for level in sorted(self._rx_retry_rates) if level > 4}
+        for level in self._read_levels():
+            asked.pop(_phy._family(self.bw, level), None)
+        return tuple(asked.values())
+
     def _lower_retry(self, level: int) -> bool:
         """On a wideband high speed link whose first failure was above 4,
         admit a clean lower retry above 4 only at a current candidate, or at
@@ -13659,9 +13673,11 @@ class VaraStationHandshake:
         2026-11-08, answered our NAK of a level-6 over, predicting 5, with
         clean retries at level 4 and then level 1, and the frame is what it is.
         """
-        if ((self.bw != '500' and (self.bw not in ('2300', '2750') or self._link_high_speed))
-                or self._rx_resend is None or not 1 <= level <= 4):
+        if (self.bw not in ('500', '2300', '2750') or self._rx_resend is None
+                or not 1 <= level <= 4):
             return False
+        if self.bw != '500' and self._link_high_speed:
+            return level in self._rx_retry_rates
         if self._expect_level > 4:
             return True
         start, failures = self._rx_resend[:2]
@@ -13672,6 +13688,7 @@ class VaraStationHandshake:
     def _advance_resend(self, *, missing: bool) -> None:
         if self._rx_resend is None:
             self._rx_retry_rates = set()
+            self._half_read_nak = False
             run = (_climbed(self._rx_climb, self._expect_level)[0]
                    if self._link_high_speed and self.bw != "500" else None)
             self._rx_resend = (self._expect_level, (), run)
@@ -14019,9 +14036,8 @@ class VaraStationHandshake:
         """Search the raw receive stream for the peer's answer to our turn-request,
         gate or no gate. True when the turn was taken on it.
 
-        THE LAST BURST IN THE CONNECTED STATE THAT AN ENERGY GATE STILL HAD TO
-        FIND, and it deadlocked two gateways before this. The connect-response, the
-        connected-ack and the DATA over each got a stream route for the same
+        READ OFF THE STREAM AND NOT BEHIND AN ENERGY GATE, as the connect-response,
+        the connected-ack and the DATA over are, for the same
         reason: the gate opens at 2.0x its tracked floor, which is 6.02 dB, and a
         gateway's burst does not stand that far over the band it arrives in.
 
@@ -15360,9 +15376,9 @@ class VaraStationHandshake:
         The buffer runs from 0.34 s to 1.87 s — the shortest of these frames at its
         first scan, the longest plus a block at its widest — and stays under
         :data:`_DATA_OVER_MIN` throughout, so the length guard that makes the
-        bracket route decline an over does not decline this. It used to wait for
-        1.87 s before its FIRST scan, which is the longest frame's span plus a
-        block spent looking for a 0.73 s one that was already whole: 1.10 s of the
+        bracket route decline an over does not decline this. Waiting
+        1.87 s before the FIRST scan, the longest frame's span plus a
+        block, would hold up a 0.73 s one that is already whole: 1.10 s of the
         1.31-1.36 s this station took to answer the 2026-08-29 handovers was spent
         there, on audio it was holding  [see :func:`_next_scan`].
 
@@ -15791,8 +15807,34 @@ class VaraStationHandshake:
         if held < _ANSWER_HELD_S:
             self._wake_answer_scan(int(np.ceil((_ANSWER_HELD_S - held) * MK.FS)))
             return None
+        self._no_over_outstanding()
         return partial(self._took_poll_across_ask if self.turn == _TURN_ASKED
                        else self._took_poll, said)
+
+    def _no_over_outstanding(self) -> None:
+        """The peer's idle poll retires a NAK still owed, and the grant whose
+        traffic was never read: both hold our turn-request.
+
+        A sender whose over went unanswered queries with 289/331, 289/361 or
+        its eight-symbol frame 11, never with control frame 1: none of the 159
+        in 59 recorded sessions stands behind an over of the sender's own with
+        nothing keyed between, and the 33 caller requests that follow one start
+        0.01-0.14 s behind it. WR9R, 40 m BW500, 2026-12-20 17:23Z: noise read
+        as a lost level-6 over, and twelve polls behind our NAK went
+        unanswered with two blocks queued."""
+        self._traffic_granted = None
+        if self._rx_resend is None and not (self._nak_data_due or self._owed_block):
+            return
+        self.io.log(f"{self.called} polls with nothing outstanding — "
+                    "no over of its is owed a NAK")
+        if self._rx_resend is not None:
+            self._expect_level = self._rx_resend[0]
+            self._next_500 = min(self._expect_level, 4)
+        self._rx_resend, self._rx_failed = None, False
+        self._rx_retry_rates.clear()
+        self._owed_block = self._nak_data_due = self._query_data_due = False
+        self._perform_rx_actions(self._receive_window_event('T'))
+        self._owe_nothing()
 
     def _wake_answer_scan(self, wait: int) -> None:
         """Scan again once ``wait`` more samples hold the tail of a frame named early."""
@@ -15974,7 +16016,7 @@ class VaraStationHandshake:
         the host would be answering a burst still being identified, with the echo
         window and the turn accounting untouched.
 
-        Length used to be the whole test, and length is not evidence of anything.
+        Length alone is not evidence of anything.
         The segmenter force-closes a bracket at 6 s, so on a busy channel, or with
         the station's other modem running, or on band noise above the gate's enter
         threshold, it hands over 6-second pieces of whatever is on the frequency;
@@ -15982,8 +16024,7 @@ class VaraStationHandshake:
 
         So the audio has to be positively identified, cheapest test first. A
         bandwidth with no validated codec is answered no, which is the fail-closed
-        reading of having no recogniser rather than the old reading of having no
-        objection.
+        reading of having no recogniser.
 
           1. it carries an index-law frame — ``_OVER_GUARD_MIN`` of the 24
              reference columns of one of them line up (~35 ms base, +26 ms for the
@@ -17772,7 +17813,7 @@ class VaraStationHandshake:
                                                 # Length is the cheap precondition and _peer_data_over is the decision:
                                                 # answering on length alone keys the transmitter at whatever the segmenter
                                                 # happened to bracket. Not a return — a piece that is not an over may still
-                                                # be a handshake burst, and used to be swallowed here.
+                                                # be a handshake burst.
                                                 # This is the bracket route, kept for transports that only bracket (the
                                                 # loopback is one). Where the receive stream is fed, _stream_over owns the
                                                 # burst instead and both routes would answer the same over twice — one
@@ -17914,9 +17955,8 @@ class VaraStationHandshake:
                 def _tx_after_3():
                     nonlocal recognized
                     # -- responder: the initiator's disconnect-request ends the session, and
-                    # nothing goes back  [see disconnect]. The acknowledgement this used to
-                    # key, and the final it waited for behind it, are a reading off an early
-                    # recording: on the 2026-08-26 links the closing station keys the request once
+                    # nothing goes back  [see disconnect]:
+                    # on the 2026-08-26 links the closing station keys the request once
                     # and the only thing that follows in either direction is the peer's own ident.
                     # It shares the keepalives' symbol count, so it arrives here labelled as
                     # one and the tones decide; anything else at that count falls through to

@@ -72,7 +72,7 @@ function makeRow(row) {
   const evidence = el('details'); evidence.open = true; evidence.append(el('summary', 'Replay coverage and limitations'));
   const limits = el('ul'); limits.append(...row.limits.map(limit => el('li', limit))); evidence.append(limits); detail.append(evidence);
   const actions = el('p', null, 'actions'); actions.append(inspectorLink(row, 'Open recorded replay'));
-  const disclosure = el('a', 'Data-loss incident and surviving evidence'); disclosure.href = row.dataLossHref;
+  const disclosure = el('a', 'Where the recordings come from'); disclosure.href = row.dataLossHref;
   disclosure.target = '_blank'; disclosure.rel = 'noopener'; actions.append(disclosure); detail.append(actions);
   $('details').append(detail); nodes.set(row.route, {tr, detail, button}); return tr;
 }

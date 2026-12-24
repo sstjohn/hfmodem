@@ -377,7 +377,7 @@ for k in 0..N-1:
 
 <!-- ================================================================ ARQ -->
 <section id="highspeed"><div class="wrap"><div class="sechead">
-<span class="n">HIGH-SPEED DATA · ALPHA IMPLEMENTATION</span><h2>More bits in each cell</h2>
+<span class="n">HIGH-SPEED DATA</span><h2>More bits in each cell</h2>
 <p>Higher VARA levels change constellation width and the amount of parity retained,
 while keeping the same frame-to-cell pipeline. A wider constellation packs more
 bits into a cell; fewer parity bits raise throughput and demand cleaner channel
@@ -542,7 +542,7 @@ rates, coded lengths and frame capacities</a> ·
       <tr><td>Waveform</td><td class="mono">the ordinary BW2300 rec3 index waveform — same waveform, coding chain and container as a DATA over. There is no separate narrowband burst</td></tr>
       <tr><td>Geometry</td><td class="mono"><span data-fig="bw2300.dw50"></span>-sample symbols · one-hot over a <span data-fig="bw2300.span"></span>-bin span · <span class="val" data-fig="bw2300.data_columns"></span> data emission columns × <span data-fig="bw2300.bpc"></span> bits = <span data-fig="bw2300.coded"></span> coded bits</td></tr>
       <tr><td>FEC</td><td class="mono">turbo · (13,15)-octal RSC · rate-½ · N=<span data-fig="bw2300.n_info"></span> → <span data-fig="bw2300.coded"></span> coded (2N+12)</td></tr>
-      <tr><td>Internal turbo interleaver</td><td class="mono">native <code>interleave_stage2</code> column 3, <code>perm[i] = IL2[3+17·i][:N]</code> — a clean 0..N−1 permutation used directly, with <b>no pruning</b>. Deriving it by dropping entries ≥ N from a larger column yields a different permutation and will not interoperate</td></tr>
+      <tr><td>Internal turbo interleaver</td><td class="mono">the BW2300 stage-2 column 3, <code>perm[i] = IL2[3+17·i][:N]</code> — a clean 0..N−1 permutation used directly, with <b>no pruning</b>. Deriving it by dropping entries ≥ N from a larger column yields a different permutation and will not interoperate</td></tr>
       <tr><td>Channel interleaver</td><td class="mono"><code>interleave_stage1</code> column 3, first <span data-fig="bw2300.coded"></span> entries · GATHER: <code>onair[k] = coded[π[k]]</code></td></tr>
       <tr><td>Frame / callsign</td><td class="mono"><span data-fig="bw2300.frame_bytes"></span>-byte frame · CRC-16/GENIBUS(body[0:90]) · caller callsign 6-bit packed at the frame start (A–Z→1–26, 0–9→27–36), SSID in <code>body[5]</code></td></tr>
     </tbody></table></div></div>
@@ -565,7 +565,7 @@ rates, coded lengths and frame capacities</a> ·
   </details>
 </div></section>
 
-<section id="results"><div class="wrap"><div class="sechead"><h2>Observed results</h2><p>Mail reception through K0SI at BW2300 and confirmed outbound delivery through KB8AY (message <code>NL03TXWQ8SGL</code>). Multiple deliveries confirmed by the operator. VARA supports high speed capable and speed limited links.</p><p><a href="../STATUS.md">Implementation evidence</a> records the session conditions.</p></div></div></section>
+<section id="results"><div class="wrap"><div class="sechead"><h2>Observed results</h2><p>Mail reception through K0SI at BW2300 and confirmed outbound deliveries, among them message <code>NL03TXWQ8SGL</code> through KB8AY. VARA supports high speed capable and speed limited links.</p><p><a href="../STATUS.md">Implementation evidence</a> records the session conditions.</p></div></div></section>
 </main>
 <footer><div class="wrap">
   <p style="color:var(--ink-dim);max-width:var(--measure)">Interactive figures use kestrel’s waveform and coding tables.</p>

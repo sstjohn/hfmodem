@@ -48,7 +48,7 @@ THE HEADER. A 160-chip header contains twenty eight-chip blocks under a
 cubic phase walk, with one root for a new packet and another for a repeat.
 The first training remains at baseband sample 2548. Header impulses begin
 twelve samples before the packet reference; shaping trims those twelve
-leading samples. Stock acceptance remains untested on air.
+leading samples.
 
 The fill behind a short payload is `spec.field_fill`'s, PACTOR-3's measured
 convention carried over as it is for the chirp; no P4 source framing

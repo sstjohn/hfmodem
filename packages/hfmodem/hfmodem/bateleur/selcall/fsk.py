@@ -43,10 +43,16 @@ def modulate(chars: list[int], *, dots_s: float = 2.0, invert: bool = False,
              freq_hz: float = 0.0, amplitude: float = 0.9) -> np.ndarray:
     """Characters (``code.air_chars``) -> audio at ``FS``, after
     ``dots_s`` of dot pattern."""
-    n_dots = int(round(dots_s * BAUD))
-    bits = [i & 1 for i in range(n_dots)]
-    for c in chars:
-        bits += C.char_bits(c)
+    return key(air_bits(chars, int(round(dots_s * BAUD))), invert=invert,
+               freq_hz=freq_hz, amplitude=amplitude)
+
+
+def air_bits(chars: list[int], dots: int) -> list[int]:
+    return [i & 1 for i in range(dots)] + [b for c in chars for b in C.char_bits(c)]
+
+
+def key(bits: list[int], *, invert: bool = False, freq_hz: float = 0.0,
+        amplitude: float = 0.9) -> np.ndarray:
     f0, f1 = (ONE_HZ, ZERO_HZ) if invert else (ZERO_HZ, ONE_HZ)
     f = np.repeat(np.where(np.array(bits) == 1, f1, f0), SPB) + freq_hz
     ph = 2 * np.pi * np.cumsum(f) / FS

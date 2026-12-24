@@ -6,7 +6,8 @@ import struct
 import math
 
 HEADER = struct.Struct('<4sBQqId')
-KINDS = ('pcm', 'gap', 'eof')
+#: `modes` carries the comma-separated modes a runner decodes from here on.
+KINDS = ('pcm', 'gap', 'eof', 'modes')
 MAX_SAMPLES = 48000 * 60
 
 
@@ -24,7 +25,7 @@ class Record:
             raise ValueError('invalid monitor queue timestamp')
         if not 0 <= self.count <= MAX_SAMPLES or self.t0 < 0:
             raise ValueError('invalid monitor sample range')
-        if len(self.pcm) != (self.count * 2 if self.kind == 'pcm' else 0):
+        if len(self.pcm) != {'pcm': self.count * 2, 'modes': self.count}.get(self.kind, 0):
             raise ValueError('monitor PCM length does not match sample count')
         if self.kind == 'eof' and self.count:
             raise ValueError('EOF cannot contain samples')
@@ -59,7 +60,7 @@ def read_records(stream):
         magic, kind, epoch, t0, count, queued_at = HEADER.unpack(header)
         if magic != b'P2M1' or kind >= len(KINDS) or count > MAX_SAMPLES or t0 < 0:
             raise ValueError('invalid monitor record')
-        pcm = _read(stream, 2 * count) if kind == 0 else b''
+        pcm = _read(stream, {'pcm': 2 * count, 'modes': count}.get(KINDS[kind], 0))
         row = Record(KINDS[kind], epoch, t0, count, pcm, queued_at)
         row.encode()
         if row.kind == 'eof' and stream.read(1):

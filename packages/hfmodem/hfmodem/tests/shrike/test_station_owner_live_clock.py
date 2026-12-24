@@ -139,7 +139,7 @@ def lanes_thread(card, link, work_s):
 def test_owner_keys_every_slot_on_the_card_clock_behind_a_busy_lanes_tick(tmp_path, work_s):
     origin = [None]
     card, rig = LiveCard(peer(origin)), Keyer()
-    config = SimpleNamespace(enabled=True, host='ptc', options={}, pty='')
+    config = SimpleNamespace(enabled=True, host='ptc', options={}, answers_alone=True, pty='')
     station = SimpleNamespace(audio=card, rig=rig, lanes={},
         cfg=SimpleNamespace(station=SimpleNamespace(mycall='K1ABC'), audio=None,
                             rig=SimpleNamespace(power_w=10), protocols={'pactor': config},

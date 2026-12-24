@@ -19,18 +19,18 @@ ARMS = [
     ('data/evidence/c527a46bc33eedd369387af8c946aeca8d5e469585eeb318edc3371bb019a10b', None,
      {('long', 0x62): 'X27', ('long', 0x03): 'X27'}),
     ('captures/onair-0930-2206', None,
-     {('chirp', 0x61): 'X27', ('chirp', 0x62): 'X27'}),
+     {('chirp', 0x61): 'X27', ('chirp', 0x62): 'V27'}),
     ('captures/onair-0929-2243', None,
-     {('long', 0x61): 'V27', ('long', 0x62): 'X27'}),
+     {('long', 0x61): 'X27', ('long', 0x62): 'V27'}),
     ('captures/onair-0929-0939', None,
-     {('body', 0): 'X27', ('normal', 1): 'X27', ('normal', 2): 'X27'}),
+     {('body', 0): 'X27', ('normal', 1): 'V27', ('normal', 2): 'X27'}),
     ('data/evidence/c1fa02eea632671a6d99d813f7382761e1be2c3f29ffa2a2d78be131aeab124a', 289*FS,
      {('body', 0): 'X27', ('normal', 0x61): 'V27', ('long', 0x63): 'X27',
-      ('long', 0x60): 'X27', ('chirp', 0x60): 'X27', ('chirp', 0x61): 'V27',
-      ('chirp', 0xe2): 'V27', ('chirp', 0x63): 'X27',
+      ('long', 0x60): 'V27', ('chirp', 0x60): 'V27', ('chirp', 0x61): 'X27',
+      ('chirp', 0xe2): 'T27', ('chirp', 0x63): 'X27',
       # Row 38: the 10-27 06:43Z idle rungs now draw T27 by position
       # (k0003 1485.237/1487.737), changing the register for this suffix.
-      ('chirp', 0x00): 'X27', ('chirp', 0x41): 'X27', ('chirp', 0x42): 'V27'}),
+      ('chirp', 0x00): 'X27', ('chirp', 0x41): 'T27', ('chirp', 0x42): 'X27'}),
 ]
 
 
@@ -92,20 +92,26 @@ def recorded_answer(turn, reg):
 def test_recorded_packets(path, end, expected):
     turn, _ = machine(role='irs')
     first = {}
-    last_identity, taking_word = None, None
+    last_identity, taking_word, last_chirp = None, None, None
     for row in registrations(path, end):
         register = turn._register
         reg = registered(row)
-        reply = propose_ack(turn, reg)
-        assert reply is not None, row
+        reply = recorded_answer(turn, reg)
+        if reply is None:
+            continue
         if row['kind'] != 'short':
             # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: a sender
             # repeating the same field still needs its first taking word.
             identity = reg.observation.frame.status.byte, reg.observation.frame.data
-            word = (taking_word if identity == last_identity else
+            # A new chirp in the slot behind a read one asks up (WS8EOC-80
+            # 12-17 05:26Z, T27 at 121.612).
+            second = (row['kind'] == 'chirp' and last_chirp is not None and taking_word != 'T27'
+                      and abs(row['onset_sample'] - last_chirp - 3.75*FS) < .035*FS)
+            word = (taking_word if identity == last_identity else 'T27' if second else
                     'V27' if register == 'X27' else 'X27')
             assert reply.word == word, row
             last_identity, taking_word = identity, reply.word
+            last_chirp = row['onset_sample'] if row['kind'] == 'chirp' else None
         first.setdefault((row['kind'], row.get('status')), reply.word)
         turn.keyed()
     assert {key: first.get(key) for key in expected} == expected
@@ -156,7 +162,8 @@ def test_unread_after_mid_chain_control_rekeys_the_control_answer(kind, tags, co
     next packet read draws a word other than it (k0049 1650-1654, S2 3.112)."""
     turn, _ = machine(role='irs')
     assert key_packet(turn, FS, 1, kind, **tags).word == 'X27'
-    assert key_packet(turn, 200000, 2, kind, **tags).word == 'V27'
+    second = 'T27' if kind == Kind.CHIRP else 'V27'
+    assert key_packet(turn, 200000, 2, kind, **tags).word == second
     reg = short(turn.last.stream_sample + round(.330*FS), control)
     reg = replace(reg, observation=replace(reg.observation, placed=True),
                   responds_to=turn.last.stream_sample)
@@ -176,7 +183,8 @@ def test_unread_after_mid_chain_control_rekeys_the_control_answer(kind, tags, co
     assert answer.word == control_answer and not answer.current_slot_accepted
     turn.keyed()
     assert turn._register == control_answer
-    assert key_packet(turn, 700000, 3, kind, **tags).word == ('V27' if control_answer == 'X27' else 'X27')
+    assert key_packet(turn, 700000, 3, kind, **tags).word == (
+        'V27' if control_answer == 'X27' else 'X27')
 
 
 @pytest.mark.parametrize('control', [7, 13, 38, 49, 59])

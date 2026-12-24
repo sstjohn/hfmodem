@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 from concurrent.futures import Future
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import time
 import threading
@@ -721,3 +722,115 @@ def test_operator_bbs_request_takes_control_from_the_local_game(board, command, 
     drive_writer(d)
     assert sent(d)[-1] == wire
     assert any('Warning:' in line and 'returning control' in line for line in d.said)
+
+
+@pytest.mark.parametrize('profile', ['VaraWireProfile', 'PchatWireProfile', 'ArdopWireProfile'])
+def test_lines_typed_while_a_page_is_going_out_wait_their_turn(board, profile):
+    from hfmodem.contact import wire_profile
+    d, core, games, _ = board
+    play(board)
+    wire = getattr(wire_profile, profile)()
+    d.flow.wire_profile = d.host.client.wire_profile = wire
+    d.host.client._messages = wire.parser()
+
+    def type_in(lines):
+        d.host.data.incoming.append(b''.join(wire.frame(line) for line in lines))
+        d.tick()
+
+    def settled():
+        for _ in range(4000):
+            d.tick()
+            if not d.host.client.data_writer.pending:
+                d.hear('BUFFER 0')
+            state = core.session
+            if not (d.session.bbs.typed or core._jobs or state.pending or state.outstanding or d.session.bbs._outbox):
+                return
+            time.sleep(.001)
+        pytest.fail('the board stopped')
+    type_in([f'step {n}' for n in range(12)])
+    settled()
+    steps = [text for text, *_ in games[0].submissions]
+    assert steps == [f'step {n}' for n in range(len(steps))] and 8 <= len(steps) < 12
+    told = b''.join(d.host.data.sent).replace(b'\r\n', b' ')
+    assert f'Last {12 - len(steps)} line(s) not taken'.encode() in told
+
+    type_in(['BBS MENU'])
+    settled()
+    type_in(['BBS CONFIRM'])
+    settled()
+    assert core.session.state == 'lobby'
+    core.session.presentation = replace(core.session.presentation, page_bytes=120)
+    body = [f'line {n}' for n in range(12)]
+    type_in(['SYSOP hello', *body])
+    settled()
+    type_in(['.preview', 'one', '', 'last'])        # the preview takes several pages
+    settled()
+    assert core.message_ui.view.draft.lines == [*body, 'one', '', 'last']
+
+
+@pytest.mark.parametrize('profile', ['VaraWireProfile', 'PchatWireProfile', 'ArdopWireProfile'])
+@pytest.mark.parametrize('ending', ['BBS EXIT', 'BBS GOODBYE', 'expired', '/bye'])
+def test_leaving_waits_for_typed_lines_and_an_unsent_message_is_reported(board, profile, ending):
+    from hfmodem.contact import wire_profile
+    d, core, *_ = board
+    enter(board)
+    wire = getattr(wire_profile, profile)()
+    d.flow.wire_profile = d.host.client.wire_profile = wire
+    d.host.client._messages = wire.parser()
+    posted, post = [], core.message_ui.store.post_public
+    core.message_ui.store.post_public = lambda *args, **kwargs: posted.append(args[3]) or post(*args, **kwargs)
+
+    def type_in(*lines):
+        d.host.data.incoming.append(b''.join(wire.frame(line) for line in lines))
+        d.tick()
+
+    def run(done):
+        for _ in range(4000):
+            d.tick()
+            if not d.host.client.data_writer.pending:
+                d.hear('BUFFER 0')
+            if done():
+                return b''.join(d.host.data.sent).decode()
+            time.sleep(.001)
+        pytest.fail('the board stopped')
+    body = [f'line {n}' for n in range(12)]
+    type_in('AREA general', 'POST hello', 'first', '.send', 'READ 1')
+    run(lambda: posted and not d.session.bbs.typed and not core._jobs)
+    type_in('REPLY 1 re', *body)
+    if ending.startswith('BBS'):
+        type_in('.send', ending, 'too late')
+        out = run(lambda: not d.session.bbs.active)
+        assert posted == ['first', '\n'.join(body)]
+        out = run(lambda: b'not taken' in b''.join(d.host.data.sent))
+        assert '1 line(s) not taken.' in out and 'not sent' not in out
+        return
+    run(lambda: core.message_ui.drafting and not d.session.bbs.typed and not d.session.bbs.inflight)
+    if ending == 'expired':
+        d.session.bbs.connection.expired = lambda now: True
+        d.tick()
+    else:
+        d.session.command('/bye')
+    out = run(lambda: b'73' in b''.join(d.host.data.sent))
+    assert 'Your message was not sent.' in out and posted == ['first']
+
+
+@pytest.mark.parametrize('profile', ['VaraWireProfile', 'PchatWireProfile', 'ArdopWireProfile'])
+def test_blank_lines_take_room_and_a_goodbye_always_has_a_place(board, profile):
+    from hfmodem.bbs.frontends.vchat import TYPED_LIMIT, WRITTEN_BYTES
+    from hfmodem.contact import wire_profile
+    d, core, *_ = board
+    enter(board)
+    wire = getattr(wire_profile, profile)()
+    d.flow.wire_profile = d.host.client.wire_profile = wire
+    d.host.client._messages = wire.parser()
+    held = d.session.bbs
+
+    def type_in(*lines):
+        for line in lines:
+            held.message(line)
+    type_in('?', *['T'] * (TYPED_LIMIT + 2), 'BBS EXIT', 'BBS EXIT', 'T')
+    assert held.typed == ['T'] * TYPED_LIMIT + ['BBS EXIT'] and held.not_taken == 4
+    held.typed, held.not_taken = [], 0
+    type_in('SYSOP hello', *[''] * (WRITTEN_BYTES + 10), 'BBS EXIT')
+    assert len(held.typed) < WRITTEN_BYTES and held.typed[-1] == 'BBS EXIT'
+    assert len(held.typed) + held.not_taken == WRITTEN_BYTES + 12

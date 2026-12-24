@@ -34,8 +34,8 @@ LAG_NOTICE = RATE // 10
 
 
 class CaptureFault(ConnectionAbortedError):
-    """Capture ended, or fell past recovery, under a contact: it ends that link,
-    never the station's VARA. A card gap is missed air and never raises this."""
+    """Capture ended under a contact: it ends that link, never the station's
+    VARA. A card gap or a full receive queue is missed air and never raises this."""
 
 
 class StationTransport(VaraIO):
@@ -69,7 +69,7 @@ class StationTransport(VaraIO):
         self._bursts = deque()
         self._metadata = None
         self._sent = False
-        self._kiss_keyed = self._physical_keyed = False
+        self._kiss_keyed = self._physical_keyed = self._keying = False
         self._freshness = (0, 0)
         self._seen_flush = 0
         self._lagging = False
@@ -114,6 +114,19 @@ class StationTransport(VaraIO):
                         if filled else 'the card index ran on unbroken')
                      + '; receive continues')
 
+    def _resume_live(self, hs):
+        """Drop the queued backlog with the audio it had no room for, and listen
+        from now. A reply is timed against how much the handshake has heard since
+        our key, so the missed span is credited as heard."""
+        floor = int(self.link.station.audio.samples)
+        read_to = self._skip_before if self._rx_end is None else max(self._skip_before, self._rx_end)
+        missed = max(0, floor - read_to)
+        self._reset_rx(floor)
+        credit = getattr(hs, 'rx_missed', None)
+        if credit is not None:
+            credit(missed)
+        return missed
+
     def _capture_ended(self):
         alive = getattr(self.link.station.audio, 'alive', None)
         try:
@@ -134,6 +147,8 @@ class StationTransport(VaraIO):
         self._skip_before = max(self._skip_before, floor)
         if advance_generation:
             self._rx_generation += 1
+            with self.frames.mutex:
+                self.frames.queue.clear()
         self._segmenter = Segmenter()
         self._ui_channel = UIChannel(self._segmenter, getattr(self, "receive_context", None))
         self._bursts.clear()
@@ -211,6 +226,8 @@ class StationTransport(VaraIO):
         if self.stop.is_set():
             return
         self.input_clock = max(self.input_clock, at + len(samples))
+        if self._keying:
+            return      # Our own key: tx() resumes reading past its end.
         generation = self._rx_generation
         for start in range(0, len(samples), CHUNK):
             try:
@@ -240,7 +257,7 @@ class StationTransport(VaraIO):
         self._reset_rx(int(self.link.station.audio.samples))
         # Only a host-owned handshake carries chat authority; a bare VaraIO has none.
         modem = getattr(self.hs.io, 'modem', None) if self.hs is not None else None
-        self.link._transmitting = True
+        self.link._transmitting = self._keying = True
         try:
             playback = {'marks': marks} if marks is not None else {}
             self._sent = self.link.emit(samples, str(metadata['bandwidth_hz']),
@@ -254,7 +271,7 @@ class StationTransport(VaraIO):
         finally:
             self._skip_before = max(self._skip_before,
                 int(self.link.station.audio.samples)+ECHO_GUARD)
-            self.link._transmitting = False
+            self.link._transmitting = self._keying = False
 
     def _report_ptt(self, on):
         self._physical_keyed = bool(on)
@@ -363,16 +380,19 @@ class StationTransport(VaraIO):
                 with self._fault_lock:
                     self.fault.clear()
                     at, self._fault_at = self._fault_at, None
-                self._reset_rx(int(self.link.station.audio.samples))
+                missed = self._resume_live(hs)
                 if hs is not None and (at is None or at >= self._attached_at):
                     modem = getattr(getattr(hs, 'io', None), 'modem', None)
                     if modem is None or modem.link_engaged():
-                        raise CaptureFault('VARA station capture discontinuity/overflow')
-                    # No contact is owed without a link: a capture fault costs this
-                    # receive span and a CQ or beacon admitted on it, not the attachment.
-                    self.warning('VARA idle capture fault (station capture discontinuity/overflow); '
-                                 + ('the pending CQ or beacon is not sent; ' if modem.spoil_frame() else '')
-                                 + 'listening again')
+                        # The ARQ repeats what was in the span; the peer still holds the link.
+                        self.warning(f'VARA receive queue overflow: {missed} samples '
+                                     f'({missed / RATE:.2f} s) unread; receive continues')
+                    else:
+                        # No contact is owed without a link: a capture fault costs this
+                        # receive span and a CQ or beacon admitted on it, not the attachment.
+                        self.warning('VARA idle capture fault (station capture discontinuity/overflow); '
+                                     + ('the pending CQ or beacon is not sent; ' if modem.spoil_frame() else '')
+                                     + 'listening again')
             if self._bursts:
                 self.burst_start, burst = self._bursts.popleft()
                 # The stream's backlog at handover, not the bracket's: the
@@ -427,7 +447,7 @@ class StationTransport(VaraIO):
                     ui=True):
                 if len(self._bursts) >= 8:
                     self.discontinuity(self._rx_end)
-                    raise CaptureFault('VARA station burst queue full')
+                    return None
                 self._bursts.append((self._segment_start + start, burst))
             self._receive_frontier(hs)
             activity = getattr(hs.io, 'channel_activity', None) if hasattr(hs, 'io') else None

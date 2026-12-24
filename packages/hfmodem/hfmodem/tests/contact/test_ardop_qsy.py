@@ -4,7 +4,6 @@ from dataclasses import replace
 
 import pytest
 
-from hfmodem.contact import vchat as v
 from hfmodem.contact.wire_profile import ArdopWireProfile
 from hfmodem.tests.contact.test_pchat_qsy import linked, receive, move, CF
 

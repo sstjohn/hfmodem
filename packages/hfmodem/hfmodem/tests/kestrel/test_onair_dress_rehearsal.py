@@ -106,7 +106,8 @@ class Session:
     """One run of ``onair_session.py``, and everything it did on the way."""
 
     def __init__(self, proc: subprocess.Popen, server: FakeRigctld, line: LineRecord,
-                 events: Path, record: Path):
+                 events: Path, record: Path, output: Path | None = None):
+        self.output = output
         self.proc, self.server, self.line, self._events = proc, server, line, events
         self.record = record
         self.out = ""
@@ -125,6 +126,8 @@ class Session:
         except subprocess.TimeoutExpired:
             self.out = corpora.stop_tool(self.proc)
             raise AssertionError(f"the session never finished:\n{self.out[-4000:]}") from None
+        if self.output is not None:
+            self.out = self.output.read_text()
         self.rc = self.proc.returncode
         return self
 
@@ -181,9 +184,13 @@ def session(tmp_path, ptt_line):
             argv.append("--" + k.replace("_", "-"))
             if v is not True:
                 argv.append(str(v))
-        s = Session(stack.enter_context(corpora.launched(argv, stdout=subprocess.PIPE,
+        # Nobody reads a session the test does not wait for yet, and a pipe may be
+        # too small to hold what it prints before it keys.
+        output = None if wait else tmp_path / "output"
+        stdout = stack.enter_context(output.open("w")) if output else subprocess.PIPE
+        s = Session(stack.enter_context(corpora.launched(argv, stdout=stdout,
                                    stderr=subprocess.STDOUT, text=True, env=env,
-                                   cwd=str(corpora.REPO))), server, rec, events, record)
+                                   cwd=str(corpora.REPO))), server, rec, events, record, output)
         return s.wait(wait) if wait else s
 
     with stack:

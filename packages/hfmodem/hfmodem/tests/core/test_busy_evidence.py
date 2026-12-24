@@ -185,9 +185,8 @@ def test_whether_an_occupant_is_ours_to_wait_for_is_the_band_we_would_key():
     of it ``tone`` at 8.89; sensing the 1375-1625 Hz an ARDOP 200 frame fills,
     -1.86 dB and clear. That is the reading that kept being overruled by ear.
 
-    A PACTOR key is on the other side of it, and that is the correction: the table
-    answered 1200-1800 for PACTOR until 2026-08-16 and read this channel clear,
-    while the session it was about to start reaches 2620 Hz -- straight over this
+    A PACTOR key is on the other side of it: 1200-1800 would read this channel
+    clear, while the session about to start reaches 2620 Hz -- straight over this
     station. Both directions are asserted, because a sense that clears everything
     and a sense that clears nothing fail the same way."""
     x = _pretx(corpora.SENSE_BUSY[1])

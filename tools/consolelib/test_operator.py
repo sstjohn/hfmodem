@@ -172,3 +172,17 @@ def test_public_offline_storage_needs_no_private_rosters(tmp_path, monkeypatch):
         assert directory.is_dir()
         assert not (directory / 'peers.json').exists()
     assert list((root / 'working' / 'vara' / 'messages').iterdir()) == []
+
+
+@pytest.mark.parametrize('mode, asked, used', [('dsc', None, '1700.0'), ('dsc', 500.0, '500.0'),
+                                               ('cw', None, '700.0'), ('selcall', None, '700.0')])
+def test_a_monitor_listens_on_its_own_audio_centre(mode, asked, used):
+    from consolelib import monitor_modes
+    spec, = monitor_modes.selected(SimpleNamespace(monitor_mode=mode, audio_centre=asked), [])
+    assert spec.args[spec.args.index('--audio-centre') + 1] == used
+
+
+def test_a_monitor_without_an_audio_centre_refuses_one():
+    from consolelib import monitor_modes
+    with pytest.raises(ValueError, match='audio-centre'):
+        monitor_modes.selected(SimpleNamespace(monitor_mode='rtty', audio_centre=700.0), [])

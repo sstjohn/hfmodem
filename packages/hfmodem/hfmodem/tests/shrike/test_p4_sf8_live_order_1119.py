@@ -87,10 +87,10 @@ def test_k4spb_prepared_sf8_under_the_knee_is_read_and_accepted_in_its_grant(mon
     assert len(answer) == 1, answer
     keyed = answer[0]
     assert keyed['at'] == keyed['nominal_due'], keyed
-    # K4SPB 05:11Z: the row-4 wait after v58 at 37.265 leaves v57 unread;
-    # V27 now stands at 111.914, so this decoded long changes it (row 33).
+    # K4SPB 05:11Z reads this 0x41 long from its 89.764 copy on, so the word
+    # that took it stands at 111.914 and here (row 35b).
     assert [e['word'] for e in arm.keyed(probe, 111.8, 112.)] == ['V27']
-    assert (keyed['word'], keyed['answers_counter'], keyed['current_slot_accepted']) == ('X27', 1, True), keyed
+    assert (keyed['word'], keyed['answers_counter'], keyed['current_slot_accepted']) == ('V27', 1, True), keyed
     assert not any(e['event'] == 'acked-repeat' and abs(e['at'] - ONSET) < FS // 10
                    for e in probe.link_events)
 
@@ -107,11 +107,11 @@ def test_k4spb_weak_sf16_copy_keeps_the_sf16_first_read(monkeypatch):
     assert live[0]['crc_valid'] and live[0]['timely'], live
     keys = [(e['at'], e['word'], e['purpose']) for e in arm.keyed(probe, 153., 161.)
             if e['at'] == e['nominal_due']]
-    # K4SPB 05:11Z: the row-4 wait after v58 at 37.265 leaves v57 unread;
-    # V27 now stands at 149.413, so the 149.76 frame changes it (row 33).
-    assert [e['word'] for e in arm.keyed(probe, 149.3, 149.5)] == ['V27']
-    assert keys == [(7351888, 'X27', None), (7531825, 'Y27', 'close-request'),
-                    (7711898, 'Y27', 'close-request')], keys
+    # K4SPB 05:11Z: the 0x43 at 146.014 is the second clean SF16 long in its
+    # run and draws T27 (row 39); the 149.76 frame changes it (row 33).
+    assert [e['word'] for e in arm.keyed(probe, 149.3, 149.5)] == ['T27']
+    # A failed client is no close while the peer decodes (N5TW 12-16 21:17Z).
+    assert keys == [(at, 'X27', None) for at in (7351888, 7531825, 7711898)], keys
 
 
 @pytest.mark.parametrize('sf8, prefix, order', [

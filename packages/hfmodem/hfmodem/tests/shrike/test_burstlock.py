@@ -253,7 +253,7 @@ def packet_reaches_the_arq_layer() -> None:
     # AND NEITHER BOUGHT A RETRY. A refusal used to spend `note_peer_heard`, whose
     # premise is undecoded energy that might be the station we called; these frames
     # were decoded, and what they say is that somebody else has this frequency.
-    # Measured cost of the old reading: data/evidence/805c1f426fa8e696f7ed5109a9fa2c26500ee2a8d6f705be15f5005d7fa65d20, where a
+    # Measured cost of reading them as ours: data/evidence/805c1f426fa8e696f7ed5109a9fa2c26500ee2a8d6f705be15f5005d7fa65d20, where a
     # stranger's PACTOR-3 codeword at zero bit errors (line 96) was spent at line
     # 119 and held the call open seven grid cycles past its budget.
     walked_in.log_lines.clear()
@@ -347,7 +347,7 @@ CS_N = round(spec.P1_CS_S * FS)
 D_MAX_N = round((1.25 - 0.04 - spec.P1_PACKET_S - spec.P1_CS_S) * FS)
 
 
-#: `--call-hush 4,6`, the cadence every arm flew until 2026-09-23.
+#: `--call-hush 4,6`.
 CALLS, HUSH = 4, 6
 
 

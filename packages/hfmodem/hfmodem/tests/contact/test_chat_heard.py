@@ -43,8 +43,8 @@ def test_monitor_rows_are_read_only_even_armed_and_survive_channel_changes():
 
 def test_repeats_out_of_order_blank_grids_and_gap_keep_evidence():
     desk = Desk()
-    old = ingest(desk.session, envelope(b'<1|4Z1AC|0I|KM72JA|?>', 30))
-    raw = '2276a44192280da48209e090'
+    old = ingest(desk.session, envelope(b'<1|0Z0ZZ|0I|KM72JA|?>', 30))
+    raw = '0b6399d18c786d1c8209d502'
     record = dict(monitor=dict(unproto=True, event='rup', raw=raw, first_sample=24000,
                               end_sample=188480, fs=12000, frequency_offset=0., snr_db=-3.,
                               source='saved-P1', epoch=0))
@@ -54,7 +54,7 @@ def test_repeats_out_of_order_blank_grids_and_gap_keep_evidence():
     assert rup.observation.snr_basis == 'RUP receiver estimate'
     assert json.loads(rup.observation.evidence)['raw'] == raw
     assert ingest(desk.session, record) is None
-    repeat = ingest(desk.session, envelope(b'<1|4Z1AC|||?>', 40))
+    repeat = ingest(desk.session, envelope(b'<1|0Z0ZZ|||?>', 40))
     assert repeat.observation_id != old.observation_id
     assert repeat.grid == ''
     ingest(desk.session, dict(monitor=dict(unproto=True, event='gap', source='saved-P1', epoch=0)))
@@ -110,6 +110,6 @@ def test_monitor_log_partial_record_and_bounds(tmp_path):
 def test_pchat_beacon_lists_the_services_it_offers():
     desk = Desk()
     row = ingest(desk.session, envelope(b'<1|NC3Z|1K|FM15QD|\'>'))
-    assert 'services: email, BBS' in desk.session.listing(row)
+    assert 'services: VMail, email, BBS' in desk.session.listing(row)
     bare = ingest(desk.session, envelope(b'<1|N0CALL|0A|FM15QD|\'>', at=2))
-    assert 'services' not in desk.session.listing(bare)
+    assert 'services: VMail' in desk.session.listing(bare)

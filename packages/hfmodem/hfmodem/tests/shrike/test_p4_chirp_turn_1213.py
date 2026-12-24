@@ -119,9 +119,11 @@ def test_row06_a_whole_read_that_disagrees_keys_the_same_chirp_again(keyed, payl
         # Class B, S2 63-86: X after the inferred taking T rejects
         # the trial (saved V), rather than crediting its whole SL2 field.
         # Extending the trial to this lost-confirmation case is inference.
+        # Refused with no bytes, it goes to the offering normal instead of an
+        # empty chirp (k0003 1488.061).
         assert (nxt.kind, nxt.level, nxt.status, nxt.payload, nxt.repeat) == (
-            Kind.CHIRP, None, 0x62 if payload == TEXT else 0x42,
-            b'B'*22 if payload == TEXT else b'', False)
+            (Kind.CHIRP, None, 0x62, b'B'*22, False) if payload == TEXT else
+            (Kind.NORMAL, None, 0x42, b'', False))
         assert a.tx_acked_bytes == len(first.payload) and m.counter == 2
         assert m.outbox.inflight + bytes(a._outbuf) == payload[len(first.payload):]
 
@@ -373,20 +375,13 @@ def silent_fill(kind, *, rolled=False, missing=False):
 
 @pytest.mark.parametrize('rolled,missing', [(False, False), (True, False), (False, True)])
 def test_rule1_a_silent_read_past_the_due_keys_the_hold_fill_in_its_slot(rolled, missing):
-    # Class B, FAILDOWN: nine normal offers
-    # was untaped policy. Three copies spend a form, and a normal short
-    # goes down behind v11 and v58 (row 12, S1 93.350-95.849), whose A/B
-    # copies then walk down under silence (rows 3/46).
+    # An empty normal has no lower form: it stands (rows 2/11/18, k0003
+    # 1488.061).
     probe, (m, first), reads, output = silent_fill(Kind.NORMAL, rolled=rolled, missing=missing)
     sent = [e for e in probe.link_events if e['event'] == 'Keyed']
-    assert [(e['at'], e['kind'], e['status'], e['payload'], e['header']) for e in sent[:2]] == [
-        (round(t * FS), Kind.NORMAL, first.status, '', 'B') for t in (1.25, 2.5)]
-    assert [(e['at'], e['value'], e['header']) for e in sent[2:4]] == [
-        (round(3.75 * FS), 11, 'A'), (round(5 * FS), 11, 'B')]
-    if not missing:
-        assert [e['at'] for e in sent] == [round(1.25 * k * FS) for k in range(1, 11)]
-        assert [(e['value'], e['header']) for e in sent[4:]] == [
-            (58, 'A'), (58, 'B'), (62, 'A'), (62, 'B'), (50, 'A'), (50, 'B')]
+    assert [(e['at'], e['kind'], e['status'], e['payload'], e['header']) for e in sent] == [
+        (round(1.25 * k * FS), Kind.NORMAL, first.status, '', 'B') for k in range(1, len(sent) + 1)]
+    assert len(sent) == 10
     assert any(at > sent[0]['at'] for at in reads)
     # With every decision missing, the ladder's key guarantee decides
     # ahead of its slot and misses a walked rung's (an existing limit:
@@ -403,7 +398,7 @@ def test_rule1_a_silent_read_past_the_due_keys_the_hold_fill_in_its_slot(rolled,
         assert '[p4 error]' not in output
         assert not [e for e in probe.link_events if e['event'] == 'KeyGuarantee']
         assert [e['at'] for e in probe.link_events if e['event'] == 'armed-repeat'] == [
-            e['at'] for e in sent[:3]]
+            e['at'] for e in sent]
 
 
 @pytest.mark.parametrize('rolled,missing', [(False, False), (True, False), (False, True)])
@@ -433,9 +428,9 @@ def test_row23_a_silent_read_past_the_due_keys_the_offering_fill_chirp_in_its_sl
 
 
 @pytest.mark.parametrize('offer', [False, True])
-def test_row02_an_unheard_hold_repeats_b_and_only_offers_spend_the_form_cap(offer):
-    # Class B / FAILDOWN audit 4, rows 2/11/18, k0003 1488.061:
-    # every empty normal spends its form; its lower offer remains empty.
+def test_row02_an_unheard_empty_hold_repeats_its_normal_on_header_b(offer):
+    # Rows 2/11/18, k0003 1488.061: with nothing to send there is no lower
+    # form to try, so the empty normal stands.
     m, _ = machine(data='body', breakin='stock')
     m.counter = 2
     m.state = State.ISS_HOLD
@@ -445,13 +440,7 @@ def test_row02_an_unheard_hold_repeats_b_and_only_offers_spend_the_form_cap(offe
         due = m.last.stream_sample + round(1.25 * FS)
         m._repeat()
         again = m.keyed()
-        if slot < 3:
-            assert (again.kind, again.status, again.payload, again.header, again.repeat) == (
-                Kind.NORMAL, first.status, b'', 'B', True)
-        else:
-            # Row 12: the empty normal goes down behind v11 and v58, whose
-            # A/B copies walk down under silence (rows 3/46).
-            assert again.kind == Kind.SHORT and (again.value, again.header) == (
-                (11, 58, 62, 50, 54)[(slot - 3) // 2], 'AB'[(slot - 3) % 2])
+        assert (again.kind, again.status, again.payload, again.header, again.repeat) == (
+            Kind.NORMAL, first.status, b'', 'B', True)
         assert again.stream_sample == due
-    assert m.state == State.ISS_LADDER and not m.outbox.inflight
+    assert m.state == State.ISS_HOLD and not m.outbox.inflight

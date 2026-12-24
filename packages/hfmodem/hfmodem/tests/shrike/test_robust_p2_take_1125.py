@@ -253,13 +253,15 @@ def test_bridge_grant_does_not_acknowledge_queued_message(tmp_path, monkeypatch)
 
     monkeypatch.setattr(PtcHost, 'take_bridge_grant', granted)
     run = invites._run(tmp_path, monkeypatch, 'F', tape=_claim_tape())
-    pending = (5, 0, b'HELLO', 0, 0)
-    # Typed during setup, the message reaches the link with the grant.
-    assert grants == [(True, (0, 0, b'', 0, 0), pending)], grants
+    # Entry 6 grants our first packet and answers none, so text typed during
+    # setup waits for the entry's answer (NC3Z 12-12) and leaves behind the
+    # rest of our callsign.
+    assert grants == [(True, (0, 0, b'', 0, 0), (0, 0, b'', 0, 0))], grants
     resent = [r for r in peer.keys if r['protocol'] is spec.Protocol.PACTOR3
-              and r['what'].startswith('SL') and not r['entry'] and r['payload'] == b'HELLO']
-    assert resent and all(r['confirmed'] == 0 for r in resent), run.log
-    assert peer.host.sent_total == 0
+              and r['what'].startswith('SL') and not r['entry'] and r['payload']]
+    assert resent and all(r['payload'] == b'sj\rHE' and r['confirmed'] == 0
+                          for r in resent), run.log
+    assert _payload_account(peer.host)[1] == 0 and peer.host.sent_total == 0
 
 
 def test_completed_bridge_contact_keys_closing_id(tmp_path, monkeypatch):
@@ -367,7 +369,9 @@ def test_every_admitted_bridge_exit_keys_closing_id(tmp_path, monkeypatch, reaso
 
     def granted(host, **kw):
         if reason == 'grant-rejected':
-            host.settings['MYLEVEL'] = '2'
+            # Entry 6 outranks our own ceiling (NC3Z 12-17); only a bridge
+            # that has ended, or a disconnect, turns it down.
+            host.robust_bridge_active = False
         result = grant(host, **kw)
         if reason == 'grant-rejected':
             assert not result
@@ -447,7 +451,10 @@ def test_every_admitted_bridge_exit_keys_closing_id(tmp_path, monkeypatch, reaso
     flags = ('--robust-p2-max', '1') if reason == 'callsign-budget-exhausted' else ()
     if reason == 'forced-entry-disconnect':
         flags = ('--after-robust', 'p2', '--robust-p3-without-grant', '1')
-    run = invites._run(tmp_path, monkeypatch, 'F', tape=_claim_tape(), flags=flags)
+    tape = _claim_tape()
+    if reason == 'p3-entry-unanswered':
+        tape = np.pad(tape, (0, 90 * SLOT))
+    run = invites._run(tmp_path, monkeypatch, 'F', tape=tape, flags=flags)
     if reason == 'callsign-budget-exhausted':
         assert seen.calls == 1 and seen.bridge.cycles == 2
         assert seen.bridge.heard[-1]['entry'] is None
@@ -458,8 +465,12 @@ def test_every_admitted_bridge_exit_keys_closing_id(tmp_path, monkeypatch, reaso
         assert "the 3-slot ceiling on one station's hold" in run.log and seen.closing
         assert peer.host.arq.goodbye_acked
     elif reason == 'p3-entry-unanswered':
-        assert 'robust P3 entry unanswered; observe window complete' in run.log
-        assert any(exhausted for exhausted, _ in seen.aborts)
+        # NC3Z 12-17: three unanswered copies, then PACTOR-2, then PACTOR-1
+        # until 70 cycles with nothing decoded end the link with a goodbye.
+        assert sum(k[0].startswith('SL1 ENTRY') for k in seen.keys) == 3
+        assert 'P3 entry FAILDOWN: three unconfirmed keyed copies -> PACTOR-2' in run.log
+        assert seen.closing and seen.aborts and all(said for _, said in seen.aborts)
+        assert any('QRT' in k[0] for k in seen.keys) and not peer.host.arq.goodbye_acked
     elif reason == 'qrt-unanswered':
         assert seen.closing
         assert any(r['what'].startswith('SL') and r['status'] & spec.STATUS_QRT

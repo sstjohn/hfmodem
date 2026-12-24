@@ -532,13 +532,15 @@ def test_staged_sl3_loaded_post_capture_budget(audio_callback_load, hold):
             preparation.append((time.perf_counter() - start) * 1000)
             return result
         s.rx.prepare_p3_sl3 = preparing
-        original = s.rx.sync.wideband_packet_at
-        def read(*args, **kwargs):
-            start = time.perf_counter()
-            result = original(*args, **kwargs)
-            finish.append((time.perf_counter() - start) * 1000)
-            return result
-        s.rx.sync.wideband_packet_at = read
+        # The body is read inside the window (`P3_SL3_READ_EARLY_N`) or,
+        # failing that, behind it; either is the decode this budget times.
+        for name in ('wideband_packet_at', 'wideband_packet_early'):
+            def read(*args, _original=getattr(s.rx.sync, name), **kwargs):
+                start = time.perf_counter()
+                result = _original(*args, **kwargs)
+                finish.append((time.perf_counter() - start) * 1000)
+                return result
+            setattr(s.rx.sync, name, read)
         scan.append(listen_current(s, audio, p['origin']))
         assert len(s.packets) == 1 and s.packets[0].packet[3]
         assert s.host.peer.sent == [('cs', arq.CS_REQUEST)]

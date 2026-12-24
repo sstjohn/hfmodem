@@ -1,11 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """SCS `U` [6.100] and listen-mode unproto [6.49] on the PTC emulator."""
+import re
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
 from hfhost import ptc
-from hfmodem.shrike import onair, pactor1, unproto
+from hfmodem.core.regulatory import Control, centred
+from hfmodem.core.regulatory.part97 import Licence, Part97
+from hfmodem.core.rig import Rig, RigError
+from hfmodem.shrike import onair, pactor1, pchat_unproto, unproto
 from hfmodem.shrike.arq import State
 from hfmodem.shrike.ptc import PtcHost, SimPeer
 from hfmodem.tests.shrike.test_ptc_compatibility import Client
@@ -169,6 +175,37 @@ def test_a_pchat_beacon_keys_its_rup_beacon_the_gap_then_the_envelope(tmp_path, 
     assert len(audio) / onair.FS == pytest.approx(rup.SECONDS + rup.GAP_S + unproto.seconds(beacon), abs=.02)
 
 
+@pytest.mark.parametrize('copy', [b'<3|NC3Z|W9SSJ|PFNNUD4=|#>', 'long'])
+def test_a_pchat_message_keys_its_lead_the_gap_then_each_field_once_as_nc3z_does(tmp_path, monkeypatch, copy):
+    from scipy.io import wavfile
+    from scipy.signal import resample_poly
+    from hfmodem.shrike import pchat_lead
+    from hfmodem.tests.evidence import require_input
+    from hfmodem.tests.shrike import test_pchat_lead as lead
+    copy = lead.p1_copy(lead.LONG) if copy == 'long' else copy
+    keyed = []
+    monkeypatch.setattr(onair.session, 'write_wav', lambda path, audio: keyed.append(np.asarray(audio)))
+    tx = onair.RadioTx(None, transmit=False, outdir=tmp_path, p1_drive=.5)
+    host, client, _ = station(tx)
+    client.cmd('U 1*1')
+    client.exchange(copy, command=False)
+    client.cmd('D')
+    host.tick()
+    audio, = keyed
+    noise = np.random.default_rng(1).normal(0, .02, 4800 + len(audio))
+    obs, end, fields = lead.heard(np.r_[np.zeros(4800), audio] + noise, onair.FS)
+    assert obs.raw == pchat_lead.message_frame(copy)
+    assert [wire for _, wire in fields] == unproto.packets(copy)
+    rate, pcm = wavfile.read(require_input(lead.FIXTURES / 'nc3z-1212-smp-lead-and-copy.wav'))
+    _, stock_end, stock = lead.heard(resample_poly(pcm / 32768., 2, 1), 2 * rate)
+    assert fields[0][0] - end == pytest.approx(stock[0][0] - stock_end, abs=.06)
+    assert np.diff([at for at, _ in fields]) == pytest.approx(np.diff([at for at, _ in stock]).mean(), abs=3e-3)
+    head = round(pchat_lead.form_of(obs.raw).seconds * onair.FS)
+    assert np.abs(audio[:head]).max() == pytest.approx(tx._psk_drive, rel=1e-3)
+    assert np.abs(audio[head:]).max() == pytest.approx(tx._fsk_drive, rel=1e-3)
+    assert len(audio) / onair.FS == pytest.approx(unproto.keyed_seconds(copy, 100, 1), abs=.02)
+
+
 def test_admission_counts_the_rup_beacon_ahead_of_a_pchat_beacon(tmp_path):
     from hfmodem.shrike import pchat_unproto as sc
     from hfmodem.station.arbiter import longest_burst_s
@@ -246,3 +283,60 @@ def test_a_job_the_station_does_not_admit_ends_with_not_sent():
     StationPtcRuntime._unproto(SimpleNamespace(host=host, _port=None, contact=SimpleNamespace(admit=lambda: False)))
     assert host.unproto_job is None
     assert host.channel(host.ptchn).link == [f'({host.ptchn}) UNPROTO NOT SENT: the station admitted no transmission']
+
+
+#: A PACTOR chat beacon with the services letter in its tag.
+BEACON = pchat_unproto.envelope(1, 'W9SSJ', '0I', 'EN63BC')
+
+
+def part97_permit(dial_hz):
+    """`Rig.permit` for a rig on `dial_hz` under part97 with licence=general."""
+    rig = SimpleNamespace(transmit=True, retired=False, asynchronous=False, _dial_at=0.0,
+                          _dial_hz=dial_hz, _windows_tx_admission=lambda: None,
+                          profile=Part97(Licence.GENERAL), control=Control.LOCAL)
+    return lambda emission, *, responding=False: Rig.permit(rig, emission, responding=responding)
+
+
+class RefusingPeer(SimPeer):
+    """Refuses every job as the station's rig does on a 3610 kHz dial, above the
+    general licence's 80 m data segment."""
+
+    def send_unproto(self, data, baud, copies):
+        try:
+            part97_permit(3_610_000)(centred(3_610_000, 500))
+        except RigError as exc:
+            raise ConnectionError(str(exc)) from exc
+        raise AssertionError('3610 kHz is inside the profile')
+
+
+def test_a_beacon_refused_in_words_latin1_lacks_is_reported_and_the_next_one_keys():
+    host, client, peer = station(RefusingPeer())
+    for _ in range(2):
+        client.cmd('U 1')
+        client.exchange(BEACON, command=False)
+        client.cmd('D')
+        host.tick()
+        reply = client.cmd('G')
+        assert reply.code == ptc.LINK and reply.text.startswith(
+            '(31) UNPROTO NOT SENT: refused by part97: part97 placement: 3.6')
+        assert 'MHz is outside the data segments selected by licence=general' in reply.text
+        assert re.search(r'3\.6\d{5}-3\.6\d{5} MHz', reply.text), reply.text
+        assert host.unproto_job is None and mode(client) != FEC
+    peer.send_unproto = SimPeer.send_unproto.__get__(peer)
+    client.cmd('U 1')
+    client.exchange(BEACON, command=False)
+    client.cmd('D')
+    host.tick()
+    assert peer.unproto == [(BEACON, 100, 2)]
+
+
+@pytest.mark.parametrize('reason, shown', [
+    ('late 2–9 ms', 'late 2-9 ms'), ('“quoted” … — dashed', '"quoted" ... - dashed'),
+    ('snow ☃', 'snow \\u2603'), ('Wien Ö', 'Wien Ö')])
+def test_host_bound_text_latin1_lacks_never_raises(reason, shown):
+    host, client, _ = station()
+    host.unproto_failed(reason)
+    assert client.cmd('G').text == f'(31) UNPROTO NOT SENT: {shown}'
+    terminal = PtcHost(SimPeer(), mycall='N0CALL')
+    terminal.unproto_failed(reason)
+    assert terminal.drain_terminal_output() == f'\r\n(4) UNPROTO NOT SENT: {shown}\r\n'.encode('latin-1')

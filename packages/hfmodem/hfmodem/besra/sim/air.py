@@ -42,8 +42,6 @@ class StepAir:
     def join(self, modem) -> None:
         modem.audio_out = lambda samples, m=modem: self._queue.append((m, samples))
         self._modems.append(modem)
-        modem.burst_peer_signal = lambda remote, sid, nonce, m=modem: _peer_signal(
-            self._modems, m, remote, sid, nonce)
 
     def run(self, max_time: float = 120.0, quiet_ticks: int = 4) -> None:
         """Pump until the air has been quiet for `quiet_ticks` consecutive steps
@@ -86,23 +84,9 @@ class ThreadedAir:
     def join(self, modem) -> None:
         modem.audio_out = lambda samples, m=modem: self._relay(m, samples)
         self._modems.append(modem)
-        modem.burst_peer_signal = lambda remote, sid, nonce, m=modem: _peer_signal(
-            self._modems, m, remote, sid, nonce)
 
     def _relay(self, src, samples: np.ndarray) -> None:
         heard = self._channel(samples) if self._channel else samples
         for m in self._modems:
             if m is not src:
                 m.deliver_rx(heard)
-
-
-def _peer_signal(modems, local, remote, session, nonce):
-    """Simulation-only discovery, independent of the audio/frame decode path.
-
-    A real transport must supply its own besra-only discovery before enabling
-    the hooks. Neither a callsign nor an ordinary legacy connect is evidence.
-    """
-    peers = [m for m in modems if m is not local and m._mycall == remote]
-    if len(peers) != 1 or peers[0]._burst is None:
-        return None
-    return peers[0]._burst.capability(local._mycall, session, nonce)

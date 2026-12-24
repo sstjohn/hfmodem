@@ -5,8 +5,7 @@
 The September 19–20 recorded sessions found that the eight-symbol
 continue shape also carries a DATA NACK. Its common first tone pair is not
 positive acknowledgment. In the preserved `20260919T233737Z-2300-crc-observe`
-run, the old detector retired 47 rejected bytes and sent the next frame; the peer
-received only the preceding 89 bytes. An independent decode confirms that
+run, an independent decode confirms that
 the rejected frame had the intended body and incorrect CRC.
 
 ## Measured replies and actions
@@ -82,13 +81,13 @@ negative/candidate evidence rather than padding-identical CRC-only controls.
 | `20260920T002428Z-2300-crc-retry-ack-drop` | 94 bytes exact after erasing the lower retry's ACK; all 13 affected receiver callbacks are zero, while the independent answer remains recorded |
 
 The missing-DATA answer `288/1117` is distinct from CRC rejection. A preliminary
-`289/541` reply sometimes precedes it in the mapping arms; its meaning is not
-qualified as permission to retire or retransmit DATA. BW500 missing-DATA fallback above its lowest record and short-final CRC
-rejection remain unqualified by this change. Explicit TX
-ladder configurations are outside the automatic NACK repacketization path.
-The previously qualified wideband missing-DATA and BW2300 short-final actions
-remain documented in [23](../../protocols/vara/23-nak-repacketization.md),
-[24](24-lower-record-recovery.md), and [28](28-short-final-nak-retry.md).
+`289/541` reply sometimes precedes it in the mapping arms; its meaning is not qualified
+as permission to retire or retransmit DATA. BW500 missing-DATA fallback above its lowest
+record and short-final CRC rejection are outside this path. Explicit TX ladder
+configurations are outside the automatic NACK repacketization path. The wideband
+missing-DATA and BW2300 short-final actions are in
+[23](../../protocols/vara/23-nak-repacketization.md), [24](24-lower-record-recovery.md),
+and [28](28-short-final-nak-retry.md).
 
 ## Regression checks
 

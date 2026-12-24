@@ -146,11 +146,9 @@ def test_request_during_rx_is_executed_only_after_ack_callback_returns():
 
 
 def test_audio_retune_retires_only_old_frequency_samples(tools):
-    import threading
-    from kestrel_connect import AudioVaraIO
+    from .corpora import vara_io
     events = []
-    transport = object.__new__(AudioVaraIO)
-    transport._lock = threading.Lock()
+    transport = vara_io()
     transport._buf = [b'old']
     transport._consumed = 12
     transport.samples = 1000

@@ -74,6 +74,33 @@ def test_setup_readbacks_and_channel_zero_identity():
     assert client.ask('I', channel=0).text == 'N0BBS-1'
 
 
+class Loaded(Memory):
+    """A PTC that takes `late_s` over each terminal reply."""
+
+    def __init__(self, host, late_s):
+        super().__init__(host)
+        self.late_s, self.due = late_s, []
+
+    def write(self, data):
+        self.frames.append(data)
+        late = 0 if self.host.hostmode else self.late_s
+        self.due.append((time.monotonic() + late, self.host.feed(data)))
+        return len(data)
+
+    def read(self, size):
+        while self.due and self.due[0][0] <= time.monotonic():
+            self.pending.extend(self.due.pop(0)[1])
+        return super().read(size)
+
+
+def test_setup_waits_out_slow_replies_and_passes_over_an_earlier_one():
+    host = PtcHost(mycall='OLD')
+    stream = Loaded(host, .3)
+    stream.pending.extend(b'*** MYLEVEL: 1\r\n\r\ncmd: ')
+    setup(PtcClient(stream, channel=31), 'N0BBS-1', idle=True)
+    assert host.mycall == 'N0BBS-1' and host.settings['MYLEVEL'] == '3' and host.settings['LISTEN'] == '1'
+
+
 def test_active_host_contact_is_never_reset():
     link = Link()
     host = link.host

@@ -987,7 +987,7 @@ def mount(service, data_root, config, also=()):
 
 
 def build_parser():
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(prog='console logbook', description=__doc__.splitlines()[0])
     ap.add_argument('--root', type=Path, default=None, help='repository holding working/ and station.toml')
     ap.add_argument('--viewer-root', type=Path, help='derived replay artifact directory')
     ap.add_argument('--adif', type=Path, action='append', default=[], help='another ADIF log to import (repeatable)')

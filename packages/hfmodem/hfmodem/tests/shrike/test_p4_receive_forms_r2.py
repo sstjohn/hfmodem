@@ -258,6 +258,17 @@ def _without_cycle_prepare(result):
     return dict(result, ledger=[r for r in result['ledger'] if r['stage'] != 'prepare'])
 
 
+def _read_headers(expected):
+    # Row 1: a new short carries A and its repeat B.
+    last = None
+    for row in expected['registrations']:
+        if row['kind'] == 'normal':
+            assert row['header'] is None
+            packet = row.get('status'), row.get('data')
+            row['header'] = 'B' if packet == last else 'A'
+            last = packet
+
+
 def _through_repeat(actual, expected, at):
     """Both results up to our answer to the first decoded repeat, keyed at `at`.
 
@@ -353,13 +364,10 @@ def test_saved_legacy_baseline(arm):
         expected['ledger']=pins['ledger']
     expected['emissions']=_stock_repeat_headers(expected['emissions'])
     expected=_without_cycle_prepare(expected)
+    if arm in ('0930-0117', '0930-0127', '0930-0352', '0930-0210'):
+        # The archive's None has no SCS form.
+        _read_headers(expected)
     if arm in ('0930-0127', '0930-0352'):
-        # Class B, row 1: K4MSU 0930-0127 and WS8EOC 0930-0352's
-        # new greeting shorts carry A; the archive's None has no SCS form.
-        for row in expected['registrations']:
-            if row['kind'] == 'normal':
-                assert row['header'] is None
-                row['header'] = 'A'
         checked,expected=_through_step_down(actual,expected)
     if arm in ('0930-0210', '0930-0117'):
         repeat={'0930-0210':691858, '0930-0117':992024}[arm]
@@ -407,6 +415,7 @@ def test_0210_without_neutral_requests_preserves_original_full_golden(monkeypatc
     # Policy: thirty copies reach unread bodies 2656517/2716528 (55.344/
     # 56.594 s), answered at 2700677/2760688, beyond the archived close.
     original['unread'] = 4
+    _read_headers(original)
     _check_saved_result(*_through_repeat(portable_baseline_result(portable_replay('0930-0210')),original,691858))
 
 
@@ -531,10 +540,10 @@ def test_timing_1059_ledger(arm, capsys, monkeypatch):
     assert fresh['reason'] == 'proposal' and fresh['proposed_at'] == due
     assert repeat['received_at_sample'] == fresh['start'] <= fresh['deadline']
     answer, = [e for e in late['emissions'] if e[2] == due]
-    # The register still holds the X27 keyed before the unread copy, so the
-    # decoded repeat draws V27 (S2 29.960).
-    _check_saved_result(answer, ['word', 'V27', 2971141, 0, '',
-        '6392ed23802de66f2bdcc7b151df62e7041011a25aacb37bd188e3ae5287e3ff'])
+    # The v13/B at 53.501 keeps v13/A's V27 (row 35b), and the unread copy
+    # leaves the register there, so the decoded repeat draws X27.
+    _check_saved_result(answer, ['word', 'X27', 2971141, 0, '',
+        '65ec8dcda8ce7f28eb29896977ad16ea1381d91d0ed85e65230affa7c6bff469'])
     assert not any(e[2] == 2791229+180000 for e in late['emissions'])
     charged = [r for r in late['ledger'] if r['stage']=='read_window' and r['end']-r['start']==5760]
     assert len(charged) == 1

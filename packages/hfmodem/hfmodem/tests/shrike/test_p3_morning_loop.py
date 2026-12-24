@@ -111,7 +111,11 @@ class MorningPeer(loop.LatePeer):
             placed = (abs(pulse_phase - ANSWER_OFFSET) <= round(.005 * FS)
                       and key_up >= previous + round(.83 * FS)
                       and end <= previous + CYCLE - round(.02 * FS))
-            correct = errors == 0 and control == self.counter % 2 and placed
+            # CS4 answers a cleanly read changeover: it acknowledges counter 0
+            # as CS1 does, and asks for a faster level.
+            acknowledged = (0 if control == arq.CS_SPEED_UP and self.counter == 0
+                            else control)
+            correct = errors == 0 and acknowledged == self.counter % 2 and placed
             record = (first, end, control, errors, phase, key_up)
             if not placed:
                 self.unsafe.append(record)
@@ -217,7 +221,9 @@ def _run_morning(monkeypatch, tmp_path, *, recovery=True, scale=None, measured_c
 
 def test_morning_fallback_recovers_through_emitted_ack_and_new_payload(
         monkeypatch, tmp_path):
-    got, peer, reads, keyed, _ = _run_morning(monkeypatch, tmp_path)
+    # The search budgets itself by a clock; this one charges it nothing, and
+    # the scaled-cost test below charges it for real.
+    got, peer, reads, keyed, _ = _run_morning(monkeypatch, tmp_path, scale=0.)
     log = got["log"]
     assert "entry retry budget exhausted" in log
     assert peer.fallback_packet is not None
@@ -322,11 +328,16 @@ def test_morning_recovery_preserves_keyed_slots_at_scaled_cost(
             got, peer, reads, keyed, work = _run_morning(
                 scoped, directory, recovery=recovery, scale=scale, measured_costs=costs)
         results.append(dict(reads=reads, keyed=keyed, work=work,
-                            slots=got["host"].peer.slots_used))
+                            slots=got["host"].peer.slots_used,
+                            heard_to=max(end for _, end in peer.responses)))
     old, new = results
     (tmp_path / "scaled-morning.json").write_text(json.dumps(
         dict(scale=scale, baseline=old, recovery=new), indent=2))
-    assert set(old["slots"]) <= set(new["slots"])
+    # Once the peer is silent PACTOR-3 closes long before the baseline's
+    # PACTOR-1 does, so the slots compare while both sessions are up.
+    last = max(new["slots"])
+    assert last * CYCLE > new["heard_to"]
+    assert {slot for slot in old["slots"] if slot <= last} <= set(new["slots"])
     delivered = next((row for row in new["reads"] if row["start"] is not None), None)
     count = len(new["keyed"]) if delivered is None else delivered["keyed"]
     assert new["keyed"][:count] == old["keyed"][:count]

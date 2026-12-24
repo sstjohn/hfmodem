@@ -11,6 +11,7 @@ import pytest
 
 from hfmodem.besra.arq import session as S
 from hfmodem.besra.arq.modem import ID_INTERVAL_S, BesraModem
+from hfmodem.besra.host.modem_core import TransmitRefused
 from hfmodem.besra.host.protocol import ArdopState
 from hfmodem.besra.phy import modulator
 from hfmodem.besra.phy.cwid import render_cwid
@@ -85,6 +86,7 @@ def test_periodic_id_uses_an_iss_turn_and_does_not_spend_payload_credit(monkeypa
         return np.ones(1200, dtype='<i2')
     monkeypatch.setattr(modulator, 'render_frame', render)
     modem, _, _, received, _ = setup()
+    modem.set_burst(False)
     _, sid = connect(modem)
     frames.clear()
     modem._clock = ID_INTERVAL_S
@@ -202,16 +204,17 @@ def test_host_gone_during_closing_wait_keys_the_closing_id():
     assert len(samples) == before + 1
 
 
-def test_refused_closing_id_on_abort_reports_fault_and_still_aborts():
+@pytest.mark.parametrize('error, said', [(OSError, 'failed'), (TransmitRefused, 'not sent')])
+def test_refused_closing_id_on_abort_reports_fault_and_still_aborts(error, said):
     modem, host, events, received, _ = setup()
     session, sid = connect(modem)
     session.on_receive(S.DISC, b'', sid, True)
     def refuse(samples):
-        raise OSError('ID refused')
+        raise error('ID refused')
     modem.audio_out = refuse
     modem.abort()
     assert not modem.identification_pending and modem.state == ArdopState.DISC
-    assert any('closing identification failed' in event for event in events)
+    assert any(f'closing identification {said}' in event for event in events)
     assert not received
 
 

@@ -10,7 +10,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from hfmodem.shrike import p4longtx, p4rx, p4short, p4shorttx, p4waveforms, session
+from hfmodem.shrike import p4longtx, p4short, p4shorttx, p4waveforms, session
 from hfmodem.shrike.p4observation import Kind
 from hfmodem.shrike.p4receiver import Clock, Expect, P4Receiver
 from hfmodem.tests.evidence import CAPTURES, require_input

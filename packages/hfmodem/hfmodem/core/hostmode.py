@@ -124,8 +124,20 @@ def reply(channel: int, code: int, body: bytes = b"") -> bytes:
     return wrap(bytes((channel, code)) + body.replace(b"\x00", b"")[:MAX_DATA] + b"\x00")
 
 
+#: Typography latin-1 lacks, as the ASCII a PTC prints instead.
+_PLAIN = str.maketrans({"\u2013": "-", "\u2014": "-", "\u2018": "'", "\u2019": "'",
+                        "\u201c": '"', "\u201d": '"', "\u2026": "..."})
+
+
+def host_text(text: str) -> bytes:
+    """`text` for a PTC host, in latin-1. Replies carry messages composed anywhere
+    in the station, and encoding one must never cost the reply: what latin-1
+    lacks is escaped, never raised."""
+    return text.translate(_PLAIN).encode("latin-1", "backslashreplace")
+
+
 def reply_text(channel: int, code: int, text: str) -> bytes:
-    return reply(channel, code, text.encode("latin-1"))
+    return reply(channel, code, host_text(text))
 
 
 # --------------------------------------------------------------------------- #

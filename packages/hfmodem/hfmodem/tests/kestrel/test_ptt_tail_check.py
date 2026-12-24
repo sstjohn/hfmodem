@@ -298,7 +298,11 @@ def run(tmp_path, ptt_line, line):
             argv.append("--" + k.replace("_", "-"))
             if v is not True:
                 argv.append(str(v))
-        proc = stack.enter_context(corpora.launched(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        # Nobody reads a launch the test does not wait for, and a pipe may be too
+        # small to hold what the tool prints before it keys.
+        stdout = (subprocess.PIPE if wait is not None
+                  else stack.enter_context((tmp_path / "output").open("w")))
+        proc = stack.enter_context(corpora.launched(argv, stdout=stdout, stderr=subprocess.STDOUT,
                               text=True, env=env, cwd=str(corpora.REPO)))
         if wait is None:
             return proc
@@ -504,7 +508,7 @@ def test_a_deaf_receiver_is_not_transmitted_over(rigctld, run, line):
 
 
 @PTY
-def test_ctrl_c_mid_transmission_puts_the_transmitter_down(rigctld, run, line):
+def test_ctrl_c_mid_transmission_puts_the_transmitter_down(rigctld, run, line, tmp_path):
     """The first thing that keys after privileges return is the first thing that has
     to survive an operator reaching for Ctrl-C."""
     server = rigctld()
@@ -512,7 +516,8 @@ def test_ctrl_c_mid_transmission_puts_the_transmitter_down(rigctld, run, line):
     assert line.wait_for_key(timeout=60), "the tool never keyed"
     time.sleep(0.3)
     proc.send_signal(signal.SIGINT)
-    out = proc.communicate(timeout=30)[0]
+    proc.wait(timeout=30)
+    out = (tmp_path / "output").read_text()
     assert proc.returncode != 0, out
     assert not line.high, out
     assert line.dropped_after(line.raised()[0]), line.edges()

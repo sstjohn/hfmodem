@@ -37,6 +37,21 @@ def test_codec_cycles_lane_without_disabling_other_station_resources():
     assert host._cfg["RADIOCTRL"] == "FALSE"
 
 
+def test_a_call_count_is_optional_and_lasts_one_call(monkeypatch):
+    modem, host, events = setup()
+    asked = []
+    monkeypatch.setattr(modem, 'connect', lambda *call: asked.append(call))
+    monkeypatch.setattr(modem, 'burst_connect', lambda *call: asked.append(call))
+    host._dispatch('MYCALL W9SSJ')
+    for line in ('ARQCALL K7ABC', 'ARQCALL K7ABC 3', 'ARQCALL K7ABC',
+                 'BURSTCALL K7ABC', 'BURSTCALL K7ABC 3', 'BURSTCALL K7ABC'):
+        host._dispatch(line)
+        assert events[-1] == line
+    assert [n for _, n in asked] == [10, 3, 10, 5, 3, 5]
+    host._dispatch('ARQCALL K7ABC 3 4')
+    assert events[-1].startswith('FAULT')
+
+
 def test_rejected_codec_stop_does_not_store_offline_state():
     modem, host, events = setup()
     modem.transmit(b"pending")

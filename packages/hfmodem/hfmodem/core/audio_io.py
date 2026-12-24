@@ -10,15 +10,19 @@ cycle moved the session's grid, in both directions, by what it dropped. So the
 callback PortAudio is given is `_dsp.AudioIo`'s own. It fills rings and plays an
 armed burst on the stream's frame counter; Python reads the blocks afterwards,
 as late as it likes, with each block's stamps and entry instant as the callback
-saw them.
+saw them. A feed is the open-ended burst: written while it plays, and done once
+closed and played out. A latch silences the output for good, from the block
+whose status or stamps call for it or from the next block after `mute`.
 
 `sounddevice._StreamBase` passes a callback that is already a C pointer straight
 to `Pa_OpenStream`, on every host API, so nothing here links PortAudio.
 """
 from __future__ import annotations
 
+import math
 import threading
 from collections import deque
+from typing import NamedTuple
 
 import numpy as np
 
@@ -27,15 +31,43 @@ try:
 except ImportError:
     AudioIo = None
 
-INPUT_UNDERFLOW, INPUT_OVERFLOW, OUTPUT_UNDERFLOW, PRIMING_OUTPUT = 1, 2, 4, 16
+INPUT_UNDERFLOW, INPUT_OVERFLOW, OUTPUT_UNDERFLOW, OUTPUT_OVERFLOW, PRIMING_OUTPUT = 1, 2, 4, 8, 16
 """PortAudio's callback status bits."""
+LATCHED = 1 << 8
+"""Set on a block the latch silenced."""
+NON_FINITE, BACKSTEP, MUTED = 1 << 9, 1 << 10, 1 << 11
+"""Latch reasons beside the status bits."""
+_STATUS = dict(input_underflow=INPUT_UNDERFLOW, input_overflow=INPUT_OVERFLOW,
+               output_underflow=OUTPUT_UNDERFLOW, output_overflow=OUTPUT_OVERFLOW,
+               priming_output=PRIMING_OUTPUT)
 
 
 def flags(status) -> int:
-    return (bool(status.input_underflow) * INPUT_UNDERFLOW
-            | bool(status.input_overflow) * INPUT_OVERFLOW
-            | bool(status.output_underflow) * OUTPUT_UNDERFLOW
-            | bool(getattr(status, "priming_output", False)) * PRIMING_OUTPUT)
+    return sum(bit for name, bit in _STATUS.items() if getattr(status, name, False))
+
+
+class Times(NamedTuple):
+    """A block's stamps under PortAudio's names, in the order `blocks` gives them."""
+
+    inputBufferAdcTime: float
+    currentTime: float
+    outputBufferDacTime: float
+
+
+class Status:
+    """A block's status word, read as `sounddevice.CallbackFlags` is."""
+
+    def __init__(self, flags: int) -> None:
+        self._flags = flags
+
+    def __getattr__(self, name):
+        try:
+            return bool(self._flags & _STATUS[name])
+        except KeyError:
+            raise AttributeError(name) from None
+
+    def __bool__(self) -> bool:
+        return bool(self._flags)
 
 
 class Unwired:
@@ -50,6 +82,45 @@ class Unwired:
         pass
 
 
+class PyFeed:
+    """`AudioFeed` in Python."""
+
+    def __init__(self, capacity: int) -> None:
+        self.capacity, self.closed, self.fed = capacity, False, 0
+        self._chunks: deque = deque()
+        self._queued = 0
+        self._lock = threading.Lock()
+
+    @property
+    def queued(self) -> int:
+        return self._queued
+
+    def write(self, samples) -> bool:
+        buf = np.array(samples, np.float32).ravel()
+        with self._lock:
+            if self._queued + buf.size > self.capacity:
+                return False
+            self._chunks.append(buf)
+            self._queued += buf.size
+            return True
+
+    def close(self) -> None:
+        self.closed = True
+
+    def _take(self, n: int) -> np.ndarray:
+        with self._lock:
+            out = []
+            while n and self._chunks:
+                head = self._chunks.popleft()
+                if head.size > n:
+                    head, rest = head[:n], head[n:]
+                    self._chunks.appendleft(rest)
+                out.append(head)
+                n -= head.size
+                self._queued -= head.size
+            return np.concatenate(out) if out else np.zeros(0, np.float32)
+
+
 class PyIo:
     """`AudioIo` in Python, for an install without the adapter.
 
@@ -59,25 +130,64 @@ class PyIo:
 
     def __init__(self, channels_in: int, channels_out: int, capacity: int) -> None:
         self.frames = 0
+        self.entered = math.nan
+        self.latched, self.silent_from = 0, None
+        self._latch_mask, self._latch_stamps, self._stamps = 0, False, None
         self._blocks: deque = deque()
         self._armed = self._playing = None
         self._cancelled = 0
         # `arm` against a whole block, as the native callback's burst is taken.
         self._block = threading.Lock()
 
-    def arm(self, samples, at: int, generation: int) -> bool:
+    def _publish(self, source, at: int, generation: int) -> bool:
         with self._block:
-            if at < self.frames:
+            if self.latched or at < self.frames:
                 return False
-            self._armed = np.array(samples, np.float32), at, generation
+            self._armed = source, at, generation
             return True
+
+    def arm(self, samples, at: int, generation: int) -> bool:
+        return self._publish(np.array(samples, np.float32), at, generation)
+
+    def arm_feed(self, at: int, generation: int, capacity: int):
+        feed = PyFeed(capacity)
+        return feed if self._publish(feed, at, generation) else None
 
     def cancel(self, generation: int) -> None:
         self._cancelled = max(self._cancelled, generation)
 
+    def latch_on(self, mask: int, stamps: bool) -> None:
+        self._latch_mask, self._latch_stamps = mask, stamps
+
+    def mute(self) -> int:
+        with self._block:
+            self.latched = self.latched or MUTED
+            if self.silent_from is None:
+                self.silent_from = self.frames
+            return self.silent_from
+
+    def _latch(self, n0, flags, stamps, input_only) -> bool:
+        if not self.latched:
+            reason = flags & self._latch_mask
+            if self._latch_stamps:
+                adc, current, dac = stamps
+                now = (current, adc, current if input_only else dac)
+                if not all(map(math.isfinite, now)):
+                    reason |= NON_FINITE
+                elif self._stamps is not None and any(x < y for x, y in zip(now, self._stamps)):
+                    reason |= BACKSTEP
+                self._stamps = now
+            if not reason:
+                return False
+            self.latched = reason
+        if self.silent_from is None:
+            self.silent_from = n0
+        return True
+
     def feed(self, n0, input, output, adc, current, dac, flags, now) -> None:
         with self._block:
             frames, sent = len(input), None
+            self.entered = now
             fresh, self._armed = self._armed, None
             # Whole or not at all: one whose first frame has passed never starts.
             if fresh is not None and fresh[1] >= n0:
@@ -85,18 +195,38 @@ class PyIo:
             playing = self._playing
             if output is not None:
                 output.fill(0)
-            if output is not None and playing is not None and playing[2] > self._cancelled:
-                samples, at, generation = playing
-                lo, hi = max(n0, at), min(n0 + frames, at + samples.size)
-                played = samples[lo - at:max(hi, lo) - at]
-                output[lo - n0:lo - n0 + played.size] = played[:, None]
-                done = n0 + frames >= at + samples.size
-                if played.size or done:
-                    sent = generation, lo - at, lo - n0, played, done
+            if self._latch(n0, flags, (adc, current, dac), output is None):
+                flags |= LATCHED
+            elif output is not None and playing is not None and playing[2] > self._cancelled:
+                source, at, generation = playing
+                if isinstance(source, PyFeed):
+                    sent, done = self._feed(source, at, generation, n0, output)
+                else:
+                    lo, hi = max(n0, at), min(n0 + frames, at + source.size)
+                    played = source[lo - at:max(hi, lo) - at]
+                    output[lo - n0:lo - n0 + played.size] = played[:, None]
+                    done = n0 + frames >= at + source.size
+                    if played.size or done:
+                        sent = generation, lo - at, lo - n0 if played.size else 0, played, done
                 if done:
                     self._playing = None
             self._blocks.append((n0, flags, (adc, current, dac), now, input[:, 0].copy(), sent))
             self.frames = n0 + frames
+
+    @staticmethod
+    def _feed(feed, at, generation, n0, output):
+        frames = len(output)
+        if n0 + frames <= at:
+            return None, False
+        first = max(0, at - n0)
+        closed = feed.closed
+        played = feed._take(frames - first)
+        output[first:first + played.size] = played[:, None]
+        source, feed.fed = feed.fed, feed.fed + played.size
+        done = closed and not feed.queued
+        if played.size or done or first + played.size < frames:
+            return (generation, source, first, played, done), done
+        return None, done
 
     def pop(self):
         return self._blocks.popleft() if self._blocks else None
@@ -115,7 +245,7 @@ def feed(io, n0, indata, outdata, times, status, now) -> None:
     """One block from a card that calls Python: the same core, entered from here."""
     out = _plain(outdata)
     io.feed(n0, _plain(indata), out, float(times.inputBufferAdcTime), float(times.currentTime),
-            float(times.outputBufferDacTime), flags(status), now)
+            float(getattr(times, "outputBufferDacTime", 0.0)), flags(status), now)
     if out is not outdata:
         outdata[:] = out
 
@@ -123,7 +253,8 @@ def feed(io, n0, indata, outdata, times, status, now) -> None:
 def blocks(io):
     """Every block waiting, oldest first: (n0, flags, (adc, current, dac),
     entered, capture, sent), where `sent` is (generation, offset in the burst,
-    offset in the block, samples, done) for a block the armed burst touched."""
+    offset in the block, samples, done) for a block the armed burst touched. A
+    feed's block that ends short of the block's end and is not done ran dry."""
     while (block := io.pop()) is not None:
         *facts, capture, sent = block
         if sent is not None:
@@ -134,12 +265,14 @@ def blocks(io):
 def open_stream(sd, io, callback, *, duplex: bool, **options):
     """A stream on `io`, and whether the host calls `io` itself.
 
-    Where it does not (a `sounddevice` stand-in, or no adapter) the stream gets
-    `callback`, which is to `feed` each block and drain.
+    Where it does not (a `sounddevice` stand-in, a stream class put in place of
+    sounddevice's own, or no adapter) the stream gets `callback`, which is to
+    `feed` each block and drain.
     """
-    base = getattr(sd, "_StreamBase", None)
+    kind = sd.Stream if duplex else sd.InputStream
+    base = next((c for c in getattr(kind, "__mro__", ())[1:] if c.__name__ == "_StreamBase"), None)
     if base is None or not hasattr(io, "callback"):
-        return (sd.Stream if duplex else sd.InputStream)(callback=callback, **options), False
+        return kind(callback=callback, **options), False
     try:
         return base("duplex" if duplex else "input", callback=io.callback,
                     userdata=sd._ffi.cast("void *", io.userdata()), wrap_callback=None,

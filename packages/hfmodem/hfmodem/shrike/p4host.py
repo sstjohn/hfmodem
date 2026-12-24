@@ -258,6 +258,21 @@ class P4Host:
         payload, released = self._cancel(receipt)
         return self._result(receipt, before, delivery=payload, released=released, reason=reason)
 
+    @property
+    def behind_shorts(self):
+        return bool(self._shorts)
+
+    def settle(self):
+        """End the open BODY's credit: equal bytes after it are new source.
+
+        Bytes held for a partly matched restart stay with their credit."""
+        if self._active is None or self._receipts[self._active].held:
+            return False
+        self._retire(self._active, 'spent')
+        self._body = None
+        self._source_suspended = False
+        return True
+
     def begin_epoch(self, epoch):
         receipt = self._active
         if receipt is not None and receipt.epoch != epoch:
@@ -490,7 +505,9 @@ class P4Host:
         new = len(field)
         payload, released, committed = b'', 0, 0
         interrupted, reason = False, None
-        if credit is not None and credit.live and not continuation:
+        # A request holding no source leaves the BODY's bytes owed (row 14).
+        request = kind == Kind.BODY and not field and status.protocol != 1
+        if credit is not None and credit.live and not continuation and not request:
             matching = credit.state == 'matching'
             chirp = (kind == Kind.CHIRP and context_receipt == receipt
                      and status.protocol == 3)
@@ -514,8 +531,7 @@ class P4Host:
                         committed = len(credit.prefix)
                         credit.held = b''
                         self._retire(receipt, 'committed')
-                        if field[take:]:
-                            self._body = None
+                        self._body = None
                         payload = self._feed(field[take:])
                     self._result(receipt, before, delivery=payload, committed=committed,
                                  replayed=take)
@@ -583,7 +599,9 @@ class P4Host:
             flushed, extra = self._cancel(self._active)
             payload += flushed
             released += extra
-        if field:
+        if field or committed:
+            # Read again whole, the BODY owes nothing: equal bytes in a later
+            # packet are its counter's to judge.
             self._body = None
         payload += self._feed(field)
         if changeover and field:

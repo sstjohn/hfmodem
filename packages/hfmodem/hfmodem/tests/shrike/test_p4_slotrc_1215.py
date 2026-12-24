@@ -91,7 +91,8 @@ def test_rule1_a1_publication_does_not_notify_physical_admission(monkeypatch):
 @pytest.mark.parametrize('read_ack', [False, True])
 def test_row14_a1_unread_body_fallback_preserves_its_exact_source_loan(monkeypatch, read_ack):
     # Rows 13-14 / rule 7, A1 15:29Z's submitted source and X27: an
-    # available X27 advances bytes; unread v13 is local policy without stock tape.
+    # available X27 advances bytes; the unread short is local policy without stock
+    # tape, and v61 opens a queue this long (k0003 1490.237).
     _, _, reg = body_sender()
     source = roles.source('1529')
     wire = compress.transparent(source)
@@ -115,7 +116,7 @@ def test_row14_a1_unread_body_fallback_preserves_its_exact_source_loan(monkeypat
     for name in ('lend_bytes', 'settle_bytes', 'return_bytes'):
         monkeypatch.setattr(queue, name, watched(name))
     fallback = turn.arm(60000)
-    assert (fallback.kind, fallback.value, fallback.header) == (Kind.SHORT, 13, 'A')
+    assert (fallback.kind, fallback.value, fallback.header) == (Kind.SHORT, 61, 'A')
     before = ledger(turn, queue)
     selected = (turn.replace(60000, [(reg, 56928)], now=56928, publishable=lambda: True)
                 if read_ack else fallback)

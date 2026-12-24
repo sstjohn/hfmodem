@@ -136,7 +136,7 @@ def _p2_data_events(audio) -> list[rxfront.Event]:
             for t, field in p2rx.decode_bursts(audio, rxfront.FS, level,
                                                long_frame):
                 st = field[path.crc_bytes - 3]
-                data = spec.field_payload(field[:path.crc_bytes - 3])
+                data = spec.field_payload(field[:path.crc_bytes - 3], st)
                 out.append(rxfront.Event(
                     t, "packet",
                     f"P2 {path.name} {len(data)}B status=0x{st:02x} "

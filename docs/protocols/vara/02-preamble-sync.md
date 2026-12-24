@@ -170,75 +170,36 @@ is a **constant seqless token** ("resend the outstanding over"). So the full BW5
 responder set is: **data-ACK, NAK, connected-ack, alive, ready** — all fixed
 tokens.
 
-**BW2300 control channel — RETRACTED 2026-08-23.** This section asserted until
-2026-08-23 that BW2300's control channel is the same DBPSK-constant-token family as
-BW500, and gave four band-specific bit patterns for it. **It is not, and they are
-not.** No station has been recorded keying a single-carrier DBPSK control token at
-BW2300, and the four patterns match nothing:
+**The BW2300 control channel is index-modulated, not DBPSK.** On a 2026-08-14 link
+between stations at BW2300 — both directions recorded, with every burst attributable to
+a side and protocol event — none of the session's thirteen short control bursts is a
+constant DBPSK token. The BW500 detector finds more than forty data-ACKs at Hamming 0
+in the same kind of recording (`test_vara_control`).
 
-- On a 2026-08-14 link between stations at BW2300 — **both
-  directions recorded**, with every burst attributable to a side and protocol event — the session's thirteen short
-  control bursts match none of the four patterns at Hamming 2, and a bit search over
-  the whole of both sides at sixteen independent column phases matches none of them
-  either.
-- Off air: zero token lines across all four 2026-08-23 monitor runs, both successful
-  connects included. A bit search over `offair/KC9GHZ_2300`, `offair/NS0A_2300` and the
-  three 2026-07-24 confirmed QSOs — stations at both ends of every one — returns 1 to 2
-  hits per recording at ±60 Hz, which is exactly what the same search returns on
-  material that holds no responder burst at all (see below), and nothing clustered,
-  repeated or in a turnaround.
-- The same detector on the same kind of recording at BW500 finds more than forty data-ACKs at
-  Hamming 0 (`test_vara_control`), so it is the table that is absent, not the
-  instrument.
-
-**That floor is the whole of the original result.** At the same settings — Hamming 2,
-sixteen column phases, ±60 Hz — the same search returns the same 1–2 hits per recording
-on material that cannot hold a BW2300 token: **2** in the 73.7 s BW2300 capture that
-carries only station A's DATA overs, **1** in 110 s of the BW500 control-burst session
-read with the BW2300 table, and **0** in 30 s of clear-channel noise. The counts this
-section used to cite — "9 data-ACK, 3 connected-ack, 2 alive and 2 NAK" over a whole
-session — are that
-same rate, and nothing in them separates a match from a chance one. How the patterns
-were arrived at cannot be rechecked: the 2026-07-23 session they were read off is in no
-corpus. The two-sided reference session is what settles it anyway, because there the
-answer is not "few" but "none".
-
-**What the burst actually is.** The 0.489 s BW2300 control burst — which both
+The 0.489 s BW2300 control burst — which both
 stations key, not only the responder — is index-modulated, not DBPSK: **eleven two-tone MFSK symbols of four 512-sample columns
 each** in a 0.489 s keying, opening on the four fixed preamble pairs that [`04 §4.2C`](04-frame-block-formats.md)
 already specifies — `{64,67} {56,74} {64,69} {68,78}`, 1500/1570, 1312/1734, 1500/1617,
 1594/1828 Hz — with seven state symbols behind them. Measured over all eleven instances
 in the reference session, on both sides, the preamble is identical in every one.
 
-The 0.361 s class the old table called `data-ACK`/`NAK` is the same modulation one size
-down: 33 columns, **eight** two-tone symbols of four columns. It shares only the ack's
-first symbol (1500/1570 Hz) and none of the other three preamble pairs, and the two
-instances in the reference session — one from each side, at the turn exchange — share
-nothing past that first symbol. The **durations** the old table gave were right; the
-modulation it read them through was not.
-
-This section used to carry a caveat beside the table — "not every 0.489 s BW2300
-responder burst is a constant token", four instances demodding to three different DBPSK
-bit strings. That is what it was seeing: three different *state fields* read through the
-wrong modulation. §4.2C is the reading that reproduces, and the two sections were
-describing the same burst and contradicting each other about it.
+The 0.361 s class is the same modulation one size down: 33 columns, **eight** two-tone
+symbols of four columns. It shares only the ack's first symbol (1500/1570 Hz) and none
+of the other three preamble pairs, and the two instances in the reference session — one
+from each side, at the turn exchange — share nothing past that first symbol.
 
 **The acknowledgement and the connected-ack are one waveform at BW2300.** In the
 reference session the responder's CONNECT-time burst (`b2a` 8.567 s) and its first
 per-over answer (`b2a` 9.943 s) correlate **1.00**. Three distinct state fields appear
 on the responder side of that session and two on the initiator's, so there is a small
-vocabulary here — but nothing held anywhere separates an ACK from a NAK among them.
-**Settling that needs a two-sided BW2300 capture holding an over its receiver rejected**,
-which is how the BW500 NAK was solved and what BW2300 has never had.
+vocabulary here: the frame index of the generated tail, 0 for hold and 1 for NAK
+([`04 §4.2C`](04-frame-block-formats.md), *Level requests*).
 
-`vara_control._TOKENS_2300` is gone, along with the band parameter that dispatched to
-it: BW500 is the only bandwidth with a token vocabulary, so there is nothing to select.
-What used to index it — `vara_arq._send_token("nak")` — is gone: a station ignored
-the BW500 NAK token keyed into a turnaround (2026-09-11), and a BW500 caller now asks
-behind the responder's idle instead. The reference session holds the BW500 vocabulary
-to the same standard, resolving none of its thirteen short bursts
-(`test_this_vocabulary_names_nothing_in_a_recorded_bw2300_session`). The short-burst
-path at BW2300 reads `vara_arq._ack_plateau` instead, in the live receiver and in
+BW500 is the only bandwidth with a token vocabulary, and a BW500 caller asks behind the
+responder's idle rather than keying the NAK token into a turnaround. The reference
+session holds the BW500 vocabulary to the same standard, resolving none of its thirteen
+short bursts (`test_this_vocabulary_names_nothing_in_a_recorded_bw2300_session`). The
+short-burst path at BW2300 reads `vara_arq._ack_plateau`, in the live receiver and in
 `kestrel/arq/phy.detect_token` alike.
 
 **Token synthesis in this implementation.** BW500 only; there is no BW2300 token to
@@ -246,14 +207,10 @@ synthesise. A real BW500 data-ACK is multi-carrier, with energy at ~1311/1500/16
 kestrel's token synth is **single-carrier**: it carries the
 correct differential bits (its own detector, and the demod that read them off real audio,
 score it at Hamming 0) and round-trips kestrel↔kestrel, but its *waveform* correlates only
-~0.1 with a real token. This is a stopgap until a
-waveform-faithful synth exists. Such a synth is achievable offline — reconstructing each
+~0.1 with a real token. A receiver that demodulates the DBPSK bits decodes it. A
+waveform-faithful synth is achievable offline — reconstructing each
 constant token from its measured per-column OFDM cells (≈125 complex cells) hits
-correlation **0.965** against the real averaged token — but whether it is *needed* is an
-on-air question: if a receiver demodulates the DBPSK bits, the
-bit-faithful single-carrier token already decodes and the multi-carrier waveform is
-surplus. It is not built, because it cannot be validated without a station to accept it
-and may be unnecessary; the on-air `vara_compat` test resolves which synth is required.
+correlation **0.965** against the real averaged token.
 
 **What a control-burst demod needs**: (1) a **burst-sync /
 acquisition** front-end keyed on the 1500 Hz centre-carrier energy — the

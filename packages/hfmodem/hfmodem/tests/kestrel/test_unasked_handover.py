@@ -158,7 +158,7 @@ def test_the_live_cursor_leaves_the_release_in_front_of_it(
     end, back = _TURNAROUND[path]
     io = _transport(monkeypatch)
 
-    def _slow_drain(block, fs, device):
+    def _slow_drain(block, fs, device, **kwargs):
         # Our own burst, the blackout, and the release the drain kept running through.
         _record(io, x[int((end - _CONTROL_S - 0.1) * FS):int(back * FS)])
 

@@ -1,169 +1,204 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""A besra-only OFDM placeholder; receive boundaries come from the sim harness.
+"""Transmit waveforms: OFDM and tone frames."""
+from __future__ import annotations
 
-There is deliberately no rolling RF acquisition hook yet. The published grid
-is retained; header placement, training and framing are local constructions.
-"""
-import struct
-import zlib
-from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 
-from .code import control_code, data_code
+from .code import REFERENCE, interleaver, stream_code
+from .formats import (BODY, CENTRE_BIN, GUARD, LONG_MASK, SYMBOL, Format, grid)
 
-SAMPLE_RATE = 12000
-FFT = 512
-GUARD = 60
-CENTER = 1500
-CARRIERS = {500: 19, 1000: 41, 2000: 85, 2400: 101}
-MAX_WORDS = 64
-HEADER = struct.Struct('>4sBIQB')
-MAGIC = b'bsb1'
-
-
-def checked_bits(body, code, context=b''):
-    size = code.k // 8
-    if len(body) > size - 4:
-        raise ValueError('word payload too long')
-    padded = body.ljust(size - 4, b'\0')
-    # WHY: word-check packing is unknown; our CRC32 binds the padded word to its stream.
-    check = struct.pack('>I', zlib.crc32(context + padded))
-    bits = np.unpackbits(np.frombuffer(padded + check, dtype=np.uint8))
-    return code.encode(np.pad(bits, (0, code.k - len(bits))))
-
-
-def checked_body(llr, code, context=b''):
-    decoded = code.decode(llr)
-    if decoded is None:
-        return None
-    if np.any(decoded[(code.k // 8) * 8:]):
-        return None
-    raw = np.packbits(decoded[:(code.k // 8) * 8]).tobytes()
-    if zlib.crc32(context + raw[:-4]) != int.from_bytes(raw[-4:], 'big'):
-        return None
-    return raw[:-4]
+_M32 = 0xffffffff
+_LEVELS = {
+    1: np.array([1, -1]) / np.sqrt(2),
+    2: np.array([3, 1, -3, -1]) / np.sqrt(10),
+    3: np.array([7, 5, 1, 3, -7, -5, -1, -3]) / np.sqrt(42),
+    4: np.array([15, 13, 9, 11, 1, 3, 7, 5, -15, -13, -9, -11, -1, -3, -7, -5]) / np.sqrt(170),
+}
+_SYNC = {
+    38: (2, 8, 9, 12, 4, 14, 10, 15, 13, 7, 6, 3, 11, 1, 5, 0),
+    39: (4, 7, 5, 12, 13, 1, 9, 15, 11, 8, 10, 3, 2, 14, 6, 0),
+    40: (5, 1, 11, 3, 6, 7, 13, 15, 10, 14, 4, 12, 9, 8, 2, 0),
+    41: (6, 14, 2, 3, 10, 8, 11, 15, 9, 1, 13, 12, 5, 7, 4, 0),
+    42: (3, 7, 11, 8, 13, 6, 2, 15, 14, 12, 0, 9, 4, 5, 10, 1),
+}
+_SYNC_500 = {
+    38: (4, 5, 3, 7, 0, 0, 4, 6, 5, 2, 1, 6, 2, 3, 7, 1),
+    39: (5, 3, 5, 2, 3, 6, 4, 0, 1, 0, 4, 7, 7, 2, 6, 1),
+    40: (2, 6, 1, 7, 6, 2, 0, 3, 0, 5, 7, 1, 4, 5, 4, 3),
+    41: (3, 5, 4, 3, 7, 0, 6, 1, 1, 7, 4, 2, 0, 5, 6, 2),
+}
+# Peak over mean level of the heading of a tone frame. The tones rise to the same peak, so
+# neither part takes the transmitter past the other.
+TONE_FRAME_CREST = 1.6
 
 
-class PlaceholderGray:
-    # WHY: labels are unpublished; independent Gray labels define this QPSK seam.
-    @staticmethod
-    def map(bits):
-        pair = np.asarray(bits).reshape(-1, 2).astype(float)
-        return ((1 - 2 * pair[:, 0]) + 1j * (1 - 2 * pair[:, 1])) / np.sqrt(2)
-
-    @staticmethod
-    def soft(cells, variance):
-        return (2 * np.sqrt(2) / variance *
-                np.column_stack((cells.real, cells.imag))).ravel()
+def axis_levels(bits: int) -> np.ndarray:
+    return _LEVELS[bits]
 
 
-def placeholder_pilots(count):
-    # WHY: pilot locations are unknown; every twelfth local carrier is our pattern.
-    return np.arange(count) % 12 == 0
+def _seed(session: int) -> int:
+    return session * 0x265 + (session >> 5) & _M32
 
 
-@dataclass
-class Packet:
-    kind: int
-    number: int
-    mask: int
-    rate: int
-    words: list
-    snr: float
+def training(session: int, count: int) -> np.ndarray:
+    return REFERENCE[_seed(session) + 37 * np.arange(count) & 0xfff]
 
 
-class Waveform:
-    def __init__(self, bandwidth, labels=PlaceholderGray, pilots=placeholder_pilots):
-        count = CARRIERS[bandwidth]
-        self.bins = np.arange(64 - count // 2, 65 + count // 2)
-        self.pilots = pilots(count)
-        self.data = ~self.pilots
-        self.cells = int(self.data.sum())
-        self.labels = labels
-        self.training = np.where(np.arange(count) % 2, -1., 1.)
-
-    def _symbols(self, bits):
-        count = (len(bits) + 2 * self.cells - 1) // (2 * self.cells)
-        bits = np.pad(bits, (0, count * 2 * self.cells - len(bits)))
-        cells = np.ones((count, len(self.bins)), dtype=complex)
-        cells[:, self.data] = self.labels.map(bits).reshape(count, self.cells)
-        return cells
-
-    def render(self, kind, number, mask, rate, words, context=b''):
-        if not 0 <= rate < 4 or not 1 <= len(words) <= MAX_WORDS:
-            raise ValueError('invalid transmission')
-        if kind == 2 and mask.bit_count() != len(words):
-            raise ValueError('word map differs from transmission')
-        header = HEADER.pack(MAGIC, kind, number, mask, rate)
-        # WHY: the signal-symbol packing is unknown; our header spans enough QPSK symbols.
-        cells = [np.tile(self.training, (2, 1)),
-                 self._symbols(checked_bits(header, control_code(), context))]
-        for bits in words:
-            expected = 704 if kind == 3 else 6480
-            if np.shape(bits) != (expected,):
-                raise ValueError('wrong coded word size')
-            cells.append(self._symbols(bits))
-        cells = np.concatenate(cells)
-        spectrum = np.zeros((len(cells), FFT // 2 + 1), dtype=complex)
-        spectrum[:, self.bins] = cells
-        wave = np.fft.irfft(spectrum, n=FFT)
-        wave = np.concatenate((wave[:, -GUARD:], wave), axis=1).ravel()
-        return np.rint(wave * (24000 / max(abs(wave)))).astype('<i2')
-
-    def read(self, samples, context=b''):
-        n = FFT + GUARD
-        header_symbols = (704 + 2 * self.cells - 1) // (2 * self.cells)
-        max_symbols = 2 + header_symbols + MAX_WORDS * (
-            (6480 + 2 * self.cells - 1) // (2 * self.cells))
-        if (np.ndim(samples) != 1 or len(samples) % n
-                or not n * (2 + header_symbols) <= len(samples) <= n * max_symbols
-                or not np.all(np.isfinite(samples))):
-            return None
-        blocks = np.asarray(samples, dtype=float).reshape(-1, n)[:, GUARD:]
-        cells = np.fft.rfft(blocks, n=FFT)[:, self.bins]
-        gain = np.mean(cells[:2], axis=0) / self.training
-        if np.min(abs(gain)) < 1e-9:
-            return None
-        cells = cells[2:] / gain
-        phase = np.angle(np.mean(cells[:, self.pilots], axis=1))
-        cells *= np.exp(-1j * phase[:, None])
-        variance = max(float(np.mean(abs(cells[:, self.pilots] - 1) ** 2)), .001)
-        def soft(start, length):
-            size = (length + 2 * self.cells - 1) // (2 * self.cells)
-            return self.labels.soft(cells[start:start + size, self.data].ravel(), variance)[:length]
-        body = checked_body(soft(0, 704), control_code(), context)
-        if body is None:
-            return None
-        magic, kind, number, mask, rate = HEADER.unpack(body)
-        if magic != MAGIC or kind not in range(4) or rate not in range(4):
-            return None
-        count = mask.bit_count() if kind == 2 else 1
-        length = 704 if kind == 3 else 6480
-        size = (length + 2 * self.cells - 1) // (2 * self.cells)
-        if not 1 <= count <= MAX_WORDS or len(cells) != header_symbols + count * size:
-            return None
-        words = [soft(header_symbols + i * size, length) for i in range(count)]
-        return Packet(kind, number, mask, rate, words, -10 * np.log10(variance))
+def pilots(session: int, count: int, first: int, rows: int) -> np.ndarray:
+    n = np.arange(first, first + rows)[:, None]
+    return REFERENCE[37 * np.arange(count) + n * (n + 1031) + _seed(session) & 0xfff]
 
 
-def capacity(rate):
-    return data_code(rate).k // 8 - 10
+@lru_cache(maxsize=1024)
+def signal_hash(session: int, heads: int, r: int, count: int) -> np.ndarray:
+    k = np.arange(count, dtype=np.uint64)
+    base = (((r >> 2) * 0x3d1 + heads * 0x3aa5 + session) * 0x2880e3
+            + (r & 3) * 0x1eef - 0xda5) & _M32
+    x = (base + 0x19919 * k) & _M32
+    x ^= x >> np.uint64(15)
+    x = x * np.uint64(0x2c1b3c6d) & _M32
+    x ^= x >> np.uint64(12)
+    x = x * np.uint64(0x297a2d39) & _M32
+    return (x ^ x >> np.uint64(15)).astype(np.int64)
 
 
-def word_bits(position, payload, rate, stream):
-    if not payload or len(payload) > capacity(rate):
-        raise ValueError('invalid data word length')
-    return checked_bits(struct.pack('>IH', position, len(payload)) + payload,
-                        data_code(rate), stream)
+def signalling(session: int, heads: int, r: int, count: int, value: int) -> np.ndarray:
+    x = signal_hash(session, heads, r, count)
+    half = np.where((r + np.arange(count)) % 2, value >> 9, value) & 0x1ff
+    real = x & 1 ^ np.bitwise_count(x >> 2 & half) & 1
+    imag = x >> 1 & 1 ^ np.bitwise_count(x >> 11 & half) & 1
+    return ((1 - 2 * real) + 1j * (1 - 2 * imag)) / np.sqrt(2)
 
 
-def word_body(soft, rate, stream):
-    body = checked_body(soft, data_code(rate), stream)
-    if body is None:
-        return None
-    position, length = struct.unpack('>IH', body[:6])
-    if not 0 < length <= capacity(rate) or any(body[6 + length:]):
-        return None
-    return position, body[6:6 + length]
+def heading(fmt: Format, session: int, value: int) -> np.ndarray:
+    train = training(session, fmt.carriers)
+    if fmt.long:
+        mask = LONG_MASK[fmt.id]
+        return np.stack([-train if mask >> r & 1 else train
+                         for r in range(fmt.head_symbols)])
+    return np.stack([train if r & 3 < 2 else
+                     signalling(session, fmt.heads, r, fmt.carriers, value)
+                     for r in range(fmt.head_symbols)])
+
+
+def map_cells(bits: np.ndarray, per_cell: int) -> np.ndarray:
+    half = per_cell // 2
+    weights = 1 << np.arange(half)[::-1]
+    index = bits.reshape(-1, 2, half) @ weights
+    levels = _LEVELS[half]
+    return levels[index[:, 0]] + 1j * levels[index[:, 1]]
+
+
+def group_cells(fmt: Format, codewords: list[np.ndarray], session: int, first: int) -> np.ndarray:
+    length = fmt.n * fmt.repeat * len(codewords)
+    count = -(-length // fmt.bits)
+    bits = np.zeros(count * fmt.bits, dtype=np.int64)
+    bits[interleaver(length)] = np.concatenate([np.tile(c, fmt.repeat) for c in codewords])
+    g = grid(fmt.data_carriers, count)
+    cells = pilots(session, fmt.data_carriers, first, g.rows).copy()
+    cells[g.row, g.carrier] = map_cells(bits, fmt.bits)
+    return cells
+
+
+def symbols(cells: np.ndarray) -> np.ndarray:
+    count = cells.shape[1]
+    first = CENTRE_BIN - count // 2
+    spectrum = np.zeros((len(cells), BODY // 2 + 1), dtype=complex)
+    spectrum[:, first:first + count] = cells * (BODY / 2 * np.sqrt(2 / count))
+    body = np.fft.irfft(spectrum, n=BODY)
+    return np.concatenate((body[:, -GUARD:], body), axis=1).ravel()
+
+
+def _tone_base(fmt: Format) -> int:
+    return int(fmt.tone_body * 1500 / 12000 - (fmt.tones - 1) / 2)
+
+
+def sync_tones(fmt: Format) -> np.ndarray:
+    pattern = np.array((_SYNC_500 if fmt.width == 500 else _SYNC)[fmt.id])
+    return _tone_base(fmt) + (pattern << (fmt.width >= 2000))
+
+
+def _tone_groups(fmt: Format, codewords: list[np.ndarray]) -> np.ndarray:
+    step = fmt.tone_body + fmt.tone_guard
+    spread = interleaver(fmt.n)
+    weights = 1 << np.arange(fmt.bits)[::-1]
+    out, phase = [], 0.
+    for at, word in enumerate(codewords):
+        bits = np.zeros(-(-fmt.n // fmt.bits) * fmt.bits, dtype=np.int64)
+        bits[spread] = word
+        tones = _tone_base(fmt) + bits.reshape(-1, fmt.bits) @ weights
+        silent = 0
+        if fmt.synced:
+            if at:
+                silent = 16 * step
+            else:
+                tones = np.r_[sync_tones(fmt), tones]
+        length = fmt.rows(1) * SYMBOL
+        per_sample = np.repeat(tones, step)
+        per_sample = np.pad(per_sample, (0, length - silent - per_sample.size), mode='edge')
+        steps = 2 * np.pi / fmt.tone_body * per_sample
+        phases = phase + np.r_[0., np.cumsum(steps)]
+        phase = phases[-1]
+        out += [np.zeros(silent), TONE_FRAME_CREST * np.sin(phases[:-1])]
+    wave = np.concatenate(out)
+    rise = min(fmt.tone_guard, 24)
+    wave[:rise] *= (1 - np.cos(np.pi * np.arange(rise) / rise)) / 2
+    wave[-24:] *= ((1 - np.cos(np.pi * np.arange(24) / 24)) / 2)[::-1]
+    return wave
+
+
+def crest_ratio(fmt: Format) -> float:
+    needs = 10 * np.log10(2 ** (fmt.bits * fmt.k / fmt.n) - 1) + 1.3
+    return 1.6 + .08 * max(needs - 2, 0.)
+
+
+def crest_limit(cells: np.ndarray, audio: np.ndarray, ratio: float) -> np.ndarray:
+    count = cells.shape[1]
+    first = CENTRE_BIN - count // 2
+    band = slice(first, first + count)
+    limit = ratio * np.sqrt(np.mean(audio ** 2))
+    kept = np.zeros((len(cells), BODY // 2 + 1), dtype=complex)
+    kept[:, band] = np.fft.rfft(audio.reshape(-1, SYMBOL)[:, GUARD:])[:, band]
+    for _ in range(12):
+        fine = 2 * np.fft.irfft(kept, n=2 * BODY)
+        over = np.clip(fine, -limit, limit) - fine
+        kept[:, band] += 1.8 * np.fft.rfft(over)[:, band] / 2
+    body = np.fft.irfft(kept, n=BODY)
+    return np.concatenate((body[:, -GUARD:], body), axis=1).ravel()
+
+
+def crest_error(cells: np.ndarray, ratio: float) -> np.ndarray:
+    count = cells.shape[1]
+    first = CENTRE_BIN - count // 2
+
+    def back(audio):
+        return np.fft.rfft(audio.reshape(-1, SYMBOL)[:, GUARD:])[:, first:first + count]
+    audio = symbols(cells)
+    clean, clipped = back(audio), back(crest_limit(cells, audio, ratio))
+    scale = np.vdot(clean, clean).real
+    clipped -= clean * np.vdot(clean, clipped) / scale
+    return clipped * np.vdot(clean, cells) / scale
+
+
+def render(fmt: Format, session: int, value: int, words: list[np.ndarray], *,
+           shape: bool = False) -> np.ndarray:
+    code = stream_code(fmt.k, fmt.n)
+    codewords = [code.encode(bits) for bits in words]
+    parts = []
+    ratio = TONE_FRAME_CREST if fmt.tone else crest_ratio(fmt)
+    if not fmt.synced:
+        cells = heading(fmt, session, value)
+        audio = symbols(cells)
+        parts.append(crest_limit(cells, audio, ratio) if shape else audio)
+    if fmt.tone:
+        return np.concatenate([*parts, _tone_groups(fmt, codewords)])
+    first, at = fmt.head_symbols, 0
+    for size in fmt.groups(len(codewords)):
+        cells = group_cells(fmt, codewords[at:at + size], session, first)
+        audio = symbols(cells)
+        parts.append(crest_limit(cells, audio, ratio) if shape else audio)
+        first, at = first + len(cells), at + size
+    return np.concatenate(parts)

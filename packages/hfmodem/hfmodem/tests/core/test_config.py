@@ -333,7 +333,7 @@ def test_an_unimplemented_ptt_backend_is_refused_rather_than_substituted():
     single-owner rule exists to prevent."""
     raw = base()
     raw["rig"]["ptt"]["backend"] = "rigctld"
-    with pytest.raises(ConfigError, match="not implemented"):
+    with pytest.raises(ConfigError, match="not supported"):
         config.parse(raw)
 
 

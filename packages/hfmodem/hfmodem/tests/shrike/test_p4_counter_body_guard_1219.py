@@ -114,3 +114,21 @@ def test_a_late_counter_read_releases_the_counter_raster():
     assert (answer.kind, answer.state) == (B, State.IRS_BREAKIN)
     assert t.can_key(answer)
     assert flight.queue.tx_acked_bytes == 0
+
+
+def test_the_counter_repeated_after_our_body_is_answered_by_its_offer_bit():
+    # WS8EOC-40 12-12 19:01Z, 2.498 s after each counter whose answer the
+    # gateway never heard: the empty 0x00 body at 34.112 is row 22's request
+    # and draws a word at +0.925. The empty 0x40 at 40.962 is the counter
+    # again, and draws our body again (row 28): on air the one keyed at 43.137
+    # for the next copy drew X27 at 44.062.
+    for status, kind, answer, state in ((0x00, W, 'V27', State.IRS_ANSWER),
+                                        (0x40, B, None, State.IRS_BREAKIN)):
+        flight, first = to_counter_body()
+        flight.rx(ack_frame(n(34.112), b'', status, kind=B), 34.95)
+        sent = flight.choose(35.037)
+        assert (sent.kind, sent.word, sent.state) == (kind, answer, state)
+        assert sent.stream_sample == n(34.112)+n(.925)
+        if kind == B:
+            assert (sent.status, sent.payload) == (first.status, first.payload)
+        assert flight.queue.tx_acked_bytes == 0

@@ -55,3 +55,18 @@ def test_a_new_header_a_packet_after_the_take_is_still_refused_on_its_second_cop
     turn, words = flight()
     assert answer(turn, normal(41.021, 'A', False)).word == 'V27'
     assert answer(turn, normal(42.271, 'B', False)).word == 'Z27'
+
+
+def test_ws8eoc_2239_unread_header_b_copies_of_the_c3_taken_on_its_only_read_keep_v27():
+    # WS8EOC-40 12-19 22:39Z: c3 on A at 29.760 unread (X27 held), read on B
+    # at 31.010 and taken with V27; the B copies at 32.260 and 33.511 were
+    # unread at decision and the second drew Z27 at 34.436.
+    c3 = bytes.fromhex('205554437d0d0a5b574c324b2d352e302d4232465749484a4d245d0d3b50513a2039343734343532')
+    turn, _ = irs('X27')
+    first = replace(packet(29.760, kind=Kind.NORMAL), header='A')
+    taken = replace(packet(31.010, kind=Kind.NORMAL,
+                           frame=ack_frame(n(31.010), c3, 3, Kind.NORMAL).observation.frame), header='B')
+    words = [answer(turn, obs).word for obs in (first, taken)]
+    words += [answer(turn, normal(at, 'B', False)).word for at in (32.260, 33.511, 34.761)]
+    assert words == ['X27', 'V27', 'V27', 'V27', 'V27']
+    assert b''.join(turn.delivered) == c3

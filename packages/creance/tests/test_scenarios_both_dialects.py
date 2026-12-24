@@ -4,8 +4,7 @@
 """The same CWP session, unchanged, over both host dialects.
 
 The Link seam exists on one claim: a scenario is written once and runs over
-either dialect. That claim was asserted when the seam was built and never
-tested — every other end-to-end session test goes over VARA fakes. This file is
+either dialect. Every other end-to-end session test goes over VARA fakes. This file is
 the proof, and it is parameterized rather than duplicated so the two cannot
 drift: if a scenario ever needs to know which dialect it is on, a test here
 fails rather than a comment going quietly stale.

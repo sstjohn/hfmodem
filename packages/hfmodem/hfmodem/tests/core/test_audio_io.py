@@ -68,11 +68,19 @@ def _python_host():
     return NS(Stream=stream)
 
 
-def _native_host():
-    """A `sounddevice` that also takes a C callback, as the real one does."""
-    return NS(Stream=_python_host().Stream, _ffi=NS(cast=lambda _type, address: address),
-              _StreamBase=lambda kind, callback, userdata, wrap_callback, **_: _Stream(
-                  callback, userdata))
+def _native_host(stream=_Stream):
+    """A `sounddevice` whose streams also take a C callback, as the real one's do."""
+    class _StreamBase:
+        def __new__(cls, kind, callback, userdata, wrap_callback, **_):
+            return stream(callback, userdata)
+
+    class Stream(_StreamBase):
+        pass
+
+    class InputStream(_StreamBase):
+        pass
+
+    return NS(Stream=Stream, InputStream=InputStream, _ffi=NS(cast=lambda _type, address: address))
 
 
 def _hold_gil(seconds):
@@ -168,6 +176,111 @@ def test_a_burst_ending_inside_a_block_is_done_in_that_block(make):
     assert sent[0] is None and sent[2] is None
     generation, source, offset, samples, done = sent[1]
     assert (generation, source, offset, samples.size, done) == (7, 0, 22, 100, True)
+
+
+def _run(io, blocks, n0=0, stamps=lambda k: (k, k, k), flags=lambda k: 0):
+    """`blocks` callbacks from frame `n0`; what each played, and what Python reads of them."""
+    played = []
+    for k in range(blocks):
+        out = np.ones((BLOCK, 1), np.float32)
+        adc, current, dac = stamps(k)
+        io.feed(n0 + k * BLOCK, np.zeros((BLOCK, 1), np.float32), out, adc, current, dac,
+                flags(k), 0.0)
+        played.append(out[:, 0])
+    return np.concatenate(played), list(audio_io.blocks(io))
+
+
+@pytest.mark.parametrize("make", [audio_io.PyIo, _dsp.AudioIo], ids=["python", "native"])
+def test_a_feed_plays_what_is_written_says_where_it_ran_dry_and_ends_once_closed(make):
+    io = make(1, 1, 4096)
+    feed = io.arm_feed(200, 3, 1024)
+    assert feed.write(np.arange(1, 101, dtype=np.float32))
+    assert not feed.write(np.ones(1000, np.float32)) and feed.queued == 100
+    played, popped = _run(io, 3)
+    np.testing.assert_array_equal(played[200:300], np.arange(1, 101))
+    assert not played[:200].any() and not played[300:].any()
+    sent = [block[-1] for block in popped]
+    assert sent[0] is None
+    generation, source, offset, samples, done = sent[1]
+    assert (generation, source, offset, samples.size, done) == (3, 0, 72, 56, False)
+    generation, source, offset, samples, done = sent[2]
+    # Short of the block's end and not done: it ran dry.
+    assert (generation, source, offset, samples.size, done) == (3, 56, 0, 44, False)
+    assert feed.write(np.full(10, 7, np.float32))
+    feed.close()
+    played, popped = _run(io, 2, 3 * BLOCK)
+    np.testing.assert_array_equal(played[:10], 7)
+    assert not played[10:].any()
+    assert popped[0][-1][1:3] == (100, 0) and popped[0][-1][4] is True
+    assert popped[1][-1] is None
+
+
+@pytest.mark.parametrize("make", [audio_io.PyIo, _dsp.AudioIo], ids=["python", "native"])
+def test_a_feed_armed_behind_the_card_is_refused(make):
+    io = make(1, 1, 4096)
+    _run(io, 2)
+    assert io.arm_feed(BLOCK, 1, 64) is None
+    assert io.arm_feed(2 * BLOCK, 2, 64) is not None
+
+
+@pytest.mark.parametrize("make", [audio_io.PyIo, _dsp.AudioIo], ids=["python", "native"])
+@pytest.mark.parametrize("cause", ["flag", "non-finite", "backstep"])
+def test_a_latch_silences_the_block_that_calls_for_it_and_every_one_after(make, cause):
+    io = make(1, 1, 4096)
+    io.latch_on(audio_io.INPUT_OVERFLOW | audio_io.OUTPUT_UNDERFLOW, True)
+    io.arm(np.ones(10 * BLOCK, np.float32), 0, 1)
+    stamps = {"flag": lambda k: (k, k, k + 1),
+              "non-finite": lambda k: (k, float("nan") if k == 2 else k, k + 1),
+              "backstep": lambda k: (k if k != 2 else -1, k, k + 1)}[cause]
+    played, popped = _run(io, 5, stamps=stamps,
+                          flags=lambda k: audio_io.INPUT_OVERFLOW * (k == 2 and cause == "flag"))
+    assert played[:2 * BLOCK].all() and not played[2 * BLOCK:].any()
+    assert io.latched == {"flag": audio_io.INPUT_OVERFLOW, "non-finite": audio_io.NON_FINITE,
+                          "backstep": audio_io.BACKSTEP}[cause]
+    assert io.silent_from == 2 * BLOCK
+    assert [bool(flags & audio_io.LATCHED) for _, flags, *_ in popped] == [False] * 2 + [True] * 3
+    assert all(sent is None for *_, sent in popped[2:])
+    assert io.mute() == 2 * BLOCK and io.latched != audio_io.MUTED
+
+
+@pytest.mark.parametrize("make", [audio_io.PyIo, _dsp.AudioIo], ids=["python", "native"])
+def test_mute_silences_from_the_next_block_and_says_where(make):
+    io = make(1, 1, 4096)
+    io.arm(np.ones(10 * BLOCK, np.float32), 0, 1)
+    played, _ = _run(io, 2)
+    assert np.isnan(make(1, 1, 64).entered) and io.entered == 0.0
+    assert io.mute() == 2 * BLOCK and io.latched == audio_io.MUTED
+    played, popped = _run(io, 2, 2 * BLOCK)
+    assert not played.any() and io.silent_from == 2 * BLOCK
+    assert all(flags & audio_io.LATCHED and sent is None for _, flags, *_, sent in popped)
+
+
+@pytest.mark.parametrize("make", [audio_io.PyIo, _dsp.AudioIo], ids=["python", "native"])
+def test_a_latched_card_refuses_every_burst_and_feed(make):
+    io = make(1, 1, 4096)
+    io.mute()
+    assert io.arm(np.ones(8, np.float32), 4 * BLOCK, 1) is False
+    assert io.arm_feed(4 * BLOCK, 2, 64) is None
+
+
+def test_each_reader_that_waits_is_the_one_woken():
+    io = _dsp.AudioIo(1, 1, FS)
+    first = threading.Thread(target=lambda: io.wait(0.01))
+    first.start()
+    first.join()
+    took = []
+
+    def second():
+        began = time.monotonic()
+        io.wait(2.0)
+        took.append(time.monotonic() - began)
+    reader = threading.Thread(target=second)
+    reader.start()
+    time.sleep(0.05)
+    io.feed(0, np.zeros(BLOCK, np.float32), np.zeros(BLOCK, np.float32), 0.0, 0.0, 0.0, 0,
+            time.monotonic())
+    reader.join(5)
+    assert took and took[0] < 0.5
 
 
 def test_a_full_ring_drops_whole_blocks_and_counts_them():
@@ -304,10 +417,7 @@ class _Stubborn(_Stream):
 
 
 def _open(monkeypatch, stream=_Stream):
-    host = _native_host()
-    host._StreamBase = lambda kind, callback, userdata, wrap_callback, **_: stream(
-        callback, userdata)
-    monkeypatch.setitem(sys.modules, "sounddevice", host)
+    monkeypatch.setitem(sys.modules, "sounddevice", _native_host(stream))
     return onair._LiveInput("card", "card", blocksize=BLOCK)
 
 
@@ -350,11 +460,18 @@ def test_the_stream_is_closed_whatever_the_burst_teardown_does(monkeypatch):
     live.close()
 
 
+def test_a_stream_class_put_in_place_of_sounddevices_own_gets_the_python_callback():
+    host, made = _native_host(), []
+    host.Stream = lambda **options: made.append(options) or NS()
+    io = _dsp.AudioIo(1, 1, 4096)
+    stream, native = audio_io.open_stream(host, io, print, duplex=True, device="card")
+    assert not native and not io.lent and made == [dict(callback=print, device="card")]
+
+
 def test_a_stream_that_cannot_open_lends_nothing(monkeypatch):
     def refuse(*_, **__):
         raise RuntimeError("Invalid device")
-    host = _native_host()
-    host._StreamBase = refuse
+    host = _native_host(refuse)
     io = _dsp.AudioIo(1, 1, 4096)
     with pytest.raises(RuntimeError, match="Invalid device"):
         audio_io.open_stream(host, io, None, duplex=True)

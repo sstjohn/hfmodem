@@ -34,6 +34,7 @@ from hfhost.audio import FS, SAMPLE_WIDTH, Window
 
 from .activity import TRACKER, UNKNOWN, Detection
 from .driver import RUNNERS, ModemMonitor, MonitorSpec
+from .switches import Switches
 
 #: What a detection's ``via`` says produced it.
 WHOLE_BAND, PER_TRACK = "whole-band", "per-track"
@@ -142,7 +143,7 @@ def tracker_spec(base: MonitorSpec, window: Window) -> MonitorSpec:
     """The tracker runner beside the modems ``base`` names, over ``window``."""
     return replace(base, name=TRACKER, runner=str(RUNNERS / "tracker_runner.py"),
                    args=("--span", f"{window.lo_hz:g}", f"{window.hi_hz:g}", "--heard"),
-                   indexed=False)
+                   indexed=False, modes=())
 
 
 @dataclass
@@ -204,8 +205,10 @@ class Channelizer:
 
     def __init__(self, window: Window, tracker: MonitorSpec, specs: list[MonitorSpec],
                  out: "queue.Queue[Detection]", *, cap: int = CAP,
-                 backlog_s: float = ModemMonitor.BACKLOG_S, lossy: bool = True) -> None:
+                 backlog_s: float = ModemMonitor.BACKLOG_S, lossy: bool = True,
+                 switches: Switches | None = None) -> None:
         self.window, self.out, self.cap, self.lossy = window, out, cap, lossy
+        self.switches = switches
         self.backlog_s = backlog_s
         self.modems = {s.name: s for s in specs if s.name in ADMITS}
         self._records: "queue.Queue[Detection]" = queue.Queue()
@@ -244,10 +247,13 @@ class Channelizer:
         say about the audio before has been said, each by its own account: the
         tracker has reported every emission that began earlier, and every
         running or retiring instance has decoded that far. An instance that has
-        said nothing yet has decoded nothing past where its audio began."""
+        said nothing yet has decoded nothing past where its audio began; a
+        paused one holds nothing back."""
         told = self.tracker.decoded_s
         at = [-math.inf if told is None else told]
         for m in self.running + [m for t, m, _ in self._retiring if t.is_alive()]:
+            if m.paused:
+                continue
             at.append(self._since.get(id(m), 0.0) if m.decoded_s is None else m.decoded_s)
         return min(at)
 
@@ -381,11 +387,18 @@ class Channelizer:
         tr.centre_hz, tr.bw_hz = d.centre_hz, d.bw_hz
         tr.level_dbfs, tr.label, tr.last, tr.over_db = d.level_dbfs, d.protocol, d.t, d.over_db
         if self._admitted(tr):
-            tr.wanted |= {(name, shape) for name in self.modems
-                          if (shape := ADMITS[name].admits(d.bw_hz)) is not None}
+            tr.wanted |= {(name, shape) for name in self.modems if self._on(name)
+                          and (shape := ADMITS[name].admits(d.bw_hz)) is not None}
         if d.kind == "track-end":
             self._grant()
             self._end(self.live.pop(d.track), RETIRE_S)
+
+    def _on(self, name: str) -> bool:
+        """Whether a modem is switched on. One switched off starts no instance,
+        and a track still live when it comes back on starts one fed from before
+        the track began, as any late start is."""
+        modes = self.modems[name].modes
+        return not (self.switches and modes) or bool(self.switches.wants(modes))
 
     @staticmethod
     def _admitted(tr: _Track) -> bool:
@@ -442,6 +455,9 @@ class Channelizer:
                         if old is not tr and any(key[0] == "lanner" for key in old.started)):
                     tr.covered.add(want)
                     continue
+                if not self._on(want[0]):
+                    tr.wanted.discard(want)
+                    continue
                 if room <= 0:
                     room += self._preempt(_level(tr) - PREEMPT_DB)
                 if room <= 0:
@@ -475,7 +491,8 @@ class Channelizer:
             name = f"{name}#{tr.id}"
         spec = replace(base, name=name, args=base.args + args)
         m = ModemMonitor(spec, _Stamped(self, tr),
-                         backlog_s=self.backlog_s + RING_S, lossy=self.lossy)
+                         backlog_s=self.backlog_s + RING_S, lossy=self.lossy,
+                         switches=self.switches)
         m.start()
         self.started.append(spec)
         since = (tr.t_start - PREROLL_S) * FS

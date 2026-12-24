@@ -45,9 +45,8 @@ def transfer():
 @pytest.mark.parametrize('options,level', [((), 5), (('--no-p4-normal-long',), 4)])
 @pytest.mark.parametrize('partial', [False, True])
 def test_ve3kpg_1545_t27_to_sl4_keys_c2_in_the_default_normal_long(options, level, partial):
-    # Row 9/rule 4 supports SL4 -> normal long, on by default so flights
-    # test it. Stock acceptance of our constructed waveform is untested on air;
-    # later gateway answers belong to the flown SL4.
+    # Row 9/rule 4 supports SL4 -> normal long, on by default. Later gateway
+    # answers in the recording belong to SL4.
     rows, fields, words = transfer()
     args = onair.build_parser().parse_args(options)
     turn, arq = machine(data='long', long_level=4, normal_long=args.p4_normal_long,
@@ -81,8 +80,7 @@ def test_ve3kpg_1545_t27_to_sl4_keys_c2_in_the_default_normal_long(options, leve
 @pytest.mark.parametrize('repeat', [False, True])
 def test_ve3kpg_1545_normal_long_cache_renders_both_header_words(repeat):
     # Row 7 keeps bytes/status on a repeat; row 9/rule 4 supports SL4 -> normal
-    # long, on by default. Stock acceptance of our
-    # constructed waveform is untested on air.
+    # long, on by default.
     rows, fields, _ = transfer()
     turn, arq = machine(data='long', long_level=4, normal_long=onair.build_parser().parse_args([]).p4_normal_long,
                         breakin='stock', long_answer_offset=3.425)

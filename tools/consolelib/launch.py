@@ -184,7 +184,7 @@ def key_arguments(words):
         if word == '--force':
             force = flagged = True
         elif word == 'force':
-            raise Failure("say --force -- a bare 'force' here used to be swallowed silently")
+            raise Failure("say --force -- a bare 'force' is not a flag")
         else:
             if word.startswith('-'):
                 flagged = True
@@ -1991,7 +1991,7 @@ def run_main(argv, *, evidence=None, recording=None, destination=None):
             witness = any(group[0] == '--witness' for group in groups)
             words = [word for group in groups if group[0] != '--witness' for word in group]
             if not words or words[0] not in AVAILABLE:
-                raise Failure(f"{words[0] if words else 'launcher'} is not yet ported to the Python launcher", 2)
+                raise Failure(f"{words[0] if words else 'launcher'} is not a Python launcher command", 2)
             if recording:
                 print(recording.pop(), flush=True)
             tree_line()

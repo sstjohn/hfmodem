@@ -46,13 +46,20 @@ framing, EOT checksum, the compressed body's own CRC and declared size, the
 message structure — and the session declines to continue past a failure
 (`failure` is set, nothing more is transmitted): these transports already
 guarantee an error-free byte stream, so damage at this layer is structural,
-not noise to press on through. Error-free is not gapless, though — an ARQ layer
-that acknowledges a frame it never delivered splices the stream and says
-nothing — and B2F has no sync word to hunt for, so a transfer that opens
-mid-message is named and abandoned rather than guessed at.
+not noise to press on through. A receive that fails is never answered: the
+sender takes the next `F` or `;` it hears as proof that every body of the block
+arrived, so the session stays silent, the station closes the link, and the
+blocks that did arrive are kept for `FS !offset`. For the same reason each
+message is on disk before the session says anything more, and one that cannot be
+saved is a receive that failed. The disk is never waited for: the session
+is `saving` meanwhile, and `feed(b"")` answers when it is done. Error-free is not gapless,
+though — an ARQ layer that acknowledges a frame it never delivered splices the
+stream and says nothing — and B2F has no sync word to hunt for, so a transfer
+that opens mid-message is named and abandoned rather than guessed at.
 """
 from __future__ import annotations
 
+from concurrent.futures import Future, wait
 import hashlib
 import re
 
@@ -126,7 +133,7 @@ def _decimal(text: str) -> int | None:
 
 # States. GREETING and ANSWER_HS are the two handshake sides; the rest is
 # common to both roles.
-_GREETING, _ANSWER_HS, _WAIT_FS, _THEIR_TURN, _RECEIVING, _DONE, _CHOOSING = range(7)
+_GREETING, _ANSWER_HS, _WAIT_FS, _THEIR_TURN, _RECEIVING, _DONE, _CHOOSING, _SAVING = range(8)
 
 # The same states, named for a post-mortem: which stage a dead session was in
 # separates a link that never carried the far end's greeting from a handshake
@@ -139,6 +146,7 @@ _STAGES = {
     _RECEIVING: "receiving",
     _DONE: "closed",
     _CHOOSING: "choosing messages",
+    _SAVING: "saving",
 }
 
 # The Winlink secure-login salt, published through the implementations the
@@ -296,8 +304,8 @@ class B2FSession:
     as parsed :class:`Message` objects.
 
     `inbox_store` is a snapshot of the saved inbox and compressed partials,
-    loaded before connecting. The byte pump updates it without disk I/O;
-    `write_inbox` saves progress and removes completed or invalid partials.
+    loaded before connecting. It saves each message as it completes; partials
+    wait for `write_inbox`, which removes completed or invalid ones.
 
     `greeting_sid_first` lets an answering station listener announce its
     protocol before its mailbox. The default announces the mailbox first;
@@ -359,6 +367,9 @@ class B2FSession:
         self.remote_sid = ""
         self.challenge = ""
         self.failure = ""
+        #: The failure broke a message we were receiving. Nothing further on
+        #: this link can be read, so the station closes it.
+        self.receive_failed = False
         #: The far end's own words, when the failure was its verdict rather
         #: than this station's machinery giving up. Only a refusal says
         #: anything about mail we sent; every other failure is about what
@@ -386,6 +397,10 @@ class B2FSession:
         self._rx_data = bytearray()
         self._rx_sum = 0
         self._rx_head: bytes | None = None
+        self._saves: list[tuple[_Inbound, bytes, Message, Future]] = []
+        #: Whole messages the disk refused: the MID and the compressed bytes.
+        self.unsaved: list[tuple[str, bytes]] = []
+        self._rx_framed = 0            # length before the last block, unproven until the next lead
         self._restart_open = False
         self._restart_head = b""
 
@@ -424,7 +439,8 @@ class B2FSession:
         end still holds every one: on 2026-08-23 WW2MI offered three and the
         session died on the first, so nothing was lost and nothing said so.
         """
-        return [p.mid for p in self._rxq]
+        return ([p.mid for p, *_ in self._saves] + [mid for mid, _ in self.unsaved]
+                + [p.mid for p in self._rxq])
 
     @property
     def in_flight(self) -> tuple[str, int, int] | None:
@@ -449,6 +465,19 @@ class B2FSession:
         """The compressed bytes of `in_flight`, as far as they arrived."""
         return self._delivered() if self.in_flight else b""
 
+    @property
+    def resume_counts(self) -> dict[str, int]:
+        """For each saved partial still wanted, the resumes in a row that have
+        brought nothing new, this session's included. Asking for the whole
+        message starts the count again, and so does getting further."""
+        store, open_mid = self.inbox_store, self.in_flight and self.in_flight[0]
+        counts = {mid: 0 for mid, _ in self.unsaved}
+        return counts | {p.mid: store.resumes.get(p.mid, 0) + 1
+                if p.answer.startswith("!") and not (
+                    p.mid == open_mid and len(self.partial_block) > len(store.partials[p.mid]))
+                else 0
+                for p in self._rxq if p.mid in store.partials}
+
     def _delivered(self) -> bytes:
         """The open message's body so far: the STX blocks that closed, and the
         head of the one that did not. The last block is where a transfer stops
@@ -457,7 +486,11 @@ class B2FSession:
         buf, tail = self._buf, b""
         if len(buf) > 2 and buf[0] == STX and not (self._restart_open and buf[1] == 6):
             tail = bytes(buf[2:2 + (buf[1] or 256)])
-        return bytes(self._rx_data) + tail
+        got = bytes(self._rx_data) + tail
+        # A copy that starts short of the saved prefix replaces it only by
+        # getting further.
+        held = self.inbox_store.partials.get(self._rxq[0].mid, b"")
+        return got if len(got) > len(held) else held
 
     @property
     def exchange(self) -> list[tuple[bool, str, bool]]:
@@ -536,6 +569,10 @@ class B2FSession:
                 if not self._choose(out):
                     break
                 continue
+            if self._state == _SAVING:
+                if not self._answer_saved(out):
+                    break
+                continue
             if self._state == _RECEIVING:
                 made = self._binary_step(out)
             else:
@@ -553,12 +590,18 @@ class B2FSession:
         self.log_lines.append(msg)
 
     def _fail(self, why: str) -> None:
-        if self._state == _RECEIVING and self._rxq:
-            self.inbox_store.discard_partial(self._rxq[0].mid)
-            self._rx_head = None       # never save failed framing as a new partial
+        self.receive_failed = self._state in (_RECEIVING, _SAVING)
         self.failure = why
         self._close()
         self.log(f"session failed: {why}")
+
+    def _fail_corrupt(self, why: str) -> None:
+        """Fail on bytes proven not to be this message, and keep none of them.
+        A saved prefix they were not joined to stays."""
+        if self._rxq[0].partial:
+            self.inbox_store.discard_partial(self._rxq[0].mid)
+        self._rx_head = None
+        self._fail(why)
 
     def _close(self) -> None:
         # A gateway that gives up mid-sentence leaves its reason unterminated.
@@ -775,14 +818,11 @@ class B2FSession:
     def _wait_fs_line(self, line: str, out: bytearray) -> None:
         if line.startswith(";"):
             return
-        if line.startswith("*"):
-            self._refused(line)
-            return
         if not line.startswith("FS "):
             # An F command here is the far end answering the wrong question and
             # is held to it; anything else is a station talking, and a gateway
             # that repeats its greeting does so whether or not our proposals
-            # are already on the air.
+            # are already on the air. `_free_text` refuses a `*** ` verdict.
             if line[:1] == "F":
                 self._fail(f"expected FS, got {line!r}")
             else:
@@ -855,50 +895,41 @@ class B2FSession:
         """SOH header block, STX data blocks, EOT checksum  [FBB doc].
 
         An offset at the end of the blob is the far end saying it already holds
-        every byte, and what it is owed is the framing with nothing inside it:
-        the header and an EOT over no data. Refusing that used to kill a
+        every byte, and what it is owed is the framing with no data inside it:
+        the header, the restart head and an EOT. Refusing that used to kill a
         session over a message that had already got there."""
         title = m.title.encode("ascii", "replace")[:80]
         off = str(offset).encode("ascii")
         out += bytes((SOH, len(title) + len(off) + 2)) + title + b"\0" + off + b"\0"
-        # WHY: FC/B2 restart sends only blob[offset:], counting the stored CRC
-        # and length in the offset, and checksums only these transmitted bytes.
-        # FBB's B1 text requires a six-byte CRC/length header in the first STX
-        # (https://www.f6fbb.org/protocole.html, Binary Compressed Forward v1);
-        # https://winlink.org/B2F inherits FS partial recovery without resolving
-        # that header ambiguity for FC. Follow Pat's interoperable FC behavior:
-        # https://github.com/la5nta/pat/blob/v0.16.0/go.mod pins v0.11.8;
-        # https://github.com/la5nta/wl2k-go/blob/v0.11.8/fbb/b2f.go writeCompressed
-        # slices compressedData[offset:] there and in v1.0.2 (also inspected at
-        # 1d59b0a731673d1f9dbea093ff9e34a6ffdc43ea). Repeating the six bytes
-        # would corrupt a suffix receiver. This is a B2 compatibility choice,
-        # not a claim to implement legacy FA/FB B1 restart. RMS Trimode does
-        # send the head block, and `_binary_step` reads both forms. The
-        # receiver keeps the original prefix and verifies the full CRC and
-        # lengths at EOT.
+        # A restart from a nonzero offset opens with the blob's first six
+        # bytes, its CRC and length, in an STX block of their own, then sends
+        # blob[offset:]; the EOT checksum covers the head as well (Winlink,
+        # "Data Flow and Data Packaging", p. 4). RMS Trimode sends this form
+        # (VE3KPG 40 m, 2026-12-19 06:17Z: FS !499, head 7e0c c8300000, 4159
+        # bytes, EOT 0x61 over head and data). The rule has no exception for
+        # an offset under six, and the receiver places the head from what it
+        # already holds. Pat never asks for an offset, so it never reads one.
+        head = m.blob[:6] if offset else b""
+        if head:
+            out += bytes((STX, len(head))) + head
         data = m.blob[offset:]
         for i in range(0, len(data), _BLOCK):
             chunk = data[i:i + _BLOCK]
             out += bytes((STX, len(chunk))) + chunk
-        m.blocks = -(-len(data) // _BLOCK)
+        m.blocks = bool(head) + -(-len(data) // _BLOCK)
         m.offset = offset
-        out += bytes((EOT, (-sum(data)) & 0xFF))
+        out += bytes((EOT, (-sum(head + data)) & 0xFF))
 
     # -- their turn ------------------------------------------------------- #
     def _turn_line(self, line: str, out: bytearray) -> None:
         if line.startswith(";"):
             return
-        if line.startswith("*"):
-            # `_wait_fs_line` already treats a `*` here as fatal; a gateway
-            # that rejects the body we just sent says so the same way, one
-            # line later. On 2026-08-21 a CMS answered a completed EOT with
-            # "Error check failed on receiving B2 message" and disconnected,
-            # and this used to log it and keep waiting — the mid already
-            # recorded in `sent_mids` stayed there with nothing to say it had
-            # been refused.
-            self._refused(line)
-            return
         if line[:1] != "F":
+            # A gateway that rejects the body we just sent says so in a `*** `
+            # line, which `_free_text` refuses: on 2026-08-21 a CMS answered a
+            # completed EOT with "*** Error check failed on receiving B2
+            # message" and disconnected. A row of asterisks in a repeated
+            # greeting is banner.
             self._free_text(line)
             return
         cmd = line[:2]                  # a bare "F" is nobody's command below
@@ -986,7 +1017,7 @@ class B2FSession:
                         (len(partial) >= 6 and int.from_bytes(partial[2:6], 'little') != p.usize)):
                     self.inbox_store.discard_partial(p.mid)
                     partial = b""
-                p.partial = partial[:_MAX_OFFSET]
+                p.partial = self.inbox_store.resumable(p.mid)[:_MAX_OFFSET]
                 p.answer = "Y" if self.receive else _ACCEPT
                 if p.partial:
                     p.answer = f"!{len(p.partial)}"
@@ -1009,6 +1040,7 @@ class B2FSession:
         # the stored prefix together with that suffix against the full CRC.
         self._rx_sum = 0
         self._rx_head = None
+        self._restart_open, self._restart_head = False, b""
 
     def _binary_step(self, out: bytearray) -> bool:
         """One framing element off the buffer. False = need more bytes."""
@@ -1036,12 +1068,16 @@ class B2FSession:
             if len(fields) != 3 or fields[2] != b"" or not fields[1].isdigit():
                 self._fail(f"unreadable SOH header {header!r}")
                 return True
-            if int(fields[1]) != len(self._rxq[0].partial):
-                self._fail(f"message offered at offset {int(fields[1])}, "
-                           f"requested {len(self._rxq[0].partial)}")
+            prop, offset = self._rxq[0], int(fields[1])
+            if offset > len(prop.partial):
+                self._fail(f"message offered at offset {offset}, "
+                           f"requested {len(prop.partial)}")
                 return True
+            prop.partial = prop.partial[:offset]
+            self._rx_data = bytearray(prop.partial)
+            self._rx_framed = offset
             self._rx_head = header
-            self._restart_open = bool(self._rxq[0].partial)
+            self._restart_open = bool(prop.partial)
             self.peer_progress += 1
             self.log(f"receiving [{fields[0].decode('ascii', 'replace')}]")
             return True
@@ -1061,14 +1097,22 @@ class B2FSession:
             # Pat sends only blob[offset:]. A block after the six shows they
             # were the head; at EOT, see `_finish_message`.
             first, self._restart_open = self._restart_open, False
-            self._restart_head = b""
-            if first and n == 6 and chunk.startswith(prop.partial[:6]):
+            head, self._restart_head = self._restart_head, b""
+            if head and not head.startswith(prop.partial[:6]):
+                self._fail_corrupt(f"{prop.mid}: restart head {head.hex()} is not "
+                                   f"that of the {len(prop.partial)} bytes held")
+                return True
+            if first and n == 6:
                 self._restart_head = chunk
             elif len(self._rx_data) + n > prop.csize:
+                # The surplus is somewhere in what this session delivered.
+                self._rx_data = bytearray(prop.partial)
+                buf.clear()
                 self._fail(f"{prop.mid}: more than the proposed {prop.csize} "
                            "bytes arrived")
                 return True
             else:
+                self._rx_framed = len(self._rx_data)
                 self._rx_data += chunk
             self._rx_sum = (self._rx_sum + sum(chunk)) & 0xFF
             self.peer_progress += 1
@@ -1080,6 +1124,8 @@ class B2FSession:
             del buf[:2]
             self._finish_message(cks, out)
             return True
+        # Bytes lost or repeated inside a block show only here, at its end.
+        del self._rx_data[self._rx_framed:]
         self._fail(f"expected STX or EOT, got byte {lead:#04x}")
         return True
 
@@ -1099,30 +1145,65 @@ class B2FSession:
         if len(self._rx_data) + len(self._restart_head) == prop.csize:
             self._rx_data += self._restart_head
         self._restart_head = b""
-        self.inbox_store.discard_partial(prop.mid)
         self.received_blocks.append((prop.mid, bytes(self._rx_data)))
         self._rx_head = None            # the EOT closed it, whatever the verdict
         if (self._rx_sum + cks) & 0xFF != 0:
-            self._fail(f"EOT checksum failed for {prop.mid}")
+            self._fail_corrupt(f"EOT checksum failed for {prop.mid}")
             return
         if len(self._rx_data) != prop.csize:
-            self._fail(f"{prop.mid}: {len(self._rx_data)} bytes against a "
-                       f"proposed {prop.csize}")
+            self._fail_corrupt(f"{prop.mid}: {len(self._rx_data)} bytes against a "
+                               f"proposed {prop.csize}")
             return
         try:
             msg = Message.parse(
                 decompress(bytes(self._rx_data), expected_size=prop.usize))
         except (LzhufError, MessageError) as e:
-            self._fail(f"{prop.mid}: {e}")
+            self._fail_corrupt(f"{prop.mid}: {e}")
             return
         if msg.mid != prop.mid:
-            self._fail(f"envelope MID {msg.mid!r} does not match proposal MID {prop.mid!r}")
+            self._fail_corrupt(f"envelope MID {msg.mid!r} does not match "
+                               f"proposal MID {prop.mid!r}")
             return
-        self.inbox.append(msg)
-        self.inbox_store.mids.add(msg.mid)
-        self.log(f"received {prop.mid}: {msg.subject!r}")
+        self._saves.append((prop, bytes(self._rx_data), msg, self.inbox_store.save(msg)))
         self._rxq.pop(0)
         if self._rxq:
             self._begin_message()
         else:
+            self._state = _SAVING
+
+    def wait_saved(self) -> None:
+        wait([save for *_, save in self._saves])
+
+    @property
+    def saves_finished(self) -> bool:
+        return all(save.done() for *_, save in self._saves)
+
+    def _answer_saved(self, out: bytearray) -> bool:
+        """The turn that acknowledges the block, once all of it is on disk."""
+        if self.failure or not self.saves_finished:
+            return False
+        if why := self.settle():
+            self._fail(why)
+        else:
             self._our_turn(out)
+        return True
+
+    def settle(self) -> str:
+        """Wait for the messages still going to disk, and file each by how it
+        went. Returns what could not be saved, and why."""
+        saves, self._saves = self._saves, []
+        failures = []
+        for prop, blob, msg, save in saves:
+            if error := save.exception():
+                # Every byte is in hand, so the next session has only to finish it.
+                self.unsaved.append((prop.mid, blob))
+                failures.append(f"cannot save {prop.mid}: {error}")
+                continue
+            self.inbox_store.discard_partial(prop.mid)
+            self.inbox.append(msg)
+            self.inbox_store.mids.add(msg.mid)
+            self.log(f"received {prop.mid}: {msg.subject!r}")
+        why = "; ".join(failures)
+        if why and self._state == _DONE and not self.failure:
+            self.failure = why
+        return why

@@ -6,7 +6,6 @@
 from dataclasses import replace
 from functools import cache
 import json
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -81,7 +80,7 @@ def test_recorded_observation_and_797_sample_refinement_cannot_erase_iss(row_ind
 
 @pytest.mark.parametrize('copies', [1, 2, 3])
 @pytest.mark.parametrize('observed', [False, True])
-def test_owned_slot_uses_existing_repeat_or_faildown_cut(copies, observed):
+def test_owned_slot_keys_the_existing_repeat(copies, observed):
     turn, queue = sender(copies)
     due = turn._own_slot()
     if observed:
@@ -92,13 +91,11 @@ def test_owned_slot_uses_existing_repeat_or_faildown_cut(copies, observed):
     turn.silence(due-turn.lead, answer_due=due)
     proposal = turn.decide(due-turn.lead)
     assert proposal.stream_sample == due
-    assert (proposal.kind, proposal.status, proposal.payload) == (
-        (Kind.CHIRP, 0x00, SOURCE[:22]) if copies == 3 else (Kind.LONG, 0x40, SOURCE))
+    # Rows 7/34: an unanswered long goes again in its form, whatever its count.
+    assert (proposal.kind, proposal.status, proposal.payload) == (Kind.LONG, 0x40, SOURCE)
     assert queue.tx_acked_bytes == 0 and turn.counter == 0
     turn.keyed()
     assert turn.outbox.inflight + bytes(queue._outbuf) == SOURCE
-    if copies == 3:
-        assert due == OWN and bytes(queue._outbuf) == b'4\r'
 
 
 @pytest.mark.parametrize('held', ['V27', 'X27', 'T27'])

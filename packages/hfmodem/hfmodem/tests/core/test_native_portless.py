@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
 import os
+import socket
 import subprocess
 import time
 from types import SimpleNamespace as NS
@@ -59,7 +60,8 @@ def test_listener_ownership_inventory_is_bound_to_child(monkeypatch, platform, o
         return owners
     monkeypatch.setattr(down, 'listeners', listeners)
     def run(command, **options):
-        assert command == ['lsof', '-t', '-nP', '-iTCP:4532', '-sTCP:LISTEN']
+        assert [word for word in command if word not in ('-b', '-w')] == [
+            'lsof', '-t', '-nP', '-iTCP:4532', '-sTCP:LISTEN']
         assert 0 < options['timeout'] <= 2
         return subprocess.CompletedProcess(command, 0, '\n'.join(map(str, owners)), '')
     monkeypatch.setattr(native.subprocess, 'run', run)
@@ -281,3 +283,19 @@ def test_windows_inventory_timeout_at_the_deadline_carries_the_history(monkeypat
                        r'Hamlib answer never seen, child 123 alive$') as raised:
         native._observe_windows(child, config, lambda: False)
     assert isinstance(raised.value.__cause__, claim.ClaimError)
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='Windows asks the system table')
+@pytest.mark.parametrize('family, host', [(socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1')])
+def test_listener_inventory_names_only_the_listening_process(family, host):
+    from hfmodem.core import down_posix
+    with socket.socket(family) as server:
+        try:
+            server.bind((host, 0))
+        except OSError:
+            pytest.skip(f'{host} is not available')
+        server.listen()
+        port = server.getsockname()[1]
+        with socket.create_connection((host, port)):
+            assert down_posix.listeners(port) == {os.getpid()}
+    assert down_posix.listeners(port) == set()

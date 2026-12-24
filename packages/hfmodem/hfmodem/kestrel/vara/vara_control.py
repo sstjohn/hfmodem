@@ -18,10 +18,9 @@ The BW500 bit strings are promoted spec facts (spec 02 §2.6), read from the
 2026-07-13 recordings and confirmed against them: more than forty data-ACKs
 at Hamming 0 off one logged session.
 
-**Nothing here is BW2300's, and a table here used to be.** What that table said
-a BW2300 control burst is, no station has ever been recorded keying: on the one BW2300
-recording held with a station at both ends it matched none of the thirteen
-short control bursts, and a bit search over both whole sides at sixteen column
+**Nothing here is BW2300's.** These tables match none of the thirteen short
+control bursts on the one BW2300 recording held with a station at both ends,
+and a bit search over both whole sides at sixteen column
 phases matched none of them either. The reason is that 44 DBPSK columns of 512
 samples and 11 two-tone MFSK symbols of four columns each are the same 22528
 samples read two ways, and §4.2C's reading is the measured one: every short

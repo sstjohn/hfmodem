@@ -40,9 +40,9 @@ def monitor_spans(recorded):
     return spans
 
 
-def test_k00_refused_slot_retains_the_request_until_the_recorded_v27_run_grants_it():
-    # Rows 26/30/46 and rule 1, K4MSU 12-16 00:53Z: the refused
-    # 2910380 request cannot move onto V27+.925 and erase the standing grant.
+def test_k00_request_keys_in_its_own_slot_and_the_first_recorded_v27_grants_it():
+    # Rows 26/30/46 and rule 1, K4MSU 12-16 00:53Z: refused in flight, the
+    # request keys at 2910382 here and the V27 behind it grants the turn.
     recorded, audio, submitted = k00.recording()
     rows = [e for e in recorded['emissions'] if e.get('payload')][:4]
     source = b''.join(bytes.fromhex(e['payload']) for e in rows)
@@ -79,12 +79,16 @@ def test_k00_refused_slot_retains_the_request_until_the_recorded_v27_run_grants_
             **{**options, 'tx_timing_plan': timing(recorded)})
     keys = [e for e in probe.link_events if e['event'] == 'Keyed']
     before = [e for e in keys if 2760000 < e['at'] < 2910381]
+    # Our body answers the gateway's counters at 56.610 and 58.458 (row 28).
     assert [(e['at'], e['kind'], e['status']) for e in before] == [
-        (2761668, Kind.BODY, 0x40), (2850382, Kind.BODY, 0x40)]
-    assert not [e for e in keys if 2910380 <= e['at'] < 3030382]
-    ladder = [e for e in keys if 3030382 <= e['at'] < 3390624]
+        (2761670, Kind.BODY, 0), (2850382, Kind.BODY, 0)]
+    assert before[0]['payload'] == before[1]['payload'] == source[:31].hex()
+    # We ask again in our own slot, not at V27+.925.
+    again, = [e for e in keys if 2910380 <= e['at'] < 2970382]
+    assert (again['at'], again['status'], again['payload']) == (2910382, 0x40, '')
+    ladder = [e for e in keys if 2970382 <= e['at'] < 3330624]
     assert [(e['at'], e['kind'], e['value'], e['header']) for e in ladder] == [
-        (3030382+k*60000, Kind.SHORT, value, header)
+        (2970382+k*60000, Kind.SHORT, value, header)
         for k, (value, header) in enumerate(((13, 'A'), (13, 'B'), (49, 'A'),
                                             (49, 'B'), (53, 'A'), (53, 'B')))]
     assert turns[0].outbox.arq.tx_acked_bytes == 0

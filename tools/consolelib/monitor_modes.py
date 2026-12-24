@@ -16,13 +16,14 @@ WAVEFORMS = {
     'tone16': ('16', '1200'), 'fsk': ('FSK', '75W'),
 }
 NAMES = ('pchat', 'pactor', 'pactor4', 'vara', 'ardop', 'rtty', 'sitor-b', 'navtex',
-         'sabir', 'rpr', 'ale', 'selcall', *WAVEFORMS, 'mod110', 'cw', 'stanag')
+         'sabir', 'rpr', 'ale', 'selcall', 'dsc', *WAVEFORMS, 'mod110', 'cw', 'rsid', 'wwv', 'stanag')
+CENTRES = {'cw': 700.0, 'dsc': 1700.0}
 ALIASES = {
     'shrike': 'pactor', 'p4': 'pactor4', 'kestrel': 'vara', 'besra': 'ardop',
     'sitor': 'sitor-b', 'lanner': 'rtty', 'robust-packet': 'rpr', 'brubru': 'rpr',
     '110': 'mil110', 'mil-std-188-110': 'mil110', '4285': 'stanag4285',
     '4529': 'stanag4529', '4539': 'stanag4539', '39': 'tone39', '16': 'tone16',
-    'bateleur': 'stanag', 'stang': 'stanag',
+    'bateleur': 'stanag', 'stang': 'stanag', 'wwvh': 'wwv', 'melierax': 'wwv',
 }
 
 
@@ -40,16 +41,18 @@ def selected(args, defaults):
     waveform = getattr(args, 'mode', None)
     framing = getattr(args, 'framing', 'SYNC').upper()
     order = getattr(args, 'bit_order', 'lsb')
-    centre = getattr(args, 'audio_centre', 700.0)
+    centre = getattr(args, 'audio_centre', None)
+    if centre is not None and name not in CENTRES:
+        raise ValueError('--audio-centre is the CW tone or the DSC centre, in Hz.')
+    if centre is None:
+        centre = CENTRES.get(name, 700.0)
     if not math.isfinite(centre) or not 100 <= centre <= 4000:
         raise ValueError('--audio-centre must be between 100 and 4000 Hz.')
-    if name != 'cw' and centre != 700:
-        raise ValueError('--audio-centre is the CW tone, in Hz.')
     if name not in WAVEFORMS and name != 'stanag' and (waveform or framing != 'SYNC' or order != 'lsb'):
         raise ValueError('--mode, --framing and --bit-order apply to Bateleur waveforms.')
     if name == 'pchat':
         shrike = next(s for s in defaults if s.name == 'shrike')
-        return [replace(shrike, args=(*shrike.args, '--unproto-only'))]
+        return [replace(shrike, args=(*shrike.args, '--unproto-only'), modes=('p1', 'robust'))]
     if name in ('pactor', 'pactor4', 'vara', 'ardop'):
         runners = {'pactor': ('shrike', 'p4'), 'pactor4': ('p4',),
                    'vara': ('kestrel',), 'ardop': ('besra',)}[name]
@@ -57,7 +60,7 @@ def selected(args, defaults):
     if name in ('rtty', 'sitor-b', 'navtex'):
         lanner = next(s for s in defaults if s.name == 'lanner')
         return [replace(lanner, args=(*lanner.args, '--protocol', name.upper(),
-                                     '--search-span', '2500'))]
+                                     '--search-span', '2500'), modes=(name,))]
     options = ['--protocol', name, '--audio-centre', str(centre)]
     if name in WAVEFORMS or name == 'stanag':
         from hfmodem.bateleur.modem import Mode, ASYNC_STANDARDS
@@ -97,7 +100,8 @@ def selected(args, defaults):
         if waveform:
             options += ['--mode', waveform]
     return [MonitorSpec(name, _interpreter(), str(RUNNERS / 'single_runner.py'),
-                        defaults[0].cwd if defaults else str(MODEM_ROOT), tuple(options))]
+                        defaults[0].cwd if defaults else str(MODEM_ROOT), tuple(options),
+                        modes=(name,))]
 
 
 def peer_frequency(args):

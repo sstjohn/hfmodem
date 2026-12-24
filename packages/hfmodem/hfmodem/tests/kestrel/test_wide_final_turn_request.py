@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from hfmodem.kestrel.vara import vara_arq as A, vara_frames as F, vara_mfsk as M
+from .corpora import vara_io
 from .test_wide_answer_query import (
     clock, final_pending, pending, receiver, query, timed_transmit, on_air, feed, _Clock,  # noqa: F401
 )
@@ -871,7 +872,6 @@ def test_real_drivers_service_retained_request_inside_segmenter_tail(
         bw, role, block, driver, invalid, monkeypatch):
     from hfmodem.kestrel.host.audio_runtime import AudioHostRuntime
     from .test_idle_tick_reply_window import Modem
-    import threading
     h, io = sender(bw, role)
     unkey = solicit(h, io)
     x = request(h)
@@ -938,11 +938,7 @@ def test_real_drivers_service_retained_request_inside_segmenter_tail(
         import kestrel_connect as KC
         monkeypatch.setattr(KC.time, 'time', _Clock.monotonic)
         monkeypatch.setattr(KC.time, 'monotonic', _Clock.monotonic)
-        capture = KC.AudioVaraIO.__new__(KC.AudioVaraIO)
-        capture._buf, capture._consumed, capture._bursts = [], 0, []
-        capture._lock = threading.Lock()
-        capture._rx_generation, capture._rx_inflight, capture._gap_from = 0, False, None
-        capture._seg, capture._band = transport.segmenter, KC.BandGate()
+        capture = vara_io(receive_context=None, _seg=transport.segmenter)
         capture._ui_channel = KC.UIChannel(capture._seg)
         capture._report_rx_gap = lambda x: None
         capture.hs = h

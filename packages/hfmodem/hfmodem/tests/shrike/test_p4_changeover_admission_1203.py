@@ -626,14 +626,15 @@ def test_unacquired_crossing_waits_while_latest_onset_grids_disagree(monkeypatch
 @pytest.mark.parametrize('crossed', [False, True], ids=['ordinary', 'recovered'])
 def test_repeated_unacquired_longs_keep_the_ordinary_answers(monkeypatch, crossed):
     # A checked long establishes the SCS 3.750 s cycle. Its next three
-    # audible but unacquired repeats must each get the held ACK/NAK.
+    # audible but unacquired repeats must each get the held ACK/NAK. They run
+    # backwards: a packet's level and band, with no header to acquire.
     onset, recorded = recorded_start()
     long_at = onset + at(1.25)
     floor = np.std(recorded[onset + at(.86):onset + at(.92)])
     audio = floor * np.random.default_rng(3).standard_normal(long_at + at(4 * 3.75))
     audio[:long_at] = recorded[:long_at]
     for n in range(4):
-        wave = normal_packet(True) if n == 0 else LONG_CROSSINGS['robust-sl4']()
+        wave = normal_packet(True) if n == 0 else LONG_CROSSINGS['robust-sl4']()[::-1]
         start = long_at + at(n * 3.75)
         audio[start:start + len(wave)] += wave
     tx = replay(monkeypatch, audio, onset, queued=crossed)
@@ -764,7 +765,7 @@ def test_uncertain_latest_onset_requires_every_candidate_grid(delta):
         proposal = replace(proposal, stream_sample=onset+offset)
         m._next = proposal
         expected = all(m._in_answer_slot(proposal.stream_sample,
-                       replace(proposal, kind=Kind.LONG, stream_sample=head), repeated=True)
+                       replace(proposal, kind=Kind.LONG, stream_sample=head), repeated=True, keyed=True)
                        for head, _ in candidates)
         assert m.can_key(proposal) is expected
 

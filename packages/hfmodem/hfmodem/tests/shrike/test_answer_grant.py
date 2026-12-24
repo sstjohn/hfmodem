@@ -354,7 +354,7 @@ def test_first_recut_announcement_can_grant_p3_after_reject():
     (0x11, None, False, None),
     (0x11, None, True, pactor1.CS_6A9),
     (0x11, "1", True, None),
-    (0x21, None, True, None),
+    (0x21, None, True, pactor1.CS_59A),
     (0x01, None, True, None),
     (0x71, None, True, None),   # a changeover request rides it: no grant
 ])

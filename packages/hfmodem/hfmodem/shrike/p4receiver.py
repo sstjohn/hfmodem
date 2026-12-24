@@ -10,9 +10,10 @@ from hashlib import blake2b
 from time import monotonic
 import numpy as np
 from . import p4oracle, p4words, p4robusttx, p4rx, p4shorttx, p4chirprx, p4short, p4chirp, p4robustrx, p4sf8rx, p4long, p4longtx
-from . import p4shortlevels, p4longdecode, p4longrates, p4prepare
+from . import p4combine, p4shortlevels, p4longdecode, p4longrates, p4prepare
 from . import p4robustlongtx
 from .p4observation import (Kind, Observation, PEER_WORD_CFO_HZ, Registered, RegisteredObservation,
+                            LONG_RESPONSE_LATE_S, LONG_RESPONSE_S, REQUEST_RESPONSE_LATE_S,
                             RESPONSE_S, WORD_HORIZON_S)
 
 WORD_SLACK_S = .035
@@ -28,13 +29,25 @@ NO_DECODE_REASON = f'no decode in {NO_DECODE_LIMIT} cycles'
 # long's full support noise despreads to 0.067-0.095 (seg-0049, seg-0078,
 # 800 windows); K4MSU-80 12-19 04:46Z's unread c2 copies read 0.10-0.30.
 LONG_PRESENCE_KNEE = .12
+# The same for an SF8 field whose despread symbols reach its end: white noise
+# places at 0.129-0.140 (20 windows) and SF16 fields at 0.148-0.258
+# (late-long recording C), while VE3KPG-40 12-20 03:48Z's unread SL4 trial
+# copies placed at 0.27-0.49, their fades failing the whole-field presence rank.
+SF8_PRESENCE_KNEE = .30
+LONG_HEADER_LEAD = .15
+SF8_COPY_KNEE = .20
+"""A whole SF8 field this faint is a copy the sender keyed, not a live link.
+K4MSU-80 12-19 04:52Z keyed one SL4 packet at 0.20-0.41 from 448.304 on."""
+LONG_HEADER_MARGIN = .2
+"""A normal long's level header over the next best match. Of 90 recorded copies
+the true header led by .23 or more; heads without one led by .07 or less."""
 SWEEP_OFFSETS_S = (0., -.015, .015, -.030, .030)
 
 
 def _normal_form(width):
     # S1 88.680 identifies the 84-byte, width-2 short as SL6; row 17's
     # probe must distinguish it from the 40-byte SL5 form.
-    level = '9/10' if width == 4 else str({1: 5, 2: 6}.get(width, width+5))
+    level = '9/10' if width == 4 else p4shortlevels.LEVELS[width]
     return f'normal-short/SL{level}'
 
 
@@ -246,11 +259,14 @@ class P4Receiver:
         self.acked_counter = None
         self.normal_deadline = None
         self.probes_pending = False
+        self.probe_costs = []
         self.sf8_deadline = None
         self.long_deadline = None
         self._long_jobs = {}
         self._remembered_longs = {}
-        self._normal_long_copies = []
+        self._long_copies = {}
+        self._long_frontend_s = {}
+        self._frontends_refused = {}
         self._long_inputs = {}
         self._long_relaxed_deadline = None
         self._long_admission_deferred = 0
@@ -266,10 +282,12 @@ class P4Receiver:
         # A robust hypothesis must never become a normal placement (or vice versa).
         self._robust_long_cache = {}
         self._sf8_cache = {}
+        self._sf8_heard = {}
         self._sf8_prepared = {}
         self._sf8_rf_references = {}
         self._long_prepared = {}
         self._long_hint = None
+        self._long_named = None
         self._long_phase = None
         self._long_generation = getattr(self, '_long_generation', 0)+1
         self._copy_history = {}
@@ -459,7 +477,7 @@ class P4Receiver:
     def _placed_words(self):
         own = self.clock and any(
             em.role == Role.ISS and abs(self.clock.next_due-em.stream_sample-round(
-                (3.403 if em.kind in (Kind.LONG, Kind.CHIRP) else RESPONSE_S)*self.fs)) <= round(.035*self.fs)
+                (LONG_RESPONSE_S if em.kind in (Kind.LONG, Kind.CHIRP) else RESPONSE_S)*self.fs)) <= round(.035*self.fs)
             for em in self.emissions)
         lease = self.close_lease
         close_slot = (lease is not None and self.clock is not None
@@ -519,20 +537,28 @@ class P4Receiver:
             lease.first_request = obs.stream_sample
         return lease.emission
 
+    def _response_late(self, em):
+        if self.stock_requests and em.kind == Kind.WORD and em.word == 'Y27':
+            return max(self.response_late_s, REQUEST_RESPONSE_LATE_S)
+        if em.role == Role.IRS:
+            return WORD_SLACK_S
+        return (max(self.response_late_s, LONG_RESPONSE_LATE_S)
+                if em.kind in (Kind.LONG, Kind.CHIRP) else self.response_late_s)
+
     def _response_target(self, obs):
         for em in reversed(self.emissions):
             if not em.current_slot_accepted:
                 continue
             after = (.925 if self.stock_requests and em.kind == Kind.WORD and em.word == 'Y27' else
                      .330 if em.role == Role.IRS else
-                     3.403 if em.kind in (Kind.LONG, Kind.CHIRP) else RESPONSE_S)
+                     LONG_RESPONSE_S if em.kind in (Kind.LONG, Kind.CHIRP) else RESPONSE_S)
             if (self._close_grant_word and em is self.last_emission
                     and obs.kind == Kind.WORD and obs.word == 'V27'
                     and abs(obs.stream_sample-em.stream_sample-round(RESPONSE_S*self.fs))
                     <= round(.035*self.fs)):
                 return em.stream_sample
             delta = obs.stream_sample - em.stream_sample - round(after * self.fs)
-            late = .035 if em.role == Role.IRS else self.response_late_s
+            late = self._response_late(em)
             if -round(.035 * self.fs) <= delta <= round(late * self.fs):
                 if em.train and obs.kind == Kind.WORD and self._train_target(obs) is None:
                     head = (obs.provisional and obs.word in (None, 'BREAKIN')
@@ -624,17 +650,19 @@ class P4Receiver:
             live |= abs(at-self.clock.next_due) <= round(self.clock.slack_s*self.fs)
         if self.peer_onset is None and self.last_emission is None and obs.word == 'Y27':
             live = True
+        # Carrier/placement still owns receive timing, but only a checked
+        # peer word or packet interrupts the stock no-decode run. The
+        # recorded robust value can decode even with an unread A/B header.
+        # A packet's CRC needs no phase: K4MSU-80 12-11 04:26Z 39.760 decoded
+        # off a raster ten unread slots old.
+        decoded = (not obs.provisional and not obs.weak and not obs.unexpected
+                   and (word_live or obs.frame is not None
+                        or live and obs.kind == Kind.SHORT and obs.placed
+                        and obs.value is not None and obs.walsh_peak is not None
+                        and obs.walsh_peak >= p4oracle.ROBUST_BLOCK_KNEE))
+        if decoded and not any(abs(at-s) < self.fs//10 for s in self.decoded_onsets):
+            self.decoded_onsets.append(at)
         if live or word_live:
-            # Carrier/placement still owns receive timing, but only a checked
-            # peer word or packet interrupts the stock no-decode run. The
-            # recorded robust value can decode even with an unread A/B header.
-            decoded = (not obs.provisional and not obs.weak and not obs.unexpected
-                       and (word_live or obs.frame is not None
-                            or obs.kind == Kind.SHORT and obs.placed
-                            and obs.value is not None and obs.walsh_peak is not None
-                            and obs.walsh_peak >= p4oracle.ROBUST_BLOCK_KNEE))
-            if decoded and not any(abs(at-s) < self.fs//10 for s in self.decoded_onsets):
-                self.decoded_onsets.append(at)
             if not any(abs(at-s) < self.fs//10 for s in self.live_onsets):
                 self.live_onsets.append(at)
             if live and not obs.provisional and not (obs.kind == Kind.NORMAL and obs.frame is None
@@ -782,17 +810,19 @@ class P4Receiver:
         # 16:15Z's Y27 51.885 draws V27 52.810, not a packet at 52.210.
         after = (.925 if request else .330 if close_grant else
                  float(np.median((self.turnarounds.get("word") or [.330])))
-                 if em.role == Role.IRS else (3.403 if long else RESPONSE_S))
+                 if em.role == Role.IRS else (LONG_RESPONSE_S if long else RESPONSE_S))
         next_due = em.stream_sample + round(after * self.fs)
         if em.role == Role.IRS and not close_grant and not request:
             if self._granted_request is not None:
                 cycle = round(1.25*self.fs)
                 elapsed = em.stream_sample-self._granted_request
                 next_due = self._granted_request+(elapsed//cycle+1)*cycle
-            packets = [o for o in self.observations if o.kind != Kind.WORD
-                       and not o.provisional and o.stream_sample <= em.stream_sample
+            # A request read only at its Y27 head is a packet on its own raster.
+            packets = [o for o in self.observations
+                       if not o.provisional and o.stream_sample <= em.stream_sample
                        and (self._granted_request is None or o.stream_sample >= self._granted_request)
-                       and (o.frame is not None or o.kind == Kind.SHORT)]
+                       and (o.frame is not None or o.kind == Kind.SHORT
+                            or o.word == 'Y27' and not o.weak and not o.unexpected)]
             if packets:
                 peer = max(packets, key=lambda o: o.stream_sample)
                 anchor = peer.stream_sample
@@ -821,7 +851,9 @@ class P4Receiver:
             after,
             3.75 if long or peer_long else 1.25,
             self.cfo_hz or 0.0,
-            slack_s=.035 if em.role == Role.IRS else self.response_late_s,
+            slack_s=(WORD_SLACK_S if close_grant
+                     else max(self.response_late_s, REQUEST_RESPONSE_LATE_S) if request
+                     else self._response_late(em)),
         )
 
     def sync_peer_watch(self, watch, *, receiving=False):
@@ -1132,8 +1164,9 @@ class P4Receiver:
         self.capture_gaps = [(a, b) for a, b in self.capture_gaps if b > end-6*self.fs]
         self.capture_gaps.append((begin, end))
         overlaps = False
-        for cache, support_s in ((self._sf8_prepared, 3.230), (self._sf8_rf_references, 3.230),
-                                (self._sf8_cache, 3.280), (self._long_prepared, 3.230),
+        for cache, support_s in ((self._sf8_prepared, p4oracle.LONG_PREFIX_S),
+                                (self._sf8_rf_references, p4oracle.LONG_PREFIX_S),
+                                (self._sf8_cache, 3.280), (self._long_prepared, p4oracle.LONG_PREFIX_S),
                                 (self._robust_long_cache, 3.355), (self._sf8_recoveries, 3.280),
                                 (self._long_cache, 3.400)):
             for key in list(cache):
@@ -1153,8 +1186,8 @@ class P4Receiver:
 
         self._remembered_longs = {key: row for key, row in self._remembered_longs.items()
                                   if not affected(row[3])}
-        self._normal_long_copies = [row for row in self._normal_long_copies
-                                   if not any(affected(at) for at, _ in row['chain'])]
+        for copies in self._long_copies.values():
+            copies.forget(affected)
         self._long_inputs = {key: row for key, row in self._long_inputs.items()
                              if not (begin < row['end'] and end > row['origin'])}
         if (overlaps or self.clock is not None and self.clock.expects == Expect.PACKET
@@ -1168,12 +1201,12 @@ class P4Receiver:
         self._sf8_prepared.clear()
         self._sf8_rf_references.clear()
         self._sf8_cache.clear()
+        self._sf8_heard.clear()
         self._long_prepared.clear()
         self._robust_long_cache.clear()
         self._long_cache.clear()
         self._long_jobs.clear()
         self._remembered_longs.clear()
-        self._normal_long_copies.clear()
         self._long_inputs.clear()
         self._sf8_recoveries.clear()
 
@@ -1188,6 +1221,12 @@ class P4Receiver:
             for key in list(cache):
                 if key[0] < predicted-6*self.fs:
                     del cache[key]
+
+    @property
+    def probe_reserve_s(self):
+        """What the robust and chirp probes of a partial packet read have
+        cost lately, or None before any has run."""
+        return max(self.probe_costs) if self.probe_costs else None
 
     def sf8_prepared(self):
         if self.clock is None or not self._sf8_allowed():
@@ -1233,6 +1272,24 @@ class P4Receiver:
     def _sf8_allowed(self):
         return self.clock is not None
 
+    def _long_form(self, audio, origin):
+        """'normal' or 'sf16' where this slot's header names it, else None. A
+        repeat's header names no level: it goes by the last packet named or
+        read, which orders the preparations and rules nothing out."""
+        predicted, cfo, fs = self.clock.next_due, self.clock.cfo_hz, self.fs
+        if any(row.get('kind') == 'normal' and self._settled(row)
+               and abs(at-predicted) < fs//20 for (at, _), row in self._long_cache.items()):
+            return 'normal'
+        header = p4robustrx.find_header(p4oracle.long_head_steps(
+            audio, fs, (predicted-origin)/fs, cfo))
+        if not header.clear:
+            return None
+        if header.name != 'RQ':
+            self._long_named = predicted, 'sf8' if header.name == 4 else 'sf16'
+        at, named = self._long_named or (0, None)
+        recent = 0 <= predicted-at < round((p4combine.MAX_MISSED+1.5)*3.75*fs)
+        return 'sf16' if recent and named == 'sf16' else None
+
     def _recover_sf8(self, *a, **kw):
         key = (self.clock.next_due, self.clock.cfo_hz)
         self._prune_long_preparation(key[0])
@@ -1240,8 +1297,9 @@ class P4Receiver:
         return p4rx.recover_robust(*a, **kw)
 
     def _place_sf8(self, z, cfo, count):
-        return self._recover_sf8(z, reference_start=8000, spread_factor=8,
+        observed = self._recover_sf8(z, reference_start=8000, spread_factor=8,
             data_symbols=count, timing_offsets=range(-96, 97), cfo_hz=(cfo,))
+        return p4sf8rx.settle(observed, 8000)
 
     def _preparation_status(self, format, result, reason, at, **fields):
         self.live_events.append(dict(event=f'{format} prepare', at=at,
@@ -1263,6 +1321,11 @@ class P4Receiver:
     def note_refusal(self, kind, stream_sample):
         # No emitted waveform: the peer's raster is unchanged.
         pass
+
+    def expect_peer_packets(self, onset, *, cfo_hz=0.):
+        """The clock a peer's first packet at `onset` would start, ahead of it."""
+        self.clock = Clock(Expect.PACKET, onset, .330, 1.25, cfo_hz)
+        self.expected = True
 
     def new_cycle(self, at=None):
         self.consumed = None
@@ -2408,7 +2471,7 @@ class P4Receiver:
                             key=lambda row: row['obs'].coherence, reverse=True):
             if monotonic() >= limit:
                 break
-            if not entry['search'].done:
+            if entry['search'] is None or not entry['search'].done:
                 obs = self._advance_long(entry, deadline=limit, relaxed=True)
                 if obs is not None:
                     self._emit(obs, result)
@@ -2472,9 +2535,7 @@ class P4Receiver:
                     abs(onset-previous-round(3.75*self.fs)) > self.fs//20):
                 continue
             for member in members:
-                # Sums remain decoder models, never evidence that the current
-                # physical copy agrees with a remembered frame.
-                if member.geometry != g or member.label.startswith('copies:'):
+                if member.geometry != g:
                     continue
                 support = []
                 for _, lo, hi in g.regions:
@@ -2489,30 +2550,42 @@ class P4Receiver:
                     matches[identity] = (frame, member)
         return next(iter(matches.values())) if len(matches) == 1 else None
 
-    def _start_long(self, key, members, obs, *, replace_members=False):
+    def _long_run(self, form, copy, own):
+        """The copies of this packet up to this one, ending with it."""
+        if any(a < copy.at+round(3.282*self.fs) and b > copy.at for a, b in self.capture_gaps):
+            return (copy,)
+        return self._long_copies.setdefault(form, p4combine.Copies(self.fs)).add(copy, own)
+
+    def _start_long(self, key, members, obs, *, trials=(), replace_members=False):
+        """A decode job: `trials` in order, then the full domain `members`, or
+        a callable that yields it a group at a time once the trials are done."""
         entry = self._long_jobs.get(key)
-        if entry is None:
+        if entry is None or replace_members:
+            built = () if callable(members) else tuple(members)
+            obs = self._copy_evidence(obs, (
+                (str(m.geometry.speedlevel), m.fields, m.geometry.regions,
+                 (m.quarter_turn, m.weighting, m.polarity, m.label))
+                for m in built or self._trial_members(trials)))
+            job = dict(search=None if callable(members) else
+                       p4longdecode.LongSearch(built, policy='live'),
+                       domain=members() if callable(members) else None, built=[],
+                       trials=trials, obs=obs, result=None)
+            if entry is not None:
+                entry.update(job)
+                return entry
             # Placement refines the evidence, not the physical slot's grant.
             # Looking up a newly placed onset here would start a fresh wall
             # allowance after the frontend has already spent receive time.
-            limits = self.long_deadline(key[0], sf8=obs.sf8) if self.long_deadline else None
-            obs = self._copy_evidence(obs, (
-                (str(m.geometry.speedlevel), m.fields, m.geometry.regions,
-                 (m.quarter_turn, m.weighting, m.polarity, m.label))
-                for m in members if not m.label.startswith('copies:')))
-            entry = dict(search=p4longdecode.LongSearch(members, policy='live'),
-                         obs=obs, limits=limits, result=None)
+            entry = dict(job, limits=self.long_deadline(key[0], sf8=obs.sf8)
+                         if self.long_deadline else None)
             self._long_jobs = {k: v for k, v in self._long_jobs.items()
                                if k[0] >= key[0]-6*self.fs}
             self._long_jobs[key] = entry
-        elif replace_members:
-            obs = self._copy_evidence(obs, (
-                (str(m.geometry.speedlevel), m.fields, m.geometry.regions,
-                 (m.quarter_turn, m.weighting, m.polarity, m.label))
-                for m in members if not m.label.startswith('copies:')))
-            entry.update(search=p4longdecode.LongSearch(members, policy='live'),
-                         obs=obs, result=None)
         return entry
+
+    @staticmethod
+    def _trial_members(trials):
+        return tuple(m for trial in trials if trial.copies == 1 for m in trial.search.members)
 
     def _copy_evidence(self, obs, models):
         """Compare raw physical copies, never decoder posteriors or sums.
@@ -2576,16 +2649,38 @@ class P4Receiver:
             self._long_admission_deferred += 1
         return expired
 
+    def _measured_frontend(self, form, seconds):
+        known = seconds if self._frontends_refused.pop(form, ()) else self._long_frontend_s.get(form, seconds)
+        self._long_frontend_s[form] = min(seconds, known)
+
+    def _frontend_fits(self, form):
+        """Whether preparing this form can end before the slot's work does. One
+        that cannot would hold the key; the slot is read behind it instead.
+
+        A refused form is not measured, so one slow preparation would refuse
+        every later slot. Each slot refused takes a fifth off its cost, until
+        it runs and is measured again. The search for others is measured
+        behind the key."""
+        cost = self._long_frontend_s.get(form, max(self._long_frontend_s.values(), default=0.))
+        onset = self.clock.next_due
+        refused = self._frontends_refused.get(form, set())
+        fits = not self._long_work_expired(onset, sf8=form == 'sf8',
+                                           reserve_s=cost*.8**len(refused-{onset}))
+        if not fits and form != 'others':
+            self._frontends_refused[form] = refused | {onset}
+        return fits
+
     def _long_frontend_seconds(self, *, sf8=False, fallback=False):
         # Full SF8/SF16 frontends measured 33/27 ms; prepared finishes are
         # bounded separately. Include conversion and member construction.
         key = self.clock.next_due, self.clock.cfo_hz
         if sf8:
             prepared = self._sf8_prepared.get(key)
-            return .010 if prepared is not None else .045
+            return .010 if prepared is not None else max(.045, self._long_frontend_s.get('sf8', 0.))
         prepared = key in self._long_prepared
         failed = self._robust_long_cache.get(key, {}).get('splice_failed')
-        return .015 if prepared and not (fallback and failed) else .040
+        return (.015 if prepared and not (fallback and failed) else
+                max(.040, self._long_frontend_s.get('sf16', 0.)))
 
     def _advance_long(self, entry, *, deadline=None, relaxed=False):
         if self._long_relaxed_deadline is not None:
@@ -2604,23 +2699,31 @@ class P4Receiver:
                     deadline -= .015
             elif obs.sf8 and self.sf8_deadline:
                 deadline = self.sf8_deadline(obs.stream_sample)-.005
-            matched = self._long_agreement(search.members, obs.stream_sample)
+            matched = self._long_agreement(
+                (*self._trial_members(entry.get('trials', ())),
+                 *(search.members if search is not None else ())), obs.stream_sample)
         else:
             matched = None
         started = monotonic()
+        trial = None
         if matched is None:
-            budget = search.component_budget
-            # SF8's final callback may leave only a few milliseconds after
-            # its tail check. Admit the free systematic tier, but reserve at
-            # least 10 ms before starting constituent work. This is a live
-            # deadline decision, not a permanent component cap on the job.
-            if obs.sf8 and deadline is not None and deadline-monotonic() < .010:
-                search.component_budget = min(search.calls, budget) if budget is not None else search.calls
-            try:
-                result = search.advance(deadline=deadline)
-            finally:
-                search.component_budget = budget
+            trial, result = self._run_trials(entry, deadline)
+            if trial is None and search is None:
+                if self._build_domain(entry, deadline):
+                    search = entry['search'] = p4longdecode.LongSearch(entry['built'], policy='live')
+                else:
+                    trial = entry['trials'][-1]
+                    result = replace(trial.advance(deadline), state='incomplete')
+        if trial is not None:
             entry['result'] = result
+            frame, search = result.frame, trial.search
+            member = (search.members[result.selected_provenance.member_index]
+                      if frame is not None else None)
+        elif matched is None:
+            with self._constituent_budget(search, obs, deadline):
+                result = search.advance(deadline=deadline)
+            entry['result'] = result = p4combine.checked(
+                result, search.members, [m.fields for m in search.members])
             frame = result.frame
             member = (search.members[result.selected_provenance.member_index]
                       if frame is not None else None)
@@ -2628,13 +2731,20 @@ class P4Receiver:
             frame, member = matched
             result = None
         if frame is not None:
-            entry['selected_member'] = next(i for i, candidate in enumerate(search.members)
-                                            if candidate is member)
+            self._long_named = (obs.stream_sample, 'sf8' if obs.sf8 else
+                                'normal' if member.geometry.speedlevel > 4 else 'sf16')
+            if search is not None and trial is None:
+                entry['selected_member'] = next((i for i, candidate in enumerate(search.members)
+                                                 if candidate is member), None)
             if member.geometry.speedlevel <= 3 and member.label:
                 shift = round((int(member.label)-20)*self.fs/112.5)
                 obs = replace(obs, first_chip=obs.first_chip+shift,
                               stream_sample=obs.stream_sample+shift)
             coded = self._remember_long(frame, member, obs.stream_sample)
+            copies = self._long_copies.get('sf8' if obs.sf8 else
+                                           'normal' if member.geometry.speedlevel > 4 else 'sf16')
+            if copies is not None:
+                copies.read(obs.stream_sample, coded, member.geometry)
         agreement = corrected_bits = None
         if frame is not None:
             g = member.geometry
@@ -2665,78 +2775,60 @@ class P4Receiver:
             iteration=None if result is None or result.selected_provenance is None
                 else result.selected_provenance.iteration,
             level_stop=stop_level, skipped_members=skipped,
-            copies=None if member is None else len(member.label.removeprefix('copies:').split(','))
-                if member.label.startswith('copies:') else 1,
+            copies=trial.copies if trial is not None else None if member is None else 1,
             polarity=None if member is None else member.polarity,
             crc_valid=frame is not None, timely=timely, relaxed=relaxed,
             agreement=agreement, corrected_bits=corrected_bits,
-            members=len(search.members), elapsed_ms=1000*(monotonic()-started),
+            members=0 if search is None else len(search.members), elapsed_ms=1000*(monotonic()-started),
             budget_overrun_keyable=bool(frame is not None and timely and limits is not None
                                        and limits.work.remaining() < 0)))
         return entry['obs'] if entry['obs'].frame is not None else None
 
-    def _normal_long_members(self, members, placements, onset):
-        """Keep raw observations alongside guarded, independent repeat sums.
+    @staticmethod
+    @contextmanager
+    def _constituent_budget(search, obs, deadline):
+        """SF8's final callback may leave only a few milliseconds after its
+        tail check. Admit the free systematic tier, but reserve at least 10 ms
+        before starting constituent work. This is a live deadline decision, not
+        a permanent component cap on the job."""
+        budget = search.component_budget
+        if obs.sf8 and deadline is not None and deadline-monotonic() < .010:
+            search.component_budget = search.calls if budget is None else min(search.calls, budget)
+        try:
+            yield
+        finally:
+            search.component_budget = budget
 
-        Each chain contains one channel model per physical copy, never a
-        posterior or two weighting/placement hypotheses of the same copy.
-        All raw and summed models share the engine's completed-tier decision.
-        """
-        previous = self._normal_long_copies
-        if previous and previous[0]['onset'] > onset:
-            return tuple(members), tuple(placements)
-        rows, combined, combined_places = [], [], []
-        for member, placement in zip(members, placements):
-            g = member.geometry
-            compatible = []
-            for row in previous:
-                delta = onset-row['onset']
-                old = row['member']
-                if (abs(delta-round(3.75*self.fs)) > self.fs//20
-                        or old.geometry != g or old.polarity != member.polarity
-                        or old.weighting != member.weighting
-                        or abs(row['placement'][2]-placement[2]) > 1.):
-                    continue
-                chain = row['chain'][-3:]
-                agrees = True
-                for copy_at, copy_member in chain:
-                    if any(a < copy_at+round(3.282*self.fs) and b > copy_at
-                           or a < onset+round(3.282*self.fs) and b > onset
-                           for a, b in self.capture_gaps):
-                        agrees = False
-                        break
-                    old_fields = copy_member.fields
-                    for _, lo, hi in g.regions:
-                        a, b = member.fields[lo:hi], old_fields[lo:hi]
-                        # Both directions must support the same channel bits.
-                        if (not np.any(a) or not np.any(b)
-                                or a @ np.where(b < 0, -1., 1.) < .70*np.sum(abs(a))
-                                or b @ np.where(a < 0, -1., 1.) < .70*np.sum(abs(b))):
-                            agrees = False
-                            break
-                    status = slice(8*g.data_bytes, 8*(g.data_bytes+1))
-                    reliable = (abs(member.fields[status]) >= 2) & (abs(old_fields[status]) >= 2)
-                    if np.any(((member.fields[status] < 0) != (old_fields[status] < 0)) & reliable):
-                        agrees = False
-                    if not agrees:
-                        break
-                if agrees:
-                    compatible.append(row)
-            chain = []
-            if compatible:
-                best = min(compatible, key=lambda row: abs(row['placement'][2]-placement[2]))
-                chain = best['chain'][-3:]
-            chain = [*chain, (onset, member)]
-            rows.append(dict(onset=onset, member=member, placement=placement, chain=chain))
-            if len(chain) > 1:
-                combined.append(p4longdecode.LongMember(g,
-                    np.sum([copy.fields for _, copy in chain], axis=0),
-                    quarter_turn=member.quarter_turn, weighting=member.weighting,
-                    polarity=member.polarity,
-                    label='copies:'+','.join(str(at) for at, _ in chain)))
-                combined_places.append(placement)
-        self._normal_long_copies = rows
-        return (*members, *combined), (*placements, *combined_places)
+    @classmethod
+    def _run_trials(cls, entry, deadline):
+        """Run the trials left, up to one that reads or runs out of time."""
+        for trial in entry.get('trials', ()):
+            if not trial.search.done:
+                with cls._constituent_budget(trial.search, entry['obs'], deadline):
+                    result = trial.advance(deadline)
+                if result.frame is not None or not trial.search.done:
+                    return trial, result
+        return None, None
+
+    @staticmethod
+    def _build_domain(entry, deadline):
+        """Demap a normal long's full domain a constellation at a time, while
+        10 ms are left to search it. Whether all of it is built; a later read
+        goes on from here."""
+        while deadline is None or deadline-monotonic() > .010:
+            group = next(entry['domain'], None)
+            if group is None:
+                return True
+            entry['built'] += group
+        return False
+
+    @staticmethod
+    def _settled(entry):
+        """Whether the header names the placed carrier, over one a training
+        spacing off."""
+        headers = entry.get('headers')
+        return bool(headers) and headers[0]['clear'] and all(
+            header['score']+LONG_HEADER_MARGIN <= headers[0]['score'] for header in headers[1:])
 
     def _unprepared_normal_long(self, base_origin):
         """The incomplete normal entry a baseband from base_origin could prepare.
@@ -2756,7 +2848,7 @@ class P4Receiver:
         # SF8 supplied no baseband: use the frontend's own 50 ms pre-roll,
         # which our answer, ending 86-98 ms before the onset, leaves clear.
         predicted, fs = self.clock.next_due, self.fs
-        begin, end = predicted-origin-round(.050*fs), predicted-origin+round(3.230*fs)
+        begin, end = predicted-origin-round(.050*fs), predicted-origin+round(p4oracle.LONG_PREFIX_S*fs)
         if (begin < 0 or len(audio) < end
                 or any(a < origin+end and b > origin+begin for a, b in self.capture_gaps)
                 or self._unprepared_normal_long(origin+begin) is None):
@@ -2774,7 +2866,7 @@ class P4Receiver:
         start = entry['start']+round((entry['base_origin']-base_origin)*28800/fs)
         rows = []
         for cfo in (entry['cfo'], *([entry['cfo']-1800/239, entry['cfo']+1800/239]
-                                   if entry.get('alias') else [])):
+                                   if entry.get('alias') and not self._settled(entry) else [])):
             matched = p4rx.matched_filter(z*np.exp(-2j*np.pi*cfo*np.arange(len(z))/28800))
             placement = p4short.place_long_matched(matched, start, cfo,
                                                   offsets=p4short.NARROW, trainings=24)
@@ -2836,6 +2928,56 @@ class P4Receiver:
             carriers=len(ranked), retained_carriers=sum(row[1] is not None for row in ranked))
         return z, base, [row[0] for row in ranked], [row[1] for row in ranked]
 
+    @staticmethod
+    def _normal_header(z, start, cfo):
+        """The header ahead of a placed normal long, matched to each level's and
+        to a repeat's."""
+        header = start+128+16*(np.arange(p4longtx.HEADER_CHIPS)-p4longtx.HEADER_CHIPS)
+        absent = dict(level=None, a=0., rq=0., score=0., clear=False, opens=False)
+        if header[0] < 0 or header[-1] >= len(z):
+            return absent
+        chips = p4rx.matched_filter(z[:header[-1]+1] * np.exp(
+            -2j*np.pi*cfo*np.arange(header[-1]+1)/28800))[header]
+        energy = np.sqrt(np.vdot(chips, chips).real*p4longtx.HEADER_CHIPS)
+        if not energy:
+            return absent
+        profiles = {sl: float(abs(np.vdot(p4longtx.header(False, sl), chips))/energy)
+                    for sl in range(5, 11)}
+        level = max(profiles, key=profiles.get)
+        a = profiles.pop(level)
+        rq = float(abs(np.vdot(p4longtx.HEADER_REPEAT, chips))/energy)
+        other = max(profiles.values())
+        return dict(level=level, a=a, rq=rq, score=max(a, rq),
+                    clear=max(a, rq) >= max(min(a, rq), other)+LONG_HEADER_MARGIN,
+                    opens=a >= max(rq, other)+LONG_HEADER_MARGIN)
+
+    def _normal_trials(self, z, placement, matched, at, opens, level):
+        _, start, cfo = placement
+        if len(z) < start+p4long.LAYOUT.total_symbols*16+128:
+            return ()
+        if matched is None:
+            matched = p4rx.matched_filter(z*np.exp(-2j*np.pi*cfo*np.arange(len(z))/28800))
+        body = p4longrates.track_body(matched, int(start))
+        if body is None:
+            return ()
+        symbols, noise = body
+        opens = opens and p4longrates.available(level)
+        run = self._long_run('normal', p4combine.Copy(at, symbols/noise, 1/noise, opens,
+                                                      level if opens else None),
+                             lambda sl: p4longrates.level_members(symbols, noise, (sl,)))
+        weight = np.sum([copy.weight for copy in run], axis=0)
+        total = np.sum([copy.symbols for copy in run], axis=0)/weight
+        level = p4combine.level(run)
+        levels = (p4longrates.likely_levels(total, 1/weight) if level is None else (level,))
+        if not levels:
+            return ()
+        single = p4longrates.level_members(symbols, noise, levels)
+        trials = (p4combine.Trial(single),)
+        if len(run) > 1:
+            trials = (p4combine.Trial(p4longrates.level_members(total, 1/weight, levels),
+                                      single, len(run)), *trials)
+        return trials
+
     def _normal_long(self, audio, origin, *, partial=False, alias=False):
         predicted, fs = self.clock.next_due, self.fs
         self._long_cache = {k: v for k, v in self._long_cache.items()
@@ -2848,7 +2990,8 @@ class P4Receiver:
         if entry is not None and (entry.get('obs') is None
                                   or entry.get('complete') or end <= entry['end']):
             return entry.get('obs'), entry['coherence']
-        expand_alias = entry is not None and alias and not entry.get('alias')
+        expand_alias = (entry is not None and alias and not entry.get('alias')
+                        and not self._settled(entry))
         finished = (self._finish_normal_long(entry['prepared'], audio, origin)
                     if entry is not None and 'prepared' in entry
                     and not partial and not expand_alias else None)
@@ -2884,7 +3027,8 @@ class P4Receiver:
             at = predicted+round((start-nominal)*fs/28800)
             obs = Observation(Kind.LONG, fs, origin, at-origin, at,
                               (end-at)/fs, cfo, coherence, provisional=True,
-                              lattice=coherence, placed=False, form='normal-long')
+                              lattice=coherence, placed=False, form='normal-long',
+                              header=self._long_header(z, start, cfo, at))
             entry = dict(kind='normal', obs=obs, coherence=coherence, end=end,
                          start=start, base_origin=base_origin, cfo=cfo,
                          complete=False, alias=alias)
@@ -2897,54 +3041,64 @@ class P4Receiver:
         start = entry['start'] + round((entry['base_origin']-base_origin)*28800/fs)
         if partial or len(z) < start+p4long.LAYOUT.total_symbols*16+128:
             entry['end'] = end
+            if 'headers' not in entry and len(z) > start+128:
+                entry['headers'] = [self._normal_header(z, start, entry['cfo']+step)
+                                    for step in (0., -1800/239, 1800/239)]
             return entry['obs'], entry['coherence']
         placed = (ready_placements[0] if finished is not None else
                   p4short.place_long(z, start, entry['cfo'], offsets=p4short.NARROW, trainings=25))
         placements = ready_placements if finished is not None else [placed]
-        if entry.get('alias') and finished is None:
+        if entry.get('alias') and not self._settled(entry) and finished is None:
             placements += [p4short.place_long(z, start, entry['cfo']+step,
                 offsets=p4short.NARROW, trainings=25) for step in (-1800/239, 1800/239)]
             placements.sort(key=lambda row: row[0], reverse=True)
             placed = placements[0]
         entry['end'] = end
         entry['complete'] = True
-        coherence, start, cfo = placed
-        header = start+128+16*(np.arange(p4longtx.HEADER_CHIPS)-p4longtx.HEADER_CHIPS)
-        if header[0] >= 0:
-            matched = p4rx.matched_filter(z[:header[-1]+1] * np.exp(
-                -2j*np.pi*cfo*np.arange(header[-1]+1)/28800))
-            chips = matched[header]
-            energy = np.sqrt(np.vdot(chips, chips).real*p4longtx.HEADER_CHIPS)
-            if energy:
-                profiles = {sl: float(abs(np.vdot(p4longtx.header(False, sl), chips))/energy)
-                            for sl in range(5, 11)}
-                level = max(profiles, key=profiles.get)
-                a = profiles[level]
-                rq = float(abs(np.vdot(p4longtx.HEADER_REPEAT, chips))/energy)
-                self.live_events.append(dict(event='long-header', at=entry['obs'].stream_sample,
-                    a=a, rq=rq, header='rq' if rq > a else 'new',
-                    speedlevel_hint=None if rq > a else level))
+        # A carrier one training spacing off fits the trainings almost as well,
+        # but not the header.
+        headers = [self._normal_header(z, int(start), cfo) for _, start, cfo in placements]
+        lead = max(range(len(headers)), key=lambda i: headers[i]['score'])
+        if headers[lead]['score'] >= headers[0]['score']+LONG_HEADER_MARGIN:
+            placements = [placements[lead], *placements[:lead], *placements[lead+1:]]
+            if finished is not None:
+                matched_rows = [matched_rows[lead], *matched_rows[:lead], *matched_rows[lead+1:]]
+            headers[0] = headers[lead]
+        header = headers[0]
+        coherence, start, cfo = placements[0]
+        opens, level = header['opens'], header['level']
+        if header['score']:
+            self._log_header(header, entry['obs'].stream_sample)
+            entry['obs'] = replace(entry['obs'],
+                                   header=self._header_name(header) or entry['obs'].header)
         members, member_placements = [], []
-        for index, placement in enumerate(placements):
-            retained = matched_rows[index] if finished is not None else None
-            observed = (p4longrates.observe_matched_body(retained/np.max(abs(z)),
-                            first_training_start=int(placement[1]),
-                            frequency_offset=placement[2], input_samples=len(z))
-                        if retained is not None else
-                        p4longrates.observe_body(z, first_training_start=int(placement[1]),
-                                               frequency_offset=placement[2]))
-            if observed is not None:
-                # Rule 1 / cache gate: skip uncached peer profiles
-                # without building; no stock tape specifies this local limit.
-                for sl in p4longrates.LEVELS:
-                    if not p4longrates.available(sl) and sl not in self._uncached_long_levels:
-                        self._uncached_long_levels.add(sl)
-                        self.live_events.append(dict(event='long-profile-unavailable',
-                            speedlevel=sl, reason='C2 permutation not cached'))
-                group = p4longrates.build_members(observed)
-                members.extend(group)
-                member_placements.extend([placement]*len(group))
-        if not members:
+
+        def domain():
+            for index, placement in enumerate(placements):
+                retained = matched_rows[index] if finished is not None else None
+                observed = (p4longrates.observe_matched_body(retained/np.max(abs(z)),
+                                first_training_start=int(placement[1]),
+                                frequency_offset=placement[2], input_samples=len(z))
+                            if retained is not None else
+                            p4longrates.observe_body(z, first_training_start=int(placement[1]),
+                                                   frequency_offset=placement[2]))
+                if observed is not None:
+                    # Rule 1 / cache gate: skip uncached peer profiles
+                    # without building; no stock tape specifies this local limit.
+                    for sl in p4longrates.LEVELS:
+                        if not p4longrates.available(sl) and sl not in self._uncached_long_levels:
+                            self._uncached_long_levels.add(sl)
+                            self.live_events.append(dict(event='long-profile-unavailable',
+                                speedlevel=sl, reason='C2 permutation not cached'))
+                    for group in p4longrates.member_groups(observed):
+                        members.extend(group)
+                        member_placements.extend([placement]*len(group))
+                        yield group
+
+        at = entry['obs'].stream_sample
+        trials = self._normal_trials(z, placements[0],
+            matched_rows[0] if finished is not None else None, at, opens, level)
+        if not trials and not any(list(domain())):
             support = p4long.LAYOUT.total_symbols*16+128
             if all(len(z) >= placement[1]+support for placement in placements):
                 # A full but unusable body cannot validate the prefix's
@@ -2959,15 +3113,13 @@ class P4Receiver:
                       cfo_hz=cfo, coherence=coherence, lattice=coherence,
                       placed=coherence >= .45)
         entry['obs'] = obs
-        members, member_placements = self._normal_long_members(
-            members, member_placements, obs.stream_sample)
         job = self._start_long((predicted, self.clock.cfo_hz, 'normal'),
-                               members, obs)
+                               domain if trials else members, obs, trials=trials)
         decoded = self._advance_long(job)
         if decoded is None:
             entry['obs'] = job['obs']
         if decoded is not None:
-            if 'selected_member' in job:
+            if job.get('selected_member') is not None and member_placements:
                 selected = member_placements[job['selected_member']]
                 decoded = replace(decoded, cfo_hz=selected[2], coherence=selected[0])
                 job['obs'] = decoded
@@ -2983,15 +3135,21 @@ class P4Receiver:
         key = (predicted, cfo)
         if key in self._long_prepared:
             return self._long_prepared[key]
-        if origin+len(audio) < predicted+round(3.230*fs):
+        if origin+len(audio) < predicted+round(p4oracle.LONG_PREFIX_S*fs):
             self._preparation_status('long', 'retryable', 'incomplete', predicted)
             return None
         if predicted-origin < round(.035*fs):
             self._preparation_status('long', 'retryable', 'pre-roll', predicted)
             return None
-        if any(a < predicted+round(3.230*fs) and b > predicted-round(.035*fs)
+        if any(a < predicted+round(p4oracle.LONG_PREFIX_S*fs) and b > predicted-round(.035*fs)
                for a, b in self.capture_gaps):
             self._preparation_status('long', 'retryable', 'capture-gap', predicted)
+            return None
+        if self.sf8_prepared():
+            self._preparation_status('long', 'skipped', 'sf8-prefix', predicted)
+            return None
+        if not self._frontend_fits('sf16'):
+            self._preparation_status('long', 'skipped', 'budget', predicted)
             return None
         started = monotonic()
         prepared = p4oracle.prepare_despread_long(audio, fs, (predicted-origin)/fs, cfo)
@@ -3000,9 +3158,45 @@ class P4Receiver:
         prepared.update(lo=prepared['lo']+origin, onset=predicted,
                         generation=self._long_generation)
         self._long_prepared[key] = prepared
+        self._measured_frontend('sf16', monotonic()-started)
         self._preparation_status('long', 'prepared', 'prefix', predicted,
             prefix_ms=1000*(monotonic()-started))
         return prepared
+
+    def _sf16_trials(self, differential, at):
+        length = p4robustrx.SYMBOLS
+        fits = range(18, min(25, 0 if differential is None else len(differential)-length+1))
+        if not fits:
+            return ()
+        header = p4robustrx.read_header(differential, fits)
+        if header.clear and header.name == 4:
+            return ()
+        step = 16*self.fs/p4rx.CHIP_RATE
+        start, starts = header.start, (header.start,)
+        if not header.clear:
+            starts = fits
+            nearest = (self._long_copies['sf16'].nearest_raster(at, step)
+                       if 'sf16' in self._long_copies else None)
+            start = nearest if nearest in starts else start
+        opens = header.clear and header.name != 'RQ'
+        run = self._long_run('sf16', p4combine.Copy(
+            at+round(start*step), differential[start:start+length], opens=opens,
+            level=header.name if opens else None),
+            lambda sl: p4robustrx.field_members(differential[start:start+length], (sl,)))
+        level = p4combine.level(run)
+        levels = (2, 3) if level is None else (level,)
+        return self._robust_trials(run, levels, str(start), tuple(
+            m for k in starts for m in p4robustrx.field_members(
+                differential[k:k+length], levels, label=str(k))))
+
+    @staticmethod
+    def _robust_trials(run, levels, label, single, order=p4robustrx._SYMBOL_ORDER):
+        if len(run) == 1:
+            return (p4combine.Trial(single),)
+        own = p4robustrx.field_members(run[-1].symbols, levels, order, label=label)
+        total = p4robustrx.field_members(np.sum([copy.symbols for copy in run], axis=0),
+                                         levels, order, label=label)
+        return p4combine.Trial(total, own, len(run)), p4combine.Trial(single)
 
     def _long(self, audio, origin, *, placed=False, partial=False, alias=False,
               fallback=False):
@@ -3039,7 +3233,7 @@ class P4Receiver:
                 diagnostics=diagnostics, count=count)
         else:
             coherence, symbols, first = p4oracle.placed_despread(
-                audio, fs, (predicted-origin)/fs, cfo, count=count)
+                audio, fs, (predicted-origin)/fs, cfo, count=count, diagnostics=diagnostics)
         placed_at = monotonic()
         obs = None
         members = (() if symbols is None or first is None else
@@ -3049,6 +3243,8 @@ class P4Receiver:
                 count/112.5, cfo, coherence, placed=True, provisional=True,
                 extent_s=count/112.5, form='robust-long')
             job = self._start_long((predicted, cfo, 'sf16'), members, candidate,
+                                   trials=self._sf16_trials(diagnostics.get('differential'),
+                                                            origin+first),
                                    replace_members=(not split or entry is not None
                                        and count > entry.get('count', 369)))
             obs = self._advance_long(job)
@@ -3064,6 +3260,25 @@ class P4Receiver:
         if obs is not None:
             self._robust_long_cache[(obs.stream_sample, cfo)] = cached
         return obs, coherence
+
+    def _long_header(self, z, start, cfo, at):
+        header = self._normal_header(z, int(start), cfo)
+        if not header['score']:
+            return None
+        self._log_header(header, at)
+        return self._header_name(header)
+
+    def _log_header(self, header, at):
+        a, rq = header['a'], header['rq']
+        self.live_events.append(dict(event='long-header', at=at,
+            a=a, rq=rq, header='rq' if rq > a else 'new',
+            speedlevel_hint=None if rq > a else header['level']))
+
+    @staticmethod
+    def _header_name(header):
+        """'new' or 'rq' when one header clearly leads the other."""
+        lead = header['rq']-header['a']
+        return None if abs(lead) < LONG_HEADER_LEAD else 'rq' if lead > 0 else 'new'
 
     @p4prepare.reader
     def prepare_sf8(self, audio, origin):
@@ -3083,7 +3298,7 @@ class P4Receiver:
         entry = self._sf8_prepared.get(key)
         if entry is not None and not isinstance(entry, PreparationFailure):
             return entry if entry.coherence >= .40 else None
-        if origin + len(audio) < predicted + round(3.230*fs):
+        if origin + len(audio) < predicted + round(p4oracle.LONG_PREFIX_S*fs):
             self._preparation_status('sf8', 'retryable', 'incomplete', predicted)
             return None
         begin = predicted-origin-round(.100*fs)
@@ -3092,39 +3307,65 @@ class P4Receiver:
             return None
         # The pre-roll may hold the tail of our own answer word, which ends
         # before the long starts; only a gap inside the long spoils it.
-        if any(a < predicted+round(3.230*fs) and b > predicted
+        if any(a < predicted+round(p4oracle.LONG_PREFIX_S*fs) and b > predicted
                for a, b in self.capture_gaps):
             self._preparation_status('sf8', 'retryable', 'capture-gap', predicted)
             return None
-        chunk = np.asarray(audio)[begin:predicted-origin+round(3.230*fs)]
+        chunk = np.asarray(audio)[begin:predicted-origin+round(p4oracle.LONG_PREFIX_S*fs)]
         fingerprint = blake2b(np.ascontiguousarray(chunk).view(np.uint8), digest_size=16).digest()
         if isinstance(entry, PreparationFailure):
             if (entry.generation == self._long_generation and
                     entry.support_begin == origin+begin and
-                    entry.support_end == predicted+round(3.230*fs) and
+                    entry.support_end == predicted+round(p4oracle.LONG_PREFIX_S*fs) and
                     entry.input_hash == fingerprint):
                 return None
             del self._sf8_prepared[key]
+        def decided(reason):
+            # Without this the slot's read would run the whole SF8 frontend.
+            self._sf8_prepared[key] = PreparationFailure(reason,
+                self._long_generation, origin+begin, predicted+round(p4oracle.LONG_PREFIX_S*fs), fingerprint)
+            self._preparation_status('sf8', 'skipped', reason, predicted)
+
+        form = self._long_form(audio, origin)
+        if form == 'sf16':
+            # An SF8 field despreads as SF16 to under the knee.
+            spread = self.prepare_long(audio, origin)
+            if (spread is not None and
+                    p4oracle.long_prefix_coherence(spread) >= p4oracle.ROBUST_FRACTION_KNEE):
+                return decided('sf16-prefix')
+        normal = self._unprepared_normal_long(origin+begin) is not None
+        if not self._frontend_fits('normal' if normal else 'sf8'):
+            self._preparation_status('sf8', 'skipped', 'budget', predicted)
+            return None
         started = monotonic()
         z = p4rx.audio_to_baseband(chunk, fs)
-        self._prepare_normal_long(z, origin+begin)
+        if normal:
+            self._prepare_normal_long(z, origin+begin)
+            self._measured_frontend('normal', monotonic()-started)
+        if form == 'normal':
+            return decided('normal-header')
+        if normal and not self._frontend_fits('sf8'):
+            self._preparation_status('sf8', 'skipped', 'budget', predicted)
+            return None
+        placing = monotonic()
         try:
             observed = self._place_sf8(z, cfo, 680)
         except ValueError:
             self._sf8_prepared[key] = PreparationFailure('recovery-error',
-                self._long_generation, origin+begin, predicted+round(3.230*fs), fingerprint)
+                self._long_generation, origin+begin, predicted+round(p4oracle.LONG_PREFIX_S*fs), fingerprint)
             self._preparation_status('sf8', 'negative', 'recovery-error', predicted)
             return None
         power = self._sf8_rf_power(z, observed)
         energy = self._sf8_energy_present(power)
         if not energy:
             self._sf8_prepared[key] = PreparationFailure('energy',
-                self._long_generation, origin+begin, predicted+round(3.230*fs),
+                self._long_generation, origin+begin, predicted+round(p4oracle.LONG_PREFIX_S*fs),
                 fingerprint,
                 coherence=observed.coherence)
             self._preparation_status('sf8', 'negative', 'energy', predicted,
                 coherence=observed.coherence, elapsed_ms=1000*(monotonic()-started))
             return None
+        self._measured_frontend('sf8', monotonic()-(placing if normal else started))
         self._preparation_status('sf8', 'prepared', 'prefix', predicted,
             coherence=observed.coherence, energy=energy,
             elapsed_ms=1000*(monotonic()-started))
@@ -3174,7 +3415,7 @@ class P4Receiver:
     @staticmethod
     def _sf8_present(body, tail):
         reference_power = np.mean(abs(body.symbols[256:512])**2)
-        if reference_power <= 1e-30:
+        if not P4Receiver._sf8_reaches_end(body, tail):
             return False
         power = np.abs(np.concatenate((body.symbols[:672], tail.symbols[-25:])))**2
         coherence = np.concatenate((body.symbol_coherence[:672],
@@ -3182,13 +3423,21 @@ class P4Receiver:
         window = np.ones(4)/4
         return (np.min(np.convolve(power[1:], window, 'valid')) >= .15*reference_power
                 and np.min(np.convolve(coherence[1:], window, 'valid')) >= .12
-                and np.mean(power[-2:]) >= .15*reference_power
                 and np.mean(coherence[-2:]) >= .15
-                and power[-1] >= .10*reference_power
                 and coherence[-1] >= .10)
 
     @staticmethod
-    def _sf8_tail_present(z, observed, rf_reference: float | None = None, *, reference_start=None):
+    def _sf8_reaches_end(body, tail):
+        """Whether the field's last despread symbols keep its power: a field
+        cut short under noise does not (onair-1002-2154 cut at 3.250 s)."""
+        reference_power = np.mean(abs(body.symbols[256:512])**2)
+        power = np.abs(tail.symbols[-2:])**2
+        return bool(reference_power > 1e-30 and np.mean(power) >= .15*reference_power
+                    and power[-1] >= .10*reference_power)
+
+    @staticmethod
+    def _sf8_tail_present(z, observed, rf_reference: float | None = None, *, reference_start=None,
+                          lead=0.):
         start = observed.reference_start
         if reference_start is not None:
             # A prefix projection can lead the physical chip clock under ISI.
@@ -3203,10 +3452,26 @@ class P4Receiver:
         # of its final support against the local envelope instead.
         reference = float(np.median(power))
         floor = max(.004*reference, min(.01*reference, .08*float(np.mean(power[-8:]))))
+        # The last samples are the matched filter's skirt, 45 dB below the
+        # packet on a clean path. Behind a whole last chip only the noise
+        # heard ahead of the packet can tell that skirt from a cut.
+        if lead > 0 and len(power) >= 64 and np.mean(power[-64:-48]) >= .02*reference:
+            floor = min(floor, .1*lead)
         whole = (P4Receiver._sf8_rf_power(z, observed)[1]
                  if rf_reference is None else rf_reference)
         floor = max(floor, .00001*whole)
         return bool(len(power) >= 8 and np.mean(power[-2:]) >= floor)
+
+    def _sf8_onset(self, placed):
+        return self.clock.next_due+round((placed.reference_start-8000)*self.fs/28800)
+
+    def _sf8_lead_power(self, audio, onset):
+        """Mean power of the 70 ms closing 10 ms before a placed packet."""
+        begin, end = onset-round(.080*self.fs), onset-round(.010*self.fs)
+        if begin < 0:
+            return 0.
+        z = self._sf8_presence_baseband(np.asarray(audio)[begin:end], self.fs, 1800)
+        return float(np.mean(abs(z)**2))
 
     def _sf8_long(self, audio, origin, *, work=None):
         predicted, fs, cfo = self.clock.next_due, self.fs, self.clock.cfo_hz
@@ -3215,12 +3480,15 @@ class P4Receiver:
         if origin + len(audio) < predicted + round(3.280*fs):
             return None
         key = (predicted, cfo)
+        self._sf8_heard = {k: v for k, v in self._sf8_heard.items() if k[0] >= predicted-6*fs}
         if key in self._sf8_cache:
             return self._sf8_cache[key]
         if work is not None and not work.admits('long'):
             return None
         started = monotonic()
         prepared = self._sf8_prepared.get(key)
+        if prepared is not None:
+            self._sf8_heard[key] = prepared.coherence or 0.
         if isinstance(prepared, PreparationFailure):
             return None
         if prepared is not None:
@@ -3242,12 +3510,15 @@ class P4Receiver:
             symbols = np.concatenate((prepared.symbols[:672],
                                       last.symbols*phase/abs(phase)))
             coherence = prepared.coherence
+            field, header = p4sf8rx.field(prepared, last), p4sf8rx.header(prepared)
             rf_reference = self._sf8_rf_references[key]
             energy_complete = self._sf8_energy_present(
                 self._sf8_rf_power(presence, last), rf_reference)
             present = self._sf8_present(prepared, last) and energy_complete
-            complete_tail = self._sf8_tail_present(presence, last, rf_reference,
-                                                   reference_start=4736)
+            ends = self._sf8_reaches_end(prepared, last)
+            complete_tail = self._sf8_tail_present(
+                presence, last, rf_reference, reference_start=4736,
+                lead=self._sf8_lead_power(audio, self._sf8_onset(prepared)-origin))
         else:
             begin = predicted-origin-round(.100*fs)
             if begin < 0:
@@ -3260,10 +3531,14 @@ class P4Receiver:
             except ValueError:
                 return None
             coherence, symbols = observed.coherence, observed.symbols
+            self._sf8_heard[key] = coherence
             energy_complete = self._sf8_energy_present(self._sf8_rf_power(presence, observed))
             present = self._sf8_present(observed, observed) and energy_complete
-            complete_tail = self._sf8_tail_present(presence, observed,
-                                                   reference_start=8000)
+            ends = self._sf8_reaches_end(observed, observed)
+            field, header = p4sf8rx.field(observed), p4sf8rx.header(observed)
+            complete_tail = self._sf8_tail_present(
+                presence, observed, reference_start=8000,
+                lead=self._sf8_lead_power(audio, self._sf8_onset(observed)-origin))
         if not complete_tail or not energy_complete:
             return None
         placed_at = monotonic()
@@ -3272,7 +3547,11 @@ class P4Receiver:
                           extent_s=3.280, sf8=True, speedlevel='SL4-long',
                           form='robust-long/SL4')
         members = p4sf8rx.build_members(symbols)
-        job = self._start_long((predicted, cfo, 'sf8'), members, obs)
+        run = self._long_run('sf8', p4combine.Copy(
+            predicted, field, opens=header.clear and header.name != 'RQ'),
+            lambda sl: p4robustrx.field_members(field, (sl,), p4sf8rx.ORDER))
+        job = self._start_long((predicted, cfo, 'sf8'), members, obs, trials=self._robust_trials(
+            run, (4,), '', p4robustrx.field_members(field, (4,), p4sf8rx.ORDER), p4sf8rx.ORDER))
         decoded = self._advance_long(job)
         result = job['result']
         timely = (self._long_relaxed_deadline is None
@@ -3282,7 +3561,9 @@ class P4Receiver:
         # Complete physical presence is independently useful to liveness. A CRC
         # found after publication remains retained in the engine, never on obs.
         placed = (decoded if decoded is not None else job['obs']
-                  if present and coherence >= .40 else None)
+                  if coherence >= SF8_PRESENCE_KNEE and ends else
+                  replace(job['obs'], placed=False)
+                  if coherence >= SF8_COPY_KNEE and ends else None)
         self.live_events.append(dict(event='sf8-long', at=predicted,
             coherence=coherence, presence_rank=bool(present),
             crc_valid=bool(decoded is not None or result is not None and result.frame is not None),
@@ -3406,6 +3687,7 @@ class P4Receiver:
         sf8_candidate, sf8_tried = None, False
         chirp_prefix_available = True
         normal_head = None
+        probes_from = None
         if self.clock and self.clock.expects == Expect.PACKET:
             begin = max(0, self.clock.next_due-round(.5*fs)-origin)
             end = max(0, self.clock.next_due+round(3.355*fs)-origin)
@@ -3483,6 +3765,7 @@ class P4Receiver:
                     if early_normal is not None and early_normal.frame is not None:
                         return early_normal
             if not normal_next:
+                probes_from = monotonic() if partial else None
                 field = p4oracle.robust_at(audio, fs, onset, self.clock.cfo_hz)
                 knee = p4oracle.coherence_knee(field['p4_walsh_peak'], p4oracle.ROBUST_FRACTION_KNEE)
                 self.packet_read = dict(
@@ -3600,7 +3883,15 @@ class P4Receiver:
                 if (not self._chirp_shed
                         and origin+len(audio) >= origin+first+round(p4chirp.PACKET_S*fs)):
                     self._reject_chirp_header(origin+first)
-        if self._normal_eligible():
+        if probes_from is not None:
+            self.probe_costs = [*self.probe_costs[-7:], monotonic()-probes_from]
+        # A short or an envelope inside a slot that holds a long is worth less
+        # than its answer. Reading them costs as much as preparing the long.
+        long_slot = (not partial and self.clock is not None
+                     and self.clock.expects == Expect.PACKET and self.clock.cycle_s == 3.75)
+        others = not long_slot or self._frontend_fits('others')
+        others_from = monotonic()
+        if others and self._normal_eligible():
             head = (p4oracle.placed_despread(audio, fs, onset, self.clock.cfo_hz)[0]
                     if normal_head is None else normal_head)
             if head < p4oracle.ROBUST_FRACTION_KNEE:
@@ -3617,10 +3908,10 @@ class P4Receiver:
                             return long
         # SF8 and SF16 projections overlap. An unread SF8 placement must not
         # suppress the SF16/normal/chirp readers for this same complete body.
-        if sf8_candidate is not None:
+        if sf8_candidate is not None and sf8_candidate.placed:
             return sf8_candidate
-        candidates = self._bursts(np.asarray(audio), origin)
-        if self.clock:
+        candidates = self._bursts(np.asarray(audio), origin) if others else ()
+        if self.clock and others:
             head, _, _ = p4oracle.placed_despread(audio, fs, onset, self.clock.cfo_hz)
             if head >= p4oracle.ROBUST_FRACTION_KNEE:
                 # A coherent placed head admits a faded envelope. A 6 dB
@@ -3741,23 +4032,31 @@ class P4Receiver:
                     form={Kind.SHORT: 'robust-short', Kind.LONG: 'robust-long',
                           Kind.CHIRP: 'chirp', Kind.NORMAL: 'normal-short'}[kind],
                 )
+        if long_slot and others:
+            self._measured_frontend('others', monotonic()-others_from)
         if not partial and self.clock is not None and self.clock.expects == Expect.PACKET:
             retained = self._long_jobs.get((self.clock.next_due, self.clock.cfo_hz, 'sf16'))
             copy = retained['obs'] if retained is not None else None
             # A complete placed SF16 field can be unread even when its noisy
             # RF envelope never closes cleanly; rows 41/42 need that copy on
             # its own placement, not an envelope onset. The placement is the
-            # clock's prediction, so it must not steer a pending Y27 break-in,
-            # where rows 41/42 do not apply (512b8e8a 174.730 moved our raster
-            # and lost the 0x42 long at 178.507).
+            # clock's prediction, so it must not steer a pending break-in, by
+            # Y27 or by body, where rows 41/42 do not apply (512b8e8a 174.730
+            # moved our raster and lost the 0x42 long at 178.507). An SF8 field despreads there
+            # to 0.10-0.19 on the sweep's noise, up to 29 ms off its onset
+            # (onair-1002-2154, WS8EOC 11-28 16:49Z 42.258), so one the SF8
+            # reader heard is no SF16 copy.
+            sf8 = self._sf8_heard.get((self.clock.next_due, self.clock.cfo_hz), 0.)
             if (copy is not None and copy.coherence >= LONG_PRESENCE_KNEE
-                    and not (self.last_emission is not None and self.last_emission.kind == Kind.WORD
-                             and self.last_emission.word == 'Y27')
+                    and (copy.coherence >= p4oracle.ROBUST_FRACTION_KNEE
+                         or sf8 < SF8_PRESENCE_KNEE)
+                    and (self.last_emission is None or self.last_emission.kind == Kind.WORD
+                         and self.last_emission.word != 'Y27')
                     and origin+len(audio) >= copy.stream_sample+round(copy.duration_s*fs)
                     and not any(a < copy.stream_sample+round(copy.duration_s*fs)
                                 and b > copy.stream_sample for a, b in self.capture_gaps)):
                 return copy
-        return None
+        return sf8_candidate
 
     def _read_peer_normal(self, audio, origin, result):
         grant = self.peer_normal_grant

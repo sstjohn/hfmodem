@@ -45,7 +45,7 @@ jobs:
           python -m pip install pytest pygments==2.20.0
           -e packages/hfhost -e packages/creance -e packages/hfmodem
       - run: python -m pytest site/tools/test*.py -q
-      - run: node --test site/tools/test_secret_desk.mjs site/tools/test_public_qsos.mjs site/tools/test_scroll_accessibility.mjs site/tools/test_forwarding_pages.mjs
+      - run: node --test site/tools/test_secret_desk.mjs site/tools/test_public_qsos.mjs site/tools/test_scroll_accessibility.mjs site/tools/test_forwarding_pages.mjs tools/logbook_view/test_playback.mjs
       - run: python site/tools/build.py --output _site
         env:
           LOGBOOK_AUDIO_BASE: https://audio.ssj.lol/

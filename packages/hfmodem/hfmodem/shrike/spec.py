@@ -29,8 +29,7 @@ class Protocol(StrEnum):
     A StrEnum, and the members are the exact strings `rxfront.Event.protocol`
     reports, so a decoded frame names a member directly and there is no lookup
     table between what a decoder said and what the link layer believes. The
-    protocol used to be a boolean called `p1_link`, which could say "PACTOR-1" and
-    "not PACTOR-1" and had no room for the third answer at all.
+    protocol is not a boolean, because there is a third answer.
 
     PACTOR-4 uses separate framing, receiver and session modules.
     """
@@ -219,7 +218,7 @@ VARIABLE_HEADERS: tuple[int, ...] = (
 # CH7 and CH11 are BOTH 0x5a3c in SCS's own PDF (and in the ITU reproduction).
 # Sixteen headers exist to characterise sixteen distinct channels, so a genuine
 # duplicate makes two channels indistinguishable -- and that is what it is, not a
-# typo. Off-air corroboration, which is what this note used to ask for: on a real
+# typo. Off-air corroboration: on a real
 # packet each of the other fourteen channels matches its own word alone, while
 # the two channels carrying 0x5a3c match CH7 and CH11 at exactly equal strength.
 # See unknowns.py:CH_DUPLICATE.
@@ -387,17 +386,25 @@ def field_fill(n: int) -> bytes:
     return (TEMPLATE * (n // len(TEMPLATE) + 1))[:n]
 
 
-def field_payload(info: bytes) -> bytes:
+def field_payload(info: bytes, status: int = 0) -> bytes:
     """A field's information bytes, less whatever fill the station wrote.
 
     A field that is nothing BUT the pattern carries nothing -- that is what the
     reference session's idle packets are and what our own empty field now is.
-    Anything else keeps the old rule, trailing IDLE and no more: the two
+    Anything else drops trailing IDLE and no more: the two
     partly-filled fields in the reference resume the pattern at byte 4 and byte
     14 of it, which no offset rule reproduces, so there is nothing here to match
     them against and a loose match would eat a payload ending in `x` or `<`.
+
+    A coded field goes on whole. Its fill is the IDLE code word, which
+    `compress.Decoder` drops (HB9AK's fields are filled so), and a 0x1E byte at
+    its end can be the last character: `10 de K` in five bytes of PMC.
     """
-    return b"" if info == field_fill(len(info)) else info.rstrip(bytes([IDLE]))
+    text = info.rstrip(bytes([IDLE]))
+    if not text or info == field_fill(len(info)):
+        return b""
+    coded = (status >> 2) & 0x7 not in (DataType.ASCII_8BIT, DataType.RESERVED)
+    return info if coded else text
 
 
 STATUS_SEQ = 0b0000_0011

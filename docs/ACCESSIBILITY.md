@@ -14,19 +14,39 @@ Diagrams start paused. Use their Play controls to animate them, or read their te
 
 The [station ledger](https://hfmodem.ssj.lol/) and its UTC × band contact field cover the admitted catalogue. The ledger is the equivalent table: each row has one keyboard stop. Skip to ledger bypasses the field and filters. The field uses one Tab stop; arrow keys select a contact and Enter opens it. Its selected contact label is also visible without hover. Overview and Source are direct navigation links.
 
-Every entry uses the same artifact builder and full evidence template as the recorded examples. Skip to entry content and the Play audio and Data tables links bypass dense controls. The frame table includes every retained observation, with timing, direction, decode result and payload bytes. Waterfall and signal plots link directly to their numerical text and download views. Rendering gaps name the affected panel and reason in the catalogue and on the entry. FSK has tone maps rather than a PSK constellation. Voice retains measured audio views and explicitly reports the missing checked spoken transcript; unavailable data is never presented as a successful decode.
+Every entry uses the same artifact builder and full evidence template as the
+recorded examples. Skip to entry content and the Play audio and Data tables
+links bypass dense controls. The frame table includes every retained
+observation, with timing, direction, decode result and payload bytes. Waterfall
+and signal plots link directly to their numerical text and download views.
+Rendering gaps name the affected panel and reason in the catalogue and on the
+entry. FSK has tone maps rather than a PSK constellation. Unavailable data is
+never presented as a successful decode.
 
-Playback begins only when requested. Listen is optional. Modem recordings contain tones and radio noise; voice recordings contain speech. All six voice entries have machine transcript drafts beside the controls, with a direct Transcript jump. These drafts remain unreviewed and may invent words in noise or silence. Their accuracy remains an accessibility gap, not a passing transcript claim. Identified modem events describe timing, sender, modulation and decoding results; gaps indicate unidentified activity, not necessarily silence. Packet signal measurements have a text view and downloadable numerical data. The decoded-byte view can contain incomplete or compressed binary data; it is not a complete transcript or necessarily the original mail text.
+Playback begins only when requested. Listen is optional. The recordings contain
+modem tones and radio noise, and no published entry contains speech. Identified
+modem events describe timing, sender, modulation and decoding results; gaps
+indicate unidentified activity, not necessarily silence. Packet signal
+measurements have a text view and downloadable numerical data. The decoded-byte
+view can contain incomplete or compressed binary data; it is not a complete
+transcript or necessarily the original mail text.
 
 Entering a changing packet panel pauses playback so its controls remain usable for reading, voice input and switch scanning. Use Play to resume. Frames and observations are shown in pages of up to 25 controls, with search and direction/result filters. The exchange ladder shows the latest 40 packets in the chosen view; the event pages provide the full list. Previous event and Next event inspect packets without clicking a plot. Playback position provides a native keyboard-accessible slider.
 
 Keyboard preferences in the footer let you disable letter-key shortcuts. A Shortcut sequence field also accepts a known sequence as text, with no typing deadline. This works with dictation and slow switch input without requiring timed keypresses.
 
-## Verification and remaining barriers
+## Verification
 
 Accessibility is a release requirement, not a claim of universal access. Automated axe checks cover every generated HTML route in light and dark themes against WCAG 2.2 AA rules. Build checks cover landmarks, local navigation and labels; browser checks cover keyboard operation, focus stability, motion controls and narrow-screen reflow. These checks cannot establish conformance on their own.
 
-Live screen-reader testing, actual speech recognition and sip-and-puff hardware testing remain outstanding in this release review. Keyboard and browser accessibility-tree checks are useful but do not replace those tests. Screen-reader and switch users may encounter differences between browsers and assistive technologies. Dense numerical signal data and compressed decoder payloads can still be difficult to interpret. The operating desktop is a static, simulated demo. Its recorded logbook uses these same six public exchanges. Automated checks cover its desks, dialogs and embedded inspectors; live assistive-technology testing remains outstanding there too. The demo cannot operate a radio.
+The operating desktop is a static, simulated demo that cannot operate a radio.
+Its recorded logbook uses the six recorded PACTOR-3, VARA and
+ARDOP examples. Automated checks cover its desks, dialogs and embedded
+inspectors.
+
+The checks are automated and do not include live screen readers, speech
+recognition or switch hardware, which can behave differently between browsers.
+Dense signal data can be difficult to interpret without sight of the plots.
 
 Report a barrier through the [project issue tracker](https://github.com/sstjohn/hfmodem/issues), including the page, intended action, browser and assistive technology when practical. A plain description of what failed is sufficient.
 

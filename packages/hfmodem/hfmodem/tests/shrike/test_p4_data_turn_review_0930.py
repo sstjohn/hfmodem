@@ -56,13 +56,19 @@ def test_k0003_fs_prefix_credit_delivers_suffix_and_expires_on_next_counted_fram
     m.adapter.host = SimpleNamespace(deliver=delivered.append, supervisor=lambda *a: None)
     receive(m, FS, b'FS YY\r')
     m.keyed()
-    counted = normal(3*FS, 0x42, b'FS YY\r'+suffix)
+    # k0003 repeats its FS body in a c2 long; behind X27 a normal short carries
+    # the next bytes (row 13).
+    def long(at, status, text):
+        return replace(normal(at, status, b''), kind=Kind.LONG, frame=p4frame.decode_field(
+            p4frame.encode_field(text.ljust(69, b'\x1e'), p4frame.Status.from_byte(status)),
+            data_bytes=69))
+    counted = long(3*FS, 0x42, b'FS YY\r'+suffix)
     m.observe(RegisteredObservation(counted, Registered.NEW))
     assert delivered == [b'FS YY\r'] + ([suffix] if suffix else [])
     m.observe(RegisteredObservation(replace(counted, stream_sample=4*FS), Registered.NEW))
     assert delivered == [b'FS YY\r'] + ([suffix] if suffix else [])
     # A later counter carrying equal application text must remain new data.
-    later = normal(5*FS, 0x43, b'FS YY\r')
+    later = long(5*FS, 0x43, b'FS YY\r')
     m.observe(RegisteredObservation(later, Registered.NEW))
     assert delivered[-1] == b'FS YY\r' and delivered.count(b'FS YY\r') == 2
 
@@ -210,22 +216,32 @@ def test_0058_prompt_then_scripted_parity_delivery_idle_and_peer_reply(monkeypat
     monkeypatch.setattr(P4Turn, 'keyed', peer)
     onair._run_p4_link(tx, stream, GRID)
     outgoing = [e for e in emitted if e.payload]
+    if reply == 'last-body-normal':
+        # A bare packet answers no data body (row 22: a word, or Y27 + body),
+        # so the last body is unanswered and keys again in every slot we own
+        # (VE3KPG-40 12-18 02:31Z left nine empty behind an unread normal).
+        repeats, outgoing = outgoing[3:], outgoing[:3]
+        assert repeats and all(p.payload == outgoing[-1].payload and p.header == 'B' for p in repeats)
+        assert [p.stream_sample-outgoing[-1].stream_sample for p in repeats] == [
+            (k+1)*CYCLE for k in range(len(repeats))]
     assert b''.join(p.payload for p in outgoing) == b''.join(bytes.fromhex(e['payload']) for e in fields)
     assert [p.status for p in outgoing] == [0x40, 1, 2]
     assert [p.kind for p in outgoing] == [Kind.BODY, Kind.NORMAL, Kind.NORMAL]
     assert abs(outgoing[0].stream_sample-fields[0]['audio_start']) <= FS//1000
     assert [p.stream_sample-outgoing[0].stream_sample for p in outgoing] == [k*CYCLE for k in range(3)]
+    if reply == 'last-body-normal':
+        assert not delivered.count(b'FS Y\r') and tx.p4_link_host.arq._buffer_raw
+        return
     assert delivered.count(b'FS Y\r') == 1
     assert tx.p4_link_host.arq._buffer_raw == 0
     fs = next(r for r in tx.p4_probe.heard if r.get('kind') == Kind.NORMAL
               and bytes.fromhex(r.get('data','')).startswith(b'FS Y\r'))
     assert any(e.kind == Kind.WORD and abs(e.stream_sample-fs['onset_sample']-T) <= 1 for e in emitted)
     assert not any(fs['onset_sample'] < e.stream_sample < fs['onset_sample']+round(.805*FS) for e in emitted)
-    if reply != 'last-body-normal':
-        idles = [e for e in emitted if e.kind == Kind.NORMAL and not e.payload]
-        assert idles[0].status == 3
-        assert idles[0].stream_sample == outgoing[-1].stream_sample+CYCLE
-        if reply == 'idle-ack-normal':
-            assert idles[1].status == 0 and idles[1].stream_sample == idles[0].stream_sample+CYCLE
-        if reply == 'breakin-normal':
-            assert any(e.state == State.ISS_GRANT and not e.payload and e.status == 0x40 for e in emitted)
+    idles = [e for e in emitted if e.kind == Kind.NORMAL and not e.payload]
+    assert idles[0].status == 3
+    assert idles[0].stream_sample == outgoing[-1].stream_sample+CYCLE
+    if reply == 'idle-ack-normal':
+        assert idles[1].status == 0 and idles[1].stream_sample == idles[0].stream_sample+CYCLE
+    if reply == 'breakin-normal':
+        assert any(e.state == State.ISS_GRANT and not e.payload and e.status == 0x40 for e in emitted)

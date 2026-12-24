@@ -76,7 +76,6 @@ base, preserving later host deliveries and bytes across a refused next TX.
 Reusing683 after the retry instead drew a different16-symbol289/541 frame.
 Treating that response as an ACK failed to complete delivery. It is explicitly
 rejected; its waveform is retained only as a negative regression fixture.
-Interpretations that failed remain in the development captures.
 
 Session recordings: clean `20260919T175448Z` and double-loss
 `20260919T180025Z`, a missing DATA over followed by a missing ACK.

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 from dataclasses import replace
+import re
 import time
 
 import pytest
@@ -8,7 +9,7 @@ import pytest
 from hfmodem.bbs.config import BBSConfig
 from hfmodem.bbs.core import BBSCore
 from hfmodem.bbs.store import Store
-from hfmodem.contact.vchat import Flow, Mailbox, Session, QSY_COUNTDOWN_S, State
+from hfmodem.contact.vchat import Flow, Mailbox, Operator, Session, QSY_COUNTDOWN_S
 from hfmodem.contact.chat_roam import builtin
 from hfmodem.contact.wire_profile import ArdopWireProfile, PchatWireProfile, VaraWireProfile
 from hfmodem.station.listener_chat import plan, retire_client
@@ -363,3 +364,154 @@ def test_any_mode_uses_the_channels_calling_dial_and_spacing(board, grammar):
         assert chat.flow.dial == 14_117_500
     else:
         assert '14117.500 kHz USB dial' in plain_output(chat)
+
+
+def parked(chat):
+    chat.flow._channel = replace(chat.flow.channel_plan, id='parked', dial_hz=14_110_000, calling_hz=None, slots=())
+    chat.flow.dial = 14_110_000
+    chat.session.monitor()
+
+
+def test_bbs_answer_takes_each_mode_into_one_board_with_shared_messages(tmp_path):
+    store = Store(tmp_path / 'state')
+    core = BBSCore(BBSConfig(state_root=tmp_path / 'state', title='Shared Board'), store)
+    operator, chats = Operator(), {}
+    try:
+        for profile in (VaraWireProfile(), ArdopWireProfile(), PchatWireProfile()):
+            host = Host(replies={'VERSION': ['VERSION fake']})
+            host.client.initialize('W9SSJ')
+            chat = chats[profile.protocol] = Chat(host, profile, core, tmp_path / profile.name)
+            chat.session.operator = operator
+            parked(chat)
+        chats['vara'].session.command('/bbs answer on')
+        assert chats['ardop'].session.bbs_answer and chats['pactor'].session.bbs_answer
+        assert 'auto-answer on into the BBS' in chats['pactor'].session._answering()
+
+        vara = chats['vara']
+        vara.hear('CONNECTED K1ABC W9SSJ 500')
+        drive(vara, core)
+        assert vara.session.bbs.active and any('Shared Board' in text for text in vara.records())
+        for line in ('M', 'AREA general', 'POST Hello all', 'Board seen from VARA', '.send'):
+            vara.receive(line)
+            drive(vara, core)
+        posted, = (int(match[1]) for text in vara.records() if (match := re.search(r'Posted #([0-9]+)', text)))
+        vara.hear('DISCONNECTED')
+        settle(core)
+        assert not vara.session.bbs.active and core.session.state == 'closed'
+
+        ardop = chats['ardop']
+        ardop.hear('CONNECTED K2ABC W9SSJ 500')
+        drive(ardop, core)
+        assert ardop.session.bbs.active and 'Shared Board' in plain_output(ardop)
+        terminal(ardop, 'M\r')
+        drive(ardop, core)
+        assert 'general General: 1 unread' in plain_output(ardop)
+        terminal(ardop, 'AREA general\r')
+        drive(ardop, core)
+        assert 'Hello all' in plain_output(ardop) and 'Board seen from VARA' not in plain_output(ardop)
+        ardop.hear('DISCONNECTED')
+        settle(core)
+
+        pactor = chats['pactor']
+        pactor.hear('CONNECTED K3ABC W9SSJ 500')
+        drive(pactor, core)
+        assert pactor.session.bbs.active and 'Shared Board' in plain_output(pactor)
+        for line in ('M', 'AREA general', f'READ {posted}'):
+            terminal(pactor, line + '\r')
+            drive(pactor, core)
+        assert 'Board seen from VARA' in plain_output(pactor)
+        reader = store.player('K3ABC').id
+        messages = core.message_ui.store
+        message = messages.get(reader, posted)
+        assert message.read and message.author_id == store.player('K1ABC').id
+        assert messages.get(store.player('K2ABC').id, posted).read is False
+        for chat in chats.values():
+            assert not chat.tunes and not any('QSY' in text for text in chat.texts)
+            assert not any(command in chat.host.sent for command in ('DISCONNECT', 'ABORT'))
+        pactor.hear('DISCONNECTED')
+        settle(core)
+    finally:
+        for chat in chats.values():
+            retire_client(chat.host.client, deadline=time.monotonic() + 2)
+            chat.session.parking.store.close()
+        core.shutdown()
+        settle(core)
+        core.shutdown()
+        store.close()
+
+
+@pytest.mark.parametrize('grammar', [False, True], ids=['terminal', 'grammar'])
+def test_bbs_answer_on_a_calling_channel_moves_only_a_caller_who_asks(board, grammar):
+    chat, core, games = board
+    chat.session.command('/bbs answer on')
+    assert 'is a calling frequency, so callers type BBS' in chat.said[-1]
+    chat.hear('CONNECTED K1ABC W9SSJ 500')
+    for _ in range(5):
+        drive_writer(chat)
+    assert core.session is None and not chat.session.bbs.active
+    def asked():
+        return any(mark in plain_output(chat) for mark in ('Type OK', '<QSY', '<Q:'))
+    assert not asked()
+    if grammar:
+        chat.receive('BBS')
+    else:
+        terminal(chat, 'BBS\r')
+    drive_writer(chat)
+    assert asked()
+
+
+def test_bbs_answer_needs_a_board_and_leaves_an_operator_call_with_the_operator(board, tmp_path):
+    chat, core, games = board
+    parked(chat)
+    chat.session.command('/bbs answer on')
+    chat.session.intent = 'call'
+    chat.hear('CONNECTED W9SSJ K1ABC 500')
+    for _ in range(5):
+        drive_writer(chat)
+    assert core.session is None and not chat.session.bbs.active
+    host = Host(replies={'VERSION': ['VERSION fake']})
+    host.client.initialize('W9SSJ')
+    bare = Chat(host, chat.flow.wire_profile, None, tmp_path / 'bare')
+    try:
+        bare.session.command('/bbs answer on')
+        assert bare.said[-1].startswith('no BBS here') and not bare.session.bbs_answer
+    finally:
+        bare.session.quit()
+        retire_client(host.client, deadline=time.monotonic() + 2)
+        bare.session.parking.store.close()
+
+
+@pytest.mark.parametrize('grammar', [False, True], ids=['terminal', 'grammar'])
+def test_take_home_moves_a_caller_from_the_calling_frequency_to_the_home_dial_into_the_board(board, grammar):
+    chat, core, games = board
+    home = 14_112_000
+    chat.session.command('/bbs answer on')
+    chat.hear('CONNECTED K1ABC W9SSJ 500', 'SN 5')
+    if grammar:
+        chat.receive('hello')
+    else:
+        terminal(chat, 'hello\r')
+    drive_writer(chat)
+    generation, calling = chat.host.client.link_generation, chat.flow.dial
+    chat.session.take_home(home)
+    for _ in range(5):
+        drive_writer(chat)
+    if grammar:
+        offset = (home - calling) // 10
+        expected = {'vara': f'<QSYF>{home:012d}</QSYF>', 'pactor': f'<Q:{offset}>', 'ardop': f'<Q:{offset}>'}
+        assert any(expected[chat.flow.wire_profile.protocol] in text for text in chat.records())
+        chat.receive('<QSYR>')
+        if chat.flow.wire_profile.accept_before_move:
+            countdown(chat)
+            chat.receive('<TL>')
+    else:
+        assert "The BBS runs off the calling frequency. Let's QSY to 14112.000 kHz USB dial." in plain_output(chat)
+        terminal(chat, 'OK\r')
+        countdown(chat)
+        terminal(chat, 'here')
+    for _ in range(5):
+        drive_writer(chat)
+    drive(chat, core)
+    assert chat.flow.dial == home and chat.tunes == [home]
+    assert chat.host.client.link_generation == generation
+    assert chat.session.bbs.active and not chat.session.on_calling_channel()

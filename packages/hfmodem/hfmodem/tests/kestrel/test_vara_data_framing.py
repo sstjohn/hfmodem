@@ -79,9 +79,9 @@ def test_the_per_frame_field_is_never_zero_and_its_low_bit_says_full(body, full)
     on the other overs of the same recordings. And bit 0 separates the two forms
     over every real body held, four stations and two VARA builds.
 
-    :func:`phy.vara_body` wrote 0x00 there for both forms until 2026-08-26 — the
+    0x00 there is the
     one value the population does not hold and, under that rule, *short* on an
-    over carrying no 0x14 trailer to end it. The short form is now measured (see
+    over carrying no 0x14 trailer to end it. The short form is measured (see
     below); the full form still passes ``tail`` through, because the field moves
     from over to over on every real station held.
     """

@@ -16,7 +16,8 @@ from types import SimpleNamespace as NS
 import pytest
 
 from hfhost.testing.clock_steps import waits_keep_time
-from hfmodem.tests.station.recording_support import TIMEOUT, bounded, flush, pcm, push, audio_files, readable
+from hfmodem.tests.station.recording_support import (TIMEOUT, audio_files, bounded, close_drained, closing,
+                                                    flush, pcm, push, readable)
 
 
 def module():
@@ -27,11 +28,9 @@ def module():
     return NS(Sender=sender, Receiver=receiver)
 
 
-def messages(fd, count):
+def messages(fd, count=float('inf')):
     data = b''
-    for _ in range(count + 2):
-        if data.count(b'\n') >= count:
-            break
+    while data.count(b'\n') < count:
         ready = readable(fd)
         assert ready, 'child boundary delivery timed out'
         block = os.read(fd, 65536)
@@ -69,8 +68,7 @@ def test_child_receives_parent_id_padding_and_frozen_decision(sessions, provisio
         assert ready, 'end control was not delivered'
         receiver.drain()
         push(rec, lane, 164, 212)
-        sender.close(timeout=TIMEOUT)
-        receiver.drain()
+        close_drained(sender, receiver)
         bounded(rec.close)
         if keep:
             row = rec.index['contacts']['parent-c1']
@@ -154,8 +152,8 @@ def test_blocked_pipe_never_blocks_producer_and_reserves_end_close(monkeypatch):
         assert all(t != producer for t in threads)
     finally:
         release.set()
-        sender.close(timeout=TIMEOUT)
-    rows = messages(rd, 2)
+        with closing(lambda: sender.close(timeout=TIMEOUT)):
+            rows = messages(rd)
     os.close(rd)
     assert any(row['op'] == 'end' and row['contact_id'] == 'c1' for row in rows)
     assert rows[-1]['op'] == 'close'
@@ -186,9 +184,8 @@ def test_station_owner_shared_boundaries_fan_out_ids_and_event_clock(
         flush(owner.session)
         owner.boundaries.ended(key, owner.positions(), 'peer closed')
         owner.boundaries.ended(key, owner.positions(), 'duplicate')
-        bounded(owner.close)
-        sender.close(timeout=TIMEOUT)
-        delivered = messages(rd, 3)
+        with closing(owner.close, lambda: sender.close(timeout=TIMEOUT)):
+            delivered = messages(rd)
         begins = [row for row in delivered if row['op'] == 'begin']
         ends = [row for row in delivered if row['op'] == 'end']
         assert len(begins) == len(ends) == 1
@@ -231,6 +228,30 @@ def test_inherited_owner_controls_relay_to_replaced_witness(sessions, monkeypatc
             os.close(fd)
 
 
+def test_a_full_pipe_is_polled_not_spun(monkeypatch):
+    rd, wr = os.pipe()
+    full, tries = threading.Event(), []
+    full.set()
+    write = os.write
+    def writing(fd, data):
+        if fd == wr and full.is_set():
+            tries.append(fd)
+            raise BlockingIOError
+        return write(fd, data)
+    monkeypatch.setattr(os, 'write', writing)
+    sender = module().Sender(wr, report=lambda text: None)
+    try:
+        sender.send(dict(op='begin', contact_id='c1', positions={}))
+        threading.Event().wait(.3)
+        assert 1 <= len(tries) <= 60
+        full.clear()
+        assert messages(rd, 1)[0]['contact_id'] == 'c1'
+    finally:
+        full.clear()
+        sender.close(timeout=TIMEOUT)
+        os.close(rd)
+
+
 def test_blocked_delivery_bounds_successive_contact_lifetimes(monkeypatch):
     control = module()
     rd, wr = os.pipe()
@@ -255,8 +276,8 @@ def test_blocked_delivery_bounds_successive_contact_lifetimes(monkeypatch):
         bounded(flood)
     finally:
         release.set()
-        sender.close(timeout=TIMEOUT)
-    rows = messages(rd, 1)
+        with closing(lambda: sender.close(timeout=TIMEOUT)):
+            rows = messages(rd)
     os.close(rd)
     begins = {row['contact_id'] for row in rows if row['op'] == 'begin'}
     ends = {row['contact_id'] for row in rows if row['op'] == 'end'}
@@ -342,8 +363,7 @@ def test_adc_drift_preserves_contiguous_samples_and_child_bounds(sessions, monke
         assert lane.gaps == []
         parent.begin('drift', {'adc': 8000})
         parent.end('drift', {'adc': 24000})
-        sender.close(timeout=TIMEOUT)
-        receiver.drain()
+        close_drained(sender, receiver)
         flush(child)
         row = child.index['contacts']['drift']
         assert row['positions'] == {'tap': 8000}
@@ -352,7 +372,7 @@ def test_adc_drift_preserves_contiguous_samples_and_child_bounds(sessions, monke
         first = lane.position
         adc = 100. + (400 * size + size) / measured
         monkeypatch.setattr(recording.time, 'monotonic', lambda: 900. + adc)
-        lane.push_adc(pcm(0, size), NS(inputBufferAdcTime=adc, currentTime=adc))
+        lane.push_adc(pcm(0, size), NS(inputBufferAdcTime=adc, currentTime=adc), overflow=True)
         flush(parent)
         assert lane.gaps == [[first, first + size]]
         assert lane.position == first + 2 * size

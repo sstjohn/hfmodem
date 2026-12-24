@@ -124,11 +124,8 @@ permutation. The P3 `pre800` acquisition preamble is the same 32 words with the 
 band halves swapped and scaled to ±800 taps. **[closed form / exact floating point]** —
 `gate` checks the codes and `pre800` byte-for-byte and re-derives the `32·I` Gram.
 
-**Correction to an earlier reading of our own.** An earlier note concluded the
-markers were "not an orthogonal code." That was an artifact of measuring correlation
-at length 8 — over the half-word the orthogonality is not visible; over the full
-length-16 word (or the 32-chip real vector) it is exact. The conclusion was about the
-measurement window, not the code.
+Measure the correlation over the full length-16 word (or the 32-chip real vector),
+where the orthogonality is exact; over the length-8 half-word it is not visible.
 
 ---
 
@@ -153,6 +150,9 @@ columns per sub-band that one alignment consults. All 786 specified values lie
 on the 128-point phase lattice and are stored as `(index, k)` integer pairs in
 `gen`. Five unrelated payloads independently agree on all 786 values, pairwise,
 across **714 recorded frames**. A BW500 SHORT burst emits only its data body.
+All 786 are also drawn values: rows 0 and 1 of the de-rotation grid
+([01](vara/01-physical-layer.md)), from the whitener's seed. The code still
+ships them as literals.
 
 The remaining **153** entries are unspecified and left zero. Short bursts do
 not emit those columns, and one alignment does not read them. The recordings
@@ -176,14 +176,13 @@ There are 24 reference columns and 204 data columns.
 
 Record 3's bin tables occupy the 419 `Rnd` draws between its interleaver
 permutations and record 4's seed: 395 allocations + 24 reference classes (§1).
-Record 2's gap contains 252 draws and ends at record 3's seed;
-204 data columns + 2×24 reference draws account for all 252.
+Record 2's gap contains 252 draws and ends at record 3's seed: one for each of its
+228 columns, then 24 reference classes.
 
-The alternative `17 + Int(Rnd*32)` agrees only approximately: it is within
-−1..+3 of the recorded bin on **203/204 data columns**. The displacement is
-not a function of the draw, column or cell value, and no `Int(Rnd*n)` stream
-in the full 2²⁴ orbit matches the recorded table. This failed comparison does
-not supply an exact formula for the allocation constants.
+`tablegen.index_draws` generates all three tables from those gaps: column `i`
+takes `first_bin + (p + 2·Int(Rnd*(span/2 + 1))) mod span`, `p` = 1 on even
+columns and 0 on odd. It matches the recorded tables in every column. The plain
+`first_bin + Int(Rnd*span)` does not.
 
 **Training symbols, 2026-09-02.** Record 2 has 6 training symbols in the same
 6144-sample span that the base level fills with 12. Its training allocation
@@ -217,11 +216,7 @@ payload-independent check.
   CRC. A second recording from the same night, not used for the table
   measurement, independently gives the same layout: **7 of 8** and **50 of 53**
   overs score fully, respectively, with **24 of 24** reference columns matching.
-- The alternative `first_bin + Int(Rnd*span)` is within −1..+3 of the recorded
-  bin, with displacement counts `{−1: 11, 0: 21, +1: 36, +2: 25, +3: 7}` over
-  record 0's 100 data columns and `{3, 56, 83, 50, 12}` over record 1's 204
-  data columns in the same displacement order. It fails to match either table
-  exactly, as it does at record 2.
+- `tablegen.index_draws` matches both tables in every column, as at record 2.
 
 ---
 
@@ -278,7 +273,7 @@ use.
     this kernel from the symbol pulse's, whose crossings sit near 7.5 and 11.5.
 
     The distinction is expensive and quiet. Reusing the symbol pulse here still
-    recovers an off-air marker at 0.997 — the score this section used to cite —
+    recovers an off-air marker at 0.997
     while costing the P2 receive path its whole single-copy margin (decode holds
     to σ 0.60 with the right window and fails at σ 0 with the wrong one) and
     stopping burst copies summing at any noise level at all. A correlation score
@@ -356,12 +351,13 @@ includes them:
 
 ## PACTOR-4 C2 and higher normal-long geometry
 
-Runtime C2 arrays use an integer square-root column walk plus compact,
-hash-pinned index swaps. Twelve of the thirteen runtime sizes have matching
-CML constructor sessions; the 1160-entry recipe remains unresolved. The replay
-swaps reproduce the exact target and do not claim to be its original swap trace.
-The package retains an offline constructor and verifier, with controls pinned to
-the upstream implementation; see [C2 derivation](pactor/pactor4-c2-derivation.md).
+Runtime C2 arrays below 4140 entries use an integer square-root column walk plus
+compact, hash-pinned index swaps; SL6–10 load generated tables, packaged in wheels or cached. Twelve of the
+thirteen runtime sizes have matching CML constructor sessions; the 1160-entry recipe
+remains unresolved. The replay swaps reproduce the exact target and do not claim to
+be its original swap trace. The package retains an offline constructor and verifier,
+with controls pinned to the upstream implementation; see
+[C2 derivation](pactor/pactor4-c2-derivation.md).
 
 The 4968-symbol direct-gather order is the existing 24-by-207 walk product.
 SL6–8 point labels invert Gray coding on PSK phase. SL9 and SL10 use quadrant
@@ -373,16 +369,21 @@ modem startup.
 
 | Shipped binary | Category | How known |
 |---|---|---|
-| `c2-280.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-348.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-352.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-704.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-1056.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-1160.swaps.z` | Replay swaps | Exact target, original CML seed/session unresolved; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-1408.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-1656.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-4140.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-8280.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-12420.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-16560.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
-| `c2-20700.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; operator-approved runtime representation, resource and canonical hashes pinned |
+| `c2-280.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
+| `c2-348.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
+| `c2-352.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
+| `c2-704.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
+| `c2-1056.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
+| `c2-1160.swaps.z` | Replay swaps | Exact target, original CML seed/session unresolved; resource and canonical hashes pinned |
+| `c2-1408.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
+| `c2-1656.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
+| `c2-4140.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
+| `c2-8280.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
+| `c2-12420.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
+| `c2-16560.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
+| `c2-20700.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
+| `c2-4140.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled CML constructor, never checked in; recipe identity and canonical hash validated on every load |
+| `c2-8280.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled CML constructor, never checked in; recipe identity and canonical hash validated on every load |
+| `c2-12420.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled CML constructor, never checked in; recipe identity and canonical hash validated on every load |
+| `c2-16560.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled CML constructor, never checked in; recipe identity and canonical hash validated on every load |
+| `c2-20700.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled CML constructor, never checked in; recipe identity and canonical hash validated on every load |

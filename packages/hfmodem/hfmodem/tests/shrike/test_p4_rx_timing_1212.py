@@ -108,10 +108,15 @@ def ws8eoc_1433(as_flown, seconds=126):
     sf8 = P4Receiver._sf8_long
 
     def unread(receiver, *args, **kwargs):
-        # On air the 0x40 long at 84.107 was read after its answer slot.
-        if as_flown and abs(receiver.clock.next_due - n(84.107)) < n(.02):
-            return None
-        return sf8(receiver, *args, **kwargs)
+        # On air the 0x40 long at 84.107 was read after its answer slot: the
+        # copy is heard and placed there, and no read of it completes in time.
+        if not (as_flown and abs(receiver.clock.next_due - n(84.107)) < n(.02)):
+            return sf8(receiver, *args, **kwargs)
+        jobs = dict(receiver._long_jobs)
+        with patch.object(receiver, '_advance_long', lambda job: None):
+            placed = sf8(receiver, *args, **kwargs)
+        receiver._long_jobs = jobs
+        return placed
 
     with patch.dict(flights.CAPTURES, CAPTURES), patch.dict(owed.FLIGHTS, {name: seconds}), \
             patch.dict(flights._cache, clear=True), \

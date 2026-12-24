@@ -579,9 +579,11 @@ def test_stop_escalates_an_already_waiting_disconnect_without_new_deadline():
 def test_help_explains_graceful_and_immediate_close_without_transmitting():
     desk = Desk()
     texts = desk.texts[:]
-    desk.session.command('/help')
-    assert any('/bye sends a graceful goodbye; /stop aborts' in line for line in desk.said)
-    assert any('/quit closes and exits without waiting for delivery' in line for line in desk.said)
+    for command in ('/help bye', '/help stop', '/help quit'):
+        desk.session.command(command)
+    assert any('/stop closes it at once' in line for line in desk.said)
+    assert any('drops the link and any unsent text' in line for line in desk.said)
+    assert any('exits at once, dropping unsent text' in line for line in desk.said)
     assert desk.texts == texts
 
 

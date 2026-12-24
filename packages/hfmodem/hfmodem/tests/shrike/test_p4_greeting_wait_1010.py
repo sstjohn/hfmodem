@@ -320,7 +320,18 @@ def test_all_handback_exit_paths_share_application_gate(exit, terminal):
             assert not m.app_done and m.close_context is None
             assert a._buffer_raw == len(b'gated setup') and a.tx_acked_bytes == 0
             return
-        assert not m.can_key(p)
+        if exit == 'idle-x27':
+            # X27 already took our last idle: the close replaces the next.
+            assert not m.close_held and not m.can_key(p)
+        else:
+            # Rules 2/3: our untaken last packet goes again; the close
+            # follows the changed word that takes it.
+            assert m.close_held and m.can_key(p) and m.decide(now) is p
+            m.keyed()
+            taken = p.stream_sample+round(.930*FS)
+            m.observe(word('V27' if m._heard == 'X27' else 'X27', taken, extent=.245,
+                           responds_to=p.stream_sample), now=taken+round(.245*FS))
+            now = p.stream_sample+CYCLE-m.lead
         close = m.decide(now)
         assert close.status == 0x20 and close.state == State.ISS_CLOSE
         assert a._buffer_raw == len(b'gated setup') and a.tx_acked_bytes == 0
@@ -694,7 +705,14 @@ def test_managed_mail_stale_idle_and_offer_still_refused(captured_state, termina
         assert not m.app_done and m.close_context is None
         assert a._buffer_raw == len(b'gated setup') and a.tx_acked_bytes == 0
         return
-    assert not m.can_key(captured)
+    # Rules 2/3: under the held V27 the captured packet goes again; the
+    # close follows the changed word that takes it.
+    assert m.close_held and m.can_key(captured) and m.decide(now) is captured
+    m.keyed()
+    taken = captured.stream_sample+round(.930*FS)
+    m.observe(word('V27' if m._heard == 'X27' else 'X27', taken, extent=.245,
+                   responds_to=captured.stream_sample), now=taken+round(.245*FS))
+    now = captured.stream_sample+CYCLE-m.lead
     close = m.decide(now)
     assert close.state == State.ISS_CLOSE and close.status == 0x20 and m.can_key(close)
     assert not m.can_key(captured) and m._next is close

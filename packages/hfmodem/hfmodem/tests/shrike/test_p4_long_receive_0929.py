@@ -119,7 +119,11 @@ def test_weak_ve0121_long_still_fails_full_coherence():
         pytest.skip('local VE3KPG long recording absent')
     audio = session.load_wav(str(path), FS)
     at = 1788029
-    assert receiver(at)._packet(audio[at-4*FS:at+round(3.355*FS)], at-4*FS) is None
+    # Row 42, K4MSU-80 12-19 04:46Z: a whole SF16 field on the raster is an
+    # unread copy from 0.12; it stays below the 0.25 decode knee.
+    copy = receiver(at)._packet(audio[at-4*FS:at+round(3.355*FS)], at-4*FS)
+    assert copy.placed and copy.provisional and copy.frame is None
+    assert abs(copy.stream_sample-at) < round(.001*FS) and .12 <= copy.coherence < .25
 
 
 def test_placed_packet_bounds_envelope_work(monkeypatch):

@@ -115,14 +115,14 @@ FLUSH_S = 30.0
 # witness placed at an invented peer is worse than one placed at us and known to
 # be. Until 12-10 the lookup read the gateway listings from the data root itself,
 # where nothing has ever put them, and every arm was placed for us.
-from consolelib.operator import data_root, mode_root
+from consolelib.operator import data_root, mode_root, roster_file
 _GRID = re.compile(r"[A-R]{2}[0-9]{2}([A-X]{2})?$", re.I)
 MODES = ("pactor", "vara", "ardop", "rpr")
 
 
 def roster_paths() -> list[Path]:
-    """The rosters the arms fly from, then the listings `console data refresh` caches."""
-    return [*(mode_root(mode) / "peers.json" for mode in MODES),
+    """The rosters the arms fly from, then the listings a refresh saves."""
+    return [*(roster_file(mode) for mode in MODES),
             *(data_root() / "cache" / f"winlink-{mode}-gateways.csv" for mode in ("pactor", "vara", "ardop"))]
 
 

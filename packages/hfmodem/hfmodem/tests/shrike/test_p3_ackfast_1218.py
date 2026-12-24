@@ -12,7 +12,6 @@ import pytest
 
 from hfmodem.tests.evidence import require_input
 from hfmodem.shrike import arq, onair, p3acquire, rxfront, spec
-from hfmodem.tests import evidence
 from hfmodem.tests.shrike import test_p3_eff1_1217 as eff1
 from hfmodem.tests.shrike.onair_support import _Session
 from hfmodem.tests.shrike.test_v27_arq_emission_opportunity import linked, packet

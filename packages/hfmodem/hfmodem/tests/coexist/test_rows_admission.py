@@ -99,9 +99,17 @@ def command(harness, argv, **kwargs):
         snapshot = harness.observer.capture('before-launch')
         (harness.root / 'observer-fixture.json').write_text(json.dumps(dict(
             participants=snapshot.participants, descriptors=snapshot.descriptors)))
-    child = harness.launch(argv, **kwargs)
     if sys.platform == 'linux':
+        child = harness.launch(argv, **kwargs)
         child.row_output = harness.root / f'trace-{len(harness.traced) - 1}'
+        return child
+    # Nothing reads a participant before it exits, and a full pipe would hold it
+    # short of its barrier.
+    output = harness.root / f'output-{len(harness.children)}'
+    output.mkdir()
+    with (output / 'stdout').open('wb') as out, (output / 'stderr').open('wb') as err:
+        child = harness.launch(argv, stdout=out, stderr=err, **kwargs)
+    child.row_output = output
     return child
 
 
@@ -159,7 +167,7 @@ def observe(harness, paths=()):
         except PermissionError:
             result = SimpleNamespace(returncode=1)
         if result.returncode:
-            probe = subprocess.run(['lsof', '-nP', '-o', '-a', '-p', str(os.getpid()),
+            probe = subprocess.run(['lsof', '-b', '-w', '-nP', '-o', '-a', '-p', str(os.getpid()),
                                     '-FpcfDino'], capture_output=True, text=True, timeout=5)
             if probe.returncode or probe.stderr.strip():
                 pytest.skip('sandbox blocks independent lsof observation; conductor reruns outside')
@@ -1356,6 +1364,20 @@ def test_native_spawn_admission_shrike_handle(harness, request, with_line, fake_
     assert sum(e['event'] == 'native_spawn' for e in evidence.events) == 1
     if line:
         assert line_low(line)
+
+
+@pytest.mark.noline
+def test_a_talkative_participant_still_reaches_its_barrier(harness):
+    observe(harness)
+    harness.pin('spoken')
+    child = launch(harness, '''
+        print('x' * 200000, flush=True)
+        coexist.checkpoint('spoken')
+    ''')
+    harness.reached('spoken')
+    harness.release('spoken')
+    out, _ = completed(child)
+    assert len(out) == 200001
 
 
 @pytest.mark.parametrize('with_line', LINE_CASES)

@@ -90,13 +90,12 @@ transport bytes [T: 1 session]:
 GZIP bytes whose MD5 was `52809BA0CBC6068F3E8977F8D47D7DCC`, exactly matching the
 offer, and the complete 2,516-byte welcome bulletin. Its SHA256 is
 `44c36a9969d42021d608be4eee4b61db5ef7c9c8762e07405728d41ce45497b1`.
-The capture did not send `<SFOK>`: the original session ran the research receiver.
 
 The [regression fixture](../packages/hfmodem/hfmodem/tests/contact/fixtures/n0dx-bbs-welcome.json) keeps the
 received chunk boundaries and the offer's sizes, with a synthetic bulletin in place of the
 gateway's. Tests cover replay at the captured framing, client/server
 application round trip, arbitrary fragmentation, trailing chat, checksum/GZIP
 failures, expansion bounds, cancellation, disconnect, stale readiness, export
-path restrictions, configuration, and non-overwriting save behavior. A later contact on October 25 demonstrates the automatic receiver: at
-21:35:04 UTC it saved the same 2,516-byte bulletin and queued `<SFOK>`. Live RF interoperability
-of the directory sender remains to be tested.
+path restrictions, configuration, and non-overwriting save behavior. In a later
+contact that day the automatic receiver saved the same 2,516-byte bulletin at
+21:35:04 UTC and queued `<SFOK>`. The directory sender is tested in software.

@@ -174,15 +174,3 @@ frames draw, and how many, is open.
 - Callsigns with an SSID: only N0CALL, W9SSJ and AAAA1 are exercised. Normalisation follows whatever
   `control_bursts` uses.
 - Why the responder's E1 in the 08-14 b2a tape sits on the n_p = 6 alphabet.
-
-## What must change (not touched here)
-
-- The levels design note, §"Lead state" (line 85). "Seeded at 4107106" is AAAA1's E1 only.
-  The TX session state becomes E1(caller, role, bw) plus the cost table above. The draw counts it pins
-  are right, and the start is no longer open.
-- The same document's tone paragraph (line 81) says the lead generator is unknown and a stand-in. It now
-  has a generator (finding 4), so only the L7-9 pulse remains a stand-in.
-- `tx/varahf2300_tx.py:56-114`: `PREAMBLE_SEED`, `STREAM_LEAD` and `over_preamble_bins` are AAAA1's
-  constants. They become derived from the caller's callsign, role and bandwidth.
-- `docs/protocols/vara/01-physical-layer.md` §2300: "Over 0 begins at LCG state 4107106 … does not fix the
-  starting state for other scenarios" is now fixed by the rule. The rec2 table's two states are E1 values.

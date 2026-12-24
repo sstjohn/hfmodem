@@ -7,7 +7,7 @@
 
 # The codec's WHOLE name. `core.devices.find_device` refuses an ambiguous one,
 # and `KT USB Audio` -- the rig-monitor witness tap -- contains the substring
-# this station named the receiver by until 2026-08-14.
+# `USB Audio`.
 
 
 # THE DIAL, THROUGH WHICHEVER DOOR IS OPEN, AND READ BACK. rigctld owns the CAT
@@ -284,8 +284,7 @@ _sense_channel() {
 #
 # Exit 0 live, 1 a level no arm can be read back at, 2 a codec delivering
 # nothing. core/levels.py holds the bounds, what each was measured off and the
-# wording, so a refusal names the knob that reaches THIS converter -- which is
-# the part that has been got wrong here before.
+# wording, so a refusal names the knob that reaches THIS converter.
 #
 # ONE INSTRUMENT, TWO POLICIES, exactly as the sense above has. Attended,
 # onair.sh's `gate_rx_level` refuses and the operator turns something. Unattended,

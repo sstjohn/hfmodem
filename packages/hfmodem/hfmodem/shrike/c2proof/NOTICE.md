@@ -28,5 +28,6 @@ incomplete-cap reporting, binary output, and a candidate cache with
 scalar/audit modes. `python -m hfmodem.shrike.c2proof self-test --upstream
 srandom.h` compares it with a fetched copy of the upstream header.
 
-Normal regeneration compiles `cml/cml_generate.c`. It is not linked into the
-modem runtime. The Python CLI is AGPL-3.0-only, as marked in its source.
+Wheel builds and offline regeneration compile `cml/cml_generate.c`. It is not
+linked into the modem runtime; wheels carry its output for SL6–10 as
+`shrike/assets/c2-*.table.z`. The Python CLI is AGPL-3.0-only, as marked in its source.

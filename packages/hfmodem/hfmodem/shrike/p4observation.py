@@ -10,6 +10,13 @@ WORD_HORIZON_S = 0.275
 RESPONSE_S = 0.935
 """Centre of the 0.90-0.97 s bracket after our packet's start where a peer's word
 answers it: VE3KPG answers at +0.944-0.950, N9VC reaches +0.968."""
+LONG_RESPONSE_S = 3.403
+# Stock answers start 0.925 s after a short-class packet and 3.425 s after a
+# long or chirp, as heard there. Each is read up to 45 ms later than that, the
+# round trip to a peer about 4,200 miles away, and the read falls equally far
+# ahead of our next key in both classes.
+LONG_RESPONSE_LATE_S = .067
+REQUEST_RESPONSE_LATE_S = .045
 # Peer words on the 11-14..11-17 tapes sit within 3.7 Hz of its packets' carrier.
 PEER_WORD_CFO_HZ = 10.
 

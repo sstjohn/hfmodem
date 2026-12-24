@@ -13,7 +13,7 @@ SIZES = (4140, 8280, 12420, 16560, 20700)
 
 
 @pytest.fixture
-def cold_cache(tmp_path, monkeypatch):
+def cold_cache(tmp_path, monkeypatch, no_packaged_c2):
     monkeypatch.setenv('HFMODEM_C2_CACHE', str(tmp_path))
 
     def forbidden(*args, **kwargs):
@@ -44,6 +44,7 @@ def test_cold_cache_admits_real_native_kernels_once(cold_cache, monkeypatch):
     assert result['station_ready'] is True
     assert all(kernel['available'] for kernel in result['kernels'].values())
     assert result['p4_speed_ladder'] == {
+        'packaged': dict.fromkeys(SIZES, 'missing'),
         'cached': dict.fromkeys(SIZES, False), 'cold_sizes': list(SIZES), 'max_speedlevel': 5}
     assert len(caught) == 1
     message = str(caught[0].message)
@@ -69,6 +70,7 @@ def test_cache_report_and_warning_follow_available_sizes(
     cold = [size for size in SIZES if size not in warm_sizes]
     assert result['station_ready'] is True
     assert result['p4_speed_ladder'] == {
+        'packaged': dict.fromkeys(SIZES, 'missing'),
         'cached': {size: size in warm_sizes for size in SIZES},
         'cold_sizes': cold, 'max_speedlevel': max_level}
     assert checked == list(SIZES)
@@ -77,6 +79,27 @@ def test_cache_report_and_warning_follow_available_sizes(
         assert f'tops out at SL{max_level}' in str(caught[0].message)
         assert all(str(size) in str(caught[0].message) for size in cold)
     assert not list(cold_cache.iterdir())
+
+
+def test_damaged_packaged_table_falls_back_to_the_cache_and_is_reported(
+        no_packaged_c2, tmp_path, monkeypatch):
+    p4c2generated.package(no_packaged_c2)
+    # package() leaves every table in the cache this run uses, so that is the one to fall back to.
+    with monkeypatch.context() as cold:
+        cold.setenv('HFMODEM_C2_CACHE', str(tmp_path / 'empty'))
+        assert native_capabilities.report()['p4_speed_ladder']['max_speedlevel'] == 10
+        p4c2generated._load.cache_clear()
+        whole = (no_packaged_c2 / 'c2-8280.table.z').read_bytes()
+        (no_packaged_c2 / 'c2-8280.table.z').write_bytes(whole[:-9])
+        (no_packaged_c2 / 'c2-12420.table.z').unlink()
+        assert native_capabilities.report()['p4_speed_ladder']['max_speedlevel'] == 6
+
+    with pytest.warns(UserWarning, match='set aside for the user cache: 8280 damaged') as caught:
+        ladder = native_capabilities.require_station()['p4_speed_ladder']
+    assert len(caught) == 1
+    assert ladder['max_speedlevel'] == 10
+    assert ladder['packaged'][8280].startswith('damaged') and ladder['packaged'][12420] == 'missing'
+    assert ladder['packaged'][4140] == 'yes'
 
 
 def test_report_is_quiet_and_missing_kernels_still_block(cold_cache, monkeypatch):

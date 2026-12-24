@@ -424,7 +424,7 @@ def running(tmp_path, monkeypatch, request):
     # Force wraparound during actual binary contacts instead of waiting hours.
     monkeypatch.setattr(telemetry, 'bind', lambda tx, rx: bind(tx, rx, capacity=4))
     card, rig = Card(), Keyer()
-    config = SimpleNamespace(enabled=True, host='ptc', options={}, pty=str(tmp_path / 'ptc'))
+    config = SimpleNamespace(enabled=True, host='ptc', options={}, answers_alone=True, pty=str(tmp_path / 'ptc'))
     param = getattr(request, 'param', None)
     managed = param == 'managed'
     if managed:
@@ -734,6 +734,34 @@ def test_a_refused_unproto_job_is_reported_and_the_owner_serves_on(running, monk
 
 
 @PTY
+@pytest.mark.parametrize('running', ['producer'], indirect=True)
+@pytest.mark.realtime
+def test_a_beacon_the_profile_refuses_leaves_the_owner_serving_and_the_next_beacon_keys(running):
+    from hfmodem.tests.shrike.test_ptc_unproto import BEACON, part97_permit
+    runtime, station, server = running
+    client = Client(server.endpoint)
+    try:
+        station.rig.permit = part97_permit(3_610_000)
+        for _ in range(2):
+            assert client.command('U 1').code == ptc.OK
+            assert client.exchange(BEACON).code == ptc.OK
+            assert client.command('D').code == ptc.OK
+            eventually(lambda: runtime.host.unproto_job is None and not runtime.active, timeout=20)
+            assert client.command('G').text.startswith(
+                '(31) UNPROTO NOT SENT: refused by part97: part97 placement: 3.6')
+            assert runtime.failure is None and not station.rig.edges
+        station.rig.permit = part97_permit(7_120_000)
+        assert client.command('U 1').code == ptc.OK
+        assert client.exchange(BEACON).code == ptc.OK
+        assert client.command('D').code == ptc.OK
+        eventually(lambda: len(station.audio.sent) == 2 and not runtime.active, timeout=60)
+        assert runtime.host.unproto_job is None and runtime.failure is None
+        assert station.rig.edges == [True, False] * 2       # the beacon, then the CW ID it owes
+    finally:
+        client.close()
+
+
+@PTY
 @pytest.mark.realtime
 def test_listen_mode_hands_heard_unproto_to_the_ptc_channel(running):
     from hfmodem.shrike import unproto
@@ -1035,6 +1063,60 @@ def test_a_retune_under_a_link_ends_the_contact_not_the_owner(running, capsys):
     out = capsys.readouterr().out
     assert ('PTC link with N0DX ended by a capture fault '
             '(PACTOR capture retired by a retune or scanner hold); listening again') in out
+
+
+@PTY
+@pytest.mark.parametrize('running', ['producer'], indirect=True)
+@pytest.mark.realtime
+def test_air_lost_under_a_link_keeps_the_link_and_its_flushes(running, capsys):
+    """12-19 2217Z: an input overflow lost 128 samples of air under NC3Z's P1
+    link, the grid moved back over it, and the next burst's capture flush failed
+    the session; that failure stopped the PTC owner, and VARA with the station."""
+    runtime, station, server = running
+    client = Client(server.endpoint)
+    try:
+        poll, links = a_caller_links(station, client)
+        port, card = runtime._port, station.audio
+        keyed = len(card.sent)
+        card.air_at = [(card.samples, 128)]
+        eventually(lambda: port.air_lost == 128 and len(card.sent) >= keyed + 3, timeout=30)
+        assert runtime.active and not port.closed and len(poll()) == 1
+        assert client.command('DD').code == ptc.OK
+        eventually(lambda: '(31) DISCONNECTED fm N0DX' in poll(), timeout=20)
+        station_id(station, timeout=30)
+        listening_again(runtime)
+    finally:
+        client.close()
+    out = capsys.readouterr().out
+    assert 'GRID MOVED BACK 128 samples' in out
+    assert 'SESSION FAILED' not in out and 'ended by a capture fault' not in out
+
+
+@PTY
+@pytest.mark.parametrize('running', ['producer'], indirect=True)
+@pytest.mark.realtime
+def test_a_refused_capture_flush_ends_the_contact_not_the_owner(running, monkeypatch, capsys):
+    """12-19 2217Z: the refused flush failed the session, then the PTC owner, then
+    VARA with the station; and the console said NC3Z had disconnected."""
+    runtime, station, server = running
+    client = Client(server.endpoint)
+    try:
+        poll, links = a_caller_links(station, client)
+        port = runtime._port
+        flush = port.flush_to
+        # A floor a whole burst past our carrier: no transmission of ours ends there.
+        monkeypatch.setattr(port, 'flush_to', lambda index: flush(index + 48000))
+        eventually(lambda: len(poll()) > 1, timeout=30)
+        assert links[1] == ('(31) DISCONNECTED fm N0DX: capture fault: '
+                            'PACTOR capture flush requires its completed transmission')
+        station_id(station, timeout=30)
+        listening_again(runtime)
+        assert client.command('L').code != ptc.FAIL
+    finally:
+        client.close()
+    out = capsys.readouterr().out
+    assert ('PTC link with N0DX ended by a capture fault (PACTOR capture flush '
+            'requires its completed transmission); listening again') in out
 
 
 @PTY
@@ -1726,6 +1808,73 @@ def test_binary_outgoing_peer_confirmation_and_echo_over_native_audio(running, m
     finally:
         if client is not None:
             client.close()
+
+
+@PTY
+@pytest.mark.parametrize('caller', ['console', 'host program'])
+@pytest.mark.realtime
+def test_a_level_4_call_goes_out_at_p3_and_never_offers_pactor_4(running, caller, tmp_path, capsys):
+    from hfhost.ptc import PtcClient
+    from hfmodem.bbs.frontends.ptc import PtyStream
+    from hfmodem.contact import pchat, vchat
+    from hfmodem.contact.chat_channels import Channel
+    from hfmodem.shrike import p1rx, pactor1
+    runtime, station, server = running
+    card, statuses, answers = station.audio, [], []
+    finish = card.finish_burst
+    def emitted():
+        end = finish()
+        at, samples = card.sent[-1]
+        audio = np.pad(samples, (4800, 4800))
+        if packets := p1rx.decode_p1_packets(audio):
+            statuses.append(packets[0].status)
+        elif (call := p1rx.decode_connect(audio)) is not None:
+            answer = np.trim_zeros(pactor1.control_signal(pactor1.CS_ACK_A, invert=call.inverted))
+            answers.append((at + int(np.flatnonzero(samples)[-1]) + 5041, answer))
+        return end
+    card.finish_burst = emitted
+    def source(first, count):
+        block = np.zeros(count, np.float32)
+        for at, samples in tuple(answers):
+            lo, hi = max(first, at), min(first + count, at + len(samples))
+            if hi > lo:
+                block[lo-first:hi-first] += samples[lo-at:hi-at]
+        return block
+    card.source = source
+    said = []
+    client = PtcClient(PtyStream(server.endpoint), channel=31)
+    link = pchat.PtcLink(client, 'N0CALL', max_level=runtime.max_level)
+    try:
+        link.open(idle=True)
+        if caller == 'console':
+            link._ask('#MYL 1')
+            link.mylevel = 1
+            session = pchat.chat(link, Channel('work40', 'pactor', 40, 7_105_000, None, 'pchat'),
+                                 say=said.append, mailbox=vchat.Mailbox(tmp_path))
+            session.monitor()
+            assert session.command('/call N0DX p4')
+            poll = session.tick
+        else:
+            link._ask('#MYL 4')
+            link._ask('C N0DX')
+            poll = link.poll
+        def announced():
+            assert runtime.failure is None and card.failure is None
+            poll()
+            return statuses
+        eventually(announced, timeout=30)
+        assert set(statuses) == {0x31}
+        assert not runtime.host.allows_protocol('PACTOR-4')
+        link.hang_up(abort=True)
+        eventually(lambda: not runtime.active, timeout=30)
+        assert runtime.failure is None and runtime._thread.is_alive()
+        if caller == 'console':
+            assert 'this station places PACTOR calls up to P3; calling N0DX at P3' in said
+            assert runtime.host.settings['MYLEVEL'] == '1'
+        else:
+            assert 'MYLevel 4: this station places PACTOR calls up to P3\n' in capsys.readouterr().out
+    finally:
+        client.close()
 
 
 @PTY

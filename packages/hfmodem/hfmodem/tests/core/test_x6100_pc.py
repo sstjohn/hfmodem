@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+import os
+import queue
 import subprocess
+import threading
+import time
 from contextlib import nullcontext
 from types import SimpleNamespace as NS
 
@@ -1369,3 +1373,41 @@ def test_off_waits_for_written_on_reply_only_until_on_deadline(harness):
     h.write()
     reply(h, False)
     assert h.writes == [b'+T 1\n', b'+T 0\n']
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='the helper is POSIX only')
+def test_a_helper_slow_to_read_its_pipe_is_not_lost(monkeypatch):
+    cat = pc.X6100PcCat('/fake/cat3', warning=lambda msg: None)
+    lost = []
+    cat.lost = lost.append
+    pipes = [os.pipe() for _ in range(3)]
+    stdin, stdout, stderr = pipes
+    ends = [os.fdopen(stdin[1], 'wb', 0), os.fdopen(stdout[0], 'rb', 0), os.fdopen(stderr[0], 'rb', 0)]
+    for end in ends:
+        os.set_blocking(end.fileno(), False)
+    held = 0
+    with pytest.raises(BlockingIOError):
+        while True:
+            held += os.write(stdin[1], b'\n' * 64)
+    real = pc.select.select
+
+    def ready(readers, writers, errors, timeout):
+        return real(readers, [], [], 0 if writers else timeout)[0], writers, []
+    monkeypatch.setattr(pc.select, 'select', ready)
+    cat._helper = NS(stdin=ends[0], stdout=ends[1], stderr=ends[2])
+    cat._messages = queue.Queue()
+    reader = threading.Thread(target=cat._pump, daemon=True)
+    reader.start()
+    try:
+        time.sleep(.3)
+        assert cat.failure is None and reader.is_alive() and not lost
+        while held:
+            held -= len(os.read(stdin[0], held))
+        assert os.read(stdin[0], 4096).startswith(b'{"op":"heartbeat"}\n')
+    finally:
+        cat._closed.set()
+        reader.join(5)
+        for end in ends:
+            end.close()
+        for fd in (stdin[0], stdout[1], stderr[1]):
+            os.close(fd)

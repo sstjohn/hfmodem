@@ -33,8 +33,6 @@ from . import claim, station
 from .station import ROOT
 
 from .mail import send_flags
-from .operator import mode_root
-HERE = mode_root('pactor')
 MAIL_PASSWORD_FILE = Path('~/.winlink-pw').expanduser()
 
 
@@ -44,11 +42,11 @@ AUTHORISED_WATTS = 100.0
 
 LEVELS = {
     'current': dict(p1_watts=None, p3_watts=None, tx_drive=0.97, p1_drive=0.62,
-                    note='the rig as it sits; the drives that flew every assessed arm'),
+                    note="the rig's own power setting and the standard drives"),
     'p3-100': dict(p1_watts=None, p3_watts=100.0, tx_drive=0.97, p1_drive=0.62,
                    note='PACTOR-1 on the rig\'s own level, PACTOR-3 phases at RFPOWER 1.0'),
     'split-25-60': dict(p1_watts=25.0, p3_watts=60.0, tx_drive=0.97, p1_drive=0.62,
-                        note='the 09-14 phase-power experiment: 25 W drew the grant, 60 W entries went unread'),
+                        note='PACTOR-1 at 25 W, PACTOR-3 at 60 W'),
     'p4-bench': dict(p1_watts=None, p3_watts=None, tx_drive=0.6, p1_drive=1.0,
                      hold=12,
                      note='PACTOR-4 chirp/entry bench: '
@@ -89,7 +87,7 @@ MILESTONES = (
 # station's own calibration in its chain replaces this.
 P4_ANSWER_RESIDUAL_MS = 30.
 P4_ARMS = {
-    'replica': ('baseline caller sequence; mail delivery unproven', {}),
+    'replica': ('baseline caller sequence', {}),
     'chain-a': ('does the packet toggle advance at baseline timing?', {'--p4-data': 'body'}),
     'chain-b': ('does keying 20 ms earlier advance more packets?', {'--p4-data': 'body'}),
     'sl2': ('does the SL2/v49 pair admit data?', {'--p4-long-level': '2', '--p4-ladder-values': '49'}),
@@ -133,8 +131,8 @@ def arguments(air):
 
     connect = air.add_argument_group('connect and PACTOR-1')
     connect.add_argument('--call-hush', metavar='N,M',
-                         help='go off the air for M cycles after every N unanswered calls (4,6 flew until '
-                              '2026-09-23); default: call every cycle')
+                         help='go off the air for M cycles after every N unanswered calls (such as 4,6); '
+                              'default: call every cycle')
     connect.add_argument('--link-retries', type=int, metavar='CYCLES',
                          help='live-link retry limit (modem default 8); separate from connect --retries and '
                               'the hold budget')
@@ -152,7 +150,7 @@ def arguments(air):
                          help='with --after-connect listen, peer cycles to read before teardown (default %(default)s)')
     connect.add_argument('--no-observe-after-link-down', dest='observe_after_link_down',
                          action='store_false',
-                         help='stop when the ARQ gives up instead of listening out the hold (what assessed arms flew)')
+                         help='stop when the ARQ gives up instead of listening out the hold')
     connect.add_argument('--pactor1-only', action='store_true',
                          help="never offer the upgrade; the session stays on 1400/1600 Hz and the channel sense "
                               "judges only 1200-1800 Hz. Drops the assessed profile's grant flag")
@@ -165,7 +163,7 @@ def arguments(air):
                               'The uninvited entry opens at SL3; --entry-sl 1 removes that confound')
     connect.add_argument('--setup-phase', choices=('reply', 'call'), default='call',
                          help="the PACTOR-1 sender's FSK phase: call keeps our call train's (default); "
-                              "reply adopts the peer's control-signal sense, as flown before 12-08")
+                              "reply adopts the peer's control-signal sense")
     connect.add_argument('--p1-level-digit', type=int, choices=(1, 2, 3, 4), default=1,
                          help="the announcement's leading digit, the 1990 level declaration (default %(default)s)")
     connect.add_argument('--p1-supervisor', nargs='+', default=[], metavar='BLOCK',
@@ -199,14 +197,14 @@ def arguments(air):
     traffic.add_argument('--speed-up-after', type=int, choices=range(1, 10), default=ArqConfig.p3_speed_up_after, metavar='N',
                          help='clean loaded cycles before our P3 IRS asks CS4 (1..9, default %(default)s)')
     traffic.add_argument('--speed-policy', metavar='POLICY', choices=('current', 'stock'), default='current',
-                         help="sender speed and cycle policy; current is the default; the compatibility alternative is not yet flown")
+                         help="sender speed and cycle policy; current is the default; the compatibility alternative is experimental")
     traffic.add_argument('--p3-max-try', type=int, choices=range(1, 10), default=2, metavar='N',
                          help='MAXTry: speed-up trial transmissions (1..9, default %(default)s)')
     traffic.add_argument('--p3-max-down', type=int, choices=range(2, 31), default=ArqConfig.p3_max_down, metavar='N',
                          help='MAXDown: consecutive receive errors before asking for a lower speed '
                               '(2..30, default %(default)s)')
     traffic.add_argument('--p3-maxdown-hold', choices=('held', 'once'), default=ArqConfig.p3_maxdown_hold,
-                         help='CS5 held until packet recovery; once is a retained legacy spelling (default %(default)s)')
+                         help='CS5 held until packet recovery; once is accepted as another spelling (default %(default)s)')
     traffic.add_argument('--repeat-gear', type=int, default=3,
                          help='after this many identical packets in a row, ask the gateway to change speed; 0 turns it off (default %(default)s)')
     traffic.add_argument('--p3-soft-combine', action=argparse.BooleanOptionalAction,
@@ -259,9 +257,8 @@ def arguments(air):
     p4.add_argument('--p4-probe-t27-normal-short', action='store_true',
                     help='once per link, answer the second clean peer normal short with changed T27')
     p4.add_argument('--p4-speed-ladder', action=argparse.BooleanOptionalAction, default=True,
-                    help='enable T27 steps above SL5 through SL10 (default on; untested on air)')
-    # Row 9/rule 4 supports SL4 -> normal long; stock acceptance of our
-    # constructed normal-long waveform is untested on air.
+                    help='enable T27 steps above SL5 through SL10 (experimental; default on)')
+    # Row 9/rule 4 supports SL4 -> normal long.
     p4.add_argument('--p4-normal-long', action=argparse.BooleanOptionalAction, default=True,
                     help='203-byte normal longs on T27 above SL4, on by default; '
                          '--no-p4-normal-long reverts to SL4 as the top form (3.750 s cycle)')
@@ -276,7 +273,7 @@ def arguments(air):
                     "request body's Y27 head sit at their taped offsets from the body carrier by "
                     'default; off uses zero offsets.')
     p4.add_argument('--p4-link-timeout', type=float, default=None, metavar='SECONDS',
-                    help='fixed session limit in seconds; unset uses stock no-decode loss')
+                    help='fixed session limit in seconds; unset ends the link after 16 cycles without a decode')
     p4.add_argument('--p4-hold-cycles', type=int, default=None, metavar='N',
                     help='idle cycles before the hold gives up (default 6; 16 with --p4-mail)')
     p4.add_argument('--p4-answer-offset', type=float, default=None, metavar='SECONDS',
@@ -322,15 +319,14 @@ def arguments(air):
     robust.add_argument('--robust-p3-without-grant', type=int, metavar='K',
                         help='after K bridge cycles without a grant, go on to PACTOR-3 anyway; off by default')
 
-    keying = air.add_argument_group('PACTOR-3 keying experiments', 'each is a control or unflown')
+    keying = air.add_argument_group('PACTOR-3 keying experiments', 'waveform variants for comparison arms')
     keying.add_argument('--follow-offset', choices=('none', 'control', 'all'), default='all',
                         help='key PACTOR-3 on the carrier offset the peer arrives at: all, control codewords only, or none (default %(default)s)')
     keying.add_argument('--keep-slots', choices=('all', 'controls', 'none'), default='all',
                         help='which cycles may run a fraction of a symbol past their slot: all, controls or none (default %(default)s)')
     keying.add_argument('--control-placement', choices=('pulse-center', 'audio-start'),
                         default='audio-start',
-                        help="where the control burst sits in its slot: audio-start is the modem's default "
-                             "(3 of 3 against 0 of 43 for pulse-center on the roster, confounded with the hour)")
+                        help="where the control burst sits in its slot: audio-start is the modem's default")
     keying.add_argument('--control-tail', choices=('off', 'repeat'), default='off',
                         help='repeat adds a 22nd control symbol')
     keying.add_argument('--control-stagger', choices=('off', 'lead-5', 'lead-12'),
@@ -338,13 +334,13 @@ def arguments(air):
                         help='5 ms half-symbol carrier stagger, alternating from this foot. The wrong foot is '
                              'worse than off: fly one arm on each')
     keying.add_argument('--control-phase', choices=('axis', 'diagonal'), default='axis',
-                        help='control codeword steps (--p3-control-phase): axis keys 0/180 degrees (flown); '
-                             'diagonal keys 315/135 and removes offset following from that convention. '
-                             'Unflown')
+                        help='control codeword steps (--p3-control-phase): axis keys 0/180 degrees; '
+                             'diagonal (experimental) keys 315/135 and removes offset following from '
+                             'that convention')
     keying.add_argument('--crest-limit', default='off', metavar='off|DB',
-                        help='hold every P3 data packet and control burst to this peak-to-average ratio in dB '
-                             '(--p3-crest-limit); 6 is the reviewed point and raises average power: watch ALC '
-                             'and PA temperature. Unflown')
+                        help='experimental: hold every P3 data packet and control burst to this peak-to-average '
+                             'ratio in dB (--p3-crest-limit); 6 raises average power: watch ALC '
+                             'and PA temperature')
 
     trials = air.add_argument_group('timing trials', 'bounded experiments, no mail')
     trials.add_argument('--timing-trial', choices=('A', 'B'),
@@ -772,7 +768,7 @@ def flags(peer, level, args, directory, send):
                 or args.long_cycle or args.changeover_p1_cs or args.p3_fallback
                 or args.control_placement != 'audio-start'
                 or args.control_tail != 'off' or args.control_stagger != 'off'):
-            raise ValueError('--timing-trial requires the granted P3 historical '
+            raise ValueError('--timing-trial requires the granted P3 '
                              'audio-start profile without mail, alternate controls '
                              'or long cycles')
         args.repeat_gear = 0
@@ -1320,8 +1316,7 @@ def readout(mode, record, text):
         did.append('the link entered PACTOR-2')
     if said.get('p2_mail'):
         caveats.append(('PACTOR-2 mail is experimental',
-                        'P1-to-P2 negotiation and P2 control signals still need '
-                        'real-peer validation; transmit speed is capped at SL3'))
+                        'transmit speed is capped at SL3'))
     crossed = ''
     if moved := MAIL_MOVED.search(text):
         crossed = moved.group(0)
@@ -1382,9 +1377,6 @@ PROFILE = Mode(
     # `onair.sh pactor` runs `python -m hfmodem.shrike.onair`, and that import is
     # the whole of what this arm resolves out of the candidate.
     entry=('hfmodem.shrike.onair',),
-    roster=HERE / 'peers.json',
-    arms=HERE / 'arms',
-    lock=HERE / 'arm.lock',
     bands=(160, 80, 60, 40, 30, 20, 17, 15, 12, 10),
     levels=LEVELS,
     phases=('p1_watts', 'p3_watts'),

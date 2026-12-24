@@ -7,6 +7,7 @@ import pytest
 from hfmodem.shrike import onair, p4chirp, p4breakintx, p4robusttx
 from hfmodem.shrike.p4observation import Kind
 from hfmodem.shrike.p4turn import P4Turn, State
+from hfmodem.tests.shrike.p4_declared_clock_1111 import declared_time
 from hfmodem.tests.shrike.test_p4_link_0927 import FS, Stream, Tx
 
 
@@ -36,6 +37,9 @@ def test_first_chirp_keys_admitting_slot_with_charged_misses(monkeypatch, deadli
     stream._blk = 128
     stream._callback_timing = [(0, 128, 0., 0), (128, 128, .0001, 0),
                                (256, 128, .0002, 0)]
+    # Idle rendering is budgeted by the slowest render so far; the charged costs
+    # below set it, or a busy machine would leave renders to the decision.
+    monkeypatch.setattr(onair, '_render_clock', lambda: stream.sample_now()/FS)
     stream.clamp_late = lambda at: max(0, stream.sample_now()+stream.key_notice-at)
     tx = Tx(stream)
     tx.settle = .037
@@ -83,14 +87,23 @@ def test_first_chirp_keys_admitting_slot_with_charged_misses(monkeypatch, deadli
             charge(_seconds)
             for r in records:
                 o = r.observation
-                if o.kind == Kind.WORD and not o.provisional:
+                if o.kind == Kind.WORD and (name == 'X27' or not o.provisional):
                     confirmations.append((o.stream_sample, stream.sample_now()))
-                    if late_source and abs(o.stream_sample-(anchor+(len(answers)-1)*60000+round(.930*FS))) < 480:
-                        if not tx.p4_link_host.arq._buffer_raw:
-                            tx.p4_link_host.arq.on_host_data(source)
-                            critical = True
             return records
         monkeypatch.setattr(rx, method, timed_read)
+    observe = P4Turn.observe
+
+    def taken(m, reg, **kw):
+        nonlocal critical
+        observe(m, reg, **kw)
+        o = reg.observation
+        # Behind v52 the driver keys on U27's first symbols, no whole read first.
+        if (late_source and o.kind == Kind.WORD and not tx.p4_link_host.arq._buffer_raw
+                and (name == 'X27' or not o.provisional)
+                and abs(o.stream_sample-(anchor+(len(answers)-1)*60000+round(.930*FS))) < 480):
+            tx.p4_link_host.arq.on_host_data(source)
+            critical = True
+    monkeypatch.setattr(P4Turn, 'observe', taken)
     key = tx._tx
     def emit(audio, what):
         nonlocal critical
@@ -106,8 +119,10 @@ def test_first_chirp_keys_admitting_slot_with_charged_misses(monkeypatch, deadli
         refuse(m, reason, now=now)
         critical = False
     monkeypatch.setattr(P4Turn, 'refused', deferred)
-    onair._run_p4_link(tx, stream, onair._MasterGrid(anchor, 60000, 0,
-        packet_n=36000, cs_n=12000, d_max_n=4800))
+    # The link timeout too, or a busy machine ends the run between renders.
+    with declared_time(stream.sample_now):
+        onair._run_p4_link(tx, stream, onair._MasterGrid(anchor, 60000, 0,
+            packet_n=36000, cs_n=12000, d_max_n=4800))
     chirps = [e for e in tx.p4_probe.emissions if e.get('status', 0) in range(0x60, 0x64)]
     refusals = [e for e in tx.p4_probe.link_events if e['event'] == 'Refused']
     expected = anchor+len(answers)*60000
@@ -356,17 +371,16 @@ def test_1042_w27_to_the_first_body_keys_c1_in_the_next_slot():
     assert abs(ack['at']-round(19.696*FS)) < round(.020*FS)
     assert 960780 not in [e['at'] for e in events if e['event'] == 'armed-repeat']
     keyed = [k for k in keyed_from(result, 900780) if k[0] <= end]
-    # Class B, FAILDOWN, rows 11/12:
-    # the fourth normal copy had no stock count. Re-cut its same bytes
-    # as data at c1; W27's taking-body and unchanged-word checks remain.
+    # The untaken normal gives way behind v8, the SF16 announcer (rows 3/12,
+    # rule 5), not to an unannounced long (fe488d4e9, WS8EOC-40 12-19 22:39Z).
     assert keyed == [(900780, Kind.BODY, 0), (960780, Kind.NORMAL, 1), (1020780, Kind.NORMAL, 1),
-                     (1080780, Kind.NORMAL, 1), (1140780, Kind.LONG, 0x61)]
+                     (1080780, Kind.NORMAL, 1), (1140780, Kind.SHORT, 0)]
     sent = {e['proposed_at']: e for e in result['emissions'] if 'proposed_at' in e}
     assert all(sent[at]['proposed_at'] == sent[at]['keyed_at'] for at, _, _ in keyed)
     assert sent[900780]['payload'] != sent[960780]['payload']
-    assert len({sent[at]['payload'] for at, _, _ in keyed[1:]}) == 1
-    assert [sent[at]['header'] for at, _, _ in keyed[1:]] == ['A', 'B', 'B', 'new']
-    assert sent[1140780]['level'] == 4
+    assert len({sent[at]['payload'] for at, _, _ in keyed[1:4]}) == 1
+    assert [sent[at]['header'] for at, _, _ in keyed[1:]] == ['A', 'B', 'B', 'A']
+    assert sent[1140780]['value'] == 8
     assert not [e for e in events if e['event'] == 'Refused' and 900780 <= e['at'] <= end]
     assert not [e for e in events if e['event'] == 'Decision' and e['missed_slots']
                 and 900780 <= e['scheduled_at'] <= end]

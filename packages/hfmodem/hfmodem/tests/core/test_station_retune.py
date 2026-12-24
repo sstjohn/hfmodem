@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Channel changes retire samples and decoded candidates across all owners."""
 from types import SimpleNamespace
+import time
 
 import numpy as np
 import pytest
@@ -188,6 +189,68 @@ def test_dec19_pactor_link_keeps_its_capture_across_its_own_held_qsy_retune():
     with pytest.raises(ConnectionAbortedError, match='scanner hold'):
         live._check_state()
     live.close()
+
+
+def test_dec19_pactor_qsy_under_its_own_hold_carries_its_dial_pin_and_back():
+    # 20261219T190326814639Z 19:05:10.877: following NC3Z to slot 1 under the link's own
+    # hold met the link's own dial pin, and so did the return to the calling dial.
+    from contextlib import contextmanager
+    from hfmodem.core.rig import RigError
+    from hfmodem.core.virtualrig import VirtualRig
+    from hfmodem.shrike.station_io import StationInput
+    from hfmodem.shrike.station_runtime import StationPtcRuntime
+    from hfmodem.station.link import ShrikeLink
+    from hfmodem.station.listener_chat import linked_hold
+    from hfmodem.station.tuning import tune
+    from hfmodem.tests.shrike.test_station_io import Capture
+
+    calling, slot = 14_120_000, 14_122_000
+    rig = VirtualRig(None, centre_hz=calling + 1500)
+    rig.model = 'generic'
+
+    @contextmanager
+    def lease(*_):
+        yield True
+    rig.operations, rig.hold = SimpleNamespace(lease=lease), lease
+    rig.cat = SimpleNamespace(clock=lambda: 0, freq=rig.dial, set_mode=lambda *a: True,
+        receiver_filters=lambda: (SimpleNamespace(mode='PKTUSB', passband_hz=3000), None))
+    station = SimpleNamespace(audio=Capture(), rig=rig,
+        cfg=SimpleNamespace(declared_power_w=10, rig=SimpleNamespace(power_w=10)))
+    station.arbiter = TxArbiter(station.audio, rig)
+    lane = ShrikeLink(station)
+    owner = ContactOwner(station.arbiter, 'pactor')
+    port = StationInput(lane, contact=lambda: owner.token)
+    lane.runtime = StationPtcRuntime.__new__(StationPtcRuntime)
+    lane.runtime._port = port
+    assert owner.admit()
+    port.pin_dial()
+
+    def follow(dial):
+        with linked_hold(station.arbiter, 'pactor', owner.token, authority=('chat', 0),
+                         fence=lambda: True, unkeyed=lambda: True) as held:
+            assert held
+            return tune(station, dial, deadline=time.monotonic() + 5, lane=lane)
+
+    assert follow(slot)['verified']
+    assert rig.dial() == slot and port._dial == slot and rig._dial_pins == 1
+    port._check_state()
+    assert not port.capture_retired
+    with pytest.raises(RigError, match='pinned dial'):
+        rig.tune(calling + 1500)
+
+    with rig.pin_dial():
+        with pytest.raises(RigError, match='pinned dial'):
+            follow(calling)
+        assert rig.dial() == slot and port._dial == slot and rig._dial_pins == 2
+
+    with pytest.raises(RigError, match='pinned dial'):
+        tune(station, calling, deadline=time.monotonic() + 5, lane=lane)
+
+    assert follow(calling)['verified']
+    assert rig.dial() == calling and port._dial == calling and rig._dial_pins == 1
+    owner.close()
+    port.close()
+    assert rig._dial_pins == 0
 
 
 def test_rpr_discards_old_pcm_and_does_not_relabel_old_decoder_output(monkeypatch):

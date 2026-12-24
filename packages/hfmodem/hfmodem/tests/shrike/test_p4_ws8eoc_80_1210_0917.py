@@ -80,12 +80,16 @@ def keys(probe, after=0.):
     return [e for e in probe.link_events if e['event'] == 'Keyed' and e['at'] >= after * FS]
 
 
-def test_a_standing_run_confirmed_past_its_decision_asks_in_the_next_slot(probe):
-    held, request = keys(probe, 23)[:2]
-    # The gateway's V27 is no packet, so the register is keyed again (k0055 16.72).
-    assert (round(held['at'] / FS, 2), held['word']) == (23.19, 'V27')
-    assert (request['kind'], request['status'], request['purpose']) == (Kind.BODY, 0x40, 'gateway-irs')
-    assert round(request['at'] / FS, 2) == 24.44
+def test_a_standing_run_confirmed_past_its_decision_takes_the_next_slot(probe):
+    held, idle = keys(probe, 23)[:2]
+    # The gateway's V27 is no packet, so the X27 its v5 copies kept (row 35b)
+    # is keyed again (k0055 16.72).
+    assert (round(held['at'] / FS, 2), held['word']) == (23.19, 'X27')
+    # Row 46 / W05 05:24Z (2d6917fd8): the run hands us the turn; with nothing
+    # queued it draws idle v13, not the empty request.
+    assert (idle['kind'], idle['value'], idle['header'], idle['state']) == (
+        Kind.SHORT, 13, 'A', 'ISS_LADDER')
+    assert round(idle['at'] / FS, 2) == 24.44
 
 
 def test_every_slot_is_keyed_from_the_greeting_acks_to_the_request(probe):

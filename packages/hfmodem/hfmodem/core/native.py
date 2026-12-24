@@ -362,6 +362,7 @@ def _helper(verb, config, **kwargs):
 
 def _start(argv, claim_fd, hold_fd, cleanup, streams, own_session=False, *,
            open_timeout=OPEN_TIMEOUT_S, reap_grace=None, kill_wait=None):
+    deadline = time.monotonic() + open_timeout
     with _Descriptors() as stack:
         inherited = _dup(claim_fd, stack)
         hold = _dup(hold_fd, stack)
@@ -375,7 +376,7 @@ def _start(argv, claim_fd, hold_fd, cleanup, streams, own_session=False, *,
         child = None
         try:
             started = (claim.process_started(process.pid) if open_timeout == OPEN_TIMEOUT_S else
-                       claim.process_started(process.pid, deadline=time.monotonic() + open_timeout))
+                       claim.process_started(process.pid, deadline=deadline))
             child = NativeChild(process.pid, started, process.stdin, process.stdout,
                                 process.stderr, process)
             coexist.event("native_spawn", child_pid=child.pid, child_started=started, argv=argv)
@@ -394,7 +395,7 @@ def _start(argv, claim_fd, hold_fd, cleanup, streams, own_session=False, *,
             for fd in (inherited, hold, gate_read, gate_write):
                 stack.close(fd)
         try:
-            if not select.select([error_read], [], [], open_timeout)[0]:
+            if not select.select([error_read], [], [], max(0., deadline - time.monotonic()))[0]:
                 gone = _end(child, reap_grace, kill_wait=kill_wait)
                 raise NativeSpawnError("native exec timed out" + (
                     "" if gone else "; termination unresolved"), child)
@@ -1285,15 +1286,18 @@ def _spawn_windows_owned(argv, *, claim_fd, cleanup_fd, long_lived, device, stre
 
 
 def spawn_native(argv, *, claim_fd, cleanup_fd=None, long_lived=False, device=None,
-                 own_session=False):
+                 own_session=False, timeout=None):
     """`own_session` puts a one-shot in a session of its own, out of reach of the
-    terminal's Ctrl-C; a long-lived child always has one, under its supervisor."""
+    terminal's Ctrl-C; a long-lived child always has one, under its supervisor.
+    `timeout` bounds a POSIX one-shot's admission and exec, and kills one that is late."""
     return _spawn_native(argv, claim_fd=claim_fd, cleanup_fd=cleanup_fd,
-                         long_lived=long_lived, device=device, own_session=own_session)
+                         long_lived=long_lived, device=device, own_session=own_session,
+                         timeout=timeout)
 
 
 def _spawn_native(argv, *, claim_fd, cleanup_fd=None, long_lived=False, device=None,
-                  streams=None, own_session=False):
+                  streams=None, own_session=False, timeout=None):
+    deadline = None if timeout is None else time.monotonic() + timeout
     if os.name == "nt":
         return _spawn_windows(argv, claim_fd=claim_fd, cleanup_fd=cleanup_fd,
                               long_lived=long_lived, device=device,
@@ -1309,7 +1313,8 @@ def _spawn_native(argv, *, claim_fd, cleanup_fd=None, long_lived=False, device=N
     admission = None
     try:
         if cleanup_fd is None:
-            admission = claim.inherited(claim_fd, launch=True)
+            admission = claim.inherited(claim_fd, launch=True,
+                                        **({} if deadline is None else dict(deadline=deadline)))
             hold_fd = admission.fd
         else:
             hold_fd = claim.verify_cleanup(cleanup_fd)
@@ -1317,7 +1322,9 @@ def _spawn_native(argv, *, claim_fd, cleanup_fd=None, long_lived=False, device=N
         claim_fd = claim._fd(claim_fd)
         if not long_lived:
             return _start(argv, claim_fd, hold_fd, cleanup_fd is not None,
-                          streams or (subprocess.PIPE,) * 3, own_session)
+                          streams or (subprocess.PIPE,) * 3, own_session,
+                          **({} if deadline is None else
+                             dict(open_timeout=max(0., deadline - time.monotonic()), reap_grace=0)))
         with _Descriptors() as stack:
             inherited = _dup(claim_fd, stack)
             status_read, status_write = _pipe(stack)

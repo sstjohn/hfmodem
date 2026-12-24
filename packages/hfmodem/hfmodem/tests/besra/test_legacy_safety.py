@@ -45,6 +45,7 @@ def test_use600modes_cannot_advertise_an_unimplemented_arq_ladder():
 def test_unknown_host_capability_is_declined_without_changing_classic_request(command):
     modem, host, events, samples = setup()
     try:
+        host._dispatch('BESRABURST FALSE')
         host._dispatch('ARQBW 2000MAX')
         before = dict(host._cfg)
         host._dispatch(command)

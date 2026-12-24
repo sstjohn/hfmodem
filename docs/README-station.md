@@ -19,8 +19,7 @@ below, is what starts it in a separate session, with output in `station/`
 under `HFMODEM_DATA_DIR` (default `operator-data`). A relative data directory
 resolves against the directory `attach` is called from.
 
-In a checkout that has `tools/desk`, the service also serves the desk's
-logbook face on the same port.
+The service also serves the desk's logbook face on the same port.
 
 Without `--detach`, a live station with enabled protocols immediately takes
 ownership: transmit ownership if `[station] transmit = true`, receive-only
@@ -113,10 +112,10 @@ A keying line that cannot be confirmed low at release leaves the service
 not stop, the service unkeys and exits instead.
 
 `service.ready` is true only when all requested lanes and hosts are ready.
-Station lanes cover PACTOR, VARA, ARDOP, sabir, bateleur, ALE, selcall and
-Robust Packet. Failed lanes or hosts appear in `service.failed` and leave
-readiness false. Host choices and limits are in the
-[compatibility guide](HOST-COMPATIBILITY.md).
+Station lanes cover PACTOR, VARA, ARDOP, bateleur, ALE, selcall, maritime DSC
+and Robust Packet. Sabir runs from its own host server; enabled here, it is listed as failed.
+Failed lanes or hosts appear in `service.failed` and leave readiness false. Host
+choices and limits are in the [compatibility guide](HOST-COMPATIBILITY.md).
 
 `release()` stops activity, checks host and lane termination, closes the
 radio and audio, and releases the claim last. A held keying line must be
@@ -165,6 +164,8 @@ From the checkout, with the same station file selected:
 HFMODEM_STATION=station.toml tools/onair.sh down
 ```
 
+An installed copy runs the same cleanup with `hfmodem down station.toml`.
+
 `down` asks a responding station to release and leaves its listener running.
 It never signals the station. An unresponsive station, an unidentified device
 holder or incomplete process information blocks cleanup and is reported.
@@ -184,6 +185,7 @@ claim when they finish.
 means no PTT endpoint is configured. `unreadable` names its cause, and then,
 as with `none`, only a CAT readback of the radio unkeyed completes cleanup.
 `CAT ok`, `CAT failed` or `CAT none` reports the CAT check, with `none` when
-CAT is disabled. `CLEANUP COMPLETE` appears only after the configured checks
-pass and the evidence is written. A low line followed by a failed CAT check,
-or a marker followed by a nonzero exit, is not completed cleanup.
+CAT is disabled. After a low line a CAT failure is printed as `CAT note` and does
+not stop cleanup. `CLEANUP COMPLETE` appears once the line or CAT has proved the
+radio unkeyed and the evidence is written. A marker followed by a nonzero exit is
+not completed cleanup.

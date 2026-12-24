@@ -99,18 +99,19 @@ def test_enter_caps_every_modem_and_keeps_all_lanes_live(listener):
     assert listener.enter(channel) == ()
     assert listener.station.rig.dial() == channel.calling_hz
     assert listener.commands == {'vara': ['LISTEN OFF', 'BW500'],
-                                 'pactor': ['LISTEN 0', 'MYLEVEL 1'],
+                                 'pactor': ['CONTYPE 0', 'MYLEVEL 1'],
                                  'ardop': ['LISTEN FALSE', 'ARQBW 500MAX']}
     assert set(listener.resets) == set(MODES)
     assert not listener.station.arbiter.parked
     assert set(listener.station.lanes) == set(MODES)
 
 
-def test_wide_channel_records_missing_p4_ceiling(listener):
-    warnings = listener.enter(builtin('scl20'))
-    assert listener.caps == {'vara': 'BW2300', 'pactor': None, 'ardop': '2000MAX'}
-    assert listener.commands['pactor'] == ['LISTEN 0']
-    assert len(warnings) == 1 and 'pactor' in warnings[0] and 'unchanged' in warnings[0]
+def test_a_wide_channel_lifts_the_level_a_narrow_one_set(listener):
+    listener.enter(builtin('vchat40'))
+    assert listener.commands['pactor'][-1] == 'MYLEVEL 1'
+    assert listener.enter(builtin('pchat40')) == ()
+    assert listener.commands['pactor'][-1] == 'MYLEVEL 3'
+    assert listener.caps == {'vara': 'BW2300', 'pactor': 3, 'ardop': '2000MAX'}
 
 
 @pytest.mark.parametrize('form', ['p1-unproto-200', 'vara-500-cq', '4FSK.500.100'])

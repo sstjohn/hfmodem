@@ -8,6 +8,8 @@ Coordinates are transcript readings from two recorded arms -- `onair-0912-2349`
 through the production grid and transmitter seams. No audio fixture: what these
 scenes exercise is placement, and the arms' own frame phases are the input.
 """
+from types import SimpleNamespace
+
 import pytest
 
 from hfmodem.shrike import arq, onair, spec
@@ -73,6 +75,22 @@ def test_b3_role_round_trip_answers_the_returning_stint_on_the_answer_slot(tmp_p
     carrier = tx.tx_key_up
     assert g.key_refusal(carrier, tx.tx_end - carrier) is None
     assert tx.n == 2 and not tx.refused
+
+
+def test_the_first_answer_to_a_granted_entry_is_on_the_pactor_3_slot():
+    """The callee has keyed only PACTOR-1 when the entry it granted arrives. In
+    PIII_Complete_1 the answer moves to 890.8 ms past the entry at once."""
+    g = onair._MasterGrid(32690, CYCLE, 8880, packet_n=46080,
+                          cs_n=5760, d_max_n=6240)
+    g.sending, entry = False, 700_000
+    g.note_p3_packet(entry, PACKET_N, CYCLE, swapped=False,
+                     identity=(False, 1, 0x1A, b""))
+    host = SimpleNamespace(protocol=spec.Protocol.PACTOR3, arq=SimpleNamespace(
+        role=arq.IRS, state=arq.State.CONNECTED, entry_pending=False))
+    onair._grid_reversal(g, host)
+    slot = next(n for n in range(40) if g.boundary(n) > entry + PACKET_N)
+    g.p3_reply_shift(slot)
+    assert g.boundary(slot) - entry == REPLY_N
 
 
 A5_PEER = 1_500_000

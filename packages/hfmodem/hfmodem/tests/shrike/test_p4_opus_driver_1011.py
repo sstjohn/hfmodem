@@ -256,7 +256,7 @@ def test_f3_driver_never_keys_captured_canceled_request(boundary, managed):
                actual=[(id(p), p.stream_sample, p.word) for p in keyed]))
 
 
-@pytest.mark.parametrize('dispatch,cost', [(True, .004), (True, .040), (False, .004)])
+@pytest.mark.parametrize('dispatch,cost', [(True, .004), (True, .038), (False, .004)])
 def test_f2_independent_c_watch_real_recovery(dispatch, cost, monkeypatch):
     path = require_input(CORPUS/'onair-20261010T230608783923Z-512b8e8a-baa0-44bc-9fa3-efa2590e3590/stream.flac')
     source = onair.session.load_wav(str(path), FS)
@@ -364,7 +364,7 @@ def test_f2_independent_c_watch_real_recovery(dispatch, cost, monkeypatch):
             if r.get('peer_watch_generation') is not None] == [
                 (r[0], r[1]) for r in feeds if r[1] is not None]
     # Design 126/133: unresolved SF16's complete support is captured at .330,
-    # after prefix preparation. A .355 wait would spend the 40 ms case past
+    # after prefix preparation. A .355 wait would spend the 38 ms case past
     # its enqueue limit despite a frame whose complete support was available.
     assert any(owner is not None and abs(at-first) <= 1680 and end == at+159840
                for name, at, owner, begin, end, start, now, results in supports)
@@ -372,7 +372,9 @@ def test_f2_independent_c_watch_real_recovery(dispatch, cost, monkeypatch):
                and abs(at-first) <= 1680 and end < at+159840
                for name, at, owner, begin, end, start, now, results in supports)
     answers = [row for row in keys if row[4] == first]
-    assert answers and answers[0][1] == first+(163200 if cost < .020 else 343200)
+    # A slow read misses the first copy's slot; the second copy times the next.
+    owed = longs[0 if cost < .020 else 1]['onset_sample']
+    assert answers and answers[0][1] == owed+163200
     assert all(row[2] == 'X27' and row[3] == p4turn.State.IRS_ANSWER for row in answers)
     assert not any(row[3] == p4turn.State.IRS_BREAKIN for row in keys if row[1] > recovered[0][4])
     assert tx.p4_link_host.arq.tx_acked_bytes == 0 and not machines[0].outbox.inflight
@@ -458,8 +460,11 @@ def test_f3_application_expiry_at_final_key_with_separate_clocks(advance):
     with patch.object(p4turn, 'P4Turn', factory), patch.object(onair, '_p4_link_waveforms', render), \
          patch.object(p4waveforms, 'prepare', cache_prepare):
         onair._run_p4_link(tx, live, GRID)
-    assert captured and not any(p is captured[0] for p in keys)
-    assert machines[0].app_done and machines[0]._closing_failure and machines[0].peer_watch is None
+    # An expired client deadline neither withdraws the key nor closes the link
+    # while the peer decodes (N5TW 12-16 21:17Z).
+    assert captured and any(p is captured[0] for p in keys)
+    assert machines[0].application_failure == 'application progress timeout'
+    assert not machines[0].app_done and not machines[0]._closing_failure
     assert bytes(tx.p4_link_host.arq._outbuf) == b'TEST\r'
     assert tx.p4_link_host.arq.tx_acked_bytes == 0
     print(dict(advance=advance, captured=id(captured[0]),

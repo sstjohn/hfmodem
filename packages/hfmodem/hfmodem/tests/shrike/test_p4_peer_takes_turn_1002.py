@@ -187,7 +187,7 @@ def test_synthetic_continuous_tail_yields_before_driver_capture_ends(monkeypatch
     result = replay('onair-1002-1018', stop=49*FS)
     assert any(h.get('placed') for h in result['heard'] if h.get('kind') == 'normal')
     fallback = [c for c in calls if c[2] == State.ISS_GRANT]
-    assert fallback and fallback[0][0] == 2 and fallback[0][3] == fallback[0][4] == 1
+    assert fallback and fallback[0][0] == 2 and fallback[0][3] == fallback[0][4] == 2
     grants = [e for e in result['events'] if e['event'] == 'Keyed'
               and e.get('state') == State.ISS_GRANT]
     assert len(grants) > 1
@@ -203,7 +203,8 @@ def test_1018_replay_keeps_grant_retry_budget_without_peer_tail():
     grants = [e for e in result['events'] if e['event'] == 'Keyed'
               and e.get('kind') == Kind.BODY and e.get('status') == 0x40
               and not e.get('payload') and e.get('state') == State.ISS_GRANT]
-    assert len(grants) == 4 and abs(grants[0]['at']-(1952736+CYCLE)) <= 48
+    # The request at 39.762 is answered in its own slot, as flown.
+    assert len(grants) == 4 and abs(grants[0]['at']-1952736) <= 48
     heard = [h for h in result['heard'] if h.get('kind') == Kind.NORMAL
              and h.get('placed') and h.get('onset_sample', 0) >= 1968576]
     assert not heard

@@ -46,9 +46,12 @@ DTM/DBM report SENT after ARQ; AMD and pages need a reply to prove receipt.
 
 
 def parser(family='hflink'):
-    p = argparse.ArgumentParser(prog=f'console {family}', description=__doc__)
+    p = argparse.ArgumentParser(prog=f'console {family}', description=(
+        'Run a selective-call station on one channel: calls and text pages.' if family == 'selcall' else
+        'Run an automatic ALE station: scan, sound, answer calls and exchange text.')
+        + ' Type `quit` to close it.')
     sub = p.add_subparsers(dest='action', required=True)
-    run = sub.add_parser('station', help='scan, answer and exchange native text in the foreground')
+    run = sub.add_parser('station', help='run the station in this terminal')
     run.add_argument('--config', default=os.environ.get(config.STATION_ENV, str(station.ROOT / 'station.toml')),
                      help='the station file to use')
     run.add_argument('--rig', choices=('ft891', 'ftdx10'), help="rig profile to use; default the station's")
@@ -60,7 +63,7 @@ def parser(family='hflink'):
     sounding.add_argument('--no-sound', action='store_true', help='answer calls without automatic sounding (mobile/portable or HFL)')
     run.add_argument('--address', nargs='+', metavar='ADDRESS', help='own ALE address(es), or own numeric selcall address(es) for selcall station')
     run.add_argument('--selcall', nargs='+', metavar='ADDRESS', help='also receive selcall on a single held ALE channel')
-    run.add_argument('--acknowledge', action='store_true', help='answer individual selcall acknowledgment requests; opt-in, interoperability still needs a rig test')
+    run.add_argument('--acknowledge', action='store_true', help='answer individual selcall acknowledgment requests; off by default')
     run.add_argument('--scan-rate', type=float, choices=(2.0, 5.0), default=2.0,
                      help='channels scanned per second (default %(default)s)')
     run.add_argument('--dots', type=float, default=6.0, metavar='SECONDS', help='selcall dot preamble, default 6 seconds')

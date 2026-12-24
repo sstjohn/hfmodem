@@ -239,6 +239,7 @@ def recorded_sl5_domains(backend, monkeypatch):
 
     Returns its long-engine events and each live 24-member search with its result.
     """
+    from hfmodem.shrike.p4receiver import P4Receiver
     from hfmodem.tests.shrike import test_p4_long_replay_1111 as replay
     monkeypatch.setattr(native, 'backend', backend)
     searches = {}
@@ -250,6 +251,8 @@ def recorded_sl5_domains(backend, monkeypatch):
         return result
     with monkeypatch.context() as patch:
         patch.setattr(engine.LongSearch, 'advance', spy)
+        patch.setattr(P4Receiver, '_normal_trials', lambda *a, **kw: ())  # Straight to the full domain.
+        patch.setattr(P4Receiver, '_settled', lambda *a: False)  # At all three carriers.
         results = replay.replay_tape(SL5_TAPE)
     assert all(r['passed'] for r in results)
     return results, list(searches.items())

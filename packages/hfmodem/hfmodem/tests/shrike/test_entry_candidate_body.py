@@ -77,7 +77,8 @@ def test_first_recorded_body_is_delivered_before_next_entry(tmp_path,overrun):
     assert live.pos < META["slot18_boundary"]
     session.host.tick()
     assert tx.n == 0
-    assert tx._pending_p3_cs == 0  # Next emission is the deferred CS1 ACK.
+    # Next emission is the deferred answer: this burst's grade opens SL3.
+    assert tx._pending_p3_cs == arq.CS_SPEED_UP
     # The later generic scan sees the same physical frame. Delivery and timing
     # watermark remain singular despite the two paths sharing the audio.
     delivered = session.rx._p3_delivered_at

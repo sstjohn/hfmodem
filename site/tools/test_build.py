@@ -751,7 +751,7 @@ class SiteBuild(unittest.TestCase):
         text = (build.ROOT / 'site/about/index.html').read_text()
         modes = text.split('<section id="modes"', 1)[1].split('</section>', 1)[0]
         results = text.split('<section id="results"', 1)[1].split('</section>', 1)[0]
-        self.assertIn('PACTOR-1, PACTOR-3, PACTOR-4, VARA and ARDOP are beta. Lanner’s RTTY/SITOR-B/NAVTEX modes, voice and CW are alpha. PACTOR-2 and all other modes are experimental.', modes)
+        self.assertIn('PACTOR-1, PACTOR-3, PACTOR-4, VARA and ARDOP are beta. Lanner’s RTTY/SITOR-B/NAVTEX modes, bateleur’s MIL-STD, STANAG, FSK, ALE and selcall modes, voice and CW are alpha. PACTOR-2 and all other modes are experimental.', modes)
         for mode in ('PACTOR-1','PACTOR-2','PACTOR-3','PACTOR-4','Kestrel','ARDOP','Robust Packet','RTTY','CW','Voice'):
             self.assertIn(mode, modes)
         comparison = (build.ROOT / 'docs/viz/flock-compared.html').read_text()
@@ -934,8 +934,7 @@ class SiteBuild(unittest.TestCase):
                                 and (e['kind'].startswith(speed + '.') if level is None else
                                      e.get('level') == level or e['kind'] == f'Base data L{level}')
                                 for e in events), route)
-        self.assertIn('original ARDOP rig recordings were lost', logbook)
-        self.assertIn('remote KiwiSDR recordings', logbook)
+        self.assertIn('ARDOP examples use remote KiwiSDR recordings', logbook)
         proof = json.loads((examples / 'vara-receive/manifest.json').read_text())['alignment_proof']
         self.assertEqual(proof['anchor_count'], proof['available_anchor_count'])
         self.assertEqual(proof['anchor_count'], 16)
@@ -974,7 +973,7 @@ class SiteBuild(unittest.TestCase):
                     self.assertEqual(payload['session_id'], session)
             self.assertEqual(m['sources'][0]['kind'], 'sdr witness')
             caption = (page / 'index.html').read_text()
-            self.assertIn('original rig receiver recording was lost', caption)
+            self.assertIn('is from a remote KiwiSDR', caption)
             self.assertIn('href="../logbook/#data-loss"', caption)
             if route == 'ardop-send':
                 self.assertIn('three offered messages were not fetched', caption)

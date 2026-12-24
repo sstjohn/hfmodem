@@ -3,8 +3,8 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Record and read this station's own transmission, off its own monitor.
 
-WHY THIS EXISTS. Until 2026-08-14 the only way to hear what this station put on
-the air was a KiwiSDR 103 miles off, which answers the question only for a path
+WHY THIS EXISTS. The other way to hear what this station puts on
+the air is a distant KiwiSDR, which answers the question only for a path
 that has propagation in it and never answers it at all for a band that is shut.
 The rig's speaker output now feeds a capture interface the modems do not own, and
 the rig's MONITOR puts the transmit audio on it, so the emission can be measured
@@ -19,16 +19,7 @@ sees the transmit audio in between, so all four instants come off one recording 
 
 Both matter and for the same reason. A peer answers inside its turnaround, 70 to
 130 ms for PACTOR-1, so a station still keyed a second after its audio stopped is
-transmitting across the window its answer arrives in. `shrike.onair` keyed 0.988 s
-for 0.960 s of audio; `shrike.beacon` was measured on 2026-08-14 keying 2.02 and
-2.76 s for 0.82 and 0.92 s, with a 1.12 s tail on both. Nothing reported it,
-because nothing was listening.
-
-Those four figures are the record of what was found, not a current reading. On
-2026-08-15 every transmit path moved onto a drained playback: until then the
-device's last buffers were discarded, so the audio each of them was measured
-against ended 3.42 to 12.75 ms early. The keyed spans stand; the audio spans, and
-therefore the tails, have to be taken again.
+transmitting across the window its answer arrives in.
 
     ./tools/txwitness.py record 30 out.wav      # tap for 30 s
     ./tools/txwitness.py measure out.wav        # the anatomy above
@@ -564,7 +555,7 @@ def edges(path: str) -> int:
     IN BETWEEN, THIS PRINTS TWO INSTANTS AND REFUSES THEIR DIFFERENCE. Both are
     facts about the recording — where the in-band level first reaches the body of
     this keying and where it last does, each against key-up. The difference is not
-    a fact about the transmission, and until 2026-08-25 it was printed as one.
+    a fact about the transmission.
 
     The far instant is the sound one. Across all 20 sessions of 2026-08-19/20 the
     end of the audio sits 986.5 to 990.0 ms after key-up for a 960 ms burst — 3.5

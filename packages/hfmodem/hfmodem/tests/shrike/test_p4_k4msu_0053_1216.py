@@ -185,7 +185,7 @@ def replay():
     # Class B / CUTCOUNT: replay the captured prefix through NORMAL/Z,
     # then use S1's v8/X, v59/U, SF8/c3 exchange on the corrected raster.
     # The old 129.333 SL2 restart and its fixed peer answers no longer
-    # describe our emissions. Keep the complete source/settlement oracle.
+    # describe our emissions. Keep the complete source/settlement reference.
     turn, queue, keys, message = replay_prefix()
     assert keys[BODY].purpose == 'peer-counter' and keys[BODY].payload == PREFIX
     following = keys[BODY + n(1.25)]

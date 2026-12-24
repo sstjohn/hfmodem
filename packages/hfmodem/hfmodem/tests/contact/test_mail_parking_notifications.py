@@ -411,10 +411,10 @@ def test_no_kiss_port_does_not_retry_without_a_new_beacon():
     for _ in range(20):
         d.host.now += 1
         d.tick()
-    assert sum('the host has no KISS port; enable KISS in Kestrel' in x for x in d.said) == 1
+    assert sum('the VARA host has no KISS port; for Kestrel, set kiss_port under [protocols.vara] in station.toml' in x for x in d.said) == 1
     assert not wire(d) and not notice(d)
     beacon(d)
-    assert sum('the host has no KISS port; enable KISS in Kestrel' in x for x in d.said) == 2
+    assert sum('the VARA host has no KISS port; for Kestrel, set kiss_port under [protocols.vara] in station.toml' in x for x in d.said) == 2
 
 
 def test_physical_transition_during_reservation_retains_cooldown_without_submission(monkeypatch):

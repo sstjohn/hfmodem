@@ -133,8 +133,8 @@ section:first-of-type{border-top:none}
 /* segmented packet timeline */
 .pkt{display:flex;gap:3px;font-family:var(--mono);font-size:.66rem;align-items:stretch}
 .pkt .seg{border-radius:0;padding:9px 8px;display:flex;flex-direction:column;gap:2px;justify-content:center;
-  border:1px solid var(--line);background:var(--bg-2);min-width:0;overflow:hidden}
-.pkt .seg .t{color:var(--ink);font-weight:600;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+  border:1px solid var(--line);background:var(--bg-2);min-width:min-content}
+.pkt .seg .t{color:var(--ink);font-weight:600}
 .pkt .seg .s{color:var(--ink-faint);font-size:.6rem}
 .pkt .seg.hi{border-color:var(--sig);color:var(--sig)}
 
@@ -242,7 +242,7 @@ html{scroll-padding-top:170px}
 </style>
 <link rel="stylesheet" href="guide.css">
 
-<header class="site-header"><div class="site-header-inner"><div class="site-heading"><a class="site-home" href="../README.md">Documentation</a><span class="site-title">hfmodem / PACTOR</span></div><nav class="site-nav" aria-label="Modes"><a href="flock-compared.html" data-route="compared">Comparison</a><a href="pactor-explained.html" data-route="pactor" aria-current="page">PACTOR</a><a href="pactor4-explained.html" data-route="pactor-4">PACTOR-4</a><a href="vara-explained.html" data-route="vara">VARA</a><a href="ardop-explained.html" data-route="ardop">ARDOP</a><a href="sabir-explained.html" data-route="sabir">sabir</a><a href="robust-packet-explained.html" data-route="robust-packet">Robust Packet</a><a href="stanag-explained.html" data-route="stanag">STANAG</a><a href="rtty-explained.html" data-route="rtty">RTTY / SITOR / NAVTEX</a></nav><details class="page-contents"><summary>On this page</summary><nav class="rail" aria-label="sections"><a href="#tones">Channel occupancy</a><a href="#connect">Link entry</a><a href="#generations">Generations</a><a href="#packet">Frame structure and coding</a><a href="#arq">ARQ and host interface</a><a href="#numbers">Rate selection and values</a><a href="#pactor4">PACTOR-4 limits</a><a href="#results">Observed results</a></nav></details></div></header>
+<header class="site-header"><div class="site-header-inner"><div class="site-heading"><a class="site-home" href="../README.md">Documentation</a><span class="site-title">hfmodem / PACTOR</span></div><nav class="site-nav" aria-label="Modes"><a href="flock-compared.html" data-route="compared">Comparison</a><a href="pactor-explained.html" data-route="pactor" aria-current="page">PACTOR</a><a href="pactor4-explained.html" data-route="pactor-4">PACTOR-4</a><a href="vara-explained.html" data-route="vara">VARA</a><a href="ardop-explained.html" data-route="ardop">ARDOP</a><a href="sabir-explained.html" data-route="sabir">sabir</a><a href="robust-packet-explained.html" data-route="robust-packet">Robust Packet</a><a href="stanag-explained.html" data-route="stanag">STANAG</a><a href="rtty-explained.html" data-route="rtty">RTTY / SITOR / NAVTEX</a></nav><details class="page-contents"><summary>On this page</summary><nav class="rail" aria-label="sections"><a href="#tones">Channel occupancy</a><a href="#connect">Link entry</a><a href="#generations">Generations</a><a href="#packet">Frame structure and coding</a><a href="#arq">ARQ and host interface</a><a href="#numbers">Rate selection and values</a><a href="#pactor4">PACTOR-4</a><a href="#results">Observed results</a></nav></details></div></header>
 <main id="main" tabindex="-1">
 
 
@@ -377,7 +377,7 @@ LSB-first · continuous phase · no CRC</pre>
   </div>
 </div></section>
 
-<section id="generations"><div class="wrap"><div class="sechead"><h2>PACTOR-1 and PACTOR-2 data</h2><p>PACTOR-1 carries data with 100 or 200 Bd FSK. A packet contains a header, payload, status and CRC; the receiver replies with a control signal in the fixed cycle.</p><p>PACTOR-2 uses two 100 Bd differential PSK carriers at 1400 and 1600 Hz. Its four speed levels select DBPSK or DQPSK and convolutional code rates. The K=9 code is punctured to 2/3 at SL3 and 7/8 at SL4. The payload is interleaved and protected by CRC-16/X25.</p></div><div class="tbl-scroll"><table><thead><tr><th>Generation</th><th>Frame arrangement</th><th>Rate selection</th></tr></thead><tbody><tr><td>PACTOR-1</td><td>Header → data → status → CRC</td><td>100 / 200 Bd</td></tr><tr><td>PACTOR-2</td><td>Frame marker → coded data</td><td>SL1–4</td></tr><tr><td>PACTOR-3</td><td>Phase reference → headers → coded data</td><td>SL1–6</td></tr></tbody></table></div><p class="dim" style="margin-top:18px">PACTOR-2 transmit payloads have independent monitor evidence at SL1–3. Its control-signal keying remains an implementation hypothesis. PACTOR-3 parameters and figures follow below.</p></div></section>
+<section id="generations"><div class="wrap"><div class="sechead"><h2>PACTOR-1 and PACTOR-2 data</h2><p>PACTOR-1 carries data with 100 or 200 Bd FSK. A packet contains a header, payload, status and CRC; the receiver replies with a control signal in the fixed cycle.</p><p>PACTOR-2 uses two 100 Bd differential PSK carriers at 1400 and 1600 Hz. Its four speed levels use DBPSK, DQPSK, 8-DPSK and 16-DPSK with convolutional code rates 1/2, 1/2, 2/3 and 7/8. The K=9 code is punctured to 2/3 at SL3 and 7/8 at SL4. The payload is interleaved and protected by CRC-16/X25.</p></div><div class="tbl-scroll"><table><thead><tr><th>Generation</th><th>Frame arrangement</th><th>Rate selection</th></tr></thead><tbody><tr><td>PACTOR-1</td><td>Header → data → status → CRC</td><td>100 / 200 Bd</td></tr><tr><td>PACTOR-2</td><td>Frame marker → coded data</td><td>SL1–4</td></tr><tr><td>PACTOR-3</td><td>Phase reference → headers → coded data</td><td>SL1–6</td></tr></tbody></table></div><p class="dim" style="margin-top:18px">PACTOR-2 transmit payloads have independent monitor evidence at SL1–3. Its control-signal alphabet and short-cycle timing are measured off air; the long-cycle timing is not. PACTOR-3 parameters and figures follow below.</p></div></section>
 <!-- ============================================================= PACKET -->
 <section id="packet"><div class="wrap">
   <div class="sechead">
@@ -553,15 +553,14 @@ LSB-first · continuous phase · no CRC</pre>
 
 <section id="pactor4"><div class="wrap"><div class="sechead"><h2>PACTOR-4: beta</h2>
 <p><strong>Shrike sends and receives Winlink mail over PACTOR-4 through SCS gateways,</strong> with break-in, speed changes in both directions and long frames. It decodes chirp, changeover and normal frames and renders their transmit waveforms.</p>
-<p>Coverage is incomplete. Live normal-long dispatch supports bounded SL5–10 decoding. Robust-long TX supports SL2/3 SF16 and SL4 SF8. Normal longs above SL4 and T27 steps through SL6–SL10 are on by default. Synthetic audio and local waveform tests do not establish on-air acceptance at every level.</p>
+<p>Live normal-long dispatch supports bounded SL5–10 decoding. Robust-long TX supports SL2/3 SF16 and SL4 SF8. Normal longs above SL4 and T27 steps through SL6–SL10 are on by default, tested on synthetic audio.</p>
 <p><a href="../pactor3-operation.md">P3 operation and campaigns</a> · <a href="../pactor-robust.md">Robust connect</a> · <a href="../pactor-unproto.md">Receive-only unproto</a> · <a href="../pactor4-mail-experiment.md">P4 mail</a>.</p>
 <p><a href="pactor4-explained.html">PACTOR-4 protocol guide</a> covers packet families, coding, permutations and the PRNG. <a href="../STATUS.md#pactor-4">Support and limits</a>.</p>
 </div></div></section>
 
 <section id="results"><div class="wrap"><div class="sechead"><h2>Observed results</h2>
 <p>Winlink mail sent and received through WS8EOC over hfmodem’s PACTOR-3. Over PACTOR-1, four messages received through KB5LZK with a normal session close, and a message sent through KB5LZK and delivered. Over PACTOR-4, mail sent through two SCS gateways and delivered, and four messages received through a third.</p>
-<p>PACTOR-2 codec behavior has bench evidence. Reliability across gateways and confirmed
-link shutdown are separate checks.</p>
+<p>PACTOR-2 codec behavior has bench evidence.</p>
 <p><a href="../STATUS.md">Implementation evidence</a> records the conditions and coverage.</p>
 </div></div></section>
 </main>

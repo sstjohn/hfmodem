@@ -108,7 +108,7 @@ def test_opening_x27_keys_v38_on_its_slot_at_the_flight_read_cost():
 @pytest.mark.wall_clock
 def test_opening_x27_read_spends_little_on_word_templates(monkeypatch):
     # The flight's process was fresh, so its template cache started empty.
-    # Before this fix the dev Mac spent 9 ms of a 12 ms X27 read here.
+    # Filling it inside an X27 read takes 9 ms of the read's 12 ms.
     cached = p4words._placed_templates
     cached.cache_clear()
     builds = []

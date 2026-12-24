@@ -8,6 +8,8 @@ controller, rig interface or transmit callback is involved.
 from __future__ import annotations
 
 import argparse
+import calendar
+import datetime as dt
 import json
 import sys
 
@@ -87,7 +89,7 @@ class Serial:
 
 
 class Packet:
-    def __init__(self, protocol):
+    def __init__(self, protocol, centre=None):
         from hfmodem.core.resample import FirDecimator
         self.protocol = protocol
         if protocol == 'rpr':
@@ -96,6 +98,10 @@ class Packet:
         elif protocol == 'ale':
             from hfmodem.bateleur.ale.fsk import DualReceiver as Receiver
             self.rate = 8000
+        elif protocol == 'dsc':
+            from functools import partial
+            from hfmodem.bateleur.dsc import fsk
+            Receiver, self.rate = partial(fsk.Receiver, centre or fsk.CENTRE_HZ), fsk.FS
         else:
             from hfmodem.bateleur.selcall.fsk import Receiver
             self.rate = 8000
@@ -123,6 +129,12 @@ class Packet:
                                  detail=f'for {c.to}; {c.text or c.number}',
                                  grade='tentative' if c.erasures or not c.parity_ok else 'confirmed',
                                  offset_hz=r.freq_hz)
+            elif self.protocol == 'dsc':
+                from hfmodem.bateleur.dsc.host import describe
+                c = r.call
+                yield record(r.start / self.rate, 'DSC', c.kind.upper(), station=c.frm,
+                             role='sender', detail=describe(c),
+                             grade='confirmed' if c.check_ok else 'tentative', offset_hz=r.freq_hz)
             else:
                 from hfmodem.bateleur.ale.fsk import Received
                 if isinstance(r, Received):
@@ -205,6 +217,53 @@ class Mod110:
         return self.decode(final=True)
 
 
+class TimeSignal:
+    """Each reading of the signal, then every second since the last confirmed one."""
+    HOLD_S = 600
+    DST = {'standard': 'US standard time', 'daylight': 'US daylight saving time',
+           'starts today': 'US daylight saving starts today',
+           'ends today': 'US daylight saving ends today'}
+
+    def __init__(self):
+        from hfmodem.melierax.reader import Reader
+        self.reader = Reader(FS)
+        self.heard = 0
+        self.fix = None
+        self.ticks = 0
+
+    def push(self, x):
+        self.heard += len(x)
+        for f in self.reader.push(x):
+            utc, sample = f.latest
+            said = [f'{utc:%Y-%m-%d %H:%M:%S} UTC']
+            said += [f'UT1 {f.dut1:+.1f} s'] if f.dut1 is not None else []
+            said += [self.DST[f.dst]] if f.dst else []
+            said += ['leap day this year' if calendar.isleap(utc.year) else 'no leap day this year']
+            said += ['leap second this month'] if f.leap_warning else []
+            yield record(sample / FS, 'WWV', 'TIME', station=f.station or '', role='sender',
+                         detail='; '.join(said), grade='confirmed' if f.confirmed else 'tentative')
+            if f.confirmed:
+                self.fix, self.ticks = f, 0
+        yield from self.tick()
+
+    def tick(self):
+        if self.fix is None:
+            return
+        utc, sample = self.fix.latest
+        while self.ticks < self.HOLD_S:
+            at = sample + (self.ticks + 1) * self.fix.period
+            if at > self.heard:
+                return
+            self.ticks += 1
+            now = utc + dt.timedelta(seconds=self.ticks)
+            yield record(at / FS, 'WWV', 'CLOCK', station=self.fix.station or '', role='sender',
+                         detail=f'{now:%Y-%m-%d %H:%M:%S} UTC; {self.ticks} s since the last reading',
+                         grade='confirmed')
+
+    def flush(self):
+        return []
+
+
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--protocol', required=True)
@@ -212,7 +271,7 @@ def parser():
     p.add_argument('--mode')
     p.add_argument('--framing', default='SYNC')
     p.add_argument('--bit-order', default='lsb')
-    p.add_argument('--audio-centre', type=float, default=700)
+    p.add_argument('--audio-centre', type=float)
     return p
 
 
@@ -221,13 +280,20 @@ def receiver(args):
         return Serial(args)
     if args.protocol in ('rpr', 'ale', 'selcall'):
         return Packet(args.protocol)
+    if args.protocol == 'dsc':
+        return Packet('dsc', args.audio_centre)
     if args.protocol == 'sabir':
         return Sabir()
     if args.protocol == 'mod110':
         return Mod110()
     if args.protocol == 'cw':
         from hfmodem.monitor.cw import CwReader
-        return CwReader(FS, args.audio_centre)
+        return CwReader(FS, args.audio_centre or 700)
+    if args.protocol == 'rsid':
+        from hfmodem.core.rsid_reader import RsidReader
+        return RsidReader(FS)
+    if args.protocol == 'wwv':
+        return TimeSignal()
     raise ValueError(f'No passive receiver for {args.protocol}')
 
 

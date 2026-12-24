@@ -4,12 +4,21 @@
 import numpy as np
 import pytest
 
-bench = pytest.importorskip('bench_p4_decode', reason='tools/bench_p4_decode.py is not in this tree')
 from hfmodem.shrike import p4decode, p4short
-from p4_decode_stages import Stages
 
 
-def test_instrumented_short_frontends_keep_results_and_exact_accounting():
+@pytest.fixture
+def bench(tools):
+    return pytest.importorskip('bench_p4_decode', reason='tools/bench_p4_decode.py is not in this tree')
+
+
+@pytest.fixture
+def stages(bench):
+    from p4_decode_stages import Stages
+    return Stages()
+
+
+def test_instrumented_short_frontends_keep_results_and_exact_accounting(bench, stages):
     random = np.random.default_rng(1216)
     z = random.normal(size=24000) + 1j * random.normal(size=24000)
 
@@ -18,7 +27,7 @@ def test_instrumented_short_frontends_keep_results_and_exact_accounting():
                 p4short.fading_symbols(z, first_training_start=1500, frequency_offset=1.25))
 
     expected = bench.plain(call())
-    with Stages().installed() as stages:
+    with stages.installed():
         actual, elapsed = stages.measured(bench.measured, call)
     bench.equal(bench.plain(actual), expected)
     row = stages.rows[0]
@@ -30,12 +39,12 @@ def test_instrumented_short_frontends_keep_results_and_exact_accounting():
     assert row['counts']['cfo_hypotheses'] == 6 * 61
 
 
-def test_each_turbo_iteration_is_counted_once():
+def test_each_turbo_iteration_is_counted_once(bench, stages):
     def call():
         return p4decode.turbo_decode(np.zeros(352), np.zeros(352), np.zeros(352), np.arange(352))
 
     expected = bench.plain(call())
-    with Stages().installed() as stages:
+    with stages.installed():
         actual, elapsed = stages.measured(bench.measured, call)
     bench.equal(bench.plain(actual), expected)
     row = stages.rows[0]

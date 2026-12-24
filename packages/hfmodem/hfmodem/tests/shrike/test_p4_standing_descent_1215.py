@@ -32,7 +32,7 @@ def tape():
     return probe, audio, spans
 
 
-def test_w05_full_prefix_receiver_recovery_descends_without_restarting_v13():
+def test_w05_full_prefix_receiver_recovery_keys_v13_and_offers_the_turn():
     # Rows 2/3/35b/46 / W05 05:24Z: the login-only prefix leaves an
     # empty sender; the later fixed V27s are receiver words, not new takes.
     probe, audio, spans = tape()
@@ -112,11 +112,12 @@ def test_w05_full_prefix_receiver_recovery_descends_without_restarting_v13():
     assert [(e['at'], e['word']) for e in keys if 7095093 < e['at'] < 7303863] == [
         (7139493, 'V27'), (7199483, 'V27'), (7259505, 'X27')]
     assert [(e['at'], e['kind'], e['value'], e['header']) for e in keys if e['at'] >= 7379505] == [
-        (7379505+i*n(1.25), Kind.SHORT, value, header)
-        for i, (value, header) in enumerate(((13, 'A'), (13, 'B'), (49, 'A'),
-            (49, 'B'), (53, 'A'), (53, 'B')))] + [(7739505, Kind.NORMAL, None, 'A')]
-    # Class B / rows 18/26, k0003 1488.061: empty recovery returns
-    # NORMAL on its short raster; the old chirp added an inapplicable onset.
+        (7379505+i*n(1.25), kind, value, header)
+        for i, (kind, value, header) in enumerate((
+            *((Kind.SHORT, 13, header) for header in 'ABA'),
+            *((Kind.NORMAL, None, header) for header in 'ABBB')))]
+    # An empty turn keys v13 three times unanswered (row 3, S4 76.29), then
+    # offers the turn in a normal on the short raster (row 18, k0003 1488.061).
     assert (keys[-1]['status'], keys[-1]['state'], keys[-1]['purpose']) == (0x41, 'ISS_HOLD', 'fill')
     assert all(e['payload'] == '' for e in tx.p4_probe.emissions if e['audio_start'] >= 7379505)
     assert tx.p4_link_host.arq.tx_acked_bytes == committed
@@ -124,8 +125,8 @@ def test_w05_full_prefix_receiver_recovery_descends_without_restarting_v13():
 
 
 def test_w05_receiver_recovery_after_normal_continuation_restores_the_payload_form():
-    # Row 13's normal continuation retains BODY mode; rows 3/46 require
-    # the restored sender to descend under W05 05:24Z's receiver V27s.
+    # Row 13's normal continuation retains BODY mode; the sender restored
+    # behind W05 05:24Z's receiver V27s holds nothing and offers the turn.
     # This prior-normal local state has no stock late-recovery tape.
     turn, queue, delivered = receiver()
     turn.data_kind, turn.long_level, turn.ladder = Kind.BODY, 2, ()
@@ -154,15 +155,16 @@ def test_w05_receiver_recovery_after_normal_continuation_restores_the_payload_fo
                 responds_to=keys[-1].stream_sample), now=at+n(.245))
         if turn._next is None:
             turn.silence(turn._own_slot()-turn.lead)
+            turn.decide(turn._own_slot()-turn.lead)
         keys.append(turn.keyed())
     assert heard == ['V27', 'V27', 'V27', None, None, None]
     assert [(p.stream_sample, p.kind, p.value, p.header) for p in keys] == [
-        (7379505+i*n(1.25), Kind.SHORT, value, header)
-        for i, (value, header) in enumerate(((13, 'A'), (13, 'B'), (49, 'A'),
-            (49, 'B'), (53, 'A'), (53, 'B')))] + [(7739505, Kind.NORMAL, None, 'A')]
-    # Class B / rows 18/26, k0003 1488.061: the empty turn returns
-    # a normal offer after descent, retaining this exact short-raster key.
+        (7379505+i*n(1.25), kind, value, header)
+        for i, (kind, value, header) in enumerate((
+            (Kind.SHORT, 13, 'A'), (Kind.SHORT, 13, 'B'), (Kind.SHORT, 13, 'A'),
+            (Kind.NORMAL, None, 'A')) + ((Kind.NORMAL, None, 'B'),)*3)]
+    # Rows 18/26, k0003 1488.061: the empty turn offers a normal short.
     assert (keys[-1].status, keys[-1].payload, keys[-1].purpose) == (0x41, b'', 'fill')
     assert restored == (Kind.LONG, 3)
-    assert (turn.data_kind, turn.long_level) == (Kind.CHIRP, 2)
+    assert (turn.data_kind, turn.long_level) == restored
     assert queue.tx_acked_bytes == 0 and not delivered and turn.close_context is None

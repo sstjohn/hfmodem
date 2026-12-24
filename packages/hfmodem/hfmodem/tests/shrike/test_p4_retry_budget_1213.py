@@ -27,8 +27,8 @@ def test_row34_a_peer_still_keying_keeps_the_link_up_past_the_retry_budget(kind)
     turn, _ = machine(data='chirp', ladder_values=(7,))
     turn._short(0, 0)
     turn.keyed()
-    # Class B, rows 3/18/46 and FAILDOWN: the held turn descends
-    # from A/B to an empty normal offer and then to its chirp floor.
+    # The empty turn goes from v13 to its normal offer and stays there
+    # (k0003 1488.061).
     for _ in range(60):
         at = turn.last.stream_sample + round(.925 * FS)
         emission = replace(word('V27', at).observation, kind=kind, word=None,
@@ -40,8 +40,8 @@ def test_row34_a_peer_still_keying_keeps_the_link_up_past_the_retry_budget(kind)
         repeated = turn.decide(at)
         assert repeated is not None and repeated.stream_sample == turn.last.stream_sample + round(CYCLE[turn.last.kind] * FS)
         turn.keyed()
-    assert turn.last.kind == Kind.CHIRP and turn.last.payload == b''
-    assert turn.retry_budget() == (29, 30) and turn.exhausted_hold is not None
+    assert turn.last.kind == Kind.NORMAL and turn.last.payload == b''
+    assert turn.retry_budget() == (2, 3)
 
 
 def test_row46_a_v27_run_from_the_peer_never_ends_the_link():

@@ -58,6 +58,7 @@ def probe():
 def report():
     p4c2generated = import_module('hfmodem.shrike.p4c2generated')
     kernels = probe()
+    packaged = {size: p4c2generated.packaged(size) or 'yes' for size in p4c2generated.DEFAULT_SIZES}
     cached = {size: p4c2generated.cached(size) for size in p4c2generated.DEFAULT_SIZES}
     cold = [size for size, ready in cached.items() if not ready]
     max_level = 5
@@ -67,7 +68,7 @@ def report():
         max_level += 1
     return {'station_ready': all(item['available'] for item in kernels.values()),
             'kernels': kernels, 'limits': LIMITS,
-            'p4_speed_ladder': {'cached': cached, 'cold_sizes': cold,
+            'p4_speed_ladder': {'packaged': packaged, 'cached': cached, 'cold_sizes': cold,
                                 'max_speedlevel': max_level}}
 
 
@@ -80,10 +81,16 @@ def require_station():
                            'Install the native hfmodem wheel for this Python/platform, or rebuild '
                            'with Rust MSVC and Visual C++ Build Tools/Windows SDK on Windows. ' + LIMITS)
     ladder = result['p4_speed_ladder']
+    damaged = [f'{size} {state}' for size, state in ladder['packaged'].items()
+               if state not in ('yes', 'missing')]
+    if damaged:
+        warnings.warn('Packaged C2 tables set aside for the user cache: ' + '; '.join(damaged)
+                      + '. Reinstall hfmodem to restore them', stacklevel=2)
     if ladder['cold_sizes']:
         sizes = ', '.join(map(str, ladder['cold_sizes']))
         warnings.warn(f'P4 speed ladder tops out at SL{ladder["max_speedlevel"]}: '
-                      f'cold SL6–10 C2 permutation sizes: {sizes}. Prewarm offline with '
+                      f'no SL6–10 C2 table for sizes: {sizes}. Release wheels carry them; '
+                      'a source install generates them offline, with a C compiler, by '
                       'python -m hfmodem.shrike.p4c2generated', stacklevel=2)
     return result
 

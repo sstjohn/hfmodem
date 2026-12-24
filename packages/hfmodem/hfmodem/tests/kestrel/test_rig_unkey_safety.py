@@ -226,6 +226,20 @@ def test_an_unkey_that_never_confirms_is_reported_as_stuck(rig):
     assert not r.key(True), "an unconfirmed unkey allowed another transmission"
 
 
+def test_a_forced_unkey_lowers_the_line_when_its_message_cannot_be_printed(rig):
+    r = rig()
+    assert r.key(True)
+
+    def interrupted_print(message):
+        raise RuntimeError("reentrant call")
+    r.log = interrupted_print
+    r._arm_deadman = lambda: None
+    with pytest.raises(RuntimeError, match="reentrant"):
+        r.panic("SIGINT")
+    r.log = r.logged.append
+    assert not r._keyer.high and r.retired
+
+
 def test_a_forced_unkey_wins_a_race_with_an_in_flight_key_up(rig):
     r = rig()
     line = r._keyer

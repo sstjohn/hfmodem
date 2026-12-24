@@ -17,7 +17,7 @@ PACKAGES = REPO / "packages"
 LAYERS = {
     0: {"core", "ax25", "evidence_locations"},
     1: {"brubru", "shrike", "kestrel", "besra", "sabir", "lanner", "bateleur",
-        "macagua", "merlin"},
+        "macagua", "melierax", "merlin"},
     2: {"station", "monitor"},
     3: {"contact", "winlink"},
     4: {"bbs", "postoffice", "operator", "ui", "cli", "__main__"},

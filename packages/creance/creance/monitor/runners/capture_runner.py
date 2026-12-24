@@ -33,6 +33,10 @@ FS = 48000
 DEVICE_HELP = "capture input: a name as `--list-devices` prints it, or its index"
 
 
+class _Stopped(Exception):
+    pass
+
+
 def main(argv: list[str] | None = None) -> int:
     from hfmodem.core import claim
 
@@ -63,29 +67,38 @@ def capture(argv, admission, status) -> int:
     device = find_device(args[0], "in", required=True)
 
     blocks: queue.Queue[bytes] = queue.Queue()
-    stop = threading.Event()
+    stop, streaming = threading.Event(), threading.Event()
 
     def on_block(pcm, frames, stamp, status) -> None:
         blocks.put(bytes(pcm))
 
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: stop.set())
+    def halt(*_) -> None:
+        first = not stop.is_set()
+        stop.set()
+        # A write to a reader that has stopped reading resumes after a handler
+        # that returns; only an exception gets out of it to close the card.
+        if first and streaming.is_set():
+            raise _Stopped
 
-    out = sys.stdout.buffer
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, halt)
+
+    out = sys.stdout.fileno()
     with sd.RawInputStream(device=device, channels=1, samplerate=FS,
                            dtype="int16", callback=on_block):
         with contextlib.redirect_stdout(status):
             admission.opened()
-        while not stop.is_set():
-            try:
-                pcm = blocks.get(timeout=0.2)
-            except queue.Empty:
-                continue
-            try:
-                out.write(pcm)
-                out.flush()
-            except BrokenPipeError:
-                break
+        streaming.set()
+        try:
+            while not stop.is_set():
+                try:
+                    pcm = blocks.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                while pcm:
+                    pcm = pcm[os.write(out, pcm):]
+        except (BrokenPipeError, _Stopped):
+            pass
     return 0
 
 

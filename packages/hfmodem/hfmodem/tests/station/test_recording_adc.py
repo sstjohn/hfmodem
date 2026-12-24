@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from hfmodem.core import recording
-from hfmodem.tests.station.recording_support import TIMEOUT, bounded, flush, pcm, samples
+from hfmodem.tests.station.recording_support import TIMEOUT, bounded, close_drained, flush, pcm, samples
 
 
 @pytest.fixture
@@ -25,8 +25,7 @@ def adc_child(sessions):
         receiver = recording.ChildControlReceiver(child, rd)
         controls.append((sender, rd))
         def delivered():
-            sender.close(timeout=TIMEOUT)
-            receiver.drain()
+            close_drained(sender, receiver)
             flush(child)
             return child.index['contacts']['loss']
         return delivered
@@ -71,7 +70,7 @@ def test_adc_small_loss_before_rate_fit_keeps_exact_gap_and_bounds(sessions, adc
     for offset in (0, 160, 288, 416):
         first = at + offset
         lane.push_adc(pcm(first, first + 128), NS(inputBufferAdcTime=first / lane.rate),
-                      captured_at=1000. + first / lane.rate)
+                      captured_at=1000. + first / lane.rate, overflow=offset == 160)
         flush(rec)
         assert 'measured_rate' not in lane.row
     rec.begin('loss', {'adc': at + 160})
@@ -113,14 +112,13 @@ def test_adc_jitter_and_drift_preserve_pcm_child_and_contact_bounds(sessions, pp
             adc = 100. + (first + jitter) / measured
             block = pcm(first, first + size)
             lane.push_adc(block, NS(inputBufferAdcTime=adc, currentTime=adc),
-                          captured_at=900. + adc)
+                          captured_at=900. + adc, overflow=loss and n == 320)
             expected.append(np.round(block * 32768).astype('<i2'))
             flush(parent)
         first, last = 350 * size + (64 if loss else 0), 375 * size + (64 if loss else 0)
         parent.begin('jitter', {'adc': first})
         parent.end('jitter', {'adc': last})
-        sender.close(timeout=TIMEOUT)
-        receiver.drain()
+        close_drained(sender, receiver)
         flush(child)
         bounded(parent.close)
         assert lane.position == 400 * size + (64 if loss else 0)
@@ -165,9 +163,9 @@ def test_adc_row_written_by_the_callback_does_not_break_the_index_snapshot(sessi
     callback(128, 128 / lane.rate)
     if not gate.entered.wait(TIMEOUT):
         raise TimeoutError('the drainer never copied the index')
-    # A stamp behind the fit, as a late WASAPI callback reads, makes the
-    # callback add 'uncertain' to the row the drainer is part way through.
-    callback(256, 0.)
+    # An overflow without stamps makes the callback add 'uncertain' to the
+    # row the drainer is part way through.
+    lane.push_adc(pcm(256, 384), None, overflow=True, captured_at=1001.)
     gate.release.set()
     flush(rec)
     bounded(rec.close)
@@ -192,7 +190,7 @@ def test_an_empty_push_publishes_timing_alone(sessions):
 
 
 def test_overflow_flag_the_stamps_account_for_adds_no_gap(sessions):
-    """CoreAudio flags an overflow blocks after the stall its stamps already placed."""
+    """CoreAudio flags an overflow blocks after the stall its stamps already show."""
     rec, _ = sessions('everything', attached_children=False)
     lane = rec.stream('rx', rate=48000, clock='adc')
     flagged = {1, 40, 43}
@@ -202,7 +200,7 @@ def test_overflow_flag_the_stamps_account_for_adds_no_gap(sessions):
         lane.push_adc(pcm(first, first + 128), NS(inputBufferAdcTime=adc, currentTime=adc),
                       overflow=n in flagged, captured_at=1000. + adc)
     flush(rec)
-    assert lane.gaps == [[41 * 128, 41 * 128 + 184]]
+    assert lane.gaps == [[43 * 128, 43 * 128 + 184]]
     assert 'uncertain' not in lane.row
 
 
@@ -226,3 +224,191 @@ def test_a_flagged_loss_below_the_jitter_tolerance_is_still_a_gap(sessions):
                       overflow=n == 400, captured_at=1000. + adc)
     assert lane.gaps == [[400 * 128, 400 * 128 + 8]]
     assert lane.position == 128008
+
+
+@pytest.mark.parametrize('stamps,extra', [(True, 0), (True, 64), (False, 0)])
+@pytest.mark.parametrize('overflow', [False, True])
+def test_ring_loss_is_exact_and_not_counted_again_by_adc_stamps(sessions, stamps, extra, overflow):
+    rec, _ = sessions('off', attached_children=False)
+    lane = rec.stream('rx', rate=48000, clock='card')
+    times = lambda n: NS(inputBufferAdcTime=n / lane.rate, currentTime=n / lane.rate) if stamps else None
+    lane.push_adc(pcm(0, 128), times(0), captured_at=1000.)
+    first = 384 + extra
+    lane.push_adc(pcm(first, first + 128), times(first), captured_at=1000. + first / lane.rate,
+                  missing=256, overflow=overflow)
+    flush(rec)
+    assert lane.gaps == [[128, first]]
+    assert lane.position == first + 128
+
+
+# Where N5TW's call of 2026-12-23 booked capture gaps, in delivered samples, and
+# how long each was: 101 in 79 s on an ALSA card that lost nothing.
+N5TW_GAPS = [
+    (432, 5), (864, 1), (2112, 5), (3792, 1), (6288, 1), (671808, 7), (708096, 7), (708528, 1),
+    (903264, 20), (1067952, 18), (1314000, 1), (1655952, 12), (1746432, 2), (1758096, 4),
+    (1759776, 5), (1761024, 1), (1761840, 9), (1763952, 1), (1851936, 3), (1867776, 11),
+    (1868592, 1), (1869456, 8), (1870704, 1), (1871952, 6), (1872768, 1), (1873200, 5),
+    (1876944, 1), (1877376, 5), (1930752, 1), (2002464, 15), (2002896, 1), (2014560, 7),
+    (2205552, 1), (2226816, 7), (2313552, 4), (2329824, 3), (2333136, 1), (2333568, 3),
+    (2334816, 1), (2336064, 7), (2337312, 1), (2520384, 1), (2536656, 16), (2539152, 5),
+    (2539968, 1), (2540400, 5), (2541648, 5), (2544144, 1), (2544576, 5), (2545824, 1),
+    (2547072, 5), (2548320, 1), (2549568, 9), (2639232, 5), (2648400, 6), (2649648, 1),
+    (2650080, 8), (2743488, 7), (2872752, 3), (2874000, 1), (2895264, 3), (2903616, 7),
+    (2904864, 1), (2906928, 9), (2992416, 11), (2995344, 1), (3125040, 2), (3167568, 2),
+    (3178416, 12), (3273072, 13), (3273888, 1), (3282240, 10), (3369792, 3), (3391920, 9),
+    (3394416, 1), (3396912, 5), (3397344, 1), (3401088, 5), (3488640, 3), (3509088, 5),
+    (3510336, 5), (3510768, 1), (3511584, 5), (3513264, 1), (3514512, 6), (3517008, 1),
+    (3587904, 3), (3613344, 9), (3620016, 1), (3621264, 5), (3622512, 1), (3624192, 9),
+    (3711744, 4), (3740112, 16), (3740928, 4), (3741360, 1), (3742608, 1), (3743856, 4),
+    (3748848, 5), (3749280, 1), (3750528, 9),
+]
+
+
+def cycles(gaps, end):
+    """The (first, count, stamp error) blocks behind such gaps: each 432-sample
+    cycle ends in a 16-sample block, and the stamps wander only between cycles.
+    A gap of one was a stamp that stepped back."""
+    at = error = 0
+    for boundary, width in gaps + [(end, 0)]:
+        while at < boundary:
+            n = min(432, boundary - at)
+            if n > 16:
+                yield at, n - 16, error
+            yield at + n - min(n, 16), min(n, 16), error
+            at += n
+        error = error + width if width > 1 else 0 if error > 2 else error - 3
+
+
+def push(lane, first, n, error=0., **flags):
+    adc = 100. + (first + error) / 48000
+    lane.push_adc(np.zeros(n, np.float32), NS(inputBufferAdcTime=adc, currentTime=adc),
+                  captured_at=1000. + adc, **flags)
+
+
+def test_alsa_stamp_wander_is_not_loss(sessions):
+    rec, _ = sessions('off', attached_children=False)
+    lane = rec.stream('rx', rate=48000, clock='card')
+    end = 79 * 48000
+    for first, n, error in cycles(N5TW_GAPS, end):
+        push(lane, first, n, error)
+    assert lane.gaps == [] and lane.position == end
+    assert 'uncertain' not in lane.row
+
+
+SIZES = pytest.mark.parametrize('size', [48, 128, 512, 1024])
+
+
+@SIZES
+def test_a_step_the_stamps_keep_is_one_gap_of_its_length(sessions, size):
+    rec, _ = sessions('off', attached_children=False)
+    lane = rec.stream('rx', rate=48000, clock='card')
+    dropped, at = max(size, 96), 200 * size
+    wander = np.random.default_rng(1).uniform(-4., 4., 600)
+    for n in range(600):
+        push(lane, n * size + (dropped if n >= 200 else 0), size, wander[n])
+    (first, last), = lane.gaps
+    assert abs(last - first - dropped) <= 12
+    assert at < first <= at + 960 + 2 * size
+    assert 'uncertain' not in lane.row
+
+
+@SIZES
+def test_a_step_the_stamps_take_back_is_not_loss(sessions, size):
+    rec, _ = sessions('off', attached_children=False)
+    lane = rec.stream('rx', rate=48000, clock='card')
+    for n in range(300):
+        push(lane, n * size, size, {100: 400., 200: -400.}.get(n, 0.))
+    assert lane.gaps == [] and lane.position == 300 * size
+
+
+@SIZES
+def test_stamps_that_stay_early_move_the_clock_and_lose_nothing(sessions, size):
+    rec, _ = sessions('off', attached_children=False)
+    lane = rec.stream('rx', rate=48000, clock='card')
+    for n in range(600):
+        early = -4800 if n >= 100 else 0
+        push(lane, n * size + (4000 if n >= 400 else 0), size, early)
+    (first, last), = lane.gaps
+    assert last - first == 4000 and first > 400 * size
+
+
+@SIZES
+def test_a_reported_overflow_is_placed_on_its_own_block(sessions, size):
+    rec, _ = sessions('off', attached_children=False)
+    lane = rec.stream('rx', rate=48000, clock='card')
+    for n in range(300):
+        push(lane, n * size + (20 if n >= 150 else 0), size, overflow=n == 150)
+    assert lane.gaps == [[150 * size, 150 * size + 20]]
+
+
+@SIZES
+@pytest.mark.parametrize('ppm', [-200., 200.])
+def test_slow_clock_drift_is_not_loss(sessions, size, ppm):
+    rec, _ = sessions('off', attached_children=False)
+    lane = rec.stream('rx', rate=48000, clock='card')
+    blocks = 60 * 48000 // size
+    for n in range(blocks):
+        push(lane, n * size, size, n * size * ppm / 1e6)
+    assert lane.gaps == [] and lane.position == blocks * size
+
+
+BLOCKS = pytest.mark.parametrize('sizes', [(48,), (128,), (512,), (1024,), (416, 16)])
+
+
+def stamped(lane, sizes, seconds, error):
+    """Push `seconds` of blocks, each stamped `error(first)` samples off, where
+    `first` counts delivered samples."""
+    first = n = 0
+    while first < seconds * 48000:
+        size = sizes[n % len(sizes)]
+        push(lane, first, size, error(first))
+        first, n = first + size, n + 1
+    return first
+
+
+@BLOCKS
+@pytest.mark.parametrize('apart', [240, 480, 900, 2400])
+def test_two_losses_close_together_are_both_booked(sessions, sizes, apart):
+    rec, _ = sessions('off', attached_children=False)
+    lane = rec.stream('rx', rate=48000, clock='card')
+    fed = stamped(lane, sizes, 3, lambda at: 500 * (at >= 48000) + 24000 * (at >= 48000 + apart))
+    assert lane.position - fed == pytest.approx(24500, abs=2)
+    assert lane.gaps[-1][1] - 24500 <= 48000 + apart + 2 * (960 + 2 * max(sizes))
+
+
+@BLOCKS
+def test_a_late_stamp_just_before_a_loss_hides_none_of_it(sessions, sizes):
+    rec, _ = sessions('off', attached_children=False)
+    lane = rec.stream('rx', rate=48000, clock='card')
+    late = max(sizes)
+    fed = stamped(lane, sizes, 3, lambda at: 24000 if at >= 48000 else 60 if at >= 48000 - late else 0)
+    assert lane.position - fed == pytest.approx(24000, abs=2)
+
+
+@BLOCKS
+def test_an_early_outlier_as_the_clock_moves_back_is_not_loss(sessions, sizes):
+    rec, _ = sessions('off', attached_children=False)
+    for outlier in range(48000, 48000 + 2048, 16):
+        lane = rec.stream(f'rx{outlier}', rate=48000, clock='card')
+        fed = stamped(lane, sizes, 1.5, lambda at: (-400 if at <= outlier < at + min(sizes)
+                                                    else -200 if at >= 48000 else 0))
+        assert lane.gaps == [] and lane.position == fed
+
+
+@SIZES
+@pytest.mark.parametrize('lost,step', [(500, 0.), (0, .005), (0, 1.), (0, -.005), (0, -1.)])
+def test_the_clock_still_tells_when_a_block_was_captured(sessions, size, lost, step):
+    """Past a loss, and past a host clock set forward or back under the stamps."""
+    rec, _ = sessions('off', attached_children=False)
+    lane = rec.stream('rx', rate=48000, clock='card')
+    for n in range(4 * 48000 // size):
+        at = n * size >= 2 * 48000
+        heard = (n * size + lost * at) / 48000
+        stamp = 100. + heard + step * at
+        lane.push_adc(np.zeros(size, np.float32),
+                      NS(inputBufferAdcTime=stamp, currentTime=stamp + .01),
+                      captured_at=1000. + heard + .01)
+    facts = lane.timing()
+    first = lane.position - size
+    assert (facts['monotonic_origin'] + first / facts['measured_rate']
+            == pytest.approx(1000. + heard, abs=1e-4))

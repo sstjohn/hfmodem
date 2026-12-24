@@ -39,12 +39,16 @@ from hfhost.audio import FS, SAMPLE_WIDTH, CommandSource
 from hfhost.waits import join
 
 from .activity import Detection
+from .switches import Switches
 from .transport import MAX_SAMPLES, Record
 
 RUNNERS = Path(__file__).resolve().parent / "runners"
 #: source tree holding both the modem distribution and the shared field tools
 #: the PACTOR-4 runner reads its chirp acquisition from
 MODEM_ROOT = Path(__file__).resolve().parents[4]
+#: What each runner decodes, by the names :mod:`.switches` takes.
+MODES = {"kestrel": ("vara",), "shrike": ("p1", "p2", "p3"), "besra": ("ardop",),
+         "p4": ("p4",), "lanner": ("rtty",)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +61,7 @@ class MonitorSpec:
     cwd: str                  # tree the runner resolves its inputs against
     args: tuple[str, ...] = ()
     indexed: bool = False     # runner accepts source-indexed records, not raw PCM
+    modes: tuple[str, ...] = ()   # what it decodes; none means it is never switched off
 
     def available(self) -> bool:
         return not self.unavailable()
@@ -151,7 +156,7 @@ def default_specs(base: str | Path | None = None,
                         str(root),
                         ("--deep",) if deep and name == "kestrel" else
                         ("--no-rtty-usos",) if no_rtty_usos and name == "lanner" else (),
-                        indexed=name == "shrike")
+                        indexed=name == "shrike", modes=MODES[name])
             for name in ("kestrel", "shrike", "besra", "p4", "lanner")]
 
 
@@ -225,10 +230,10 @@ class ModemMonitor:
     visible without polluting the detection stream.
 
     Audio reaches the runner through a bounded backlog and a writer thread, not
-    a direct write. Until 2026-08-14 ``feed`` wrote straight to the runner's
-    stdin: a runner that fell behind filled the pipe buffer, the blocking write
-    stopped the aggregate loop reading its source, ffmpeg's stdout backed up
-    behind it and avfoundation discarded the audio at the top of the chain.
+    a direct write. With a direct write, a runner that falls behind fills the
+    pipe buffer, the blocking write stops the aggregate loop reading its source,
+    ffmpeg's stdout backs up behind it and avfoundation discards the audio at
+    the top of the chain.
     Measured that day, the live monitor kept 74.6% of real time where the
     recorder on the same input kept 91.0%, and none of the missing 16 points
     appeared anywhere in the output — they were lost in a process that had no
@@ -247,11 +252,25 @@ class ModemMonitor:
     #: short enough that a monitor never answers "what is on this frequency now"
     #: out of a channel that has since moved on.
     BACKLOG_S = 8.0
+    #: Audio held while every mode a runner serves is off, and handed to it
+    #: first when one comes back on, so it hears a transmission already under
+    #: way: PACTOR-4's 3.3 s chirp, or a PACTOR block with its lookback. Under
+    #: the backlog, so a resume never drops its own look-back.
+    LOOKBACK_S = 6.0
 
     def __init__(self, spec: MonitorSpec, out: "queue.Queue[Detection]", *,
-                 backlog_s: float = BACKLOG_S, lossy: bool = True) -> None:
+                 backlog_s: float = BACKLOG_S, lossy: bool = True,
+                 switches: Switches | None = None) -> None:
         self.spec = spec
         self.out = out
+        self.switches = switches if spec.modes else None
+        #: whether every mode this runner serves is off, so it is fed nothing
+        self.paused = False
+        self._held: deque[tuple[int, bytes]] = deque()
+        self._held_n = 0
+        #: the modes the runner decodes from the next record on; an indexed
+        #: runner is told when they change, and it starts with all it serves
+        self._modes = frozenset(spec.modes)
         self.proc: subprocess.Popen | None = None
         self.alive = False
         #: whether a full backlog drops audio or waits for room; see :meth:`feed`
@@ -297,8 +316,29 @@ class ModemMonitor:
     def decoded_s(self) -> float | None:
         """Where on the source's clock the runner has said everything it will
         say about the audio before: its last ``{"heard": s}`` line, infinite once
-        it has exited, None while it has said neither."""
-        return self._decoded
+        it has exited, None while it has said neither or is paused."""
+        return None if self.paused else self._decoded
+
+    def _switched(self, t0: int, pcm: bytes) -> list[tuple[int, bytes]]:
+        """The frames to queue now: none while paused, the held look-back first
+        on the frame that resumes."""
+        modes = self.switches.wants(self.spec.modes)
+        self._modes = modes
+        if not modes:
+            self.paused = True
+            self._held.append((t0, pcm))
+            self._held_n += len(pcm) // SAMPLE_WIDTH
+            while self._held_n - len(self._held[0][1]) // SAMPLE_WIDTH >= self.LOOKBACK_S * FS:
+                self._held_n -= len(self._held.popleft()[1]) // SAMPLE_WIDTH
+            return []
+        if not self.paused:
+            return [(t0, pcm)]
+        frames = [*self._held, (t0, pcm)]
+        self._held.clear()
+        self._held_n = 0
+        self._decoded = None           # what it said before the pause is stale
+        self.paused = False
+        return frames
 
     def feed(self, t0: int, pcm: bytes) -> None:
         """Queue one audio frame for the runner.
@@ -320,6 +360,10 @@ class ModemMonitor:
             return
         if len(pcm) % SAMPLE_WIDTH:
             raise ValueError('partial PCM sample')
+        for frame in self._switched(t0, pcm) if self.switches else [(t0, pcm)]:
+            self._queue(*frame)
+
+    def _queue(self, t0: int, pcm: bytes) -> None:
         arrived = time.time()
         with self._cv:
             if self._source_start is None:
@@ -352,6 +396,7 @@ class ModemMonitor:
         assert self.proc is not None and self.proc.stdin is not None
         stdin = self.proc.stdin
         epoch, expected = 0, None
+        told = frozenset(self.spec.modes)      # what the runner decodes unless told
 
         def gap(t0, count, source_epoch):
             self.gaps += 1
@@ -377,6 +422,10 @@ class ModemMonitor:
             try:
                 self.queue_age_seconds = max(self.queue_age_seconds, time.time() - arrived)
                 if self.indexed:
+                    if self._modes != told:
+                        told = self._modes
+                        said = ",".join(sorted(told)).encode()
+                        Record('modes', source_epoch, t0, len(said), said).write_to(stdin)
                     if expected is None:
                         expected = self._source_start
                     for lost_epoch, start, count in dropped:

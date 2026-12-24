@@ -37,6 +37,7 @@ def test_recorded_chirp_counter_words_ignore_protocol_history():
         if at == 2208752:
             once = list(delivered)
     # Class B / rule 3, WS8EOC-80 12-17 14:14:47Z: the repeated
-    # 0x03 retains X27 after the seven distinct taking words.
-    assert words == ['X27', 'V27'] * 3 + ['X27', 'X27']
+    # 0x03 retains X27 after the seven distinct taking words. Each second
+    # clean chirp asks up (WS8EOC 12-17 05:26Z 121.612).
+    assert words == ['X27', 'T27'] * 3 + ['X27', 'X27']
     assert delivered == once

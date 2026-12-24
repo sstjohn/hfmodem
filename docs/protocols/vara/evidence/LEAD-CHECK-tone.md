@@ -62,12 +62,3 @@ residual shows the same thing: -52.0 dB with BPSK against -17.6 dB with QPSK on 
 BW2750 L7 renders at -24.8 dB whether the lead is fixed or free, so the lead is not the cause.
 TABLE-tone-bw2750-bw500 reached -54.6 dB with its P8 fit. The product's `ROWS[2750, 7]` pulse or geometry
 therefore departs from that fit. Not investigated here.
-
-## What must change (not touched here)
-
-- `tx/varahf500_tx.synth_burst(lead=)` (working tree, uncommitted) keys `Gray(Int(Rnd*4))`. It should be
-  `2 * rnd.draw(1)` per cell, still 18 draws. Its session state is E1 plus the lead_study cost table, not
-  `PREAMBLE_SEED`.
-- `tx/varatone_tx.py` docstring: "at BW2750 and BW500 only the draw count is confirmed". The lead
-  content is now confirmed cell by cell at BW2750 L5-10 and BW500 L5-6.
-- LEAD-GENERATORS.md "What remains unknown", third item: closed by this note.

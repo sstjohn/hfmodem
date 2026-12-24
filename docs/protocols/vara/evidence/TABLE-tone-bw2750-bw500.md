@@ -105,22 +105,3 @@ the 0/256 stagger was read off a per-band sampling scan. BW500 L6 decoded with 1
 wrong pulse. Row 2 showed at collapse 0.87 against <= 0.10, and the phase ramp then moved the centres to
 180 Hz spacing, which P8 fits at -54 dB. L10 decoded on the chained seed with its three new bands erased,
 and those rows were then read off six clean overs.
-
-## What must change in the product (not touched here)
-
-- `rx/tablegen.py` `BW500`/`BW2300` (lines 141ff): BW2750 needs its own record table. Records 4-8 are
-  BW2300's, and record 9 is (15908083, 8944, 4466). Its record 10 seed is predicted at 11548315.
-- `rx/tablegen.py` grid480 (`grid480`, line 880): add row 0/1 index 393 and rows 10-12 as measured literals
-  (print them with this script). Rows 2-9 as TABLE-bw2300-subband.md says.
-- `rx/tablegen.py` pilots: the one generator serves BW500 records 3-5, BW2300 records 4-8 and BW2750
-  records 4-9, given (nb, npil, ncols) per row.
-- `rx/varahf2300.py:214` ("Records 4-8 are absent") and `:233` `RECORDS`: the `SubbandRecord` proposed in
-  TABLE-bw2300-subband.md needs per-row centres (not a single f0/step law at BW500 L6's 180 Hz), a
-  stagger tuple and a pulse name. BW2750 L5-10 need keys 104-109.
-- `rx/varahf500.py:127` `SUBBANDS` and `:251` `BASE_LEVEL`: BW500 L5/L6 are the sub-band family on BW500
-  records 4/5, with 2 or 3 sub-bands, DQPSK, lead 8 and 18 or 12 pilots per sub-band. They are not DBPSK
-  and use no record-3 pilot map.
-- `tx/bw500_pulse.py`: reused unchanged at BW2750 L5/L6 and BW500 L5. The P8 and P9w taps need a
-  measured-taps module.
-- RASTER-bw500.md L6 row ("1312.5 / 1500 / 1687.5", "third reference U") is superseded by 1320/1500/1680 and
-  row 2. RASTER-bw2750.md's "coherent QPSK" reading is superseded: it is differential, as at BW2300.

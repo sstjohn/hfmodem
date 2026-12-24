@@ -166,7 +166,7 @@ So this burst is the initiator's **per-over ARQ response**, carrying session sta
 "keepalive" generators pin the value it takes when that state is idle — one point of a
 larger space, not the whole frame. `SESSION_KEEPALIVE_A/B` remain correct for the idle case
 (20/20 byte-exact across five callsigns) and are what an idle link repeats. What the varying
-field encodes — sequence, ACK/NAK, or requested speed level — is not fixed by this document.
+field encodes is the control code of §5.3.7.
 
 **One more point of that space is now fixed: `session-drained`.** In two full
 bidirectional peer-to-peer BW2300 sessions with different callsign pairs
@@ -182,24 +182,24 @@ turnaround in the session — and the peer's first DATA over following 0.029 s a
 the holder's next burst. So the turn changes hands on the holder announcing an empty
 queue, not on a request/grant pair, and the peer's late answer is the only carrier
 of "I want to send" that these recordings expose. Its encoding is in the
-**11-symbol two-tone control burst** (§4.2C), whose state symbols remain unspecified
-at BW2300: none of the three BW500 tails matches any of them.
+**11-symbol two-tone control burst**, whose symbols are generated at every
+bandwidth ([`04 §4.2C`](04-frame-block-formats.md), *Answer tails*).
 
 The two rows are singletons only across the two sessions — either alone leaves 11
 `(SEED_OFF, PREADV)` pairs standing. Read as keyed to the sender or to the peer, no
 pair is consistent across both; keyed to the **called** station, as every session
-frame here is but the two turn frames, each is unique. What they mean beyond "this
-station has nothing more queued" is not fixed by this document.
+frame here is but the two turn frames, each is unique. Its control code
+is 14, go ahead (§5.3.7).
 
 > **Implementation note.** An implementation that sends only `SESSION_KEEPALIVE_A/B`
 > tracks an idle link and nothing else. That is a stopgap covering the idle case; it
 > does not cover the control frames used during a data exchange.
 
-**One response frame is callsign-INDEPENDENT (BW2300).** Across 17 recorded sessions
-(182 responses, 36 distinct frames) a single 32-tone frame was sent **18 times to three
-different gateways** and matches no callsign-keyed generator (<9/32 against all of them).
-It is therefore pure session state, and it is the frame an idle-but-connected link
-repeats — recorded as `SESSION_RESPONSE_2300` in `kestrel/vara/vara_frames.py`.
+**One response frame is keyed to the caller, not the gateway (BW2300).** Across 17
+recorded sessions a single 32-tone frame was sent **18 times to three different
+gateways**: it is the turn-idle frame (`SESSION_TURN_IDLE`, 850/63) keyed to the
+caller, `W9SSJ`, in all of them. The recording is `SESSION_RESPONSE_2300` in
+`kestrel/vara/vara_frames.py`.
 
 At **BW2750 the picture differs**: there the most-repeated frame of each session is
 specific to that session's called callsign (four sessions, repeated 56, 17, 14 and 9
@@ -239,15 +239,13 @@ single recording is not evidence — so the cross-callsign intersection is the w
 identification. The frame is bit-identical at all ten occurrences and carries no
 variable field.
 
-**What it means is not fixed by this document.** It answered the initiator's idle frame
-and nothing else in either recording; in particular it did not answer either session's
-turn-request, so it is not established as a turn grant. The three turnarounds it does not
-account for (the first of the NS0A session, the first two of the KC9GHZ one) hold
-gateway-strength bursts on the same symbol grid that are members of neither this family
-nor the two-tone control burst of §4.2C, and occur once each. No logged session between
-stations holds this frame: a responder's transmit path over 479 s answers keepalives,
-turn-requests and overs with the two-tone control burst instead, so the frame may be
-specific to BW2300, to a gateway, or to the turn-held state.
+**It says the peer has no traffic** (control code 21, §5.3.7). It answered the initiator's
+idle frame and nothing else in either recording; in particular it did not answer either
+session's turn-request, so it is not established as a turn grant. The three turnarounds it
+does not account for (the first of the NS0A session, the first two of the KC9GHZ one) hold
+gateway-strength bursts on the same symbol grid that are members of neither this family nor
+the two-tone control burst of §4.2C, and occur once each. Sessions between two stations
+hold it too, seven times at BW500 (§5.3.5).
 
 ### 5.3.5 The session at BW500 — the same frames on the narrower alphabet
 
@@ -370,7 +368,7 @@ connect replies (18 at 2300 Hz, 25 at 500 Hz, 44 at 2750 Hz). So
 ack requests, and `session-keepalive-a` is the 32-symbol confirm at level 4.
 Codes 5–7 (`session-retry-query-answer`, `session-responder-over-answer`,
 `session-retry-query-answer-b`) acknowledge, but what they say about the level is
-open; code 46 (`session-disconnect-final`) has not been heard
+open; code 46 (`session-disconnect-final`) has been heard once, at BW500
 [`vara_frames.control_code`, `vara_frames.CODE_MEANINGS`].
 
 ## 5.4 ARQ mechanics
@@ -424,7 +422,7 @@ the sender's own next transmission.
 | Attribute                     | Value |
 |-------------------------------|-------|
 | Graceful disconnect sequence  | Host `DISCONNECT` (after `BUFFER 0`) → **one 32-symbol burst, ~1.365 s, keyed to the called callsign, and nothing answers it**. Measured 2026-08-26 between two stations: the closing station keys it immediately ahead of its own CW ident, and the only thing that follows is the peer's ident. It sits at `SEED_OFF 60`, `PREADV 125` on the family's 62-draw lattice — position 2, which no other 32-symbol member occupies |
-| ~~3-burst graceful close~~    | **Withdrawn 2026-08-26.** The earlier reading — disc-req (~0.75 s), disc-ack (~0.49 s), final (~0.75 s), ~2.2 s total — came off an early recording and no later session reproduces it. Its 0.75 s opening burst is the **turn release** (§5.6.1), which ends nothing: both sessions ran on for two further overs after it. The three-burst reading has no later corroborating recording |
+| Not a close                   | The 0.75 s **turn release** (§5.6.1) ends nothing: recorded sessions run on for further overs after it |
 | Abort / forced disconnect     | `ABORT` is defined at the host interface as an immediate dirty close; its on-air sequence is not covered here |
 
 **The B2F quit.** When a station's host sends `FQ\r` as an over of its own, the
@@ -452,13 +450,12 @@ the station's own identification is separate.
 
 ### 5.6.1 Turn release
 
-The 17-symbol / ~0.725 s MFSK burst that used to be read as a disconnect request.
-It is what a station keys to hand the channel back, and the peer answers it by
-**transmitting**. Both stations key it; it is keyed to the called callsign, from
-the same handshake-tone family as the connect bursts
-([`04 §4.2`](04-frame-block-formats.md)) at `preamble (62, 67)`, `N=15`,
-`SEED_OFF 61`, `PREADV 391` — regenerated at 17 of 17 tones between two
-stations, against 1 of 15 for the next best reading of the same burst.
+A 17-symbol / ~0.725 s MFSK burst: what a station keys to hand the channel back, and the
+peer answers it by **transmitting**. Both stations key it; it is keyed to the called
+callsign, from the same handshake-tone family as the connect bursts ([`04
+§4.2`](04-frame-block-formats.md)) at `preamble (62, 67)`, `N=15`, `SEED_OFF 61`,
+`PREADV 391` — regenerated at 17 of 17 tones between two stations, against 1 of 15 for
+the next best reading of the same burst.
 
 The data phase is one shape repeated, in both directions:
 
@@ -472,8 +469,7 @@ connect, keys its link-setup over, and hands the channel over with the step-6
 confirm, which is why the answering station speaks first.
 
 The responder keys a 17-symbol release of its own, opening on the same `(62, 67)`
-preamble and matching no frame this project holds at any alignment — recorded
-rather than fitted, and not needed to originate a session.
+preamble (`SESSION_TURN_RELEASE_RESPONDER`, 289/391).
 
 ## 5.7 Provisional facts and unfixed values
 
@@ -485,9 +481,9 @@ rather than fitted, and not needed to originate a session.
   acknowledges. That suits the strict stop-and-wait of §5.4: one
   block is ever outstanding, so "an ACK arrived" unambiguously means "my last
   block got through" — the sequence is **implicit in the alternation**, not carried
-  on the wire. **Interop consequence:** an implementation ACKs a block by emitting this
-  one fixed waveform and reads a VARA ACK by correlating against it — no field to
-  compute.
+  on the wire. It is not how a station acknowledges at BW500: that is the two-tone burst
+  of [`04 §4.2C`](04-frame-block-formats.md), keyed to the link. kestrel uses
+  these tokens only in its own peer-to-peer mode.
 - **NAK is a constant token too.** When an over fails to decode, the responder
   withholds its ACK and emits a distinct 32-symbol DBPSK
   token `01111000111101111000100010001111` — Hamming 0 across the failure
@@ -495,12 +491,9 @@ rather than fitted, and not needed to originate a session.
   carries **no sequence field**: in stop-and-wait a NAK just means "resend the outstanding
   over." So both ARQ acknowledgements are seqless constant tokens.
   (`kestrel/vara/vara_control.py` "nak".)
-- **Both of the above are BW500, and only BW500.** At BW2300 there is no DBPSK
-  control token: the acknowledgement is the two-tone index-modulated burst of
-  [`04 §4.2C`](04-frame-block-formats.md), the same waveform as the connected-ack, and
-  whether it is seqless is not established because nothing held here separates an ACK
-  from a NAK among its state symbols. See the retraction in
-  [`02 §2.5`](02-preamble-sync.md).
+- **Neither token exists at BW2300.** The acknowledgement there is the two-tone
+  burst of [`04 §4.2C`](04-frame-block-formats.md), whose frame index carries the
+  answer: 0 holds the level, 1 is the NAK. See [`02 §2.5`](02-preamble-sync.md).
 - **Memory-ARQ and max-retries** still live inside the control-burst waveform for the
   cases an error-free link never exercises (NAK, down-shift).
 - **Retransmit / down-shift path** rests on one session — a stuck `BUFFER` +

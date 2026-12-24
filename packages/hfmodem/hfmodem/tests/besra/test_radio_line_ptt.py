@@ -294,9 +294,7 @@ def test_the_backstop_still_fires_for_an_exit_that_never_reached_stop(rig, port,
 
 @TERMIOS
 def test_the_line_must_be_named(port):
-    """Falling back to the daemon would be the defect wearing the fix's name: the
-    operator asked for the line and would be told nothing while every key went
-    back over the link RF disrupts."""
+    """Falling back to the daemon would silently key over the link RF disrupts."""
     with pytest.raises(ValueError):
         Rig(1036, "/dev/no-such-cat", 38400, rigctl=sys.executable, line_ptt=True)
 

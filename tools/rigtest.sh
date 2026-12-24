@@ -7,9 +7,7 @@
 # WHY THIS EXISTS. The experiment is one command inside `onair.sh pactor`, and
 # everything around it — checking the station is really there, proving the dial
 # took, recording what happened, proving the key came back down — was being done
-# from memory each time. Memory lost a slot to a placeholder port, three
-# measurement runs to a frequency that silently did not take, and one evening to
-# a transmitter that stayed up after the audio stopped. So the sequence is here,
+# from memory each time. So the sequence is here,
 # it fails closed, and its exit trap drops the line whatever went wrong above.
 #
 # It does not invent a keying path. Keying is `onair.sh pactor`, which is the
@@ -55,11 +53,8 @@ air() {
 
 # TRANSMIT POWER, AT BOTH ENDS OF EVERY SESSION -- OUT OF THE RUN'S OWN LOG.
 #
-# No rig-session directory in this tree carried it until 2026-08-15, so no
-# silence in the archive can be read as "the gateway was absent" without that
-# qualifier: three ARDOP attempts on 2026-08-14 went out at RFPOWER 0.05 -- 5 W
-# -- and only the operator's meter knew. It is recorded at both ends because it
-# moves mid-slot, which is what happened that night, and it comes over CAT
+# A silence cannot be read as "the gateway was absent" without it. It is recorded
+# at both ends because it can move mid-slot, and it comes over CAT
 # because the witness tap cannot answer it: the monitor read rms 0.3157 at 5 W
 # and 0.3163 at 50 W the same evening, watching the modulation stage and not the
 # output.
@@ -154,10 +149,8 @@ run() {
   # The tested path. --max-cycles bounds the slot; --hold lets a gateway that
   # answers keep the link long enough for the counter to move.
   #
-  # CALL PROPERLY OR DO NOT CALL. `--retries 2` sat here from 2026-08-13, when a
-  # brief said "abort after three cycles" and a slot report complained the tool
-  # did not obey it. Enforcing it was the wrong lesson from a real problem: the
-  # problem was 61 cycles at a wall with nothing heard, and the answer to that is
+  # CALL PROPERLY OR DO NOT CALL. No `--retries 2` here: the answer to
+  # 61 cycles at a wall with nothing heard is
   # the FSM's own exemption -- a cycle where the peer is HEARD but not decoded
   # already does not count -- not a hard cap of three at every gateway alike.
   # Three cycles is under four seconds. A gateway serving somebody else, or
@@ -182,7 +175,7 @@ run() {
   say "what the session decided"
   # The lines worth reading afterwards, pulled out so they are not buried -- and
   # the power the slot ran at is one of them: a silence at 5 W and a silence at
-  # 100 W are different results, and until 2026-08-15 the report read the same.
+  # 100 W are different results.
   grep -E 'TX power|\[ack\]|counter|ACKNOWLEDG|verdict:|keyed [0-9]+ of|receiver rms|PTT lead:' \
        "$SESSION/session.log" | tee "$SESSION/verdict.txt" || true
 
@@ -208,29 +201,15 @@ ardop() {
     echo "    commit  $(git -C "$REPO" rev-parse --short HEAD)"
     echo "    TX power  in session.log, at both ends of the run"
     echo
-    echo 'The old two-halves PASS bar is SETTLED -- both halves were met against'
-    echo 'W6IDS and WM4RB on 2026-08-14 and confirmed off the captures. Do not'
-    echo 'spend a slot re-asking it. (0x51 and 0x40 in that old wording are FRAME'
-    echo 'TYPES, not session ids; 0x51 equals the KE8LVA session id by accident.)'
-    echo
     echo 'PASS, and it is readable live: THE GATEWAY CHANGES MODE after a DATANAK.'
-    echo 'On 2026-08-14 every NAK went out while the gateway was already'
-    echo 'retransmitting -- WM4RB ran a 4.41 s frame on a 6.42 s metronome and our'
-    echo 'answers keyed at frame-end +2.25 to +2.70 s, four of four, into a window'
-    echo 'that had closed at +2.01. It heard none of them, its mode and metronome'
-    echo 'never moved across ~10 transmissions, and every data frame failed.'
-    echo
-    echo 'The hold-back now waits the frame own length instead of a flat 6 s, which'
-    echo 'off the same captures moves the answer to end +0.23 to +0.55 s -- inside'
-    echo 'both gateways windows. THIS RUN IS THE FIRST TIME THAT HAS BEEN ON AIR.'
-    echo 'So: watch for a mode name that changes after a NAK, and record the mode'
+    echo 'The hold-back waits the frame own length, which puts the answer at frame'
+    echo 'end +0.23 to +0.55 s, inside the gateway window that closes near +2 s.'
+    echo 'Watch for a mode name that changes after a NAK, and record the mode'
     echo 'on every RX line either way. No mode change and no decode is a real'
     echo 'result; say so plainly rather than explaining it.'
     echo
-    echo 'A silent gateway is a silent gateway, not a regression -- and a thin'
-    echo 'sample: six connect requests in ~21 s against a minute of PACTOR cycles.'
-    echo 'Two of WM4RB four frames were late for a SECOND reason -- acquisition did'
-    echo 'not find them until ~1.8 s after they ended -- which this run does not fix.'
+    echo 'A silent gateway is a thin sample: six connect requests in ~21 s against a'
+    echo 'minute of PACTOR cycles.'
   } > "$SESSION/README.md"
   say "calling $gw on $centre, BW$bw"
   note "besra reads its dial back before it keys: a rig that does not report"
@@ -242,8 +221,7 @@ ardop() {
   say "what the session decided"
   # Every mode name, because PASS is a mode that CHANGES and a grep for one mode
   # cannot show that. `ok=` carries the CRC verdict beside it. The power the slot
-  # ran at rides along: three attempts here went out at 5 W on 2026-08-14 and the
-  # report of that silence could not say so.
+  # ran at rides along.
   grep -E 'TX power|4FSK|4PSK|8PSK|16QAM|DATANAK|DATAACK|IDFrame|ok=|verdict:|keyed [0-9]+ of' \
        "$SESSION/session.log" | tee "$SESSION/verdict.txt" || true
   say "the modes the gateway used, in order — a change here is the PASS"
@@ -258,15 +236,13 @@ vara() {
   # kestrel synthesises exactly one connect-request waveform, BW2300, whatever
   # --bw is told (SPEAKABLE, tools/kestrel_connect.py). A 2750-only gateway
   # answers that request and the session comes up as BW2300, so 2750 stations
-  # are called AT 2300 -- four of the nearest gateways are 2750-only, and this
-  # wrapper advertising a bandwidth the tool refuses cost two full preflights
-  # on 2026-08-13. BW500 is a genuinely different alphabet -- 14 carriers on a
+  # are called AT 2300. BW500 is a genuinely different alphabet -- 14 carriers on a
   # 46.9 Hz lattice against kestrel's 70 on 23.4 Hz. kestrel both reads and keys
   # it as of 2026-08-15, and a station answers the request -- but the connect
   # cannot COMPLETE: step 4 rides a wideband DATA frame and the 500 Hz byte
   # layout is unestablished, so the gateway answers and then waits out its
-  # pending timer for a caller-ID that never arrives. Still refused, now for the
-  # right reason: a station answered and left hanging is a channel spent twice.
+  # pending timer for a caller-ID that never arrives. So it is refused: a station
+  # answered and left hanging is a channel spent twice.
   # Refused here,
   # before the preflight is spent.
   case "$bw" in
@@ -283,19 +259,13 @@ vara() {
     echo "    commit  $(git -C "$REPO" rev-parse --short HEAD)"
     echo "    TX power  in session.log, at both ends of the run"
     echo
-    echo 'ONE ATTEMPT, on a channel the gate calls clear. Nothing has changed in'
-    echo 'VARA since it went 0-for-3, and what remains -- the frame that answers a'
-    echo 'turn-request -- is an analysis problem and not a rig problem. There is'
-    echo 'no PASS here to chase: record what the gateway sends and stop.'
+    echo 'ONE ATTEMPT, on a channel the gate calls clear. Record what the gateway'
+    echo 'sends in answer to a turn-request, and stop.'
   } > "$SESSION/README.md"
   say "calling $gw on $centre, BW$bw"
-  # The 8.4 s path is gone by construction: the daemon no longer keys at all
-  # (`rigctld_start none` + --line-ptt), and a quiet transport now forfeits its
-  # budget after one ask. What is not yet done is watching it key a real rig.
-  # The bench check this used to ask for was paid on 2026-08-14 at 00:20, on air,
-  # and the notice went on printing for three more runs that day. A warning that
-  # outlives its danger is one an operator learns to key past, which is the only
-  # thing that makes the next real warning cheap to ignore.
+  # The daemon does not key at all
+  # (`rigctld_start none` + --line-ptt), and a quiet transport forfeits its
+  # budget after one ask.
   note "kestrel drives the keying line itself; the daemon is out of the path."
   air vara "$gw" "$centre" "$bw" "$@" \
       2>&1 | tee "$SESSION/session.log"

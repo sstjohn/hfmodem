@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def parser():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(prog='console pactor collect', description=__doc__)
     action = p.add_mutually_exclusive_group(required=True)
     action.add_argument('--preview', action='store_true', help='rank channels without radio access')
     action.add_argument('--execute', action='store_true', help='tune and record; receive only')

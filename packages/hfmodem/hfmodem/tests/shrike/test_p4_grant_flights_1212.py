@@ -24,6 +24,7 @@ from hfmodem.shrike.p4turn import Kind, P4Turn, PeerWatch, State
 from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as flights
 from hfmodem.tests.shrike import test_p4_owed_slots_1210 as owed
+from hfmodem.tests.shrike.test_p4_close_refused_0930 import answered, granted
 from hfmodem.tests.shrike.test_p4_flights_1211 import keyed
 from hfmodem.tests.shrike.test_p4_owed_slots_1210 import BASE, FS
 
@@ -400,21 +401,20 @@ def test_k4msu_0727_our_closing_shorts_alternate_headers():
     # w0913 524.336, k0006 1626.136, S1 115.480, S2 121.480, S5b 36.920); no
     # tape repeats one. Its copies follow the robust-short rule and alternate
     # A and B (K4MSU-80 12-11 11.308, 12.558). On air all three went on A.
-    budget = P4Turn.retry_budget
-
-    def recorded_budget(machine):
-        repeats, limit = budget(machine)
-        # Class B, rows 7/34: the old twelve-copy
-        # floor is conditional history for the v37 header check, not
-        # stock exhaustion authority. FAILDOWN pins thirty separately.
-        if machine._data_packet is not None and machine._data_packet.kind == Kind.CHIRP:
-            limit = 12
-        return repeats, limit
-
-    with patch.object(P4Turn, 'retry_budget', recorded_budget):
-        probe = k4msu_0727.__wrapped__()
-    closing = [e['header'] for s, e in keyed(probe)
-               if e['kind'] == Kind.SHORT and e['value'] == 37]
+    # v37 follows only the word that takes the 0x20 body, which this tape's U27
+    # run never does, so the exchange is scripted.
+    m, _ = granted('none')
+    answered(m, 'V27')
+    m._requeue()
+    m._body(m._own_slot(), 0x20, State.ISS_CLOSE)
+    m.keyed()
+    shorts = [answered(m, 'X27')]
+    while m.state == State.ISS_CLOSE:
+        m.silence(shorts[-1].stream_sample + round(1.25 * FS) - m.lead)
+        if m.state == State.ISS_CLOSE:
+            shorts.append(m.keyed())
+    assert {p.value for p in shorts} == {37}
+    closing = [p.header for p in shorts]
     assert closing == ['A', 'B', 'A']
 
 
@@ -537,14 +537,14 @@ def test_k4msu_1252_a_plain_word_to_our_last_long_draws_fill_offering_the_turn()
     assert [(e['level'], e['status'], bytes.fromhex(e['payload'])) for _, e in final] == [
         (4, 0x42, tail), (4, 0x42, tail), (3, 0x42, tail)]
     after = [(s, e) for s, e in keyed(probe) if s > 199]
-    assert [s for s, _ in after] == pytest.approx([201.832 + 3.75*k for k in range(8)], abs=.002)
-    assert [e['level'] for _, e in after] == [3, 4, 4, 3, 2, None, None, None]
-    assert [e['status'] for _, e in after] == [0x43] + [0x40]*7
-    assert [e['kind'] for _, e in after] == [Kind.LONG]*5 + [Kind.CHIRP]*3
     assert all(not bytes.fromhex(e.get('payload') or '') for _, e in after)
-    assert after[0][1]['status'] & 3 == ((final[-1][1]['status'] + 1) & 3)
-    # The late V rejects the empty SL4 trial at c0; the following Z27s
-    # retain c0 through SL2 and chirp. No source or counter is credited.
+    assert [(e['kind'], e['level'], e['status']) for _, e in after[:3]] == [
+        (Kind.LONG, 3, 0x43), (Kind.LONG, 4, 0x40), (Kind.LONG, 4, 0x40)]
+    # A refused empty trial goes back to the offering short at its counter
+    # and stays there, as stock's drained turns do (k0003 1488.061).
+    assert [s for s, _ in after[3:]] == pytest.approx(
+        [213.082 + 1.25*k for k in range(len(after)-3)], abs=.002)
+    assert {(e['kind'], e['status']) for _, e in after[3:]} == {(Kind.NORMAL, 0x40)}
     assert any(e['event'] == 'IssAck' and e['word'] == 'V27'
                and e['at']/FS == pytest.approx(212.754, abs=.003)
                and e['verdict'] == 'refused' for e in probe.link_events)
@@ -560,9 +560,9 @@ def test_k4msu_1252_a_second_t27_to_a_long_draws_the_same_bytes_again():
     again = [e['responds_to'] for e in probe.link_events if e['event'] == 'IssAck'
              and e['word'] == e['heard'] == 'T27' and e['responds_to'] in at]
     assert again
-    for answered in again:
-        before = next(e for e in longs if e['at'] == answered)
-        after = next(e for e in longs if e['at'] > answered)
+    for sent_at in again:
+        before = next(e for e in longs if e['at'] == sent_at)
+        after = next(e for e in longs if e['at'] > sent_at)
         assert (after['status'], after['payload']) == (before['status'], before['payload'])
 
 

@@ -58,6 +58,8 @@ def test_only_replay_swaps_and_proof_sources_declared_in_package_data():
     root = Path(__file__).resolve().parents[3]
     config = tomllib.loads((root/'pyproject.toml').read_text())
     data = config['tool']['setuptools']['package-data']
+    held_back = config['tool']['setuptools']['exclude-package-data']['hfmodem.shrike']
+    assert set(held_back) == {f'assets/c2-{n}.swaps.z' for n in (4140, 8280, 12420, 16560, 20700)}
     assert data['hfmodem.shrike'] == ['assets/c2-*.swaps.z']
     assert set(data['hfmodem.shrike.c2proof']) == {
         'cml/cml_generate.c', 'cml/COPYING.LESSER', 'NOTICE.md'}

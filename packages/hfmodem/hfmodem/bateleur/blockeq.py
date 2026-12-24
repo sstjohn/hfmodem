@@ -17,7 +17,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import phy
-from .patheq import _PULSE_HZ, _REACH, _TRACK, PathEqualizer, _pulse, find_paths
+from .patheq import _PULSE_HZ, _REACH, _TRACK, PathEqualizer, _pulse, _Shaped, find_paths
 from .spec import KNOWN_POINTS, SPS
 
 #: How far off the frequency loop may go, all told (C.6.3 and C.6.4 ask for
@@ -47,12 +47,18 @@ class BlockEqualizer(PathEqualizer):
     bt_kp, bt_ki = 0.3, 0.02
     passes, dd_every, dd_span = 2, 64, 48
     var_window, var_gain = 32, 2.0
+    shape_reach, shape_var, shape_decay = 10, 0.1, 5.0
+    shape_gain, shape_memory, shape_every = 0.5, 32, 2
 
-    def __init__(self):
+    def __init__(self, *, learn_filter: bool = False):
+        self.learn_filter = learn_filter
         super().__init__(full=1.0, pulse_half=160, span=128, n_pre=8, n_post=16, every=8)
 
     def _setup(self, buf, base, plan, n) -> None:
         super()._setup(buf, base, plan, n)
+        self._nominal, self._taps = self._pulse, None
+        if self.learn_filter:
+            self._fit_shape(buf, base, plan)
         #: Each known run's gains, by the run's first symbol: (the symbol
         #: time they belong to, the gains).
         self._anch: dict[int, tuple[float, np.ndarray]] = {}
@@ -63,6 +69,98 @@ class BlockEqualizer(PathEqualizer):
         self._pending_measure = None
         self._om_rate = 0.0                     # rad/sample per sample
         self._left: int | None = None           # the known run behind the data
+
+    def _fit_shape(self, buf, base, plan) -> None:
+        """The far end's shaping and both radios' filters, as one fixed filter
+        after the nominal pulse, first from the known symbols ahead of the data."""
+        lags = np.arange(-self.shape_reach, self.shape_reach + 1)
+        self._prior = np.diag(1 / (self.shape_var * np.exp(-np.abs(lags) / self.shape_decay)))
+        self._delta = (lags == 0).astype(np.complex128)
+        self._shape_R = np.zeros((lags.size, lags.size), dtype=np.complex128)
+        self._shape_p = np.zeros(lags.size, dtype=np.complex128)
+        self._shape_age = 0
+        known = plan.kind[:len(plan)] == phy.KNOWN
+        r1 = min(known.size if known.all() else int(np.argmin(known)), _LONG_RUN)
+        edge = self.span // SPS // 2
+        n = self.s0 + np.arange(SPS * edge, SPS * (r1 - edge))
+        if r1 < 3 * edge or n[0] < base or n[-1] >= base + buf.size:
+            return
+        obs = buf[n - base] * self._derot(n)
+        gains = np.repeat(self._a[:, None], n.size, axis=1)
+        X = self._shape_columns(n, gains, _PTS[plan.value[:r1]], 0)
+        plain = obs - X @ self._delta
+        turn, rel = 0.0, n - self.s0
+        for _ in range(3):
+            y = obs * np.exp(-1j * turn * rel)
+            taps, error = self._solve_shape(X, y)
+            z = np.add.reduceat(y * (y - error).conj(), np.arange(0, rel.size, 16 * SPS))
+            ph = np.unwrap(np.angle(z))
+            turn += np.polyfit(np.arange(ph.size), ph, 1)[0] / (16 * SPS)
+        s2 = float(np.mean(np.abs(error) ** 2))
+        if s2 < self.shape_gain * float(np.mean(np.abs(plain) ** 2)):
+            self._learn_shape(X, y, s2)
+            self._sigma2 = max(s2, 1e-4)
+            self._reshape(taps)
+
+    def _solve_shape(self, X, y):
+        s2 = max(self._sigma2, 1e-5)
+        for _ in range(2):
+            taps = np.linalg.solve(X.conj().T @ X / s2 + self._prior,
+                                   X.conj().T @ y / s2 + self._prior @ self._delta)
+            error = y - X @ taps
+            s2 = max(float(np.mean(np.abs(error) ** 2)), 1e-5)
+        return taps, error
+
+    def _shape_columns(self, n, gains, sym, first) -> np.ndarray:
+        """What symbols ``first`` on make at samples ``n`` through the paths and
+        the nominal pulse, one column a lag."""
+        reach, span = self.shape_reach, self.span
+        lo, size = int(n[0]) - reach, n.size + 2 * reach
+        at = np.arange(lo, lo + size) - self.s0 - SPS * first
+        up = np.zeros(SPS * sym.size, dtype=np.complex128)
+        up[::SPS] = sym
+        wave = np.zeros(size, dtype=np.complex128)
+        for g, d in zip(gains, np.array(self.delays) + self._tau):
+            whole = int(np.floor(d))
+            made = np.convolve(up, self._nominal.at(np.arange(-span, span + 1) - (d - whole)))
+            i = at - whole + span
+            ok = (i >= 0) & (i < made.size)
+            wave[ok] += np.pad(g, reach, mode="edge")[ok] * made[i[ok]]
+        return np.lib.stride_tricks.sliding_window_view(wave, 2 * reach + 1)[:, ::-1]
+
+    def _learn_shape(self, X, y, s2) -> None:
+        keep = 1 - 1 / self.shape_memory
+        self._shape_R = keep * self._shape_R + X.conj().T @ X / s2
+        self._shape_p = keep * self._shape_p + X.conj().T @ y / s2
+
+    def _reshape(self, taps) -> None:
+        self._taps = taps
+        self._pulse = _Shaped(self._nominal, taps)
+        self._geometry()
+
+    def _follow_shape(self, buf, base, d0, d1, pts) -> None:
+        """Refit the filter on the block just decided and the ones before it."""
+        if self._taps is None:
+            return
+        n = self.s0 + np.arange(SPS * d0, SPS * d1) + self._shift
+        if n[0] < base or n[-1] >= base + buf.size:
+            return
+        ks = (n - self.s0) / SPS
+        at = np.array([c for c, _ in pts])
+        g = np.array([a for _, a in pts])
+        gains = np.stack([np.interp(ks, at, g[:, p].real) + 1j * np.interp(ks, at, g[:, p].imag)
+                          for p in range(g.shape[1])])
+        side = self.span // SPS + 16
+        first = max(self._dec.base, d0 - side, 0)
+        X = self._shape_columns(n, gains, self._dec[first:min(d1 + side, self._ends[-1])], first)
+        y = buf[n - base] * self._derot(n)
+        s2 = float(np.mean(np.abs(y - X @ self._taps) ** 2))
+        self._learn_shape(X, y, max(s2, 1e-5))
+        self._shape_age += 1
+        if self._shape_age % self.shape_every == 0:
+            taps = np.linalg.solve(self._shape_R + self._prior,
+                                   self._shape_p + self._prior @ self._delta)
+            self._reshape(taps)
 
     # -- the known runs ---------------------------------------------------------
 
@@ -145,7 +243,10 @@ class BlockEqualizer(PathEqualizer):
                 self._om = om
                 f = (self._w0 + self._om) * phy.FS / (2 * np.pi)
                 if abs(f - self._pulse.freq_hz) > _PULSE_HZ / 2:
-                    self._pulse = _pulse(self._pulse.trim, self.pulse_half, self.span, f)
+                    self._nominal = _pulse(self._pulse.trim, self.pulse_half, self.span, f)
+                    self._noise = self._nominal
+                    self._pulse = self._nominal if self._taps is None \
+                        else _Shaped(self._nominal, self._taps)
                     self._layout_key = None
                     self._layout()
         # Timing: the residual against the pulse's slope says how far late.
@@ -301,6 +402,7 @@ class BlockEqualizer(PathEqualizer):
                 self._backward(buf, base, end, d0, d1, kinds, values, rots, pts, mark)
                 pts = self._dd_points(buf, base, d0, d1)
         self._backward(buf, base, end, d0, d1, kinds, values, rots, pts, mark)
+        self._follow_shape(buf, base, d0, d1, pts)
         # The probe after this block must be equalized before its variance is used.
         self._pending_measure = (mark, d0, d1, rots, self._left)
         return True

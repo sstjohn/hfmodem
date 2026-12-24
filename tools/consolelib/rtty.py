@@ -51,6 +51,8 @@ def parser():
                    help='baud rate, shift in Hz and optional stop bits (default %(default)s)')
     p.add_argument('--centre', type=float, default=2210.0, metavar='HZ',
                    help='audio centre of our tones; mark is centre + shift/2, high on RF')
+    p.add_argument('--rsid', action='store_true',
+                   help='send RSID ahead of an over that calls CQ, and tune to one heard')
     p.add_argument('--contest', metavar='ID', help='contest id: serials and the ADIF record')
     p.add_argument('--log', default=str(ADIF), metavar='FILE', help='the ADIF QSO log')
     p.add_argument('--kiwi', nargs='?', const='', metavar='HOST',
@@ -62,9 +64,12 @@ def parser():
 def plan(args, now):
     """The session, decided before anything opens. Nothing here touches hardware."""
     from hfmodem.core import config
+    from hfmodem.lanner.qso import rsid_code
     from hfmodem.lanner.rtty import Rate
 
-    Rate.parse(args.rate)
+    rate = Rate.parse(args.rate)
+    if args.rsid:
+        rsid_code(rate)
     selection = station.resolve_selection()
     station.warn_receive_only(selection)
     stamp = now.strftime('%Y%m%dT%H%M%SZ')
@@ -72,7 +77,9 @@ def plan(args, now):
     dial = round(args.freq * 1e3) if args.freq is not None else None
     command = station.launcher_command('rtty') + [str(dial) if dial else '-', '--rate', args.rate,
                '--centre', f'{args.centre:g}', '--adif', str(Path(args.log).resolve()),
-               '--session', str(directory)] + (['--contest', args.contest] if args.contest else [])
+               '--session', str(directory)]
+    command += ['--contest', args.contest] if args.contest else []
+    command += ['--rsid'] * args.rsid
     env = dict(CAT_PORT=selection.CAT_PORT, PTT_PORT=selection.PTT_PORT,
                HFMODEM_STATION=os.environ.get(config.STATION_ENV)
                               or str(station.ROOT / 'station.toml'))

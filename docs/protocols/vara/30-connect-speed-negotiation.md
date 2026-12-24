@@ -2,9 +2,8 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # Connect responses select the setup speed
 
-Observed caller transmissions on 2026-09-20 correct the earlier reading
-of lower lattice positions as damaged-request rejections. They are connect offers
-selecting the speed of the caller-ID setup transmission.
+The lower lattice positions, observed in caller transmissions on 2026-09-20, are
+connect offers selecting the speed of the caller-ID setup transmission.
 
 | Bandwidth | Level 1 | Level 2 | Level 3 | Level 4 |
 |---|---:|---:|---:|---:|

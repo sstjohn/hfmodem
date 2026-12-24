@@ -1594,7 +1594,7 @@ def test_every_standing_negative_a_shipped_document_makes_carries_its_record(shi
 #: the past tense — the form the data-frame claim was repaired into.
 GROUNDED = (
     "`HUPCL` is set for it and this adapter has never been asked whether it honours "
-    "it (`docs/STATION.md`, \"What is not proven\", which gives the bench "
+    "it (`docs/STATION.md`, \"Key release when a process dies\", which gives the bench "
     "procedure).",
     "Nor has any link sustained the advance: three consecutive per-cycle advances "
     "have never happened, on our counter or the peer's, and the exchange ends after "

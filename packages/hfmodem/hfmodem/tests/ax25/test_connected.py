@@ -241,3 +241,16 @@ def test_peer_reset_keeps_retirement_provenance_after_new_link_setup():
     assert c.state is State.CONNECTED
     assert c.retired[-1]['unconfirmed'] == b'unconfirmed'
     assert c.retired[-1]['confirmed'] == 0
+
+
+def test_clearing_the_unsent_keeps_what_a_frame_already_carries():
+    air = Air()
+    air.connected()
+    air.a.write(b'a'*air.a.paclen)
+    air.a.tick()
+    air.a.write(b'FS +\r')
+    air.a.clear_unsent()
+    assert air.a.discarded == 5
+    for _ in range(100):
+        air.step()
+    assert b''.join(air.b_rx) == b'a'*air.a.paclen and not air.a.pending_bytes

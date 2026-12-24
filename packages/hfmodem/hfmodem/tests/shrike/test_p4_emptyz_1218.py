@@ -5,7 +5,7 @@ import pytest
 
 from hfmodem.shrike import p4waveforms
 from hfmodem.shrike.p4observation import Kind
-from hfmodem.shrike.p4turn import Proposal, State
+from hfmodem.shrike.p4turn import State
 from hfmodem.tests.shrike.test_p4_cutcount_1218 import answer, reachable, recording, row_at, seed
 from hfmodem.tests.shrike.test_p4turn import FS, Registered, RegisteredObservation, word
 
@@ -66,24 +66,18 @@ def test_z27_to_the_empty_offer_after_fc_offers_the_turn_back(partial):
     assert turn.state == State.IRS_ANSWER
 
 
-def test_z27_to_an_empty_offering_chirp_offers_the_turn_back():
-    # The record's floor: c2 0x42 chirps drew Z27 three times (67.218-74.719).
-    # Here the offer reaches the chirp unanswered, three copies per form.
+def test_an_unanswered_empty_offering_long_offers_the_turn_back():
+    # The record keyed 0x42 through every long form to the chirp (to 74.719),
+    # which no stock sender does: its offers stay on the short raster
+    # (k0003 1483.060-1488.061).
     c1 = row_at(VE3KPG, C1)
     turn, queue, source, _ = seed(c1, tail=b'')
     turn._heard = 'T27'
     answer(turn, 'T27')
-    fill = answer(turn, 'X27')
-    forms = [(fill.kind, fill.level)]
-    while turn.last.kind != Kind.CHIRP and len(forms) < 16:
-        packet = answer(turn, 'X27')
-        forms.append((packet.kind, packet.level))
-        assert (packet.status, packet.payload) == (0x42, b'')
-    assert forms == [(Kind.LONG, 5)]*3 + [(Kind.LONG, 4)]*3 + [(Kind.LONG, 3)]*3 + [
-        (Kind.LONG, 2)]*3 + [(Kind.CHIRP, None)]
-    back = answer(turn, 'Z27')
-    assert (back.kind, back.status, back.payload, back.state) == (
-        Kind.NORMAL, 0x42, b'', State.ISS_HOLD)
+    forms = [(p.kind, p.level, p.status, p.payload)
+             for p in (answer(turn, 'X27') for _ in range(4))]
+    assert forms == [(Kind.LONG, 5, 0x42, b'')]*3 + [(Kind.NORMAL, None, 0x42, b'')]
+    assert turn.state == State.ISS_HOLD
     assert turn.counter == 2 and queue.tx_acked_bytes == len(source)
 
 

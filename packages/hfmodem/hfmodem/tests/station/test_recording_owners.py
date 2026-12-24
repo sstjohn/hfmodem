@@ -34,14 +34,16 @@ class Stream:
         self.blocksize = kwargs.get('blocksize', 128)
         self.rate = kwargs['samplerate']
         self.position = 0
+        self.overflow = False
         self.duplex = isinstance(kwargs.get('device'), tuple)
         self.output = []
 
     def feed(self, block):
         at = self.position / self.rate
         times = NS(currentTime=at, inputBufferAdcTime=at, outputBufferDacTime=at)
-        status = NS(input_overflow=False, input_underflow=False,
+        status = NS(input_overflow=self.overflow, input_underflow=False,
                     output_underflow=False, priming_output=False)
+        self.overflow = False
         if self.duplex:
             out = np.zeros((len(block), 1), np.float32)
             self.callback(np.asarray(block)[:, None], out, len(block), times, status)
@@ -49,6 +51,10 @@ class Stream:
         else:
             self.callback(np.asarray(block)[:, None], len(block), times, status)
         self.position += len(block)
+
+    def lose(self, samples):
+        self.position += samples
+        self.overflow = True
 
     def start(self):
         self.feed(pcm(0, 1))
@@ -130,7 +136,7 @@ def owner_factory(tools, monkeypatch, tmp_path):
             feed = lambda first, block: owner._stream.feed(block)
         else:
             monkeypatch.setattr(ardop, 'FS_RADIO', RATE)
-            modem = NS(expected_session=None, rx_epoch=0, status=lambda *a: None)
+            modem = NS(expected_session=None, rx_epoch=0, status=lambda *a: None, burst=False)
             owner = ardop.RadioLink(modem, in_device='synthetic', record=root / 'stream.wav')
             feed = lambda first, block: owner._capture(block)
         owners.append(owner)
@@ -562,7 +568,7 @@ def test_vara_submitted_tx_after_adc_loss_uses_absolute_card_axis(owner_factory,
     module = importlib.import_module('kestrel_connect')
     owner, feed, _, _ = owner_factory('vara', 'contacts')
     feed(0, pcm(0, 8))
-    owner._stream.position += 8
+    owner._stream.lose(8)
     feed(16, pcm(16, 24))
     rec = owner.rec.session
     assert owner.samples == 16 and owner.rec.position == 24
@@ -589,7 +595,7 @@ def test_vara_submitted_tx_queued_behind_earlier_tx_keeps_identity_card_axis(own
     module = importlib.import_module('kestrel_connect')
     owner, feed, _, _ = owner_factory('vara', 'contacts')
     feed(0, pcm(0, 8))
-    owner._stream.position += 8
+    owner._stream.lose(8)
     feed(16, pcm(16, 24))
     owner.rec.tx.push(24, pcm(0, 4))
     rec = owner.rec.session

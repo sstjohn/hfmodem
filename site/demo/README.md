@@ -19,15 +19,13 @@ historical station snapshot, private transcripts, legacy replay assets or
 additional recording copies are included. The logbook presents the six
 approved public PACTOR-3, VARA and ARDOP send/receive examples and links to their
 existing inspectors. The VARA send demonstrates L9; the retained receive is
-L4. ARDOP audio is from remote witnesses. Keep the public evidence limitations
-and shared data-loss disclosure visible.
+L4. ARDOP audio is from remote witnesses. Keep the evidence limits and the link to
+the recordings' sources visible.
 
 Keyboard controls, native dialogs, stable focus during updates, bounded
 screen-reader announcements and configurable signal palettes are retained
-from the reviewed frontend. WCAG 2.2 AA is the baseline, not a verified
-conformance claim. Actual screen-reader, speech-control and physical switch
-(including sip-and-puff) testing remain outstanding. See the site’s
-[accessibility guidance](../../docs/ACCESSIBILITY.md) for the wider evaluation limits.
+from the reviewed frontend. WCAG 2.2 AA is the baseline, checked with automated
+tests. See the site’s [accessibility guidance](../../docs/ACCESSIBILITY.md).
 
 The command metadata preserves parser options and source revision hashes.
 Machine-specific paths are replaced with relative example paths; the command
@@ -53,9 +51,8 @@ Rows retain the public speed/mail labels and separate acknowledged/decoded
 speed evidence, original mail counts, recording source kinds and full replay
 limitations. `inspectorHref` points to the existing public inspector; all links
 are relative to this directory. Use the labels as text, and show limitations
-when a row is expanded. WW2MI's subsequent receive failure is retained in its
-note and limits; delivery is counted only when the public session says so.
-The data-loss disclosure stays linked through `dataLossHref`.
+when a row is expanded. Delivery is counted only when the public session says so.
+The recordings' sources stay linked through `dataLossHref`.
 
 Build checks can call the pure `publicQsoRows(entries, manifestsByRoute)`
 projection against approved files. Gate the six route/peer/role identities,

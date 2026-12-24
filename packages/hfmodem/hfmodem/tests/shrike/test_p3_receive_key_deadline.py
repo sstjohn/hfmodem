@@ -31,7 +31,7 @@ def test_ws8eoc_0924_qrt_from_receive_keeps_next_long_slot(decode_path):
             if decode_path == 'feed' and not live.emissions:
                 key_from_receive()
 
-        def sl3_prekey_expected(self):
+        def sl3_body_due(self):
             return decode_path == 'ahead'
 
         def prepare_p3_sl3(self, audio, origin):

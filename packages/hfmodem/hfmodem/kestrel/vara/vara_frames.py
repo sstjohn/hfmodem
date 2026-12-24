@@ -471,10 +471,9 @@ CONNECT_RESPONSE = BurstKind(
 # connect-response's own stream (SEED_OFF 289) at lattice position 1, keyed to
 # the called station — the connect-response is position 17, so PREADV is
 # 1 + 2*15 * 1 = 31. A station keys it on a CRC failure
-# [docs/protocols/vara/26]. It was read as a connect confirmation until
-# 2026-09-23: K0SI on 80 m keyed it behind our level-4 link-setup on four nights
+# [docs/protocols/vara/26]. It is not a connect confirmation: K0SI on 80 m keyed it behind our level-4 link-setup on four nights
 # from 09-16 to 09-23, KB8AY on 09-17, K7EK-10 on 09-20 and KC9GHZ on 09-23, and
-# neither link it "confirmed" carried a byte. A responder behind a good link-setup keys the two-tone
+# none of those links carried a byte. A responder behind a good link-setup keys the two-tone
 # connected-ack and nothing else (eight runs, 2026-09-16). Read only by
 # `vara_arq._link_setup_nacked`, while CONNECTING at `_I_LINKSETUP_SENT`, and
 # there `_stream_connect_ask` runs ahead of the connect-response search, so the
@@ -1339,9 +1338,7 @@ SESSION_DRAINED_RESPONDER = BurstKind(
 # 0.07-0.10 s later. 17 of 17 tones at every occurrence, preamble included;
 # nothing else in this file reaches 3 of 17 against it.
 #
-# It was called session-turn-refused until that capture, off the first request of
-# two gateway sessions, and the name was wrong in the way a name can cost a
-# session: what KE8LVA and KB3AC-10 keyed 0.18 s and 0.21 s after our first
+# It is a grant and not a refusal: what KE8LVA and KB3AC-10 keyed 0.18 s and 0.21 s after our first
 # turn-request was the turn being handed over, and this station logged a refusal
 # and asked again. Both gateways then answered the second request with
 # SESSION_DRAINED_RESPONDER, which is the same state at 32 symbols — so the
@@ -1418,8 +1415,7 @@ SESSION_RESPONDER_OVER_ANSWER = BurstKind(
 # until its inactivity timeout. That is what KE8LVA did on 2026-08-26 and what a
 # station reproduced seven times.
 #
-# It was called session-disconnect-request until this capture, off an early
-# recording's close, and the name was wrong: both sessions ran on for two
+# It is not a disconnect request: both sessions ran on for two
 # more overs after it. What a station keys at a host DISCONNECT is a 32-symbol
 # frame this file does not hold — one burst at 32.943 s of the third session,
 # followed by the CW ident, with no acknowledgement and no final answering it.
@@ -1705,8 +1701,7 @@ def payload_position(received: Sequence[int], callsign: str, kind: BurstKind,
     THE DIFFERENCE IT MAKES IS WHETHER A BURST NAMES A STATION. Regenerating the
     tones for a callsign asks whether the peer sent THIS frame, so a peer that
     answered with a neighbouring one scores at chance and its answer reads as an
-    answer from nobody. That is how every burst in ``ONAIR_PEER_ANSWERS`` was read
-    before this existed, on four attempts across two bands and three gateways.
+    answer from nobody.
     """
     states = payload_states(received, kind)
     if not states:

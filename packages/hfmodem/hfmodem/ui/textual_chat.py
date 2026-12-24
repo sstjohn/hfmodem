@@ -24,7 +24,9 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Label, RichLog, Static, TabbedContent, TabPane, TextArea
 
 from ..contact import chat_state as s
+from ..contact.beacon_hop import DEFAULT_DWELL_MINUTES, USAGE, hop_words
 from ..contact.chat_controller import Controller, TERMINAL
+from ..contact.vchat import BEACON_MIN, CALLING_HZ, DEFAULT_AWAY, auto_text
 from ..core.rig import FATAL_SIGNALS
 
 HISTORY_BYTES = 2 * 1024 * 1024
@@ -132,9 +134,12 @@ def parse_action(line):
         raise ValueError('Choose an action')
     command, args = words[0], words[1:]
     fixed = {
-        '/status': s.ChatProjection(), '/help': s.ChatHelp(None), '/heard': s.HeardList(),
+        '/status': s.ChatProjection(), '/auto': s.ChatSnapshot(),
+        '/help': s.ChatHelp(None), '/heard': s.HeardList(),
         '/slots': s.SlotsList(), '/stop': s.ChatCancelWait(), '/quit': s.ChatExit(),
         '/clear': s.BufferClear(), '/back': s.AwayBack(), '/vmail': s.VMailList(),
+        '/away': s.AwaySet(DEFAULT_AWAY), '/beacon': s.BeaconConfigure(BEACON_MIN),
+        '/pskreporter': s.PSKReporterStatus(),
     }
     if not args and command in fixed:
         return fixed[command]
@@ -177,12 +182,9 @@ def parse_action(line):
         if args == ['hop', 'status']:
             return s.BeaconHopStatus()
         if args and args[0] == 'hop':
-            values = args[1:]
-            auto = bool(values and values[0] == 'auto')
-            if auto:
-                values = values[1:]
-            if len(values) >= 2:
-                return s.BeaconHop(tuple(int(v) for v in values[:-1]), auto, int(values[-1]))
+            auto, bands, _, minutes = hop_words(args[1:], USAGE)
+            if bands or auto:
+                return s.BeaconHop(tuple(bands or CALLING_HZ), auto, minutes or DEFAULT_DWELL_MINUTES)
         if args in (['now'], ['force']):
             return s.BeaconOnce(args[0] == 'force')
         if len(args) == 1:
@@ -1189,6 +1191,10 @@ class ChatApp(App):
             self.push_screen(Information('Help', value.text))
         elif isinstance(value, s.MailBody):
             self.push_screen(Information(value.header.subject, value.body))
+        elif isinstance(value, s.Snapshot):
+            self.push_screen(Information('Auto-answer', auto_text(value.policy.auto_requested)))
+        elif isinstance(value, s.ReporterStatus):
+            self.push_screen(Information('PSKReporter', '\n'.join(f'{k}: {v}' for k, v in value.status)))
 
     def action_commands(self):
         self.push_screen(ActionPalette(), self.show_read)

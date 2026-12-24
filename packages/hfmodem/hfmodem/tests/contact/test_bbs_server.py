@@ -31,6 +31,24 @@ def text(d):
     return d.texts[-1].split(' ', 1)[1]
 
 
+def test_the_services_set_reach_the_beacon_letter_and_outlast_an_unready_pass(host):
+    d, catalog, root = host
+    d.session.command('/services V E B')
+    assert d.flow.services == 'VEB' and d.session.beacon_text().startswith('20K')
+    ready, d.session.service_ready = d.session.service_ready, lambda *args, **policy: False
+    d.session.bbs_host.advertise()
+    assert d.flow.services is None
+    d.session.service_ready = ready
+    assert d.session.beacon_text().startswith('20K')
+
+
+def test_a_board_without_a_file_catalog_still_offers_vmail(tmp_path):
+    d = Desk(mailbox=tmp_path / 'mail', kiss=True, loc='EN63bc')
+    d.session.bbs.core = object()
+    d.session.bbs_host = BBSServer(d.session, None)
+    assert d.flow.services == 'VB' and d.session.beacon_text().startswith('20I')
+
+
 def test_host_list_offer_payload_and_acknowledgement(host):
     d, catalog, root = host
     assert 'B' in d.flow.services

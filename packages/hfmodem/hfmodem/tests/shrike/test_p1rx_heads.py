@@ -6,9 +6,8 @@
 `p1rx.cs_head` is the reader a Winlink session turns the channel around on: the
 peer's changeover packet is CS3 as its first 120 ms and 840 ms of the new
 sender's data behind it, and only these twelve bits arrive in time for the
-listening window a sending station has. Every constant in it was measured against
-shrike's own encoder until 2026-09-01, when the corpus reached 23 real changeover
-packets from four gateways -- WS8EOC at both speeds, KB5LZK, KC0TPS -- and then
+listening window a sending station has. Its constants are measured against
+23 real changeover packets from four gateways -- WS8EOC at both speeds, KB5LZK, KC0TPS -- and then
 VE1YZ's fifty repeats and KB5LZK's on 30 m. This is that material, read at the
 instant each session's own grid called for it.
 

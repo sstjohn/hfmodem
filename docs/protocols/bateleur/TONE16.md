@@ -81,10 +81,5 @@ what the whole recording gives. On the station, a message sent from the host
 port keys through the arbiter and decodes back, and a replayed transmission
 reaches the host port.
 
-The earlier BER table used the old per-burst-normalized fading channel and
-did not give exact per-trial error counts, seeds or a source revision. Those
-figures are withdrawn. The corrected-channel harness recorded for the
-serial and 39-tone waveforms does not measure this waveform.
-
 This mode is uncoded. The regression tests include one 75 bit/s message at
 0 dB; that single simulation does not establish an acquisition rate.

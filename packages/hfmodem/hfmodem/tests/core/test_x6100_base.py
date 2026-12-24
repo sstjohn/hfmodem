@@ -46,6 +46,7 @@ class Guard:
         self.link = xb.GuardLink(theirs, heartbeat_s=0.01)
         self.seq = 0
         self.beats = []
+        self.cats = []
         threading.Thread(target=self._drain, daemon=True).start()
 
     def _drain(self):
@@ -66,6 +67,8 @@ class Guard:
             time.sleep(0.001)
 
     def close(self):
+        for cat in self.cats:
+            cat.close()
         self.link.close()
         self.sock.close()
 
@@ -155,6 +158,7 @@ def test_wait_for_needs_a_report_newer_than_the_question(guard):
 def _rig(guard, bus):
     ptt = xb.X6100Ptt(xb.Register12(0, bus))
     cat = xb.X6100Cat(guard.link, xb.Register12(0, bus), dial_hz=14_103_000)
+    guard.cats.append(cat)
     rig = Rig(model="x6100", cat=cat, ptt=ptt, profile=Unregulated(because="dummy load bench test"),
               control=Control.LOCAL, transmit=True, max_key_s=5.0, identity="x6100")
     return rig, ptt
@@ -340,6 +344,51 @@ def test_a_lost_guard_link_is_handed_to_the_owner(guard):
     guard.sock.close()
     assert lost.wait(20) and reasons[0].startswith("guard link lost")
     cat.close()
+
+
+def test_a_lost_guard_link_nobody_owns_unkeys_the_base_and_ends_the_process(guard, monkeypatch):
+    bus, ended = Bus(), threading.Event()
+    register = xb.Register12(0, bus)
+    register.write(True)
+    statuses = []
+    monkeypatch.setattr(xb.os, "_exit", lambda status: (statuses.append(status), ended.set()))
+    cat = xb.X6100Cat(guard.link, register, dial_hz=14_103_000)
+    cat.open()
+    guard.sock.close()
+    assert ended.wait(20)
+    cat.close()
+    assert statuses == [70] and bus.frames == [xb.frame(xb.MODEM), xb.frame(0)]
+
+
+def test_a_beat_cut_off_by_a_deliberate_close_is_not_a_lost_link(guard):
+    inside, closed = threading.Event(), threading.Event()
+
+    class Held:
+        def __init__(self, sock):
+            self.sock = sock
+
+        def send(self, data):
+            inside.set()
+            assert closed.wait(20)
+            return self.sock.send(data)
+
+        def __getattr__(self, name):
+            return getattr(self.sock, name)
+
+    cat = xb.X6100Cat(guard.link, xb.Register12(0, Bus()), dial_hz=14_103_000)
+    guard.cats.append(cat)
+    reasons = []
+    cat.lost = reasons.append
+    cat.open()
+    guard.link.sock = Held(guard.link.sock)
+    assert inside.wait(20)
+    guard.link.close()
+    closed.set()
+    beat = next(thread for thread in guard.link._threads if thread.name == "guard-beat")
+    beat.join(20)
+    assert not beat.is_alive() and guard.link.failure is None
+    time.sleep(0.2)     # four of the watcher's looks at the link
+    assert not reasons
 
 
 def test_without_the_guard_there_is_no_receive_word_and_no_rig(monkeypatch):

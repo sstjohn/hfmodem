@@ -407,4 +407,4 @@ def hear_caller(audio, origin: int, due: int, *, reach: int, fs: int = 48000) ->
         return None
     info = field[:path.crc_bytes - 2]
     return Heard('packet', origin + lo + round(t * fs) - lag, swapped, path.level + 1,
-                 info[-1], spec.field_payload(info[:-1]))
+                 info[-1], spec.field_payload(info[:-1], info[-1]))

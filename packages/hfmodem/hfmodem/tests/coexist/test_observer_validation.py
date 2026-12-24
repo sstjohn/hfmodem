@@ -491,7 +491,7 @@ finally:
     if not rows or f'HFMODEM_COEXIST_RUN={harness.run_id}' not in rows[0].split():
         pytest.skip('real macOS ps -E cannot expose the run-marked child; '
                     'conductor must rerun outside the sandbox')
-    lsof = available_output(['lsof', '-nP', '-o', '-a', '-p', str(process.pid), '-FpcfDino'])
+    lsof = available_output(['lsof', '-b', '-w', '-nP', '-o', '-a', '-p', str(process.pid), '-FpcfDino'])
     if f'p{process.pid}' not in lsof.splitlines():
         pytest.skip('real macOS lsof cannot expose the pinned child; '
                     'conductor must rerun outside the sandbox')

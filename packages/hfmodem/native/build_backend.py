@@ -10,10 +10,12 @@ from setuptools.build_meta import *  # noqa: F403
 # import before setuptools-rust is installed; setup.py declares no setup_requires.
 NATIVE = (['setuptools-rust>=1.9'] if os.environ.get('HFMODEM_NATIVE') != '0'
           and os.environ.get('HFMODEM_PURE') != '1' else [])
+# Building a wheel generates and validates its C2 tables with the package's own code.
+TABLES = ['numpy>=1.24']
 
 
 def get_requires_for_build_wheel(config_settings=None):
-    return NATIVE or build_meta.get_requires_for_build_wheel(config_settings)
+    return (NATIVE or build_meta.get_requires_for_build_wheel(config_settings)) + TABLES
 
 
 def get_requires_for_build_editable(config_settings=None):

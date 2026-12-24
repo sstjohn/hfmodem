@@ -153,14 +153,14 @@ def test_snr_estimate_tracks_added_noise():
 
 
 def test_known_answer_blank_locator():
-    raw = bytes.fromhex('2276a44192280da48209e090')
+    raw = bytes.fromhex('0b6399d18c786d1c8209d502')
     assert rup.crc16(raw[:10], 'ccitt-false') == int.from_bytes(raw[10:], 'big')
     fields = rup.decode_fields(raw)
     assert (fields.call, fields.tag.raw, fields.locator, fields.x, fields.reason) == (
-        '4Z1AC', '0A', None, 2, '')
+        '0Z0ZZ', '0A', None, 2, '')
     obs, = rup.observe(waveform(raw))
     assert obs.raw == raw and obs.fields == fields
-    assert obs.render() == (f'RUP Beacon 4Z1AC 0A  rank 0 services none X=2 '
+    assert obs.render() == (f'RUP Beacon 0Z0ZZ 0A  rank 0 services VMail X=2 '
                             f'CRC valid {raw.hex()}')
 
 
@@ -182,10 +182,24 @@ def test_reserved_field_ranges_are_not_assigned(change, blank_locator):
 
 
 @pytest.mark.parametrize('fields, on_air', [(('KJ5XF', '0A', 'EM00WA', 1), '7c47e6f7cbfc62f7b1095618'),
-                                            (('NC3Z', '1K', 'FM15QD', 3), '8c7c7376bec407addb099620'),
-                                            (('4Z1AC', '0A', None, 2), '2276a44192280da48209e090')])
+                                            (('NC3Z', '1K', 'FM15QD', 3), '8c7c7376bec407addb099620')])
 def test_our_frames_are_the_frames_heard_on_the_air(fields, on_air):
     assert rup.frame(*fields).hex() == on_air
+
+
+@pytest.mark.parametrize('offered,tag', [('V', 0x00), ('VEB', 0xA0), ('B', 0x70)])
+def test_our_beacon_rup_tag_carries_the_services_offered(offered, tag):
+    from hfmodem.core.beacon_services import status_letter
+    from hfmodem.shrike import pchat_unproto as sc
+    aux = '0' + status_letter(offered)
+    raw = rup.beacon_frame(sc.envelope(1, 'W9SSJ', aux, 'EN63BC'))
+    assert (int.from_bytes(raw[:9], 'big') >> 3) // 20250001 % 256 == tag
+    assert rup.decode_fields(raw).tag == sc.beacon_tag(aux)
+
+
+def test_a_vmail_email_bbs_beacon_has_the_tag_kh7jf_keys():
+    heard = rup.decode_fields(bytes.fromhex('7bf9d4bc136f6d535909609b'))
+    assert (heard.call, heard.tag.raw, heard.tag.services) == ('KH7JF', '0K', 'VMail email BBS')
 
 
 @pytest.mark.parametrize('grid', ['EN52WX', ''])

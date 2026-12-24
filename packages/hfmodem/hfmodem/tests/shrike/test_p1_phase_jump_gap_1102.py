@@ -39,7 +39,14 @@ def test_0101_jump_across_an_unread_cycle():
     assert _jumps(reads) == [False, True] + [False] * 10
 
 
-@pytest.mark.parametrize('gaps', [(2,), (3,), (4,), (2, 3, 4), (3, 2, 1, 4)])
+def test_k4msu_jump_across_four_lost_answers():
+    """K4MSU-80 onair-20261223T224243Z: the acceptance fell in a fade right behind packet 1."""
+    reads = [(16.12, N), (22.37, N), (23.62, I), (24.87, N), (26.12, I), (27.37, N), (28.62, I),
+             (29.87, N), (32.38, N), (33.63, I)]
+    assert _jumps(reads) == [False, True] + [False] * 8
+
+
+@pytest.mark.parametrize('gaps', [(2,), (3,), (4,), (2, 3, 4), (3, 2, 1, 4), (5,), (12, 15), (16,)])
 def test_alternation_with_gaps_is_never_a_jump(gaps):
     t, k, reads = 2.0, 0, [(2.0, N)]
     for n in gaps:
@@ -48,13 +55,13 @@ def test_alternation_with_gaps_is_never_a_jump(gaps):
     assert not any(_jumps(reads))
 
 
-@pytest.mark.parametrize('n', [1, 2, 3, 4])
+@pytest.mark.parametrize('n', [1, 2, 3, 4, 5, 6, 11, 16])
 def test_one_jump_inside_any_judged_gap_is_found(n):
     repeated = I if n % 2 else N
     assert _jumps([(2.0, I), (2.0 + 1.25 * n, repeated)]) == [False, True]
 
 
-@pytest.mark.parametrize('dt', [6.25, 7.5, 1.25 * 1.5, 1.25 * 2.4, .6])
+@pytest.mark.parametrize('dt', [1.25 * 17, 1.25 * 18, 1.25 * 1.5, 1.25 * 9.5, 1.25 * 2.4, .6])
 def test_a_gap_too_long_or_off_the_cycle_is_never_judged(dt):
     for second in (N, I):
         assert _jumps([(2.0, I), (2.0 + dt, second)]) == [False, False]

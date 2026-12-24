@@ -86,9 +86,9 @@ def test_panic_exits_promptly_and_unkeys_through_cat():
         assert elapsed < 6.0, f"panic took {elapsed:.1f} s"
         assert rc == 0, out
         assert "+T 0" in fake.log, "the transmitter was never told to stop"
-        # The emergency connection must disable caching before its readback.
+        # The unkey waits for nothing, and caching is off before the readback.
         start = fake.log.index("+T 0")
-        assert fake.log[start - 1:start + 2] == ["+\\set_cache 0", "+T 0", "+t"]
+        assert fake.log[start:start + 3] == ["+T 0", "+\\set_cache 0", "+t"]
     finally:
         fake.close()
 
@@ -104,7 +104,7 @@ def test_panic_exits_even_when_rigctld_never_answers():
         assert "KEYED" in out, out
         assert "unkeying" in out, out
         assert "RELEASED LOW" in out, out
-        assert fake.log.count("+\\set_cache 0") > 1, "the emergency CAT path was never attempted"
+        assert "+T 0" in fake.log, "the emergency CAT path was never attempted"
         assert elapsed < 8.0, f"a wedged rigctld held the process for {elapsed:.1f} s"
         assert "UNREACHABLE" not in out
         # A silent CAT path cannot erase the independent line's confirmation.

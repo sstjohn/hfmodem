@@ -36,7 +36,9 @@ test('recording bind clamps native seeking to both selection bounds',()=>{
 // Exercise the shipped player with delayed browser metadata, seek and play events.
 for (const name of ['viewer.js', '../../site/js/examples/viewer.js']) {
  const source=readFileSync(new URL(name, import.meta.url),'utf8');
- const player=source.slice(source.indexOf('function stop()'),source.indexOf('function select('));
+ const between=(from,to)=>source.includes(from)?source.slice(source.indexOf(from),source.indexOf(to)):'';
+ const player=between('function audioEvent(','function decodeRaster(')+between('function stop()','function select(');
+ const settled=()=>new Promise(r=>setImmediate(r));
  function fixture(){
   const listeners=new Map();let position=0,resolvePlay;
   const audio={readyState:0,seeking:false,paused:true,
@@ -54,16 +56,16 @@ for (const name of ['viewer.js', '../../site/js/examples/viewer.js']) {
  test(`${name}: seeks to the recording offset before starting playback`,async()=>{
   const f=fixture(),pending=f.context.play();
   assert.equal(f.audio.paused,true);assert.equal(f.context.state.playing,false);
-  f.audio.readyState=1;f.emit('loadedmetadata');await Promise.resolve();
+  f.audio.readyState=1;f.emit('loadedmetadata');await settled();
   assert.equal(f.audio.currentTime,30.22);assert.equal(f.audio.paused,true);
-  f.audio.seeking=false;f.emit('seeked');await Promise.resolve();
+  f.audio.seeking=false;f.emit('seeked');await settled();
   assert.equal(f.audio.paused,false);assert.equal(f.context.state.playing,false);
   f.finishPlay();await pending;
   assert.equal(f.context.state.playing,true);assert.ok(f.elements.play.disabled===false||f.elements.play.attributes['aria-disabled']==='false');
  });
  test(`${name}: stop cancels a pending play without leaving audio running`,async()=>{
   const f=fixture();f.audio.readyState=1;
-  const pending=f.context.play();f.audio.seeking=false;f.emit('seeked');await Promise.resolve();
+  const pending=f.context.play();f.audio.seeking=false;f.emit('seeked');await settled();
   f.context.stop();f.finishPlay();await pending;
   assert.equal(f.audio.paused,true);assert.equal(f.context.state.playing,false);
  });

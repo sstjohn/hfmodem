@@ -32,6 +32,10 @@ import time
 from . import protocol as P
 
 
+class TransmitRefused(OSError):
+    """The station declined to key this burst; the modem and the rig are well."""
+
+
 class ModemObserver(abc.ABC):
     """Callbacks a `ModemCore` uses to report link events to the server.
 
@@ -78,8 +82,15 @@ class ModemObserver(abc.ABC):
     def modem_status(self, text: str) -> None:
         """Human-readable status -> ``STATUS <text>``."""
 
+    def modem_width(self, hz: int) -> None:
+        """Width of the Burst stream that is opening -> ``BW <hz>``."""
+
     def modem_fault(self, text: str) -> None:
         """Recoverable fault -> ``FAULT <text>``."""
+
+    def modem_refused(self, text: str) -> None:
+        """A burst the station declined to key -> ``FAULT <text>``."""
+        self.modem_fault(text)
 
 
 class ModemCore(abc.ABC):
@@ -89,6 +100,8 @@ class ModemCore(abc.ABC):
     observer, matching a real half-duplex radio and keeping the server's command
     handlers non-blocking.
     """
+
+    burst = False
 
     @abc.abstractmethod
     def start(self, observer: ModemObserver) -> None: ...
@@ -102,6 +115,9 @@ class ModemCore(abc.ABC):
         if on:
             raise ValueError('burst is unavailable on this backend')
 
+    def burst_connect(self, target: str, repeats: int) -> None:
+        raise ValueError('burst is unavailable on this backend')
+
     def set_mycall(self, call: str) -> None:
         self._mycall = call
 
@@ -112,7 +128,8 @@ class ModemCore(abc.ABC):
         self._gridsquare = grid
 
     def set_bandwidth(self, hz: int, forced: bool) -> None:
-        """The ARQBW: one of 200/500/1000/2000, MAX (negotiate down) or FORCED."""
+        """The ARQBW: one of 200/500/1000/2000, MAX (negotiate down) or FORCED,
+        or 2400, MAX alone, which is 2000 with wider Burst."""
         self._bandwidth = hz
         self._bw_forced = forced
 

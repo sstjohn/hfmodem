@@ -23,13 +23,12 @@ hfmodem/tests/kestrel/corpora.py strikes.
 """
 
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from creance.monitor import ActivityView, Detection, QUIET, default_specs
-from hfmodem.tests import evidence
+from hfmodem.tests import evidence, piped
 
 KESTREL = next(s for s in default_specs() if s.name == "kestrel")
 
@@ -61,11 +60,8 @@ def _detections(path: Path) -> list[Detection]:
     from hfhost.audio import WavReplaySource
 
     pcm = b"".join(p for _, p in WavReplaySource(path, realtime=False).frames())
-    done = subprocess.run([KESTREL.interpreter, KESTREL.runner], input=pcm,
-                          cwd=KESTREL.cwd, stdout=subprocess.PIPE, timeout=300,
-                          check=True)
-    return [Detection.from_json(json.loads(ln))
-            for ln in done.stdout.splitlines() if ln.strip()]
+    return [Detection.from_json(json.loads(ln)) for ln in piped.output_lines(
+        [KESTREL.interpreter, KESTREL.runner], pcm, cwd=KESTREL.cwd, timeout=300)]
 
 
 def _summaries(dets: list[Detection], until_s: float) -> list[dict]:

@@ -67,34 +67,6 @@ def test_python_fallback_preserves_repeat_request_slot(monkeypatch, sl, cost, ba
     assert turn.keyed().stream_sample == due
 
 
-def test_combined_member_cannot_supply_current_copy_agreement():
-    g, _, coded, frame = encoded(5)
-    old_fields, current_fields = 8*(1-2.0*coded), 1-2.0*coded
-    _, lo, hi = g.regions[-1]
-    old_fields[lo:lo+(hi-lo)//10] *= -1
-    current_fields[lo:lo+(hi-lo)//5] *= -1
-    old = p4longdecode.LongMember(g, old_fields, weighting='pilot')
-    current = p4longdecode.LongMember(g, current_fields, weighting='pilot')
-    rx = P4Receiver(FS, admitted=True)
-    rx._remember_long(frame, old, FS)
-    rx._normal_long_members((old,), ((.9, 0, 0.),), FS)
-    at = FS+180000
-    domain, _ = rx._normal_long_members((current,), ((.9, 0, 0.),), at)
-    assert len(domain) == 2
-    support = lambda m: float(m.fields[lo:hi] @ (1-2.0*coded[lo:hi])
-                              / np.sum(abs(m.fields[lo:hi])))
-    assert support(current) == 1-2*((hi-lo)//5)/(hi-lo)
-    assert support(current) < .70 <= support(domain[1])
-    assert rx._long_agreement(domain, at) is None
-    obs = Observation(Kind.LONG, FS, 0, at, at, 3.282, 0., .9,
-                      provisional=True, placed=True)
-    job = rx._start_long((at, 0., 'normal'), domain, obs)
-    recovered = rx._advance_long(job)
-    assert recovered.frame == frame
-    assert job['result'] is not None and job['result'].completed_tier == 0
-    assert rx.live_events[-1]['state'] == 'unique'
-
-
 @pytest.mark.parametrize('prepared', [False, True])
 def test_sf8_cut_at_3250_ms_with_strong_noise_cannot_reset_silence(prepared):
     at = 3528586

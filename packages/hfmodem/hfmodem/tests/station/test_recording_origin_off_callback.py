@@ -176,7 +176,8 @@ def test_besra_first_submitted_tx_block_does_no_disk_io(monkeypatch, tmp_path):
 
     monkeypatch.setattr(radio, 'warm_output', lambda device: None)
     monkeypatch.setattr(radio, 'to_card', lambda samples, rate: samples)
-    modem = NS(expected_session=lambda: None, rx_epoch=lambda: 0, status=lambda text: None)
+    modem = NS(expected_session=lambda: None, rx_epoch=lambda: 0, status=lambda text: None,
+               burst=False)
     link = radio.RadioLink(modem, rig=None, record=tmp_path / 'besra.wav',
                            resolved=NS(policy='everything', source='test'))
     submitted_blocks = []

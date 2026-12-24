@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from functools import lru_cache
+from itertools import groupby
 from numbers import Integral
 import time
 
@@ -105,6 +106,11 @@ def _budget(value):
 
 
 def _noise(value):
+    """One noise power, or one per symbol."""
+    if isinstance(value, np.ndarray) and value.shape == (SYMBOLS,):
+        if value.dtype.kind != "f" or not np.all(np.isfinite(value) & (value > 0)):
+            raise ValueError("noise must be finite positive complex noise power")
+        return value[:, None]
     if isinstance(value, (bool, np.bool_)) or not np.isscalar(value) or np.iscomplexobj(value) or not np.isreal(value) or not np.isfinite(value) or value <= 0:
         raise ValueError("noise must be finite positive complex noise power")
     return float(value)
@@ -153,35 +159,54 @@ def demap(symbols, noise, speedlevel):
                 missing = ~stable[:, column]
                 if not np.any(missing):
                     continue
-                subset = -abs(z[missing, None] - points)**2 / n0
+                subset = -abs(z[missing, None] - points)**2 / (n0 if np.isscalar(n0) else n0[missing])
                 llr[missing, column] = (
                     logsumexp(subset[:, ((labels >> bit) & 1) == 0], axis=1)
                     - logsumexp(subset[:, ((labels >> bit) & 1) == 1], axis=1))
     return llr[symbol_permutation()].ravel()
 
 
-def build_members(observed):
-    """Rank the complete normal domain using one training-fixed noise model."""
-    noise = max(observed.noise(6), 1e-12)
-    subset = observed.symbols[::16]
+def _modulation_scores(symbols, noise):
     scores = {}
     for modulation in range(6, 11):
         points = constellation(modulation)
-        metrics = -abs(subset[:, None] - points)**2 / noise
+        metrics = -abs(symbols[:, None] - points)**2 / noise
         scores[modulation] = float(np.mean(logsumexp(metrics, axis=1) - np.log(len(points))))
+    return scores
+
+
+def likely_levels(symbols, noise):
+    """The levels of the constellation these symbols fit best."""
+    scores = _modulation_scores(symbols[::16], noise[::16, None])
+    best = max(scores, key=scores.get)
+    return tuple(sl for sl in ((5, 6) if best == 6 else (best,)) if available(sl))
+
+
+def level_members(symbols, noise, levels):
+    fields = {modulation: demap(symbols, noise, modulation)
+              for modulation in {max(6, sl) for sl in levels}}
+    return tuple(p4longdecode.LongMember(p4longdecode.geometry(sl), fields[max(6, sl)],
+                                         weighting='pilot') for sl in levels)
+
+
+def member_groups(observed):
+    """The complete normal domain, ranked by one training-fixed noise model
+    and demapped one constellation at a time."""
+    noise = max(observed.noise(6), 1e-12)
+    scores = _modulation_scores(observed.symbols[::16], noise)
     # Rule 1 / cache gate: an uncached profile cannot be decoded
     # within a link slot; higher-level negotiation has no stock tape.
     ranked = [(scores[max(6, sl)], sl) for sl in range(5, 11) if available(sl)]
-    fields = {}
-    members = []
-    for _, sl in sorted(ranked, key=lambda row: (-row[0], row[1])):
-        modulation = max(6, sl)
-        if modulation not in fields:
-            fields[modulation] = demap(observed.symbols, noise, modulation)
-        for polarity in ((1, -1) if sl <= 6 else (1,)):
-            members.append(p4longdecode.LongMember(p4longdecode.geometry(sl),
-                fields[modulation] * polarity, polarity=polarity, weighting='pilot'))
-    return tuple(members)
+    ranked.sort(key=lambda row: (-row[0], row[1]))
+    for modulation, levels in groupby((sl for _, sl in ranked), lambda sl: max(6, sl)):
+        fields = demap(observed.symbols, noise, modulation)
+        yield tuple(p4longdecode.LongMember(p4longdecode.geometry(sl), fields*polarity,
+                                            polarity=polarity, weighting='pilot')
+                    for sl in levels for polarity in ((1, -1) if sl <= 6 else (1,)))
+
+
+def build_members(observed):
+    return tuple(member for group in member_groups(observed) for member in group)
 
 
 @dataclass(frozen=True)
@@ -493,6 +518,62 @@ def observe_matched_body(matched, *, first_training_start, frequency_offset,
                            float(np.vdot(residual, residual).real),
                            SourceCoordinates("placed-baseband", int(first_training_start),
                                              float(frequency_offset), input_samples))
+
+
+TRACK_WIDTH = 3.
+"""Trainings either side, as a Gaussian's deviation, that one block's channel is
+fitted on. Of 109 recorded normal longs, 12-05 to 12-21, 3 reads 40, 2.5 to 4
+read alike, and one channel for the whole body reads 30."""
+
+
+@lru_cache(maxsize=1)
+def _training_model():
+    trainings = len(p4long.LAYOUT.training_offsets)
+    targets = np.arange(10, 22)
+    rows = np.array([p4normal.training_sequence(k + 1) for k in range(trainings)])
+    matrix = rows[:, targets[:, None] + np.arange(-2, 3)]
+    spacing = 32 + p4long.LAYOUT.block_symbols
+    positions = 128 + 16 * (spacing * np.arange(trainings)[:, None] + targets)
+    blocks = np.arange(p4long.LAYOUT.blocks)
+    body = 128 + 16 * (spacing * blocks[:, None] + 32 + np.arange(p4long.LAYOUT.block_symbols))
+    near = np.exp(-.5 * ((blocks[:, None] + .5 - np.arange(trainings)) / TRACK_WIDTH)**2)
+    return matrix, positions, body, near
+
+
+def track_body(matched, first_training_start):
+    """A placed body's symbols and their noise, its channel followed block by block.
+
+    A path that fades or turns inside the 3.2 s body is a poor fit to one
+    channel. Each block's equaliser and noise come from the trainings near it.
+    """
+    matrix, positions, body, near = _training_model()
+    observed = matched[first_training_start + positions]
+    if not np.any(observed):
+        return None
+    adjoint = matrix.conj().transpose(0, 2, 1)
+    gram = np.tensordot(near, adjoint @ matrix, 1)
+    target = near @ (adjoint @ observed[..., None])[..., 0]
+    ridge = 1e-3 * np.trace(gram, axis1=1, axis2=2).real / 5
+    channel = np.linalg.solve(gram + ridge[:, None, None] * np.eye(5), target[..., None])[..., 0]
+    error = np.sum(abs(observed[None] - (matrix @ channel.T).transpose(2, 0, 1))**2, axis=2)
+    freedom = 12 * near.sum(1) - 5 * (near**2).sum(1) / near.sum(1)
+    variance = np.sum(near * error, axis=1) / freedom
+    convolution = np.zeros((len(channel), 15, 11), complex)
+    for tap in range(11):
+        convolution[:, tap:tap + 5, tap] = channel
+    adjoint = convolution.conj().transpose(0, 2, 1)
+    inverse = np.linalg.solve(adjoint @ convolution + variance[:, None, None] * np.eye(11),
+                              adjoint[:, :, 7, None])[..., 0]
+    residual = (convolution @ inverse[..., None])[..., 0]
+    gain = residual[:, 7].copy()
+    residual[:, 7] = 0
+    noise = ((variance * np.sum(abs(inverse)**2, axis=1) + np.sum(abs(residual)**2, axis=1))
+             / np.maximum(abs(gain)**2, 1e-30))
+    if not np.all(np.isfinite(noise) & (abs(gain) > 0)):
+        return None
+    windows = matched[first_training_start + body[..., None] + 16 * np.arange(-5, 6)]
+    symbols = (windows @ inverse[..., None])[..., 0] / gain[:, None]
+    return symbols.ravel(), np.repeat(np.maximum(noise, 1e-12), p4long.LAYOUT.block_symbols)
 
 
 def decode_body(baseband, *, first_training_start, frequency_offset=0.0,

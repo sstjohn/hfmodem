@@ -101,6 +101,8 @@ class Prekey:
             self.bench.audio[PRE + lo:PRE + hi] = 0.0
         self.bench.now = self.bench.pos = PRE
         self.session = _Session(role=arq.IRS)
+        # As flown: a third clean packet, not a second, asks for a faster level.
+        self.session.host.arq.cfg.p3_speed_up_after = 3
         self.rx = self.session.rx
         self.rx.p3_receive_offset_hz = META["offset_hz"]
         # The clock a linked IRS stands on: the last frame it read, that frame's

@@ -33,9 +33,10 @@ from collections import deque
 
 import numpy as np
 
+from ..burst.stream import KEYING_S
 from ..frame import callsign, frame as F
 from ..host import protocol as P
-from ..host.modem_core import ModemCore, ModemObserver
+from ..host.modem_core import ModemCore, ModemObserver, TransmitRefused
 from ..phy import modulator
 from ..phy.cwid import render_cwid
 from ..phy.demodulator import SAMPLE_RATE, DecodedFrame, Demodulator
@@ -96,6 +97,10 @@ class _ObserverAdapter:
         self._obs.modem_status(text)
 
 
+class _TransmissionRetired(ConnectionAbortedError):
+    pass
+
+
 class BesraModem(ModemCore):
     """A radio-capable ARDOP modem. Transmits by rendering frames into its audio
     link; receives by decoding audio the link delivers via `receive_audio`."""
@@ -104,19 +109,19 @@ class BesraModem(ModemCore):
     #: acquire and the decoder to flush (the demod's own convention).
     _PAD_LEAD = 2400
     _PAD_TAIL = 4800
+    _BURST_LEAD, _BURST_TAIL = 1200, 7200
 
     def __init__(self, *, bandwidth: int = 500, timeout_s: int = 90,
                  leader_ms: int = modulator.DEFAULT_LEADER_MS,
-                 threaded: bool = False, burst: bool = False) -> None:
-        # WHY: burst encodings are provisional and require an explicit besra-only peer signal.
+                 threaded: bool = False, burst: bool = True) -> None:
         self.burst = burst
         self._burst = None
-        self.burst_peer_signal = None  # trusted transport discovery; absent on radio links
         self._start_threaded = threaded    # host server drives live; sim drives passively
         self._mycall = ""
         self._myaux = ()
         self._gridsquare = ""
-        self._bandwidth = bandwidth
+        self._bandwidth = min(bandwidth, 2000)
+        self._burst_wide = bandwidth == 2400
         self._bw_forced = False
         self._listen = False
         self._protocolmode = "ARQ"
@@ -144,6 +149,8 @@ class BesraModem(ModemCore):
         self._clock = 0.0
         self.audio_out = None            # set by the air / device: called with int16 samples
         self.receive_poll = None         # live capture: drain RX before polling timers
+        self.may_answer = lambda: True
+        self.longest_key_s = KEYING_S    # what the transmitter's own limit admits
 
         self._lock = threading.RLock()
         self._rx_q: "queue.Queue[np.ndarray]" = queue.Queue()
@@ -165,6 +172,7 @@ class BesraModem(ModemCore):
             timeout_s=self._timeout_s,
             listen=self._listen, identify=self._identify_on_close)
         self._session.myaux = self._myaux
+        self._session.burst_wide = self._burst_wide
         if self.burst:
             from ..burst.link import BurstLink
             self._burst = BurstLink(self)
@@ -444,11 +452,13 @@ class BesraModem(ModemCore):
         # ARQBW arrives after start() too, so push it into the live session —
         # otherwise the next ConReq goes out at whatever the modem was built
         # with, and the host's setting is a stored number that governs nothing.
-        self._bandwidth = hz
+        self._bandwidth = min(hz, 2000)
+        self._burst_wide = hz == 2400
         self._bw_forced = forced
         with self._lock:
             if self._session is not None:
-                self._session.bandwidth = hz
+                self._session.bandwidth = self._bandwidth
+                self._session.burst_wide = self._burst_wide
                 self._session.bandwidth_forced = forced
 
     # -- ModemCore session verbs ------------------------------------------
@@ -469,6 +479,18 @@ class BesraModem(ModemCore):
                 self._burst.caller = True
             self._session.connect(target, repeats)
 
+    def burst_connect(self, target: str, repeats: int = 5) -> None:
+        with self._lock:
+            self._require_auxiliary_idle()
+            if self._burst is None:
+                raise ValueError('burst is off')
+            if self._protocolmode != "ARQ":
+                raise ValueError("protocol mode is not ARQ")
+            if self._session.burst_can_call(target):
+                self._session.burst_call(target, repeats)
+            else:
+                self.connect(target, repeats)
+
     def transmit(self, blob: bytes) -> None:
         with self._lock:
             if not self._codec_online:
@@ -476,6 +498,13 @@ class BesraModem(ModemCore):
             if self._session is None:
                 return
             self._session.queue_data(blob)
+
+    def reply(self, blob: bytes) -> None:
+        """`transmit` on the link that is up. With none, the bytes go nowhere,
+        where `transmit` would keep them for the next link."""
+        with self._lock:
+            if self._session is not None and self._session.connected:
+                self.transmit(blob)
 
     def purge_buffer(self) -> None:
         with self._lock:
@@ -500,6 +529,9 @@ class BesraModem(ModemCore):
                 # before its closing ID, never the ID itself.
                 try:
                     self._send_identification(*closing[1])
+                except TransmitRefused as exc:
+                    if self._observer is not None:
+                        self._observer.modem_refused(f'closing identification not sent: {exc}')
                 except Exception as exc:
                     if self._observer is not None:
                         self._observer.modem_fault(f'closing identification failed: {exc}')
@@ -544,11 +576,11 @@ class BesraModem(ModemCore):
             if obs is not None:
                 obs.modem_ptt(True)
             if generation != self._generation:
-                raise ConnectionAbortedError('ARDOP transmission cancelled before submission')
+                raise _TransmissionRetired('ARDOP transmission cancelled before submission')
             if self.audio_out is not None:
                 self.audio_out(samples)
             if generation != self._generation:
-                raise ConnectionAbortedError('ARDOP transmission retired during submission')
+                raise _TransmissionRetired('ARDOP transmission retired during submission')
         finally:
             if obs is not None:
                 obs.modem_ptt(False)
@@ -571,12 +603,31 @@ class BesraModem(ModemCore):
         if not self._codec_online:
             return
         with self._lock:
-            if self._burst is not None and self._burst.receive(samples):
-                return
+            if self._burst is not None and self._session is not None:
+                heard = self._burst.feed(np.concatenate([
+                    np.zeros(self._BURST_LEAD, dtype=np.float32),
+                    np.asarray(samples, dtype=np.float32),
+                    np.zeros(self._BURST_TAIL, dtype=np.float32)]))
+                if heard or self._burst.owns:
+                    return
         padded = np.concatenate([
             np.zeros(self._PAD_LEAD, dtype="<i2"), samples,
             np.zeros(self._PAD_TAIL, dtype="<i2")])
         self.receive_frames(self._demod.decode(padded))
+
+    def receive_stream(self, samples: np.ndarray) -> bool:
+        with self._lock:
+            if self._burst is None or self._session is None or not self._codec_online:
+                return False
+            if len(samples):
+                if self._running:
+                    self._clock = self._session._now = time.monotonic() - self._t0
+                self._burst.feed(np.asarray(samples, dtype=np.float32))
+            return self._burst.owns
+
+    @property
+    def burst_keys_next(self) -> bool:
+        return self._burst is not None and self._burst.keys_next
 
     def receive_frames(self, frames: list[DecodedFrame]) -> None:
         """Feed already-decoded frames to the session. The radio backend decodes a
@@ -663,6 +714,8 @@ class BesraModem(ModemCore):
                 if self._closing_id is not None:
                     due, identity = self._closing_id
                     if now < due:
+                        if self._burst is not None and self._burst.keys_next:
+                            self._burst.tick(now)
                         return
                     try:
                         self._send_identification(*identity)
@@ -684,6 +737,8 @@ class BesraModem(ModemCore):
             if samples is not None:
                 try:
                     self.receive_audio(samples)
+                except _TransmissionRetired:
+                    pass
                 except Exception as exc:  # a malformed burst must not kill the pump
                     obs = self._observer
                     if obs is not None:
@@ -692,6 +747,8 @@ class BesraModem(ModemCore):
                 break
             try:
                 self.tick(time.monotonic() - self._t0)
+            except _TransmissionRetired:
+                pass
             except Exception as exc:
                 # Failed timed/closing submissions retire the contact, but
                 # must not silently kill the standalone core's only pump.

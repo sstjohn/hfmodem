@@ -121,7 +121,7 @@ def test_unconfirmed_or_late_53_does_not_negotiate_or_spend_queued_mail(failure)
     m.allow_breakin = True
     arq.on_host_data(b'pending mail')
     obs = control(**({failure: True} if failure != 'late' else {}))
-    now = FS+44160-m.lead+(1 if failure == 'late' else 0)
+    now = FS+44160-m.lead+(FS//1000+1 if failure == 'late' else 0)
     m.observe(RegisteredObservation(obs, Registered.NEW), now=now)
     assert m.decide(now) is None
     assert arq._buffer_raw == len(b'pending mail')

@@ -133,6 +133,9 @@ def _gap(gaps, first, last):
     if not gaps or first > gaps[-1][1]:
         gaps.append([first, last])
         return
+    if first >= gaps[-1][0]:
+        gaps[-1][1] = max(gaps[-1][1], last)
+        return
     i = bisect.bisect_right(gaps, first, key=itemgetter(0))
     if i and gaps[i - 1][1] >= first:
         i -= 1
@@ -862,8 +865,7 @@ class ChildControlSender:
                                 try:
                                     data = data[os.write(fd, data):]
                                 except BlockingIOError:
-                                    if os.name == 'nt':
-                                        time.sleep(.01)
+                                    time.sleep(.01)
                     except BrokenPipeError:
                         # The recorder exited: a witness that never placed a receiver
                         # does, and says so itself. Only an open contact loses marks.
@@ -1081,21 +1083,173 @@ def _runs(blocks):
     return [(first, np.concatenate(parts)) for first, _, parts in runs]
 
 
-class Lane:
+# A USB sound card moves its audio in 1 ms frames, so its stamps say nothing
+# finer about loss; a real step outlasts the wander of a few late ones.
+_ADC_STEP_S = 0.001
+_ADC_HOLD_S = 0.02
+
+
+class AdcClock:
+    def __init__(self, rate):
+        self.rate = rate
+        self.position = 0
+        self.origin = None
+        self._adc_previous = None
+        self._adc_fit = None
+        self._adc_anchors = []
+        self._adc_stride = 1
+        self._adc_seen = 0
+        self._adc_residuals = deque(maxlen=64)
+        self._adc_step = None  # (sign, samples held, smallest error) of an unconfirmed step
+        self._adc_monotonic = None
+        self._adc_facts = {}
+        self._timing = None
+
+    def push(self, first_sample, pcm, *, timing=None):
+        self._timing = timing
+        if not len(pcm):
+            return
+        if self.origin is None:
+            self.origin = first_sample
+        self.position = first_sample + len(pcm)
+
+    def timing(self):
+        return dict(self._timing or {})
+
+    def push_adc(self, pcm, times, *, overflow=False, captured_at=None, missing=0):
+        """Place ADC samples on the source clock; unknown loss has a lower bound of one.
+
+        A stamp alone is not loss: ALSA's wander by a good part of a USB frame,
+        and a booked gap clears every receiver on the stream. Unless the host
+        reports an overflow or the ring a drop, a step counts once it exceeds
+        `_ADC_STEP_S` and the stamps have kept it for `_ADC_HOLD_S`, and is
+        placed at the block that confirms it. Stamps that stay behind move the
+        clock fit and lose nothing.
+
+        `times` is None where the host's stamps carry no converter time: blocks
+        are then contiguous and only a reported overflow is loss.
+        Otherwise it may be an owned copy of the callback stamp fields, exposing
+        inputBufferAdcTime and currentTime; captured_at stays callback wall time
+        even when the producer defers this work to its reader.
+        `missing` counts frames discarded by the capture ring before this block.
+        """
+        adc = getattr(times, 'inputBufferAdcTime', None)
+        current = getattr(times, 'currentTime', None)
+        facts = self._adc_facts
+        first = self.position + missing
+        rate = facts.get('measured_rate', self.rate)
+        confirmed = False
+        # CoreAudio raises the overflow flag a few blocks after a stall the
+        # converter's stamps have already placed, and on stalls that lost
+        # nothing (two per session on the FTDX10's codec). Where the stamps
+        # judge the block, the flag adds no loss of its own.
+        judged = adc is not None and self._adc_previous is not None
+        if judged:
+            _, count = self._adc_previous
+            fit_adc, fit_sample = self._adc_fit
+            error = fit_sample + (adc - fit_adc) * rate - first
+            spread = _adc_spread(self._adc_residuals)
+            # A flagged block has lost whatever the stamps say beyond rounding.
+            tolerance = 2. if overflow else max(2., count / 8, 3 * spread)
+            if (overflow or missing) and error > tolerance:
+                first += round(error)
+                self._adc_step = None
+            elif abs(error) > max(tolerance, _ADC_STEP_S * self.rate):
+                sign = 1 if error > 0 else -1
+                held, least = 0, abs(error)
+                if self._adc_step is not None and self._adc_step[0] == sign:
+                    held = self._adc_step[1] + count
+                    least = min(least, self._adc_step[2])
+                if held < _ADC_HOLD_S * self.rate:
+                    self._adc_step = sign, held, least
+                else:
+                    # Lost samples leave the card's clock where it was, so the
+                    # fit stands and what the smallest error left out still
+                    # shows. Moving it onto one stamp would hide a second loss.
+                    self._adc_step, confirmed = None, True
+                    if sign > 0:
+                        first += round(least)
+                    else:
+                        self._adc_fit = fit_adc, fit_sample + least
+                        self._adc_anchors.clear()
+                        self._adc_seen, self._adc_stride = 0, 1
+            else:
+                self._adc_step = None
+                if not overflow:
+                    self._adc_residuals.append(error)
+        if overflow and not judged and first <= self.position and self.origin is not None:
+            facts.setdefault('uncertain', dict(from_sample=self.position,
+                                              reason='input loss length unknown'))
+            first = self.position + 1
+        if adc is None:
+            self._adc_previous = self._adc_fit = None
+            self._adc_anchors.clear()
+            self._adc_seen, self._adc_stride = 0, 1
+            self._adc_residuals.clear()
+            self._adc_step = None
+            facts.pop('measured_rate', None)
+            rate = self.rate
+        else:
+            new_epoch = self._adc_fit is None or first > self.position and not confirmed
+            if new_epoch:
+                self._adc_fit = (adc, first)
+                self._adc_anchors.clear()
+                self._adc_seen, self._adc_stride = 0, 1
+                facts.pop('measured_rate', None)
+                rate = self.rate
+            if self._adc_step is None and self._adc_seen % self._adc_stride == 0:
+                self._adc_anchors.append((adc, first))
+                if len(self._adc_anchors) == 65:
+                    self._adc_anchors = self._adc_anchors[::2]
+                    self._adc_stride *= 2
+                # Separated anchors measure the crystal; individual residuals
+                # never correct its rate. Thinning keeps the full epoch bounded.
+                if len(self._adc_anchors) >= 33 and self._adc_seen % (16 * self._adc_stride) == 0:
+                    anchors = self._adc_anchors
+                    separation = len(anchors) // 2
+                    rate = float(np.median([(b[1] - a[1]) / (b[0] - a[0])
+                        for i, a in enumerate(anchors) for b in anchors[i + separation:]
+                        if b[0] > a[0]]))
+                    fit_adc, fit_sample = anchors[0]
+                    phase = float(np.median([n - fit_sample - (t - fit_adc) * rate
+                                             for t, n in anchors]))
+                    self._adc_fit = (fit_adc - phase / rate, fit_sample)
+                    facts['measured_rate'] = rate
+                    self._adc_residuals.clear()
+                    self._adc_residuals.extend((t - self._adc_fit[0]) * rate + fit_sample - n
+                                              for t, n in anchors)
+            self._adc_seen += 1
+            self._adc_previous = (adc, len(pcm))
+            facts['adc_origin'] = self._adc_fit[0] - self._adc_fit[1] / rate
+        if self.origin is None or first > self.position or confirmed or adc is not None and new_epoch:
+            now = time.monotonic() if captured_at is None else captured_at
+            origin = now + (adc - current if adc is not None and current is not None else 0)
+            self._adc_monotonic = (origin, first, adc)
+            # PortAudio and monotonic are sampled separately; no error bound is supplied.
+            facts['clock_uncertainty_s'] = None
+        if self._adc_monotonic is not None:
+            origin, sample, anchor_adc = self._adc_monotonic
+            facts['monotonic_origin'] = (
+                origin + self._adc_fit[0] - anchor_adc - self._adc_fit[1] / rate
+                if anchor_adc is not None and self._adc_fit is not None else origin - sample / rate)
+        self.push(first, pcm, timing=dict(facts))
+
+
+class Lane(AdcClock):
     """A bounded input queue and a monotonically advancing source clock."""
 
     def __init__(self, session, name, rate, clock, ownership, queue_s=2):
-        self.session, self.name, self.rate, self.clock = session, name, rate, clock
+        self.session, self.name, self.clock = session, name, clock
+        super().__init__(rate)
         self.ownership = ownership
         self.queue_s = queue_s
-        self.position = 0
-        self.origin = None
         self.consumed = 0
         self.delivered = 0
         self.dropped = 0
         self.queued = 0
         self.window_queued = 0
-        self.gaps = []
+        self._gaps = []
+        self._gap_deltas = []
         self.disabled = False
         self.ring = deque() if session.policy == 'contacts' else None
         self.writer = None
@@ -1104,20 +1258,20 @@ class Lane:
         self._drop_notice = None
         self._warnings = set()
         self._reported = None
-        self._adc_previous = None
-        self._adc_fit = None
-        self._adc_anchors = []
-        self._adc_stride = 1
-        self._adc_seen = 0
-        self._adc_residuals = deque(maxlen=64)
-        self._adc_monotonic = None
-        self._adc_facts = {}
-        # Published by the producer under the input lock and copied into the
-        # row by the drainer, which is the only thread that iterates rows.
-        self._timing = None
+        # Producer clock facts cross into index rows only at a checkpoint.
         self._clock_default = {}
         self.row = {'rate': rate, 'clock': clock, 'source_id': _id(), 'index_id': _id(),
                     'gaps': [], 'state': 'ongoing', 'position': 0}
+
+    # Producers append loss deltas; state owns the ordered history.
+    @property
+    def gaps(self):
+        with self.session._state_lock:
+            with self.session._input_lock:
+                deltas, self._gap_deltas = self._gap_deltas, []
+            for first, last in deltas:
+                _gap(self._gaps, first, last)
+            return self._gaps
 
     def _write_origin(self):
         if self.family is None or self.disabled:
@@ -1167,8 +1321,12 @@ class Lane:
         return facts
 
     def _settle(self):
-        self.row.update(position=self.position, origin=self.origin, gaps=[list(g) for g in self.gaps])
-        self._clock(self.row)
+        with self.session._input_lock:
+            position, origin = self.position, self.origin
+            facts = self._clock({key: self.row[key] for key in _CLOCK_KEYS if key in self.row})
+        self.row.pop('measured_rate', None)
+        self.row.update(position=position, origin=origin, gaps=[list(g) for g in self.gaps])
+        self.row.update(facts)
         if self.disabled and self.row['state'] == 'ongoing':
             self.row['state'] = 'disabled'
 
@@ -1186,96 +1344,6 @@ class Lane:
         """Clock facts as of the latest block, ahead of the next index snapshot."""
         with self.session._input_lock:
             return self._clock({key: self.row[key] for key in _CLOCK_KEYS if key in self.row})
-
-    def push_adc(self, pcm, times, *, overflow=False, captured_at=None):
-        """Place ADC samples on the source clock; unknown loss has a lower bound of one.
-
-        `times` is None where the host's stamps carry no converter time: blocks
-        are then contiguous and only a reported overflow is loss.
-        Otherwise it may be an owned copy of the callback stamp fields, exposing
-        inputBufferAdcTime and currentTime; captured_at stays callback wall time
-        even when the producer defers this work to its reader.
-        """
-        adc = getattr(times, 'inputBufferAdcTime', None)
-        current = getattr(times, 'currentTime', None)
-        facts = self._adc_facts
-        first = self.position
-        rate = facts.get('measured_rate', self.rate)
-        unknown = False
-        # CoreAudio raises the overflow flag a few blocks after a stall the
-        # converter's stamps have already placed, and on stalls that lost
-        # nothing (two per session on the FTDX10's codec). Where the stamps
-        # judge the block, the flag adds no loss of its own.
-        judged = adc is not None and self._adc_previous is not None
-        if judged:
-            _, count = self._adc_previous
-            fit_adc, fit_sample = self._adc_fit
-            error = fit_sample + (adc - fit_adc) * rate - first
-            spread = _adc_spread(self._adc_residuals)
-            # A flagged block has lost whatever the stamps say beyond rounding.
-            tolerance = 2. if overflow else max(2., count / 8, 3 * spread)
-            if abs(error) > tolerance:
-                if error > 0:
-                    first += round(error)
-                else:
-                    unknown = True
-            elif not overflow:
-                self._adc_residuals.append(error)
-        if unknown or overflow and not judged and first <= self.position and self.origin is not None:
-            facts.setdefault('uncertain', dict(from_sample=self.position,
-                                              reason='input loss length unknown'))
-            first = self.position + 1
-        if adc is None:
-            self._adc_previous = self._adc_fit = None
-            self._adc_anchors.clear()
-            self._adc_seen, self._adc_stride = 0, 1
-            self._adc_residuals.clear()
-            facts.pop('measured_rate', None)
-            rate = self.rate
-        else:
-            new_epoch = self._adc_fit is None or first > self.position
-            if new_epoch:
-                self._adc_fit = (adc, first)
-                self._adc_anchors.clear()
-                self._adc_seen, self._adc_stride = 0, 1
-                facts.pop('measured_rate', None)
-                rate = self.rate
-            if self._adc_seen % self._adc_stride == 0:
-                self._adc_anchors.append((adc, first))
-                if len(self._adc_anchors) == 65:
-                    self._adc_anchors = self._adc_anchors[::2]
-                    self._adc_stride *= 2
-                # Separated anchors measure the crystal; individual residuals
-                # never correct its rate. Thinning keeps the full epoch bounded.
-                if len(self._adc_anchors) >= 33 and self._adc_seen % (16 * self._adc_stride) == 0:
-                    anchors = self._adc_anchors
-                    separation = len(anchors) // 2
-                    rate = float(np.median([(b[1] - a[1]) / (b[0] - a[0])
-                        for i, a in enumerate(anchors) for b in anchors[i + separation:]
-                        if b[0] > a[0]]))
-                    fit_adc, fit_sample = anchors[0]
-                    phase = float(np.median([n - fit_sample - (t - fit_adc) * rate
-                                             for t, n in anchors]))
-                    self._adc_fit = (fit_adc - phase / rate, fit_sample)
-                    facts['measured_rate'] = rate
-                    self._adc_residuals.clear()
-                    self._adc_residuals.extend((t - self._adc_fit[0]) * rate + fit_sample - n
-                                              for t, n in anchors)
-            self._adc_seen += 1
-            self._adc_previous = (adc, len(pcm))
-            facts['adc_origin'] = self._adc_fit[0] - self._adc_fit[1] / rate
-        if self.origin is None or first > self.position or adc is not None and new_epoch:
-            now = time.monotonic() if captured_at is None else captured_at
-            origin = now + (adc - current if adc is not None and current is not None else 0)
-            self._adc_monotonic = (origin, first, adc)
-            # PortAudio and monotonic are sampled separately; no error bound is supplied.
-            facts['clock_uncertainty_s'] = None
-        if self._adc_monotonic is not None:
-            origin, sample, anchor_adc = self._adc_monotonic
-            facts['monotonic_origin'] = (
-                origin + self._adc_fit[0] - anchor_adc - self._adc_fit[1] / rate
-                if anchor_adc is not None and self._adc_fit is not None else origin - sample / rate)
-        self.push(first, pcm, timing=dict(facts))
 
     def push(self, first_sample, pcm, *, timing=None):
         """Admit PCM at a source sample; `timing` replaces the lane's published clock facts.
@@ -1312,7 +1380,7 @@ class Lane:
                 rec._notice(self, 'overlap', f'Recording {self.name}: overlapping input dropped')
                 return
             if first > self.position and self.position != 0:
-                _gap(self.gaps, self.position, first)
+                _gap(self._gap_deltas, self.position, first)
             self.position = last
             self.delivered += count
             if rec.policy == 'off':
@@ -1321,7 +1389,7 @@ class Lane:
             queued = self.window_queued if acquired else self.queued
             capacity = max(5 * self.rate, count) if acquired else self.queue_s * self.rate
             if count + queued > capacity:
-                _gap(self.gaps, first, last)
+                _gap(self._gap_deltas, first, last)
                 self.dropped += count
                 rec._notice(self, 'overflow', f'Recording {self.name}: queue overflow; dropped blocks')
                 if self._drop_notice is None:
@@ -1359,6 +1427,7 @@ class RecordingSession:
         self.lanes = {}
         self._reserved = set()
         self.contacts = {}
+        self._active_contacts = {}
         self._child_controls = []
         self.index = {'policy': policy, 'source': source, 'lanes': {}, 'contacts': {}, 'segments': []}
         self._input_lock = _HeldLock()
@@ -1369,6 +1438,8 @@ class RecordingSession:
         self._publication_lock = threading.Lock()
         self._index_lock = threading.Lock()
         self._snapshot = None
+        self._snapshot_generation = 0
+        self._prepared_snapshot = None
         self._seals = {}
         self._finished = []
         self._stale = False
@@ -1453,28 +1524,27 @@ class RecordingSession:
         self._enqueue(lambda: self._publish_io(fn))
 
     def _save(self):
-        """Snapshot the index for the storage worker: segment, contact, control and storage boundaries."""
         with self._state_lock:
-            with self._input_lock:
-                for lane in self.lanes.values():
-                    lane._settle()
-            if self.policy == 'off':
-                if not self.contacts:
-                    return
+            if self.policy == 'off' and not self.contacts:
+                return
             self._stale = False
             self._snapshot_due = time.monotonic() + _INDEX_INTERVAL
-            self._audio_states()
             wake = self._snapshot is None
-            self._snapshot = deepcopy(self.index)
+            self._snapshot_generation += 1
+            self._snapshot = True
             if wake and self.policy != 'off':
                 self._visible.put(None)
 
+    def _take_snapshot(self):
+        for lane in self.lanes.values():
+            lane._settle()
+        for contact in self._active_contacts.values():
+            self._reconcile(contact)
+        self._audio_states()
+        return deepcopy(self.index)
+
     def _touch(self):
-        """Per-block progress: snapshot at most once per `_INDEX_INTERVAL`."""
-        if time.monotonic() >= self._snapshot_due:
-            self._save()
-        else:
-            self._stale = True
+        self._stale = True
 
     def _flush_index(self, *, wait=False, timeout=-1):
         """Publish the latest snapshot for readers: a cache, replaced whole and never synced.
@@ -1491,7 +1561,14 @@ class RecordingSession:
             if not self._state_lock.acquire(timeout=-1 if until is None else max(0., until - time.monotonic())):
                 return False
             try:
-                snapshot, self._snapshot = self._snapshot, None
+                prepared, self._prepared_snapshot = self._prepared_snapshot, None
+                snapshot = None
+                if self._snapshot is not None:
+                    if prepared is not None and prepared[0] == self._snapshot_generation:
+                        snapshot = prepared[1]
+                    else:
+                        snapshot = self._take_snapshot()
+                self._snapshot = None
             finally:
                 self._state_lock.release()
             if snapshot is None:
@@ -1505,7 +1582,7 @@ class RecordingSession:
             except Exception:
                 with self._state_lock:
                     if self._snapshot is None:
-                        self._snapshot = snapshot
+                        self._snapshot = True
                 raise
             return True
         finally:
@@ -1515,8 +1592,14 @@ class RecordingSession:
         """Publish the index, then run the barrier callbacks it covers; storage never holds either."""
         _background(self._report)
         with gil.joined():
+            next_snapshot = 0.
             while True:
                 items = self._visible.take(None)
+                while all(fn is None for fn in items) and not self._closing:
+                    delay = next_snapshot - time.monotonic()
+                    if delay <= 0:
+                        break
+                    items.extend(self._visible.take(delay))
                 for fn in [self._flush_index, *items]:
                     if fn is _STOP:
                         return
@@ -1525,6 +1608,7 @@ class RecordingSession:
                             fn()
                         except Exception as exc:
                             self._storage_fault(exc, f'Recording storage: {exc}')
+                next_snapshot = time.monotonic() + min(.25, _INDEX_INTERVAL)
 
     def _shown(self):
         """Wait until readers see everything saved so far; only before live audio."""
@@ -1816,7 +1900,10 @@ class RecordingSession:
                 self._answer(barriers)
             elif self._stale and time.monotonic() >= self._snapshot_due:
                 try:
-                    self._save()
+                    with self._state_lock:
+                        if self._snapshot is None:
+                            self._save()
+                            self._prepared_snapshot = (self._snapshot_generation, self._take_snapshot())
                 except Exception as exc:
                     self._enqueue(lambda error=exc: self.report(f'Recording: {error}'))
 
@@ -1915,9 +2002,9 @@ class RecordingSession:
                 try:
                     writer.seal()
                 except Exception as exc:
-                    spans = list(writer.coverage.values())
-                    if spans:
-                        self._failure(lane, exc, *spans[-1]['actual'])
+                    coverage = next(reversed(writer.coverage.values()), None)
+                    if coverage is not None:
+                        self._failure(lane, exc, *coverage['actual'])
         return opened
 
     def _make_room(self, samples):
@@ -1928,7 +2015,7 @@ class RecordingSession:
         """
         with self._state_lock:
             for lane, count in samples.items():
-                writers = [lane.writer, *(c['writers'].get(lane.name) for c in self.contacts.values()
+                writers = [lane.writer, *(c['writers'].get(lane.name) for c in list(self._active_contacts.values())
                                           if not c['provisional'] and not c['done'])]
                 for writer in writers:
                     if writer is None:
@@ -1936,27 +2023,27 @@ class RecordingSession:
                     try:
                         writer.make_room(count)
                     except Exception as exc:
-                        spans = list(writer.coverage.values())
-                        if spans:
-                            self._failure(lane, exc, *spans[-1]['actual'])
+                        coverage = next(reversed(writer.coverage.values()), None)
+                        if coverage is not None:
+                            self._failure(lane, exc, *coverage['actual'])
 
     def _flush_writers(self):
         """Each open segment's PCM and journal out to the OS: one write and one journal chunk per drainer pass."""
         with self._state_lock:
             writers = [(lane, writer) for lane in self.lanes.values()
-                       for writer in (lane.writer, *(c['writers'].get(lane.name) for c in self.contacts.values()))
+                       for writer in (lane.writer, *(c['writers'].get(lane.name) for c in list(self._active_contacts.values())))
                        if writer is not None and writer._wav is not None]
         for lane, writer in writers:
             try:
                 writer.flush()
             except Exception as exc:
                 with self._state_lock:
-                    spans = list(writer.coverage.values())
-                    bounds = spans[-1]['actual'] if spans else (lane.consumed,) * 2
+                    coverage = next(reversed(writer.coverage.values()), None)
+                    bounds = coverage['actual'] if coverage is not None else (lane.consumed,) * 2
                     self._failure(lane, exc, *bounds)
-                    if spans:
+                    if coverage is not None:
                         # The live index claims only what the file holds.
-                        coverage, end = spans[-1], min(bounds[1], bounds[0] + writer._written)
+                        end = min(bounds[1], bounds[0] + writer._written)
                         coverage['actual'][1] = end
                         coverage['spans'] = [dict(s, absolute=[s['absolute'][0], min(s['absolute'][1], end)])
                                              for s in coverage['spans'] if s['absolute'][0] < end]
@@ -1974,6 +2061,7 @@ class RecordingSession:
             finished, self._finished = self._finished, []
             try:
                 self._save()
+                self._audio_states()
             except Exception as exc:
                 self._enqueue(lambda error=exc: self.report(f'Recording: {error}'))
         for contact in finished:
@@ -2124,7 +2212,7 @@ class RecordingSession:
         job = (descriptor, path, writer)
         if descriptor['state'] == 'partial':
             if descriptor['actual'] is not None:
-                with self._input_lock:
+                with self._state_lock:
                     _gap(lane.gaps, *descriptor['actual'])
             if contact is not None and contact['provisional']:
                 contact['retention_error'] = True
@@ -2231,7 +2319,7 @@ class RecordingSession:
 
     def _failure(self, lane, exc, first, last):
         import errno
-        with self._input_lock:
+        with self._state_lock:
             _gap(lane.gaps, first, last)
         previous = lane._reported
         lane._reported = exc
@@ -2251,25 +2339,24 @@ class RecordingSession:
         try:
             writer.close()
         except Exception as exc:
-            spans = list(writer.coverage.values())
-            first, last = spans[-1]['actual'] if spans else (lane.consumed, lane.consumed)
+            coverage = next(reversed(writer.coverage.values()), None)
+            first, last = coverage['actual'] if coverage is not None else (lane.consumed, lane.consumed)
             self._failure(lane, exc, first, last)
 
     def _write(self, lane, writer, pcm, first, *, fill=False):
         try:
             writer.set_position(first)
         except Exception as exc:
-            spans = list(writer.coverage.values())
-            if spans:
-                self._failure(lane, exc, *spans[-1]['actual'])
+            coverage = next(reversed(writer.coverage.values()), None)
+            if coverage is not None:
+                self._failure(lane, exc, *coverage['actual'])
             self._failure(lane, exc, first, first + len(pcm))
             return
         offset = 0
         for segment_index, path, within, count in list(writer.layout(len(pcm))):
             start, stop = first + offset, first + offset + count
             if lane.disabled:
-                with self._input_lock:
-                    _gap(lane.gaps, start, stop)
+                _gap(lane.gaps, start, stop)
                 offset += count
                 continue
             opened = path not in writer.coverage
@@ -2304,15 +2391,14 @@ class RecordingSession:
     def _break_lane(self, lane, first, last):
         if last <= first:
             return
-        with self._input_lock:
-            _gap(lane.gaps, first, last)
+        _gap(lane.gaps, first, last)
         # A hole ends its segment, so the files alone place every sample. One
         # within a second of the last segment's start stays in it as silence
         # the lane's gaps mark: churn stays at a segment a second and a lost
         # block costs the recording that block, never the second around it.
         close = (lane.gap_boundary is not None and first - lane.gap_boundary < lane.rate
                  and last - first <= lane.rate)
-        writers = [(lane.writer, None), *((c['writers'].get(lane.name), c) for c in self.contacts.values())]
+        writers = [(lane.writer, None), *((c['writers'].get(lane.name), c) for c in list(self._active_contacts.values()))]
         for writer, contact in writers:
             if writer is None or writer._wav is None:
                 continue
@@ -2356,12 +2442,11 @@ class RecordingSession:
         pcm = np.round(np.clip(block, -1.0, 32767 / 32768) * 32768.0).astype('<i2')
         last = first + len(pcm)
         if lane.disabled:
-            with self._input_lock:
-                _gap(lane.gaps, first, last)
+            _gap(lane.gaps, first, last)
         if lane.writer is not None:
             self._write(lane, lane.writer, pcm, first)
         if self.policy == 'contacts':
-            for contact in self.contacts.values():
+            for contact in list(self._active_contacts.values()):
                 if contact['done'] or lane.name not in contact['refs']:
                     continue
                 self._contact_pcm(contact, lane, first, pcm)
@@ -2407,6 +2492,7 @@ class RecordingSession:
                    'interval_states': {}, 'started': int(time.time()), 'preparing': False,
                    'buffers': {}, 'waiting': {}, 'authorized': set(), 'losses': {}}
         self.contacts[contact_id] = contact
+        self._active_contacts[contact_id] = contact
         self.index['contacts'][contact_id] = row
         if self.policy == 'off':
             return
@@ -2545,9 +2631,9 @@ class RecordingSession:
                 try:
                     writer.set_position(first)
                 except Exception as exc:
-                    coverage = list(writer.coverage.values())
-                    if coverage:
-                        self._failure(lane, exc, *coverage[-1]['actual'])
+                    coverage = next(reversed(writer.coverage.values()), None)
+                    if coverage is not None:
+                        self._failure(lane, exc, *coverage['actual'])
                     self._failure(lane, exc, first, end)
                     _gap(contact['losses'].setdefault(lane.name, []), first, end)
                     return
@@ -2576,18 +2662,24 @@ class RecordingSession:
             start, stop = ref['requested']
             limit = lane.consumed if stop is None else stop
             edge = contact['row']['positions'][lane.clock]
-            with self._input_lock:
-                if lane.origin is not None:
-                    _gap(lane.gaps, edge, lane.origin)
-                elif stop is not None and self._closing:
-                    _gap(lane.gaps, edge, stop)
-                gaps = [list(g) for g in lane.gaps]
+            if lane.origin is not None:
+                _gap(lane.gaps, edge, lane.origin)
+            elif stop is not None and self._closing:
+                _gap(lane.gaps, edge, stop)
+            history = lane.gaps
+            if 'selected_coverage' in contact and start <= limit:
+                lo = bisect.bisect_right(history, start, key=itemgetter(1))
+                hi = bisect.bisect_left(history, limit, key=itemgetter(0))
+                history = history[lo:hi]
+            gaps = [list(g) for g in history]
             losses = contact['losses'].get(name, ())
             if losses:
                 gaps = _coalesced(merge(gaps, losses, key=itemgetter(0)))
             ref['gaps'] = [[max(a, start), min(b, limit)] for a, b in gaps if a < limit and b > start]
             writer = contact['writers'].get(name, lane.writer)
-            spans = [span['absolute'] for coverage in (writer.coverage.values() if writer else ())
+            selected = contact.get('selected_coverage', {}).get(name)
+            coverage = selected if selected is not None else (writer.coverage.values() if writer else ())
+            spans = [span['absolute'] for coverage in coverage
                      for span in coverage['spans']
                      if span['absolute'][0] < limit and span['absolute'][1] > start]
             if 'selection' in ref:
@@ -2637,6 +2729,7 @@ class RecordingSession:
             row['state'] = 'partial'
         if self.policy == 'off':
             contact['done'] = True
+            self._active_contacts.pop(contact['row']['id'], None)
             if row['state'] != 'partial':
                 row['state'] = 'finalized' if keep else 'discarded'
             if keep:
@@ -2663,6 +2756,7 @@ class RecordingSession:
                 self._close_writer(self.lanes[name], writer)
             self._reconcile(contact)
             contact['done'] = True
+            self._active_contacts.pop(contact['row']['id'], None)
             contact['row']['state'] = 'discarded'
             self._enqueue(lambda: self._discard(contact))
         else:
@@ -2692,8 +2786,7 @@ class RecordingSession:
                              contact['writers'].get(descriptor['lane'])))
 
     def _update_contacts(self, lane=None, closing=False):
-        for contact in self.contacts.values():
-            # A finished contact is reconciled by every snapshot (_audio_states).
+        for contact in list(self._active_contacts.values()):
             if contact['done']:
                 continue
             if closing and contact['decision'] is True:
@@ -2702,7 +2795,6 @@ class RecordingSession:
                     for first, data in blocks:
                         self._drop(contact, self.lanes[name], first, first + len(data), True)
                 contact['waiting'].clear()
-            self._reconcile(contact)
             if contact['preparing'] or contact['waiting']:
                 continue
             if contact['decision'] is not True:
@@ -2714,6 +2806,8 @@ class RecordingSession:
                 self._close_writer(self.lanes[name], writer)
             self._reconcile(contact)
             contact['done'] = True
+            self._active_contacts.pop(contact['row']['id'], None)
+            contact['selected_coverage'] = {}
             for name, ref in contact['refs'].items():
                 ref['selection'] = list(ref['actual'])
                 contact['interval_states'][name] = ('partial' if ref['missing_post_roll'] or ref['gaps']
@@ -2722,21 +2816,39 @@ class RecordingSession:
                 writer = contact['writers'].get(name, self.lanes[name].writer)
                 if writer is None:
                     contact['interval_states'][name] = 'partial'
-                ref['coverage'] = deepcopy([coverage for coverage in (writer.coverage.values() if writer else ())
-                                            if coverage['actual'][0] < ref['actual'][1]
-                                            and coverage['actual'][1] > ref['actual'][0]])
+                selected = [coverage for coverage in (writer.coverage.values() if writer else ())
+                            if coverage['actual'][0] < ref['actual'][1]
+                            and coverage['actual'][1] > ref['actual'][0]]
+                contact['selected_coverage'][name] = selected
+                ref['coverage'] = deepcopy(selected)
             self._finished.append(contact)
 
     def _audio_states(self):
         for contact in self.contacts.values():
             if not contact['done'] or contact['decision'] is not True or self.policy == 'off':
                 continue
+            token = []
+            for name, ref in contact['refs'].items():
+                first, last = ref['selection']
+                history = self.lanes[name].gaps
+                lo = bisect.bisect_right(history, first, key=itemgetter(1))
+                hi = bisect.bisect_left(history, last, key=itemgetter(0))
+                token.append(([tuple(g) for g in history[lo:hi]],
+                              [(c['source'], c.get('state', 'pending'),
+                                [(max(first, a), min(last, b))
+                                 for a, b in (s['absolute'] for s in c['spans'])
+                                 if a < last and b > first])
+                               for c in contact['selected_coverage'][name]]))
+            token = (token, contact.get('kept'), contact.get('retention_error'),
+                     contact['row'].get('reason'))
+            if token == contact.get('audio_state_token'):
+                continue
+            contact['audio_state_token'] = deepcopy(token)
             self._reconcile(contact)
             for name, ref in contact['refs'].items():
                 writer = contact['writers'].get(name, self.lanes[name].writer)
                 first, last = ref['selection']
-                coverage = [c for c in (writer.coverage.values() if writer else ())
-                            if c['actual'][0] < last and c['actual'][1] > first]
+                coverage = contact['selected_coverage'][name]
                 states = [c.get('state', 'pending') for c in coverage]
                 ref['segments'] = [c['source'] for c in coverage]
                 ref['state'] = ('partial' if writer is None or 'partial' in states or ref['gaps'] or
@@ -2770,6 +2882,8 @@ class RecordingSession:
                 contact['refs'][name].update(clock_generation=ref['clock_generation'],
                                             participation=ref['participation'])
             self._save()
+            # The snapshot that settles this contact's lanes comes later, on another thread.
+            self._audio_states()
             row = deepcopy(contact['row'])
         try:
             self._flush_index(wait=True)

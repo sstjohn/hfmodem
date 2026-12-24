@@ -181,7 +181,7 @@ def test_listen_off_keeps_cq_sn_bitrate_visible_through_controller():
 def test_injected_advanced_beacon_is_padded_without_a_kiss_socket(services, letter):
     desk, host, modem, fence = bridge()
     port = SessionAdapter(desk.session)
-    desk.flow.services = services
+    desk.session.offered = services
     text = desk.session.beacon_text()
     assert text == f'20{letter}EN63BCW9SSJ'
     assert desk.host.client.kiss_socket is None

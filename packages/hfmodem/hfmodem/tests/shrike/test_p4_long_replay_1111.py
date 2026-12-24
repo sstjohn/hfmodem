@@ -35,12 +35,7 @@ from hfmodem.tests.shrike.test_p4_link_0927 import Stream, Tx
 MANIFEST = Path(__file__).with_name('fixtures') / 'p4-long-ledger-1111/frames.json'
 FRAMES = json.loads(require_input(MANIFEST, allow_module_level=True).read_text())['frames']
 TAPES = sorted({row['tape'] for row in FRAMES})
-# The census read this stock SL5 with free trellis boundaries and unclamped
-# LLRs; the terminated, clamped engine stalls nine bits short of it. See
-# data/evidence/eafdb765d61800c518454b48776de08fce2fd4189fcf339a06b7e388d8227579 It must stay unread until
-# a signal-based change reads it, and then leave this set.
 K0003_TAPE = K0003.relative_to(K0003.parents[5]).as_posix()
-KNOWN_UNREAD = {f'stock:{K0003_TAPE}|1510.255'}
 
 
 def _tape_path(relative):
@@ -215,7 +210,7 @@ def replay_report(results):
 @pytest.mark.parametrize('tape', TAPES)
 def test_recorded_long_identities_through_real_receiver(tape):
     results = replay_tape(tape)
-    failures = [r for r in results if r['passed'] == (r['id'] in KNOWN_UNREAD)]
+    failures = [r for r in results if not r['passed']]
     assert not failures, json.dumps(replay_report(results), indent=2)
 
 
@@ -228,8 +223,8 @@ def test_warm_recorded_final_callback_publication_budget(tape):
     replay_tape(tape)
     results = replay_tape(tape, budgeted=True)
     failures = [r for r in results if r.get('finalize_seconds', float('inf')) > .095
-                or r['id'] not in KNOWN_UNREAD and (not r['passed'] or not any(
-                    e.get('crc_valid') and e.get('timely') for e in r.get('engine_events', [])))]
+                or not r['passed'] or not any(
+                    e.get('crc_valid') and e.get('timely') for e in r.get('engine_events', []))]
     assert not failures, json.dumps(replay_report(results), indent=2)
 
 
@@ -264,8 +259,7 @@ def test_normal_preparation_clears_our_answer_tail():
 DOWNLOAD_ARMS = (
     'captures/onair-0929-1024/stream.flac',
     'data/evidence/f8598da1a8935b89dc007aacfaca4e42611b83a9cae90ad3135c614f4ebab958/stream.flac',
-    pytest.param(K0003_TAPE,
-                 marks=pytest.mark.xfail(strict=True, reason='its only SL5 is KNOWN_UNREAD')),
+    K0003_TAPE,
 )
 
 

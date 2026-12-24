@@ -18,7 +18,7 @@ def wire(index):
 
 
 def test_utf8_lengths_concatenation_and_every_split():
-    messages = ['', 'café <NAME:Alex>', '<R-05>', 'first\r\nsecond', '&IT&']
+    messages = ['', 'café \U0001f4fb <NAME:Alex>', '<R-05>', 'first\r\nsecond', '&IT&']
     raw = b''.join(v.frame_message(text) for text in messages)
     assert v.frame_message('café') == b'4 caf\xc3\xa9'
     for split in range(len(raw) + 1):
@@ -26,6 +26,63 @@ def test_utf8_lengths_concatenation_and_every_split():
         got = parser.feed(raw[:split]) + parser.feed(raw[split:])
         assert got == [text.encode() for text in messages]
         assert not parser.pending
+
+
+@pytest.mark.parametrize('profile,count', [(VaraWireProfile(), 7), (ArdopWireProfile(), 10),
+                                         (PchatWireProfile(), 12)])
+def test_profiles_keep_their_count_units_and_reassemble_every_byte_split(profile, count):
+    text = 'café \U0001f4fb'
+    raw = f'{count} {text}{profile.terminator}'.encode()
+    assert profile.frame(text) == raw
+    for split in range(len(raw) + 1):
+        parser = profile.parser()
+        assert parser.feed(raw[:split]) + parser.feed(raw[split:]) == [text.encode()]
+        assert not parser.pending
+    parser = profile.parser()
+    got = []
+    for byte in raw:
+        got.extend(parser.feed(bytes([byte])))
+    assert got == [text.encode()]
+    assert not parser.pending
+
+
+@pytest.mark.parametrize('profile', [VaraWireProfile(), ArdopWireProfile(), PchatWireProfile()])
+def test_ascii_framing_keeps_its_exact_bytes(profile):
+    for text in ('', '<AWQ>', 'de W9SSJ <R-02>', 'first\r\nsecond', '<SM><MSG:hello>'):
+        content = (text + profile.terminator).encode('ascii')
+        assert profile.frame(text) == str(len(content)).encode() + b' ' + content
+
+
+@pytest.mark.parametrize('raw', [b'5 caf\xc3\xa9', b'3 \xc3\xa9\xc3\xa9',
+                                 b'1 \xf0\x9f\x93\xbb', b'1 \xc3', b'3 ab'])
+def test_mismatched_utf16_counts_are_framing_errors(raw):
+    with pytest.raises(ValueError, match='message length'):
+        v.MessageParser().feed(raw, final=True)
+
+
+def test_a_non_ascii_vara_record_with_a_byte_length_is_rejected():
+    raw = b'5 caf\xc3\xa9'
+    with pytest.raises(ValueError, match='message length'):
+        v.MessageParser().feed(raw, final=True)
+    with pytest.raises(ValueError, match='message length'):
+        v.MessageParser().feed(raw + v.frame_message('next'))
+
+
+def test_a_count_cannot_split_a_surrogate_pair():
+    with pytest.raises(ValueError, match='message length'):
+        v.MessageParser().feed(b'1 \xf0\x9f\x93\xbb')
+
+
+def test_mismatched_count_uses_the_peer_framing_warning_and_resync():
+    host = Host()
+    host.client._text(b'5 caf\xc3\xa9', final=True)
+    assert host.client._resyncing
+    assert host.events[-2] == v.Event('incomplete', '5 café')
+    assert host.events[-1].kind == 'peer_protocol_error'
+    assert not host.client.messages
+    host.client._text(v.frame_message('back in step'))
+    assert [text for _, text in host.client.messages] == ['back in step']
+    assert not host.client._resyncing
 
 
 @pytest.mark.parametrize('row', P1, ids=lambda row: str(row['message_index']))
@@ -432,7 +489,9 @@ def test_session_021_vmail_parses_and_re_emits_byte_for_byte():
         parser = v.MessageParser()
         messages = parser.feed(sent[:split]) + parser.feed(sent[split:])
         assert messages == [sent[4:]], split
-    assert v.MessageParser().feed(sent[:-1]) == [] and v.MessageParser().feed(sent[:-1], final=True) == []
+    assert v.MessageParser().feed(sent[:-1]) == []
+    with pytest.raises(ValueError, match='message length'):
+        v.MessageParser().feed(sent[:-1], final=True)
     assert v.MessageParser().feed(sent + b'5 <SMR>') == [sent[4:], b'<SMR>']
     text = sent[4:].decode()
     vmail = v.VMail.parse(text)

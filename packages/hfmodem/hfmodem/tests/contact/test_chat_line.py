@@ -162,7 +162,7 @@ def test_paired_launcher_stdout_screen_and_canonical_logs(tools, monkeypatch, tm
     monkeypatch.setattr(launch, 'tune', lambda *args: None)
     monkeypatch.setattr(launch, 'change_band', lambda *args: {'mode': 'USB'})
     monkeypatch.setattr(slots, 'SlotWatch', lambda *a, **k: SimpleNamespace(
-        put=lambda frame: None, poll=lambda: [], table=lambda: ([], 0),
+        put=lambda frame: None, gap=lambda n: None, poll=lambda: [], table=lambda: ([], 0),
         retune=lambda *args: None, close=lambda: None))
     monkeypatch.setattr(kestrel_connect, 'AudioVaraIO', lambda *a, **k: SimpleNamespace(taps=[]))
     @contextmanager

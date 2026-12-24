@@ -22,6 +22,8 @@ _SYMBOL_ORDER = tablegen.INTERLEAVERS['0xbaf20_1056']()
 # Below this, C1 hard decisions do not establish a level change. Retain the
 # legacy BPSK attempt first; all fixed levels remain eligible after its failure.
 LEVEL_CHANGE_AGREEMENT = .55
+# Bits per symbol to speed level; 4 is SL9 or SL10.
+LEVELS = {1: 5, 2: 6, 3: 8, 4: 9}
 _WORKERS = 2
 
 _COMPONENT_704 = p4c2.permutation(704)
@@ -250,7 +252,7 @@ class QamShortDecode:
                 start = self.now()
                 allowance = None if self.deadline is None else self.deadline-start
                 event = dict(event='normal-decode', at=self.at, stage='single', copies=1,
-                             level='SL9/10-short' if width == 4 else 6 if width == 1 else width+5,
+                             level='SL9/10-short' if width == 4 else LEVELS[width],
                              iterations=iteration+1, budget_ms=1000*budget, elapsed_ms=0.,
                              allowance_ms=None if allowance is None else 1000*allowance,
                              crc_valid=None)
@@ -314,7 +316,7 @@ class QamShortDecode:
             if self.status_ok(frame, combined=False) and not self._expired():
                 self.frame, self.width = frame, width
                 self.events.append(dict(event='normal-decode', at=self.at, stage='complete',
-                    level='SL9/10-short' if width == 4 else 6 if width == 1 else width+5,
+                    level='SL9/10-short' if width == 4 else LEVELS[width],
                     reason='accepted', crc_valid=True))
             self.done = True
         elif self.remaining:
@@ -411,7 +413,7 @@ class ShortDecode:
                 start = self.now()
                 allowance = None if deadline is None else deadline-start
                 event = dict(event='normal-decode', at=self.at, stage='single', copies=1,
-                             level=6 if width == 1 else width+5, iterations=iteration+1,
+                             level=LEVELS[width], iterations=iteration+1,
                              allowance_ms=None if allowance is None else 1000*allowance,
                              budget_ms=1000*budget, elapsed_ms=0., crc_valid=None)
                 if allowance is not None and allowance < budget:

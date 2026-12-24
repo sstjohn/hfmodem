@@ -120,6 +120,45 @@ def test_closed_terminal_does_not_lose_remaining_transcript():
     assert 'first\n' in output.getvalue() and output.getvalue().endswith('tail\n')
 
 
+@pytest.mark.parametrize('closed_at', ['write', 'flush'])
+def test_console_keeps_cleanup_after_the_stdout_consumer_exits(tmp_path, monkeypatch, closed_at):
+    # PIPEEXIT: Dec8 d48d6960:190 through Dec15 5e2a9cc8:3612 report
+    # EPIPE while displaying cleanup after CLAIM CLOSED and PTT-low.
+    class Screen(io.StringIO):
+        closed_pipe = False
+
+        def write(self, text):
+            if self.closed_pipe and closed_at == 'write':
+                raise BrokenPipeError(32, 'Broken pipe')
+            return super().write(text)
+
+        def flush(self):
+            if self.closed_pipe and closed_at == 'flush':
+                raise BrokenPipeError(32, 'Broken pipe')
+
+    screen, output = Screen(), io.StringIO()
+    monkeypatch.setattr(sys, 'stdout', screen)
+    monkeypatch.setattr(sys, 'stderr', screen)
+    transcript = SessionTranscript(output)
+    with transcript.console(tmp_path / 'arm.log'):
+        print('CLAIM CLOSED')
+        screen.closed_pipe = True
+        print('PTT low', flush=True)
+        sys.stdout.flush()
+        print('session ended: no connect', file=sys.stderr, flush=True)
+    assert output.getvalue().endswith('session ended: no connect\n')
+    assert 'CLAIM CLOSED\n' in output.getvalue() and 'PTT low\n' in output.getvalue()
+
+
+def test_console_still_reports_transcript_storage_failure(tmp_path, monkeypatch):
+    class Failed(io.StringIO):
+        def flush(self):
+            raise OSError(28, 'No space left on device')
+    monkeypatch.setattr(sys, 'stdout', io.StringIO())
+    with pytest.raises(OSError, match='No space left'), SessionTranscript(Failed()).console(tmp_path / 'arm.log'):
+        print('cleanup')
+
+
 @pytest.mark.parametrize('protocol', ['pactor', 'vara', 'ardop', 'rpr'])
 def test_parent_session_transcript_survives_repeat_publication(tmp_path, monkeypatch, protocol):
     monkeypatch.delenv(ENVIRONMENT, raising=False)

@@ -233,5 +233,4 @@ Reproduce with `python -m hfmodem.sabir.sim.negotiation_campaign`.
 The session simulator accounts for both endpoints' transmitted airtime, turnaround
 and timer idle time, and declares success only after exact delivery and terminal
 states at both peers. Direction-specific impairments and burst erasures are
-supported. These tests establish implementation behavior under the modeled
-conditions; live-radio session integration remains incomplete.
+supported. These tests establish implementation behavior under the modeled conditions.

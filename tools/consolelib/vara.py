@@ -50,13 +50,12 @@ import subprocess
 
 from .modes import (ANSWERED, CLEARED, NOT_ATTEMPTED, NO_REPLY, Assessment, Mode, Readout,
                     highest, spoken)
-from .roster import read_json
+from .roster import read_json, retrieved_utc
 from . import claim, station
 from .station import launcher_command, ROOT, winlink_password
 
 from .mail import send_flags
 from .operator import mode_root
-HERE = mode_root('vara')
 
 RETRY_FORMS = ('full', 'rekey32')
 BANDWIDTHS = (500, 2300, 2750)
@@ -74,7 +73,7 @@ FLOWN_PEAK = 0.50
 
 LEVELS = {
     'current': dict(amplitude=FLOWN_PEAK,
-                    note='the peak every assessed arm flew; RFPOWER as the rig sits, '
+                    note='the standard peak; RFPOWER as the rig sits, '
                          'read back into the arm rather than set by it'),
 }
 
@@ -116,8 +115,8 @@ CONTINUE_REASON = {0: 'the arm finished its own bounded run',
                    PREKEY_REFUSED: 'nothing keyed -- a rig or channel refusal ahead of '
                                    'key-down, not an attempt at the gateway'}
 
-NOTE = ('Level is a coverage target, not a numeric modem command. '
-        '500/2300 have known session defects; this is a bounded diagnostic profile.')
+NOTE = ('No data level is requested; the link sets it. The connect attempt and the mail '
+        'exchange are time-limited, and unacknowledged DATA is repeated only with --data-retries.')
 
 # THE LEVEL LADDER, READ OFF THE TRANSCRIPT. Our over prints its record; the
 # peer's continue after it is the acknowledgement. The peer's over prints its
@@ -253,7 +252,7 @@ def varied(air, link):
                            "(one arm's default) or the 32-symbol form a caller re-keys (a campaign's)")
     link.add_argument('--data-retries', action='store_true',
                       help='repeat an unacknowledged DATA rather than close with delivery unconfirmed (off '
-                           'since 2026-09-12). At BW2750 this also drops --probe-intermediate-query, which the '
+                           'by default). At BW2750 this also drops --probe-intermediate-query, which the '
                            'launcher refuses without --no-data-retries')
 
     transmit = air.add_argument_group('transmit and credentials')
@@ -342,7 +341,7 @@ def flags(peer, level, args, directory, send):
                        high_speed=not args.low_speed_only, mail_timeout_s=args.mail_timeout,
                        data_retries=args.data_retries, probe_intermediate_query=probe,
                        advertised_hours_utc=peer.get('hours'),
-                       roster_retrieved_utc=read_json(mode_root('vara') / 'peers.json').get('retrieved_utc'),
+                       roster_retrieved_utc=retrieved_utc('vara'),
                        minimum_slot_remaining_s=75 + args.mail_timeout + args.pounce + 120,
                        connect_budget=budget, message=None,
                        mail_password_file=password,
@@ -674,9 +673,6 @@ PROFILE = Mode(
     # `onair.sh vara-mail` runs tools/kestrel_connect.py as a script, so the
     # residency probe reads it the same way -- its directory first on the path.
     entry=(str(ROOT / 'tools/kestrel_connect.py'),),
-    roster=HERE / 'peers.json',
-    arms=HERE / 'arms',
-    lock=HERE / 'arm.lock',
     bands=(160, 80, 60, 40, 30, 20, 17, 15, 12, 10),
     levels=LEVELS,
     phases=(),

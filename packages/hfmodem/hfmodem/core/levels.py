@@ -7,9 +7,8 @@ The measured working point at this station — an FT-891 into a C-Media dongle w
 the rig's own DATA OUT at 45/100 — is a codec input scalar of **0.040**, which
 holds real off-air traffic at −4 to −8 dBFS peak with nothing railed.
 
-That number is here because it was wrong in four places at once — 0.51, 0.118,
-0.50 and 0.18 — and one of those re-set the wrong value during a session
-handover. Across 617 captures taken under the old settings, 39% peaked at 0 dBFS,
+That number is kept here, in one place, because a hotter setting rails. Across
+617 captures taken at settings between 0.118 and 0.51, 39% peaked at 0 dBFS,
 12% clipped more than 1% of their samples, and the worst had 17.8% of its samples
 against the rail. **A hot input does not present as an error. It presents as a
 working radio that decodes nothing**, which is why it survived so long.

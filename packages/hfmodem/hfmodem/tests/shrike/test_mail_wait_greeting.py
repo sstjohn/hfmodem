@@ -8,7 +8,7 @@ import pytest
 from hfmodem.shrike import arq, onair, placement
 from hfmodem.shrike.ptc import PtcHost, SimPeer
 from hfmodem.tests.shrike.recorded_pcm import recorded_pcm
-from hfmodem.tests.shrike.test_control_profiles import _received_reply
+from hfmodem.tests.shrike.test_control_profiles import ANSWER, _received_reply
 from hfmodem.tests.shrike.test_entry_candidate_body import META
 from hfmodem.winlink import B2FSession, MailClient
 
@@ -52,10 +52,10 @@ def test_recorded_rms_repeat_emits_b_ack_without_taking_the_channel(
     onair._mail_app_turns(session.host, mail, wait_greeting=True)
 
     assert len(emitted) == 2 and not tx.refused
-    expected = onair._trim_silence(placement.historical_control_signal(arq.CS_ACK))
+    expected = onair._trim_silence(placement.historical_control_signal(ANSWER))
     expected = (expected * (tx.drive / max(abs(expected)))).astype(np.float32)
     np.testing.assert_allclose(emitted[-1], expected, rtol=0, atol=2e-12)
-    lead = placement.historical_control_pulse_lead(arq.CS_ACK)
+    lead = placement.historical_control_pulse_lead(ANSWER)
     assert tx.tx_audio_start + lead == grid.boundary(slot + 2)
     assert tx.rig.edges == [True, False, True, False]
     assert session.host.arq.role == arq.IRS and not grid.sending

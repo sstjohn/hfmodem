@@ -54,6 +54,11 @@ def cq_payload(call, aux='0A'):
     return envelope(1, base, aux) if sep and slot == '9' else envelope(2, call)
 
 
+def broadcast_payload(frame):
+    """A UI frame's broadcast or message as its type-3 envelope: sender, recipient, base64 body."""
+    return envelope(3, frame.source, frame.destination, base64.b64encode(frame.info).decode('ascii'))
+
+
 class PtcLink:
     """The station PTC's PACTOR channel; every host action is one serialized exchange.
 
@@ -71,11 +76,15 @@ class PtcLink:
     mylevel = 3
     #: The baud of the unproto the PTC last heard, where the station's own PTC says.
     heard_baud = staticmethod(lambda: None)
+    #: The longest unproto job the station's own PTC keys, in seconds; None with no known limit.
+    unproto_max_s = staticmethod(lambda: None)
 
-    def __init__(self, client, mycall, *, clock=time.monotonic, robust_calls=True):
+    def __init__(self, client, mycall, *, clock=time.monotonic, robust_calls=True, max_level=4):
         self.client, self.mycall, self.clock = client, mycall, clock
         #: Whether the PTC behind `client` places Robust Connects; the station's own does not.
         self.robust_calls = robust_calls
+        #: The highest level a call through that PTC can reach.
+        self.max_level = max_level
         self.outbox = bytearray()
         self.peer = None
         self.called = None
@@ -159,12 +168,13 @@ class PtcLink:
         while self._restore:
             self._ask(self._restore.pop())
 
-    def unproto(self, payload):
-        """Send `payload` once as P1 unproto; `poll` reports ('sent', None) once the PTC keyed it
-        and is idle again, or ('not sent', reason) when the job ended without keying."""
+    def unproto(self, payload, copies=2):
+        """Send `payload` as one P1 unproto job, `copies` of each field (the PTC default is 2 [6.100]);
+        `poll` reports ('sent', None) once the PTC keyed it and is idle again, or ('not sent', reason)
+        when the job ended without keying."""
         if not self.idle:
             raise PtcError('unproto requires an idle PTC channel')
-        self._ask(f'U {self.unproto_mode}')
+        self._ask(f'U {self.unproto_mode}*{copies}')
         self.sending, self.not_sent = True, None
         try:
             self.client.stream.deadline = time.monotonic() + 2
@@ -201,6 +211,10 @@ class PtcLink:
         """Take calls again [%W1]."""
         self._ask('%W1')
 
+    def answer(self, on):
+        """Whether the PTC answers calls: CONType 3, both kinds, or 0, none. It still hears and calls."""
+        self._ask(f'#CONTYPE {3 if on else 0}')
+
     @property
     def busy(self):
         """A link, or an unproto job, is up on the PTC."""
@@ -220,6 +234,7 @@ class PtcLink:
 
     def _ended(self):
         self._tearing_down = True
+        self.outbox.clear()
         self.peer, self.connected, self.sending, self.closing, self.level = None, False, False, None, 0
         self.setting_up = False
         self.called = None
@@ -310,6 +325,11 @@ class PtcLink:
             del self.outbox[:len(chunk)]
         return events
 
+    def clear(self):
+        """Drop what the peer has not been sent, ours and the PTC's own."""
+        self.outbox.clear()
+        self._ask('%C')
+
     @property
     def queued(self):
         """Bytes not yet acknowledged by the peer, as far as the host shows: ours plus its unsent and unacknowledged chunks."""
@@ -371,9 +391,9 @@ class Transmissions:
                 return f'QRT to {peer} (disconnect, P1 {baud} Bd)'
             what = 'break-in' if kind != 'pkt' else 'changeover request' if 'BK' in flags.split() else 'data'
             return f'{what} pkt {count}, {size} B (P1 {baud} Bd)'
-        if match := re.match(r'(RUP beacon \S+ \+ )?P1 unproto (\d+)Bd x(\d+) (\d+)B', label):
-            rup, baud, copies, size = match.groups()
-            return f'{self.unproto}, {size} B x{copies} ({"RUP + " if rup else ""}P1 unproto {baud} Bd)'
+        if match := re.match(r'(?:(RUP|robust lead) \S+ \+ )?P1 unproto (\d+)Bd x(\d+) (\d+)B', label):
+            lead, baud, copies, size = match.groups()
+            return f'{self.unproto}, {size} B x{copies} ({lead + " + " if lead else ""}P1 unproto {baud} Bd)'
         if match := re.match(r'SL(\d) ENTRY', label):
             return f'P3 entry SL{match[1]} (upgrade)'
         if label.startswith('P4 SL1 CHIRP ENTRY'):
@@ -510,6 +530,7 @@ class PtcVaraHost:
     CONNECT, DISCONNECT and ABORT become C, D and DD; CQFRAME (a `-9` call is a
     beacon), the advanced beacon and KISS UI broadcasts become P1 unproto
     envelopes; the station PTC keys a beacon envelope behind its RUP beacon,
+    and a broadcast or message behind its robust lead with each field once,
     as one transmission. PTC hostmode reports neither SNR nor PTT: PENDING and PTT lines
     bracket only an unproto job, from its admission until the PTC is idle;
     BUSY brackets a call the PTC is answering, so a scheduled beacon waits it out.
@@ -528,6 +549,8 @@ class PtcVaraHost:
         from ..ax25 import kiss
         self.link, self.heard, self.sleep = link, heard, sleep
         self.hold_calls, self._held_at = hold_calls, None
+        #: Whether the PTC should answer calls, read on every pump; it answers from the start.
+        self.answers, self._taking = lambda: True, True
         self.command = _Port(self._commands)
         self.data = _Port(self._data)
         self.kiss = _Port(self._kiss)
@@ -546,7 +569,7 @@ class PtcVaraHost:
         #: Whether the rig is on the calling dial, where calls go out as Robust Connects.
         #: The level cap, variant and entry-coding knob the operator gave the call being placed.
         self.call_options = lambda: (None, None, False)
-        #: What the last unproto job keys and for how long: ('RUP + P1', 22.4).
+        #: What the last unproto job keys and for how long: ('RUP + P1 unproto 100 Bd', 22.4).
         self.keyed = None
         self.transmissions = None
         self.narrate = lambda line: None
@@ -582,8 +605,11 @@ class PtcVaraHost:
         if verb == 'CONNECT':
             level, variant, type4 = self.call_options()
             if variant is None:
-                # Placed calls go normal: every NA PACTOR chat callee tried answers robust entry 3, and our bridge's reply to entry 3 is unproven (12-12)
+                # Placed calls go normal: NA PACTOR chat callees answer a robust call with entry 3, which the normal call avoids
                 variant = 'normal'
+            if level is not None and level > self.link.max_level:
+                level = self.link.max_level
+                self.notice(f'this station places PACTOR calls up to P{level}; calling {words[2]} at P{level}')
             self.link.call(words[2], variant=variant, level=level, type4=type4)
             self._outgoing, self._cap = True, level or self.link.mylevel
             return ['OK']
@@ -593,6 +619,8 @@ class PtcVaraHost:
         if verb == 'ABORT':
             self.link.abort()
             return ['OK']
+        if verb == 'CANCELFRAME':
+            return ['FRAME ACTIVE' if self.link.sending else 'FRAME CANCELLED']
         if verb == 'CLEANTXBUFFER':
             self.link.outbox.clear()
             return ['CLEANTXBUFFER OK']
@@ -612,11 +640,32 @@ class PtcVaraHost:
                 raise Unsupported(str(error)) from error
         return payload
 
+    def _job(self, payload):
+        """The copies `payload` goes out in, its form as the operator reads it, and its keyed seconds."""
+        from ..shrike import unproto
+        ahead = unproto.lead(payload)
+        copies = ahead.copies if ahead else unproto.COPIES
+        baud = 100 if self.link.unproto_mode == '1' else 200
+        return copies, (f'{ahead.name + " + " if ahead else ""}P1 unproto {baud} Bd',
+                        unproto.keyed_seconds(payload, baud, copies))
+
+    def check_broadcast(self, text):
+        longest = self.link.unproto_max_s()
+
+        def fits(form):
+            body = base64.b64encode(form.encode()).decode('ascii')
+            return self._job(envelope(3, self.link.mycall, 'ALL', body))[1][1] <= longest
+        if longest is None or fits(text):
+            return
+        room = next((n for n in range(len(text) - 1, 0, -1) if fits(text[:n])), 0)
+        raise ValueError(f'a PACTOR broadcast keys for at most {longest:.0f} s on this station: '
+                         f'{room} of these {len(text)} characters fit')
+
     def _unproto(self, payload, packets=1):
         """PENDING now; the key-up lines only once the PTC reports the job keyed."""
-        from ..shrike import rup, unproto
-        self.link.unproto(payload)
-        self.keyed = ('RUP + P1' if rup.beacon_frame(payload) else 'P1', unproto.keyed_seconds(payload))
+        copies, keyed = self._job(payload)
+        self.link.unproto(payload, copies)
+        self.keyed = keyed
         if self.transmissions is not None:
             self.transmissions.unproto = _UNPROTO.get(payload[1:2], 'unproto')
         self._packets = packets
@@ -650,16 +699,17 @@ class PtcVaraHost:
             self._lines(*lines)
 
     def _kiss(self, data):
-        from ..kestrel.tx.ui import packetize
         from ..kestrel.ui import UIFrame
         for port, command, payload in self._kiss_parser.feed(data):
-            frame = UIFrame.from_ax25(payload, command=command)
-            body = base64.b64encode(frame.info).decode('ascii')
-            try:
-                self._lines(*self._unproto(envelope(3, frame.source, frame.destination, body),
-                                           len(packetize(frame)[1]))[1:])
-            except PtcError as error:
-                raise OSError(str(error)) from error
+            self.broadcast(UIFrame.from_ax25(payload, command=command))
+
+    def broadcast(self, frame):
+        """A UI frame as one unproto job: its type-3 envelope, behind its robust lead where it fits."""
+        from ..kestrel.tx.ui import packetize
+        try:
+            self._lines(*self._unproto(broadcast_payload(frame), len(packetize(frame)[1]))[1:])
+        except PtcError as error:
+            raise OSError(str(error)) from error
 
     def _listen(self, data):
         now, baud = self.link.clock(), self.link.heard_baud()
@@ -694,6 +744,9 @@ class PtcVaraHost:
                                                    or self.link.clock() - self._held_at >= self.HOLD_S):
             self.link.hold_calls()
             self._held_at = self.link.clock()
+        if self.link.idle and not self.link.answering and (taking := self.answers()) != self._taking:
+            self.link.answer(taking)
+            self._taking = taking
         for kind, value in self.link.poll():
             if kind == 'connected':
                 if self._outgoing:
@@ -774,6 +827,7 @@ def chat(link, channel, *, say, mailbox, emit=lambda kind, **record: None, profi
     ptc = PtcVaraHost(link, sleep=sleep, hold_calls=lambda: transmit_refusal is not None)
     client = client_factory(ptc.command, ptc.data, ptc.kiss, clock=link.clock, ready=ptc.ready,
                     beacon_submit=ptc.beacon, kiss_connect=lambda: ptc.kiss)
+    client.check_broadcast = ptc.check_broadcast
     client.reports_snr = False
     client.disconnect_reason = lambda: link.disconnect_reason
     client.link_unconfirmed = lambda: link.setting_up
@@ -794,6 +848,7 @@ def chat(link, channel, *, say, mailbox, emit=lambda kind, **record: None, profi
     ptc.call_options = lambda: session.call_options
     session.call_variants = VARIANTS if link.robust_calls else ('normal',)
     ptc.hold_calls = lambda: session.transmit_refusal is not None or session._band_fault
+    ptc.answers = lambda: session.takes_calls
     session.link.bind_owner(session, close_host=lambda deadline: link.hang_up(wait=lambda: sleep(.05)),
                             host_retired=lambda: link.idle, modem_retired=lambda: link.idle)
     ptc.notice = session.say
@@ -826,4 +881,5 @@ def chat(link, channel, *, say, mailbox, emit=lambda kind, **record: None, profi
     if monitor is not None:
         monitor.context = lambda: None if session.parked or not link.idle else flow.dial
         ptc.watch = lambda: monitor.deliver(session, heard)
+        session.calling_monitor = monitor
     return session

@@ -12,14 +12,13 @@ that amount. They need the rf-corpus beside the tree and skip without it.
 import io
 import json
 import os
-import subprocess
 import wave
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from hfmodem.tests import evidence
+from hfmodem.tests import evidence, piped
 from hfhost.audio import WavReplaySource
 from creance.monitor import default_specs, run
 from creance.monitor.activity import CONFIRMED
@@ -108,10 +107,9 @@ def _found(d, among) -> bool:
 
 def _runner(name: str, pcm: bytes, *args: str) -> list[dict]:
     spec = SPECS[name]
-    done = subprocess.run([spec.interpreter, spec.runner, *spec.args, *args], input=pcm,
-                          cwd=spec.cwd, stdout=subprocess.PIPE, timeout=900, check=True)
-    return [d for ln in done.stdout.splitlines() if ln.strip()
-            if "t" in (d := json.loads(ln))]
+    lines = piped.output_lines([spec.interpreter, spec.runner, *spec.args, *args], pcm,
+                               cwd=spec.cwd, timeout=900)
+    return [d for ln in lines if "t" in (d := json.loads(ln))]
 
 
 def _pcm(x) -> bytes:

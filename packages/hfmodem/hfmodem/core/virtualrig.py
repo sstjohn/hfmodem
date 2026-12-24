@@ -7,7 +7,7 @@ from contextlib import contextmanager, nullcontext
 
 from hfmodem.core import band
 from hfmodem.core.rates import CARD_RATE_HZ
-from hfmodem.core.rig import (ArmReport, KeyToken, RigError,
+from hfmodem.core.rig import (ArmReport, KeyToken, RigBusy, RigError,
                               _WATCHDOG_FRACTION, _WATCHDOG_SLACK_S)
 
 
@@ -49,9 +49,9 @@ class VirtualRig:
     def tune(self, centre_hz):
         with self._lock:
             if self.keyed:
-                raise RigError("refusing to retune while keyed")
+                raise RigBusy("refusing to retune while keyed")
             if self._dial_pins:
-                raise RigError("refusing to retune a pinned dial")
+                raise RigBusy("refusing to retune a pinned dial")
             self._dial_hz = band.dial_hz(centre_hz)
 
     def arm(self, *, prove_ptt=True):

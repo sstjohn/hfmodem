@@ -94,7 +94,7 @@ def _besra() -> Stack:
     iss.queue_data(block)
     iss.on_receive(IDLE, b"", iss._session, True)
     pair.pump()
-    assert bytes(pair.obs_a.received) == block == irs._last_rx_payload
+    assert bytes(pair.obs_a.received) == block == irs._rx_held
     # besra grades its budget against what the CURRENT stint has read, so the
     # frames below have to arrive on one that has read nothing — this end answers
     # and the peer takes the link straight back, which is the turnover a mail
@@ -104,7 +104,7 @@ def _besra() -> Stack:
     pair.pump()
     assert bytes(pair.obs_b.received)
     irs.on_receive(BREAK, b"", irs._session, True)
-    assert irs._last_rx_type < 0 and irs._last_rx_payload == block
+    assert irs._last_rx_type < 0 and irs._rx_unsettled and irs._rx_held == block
     even = _DATA_LADDER[500][0][0]      # the base rung: what an IRS meets first
     marks = len(pair.relay.log)
 
@@ -118,8 +118,8 @@ def _besra() -> Stack:
         # The frame this stint has already answered, put back on the air: a
         # deposed ISS keeps the one it never heard an ACK for, and this stint
         # meets it again under a type that proves nothing. It READS, so it clears
-        # the count; it dedupes rather than delivering (`_is_replay` first, then
-        # type alternation), so the count is the only thing left holding the link.
+        # the count; it dedupes rather than delivering (`_repeats`), so the
+        # count is the only thing left holding the link.
         irs.on_receive(even, block, irs._session, True)
 
     return Stack(

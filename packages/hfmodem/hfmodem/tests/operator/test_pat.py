@@ -58,7 +58,11 @@ def ports(reserved):
 
 
 def rows(path):
-    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    if not path.exists():
+        return []
+    # A child may still be writing the last line; an event counts once its newline is there.
+    whole, _, _ = path.read_text().rpartition('\n')
+    return [json.loads(line) for line in whole.splitlines()]
 
 
 def eventually(fn):
@@ -103,6 +107,17 @@ def interrupt_when(ready, *signals, interval=.15):
         sender.join(2)
         assert not sender.is_alive(), 'interrupt helper did not retire'
         assert result.result() == len(signals), 'session ended before the requested interrupts'
+
+
+def test_audit_rows_leave_out_the_line_still_being_written(tmp_path):
+    audit = tmp_path / 'audit.jsonl'
+    assert rows(audit) == []
+    audit.write_text('{"kind": "pat", "env"')
+    assert rows(audit) == []
+    audit.write_text('{"kind": "pat"}\n{"kind": "wai')
+    assert rows(audit) == [dict(kind='pat')]
+    audit.write_text('{"kind": "pat"}\n{"kind": "waiting"}\n')
+    assert [e['kind'] for e in rows(audit)] == ['pat', 'waiting']
 
 
 def test_interrupt_helper_reports_worker_errors_in_test_thread():

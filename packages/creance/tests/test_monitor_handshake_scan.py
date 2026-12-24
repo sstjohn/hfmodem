@@ -3,9 +3,8 @@
 
 """One creance pass has to find the connect request, not two.
 
-Until 2026-08-14 the kestrel runner ran ``MonitorGate`` + ``classify`` and nothing
-else, so ``creance.cli monitor --deep`` could not report a handshake burst the
-energy gate never bracketed — and by kestrel's own measurement that is most of
+With ``MonitorGate`` + ``classify`` alone, ``creance.cli monitor --deep`` could not
+report a handshake burst the energy gate never bracketed — and by kestrel's own measurement that is most of
 them, because a connect request arrives level with the band noise or inside the
 mute under somebody's transmission. The cost was not hypothetical: the morning
 slot of 2026-08-14 published "no VARA connect handshake captured" as a headline
@@ -20,10 +19,11 @@ skips name what is missing.
 """
 
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
+
+from hfmodem.tests import piped
 
 from creance.monitor import Detection, default_specs
 from creance.monitor.driver import MODEM_ROOT
@@ -60,11 +60,8 @@ def _requires(path: Path):
 def _detections(pcm: bytes) -> list[Detection]:
     """The real runner over raw audio, driven exactly as ``ModemMonitor`` drives
     it: 48 kHz s16le on stdin, detection JSON out."""
-    done = subprocess.run([KESTREL.interpreter, KESTREL.runner], input=pcm,
-                          cwd=KESTREL.cwd, stdout=subprocess.PIPE, timeout=900,
-                          check=True)
-    return [Detection.from_json(json.loads(ln))
-            for ln in done.stdout.splitlines() if ln.strip()]
+    return [Detection.from_json(json.loads(ln)) for ln in piped.output_lines(
+        [KESTREL.interpreter, KESTREL.runner], pcm, cwd=KESTREL.cwd, timeout=900)]
 
 
 def _of_wav(path: Path) -> list[Detection]:
@@ -77,11 +74,10 @@ def _of_wav(path: Path) -> list[Detection]:
 #: connect request goes under an energy gate. Both are measured against the gate
 #: as it stands, and the fixture re-checks them rather than trusting these figures.
 #:
-#: ``noise`` was 0.10 until 2026-08-14, when ``MonitorGate`` gained a second way in
-#: — a lift HELD over MONITOR_HOLD_S rather than a peak — and started bracketing
-#: this very fixture at 6.95 s. A connect request is 1.73 s of one tone, which is
-#: exactly what a held test is built to find, so the old figure stopped being under
-#: the gate. Measured on the sweep that replaced it: the gate opens at 0.10 and is
+#: ``noise`` keeps this fixture under the gate, which also opens on
+#: a lift HELD over MONITOR_HOLD_S rather than a peak. A connect request is 1.73 s
+#: of one tone, exactly what a held test is built to find.
+#: Measured on a sweep: the gate opens at 0.10 and is
 #: silent at 0.06 and below, while the scanner still reads 31/31 payload and 10/10
 #: preamble down to 0.02 and holds 10/10 preamble at 0.015. 0.06 is the knee minus
 #: 4.4 dB, and it is the figure to move if the gate improves again.

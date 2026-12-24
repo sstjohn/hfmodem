@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import numpy as np
 
-from . import p4frame, p4longdecode
+from . import p4frame, p4longdecode, p4robustlongtx
 
 SYMBOLS = 348
 
@@ -22,6 +22,75 @@ _CHECKS = {
                             17, 18, 19, 22, 24, 25, 26, 29, 30)),
 }
 _CHECKS[4] = (1160, *_CHECKS[3][1:])
+
+
+HEADER_KNEE, HEADER_MARGIN = .6, .2
+_HEADERS = {name: np.exp(1j*np.radians(steps))
+            for name, steps in p4robustlongtx.HEADER_STEPS.items()}
+
+
+@dataclass(frozen=True)
+class Header:
+    """The best match to a robust long's header ahead of its field."""
+    name: str | int
+    start: int
+    score: float
+    margin: float
+
+    @property
+    def clear(self):
+        # On 259 CRC-valid copies, 12-15 to 12-21, 257 were clear, every start
+        # was the field's own, and no repeat read as a level's header.
+        return self.score >= HEADER_KNEE and self.margin >= HEADER_MARGIN
+
+
+def read_header(differential, starts=range(18, 25)):
+    """Match the 19 steps that end at each field start."""
+    best = {}
+    for start in starts:
+        steps = differential[max(0, start-20):start-1]
+        power = np.vdot(steps, steps).real
+        if not power:
+            continue
+        for name, header in _HEADERS.items():
+            known = header[len(header)-len(steps):]
+            score = float(np.vdot(known, steps).real / np.sqrt(power*len(steps)))
+            if name not in best or score > best[name][0]:
+                best[name] = score, start
+    if not best:
+        return Header('RQ', 20, 0., 0.)
+    ranked = sorted(best, key=lambda name: best[name][0], reverse=True)
+    score, start = best[ranked[0]]
+    return Header(ranked[0], start, score, score-best[ranked[1]][0])
+
+
+def find_header(steps):
+    """The best header over rows of 19 differential steps, one row a start."""
+    if not len(steps):
+        return Header('RQ', 20, 0., 0.)
+    power = np.sqrt(steps.shape[1]*np.sum(abs(steps)**2, axis=1))
+    scores = {name: float(np.max((steps @ header.conj()).real/np.maximum(power, 1e-30)))
+              for name, header in _HEADERS.items()}
+    name = max(scores, key=scores.get)
+    best = scores.pop(name)
+    return Header(name, 20, best, best-max(scores.values()))
+
+
+def field_members(field, levels, order=_SYMBOL_ORDER, *, label=''):
+    """A located field's differential symbols at each level and weighting.
+
+    The clock's carrier is known within a few hertz, far inside the quarter
+    turn per symbol that would make another rotation possible.
+    """
+    magnitude = np.maximum(abs(field), 1e-30)
+    unit = field/magnitude
+    turned = unit[order]*np.exp(-1j*np.angle(np.mean(unit**4))/4)
+    scores = np.stack((turned.real+turned.imag, turned.real-turned.imag), axis=-1).ravel()
+    weights = np.repeat(magnitude[order]/np.mean(magnitude), 2)
+    return tuple(p4longdecode.LongMember(p4longdecode.geometry(level), fields,
+                                         weighting=weighting, label=label)
+                 for level in levels
+                 for weighting, fields in (('amplitude', 8*scores*weights), ('unit', 4*scores)))
 
 
 @dataclass(frozen=True)

@@ -12,11 +12,14 @@ import queue
 import threading
 import time
 
+import numpy as np
+
 from hfmodem.core.recording import inherit_boundaries
+from hfmodem.core.resample import FirDecimator
 from hfhost import waits
 
 from .arq.modem import BesraModem
-from .host.modem_core import ModemCore
+from .host.modem_core import ModemCore, TransmitRefused
 from .host.protocol import ArdopState
 
 
@@ -47,6 +50,7 @@ class StationArdopModem(ModemCore):
         self.core.audio_out = transmit
         self.receive_poll = None
         self.core.receive_poll = self._poll_receive
+        self.core.may_answer = self._may_answer
         self.clock = clock
         self.ptt_from_station = ptt_from_station
         self.contact = contact
@@ -58,6 +62,8 @@ class StationArdopModem(ModemCore):
         self._aux_lock = threading.Lock()
         self._aux_pending = 0
         self._frames = queue.Queue(maxsize=128)
+        self._audio = queue.Queue(maxsize=256)
+        self._decimate = FirDecimator(48000, 12000)
         self._fault = threading.Event()
         self._stop = threading.Event()
         self._thread = None
@@ -88,6 +94,10 @@ class StationArdopModem(ModemCore):
     @property
     def bandwidth(self):
         return self._snapshot['bandwidth']
+
+    @property
+    def burst(self):
+        return self.core.burst
 
     @property
     def emission_bandwidth(self):
@@ -187,6 +197,18 @@ class StationArdopModem(ModemCore):
         except queue.Full:
             self._fault.set()
 
+    def deliver_audio(self, samples, *, generation, channel_epoch):
+        if self._observer is None:
+            return      # the station captures before a host starts this owner
+        try:
+            self._audio.put_nowait((generation, channel_epoch, samples))
+        except queue.Full:
+            self._fault.set()
+
+    def _may_answer(self):
+        return self.contact is None or self.contact.admit(
+            receive_epoch=self.channel_epoch, authority=self.authority, fence=self.control_fence)
+
     def receive_fault(self):
         self._fault.set()
 
@@ -204,6 +226,7 @@ class StationArdopModem(ModemCore):
 
     def _poll_receive(self, *, force=False):
         pending = self.receive_poll(force=force) if self.receive_poll is not None else False
+        self._hear_burst()
         for _ in range(128):
             try:
                 generation, channel_epoch, frames = self._frames.get_nowait()
@@ -220,11 +243,33 @@ class StationArdopModem(ModemCore):
                     self.core.receive_frames(frames)
                     self._refresh()
                 except Exception as exc:
-                    self.core.abort()
-                    self._refresh()
-                    if self._observer:
-                        self._observer.modem_fault(f'ARDOP receive failed: {exc}')
+                    self._failed('receive', exc)
         return pending
+
+    def _hear_burst(self):
+        chunks = []
+        while not self._audio.empty():
+            generation, channel_epoch, samples = self._audio.get_nowait()
+            if generation == self.generation and channel_epoch == self.channel_epoch:
+                chunks.append(samples)
+        if not chunks:
+            return
+        try:
+            self._time()
+            self.core.receive_stream(32768 * self._decimate.push(np.concatenate(chunks)))
+            self._refresh()
+        except Exception as exc:
+            self._failed('Burst receive', exc)
+
+    def _failed(self, during, exc):
+        self.core.abort()
+        self._refresh()
+        if not self._observer:
+            return
+        if isinstance(exc, TransmitRefused):
+            self._observer.modem_refused(f'not sent: {exc}')
+        else:
+            self._observer.modem_fault(f'ARDOP {during} failed: {exc}')
 
     def _run(self):
         try:
@@ -245,12 +290,12 @@ class StationArdopModem(ModemCore):
                     if future.set_running_or_notify_cancel():
                         try:
                             self._time()
-                            if name == 'connect' and self.contact is not None and not self.contact.admit(
+                            if name in ('connect', 'burst_connect') and self.contact is not None and not self.contact.admit(
                                     authority=self.authority, fence=self.control_fence):
                                 if self.contact.arbiter is None:
                                     raise OSError('station cannot transmit without an arbiter')
                                 raise ValueError('STATION CHANNEL OWNER BUSY')
-                            if name in ('connect', 'abort'):
+                            if name in ('connect', 'burst_connect', 'abort'):
                                 self._advance_generation()
                             result = getattr(self.core, name)(*args)
                             if name in ('set_codec', 'set_mycall'):
@@ -273,10 +318,7 @@ class StationArdopModem(ModemCore):
                     self.core.tick(self._time())
                     self._refresh()
                 except Exception as exc:
-                    self.core.abort()
-                    self._refresh()
-                    if self._observer:
-                        self._observer.modem_fault(f'ARDOP timing/transmit failed: {exc}')
+                    self._failed('timing/transmit', exc)
         finally:
             self.core.abort()
             self.core.stop()
@@ -302,6 +344,7 @@ class StationArdopModem(ModemCore):
             self.core.stop()
         self._observer = None
 
+    def set_burst(self, on): return self._call('set_burst', on)
     def set_mycall(self, value): return self._call('set_mycall', value)
     def set_myaux(self, calls): return self._call('set_myaux', tuple(calls))
     def set_gridsquare(self, value): return self._call('set_gridsquare', value)
@@ -317,7 +360,10 @@ class StationArdopModem(ModemCore):
     def set_cwid(self, value): return self._call('set_cwid', value)
     def set_radioctrl(self, value): return self._call('set_radioctrl', value)
     def connect(self, target, repeats=5): return self._call('connect', target, repeats)
+    def burst_connect(self, target, repeats=5):
+        return self._call('burst_connect', target, repeats)
     def transmit(self, data): return self._call('transmit', bytes(data))
+    def reply(self, data): return self._call('reply', bytes(data))
     def disconnect(self): return self._call('disconnect')
     def abort(self): return self._call('abort')
     def purge_buffer(self): return self._call('purge_buffer')

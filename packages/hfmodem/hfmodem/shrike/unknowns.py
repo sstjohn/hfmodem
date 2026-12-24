@@ -162,7 +162,7 @@ U6_HEADER_MAPPING = _reg(Unknown(
          " 3. 'ALTERNATELY on tones 5 and 12' may mean the header symbols "
          "    INTERLEAVE between the two tones (sym0->t5, sym1->t12, ...), not the "
          "    32-bit code split 16/16 per tone (which is what shrike/frame.py "
-         "    currently assumes). Untested.",
+         "    currently assumes).",
 ))
 
 # --- U7: phase reference pulse ---------------------------------------------

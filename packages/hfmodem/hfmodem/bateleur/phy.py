@@ -615,6 +615,7 @@ class Selector:
         self.b = Equalizer() if known else None
         self._soft = History()
         self._sig = History()
+        self.probe_error = History()    # each merged frame's own, the better equalizer's
         self._frames = 0
         self._final = False
         self._stopped = False
@@ -662,6 +663,7 @@ class Selector:
     def discard(self, data: int, known: int = 0, walsh: int = 0) -> None:
         self._soft.discard_before(data)
         self._sig.discard_before(data)
+        self.probe_error.discard_before(data // self.unknown)
         for eq in (self.a, self.b):
             if eq is None:
                 continue
@@ -718,6 +720,9 @@ class Selector:
             sa = np.mean(self.a.perr[lo:hi]) if hi > lo else 0.0
             sb = np.mean(self.b.perr[lo:hi]) if hi > lo else 0.0
             src = self.b if sb < self.bias * sa else self.a
+            lo, hi = self._kstart(f), self._kstart(f + 1)
+            self.probe_error.append(min(np.mean(eq.perr[lo:hi]) if len(eq.perr) > lo else 1.0
+                                        for eq in (self.a, self.b)))
             self._soft.extend(src.soft[f * u:(f + 1) * u])
             self._sig.extend(src.sig[f * u:(f + 1) * u])
         self._frames = max(ready, self._frames)

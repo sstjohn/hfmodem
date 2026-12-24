@@ -52,8 +52,8 @@ zero-error match inside it is a match on noise, and one of the 2026-08-06 phanto
 links came from an accept 13 ms in. Nothing discards those samples. They are in
 the capture and the ungated arm reads them.
 
-SO THIS ADAPTER REPORTS NO DISCARDS, AND DID NOT UNTIL 2026-09-03. It printed a
-`discarded` column against a live arm that was `RollingRx` alone -- one of the
+SO THIS ADAPTER REPORTS NO DISCARDS. A
+`discarded` column would be against a live arm that is `RollingRx` alone -- one of the
 session's four readers, and the one that is silent by construction on a 0.24 s
 calling window -- and its own caveat called the result "an upper bound on what
 was lost and not the loss". A column that is an upper bound on nothing is not an
@@ -340,9 +340,9 @@ def _verdicts(ungated: list[Heard], rolling: list[Heard], anchored: list[Heard],
     In this order, and the order is the argument.
 
     WHAT THE STATION WROTE DOWN BEATS EVERYTHING, and it is the only thing this
-    calls SEEN outright. `discarded` used to be its complement, and on
-    `onair-0903-1107` that made four CS1 the arm's own log names at the same
-    instant into four losses.
+    calls SEEN outright. Its complement is not a count of losses: on
+    `onair-0903-1107` it holds four CS1 the arm's own log names at the same
+    instant.
 
     THE PEER'S OWN PACKET COMES SECOND, ahead of both replays, because a sending
     station keys no control signals: a codeword the sweep finds 150 ms inside a

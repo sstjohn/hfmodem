@@ -16,8 +16,7 @@ are not, and each one shows up as a bad session rather than as an error:
   * the ADC->DAC offset, which every transmit index is arithmetic on and which
     has only ever been seen on a loopback.
   * how long the rig takes to actuate after the line goes up. That is what
-    `[rig.ptt] settle_s` exists to cover, and it was not measured at all until
-    2026-07-28.
+    `[rig.ptt] settle_s` exists to cover.
   * how long the rig stays deaf after unkeying, which is the earliest peer answer
     this station can hear.
   * which wire is about to be keyed, and by what method.

@@ -205,14 +205,18 @@ def test_resegment_transaction_and_epoch_boundaries(case, counted_kind):
             assert m._opening_negotiated
         assert m._receipt is not None
     receive(m, kind, 38.510, 1, field, 128)
-    expected = b'X'*38 if case == 'partial' else BODY+FULL[:97] if case.endswith('credit') else FULL
+    # Row 13: the normal short behind X27 carries the next bytes, whatever their
+    # text (k0003 1456.911 -> 1458.161); a long may send the body again.
+    new = case == 'changeover-credit' and kind == Kind.NORMAL
+    expected = (b'X'*38 if case == 'partial' else FULL if not case.endswith('credit')
+                else BODY*new+BODY+FULL[:97])
     assert stream(events) == expected
     credited = m.adapter.result.committed_credit
     receive(m, kind, 41.010, 1, field[:40], 40)
     assert stream(events) == expected
     assert m.adapter.result.committed_credit == 0
     if case.endswith('credit'):
-        assert credited == 31 and m.adapter._active is None
+        assert credited == (0 if new else 31) and m.adapter._active is None
     reg = packet(kind, 88.514, 0 if case == 'gap' else 0x82,
                  b'\x01\x01\x01'+field[40:77], 40)
     if case == 'partial':

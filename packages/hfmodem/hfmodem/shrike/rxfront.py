@@ -64,11 +64,10 @@ P1_MAX_BW_HZ = 450
 # right rule for a receiver that is SWEEPING -- it has no idea when a burst is due,
 # so it must not accept one it half-recognises.
 CS_MAX_ERRORS = 0
-# It was ALSO the right rule for a receiver expecting an answer, and relaxing it
-# was this project's most expensive mistake. The reasoning was that a station
-# waiting on a reply has a prior worth spending the code's error-correcting radius
-# on, and the measured evidence was one 16 s capture with no false hits. On the air
-# that relaxation reported ACK, BREAK-IN, CYCLE-TOG and SPEED-UP in sequence from a
+# It is ALSO the right rule for a receiver expecting an answer. A station
+# waiting on a reply has a prior, but not one worth spending the code's
+# error-correcting radius on: on the air
+# that relaxation reports ACK, BREAK-IN, CYCLE-TOG and SPEED-UP in sequence from a
 # gateway while rig audio carried nothing, and declared the link up on the
 # strength of it. A 30 s control recording with the transmitter idle then produced
 # two "control signals" at radius 2 and none at radius 0.
@@ -79,7 +78,7 @@ CS_MAX_ERRORS = 0
 # threshold and not a bit grid. That is what produced strong real bursts at 3-5
 # errors and made a radius look necessary. `p1rx.cs_bits` now positions the
 # twelve-bit window on the signal before reading it, and returns exact matches on
-# the same bursts: 30 of 69 across two gateways where it used to return one.
+# the same bursts: 30 of 69 across two gateways.
 #
 # Zero errors, everywhere. The four words sit at mutual distance 8, so a genuine
 # burst lands exactly on one and anything else lands 2-4 away.
@@ -269,11 +268,8 @@ EVENT_KINDS = ("connect", "cs", "packet", "detect", "fsk", "p1reply", "unassigne
 convenient strings, and adding to it is a breaking change for anything that maps
 kinds to its own vocabulary.
 
-That is not hypothetical. Adding `p1reply` here raised `KeyError` mid-capture in a
-downstream consumer that indexed a dict by kind, and it discarded every later
-detection in that recording. The consumer has since been made tolerant of unknown
-kinds, but the interface is declared here so the next addition is visible from
-this side too.
+A consumer that indexes a dict by kind raises `KeyError` mid-capture on one it does
+not know, and discards every later detection in that recording.
 
 `unassigned` is the newest, and it is deliberately NOT `cs`: a twelve-bit word
 PACTOR-1 gives no meaning has been recognised, and a consumer that dispatched it
@@ -319,10 +315,8 @@ class Event:
 
     None where `kind` already determines it (`connect`, `fsk`, `p1reply` are
     PACTOR-1). `packet` is NOT one of those: a CRC-valid frame arrives in both
-    protocols and this said it was always PACTOR-3, which was wrong from the day
-    the PACTOR-1 data decoder landed. Neither is `detect`, whose only emitter is
-    the PACTOR-2 carrier pair and which every consumer therefore reported as
-    PACTOR-3 -- an unset field reading as a confident wrong answer."""
+    protocols. Neither is `detect`, whose only emitter is
+    the PACTOR-2 carrier pair."""
     p4: object | None = None  # RegisteredObservation, isolated from P1/P3 fields
     connect: p1rx.Connect | None = None
     cs: int | None = None
@@ -518,7 +512,7 @@ def _carrier_concurrency(seg: np.ndarray, f_lo: float, f_hi: float) -> float:
 
 
 # PACTOR-2's two carriers sit at 1400 and 1600 Hz -- 200 Hz apart, CENTRED ON 1500.
-# The centre is what the earlier gates were missing: the two strongest VARA peaks are
+# The centre is what tells them apart: the two strongest VARA peaks are
 # also ~200 Hz apart and comparably strong, but they land wherever its passband
 # happens to be (measured 605/405 Hz, centre 505), while an on-frequency P2 signal
 # measured 1400/1606, centre 1503. The window allows for receiver mistuning -- the
@@ -643,9 +637,8 @@ def _p2_markers(audio: np.ndarray) -> list[_P2Frame]:
 # window. It does not read a bit -- at the SNR a real reply arrives with, the bit
 # decisions are not trustworthy (eye 0.79 against the 0.86 of a capture that only
 # just decodes) -- and it has no way at all to tell whose burst it was or whether
-# it answers anything. The line used to end "a peer answered"; on 2026-08-03,
-# listening passively with the transmitter idle, it said so 162 times across
-# 4.8 h on the eight Winlink channels `tools/nightwatch.sh` sweeps.
+# it answers anything. Listening passively with the transmitter idle, it fires
+# 162 times across 4.8 h on the eight Winlink channels `tools/nightwatch.sh` sweeps.
 P1_REPLY_MIN_MS = 120
 # Wider than the 0.13-0.43 measured above, and it stays wider: raising the floor
 # costs real PACTOR-1 faster than it removes anything else. At 0.10 the corpus's
@@ -681,10 +674,8 @@ P1_REPLY_MAX_DUTY = 0.55
 # The early test decides only whether to STOP LISTENING, and being wrong there is
 # cheap -- a false stop costs one window, while a missed one costs the handshake.
 # So it is deliberately more sensitive than P1_REPLY_MIN_EXCESS, which gates a
-# LINE AN OPERATOR READS and must stay precise. (That comparison used to say the
-# link-up decision; nothing here has decided that since `ptc` was made to treat
-# `p1reply` as presence, and a threshold justified by a job it no longer does is
-# the same defect as a message justified by a decode that did not happen.)
+# LINE AN OPERATOR READS and must stay precise. Neither decides link-up: `ptc`
+# treats `p1reply` as presence.
 P1_STARTING_EXCESS = 1.4
 
 
@@ -1531,7 +1522,7 @@ def _cs_event(audio: np.ndarray, ci: int, be: int, at: int, t: float,
         field, ok, swapped = read
         if ok:
             info, st = field[:-2], field[-3]
-            data = spec.field_payload(bytes(info[:-1]))
+            data = spec.field_payload(bytes(info[:-1]), st)
             return Event(t, "packet",
                          f"P3 CHANGEOVER {len(data)}B status=0x{st:02x} "
                          f"({_status_str(st)}) {data!r}  [CRC-VALID]",
@@ -1573,10 +1564,9 @@ def _packet_event(p: "p3rx.P3Packet", *, t: float | None = None,
     mod-4 packet counter, so dropping it made every frame read as sequence 0, and
     the fill rule is the one `p3rx` and the changeover path already apply.
 
-    THE SPEED LEVEL IS THE PEER'S, not this receiver's home geometry. It used to
-    be `placement.HEADER.speed_level` for every in-session packet whatever the
-    peer sent, so `arq._gear_cs` computed its next-level request off a 2 that was
-    a default rather than a reading, and a peer at level 5 was asked to move to
+    THE SPEED LEVEL IS THE PEER'S, not this receiver's home geometry
+    (`placement.HEADER.speed_level`): `arq._gear_cs` computes its next-level
+    request off it, and off a default would ask a peer at level 5 to move to
     level 3.
     """
     return Event(p.start / FS if t is None else t, "packet",
@@ -1661,8 +1651,8 @@ def decode_expected_p1_packet(audio: np.ndarray,
     everything that does not depend on the alignment: the MARK/SPACE magnitudes are
     two sliding single-bin DFTs over the whole buffer, computed once, after which
     each of the thousands of candidate starts is an array lookup rather than a
-    correlation. The same lesson `SyncedRx` and `_sampled_baseband` were built from,
-    applied a layer down, which is also why there is no PACTOR-1 counterpart to
+    correlation. `SyncedRx` and `_sampled_baseband` do the same a layer up,
+    which is also why there is no PACTOR-1 counterpart to
     `SyncedRx`: at 5 ms a cycle there is nothing left worth tracking.
 
     Both frames are looked for. A station holding the channel is expecting data, and
@@ -1715,7 +1705,7 @@ def decode_expected_packet(audio: np.ndarray,
     """Find a data frame in a window where one is DUE, at whatever level it is.
 
     ANCHORED ON THE PACKET'S OWN HEADER BLOCK, which is what `p3rx.decode_headed`
-    is, and this used to be a CRC timing scan on ONE geometry instead:
+    is, and not a CRC timing scan on ONE geometry:
     `rx.decode_case1_header`, i.e. speed level 2, short cycle, home tone order.
     Measured through `onair._SessionRx.deep_scan` on a CONNECTED PACTOR-3 host,
     one rendered packet per row, that reader delivered SL2 short and nothing
@@ -2002,8 +1992,7 @@ def decode_events(audio: np.ndarray, hop_s: float = 0.5,
     # falls. It is ALSO the precedence, and the reason for both is that PACTOR-1
     # is the narrower mode: a PACTOR-2 station measures 326-366 Hz on
     # `_occupied_bw`, inside `P1_MAX_BW_HZ`, so every burst of it satisfied
-    # `_fsk_present` and left through the `fsk` branch before this pass existed.
-    # The `detect` line said so of a real PACTOR-2 station exactly never.
+    # `_fsk_present` and would leave through the `fsk` branch without this pass.
     # P1 shape reads need the marker's occupied span even when no P2 events
     # are requested; removing it turns P2 traffic into new P1 accepts.
     p2_frames = (monitor_p2_frames if monitor_p2_frames is not None else
@@ -2168,8 +2157,8 @@ def decode_events(audio: np.ndarray, hop_s: float = 0.5,
                                 connect=cn)
                 continue
         # The PACTOR-1 ARQ data phase, asked as its own question rather than as
-        # the branch of the connect test it used to be. Two guards came off it and
-        # each was costing real traffic on the one third-party session in the
+        # a branch of the connect test. It leaves out two guards that would each
+        # cost real traffic on the one third-party session in the
         # corpus that carries any.
         #
         # `_fsk_present`, because the two decoders want different evidence.
@@ -2212,9 +2201,8 @@ def decode_events(audio: np.ndarray, hop_s: float = 0.5,
                     yield _p1_packet_event(p, seg0 + p.start)
                 continue
         if present and hi / FS - last_fsk > 0.5:
-            # ENERGY AT BOTH TONES, WHICH IS NOT THE SAME AS PACTOR-1. This said
-            # "PACTOR-1 FSK present" until 2026-08-14, when a WWV recording taken
-            # to check the timebase became the control nobody had run: 103 of
+            # ENERGY AT BOTH TONES, WHICH IS NOT THE SAME AS PACTOR-1. A WWV
+            # recording is the control: 103 of
             # these in 159 s of a standards time broadcast -- a steady carrier
             # and one tick a second, no ARQ mode at all. Dial 9998.5 puts WWV's
             # carrier at 1510 Hz, between the two tones, and the AF chain's odd
@@ -2234,9 +2222,7 @@ def decode_events(audio: np.ndarray, hop_s: float = 0.5,
             # zero errors -- which is what the distance-8 code is for, since a burst
             # that is one of the four words lands exactly on it and a burst that is
             # not lands 2-4 away. So everything below the decode is shape, and the
-            # line is written to be unmistakable about that at three in the morning:
-            # this used to end "a peer answered" and it was quoted back to the
-            # operator as a peer answering, from a night on which nothing did.
+            # line is written to be unmistakable about that.
             yield Event(hi / FS, "p1reply",
                         f"1400/1600 Hz burst {pr.ms:.0f} ms, weaker tone "
                         f"+{pr.weaker_tone_db:.1f} dB over guard, concurrency "
@@ -2246,17 +2232,15 @@ def decode_events(audio: np.ndarray, hop_s: float = 0.5,
         p2 = _p2_present(sp) if p2mark is None and not p1_marker_veto else None
         if p2 is not None and hi / FS - last_p2 > 1.0:
             last_p2 = hi / FS
-            # The frequencies, because the omission cost a night: this line said
-            # only "spacing 150 Hz" for a pair at 1704/1910 Hz, and an off-frequency
-            # stranger was read as the gateway answering us. And `protocol`,
+            # The frequencies, because the spacing alone cannot tell an
+            # off-frequency stranger at 1704/1910 Hz from the gateway answering
+            # us. And `protocol`,
             # because the kind alone said PACTOR-3 to every downstream consumer.
             #
             # THE TEXT NAMES NO PROTOCOL, for the reason `_p2_present` gives in
             # its own docstring: the four gates above are a geometry, and three
-            # different modes satisfy them. This line used to end "PACTOR-2
-            # geometry" and the phrase was read back as an identification --
-            # a 2026-08-18 session opened on a live link abandoned to it. What
-            # was underneath it that night is measured: the captures of
+            # different modes satisfy them. What
+            # was underneath it on 2026-08-18 is measured: the captures of
             # data/evidence/3a865293db47ec97e597a0844ec32129167daee599fb6c812081bd6d055beb59 carry a burst of about a second apiece at
             # 1400/1600 Hz keyed 200 Bd on the idle byte, which alternates every
             # 20 ms and so passes the concurrency test on any window that
@@ -2452,12 +2436,24 @@ class _EarlySL3:
             self.values[tone][chosen] = z[tone][idx]
         self.done[chosen] = True
 
-    def baseband(self, audio: np.ndarray) -> dict:
-        self.update(audio, final=True)
+    def baseband(self, audio: np.ndarray, *, keep: bool = True) -> dict:
+        """The grid's baseband on `audio`. Unkept, the rows not yet staged are
+        read for this call alone: a window short of the data end must not
+        leave its zero padding cached for the closed window's read."""
+        values = self.values
+        if keep:
+            self.update(audio, final=True)
+        else:
+            chosen = np.flatnonzero(~self.done)
+            if chosen.size:
+                values = {tone: v.copy() for tone, v in values.items()}
+                z = _sampled_baseband(audio, self.tones, self.idx[chosen])
+                for tone in self.tones:
+                    values[tone][chosen] = z[tone][self.idx[chosen]]
         out = {}
         for tone in self.tones:
             z = np.zeros(len(audio) + _matched_filter().size - 1, complex)
-            z[self.idx] = self.values[tone]
+            z[self.idx] = values[tone]
             out[tone] = z
         return out
 
@@ -2830,11 +2826,41 @@ class SyncedRx:
         before the sparse body work. The caller retains its transmit-admission
         guard: permission to attempt a CRC is not permission to key late.
         """
+        ev, owned, trial = self._wideband_trial(
+            audio, at, allow_short_fallback=allow_short_fallback,
+            can_decode=can_decode, prepared=prepared)
+        if trial is None:
+            return None, owned
+        if ev is None:
+            return (None, True) if owned else (self._wideband_combined(*trial), False)
+        return self.take_wideband(ev, trial[3]), True
+
+    def wideband_packet_early(self, audio: np.ndarray, at: int, *,
+                              prepared: _EarlySL3 | None = None) -> "tuple[Event, float] | None":
+        """`wideband_packet_at`'s CRC trial on a window that stops short of the
+        data end, committing nothing: the event and its field rotation for
+        `take_wideband` once the window closes. A miss adds no softs to the
+        memory, since the closed window's own read may still offer them."""
+        ev, _, trial = self._wideband_trial(audio, at, allow_short_fallback=True,
+                                            prepared=prepared, keep=False)
+        return None if ev is None else (ev, trial[3])
+
+    def take_wideband(self, ev: "Event", rot: float) -> "Event":
+        """Adopt a short SL3 frame's level and rotation, as its CRC entitles."""
+        self.packet_level, self.rotation = 3, rot
+        self.misses = 0
+        self.tracked += 1
+        self.memory.clear()
+        return ev
+
+    def _wideband_trial(self, audio: np.ndarray, at: int, *,
+                        allow_short_fallback: bool = False, can_decode=None,
+                        prepared: _EarlySL3 | None = None, keep: bool = True):
         probe = placement.SPEED_PATHS[3]
         lead = p3frame.DATA_OFFSET * SPS
         span = _frame_span(probe)
         if at < lead + SPS // 4 or len(audio) < at + _packet_span(span) - self.WIDEBAND_EARLY_N:
-            return None, False
+            return None, False, None
         # Bound both the transform and the allocation to one short packet.
         extent = at + span + SPS
         audio = audio[:extent]
@@ -2843,33 +2869,33 @@ class SyncedRx:
         delay = (_matched_filter().size - 1) // 2
         header = self._wideband_header_candidate_at(audio, at)
         if header is None:
-            return None, False
+            return None, False, None
         fallback = header.fit < p3rx.anchor_gate(probe)
         if fallback:
             if prepared is not None:
-                return None, False
+                return None, False, None
             if not allow_short_fallback:
-                return None, False
+                return None, False, None
             narrow = self._narrow_header_at(audio, at)
             if (narrow is not None and narrow.fit >= p3rx.VH_FIT
                     and (3 not in narrow.levels or narrow.long_cycle)):
-                return None, False
+                return None, False, None
             # This is a declared short-SL3 hypothesis, not a lowered header
             # gate. Only its body CRC may turn it into a delivered packet.
             header = p3frame.PacketHeader(
                 at - lead, 4 | int(header.swapped), header.fit,
                 rot=header.rot, carrier_swapped=header.swapped)
         elif header.long_cycle or [sl for sl in header.levels if sl >= 3] != [3]:
-            return None, False
+            return None, False, None
         if can_decode is not None and not can_decode():
-            return None, not fallback
+            return None, not fallback, None
         sl = 3
         path = p3rx.path_for(sl, header)
         start = header.at + lead
         if prepared is not None and (prepared.at != start
                                      or set(path.tones) != set(prepared.tones)):
             # The staged reserve cannot pay for a new full-grid hypothesis.
-            return None, False
+            return None, False, None
         grid = np.add.outer(
             start + (np.arange(path.n_symbols + 1) - 1) * SPS + delay,
             path.clock_offsets(SPS)).ravel()
@@ -2878,7 +2904,8 @@ class SyncedRx:
         idx = np.unique(np.add.outer(
             grid, (-p3rx.CONFIRM_STEP, 0, p3rx.CONFIRM_STEP) if fallback
             else (0,)).ravel())
-        Z = (prepared.baseband(audio) if prepared is not None
+        Z = ((prepared.baseband(audio) if keep else prepared.baseband(audio, keep=False))
+             if prepared is not None
              and prepared.at == start and set(path.tones) == set(prepared.tones)
              else _sampled_baseband(audio, path.tones, idx))
         # SL3's unstaggered field has the same rotation weight under either
@@ -2905,17 +2932,11 @@ class SyncedRx:
             if packet is not None:
                 order = " swapped" if h.swapped else " home"
                 break
-        if packet is None:
-            if not fallback:
-                return None, True
-            return self._wideband_combined(audio, start, path, rot, Z), False
-        self.packet_level, self.rotation = sl, rot
-        self.misses = 0
-        self.tracked += 1
-        self.memory.clear()
-        tag = (f", wideband pre-key short fallback SL{sl}{order}" if fallback
-               else ", wideband pre-key")
-        return _packet_event(packet, tag=tag), True
+        if packet is not None:
+            tag = (f", wideband pre-key short fallback SL{sl}{order}" if fallback
+                   else ", wideband pre-key")
+            packet = _packet_event(packet, tag=tag)
+        return packet, not fallback, (audio, start, path, rot, Z)
 
     def _wideband_combined(self, audio: np.ndarray, start: int,
                            path: "placement.Path", rot: float,

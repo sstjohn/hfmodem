@@ -115,6 +115,9 @@ def test_n5trs_c0_to_c2_stops_before_delivery_and_names_the_missing_packet(progr
     assert onair._p4_mail_progress(client, turn, gap['received_at_sample'], drained=True)
     assert client.done and client.session.failure == GAP and not client.session.inbox
     assert client.session.log_lines.count('session failed: ' + GAP) == 1
+    # The blocks before the gap are whole, and the link they rode closes.
+    assert len(client.session.partial_block) >= 250
+    assert turn.close_context is not None and turn.decide(turn._next.stream_sample).status == 0x20
     assert 'expected STX or EOT' not in '\n'.join(client.session.log_lines)
 
 

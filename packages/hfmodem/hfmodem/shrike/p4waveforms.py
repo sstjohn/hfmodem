@@ -33,6 +33,8 @@ def reachable_keys(machine):
     if machine.breakin == 'stock' and machine.offers_turn():
         kinds.update((Kind.NORMAL, machine._payload_kind))
         ladder.update(machine._payload_ladder)
+    if machine.breakin == 'stock':
+        ladder.update(machine._entry_ladder())
     if machine.data_kind in (Kind.BODY, Kind.NORMAL):
         kinds.add(Kind.NORMAL)
     if machine.data_kind in (Kind.CHIRP, Kind.LONG):
@@ -83,6 +85,11 @@ def reachable_keys(machine):
             if Kind.CHIRP in kinds:
                 for repeat, slot in ((False, 0), (False, 1), (True, 0), (True, 1)):
                     keys.add(cache_key(Kind.CHIRP, status=status, repeat=repeat, chirp_slot=slot))
+        if machine._turn_body is not None and not machine._bytes_waiting():
+            # An idle turn ends in the offering short, at whichever rung it leaves.
+            for status in range(0x40, 0x44):
+                for header in ('A', 'B'):
+                    keys.add(cache_key(Kind.NORMAL, header=header, status=status))
     for p in packets:
         if p.payload or p.purpose == 'fill':
             # Row 2 / S2 5.610 -> 6.840: an untaken empty normal

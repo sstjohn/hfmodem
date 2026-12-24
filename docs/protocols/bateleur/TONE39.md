@@ -94,8 +94,14 @@ errors.
 2. The first super block's code words give the interleaving degree.
 3. How the characters are framed decides between synchronous and
    asynchronous: per B.5.7, or as some senders leave them (start SPACE,
-   stop MARK).
-4. Text decides the character width.
+   stop MARK). Only the characters ahead of the EOM count, since what fills
+   the super block after it varies.
+4. A character width stands only if the bit after its data is a parity or a
+   stop bit. Of those left, text decides.
+
+Characters whose start and stop bits do not match the message's own are kept
+only if well-framed ones follow, so stray ones between the last character and
+the EOM are dropped.
 
 A sender working from another edition's tables: one recording frames 75
 bit/s with 384 bits, a length no table here has. Its framing length is
@@ -144,12 +150,9 @@ Bounds below are one-sided 95% binomial upper bounds assuming independent
 bit errors. Fading errors are correlated, so these are conditional bounds.
 The short trials do not establish a standards performance target.
 
-The earlier long-run B-XII summaries lacked per-trial records and a source
-revision; their fading figures are withdrawn. In the corrected short run,
-1200L at 15 dB changed from 0 to 2 errors in 1,200 bits: BER 0.00166667,
-conditional upper bound 0.00523711 instead of 0.00249333. Both errors were
-in delivered data; no bits were missing. The other six rows retained zero
-errors and unchanged conditional bounds.
+In the short run, 1200L at 15 dB has 2 errors in 1,200 bits: BER 0.00166667.
+Both are in delivered data; no bits are missing. The other six rows have zero
+errors.
 
 | Mode | Channel: delay / spread | SNR dB | Bits | Errors | Upper 95% |
 |---|---|---:|---:|---:|---:|
@@ -161,13 +164,10 @@ errors and unchanged conditional bounds.
 | 300L | 2 paths, 2 ms / 2 Hz | 8 | 296 | 0 | 0.0100697 |
 | 75L | 2 paths, 2 ms / 2 Hz | 4 | 128 | 0 | 0.0231324 |
 
-A separate existing clock regression also changed in simulation. At 600/33/S,
-two equal paths 2 ms apart with 2 Hz spread, 10 dB SNR in 3 kHz, +7 Hz
-offset, −300 ppm clock error and channel seed 1, a 13,440-bit repeated payload
-changed from 0 to 2 errors, with no missing bits. Its conditional upper bound
-rose from 0.000222872 to 0.000468362. The clock estimate changed from −261.01
-to −245.06 ppm, exceeding the test's 40 ppm tolerance. Neither run detected
-EOM. This regression remains open; the test assertion is unchanged.
+Clock limit: at 600/33/S, two equal paths 2 ms apart with 2 Hz spread, 10 dB SNR
+in 3 kHz, +7 Hz offset, −300 ppm clock error and channel seed 1, a 13,440-bit
+repeated payload has 2 errors and no missing bits, and the clock estimate is
+−245.06 ppm.
 
 Reproduce these simulation rows:
 

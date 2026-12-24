@@ -4,7 +4,6 @@
 from dataclasses import replace
 from functools import cache
 import json
-from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
@@ -19,7 +18,7 @@ from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as flights
 from hfmodem.tests.shrike.test_p4_longgrid2_1215 import lane
 from hfmodem.tests.shrike.test_p4_link_0927 import Tx, FS
 from hfmodem.tests.shrike.test_p4_opus_driver_1011 import GRID
-from hfmodem.tests.shrike.test_p4turn import machine, word
+from hfmodem.tests.shrike.test_p4turn import body, machine, word
 
 SCRATCH = FLIGHT_RECORDS
 RECORDS = {
@@ -117,6 +116,21 @@ def test_audit_structure_and_mask_cannot_forgive_a_no_decode_slot(kind):
     rx.observations.append(obs)
     assert rx.finish_cycle(onset) == 8
     assert rx.finish_cycle(onset) == 8
+
+
+def test_a_checked_packet_off_the_old_raster_ends_the_no_decode_run():
+    # K4MSU-80 12-11 04:26Z: ten unread slots after the last packet phase, the
+    # normal at 39.760 passed its CRC and drew our answer 17 ms off that phase.
+    rx = P4Receiver(FS, admitted=True)
+    onset = n(39.760)
+    rx.silent_cycles = 10
+    rx.peer_onset = onset-n(21*1.25)-n(.017)
+    rx.clock = Clock(Expect.PACKET, onset, .925, 1.25, 0.)
+    checked = replace(body(onset, status=0x41).observation, kind=Kind.NORMAL)
+    rx._live(RegisteredObservation(checked, Registered.NEW))
+    assert rx.finish_cycle(onset) == 0
+    # The phase itself still owns receive timing.
+    assert not rx.live_onsets
 
 
 def test_catch_up_charges_each_slot_and_does_not_borrow_a_future_decode():

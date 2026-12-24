@@ -48,7 +48,6 @@ def negotiate(m, value=49, *, key=True):
     control = Observation(Kind.SHORT, FS, 0, 3*FS+value, 3*FS+value, .758, 0., .8,
                           value=value, header='B', walsh_peak=64)
     m.observe(RegisteredObservation(control, Registered.NEW), now=3*FS+38000)
-    register = m._register
     proposal = m.decide(control.stream_sample+round(m.t[Kind.SHORT]*FS)-m.lead)
     # Class B, rows 35b/36: VE3KPG-40 12-12 19:39Z, K4MSU-80
     # 12:52Z and WS8EOC-40 14:23Z retain U27 across announcements.
@@ -190,14 +189,16 @@ def test_long_behind_any_read_short_repeats_the_body(mode):
 
 @pytest.mark.parametrize('state,payload', [(State.ISS_GRANT, b''), (State.ISS_CLOSE, b''),
                                          (State.ISS_DATA_ACK, b'own source')])
-def test_prior_role_or_source_progress_prevents_late_body_arming_credit(state, payload):
+def test_body_after_our_own_turn_still_owns_its_byte_zero_restart(state, payload):
+    # Rule 7, VE3KPG-80 12-20 04:23Z: a BODY answering our empty request
+    # restarts in the announced c1 long like an opening one.
     m, _ = machine(data='body')
     m._next = Proposal(Kind.BODY, 0, status=0x40, payload=payload, state=state)
     m.keyed()
     m.state = State.IRS_ANSWER
     m, received, _ = opening(turn=m)
     receive(m, packet(Kind.LONG, 5*FS, PREFIX+b'again', 0x61))
-    assert received[-1] == PREFIX+b'again'
+    assert received == [PREFIX, b'again']
 
 
 def test_credited_suffix_is_not_reclassified_as_a_complete_idle_field():

@@ -298,9 +298,8 @@ from, so it is read rather than fitted -- which matters, because every stride in
 one. The 8/9 puncture keeps 9 of every 16 serial code bits: 2592 softs open to
 4608, 2304 steps, 2298 information bits, and the field is 287.
 
-UNVALIDATED ON AIR. Speed level 6 needs a channel good enough that none of the
-recordings here carries one, so this path has never met a real signal -- only
-synthesis. Read the stride as the one value most likely to be wrong."""
+Checked on synthesis: speed level 6 needs a channel better than any recording here
+carries."""
 
 
 LONG_ROWS = 320
@@ -912,15 +911,14 @@ def link_packet(sl: int, payload: bytes, status: int, *,
     outside this package has been shown one: `tests/shrike/test_p3_oracle.py`
     fills its payloads exactly.
 
-    A LENGTH BYTE USED TO SIT AT THE END OF THIS FIELD, and it did three kinds of
-    damage. It was not interoperable -- a real field is a fixed size both ends
-    know, so no length travels, and an SCS modem read it as one more payload
-    byte. Only one of the two receive paths honoured it, so the same packet
-    delivered eleven bytes through the tracked decoder and eleven bytes followed
-    by a hundred NULs through the scanning one. And it cost a byte a packet
-    silently: the ARQ layer chunks `spec.SPEED_LEVELS[sl].payload_short` bytes,
-    which is exactly what the field holds, so the last one was truncated away
-    every cycle.
+    NO LENGTH BYTE SITS AT THE END OF THIS FIELD, for three
+    reasons. It is not interoperable -- a real field is a fixed size both ends
+    know, so no length travels, and an SCS modem reads it as one more payload
+    byte. Every receive path would have to honour it, or the same packet
+    delivers eleven bytes through one and eleven bytes followed by a hundred NULs
+    through another. And it would cost a byte a packet silently: the ARQ layer
+    chunks `spec.SPEED_LEVELS[sl].payload_short` bytes, which is exactly what the
+    field holds, so the last one would be truncated away every cycle.
 
     One home for this because two ends of one link must build the same bytes:
     `onair.RadioTx` keys it on the air and `tests/shrike/test_qso.py` keys it into

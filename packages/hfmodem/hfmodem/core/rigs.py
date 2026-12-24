@@ -202,8 +202,8 @@ RIGS = {
                "ptt_type": "RTS", "ptt_iface": 1, "tr_switch_s": 0.070,
                "tr_recovery_slack_s": 0.015, "audio_chain": "ftdx10_usb",
                "audio_device": "USB AUDIO  CODEC",
-               # macOS output volume on the codec: the operator lowered it from 1.0
-               # on 10-23 to stop ALC compression. Not yet calibrated; see `vara txcal`.
+               # macOS output volume on the codec, below the level that compresses
+               # ALC; `vara txcal` calibrates it.
                "codec_output": 0.098,
                "note": "Yaesu FTDX10; REAR SELECT=USB, RPTT=RTS; settle 40 ms and TR 70 ms provisional, UNMEASURED"},
     # TR provisional: half-volume receive is expected 66-72 ms after PTT release; unmeasured on air.

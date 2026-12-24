@@ -90,10 +90,9 @@ def test_the_pactor_line_can_leave_pactor_1():
     Winlink's PACTOR channels mostly want a level above 1 -- WS8EOC answers a
     PACTOR-1 caller with "This RMS channel is set to only accept Pactor levels
     above 2 - Disconnecting" -- and the only invitation into PACTOR-3 this
-    station has ever been sent is the peer's `0x59A`. Answering it was an opt-in
-    until 2026-08-27 and this line never carried the flag, so 31 PACTOR mail arms
-    decoded the grant, logged it and discarded it: the link could not leave
-    PACTOR-1 by construction, whatever the band did.
+    station has ever been sent is the peer's `0x59A`. Were answering it an opt-in
+    this line does not carry, the link could not leave
+    PACTOR-1, whatever the band did.
 
     So the claim is about what the line does NOT say. It names no level policy at
     all, and the defaults it therefore inherits are the ones that go as far as

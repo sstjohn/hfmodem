@@ -923,16 +923,18 @@ class ConsoleAttachment(Attachment):
     `directory` and its mail in `vmail`.
     """
 
-    def __init__(self, station, directory, vmail, *, say, emit, client='console'):
+    def __init__(self, station, directory, vmail, *, say, emit, client='console', answer=True):
         super().__init__(SimpleNamespace(station=station, fence=OwnFence(client), session=None))
         self.directory, self.vmail = Path(directory), Path(vmail)
         self.console_say, self.console_emit = say, emit
+        self.answer = answer
 
     def _places(self, root):
         return self.directory, self.vmail
 
     def _adapter(self, evidence):
         self.session.log = getattr(self.console_say, 'log_only', self.console_say)
+        self.session.auto = self.answer
         return None
 
     def line_state(self):
@@ -951,9 +953,9 @@ class ConsoleAttachment(Attachment):
 
 
 @contextmanager
-def console_vara(station, directory, vmail, *, say, emit, client='console'):
+def console_vara(station, directory, vmail, *, say, emit, client='console', answer=True):
     """The VARA chat Session on an owned Station's VARA lane, retired with proof of a low line on exit."""
-    attachment = ConsoleAttachment(station, directory, vmail, say=say, emit=emit, client=client)
+    attachment = ConsoleAttachment(station, directory, vmail, say=say, emit=emit, client=client, answer=answer)
     try:
         attachment.open()
         yield attachment.session

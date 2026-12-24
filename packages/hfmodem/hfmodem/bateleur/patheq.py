@@ -130,6 +130,23 @@ _PULSES: dict[tuple, _Pulse] = {}
 _PULSE_HZ = 5.0
 
 
+class _Shaped(_Pulse):
+    """A pulse after a fixed filter of whole-sample taps, ``taps`` centred."""
+
+    def __init__(self, pulse: _Pulse, taps: np.ndarray) -> None:
+        self.trim, self.freq_hz, self.span = pulse.trim, pulse.freq_hz, pulse.span
+        self.half, self.centre = pulse.half, pulse.centre
+        self.q = np.zeros_like(pulse.q)
+        reach = taps.size // 2
+        for lag, tap in zip(range(-reach, reach + 1), taps):
+            by = lag * _FINE
+            if by >= 0:
+                self.q[by:] += tap * pulse.q[:pulse.q.size - by]
+            else:
+                self.q[:by] += tap * pulse.q[-by:]
+        self.dq = np.gradient(self.q) * _FINE
+
+
 def _pulse(trim: bool, half: int = _HALF, span: int = _SPAN, freq_hz: float = 0.0) -> _Pulse:
     """The pulse table, ``half`` samples either side of its centre, read out
     to ``span`` of them by default; as it looks arriving ``freq_hz`` off."""
@@ -358,6 +375,7 @@ class PathEqualizer:
             if best is None or s2 < best[2]:
                 best = (pulse, d, s2, g)
         self._pulse, self.delays, s2, g = best
+        self._noise = self._pulse
         self._sigma2 = max(float(s2), 1e-4)
         P = len(self.delays)
         self._a = np.asarray(g, dtype=np.complex128).copy()
@@ -390,7 +408,7 @@ class PathEqualizer:
         J = self._J
         # Noise through the matched filter, correlated as the pulse is, plus
         # the floor that keeps the filter out of the pulse's empty space.
-        Rq = self._pulse.at((J[:, None] - J[None, :]).astype(float)).real
+        Rq = self._noise.at((J[:, None] - J[None, :]).astype(float)).real
         self._Rn = Rq + self.load * np.eye(J.size)
         reach = self.span + 2 * SPS                       # room for the timing to move
         self._ivals = np.arange(int(np.floor((dmin - reach - J[-1]) / SPS)),

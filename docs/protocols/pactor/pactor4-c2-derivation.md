@@ -16,11 +16,22 @@ changes the coding operation. Canonical hashes encode every entry as unsigned
 
 ## Fast runtime representation
 
-`hfmodem.shrike.p4c2.permutation(size)` loads SL6–10 only from a validated
+Released wheels carry the SL6–10 permutations as
+`shrike/assets/c2-<size>.table.z`: the wheel build runs the bundled constructor
+and fails if a table is missing or does not validate. An installed wheel needs
+no compiler, generation or cache.
+
+`hfmodem.shrike.p4c2.permutation(size)` reads the packaged table first, then a
 cache under `~/.cache/hfmodem/c2` (override: `HFMODEM_C2_CACHE`); it never
-constructs during a link. The cache key includes the constructor source and
+constructs during a link. Each table records the constructor source digest and
 ordered recipe. Validation checks exact proposal counts, length, bijection and
-the canonical digest. Prewarm offline with the bundled C constructor:
+the canonical digest. A packaged table that is missing or damaged is reported by
+`python -m hfmodem.core.native_capabilities`, and the cache is used instead.
+
+In a source checkout, `packages/hfmodem/build-native.sh` generates the packaged
+tables. They are ignored by Git. An install from the source distribution
+generates them too; without a C compiler it still installs, limited to SL5.
+There, or in a checkout without the native build, fill the cache offline:
 
 ```sh
 python -m hfmodem.shrike.p4c2generated
@@ -28,11 +39,11 @@ python -m hfmodem.shrike.p4c2generated --check
 ```
 
 Both commands default to SL6–10 sizes 4140, 8280, 12420, 16560 and 20700.
-`--check` prints cached yes/no per size, never constructs, and exits nonzero
+`--check` prints, per size, whether a table is available, never constructs, and exits nonzero
 if any is missing or invalid. Cold generation requires `cc` (or `CC`).
 Existing cache entries are reused;
 `--overwrite` is required to regenerate them. A corrupt entry fails closed.
-No generated permutation is checked in. `p4half` uses the same mechanism for
+No generated permutation is checked in; `--package DIR` writes the wheel's five. `p4half` uses the same mechanism for
 2484, with both seed-99 calls, and is deliberately unreachable by negotiation.
 Its billions of proposals run only when 2484 is named explicitly.
 
@@ -46,7 +57,8 @@ as the separate offline command above. Never commit that cache.
 
 Lower sizes still build a deterministic column walk and apply position swaps.
 The thirteen **legacy** correction lists remain available as references,
-packed, compressed and hash-pinned resources. Some large permutations need
+packed, compressed and hash-pinned resources. The five for SL6–10 are in the
+repository and source distribution, not in wheels. Some large permutations need
 nearly N swaps, so “compact” refers to the representation, not a claim that
 every permutation differs at only a few positions. For `w = isqrt(N)`, the walk
 is the concatenation of `range(r,N,w)` for `r=0,…,w−1`. Thus each value 0…N−1
@@ -57,7 +69,7 @@ A permutation relative to the walk can be decomposed into cycles; each cycle of
 length k needs k−1 transpositions. These compact correction swaps describe the
 final permutation. **They are not the accepted stochastic swaps in the original
 CML run.** In particular, representing 1160 this way does not solve its original
-seed, spread or earlier session calls. A warm higher-profile cache needs no
+seed, spread or earlier session calls. Packaged or cached higher profiles need no
 compiler; lower profiles retain their compiler-free reconstruction.
 
 ## Public runtime inputs

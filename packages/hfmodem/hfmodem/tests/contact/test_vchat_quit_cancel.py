@@ -280,7 +280,8 @@ def test_quit_cancels_nested_wait_before_any_more_work(tmp_path, operation, unke
         with pytest.raises(TimeoutError, match='confirm ABORT'):
             desk.session.quit()
         assert 5 <= desk.host.now - start < 5.2
-    assert desk.sent[before:] == ['LISTEN OFF', 'CLEANTXBUFFER', 'DISCONNECT', 'VERSION', 'ABORT']
+    expected = ['LISTEN OFF', 'CLEANTXBUFFER', 'DISCONNECT', 'VERSION', 'ABORT']
+    assert desk.sent[before:] == expected
     assert desk.texts == texts
     assert desk.session.steps is None
     assert not desk.session.files.active

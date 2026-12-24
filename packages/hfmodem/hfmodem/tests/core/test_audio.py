@@ -679,6 +679,24 @@ def test_a_varying_offset_is_refused_rather_than_averaged(monkeypatch):
         sa.alive()
 
 
+def test_a_stream_restarted_while_settling_is_measured_from_its_restart(monkeypatch):
+    """The FTDX10's codec on ALSA, 2026-12-21: a 13 ms callback gap fourteen
+    blocks in ran the card dry, and it came back 144 samples further apart and
+    stayed there. A launch was refused over the 192-sample spread."""
+    sa, _ = station(monkeypatch)
+    s = FakeStream(sa._callback)
+    sa._stream = s
+    s.run(14, lat=720)
+    s.t += 301 / audio.CARD_RATE_HZ
+    s.run(2, lat=864)
+    s.t -= 318 / audio.CARD_RATE_HZ
+    s.run(2, lat=912)
+    s.run(audio._LAT_MEDIAN_N - 5, lat=864)
+    assert sa.failure is None and sa.lat is None
+    s.run(1, lat=864)
+    assert sa.failure is None and sa.lat == 864
+
+
 def test_priming_callbacks_are_not_measured(monkeypatch):
     sa, _ = station(monkeypatch)
     s = FakeStream(sa._callback, lat=1152)
@@ -1218,6 +1236,68 @@ def _held_card(monkeypatch, channels: int = 1) -> list:
     monkeypatch.setitem(__import__("sys").modules, "sounddevice", FakeSd)
     audio.hold_output("fake-out", 48000, channels)
     return log
+
+
+class _AlsaRing:
+    """An ALSA playback ring under PortAudio: `write` returns with the ring still
+    full, the device takes a period per look, and `stop` drops what is left."""
+
+    ROOM, PERIOD = 1672, 418
+
+    def __init__(self, starts: bool = True):
+        self.starts, self.pending, self.played, self.dropped = starts, 0, 0, None
+        self.device = "fake-out"
+
+    @property
+    def write_available(self):
+        taken = min(self.pending, self.PERIOD) if self.starts else 0
+        self.pending -= taken
+        self.played += taken
+        return self.ROOM - self.pending
+
+    def start(self): ...
+
+    def write(self, block):
+        self.pending += len(block)
+        self.played += max(0, self.pending - self.ROOM)
+        self.pending = min(self.pending, self.ROOM)
+
+    def stop(self):
+        self.dropped, self.pending = self.pending, 0
+
+    def close(self): ...
+
+
+def _alsa_card(monkeypatch, stream):
+    class FakeSd:
+        @staticmethod
+        def OutputStream(**kw):
+            return stream
+
+        @staticmethod
+        def query_devices(device):
+            return {"hostapi": 0}
+
+        @staticmethod
+        def query_hostapis(index):
+            return {"name": "ALSA"}
+
+    monkeypatch.setitem(__import__("sys").modules, "sounddevice", FakeSd)
+
+
+@pytest.mark.parametrize("hooks", [{}, {"cancelled": lambda: False}])
+def test_an_alsa_ring_is_played_out_before_the_stop_that_drops_it(monkeypatch, hooks):
+    stream = _AlsaRing()
+    _alsa_card(monkeypatch, stream)
+    play_drained(np.zeros(9600, np.float32), 48000, "fake-out", **hooks)
+    assert (stream.played, stream.dropped) == (9600, 0)
+
+
+def test_a_burst_too_short_to_start_an_alsa_device_still_returns(monkeypatch):
+    stream = _AlsaRing(starts=False)
+    _alsa_card(monkeypatch, stream)
+    play_drained(np.zeros(100, np.float32), 48000, "fake-out")
+    assert stream.dropped == 100
 
 
 def test_a_held_stream_is_written_to_and_outlives_the_burst(monkeypatch):
