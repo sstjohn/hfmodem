@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Charged genuine-reader continuation after natural request render/selection."""
+from collections import UserDict
 from dataclasses import asdict
 from unittest.mock import patch
 import numpy as np
@@ -105,7 +106,16 @@ def test_c3_natural_zero_key_continuation_and_distinct_final_witness(managed, re
         m.observe, m.decide, m.can_key = feed, decision, admission
         return m
     build = onair._p4_link_waveforms
-    class Cache(dict):
+    class Cache(UserDict):
+        def __init__(self, store):
+            self.data = store
+
+        def bind(self, arq):
+            return self.data.bind(arq)
+
+        def __getattr__(self, name):
+            return getattr(self.data, name)
+
         def __getitem__(self, key):
             # 446531163 selects cached waves by subscription after moving
             # renders into capture waits (WS8EOC-40 12-12 19:01Z).

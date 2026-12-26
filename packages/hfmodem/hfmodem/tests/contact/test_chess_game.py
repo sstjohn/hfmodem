@@ -109,10 +109,11 @@ def test_optional_runtime_engine_is_validated_and_reaped(tmp_path):
 
 def test_chess_entry_and_board_are_offline_and_preserve_chat_draft(tmp_path):
     from hfmodem.contact import chat_state as s
+    from hfmodem.contact.game_desk import GameDesk
     from hfmodem.tests.contact.test_chat_outcomes import adapter, execute
     desk, port, _ = adapter(connected=True)
     se = desk.session
-    se.mailbox.root = tmp_path
+    se.mailbox.root, se.games = tmp_path, GameDesk(se, tmp_path / 'games')
     execute(port, s.VMailCompose('subject'))
     draft = port.project().application.draft
     before = desk.sent, desk.texts, list(desk.tunes)

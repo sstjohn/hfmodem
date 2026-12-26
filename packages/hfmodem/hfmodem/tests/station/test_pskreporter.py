@@ -9,8 +9,10 @@ from hfmodem.tests.timing import within
 
 from hfmodem import __version__
 from hfmodem.contact.hop_score import spotted
+from hfmodem.core import config
 from hfmodem.station.pskreporter import (PARSE_SLICE, QUERY_INTERVAL, QUERY_MARGIN_S, QUERY_URL, QUERY_WINDOW_S,
-                                         Config, Encoder, Reporter, Sighting, Spot, SpotWatch)
+                                         MEASURED_TEMPLATE,
+                                         Config, Encoder, HeardUs, QueryGate, Reporter, Sighting, Spot, SpotWatch, reporter)
 
 
 def test_official_complete_packet_fixture():
@@ -28,7 +30,10 @@ def test_official_complete_packet_fixture():
         99920020044e31445106464e3432686e0d486f6d65627265772076352e360000
         9993002c044e31445100d6b3270350534b0147953254064b42314d425800d6b4cb0350534b01479532680000
     ''')
-    assert packet == expected
+    # The one packet form serves every mode, so the template with an SNR goes along.
+    assert MEASURED_TEMPLATE in packet
+    packet = packet.replace(MEASURED_TEMPLATE, b'')
+    assert packet[:2] + struct.pack('!H', len(packet)) + packet[4:] == expected
 
 
 class UDP:
@@ -101,6 +106,65 @@ def test_batch_dedupe_own_call_and_stable_socket():
     r.offer(spot())
     r._batch()
     assert udp.packets[-1][16:18] == b'\x00\x03'
+
+
+def test_a_measured_report_carries_the_snr_and_the_senders_locator():
+    encoder = Encoder('W9SSJ', 'EN61', software='x', domain=0)
+    packet = encoder.packet([Spot('K1ABC', 14075500, 1700000000, 'decode', 'FT8', 'FN42', -14.6)], now=0)
+    assert bytes.fromhex('0002003c99940007') in packet
+    record = (b'\x05K1ABC' + struct.pack('!I', 14075500) + struct.pack('!b', -15) + b'\x03FT8\x01'
+              + b'\x04FN42' + struct.pack('!I', 1700000000))
+    at = packet.index(record)
+    assert packet[at - 4:at] == struct.pack('!HH', 0x9994, 4 + len(record) + -len(record) % 4)
+
+
+def test_one_packet_carries_the_reports_of_every_mode():
+    chat = Spot('K1ABC', 14106500, 1700000000, 'cq')
+    ft8 = Spot('K2DEF', 14075500, 1700000000, 'decode', 'FT8', 'FN42', -9)
+    packet = Encoder('W9SSJ', 'EN61', software='x', domain=0).packet([ft8, chat], now=0, templates=False)
+    assert packet.count(b'\x99\x93') == packet.count(b'\x99\x94') == 1
+    assert b'\x05K1ABC' in packet and b'\x05K2DEF' in packet
+
+
+def test_an_antenna_goes_in_the_receivers_own_descriptor():
+    packet = Encoder('W9SSJ', 'EN61', software='x', domain=0, antenna='EFHW').packet([spot()], now=0)
+    assert bytes.fromhex('0003002c99950004 0001 8002ffff0000768f 8004ffff0000768f 8008ffff0000768f 8009ffff0000768f 0000') in packet
+    assert b'\x05W9SSJ\x04EN61\x01x\x04EFHW' in packet
+
+
+@pytest.mark.parametrize('blank', ['', '  '])
+def test_a_blank_antenna_is_no_field_and_a_blank_program_is_ours(blank):
+    packet = Encoder('W9SSJ', 'EN61', software=blank, domain=0, antenna=blank).packet([spot()], now=0)
+    name = f'hfmodem {__version__}'.encode()
+    assert b'\x05W9SSJ\x04EN61' + bytes([len(name)]) + name in packet
+    assert b'\x80\x09' not in packet and b'\x99\x95' not in packet
+
+
+def test_the_station_files_program_name_is_sent_as_written():
+    made = []
+    reporter(station(dict(report=True, software='My shack 2 ')), make=made.append, say=lambda line: None)
+    packet = Reporter(made[0], start_worker=False)._encoder.packet([spot()], now=0)
+    assert b'\x05W9SSJ\x04EN61\x0bMy shack 2 ' in packet and b'hfmodem' not in packet
+
+
+def test_the_same_station_on_another_band_is_a_new_report():
+    r, *_ = fixture()
+    assert r.offer(Spot('K1ABC', 14075500, 1700000000, 'decode', 'FT8'))
+    assert not r.offer(Spot('K1ABC', 14075900, 1700000030, 'decode', 'FT8'))
+    assert r.offer(Spot('K1ABC', 7075500, 1700000060, 'decode', 'FT8'))
+
+
+def test_a_full_packet_goes_without_waiting_and_the_last_part_waits():
+    r, now, udp, _ = fixture()
+    for n in range(100):
+        assert r.offer(spot(f'K{n % 10}A{chr(65 + n // 10)}'))
+    now[0] = 300
+    while r._batch():
+        pass
+    assert len(udp.packets) == 2 and r.status()['submitted'] == 100
+    assert all(len(p) <= 1200 for p in udp.packets)
+    r.offer(spot('K1ZZZ'))
+    assert not r._batch()
 
 
 def test_queue_cap_failure_retry_and_stop_no_flush():
@@ -409,6 +473,12 @@ SAFECOM_REPLY = f'''<?xml version="1.0"?>
 </receptionReports>'''.encode()
 
 
+@pytest.fixture(autouse=True)
+def query_limit(tmp_path, monkeypatch):
+    from hfmodem.core import claim
+    monkeypatch.setattr(claim, 'state_dir', lambda: tmp_path)
+
+
 def watch(replies):
     asked, now = [], [0.0]
 
@@ -422,17 +492,20 @@ def watch(replies):
 
 
 def test_spots_of_us_per_mode_and_the_bands_each_mode_is_received_on():
-    w, asked, _ = watch([VARAC_REPLY, SAFECOM_REPLY])
+    w, asked, now = watch([VARAC_REPLY, SAFECOM_REPLY])
     assert w.poll('VARAC') == [Sighting(WALL - 600, 'VARAC', 20, 'spot', 'K1ABC'),
                                Sighting(WALL - 300, 'VARAC', 20, 'spot', 'K4ABC'),
                                Sighting(WALL, 'VARAC', 20, 'receivers'),
                                Sighting(WALL, 'VARAC', 40, 'receivers')]
-    assert w.poll('SAFECOM') == [Sighting(WALL, 'SAFECOM', 40, 'receivers')]
+    # The two modes share one limit.
+    assert w.poll('SAFECOM') == [] and w.wait_s() == QUERY_INTERVAL
+    now[0] = QUERY_INTERVAL
+    assert w.poll('SAFECOM') == [Sighting(WALL + QUERY_INTERVAL, 'SAFECOM', 40, 'receivers')]
     assert asked == [f'{QUERY_URL}?senderCallsign=W9SSJ&mode=VARAC&flowStartSeconds=-86400',
                      f'{QUERY_URL}?senderCallsign=W9SSJ&mode=SAFECOM&flowStartSeconds=-86400']
 
 
-def test_each_mode_is_asked_at_most_once_per_five_minutes_and_spots_are_new_once():
+def test_psk_reporter_is_asked_at_most_once_per_five_minutes_and_spots_are_new_once():
     w, asked, now = watch([VARAC_REPLY, OSError('fake network down'), VARAC_REPLY])
     assert len(w.poll('VARAC')) == 4
     now[0] = QUERY_INTERVAL - 1
@@ -475,7 +548,7 @@ def test_a_follow_up_asks_only_for_what_is_new_and_the_days_spots_persist():
     assert asked[1] == f'{QUERY_URL}?senderCallsign=W9SSJ&mode=VARAC&flowStartSeconds=-{window}&lastseqno=1001'
 
 
-def test_incremental_polls_give_the_evidence_of_one_full_window_poll():
+def test_incremental_polls_give_the_evidence_of_one_full_window_poll(tmp_path):
     # (sequence, receiver, heard at, uploaded at): uploads lag receptions by up to five
     # minutes, and PSKReporter numbers reports as they are uploaded.
     heard = [(-3000, 0), (100, 280), (250, 30), (590, 290), (600, 10), (1290, 295), (1300, 0), (2000, 120)]
@@ -508,7 +581,8 @@ def test_incremental_polls_give_the_evidence_of_one_full_window_poll():
     for step in range(9):
         clock[0] = step * QUERY_INTERVAL
         polls.append(incremental.poll('VARAC'))
-    full = SpotWatch('W9SSJ', fetch=server(clock), clock=lambda: clock[0], wall=lambda: WALL + clock[0])
+    full = SpotWatch('W9SSJ', fetch=server(clock), clock=lambda: clock[0], wall=lambda: WALL + clock[0],
+                     gate=QueryGate(tmp_path / 'another-computer'))
     once = full.poll('VARAC')
 
     def evidence(sightings):
@@ -517,3 +591,119 @@ def test_incremental_polls_give_the_evidence_of_one_full_window_poll():
     assert len(spots) == len({s.peer for s in spots}) == len(reports)
     assert evidence(spots + [s for s in polls[-1] if s.kind == 'receivers']) == evidence(once)
     assert QUERY_WINDOW_S > clock[0] + 3000
+
+
+HEARD_REPLY = f'''<?xml version="1.0"?>
+<receptionReports currentSeconds="{WALL}">
+  <activeReceiver callsign="K3ABC" locator="FN20" frequency="3573000" mode="FT8" />
+  <activeReceiver callsign="K9ABC" locator="EN61" mode="FT8" />
+  <receptionReport receiverCallsign="k1abc" receiverLocator="FN42" senderCallsign="N0CALL" frequency="7075500" flowStartSeconds="{WALL - 60}" mode="FT8" sNR="-12" />
+  <receptionReport receiverCallsign="K4ABC" receiverLocator="EM73" senderCallsign="N0CALL" frequency="7075500" flowStartSeconds="{WALL - 900}" mode="FT8" sNR="3" />
+  <receptionReport receiverCallsign="N0CALL" senderCallsign="N0CALL" frequency="7075500" flowStartSeconds="{WALL - 60}" mode="FT8" />
+  <receptionReport receiverCallsign="K5ABC" senderCallsign="K6ABC" frequency="7075500" flowStartSeconds="{WALL - 60}" mode="FT8" />
+</receptionReports>'''.encode()
+
+
+def test_heard_us_reads_every_mode_in_one_query_and_waits_between_queries():
+    from datetime import datetime, timezone
+    asked, now = [], [0.0]
+    heard = HeardUs('N0CALL', fetch=lambda url: asked.append(url) or HEARD_REPLY,
+                    clock=lambda: now[0], wall=lambda: WALL + now[0])
+    began = datetime.fromtimestamp(WALL - 120, timezone.utc)
+    [only] = heard.since(began)
+    assert (only.call, only.band_m, only.mode, only.grid, only.snr_db) == ('K1ABC', 40, 'FT8', 'FN42', -12.0)
+    assert heard.listening == {('FT8', 80)}
+    assert asked == [f'{QUERY_URL}?senderCallsign=N0CALL&flowStartSeconds=-120']
+    now[0] = QUERY_INTERVAL - 1
+    assert heard.since(began) is None and heard.wait_s() == 1 and len(asked) == 1
+    now[0] = QUERY_INTERVAL
+    assert len(heard.since(began)) == 1 and len(asked) == 2
+
+
+@pytest.mark.parametrize('snr', ['nan', 'inf', '-inf'])
+def test_a_strength_that_is_no_number_is_left_out_of_its_report(snr):
+    from datetime import datetime, timezone
+    reply = HEARD_REPLY.replace(b'sNR="-12"', f'sNR="{snr}"'.encode())
+    [only] = HeardUs('N0CALL', fetch=lambda url: reply, wall=lambda: WALL).since(
+        datetime.fromtimestamp(WALL - 120, timezone.utc))
+    assert only.call == 'K1ABC' and only.snr_db is None
+
+
+def test_a_failed_heard_us_query_is_unknown_and_not_silence():
+    def down(url):
+        raise OSError('no route')
+    heard = HeardUs('N0CALL', fetch=down)
+    from datetime import datetime, timezone
+    assert heard.since(datetime.now(timezone.utc)) is None and heard.error == 'no route'
+
+
+def test_the_query_limit_holds_across_readers_and_programs(tmp_path):
+    from datetime import datetime, timezone
+    asked, now, began = [], [1000.0], datetime.fromtimestamp(WALL - 120, timezone.utc)
+
+    def reader():
+        return HeardUs('N0CALL', fetch=lambda url: asked.append(url) or HEARD_REPLY,
+                       clock=lambda: now[0], wall=lambda: WALL)
+    first, second = reader(), reader()
+    assert first.since(began) and second.since(began) is None
+    assert SpotWatch('N0CALL', fetch=asked.append, clock=lambda: now[0]).poll('VARAC') == []
+    assert len(asked) == 1 and second.wait_s() == QUERY_INTERVAL
+    # Another program shares only the file.
+    assert not QueryGate(tmp_path / 'pskreporter.query').take(1001.0)
+    # A start of the computer restarts the clock, and leaves a time that is still to come.
+    now[0] = 5.0
+    assert second.since(began)
+
+
+def test_without_a_place_to_keep_the_limit_nothing_is_asked(tmp_path):
+    (tmp_path / 'file').write_text('')
+    from datetime import datetime, timezone
+    heard = HeardUs('N0CALL', fetch=lambda url: pytest.fail('asked'), gate=QueryGate(tmp_path / 'file' / 'gate'))
+    assert heard.since(datetime.now(timezone.utc)) is None and 'could not be kept' in heard.error
+
+
+@pytest.mark.parametrize('bad', ['9' * 20, '-1', str(WALL + 86400), 'nan'])
+def test_a_report_with_an_impossible_time_is_left_out(bad):
+    from datetime import datetime, timezone
+    reply = HEARD_REPLY.replace(f'"{WALL - 900}"'.encode(), f'"{bad}"'.encode())
+    heard = HeardUs('N0CALL', fetch=lambda url: reply, wall=lambda: WALL)
+    assert [r.call for r in heard.since(datetime.fromtimestamp(WALL - 3600, timezone.utc))] == ['K1ABC']
+
+
+def station(section=None, *, input='USB Audio', **changes):
+    return config.parse(dict(
+        schema=1, station=dict(mycall='W9SSJ', grid='EN61', control='local', regulatory='unregulated', because='test') | changes,
+        rig=dict(model='ft891'), audio=dict(input=input, output='USB Audio'),
+        **(dict(pskreporter=section) if section is not None else {})), environ={})
+
+
+@pytest.mark.parametrize('section, choice, on', [
+    (None, None, False), (dict(report=False), None, False), (dict(report=True), None, True),
+    (dict(report=True), False, False), (None, True, True)])
+def test_the_station_file_decides_and_the_launch_may_choose_otherwise(section, choice, on):
+    made, said = [], []
+    reporter(station(section), choice, make=made.append, say=said.append)
+    assert [c.call for c in made] == ['W9SSJ'] * on
+    assert len(said) == on and all('as W9SSJ in EN61' in line for line in said)
+
+
+@pytest.mark.parametrize('changes, why', [
+    (dict(grid=''), '[station] grid'), (dict(input='replay:heard.wav'), 'a recording'), (dict(mycall='W9SSJ-1'), 'callsign')])
+def test_reports_that_cannot_be_made_are_said_once_and_nothing_stops(changes, why):
+    said = []
+    assert reporter(station(dict(report=True), **changes), make=pytest.fail, say=said.append) is None
+    assert len(said) == 1 and why in said[0]
+
+
+@pytest.mark.parametrize('section', [dict(report='yes'), dict(report=1), dict(antenna=5), dict(antenna='a\nb'),
+                                     dict(antenna='x' * 255), dict(software=5), dict(software='x' * 255), dict(grid='EN61')])
+def test_a_wrong_setting_is_named(section):
+    with pytest.raises(config.ConfigError, match='pskreporter'):
+        station(section)
+
+
+def test_the_antenna_is_sent_and_a_portable_locator_stands_in():
+    made = []
+    reporter(station(dict(report=True, antenna='EFHW')), locator='EN52', make=made.append, say=lambda line: None)
+    [settings] = made
+    assert (settings.antenna, settings.locator, settings.enabled) == ('EFHW', 'EN52', True)

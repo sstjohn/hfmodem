@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from hfmodem.shrike.p4observation import Kind, Registered, RegisteredObservation
-from hfmodem.shrike.p4receiver import NO_DECODE_LIMIT, NO_DECODE_REASON, Emission, P4Receiver, Role
+from hfmodem.shrike.p4receiver import NO_DECODE_REASON, Emission, P4Receiver, Role
 from hfmodem.shrike.p4turn import Proposal, State
 from hfmodem.shrike import onair
 from hfmodem.tests.shrike.test_p4turn import FS, ack_frame, body, machine, word
@@ -494,9 +494,9 @@ def test_k4msu_0411_keys_each_unread_header_b_copy():
     assert (repeat['word'], repeat['purpose']) == ('X27', None)
     keys = [e for e in result['events'] if e['event'] == 'Keyed' and e['kind'] == Kind.WORD
             and 28.49*FS <= e['at'] <= 73.17*FS]
-    # The stock link loss ends it at 16 undecoded cycles (621dd2763), and the
-    # second unread copy draws Z27 (row 42, db366737d), repeated in every slot.
-    assert len(keys) == NO_DECODE_LIMIT
+    # The second unread copy draws Z27 (row 42, db366737d), repeated in every
+    # slot to the end of the replay.
+    assert len(keys) == 36
     for i, keyed_word in enumerate(keys):
         assert abs(keyed_word['at']/FS-(29.413+1.25*i)) < .005
     assert [(e['word'], e['purpose']) for e in keys[:3]] == [
@@ -504,8 +504,8 @@ def test_k4msu_0411_keys_each_unread_header_b_copy():
     assert all((e['word'], e['purpose']) == ('Z27', 'repeat-request') for e in keys[2:])
     unread = [e for e in result['events'] if e['event'] == 'BREAKIN_UNREAD'
               and 28.49*FS <= e['at'] <= 72.25*FS]
-    assert len(unread) == NO_DECODE_LIMIT
-    assert unread[-1]['count']-unread[0]['count'] == NO_DECODE_LIMIT-1
-    assert result['reason'] == NO_DECODE_REASON
+    assert len(unread) == 36
+    assert unread[-1]['count']-unread[0]['count'] == 35
+    assert result['reason'] != NO_DECODE_REASON
     assert not [e for e in result['events'] if e['event'] == 'Refused'
                 and 28.49*FS <= e['at'] <= 73.17*FS]

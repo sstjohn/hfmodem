@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 from scipy.signal import hilbert
 
+from hfmodem.core import tx_events
 from hfmodem.shrike import arq, onair, p3acquire, placement, spec
 from hfmodem.tests.shrike.recorded_pcm import recorded_pcm
 from hfmodem.tests.shrike import test_late_entry_loop as loop
@@ -335,7 +336,12 @@ def test_morning_recovery_preserves_keyed_slots_at_scaled_cost(
         dict(scale=scale, baseline=old, recovery=new), indent=2))
     # Once the peer is silent PACTOR-3 closes long before the baseline's
     # PACTOR-1 does, so the slots compare while both sessions are up.
-    last = max(new["slots"])
+    sent = [event for line in got["log"].splitlines()
+            if (event := tx_events.read_line(line)) and event["event"] == "completed"
+            and event["outcome"] == "sent"]
+    assert sent[-1]["label"].startswith("ID ")
+    assert sent[-1]["slot"] == max(new["slots"])
+    last = sent[-2]["slot"]
     assert last * CYCLE > new["heard_to"]
     assert {slot for slot in old["slots"] if slot <= last} <= set(new["slots"])
     delivered = next((row for row in new["reads"] if row["start"] is not None), None)

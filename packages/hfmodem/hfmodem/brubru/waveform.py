@@ -7,6 +7,7 @@ from __future__ import annotations
 from functools import lru_cache
 
 import numpy as np
+from scipy.fft import fft, ifft, next_fast_len
 from scipy.signal import fftconvolve, firwin, hilbert, lfilter, upfirdn
 
 from hfmodem.core.rates import CARD_RATE_HZ
@@ -102,8 +103,32 @@ def differentials(filtered: np.ndarray) -> np.ndarray:
     return d / np.maximum(np.abs(d), 1e-30)
 
 
-def preamble_correlation(filtered: np.ndarray) -> np.ndarray:
-    d = differentials(filtered)
+@lru_cache(maxsize=4)
+def _tuned_pulses(size: int, centres: tuple[float, ...]) -> np.ndarray:
+    pulse = rx_pulse()
+    carriers = np.add.outer(centres, TONES)[..., None]
+    return fft(pulse * np.exp(2j * np.pi * carriers * np.arange(len(pulse)) / RATE), size)
+
+
+def differentials_at(samples: np.ndarray, centres: tuple[float, ...]):
+    """`differentials(matched(samples, centre))` for each centre, from one transform.
+
+    The filters are tuned instead of the audio, which leaves each tone a phase
+    that turns by the same angle from every symbol to the next."""
+    size = next_fast_len(len(samples) + len(rx_pulse()) - 1)
+    spectrum = fft(hilbert(samples), size)
+    begin = len(rx_pulse()) // 2
+    for centre, pulses in zip(centres, _tuned_pulses(size, centres)):
+        filtered = ifft(spectrum * pulses, overwrite_x=True)[:, begin:begin + len(samples)]
+        yield differentials(filtered) * np.exp(-2j * np.pi * (centre + TONES) * SPS / RATE)[:, None]
+
+
+def mirrored(d: np.ndarray) -> np.ndarray:
+    """What the same audio's differentials are with its sideband inverted."""
+    return d[::-1].conj()
+
+
+def preamble_correlation(d: np.ndarray) -> np.ndarray:
     length = d.shape[1] - 7 * SPS
     if length <= 0:
         return np.empty(0, complex)

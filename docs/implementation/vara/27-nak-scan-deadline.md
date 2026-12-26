@@ -2,16 +2,15 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # A NACK tail must schedule its next scan
 
-The 2026-09-19 22:48 UTC K0SI attempt sent one short-final 79-byte record-3
-DATA frame, retried it once, then closed with delivery unconfirmed. In the receive
+The 2026-09-19 22:48 UTC K0SI attempt sent one short-final 79-byte record-3 DATA
+frame, retried it once, then closed with delivery unconfirmed. In the receive
 recording there is no recognizable control reply immediately after either DATA
-transmission. All three final-answer queries receive the called station's
-288/1117 NACK, with 31/31 payload tones decoded independently. These are negative
-answers, not acknowledgements. An independent KiwiSDR
-recording decodes both our DATA transmissions with clean CRCs and 79-byte payloads.
-That receiver was about 140 miles from us and 436 miles from K0SI; this establishes
-valid on-air DATA there, not successful reception at K0SI. The recordings do not
-establish why K0SI did not accept DATA or the correct retry format.
+transmission. All three final-answer queries receive the called station's 288/1117
+NACK, with 31/31 payload tones decoded independently. These are negative answers, not
+acknowledgements. An independent KiwiSDR recording decodes both our DATA
+transmissions with clean CRCs and 79-byte payloads. That receiver was about 140 miles
+from us and 436 miles from K0SI. Why K0SI did not accept DATA, and the correct retry
+format, remain open.
 
 A matched, incomplete responder NACK schedules a search at its predicted
 last symbol, inside the freshness limit. It cannot trigger a reply before the tail is

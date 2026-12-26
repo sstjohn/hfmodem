@@ -1,42 +1,28 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Put a capture device on the laptop speakers, so the operator can still hear.
-
-WHY THIS EXISTS. The station has one rig and one pair of ears. Feeding the rig's
-speaker output into a capture interface gives this project two things it has
-never had locally -- received audio on a second device, independent of the codec
-the modems own, and the rig's MONITOR, which is our own transmission as the rig
-actually emits it. What it takes away is the operator's ability to hear any of
-it, and their ears have overturned more conclusions than any log in this tree.
-So the audio goes to the speakers as well, live, while everything else records.
-
-It is a monitor path and nothing else. It opens no rig, holds no serial port and
-cannot key: the only devices it touches are an input and an output.
+"""Play a capture device on the speakers, so the rig stays audible while it is recorded.
 
     ./tools/rigaudio.py                     # one capture device -> both ears
     ./tools/rigaudio.py --list              # what this machine has
     ./tools/rigaudio.py --in "KT USB" --out "MacBook Pro Speakers" --gain 2.0
 
-TWO SOURCES, ONE EAR EACH. The station hears the same air twice and the two are
-not the same evidence: the rear data jack is what the modem decodes, and the
-speaker jack carries the rig's MONITOR, so it holds our own transmission as well
-as the band. Put one in each ear and a difference between them is audible
-immediately rather than after an arm and an analysis.
+With two sources, one goes to each ear: the rear data jack, which the modem decodes,
+and the speaker jack, which also carries the rig's MONITOR and so our own
+transmission.
 
-    ./tools/rigaudio.py --left "Line IN" --right "USB Audio Device" \
-                        --out "Headphone OUT"
+    ./tools/rigaudio.py --left "Line IN" --right "USB Audio Device" \\
+        --out "Headphone OUT"
 
-Each source gets its own ring, because they are separate crystals. Keys while it
-runs: s swaps the ears, l/r solo one, b restores both, +/- gain, q quits.
+Keys while it runs:
 
-TWO STREAMS, NOT ONE DUPLEX. Two USB devices run on two crystals, so a single
-duplex stream across them would have to resample or glitch. A ring buffer between
-an input callback and an output callback absorbs the difference, and the drift --
-tens of parts per million, a sample every few seconds -- is taken out by letting
-the buffer run one block long or short rather than by resampling. What that costs
-is one block of audio every few minutes, inaudible on a monitor path and not a
-path anything is decoded from.
+    1/2 volume down/up, 9/0 for the right ear    this monitor only
+    3/4 gain down/up, 7/8 for the right ear      the device's own capture level: the modem hears it too
+    s swap ears   l/r solo   b both   m mute   q quit
+
+Input and output run on separate clocks with a ring buffer between them, which drops
+a block or inserts a silent one every few minutes. The tool opens no rig and no serial
+port and cannot key.
 """
 from __future__ import annotations
 

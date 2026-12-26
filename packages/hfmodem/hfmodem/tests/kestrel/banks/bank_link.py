@@ -46,7 +46,7 @@ def render(bw, level, *, seed=0):
     if (bw, level) in varatone.ROWS:
         row = varatone.ROWS[bw, level]
         frame = varatone_tx.build_frame(rng.bytes(row.payload_bytes), 0x82, row, caller='N0CALL')
-        wave = varatone_tx.synth_frame(frame, bw, level, rnd)
+        wave = varatone_tx.synth_frames([frame], bw, level, rnd)
     else:
         row = varaofdm.ROWS[bw, level]
         frame = varaofdm_tx.build_frame(rng.bytes(row.frame_bytes - 3), 0x82, bw, level, caller='N0CALL')

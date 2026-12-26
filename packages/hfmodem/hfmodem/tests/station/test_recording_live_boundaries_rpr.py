@@ -112,7 +112,7 @@ def test_connected_packet_end_seams_retire_one_generation(live, monkeypatch, end
         rt._run()
     else:
         if end == 'peer-reset':
-            rt.engine.accepted = 1
+            rt.engine.accepted = rt.engine.delivered = 1
         control = {'peer-disc': AX.DISC, 'peer-dm': AX.DM,
                    'peer-frmr': AX.FRMR, 'peer-reset': AX.SABM}[end]
         rt.send_frame(frame(PEER, LOCAL, control, command=end in ('peer-disc', 'peer-reset')))

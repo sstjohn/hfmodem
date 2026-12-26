@@ -5,7 +5,8 @@
 Beta; P4 mail has been sent and received through SCS gateways.
 [Support](STATUS.md#pactor-4) and [limits](STATUS.md#limits).
 
-The console owns the single mail preset:
+Calls are PACTOR-3 mail unless `--p4-mail` is given. The console owns the single
+PACTOR-4 mail preset:
 
 ```sh
 tools/console pactor fly CALL --band 40 --sense --p4-mail --p4-arm replica --dry-run
@@ -29,9 +30,12 @@ Data goes as SL3 robust longs after the v13/v60 ladder (`--p4-data long`,
 `--p4-long-level 3`); arms `chain-a` and `chain-b` send body data
 instead. It selects p4-bench, long cycles, QRM guard off and the mail client,
 which fetches waiting mail and uploads only what `--send` names. The link has
-no fixed time limit unless `--p4-link-timeout` sets one; it closes after 16
-cycles without a decode. Explicit console values and later `--modem-arg` values
-win. The preset emits no P3 profile settings or P1 hold override.
+no fixed time limit unless `--p4-link-timeout` sets one. Once the gateway has
+been read on PACTOR-4, the link ends after more than MAXError silent cycles,
+default 70, a long counting as three: 71 shorts or 24 longs, 90 s. A gateway
+never read on PACTOR-4 is keyed at for 16 cycles, and so is a caller of which
+only the opening shorts were read. Explicit console values and later `--modem-arg`
+values win. The preset emits no P3 profile settings or P1 hold override.
 
 Answer offsets are air times. Our packets reach the air about 28 ms after
 the modelled key. The preset supplies `--p4-answer-residual-ms 30` unless
@@ -50,9 +54,11 @@ turn back; asked for the turn while holding nothing it answers V27.
 Above SL4, a T27 steps the sender up to 203-byte normal longs and on through
 SL6–SL10; both are on by default, and `--no-p4-normal-long` and
 `--no-p4-speed-ladder` turn them off for one flight. A failing sender is
-asked down with Z27 and W27, and our sender steps down on a received W27. A
-refused long is re-cut at its own counter, and a refused normal short is
-answered with the stock announcing pair. Ctrl-G in the flight console, or
+asked down with Z27 and W27, and our sender steps down on a received W27. The
+first Z27 re-cuts a long one form lower at its own counter; the lower form is
+keyed twice before the next step down. A U27 held over an announced long steps
+down the same way. A refused normal short is answered with the stock
+announcing pair. Ctrl-G in the flight console, or
 SIGUSR2, asks for a clean close at the next slot; transmitting stops within
 30 seconds either way.
 
@@ -99,11 +105,10 @@ supporting evidence changes or mail loses eligibility. Ordinary receive
 replies then resume. Crossing requests retain the current sender's timing
 until a grant transfers the turn.
 
-Inspect late, missed and blocked turn decisions in the transcript. A prepared
-request is not a transmission. Avoid concurrent heavy work during a contact.
-Distinguish local timeout from peer close.
-After an unclosed attempt, wait at least three minutes before recalling the
-same peer. Keep queued or unconfirmed data separate from accepted mail.
+Inspect late, missed and blocked turn decisions in the transcript. Avoid
+concurrent heavy work during a contact. Distinguish local timeout from peer
+close. After an unclosed attempt, wait at least three minutes before recalling
+the same peer. Keep queued or unconfirmed data separate from accepted mail.
 
 Software checks cover [greeting and V27 recovery](../packages/hfmodem/hfmodem/tests/shrike/test_p4_greeting_v27_1205.py)
 and console route selection (`tools/consolelib/test_p4_entry.py`).

@@ -40,14 +40,14 @@ from pathlib import Path
 
 from hfhost import executables
 from . import session, spec
-from ..core import posix
+from ..core import keying, posix
 from ..core.audio import play_drained, warm_output
 from ..core.claim import ClaimError
-from ..core.config import ptt_line
+from ..core.config import cat_line_argv, ptt_line
 from ..core.devices import find_device, list_devices
 from ..core.occupied import FILTER_HZ
 from ..core.rxreadiness import RadioMode, parse_mode_readback, parse_frequency_readback, ReceiverReadbackError
-from ..core.ptt import (LineKeyer, PttError, derive_ptt_port,
+from ..core.ptt import (VOX_DEVICE, LineKeyer, PttError, derive_ptt_port,
                         require_char_device)
 from ..core.rig import arm_deadman
 from ..core.rigs import RIGS, flight_defaults, mode_passband
@@ -117,6 +117,8 @@ def ptt_device(rig: str, serial: str) -> str | None:
     if iface is None:
         return None
     settings = _explicit_line_settings(rig)
+    if settings and settings.get("backend") == VOX_DEVICE:
+        return VOX_DEVICE
     if settings and settings.get("port"):
         port = settings["port"]
         require_char_device(port)
@@ -218,7 +220,7 @@ def cat_once(argv, timeout, *, own_session=False, descriptor=None):
 
 class Rig:
     def __init__(self, model, serial, baud, *, ptt_type="LINE", ptt_port=None, ptt_line="rts",
-                 rigctl_dir=None, descriptor=None):
+                 rigctl_dir=None, descriptor=None, max_key_s=None):
         if ptt_type != "LINE":
             raise ValueError("ptt_type must be LINE")
         self.descriptor = descriptor
@@ -233,14 +235,18 @@ class Rig:
         self.retired = False
         self._line_mode_checked = False
         self._line_mode_warned = False
-        self._keyer = (LineKeyer(ptt_port, lambda line: print(line, flush=True),
-                                line=ptt_line, alarm=lambda line: print(f"!! {line}", flush=True),
+        self._keyer = (keying.keyer(ptt_port, lambda line: print(line, flush=True),
+                                    lambda line: print(f"!! {line}", flush=True),
+                                    abort=self._down.is_set, on_retire=self.retire)
+                       if ptt_port == VOX_DEVICE else
+                       LineKeyer(ptt_port, lambda line: print(line, flush=True),
+                                line=ptt_line, max_key_s=max_key_s, alarm=lambda line: print(f"!! {line}", flush=True),
                                 abort=self._down.is_set, on_retire=self.retire)
                        if ptt_port else None)
 
     def _argv(self, *extra):
         return [str(self.rigctl), "-m", str(self.model), "-r", self.serial,
-                "-s", str(self.baud), "-P", "NONE", *extra]
+                "-s", str(self.baud), "-P", "NONE", *cat_line_argv(), *extra]
 
     def _open(self):
         from ..core.native import spawn_native
@@ -371,6 +377,10 @@ class Rig:
         except BaseException:
             self.stop()
             raise
+
+    @property
+    def settled(self):
+        return getattr(self._keyer, "settled", False)
 
     def ptt(self, on):
         if self._keyer is None:
@@ -661,7 +671,7 @@ def _play(audio_f32, device, max_key, rig, settle=0.10, *, admit=None,
             admit()
         if rig and rig.ptt(True) is False:
             raise PttError("the key-down was not confirmed on the keying line")
-        if rig and settle:
+        if rig and settle and not getattr(rig, "settled", False):
             time.sleep(settle)
         # Per-burst open/close does stall the input occasionally (6% of blocks);
         # holding the device open starves it continuously, which is worse. Both
@@ -748,7 +758,7 @@ def _play_attended(audio, device, rig, settle, cap, kind, *, admit=None):
             return 0.0, time.monotonic()
         if rig and rig.ptt(True) is False:
             raise PttError("the key-down was not confirmed on the keying line")
-        if settle:
+        if settle and not getattr(rig, "settled", False):
             time.sleep(settle)
         if admit is not None:
             admit()
@@ -877,7 +887,7 @@ def _run(args, *, admission=None):
             raise SystemExit(f"NOT KEYING: {exc}") from None
         rig = Rig(r["model"], args.serial, args.baud or r["baud"],
                   ptt_type="LINE", ptt_port=ptt_port, ptt_line=getattr(args, "_ptt_line", None) or ptt_line(),
-                  descriptor=admission.claim)
+                  descriptor=admission.claim, max_key_s=args.max_key)
     try:
         if not (rig.set_mode(r["mode"], mode_passband(r, FILTER_HZ)) and rig.set_freq(dial)):
             raise SystemExit(f"NOT KEYING: rigctl on {args.serial} did not take "

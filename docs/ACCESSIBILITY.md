@@ -23,13 +23,11 @@ Rendering gaps name the affected panel and reason in the catalogue and on the
 entry. FSK has tone maps rather than a PSK constellation. Unavailable data is
 never presented as a successful decode.
 
-Playback begins only when requested. Listen is optional. The recordings contain
-modem tones and radio noise, and no published entry contains speech. Identified
-modem events describe timing, sender, modulation and decoding results; gaps
-indicate unidentified activity, not necessarily silence. Packet signal
-measurements have a text view and downloadable numerical data. The decoded-byte
-view can contain incomplete or compressed binary data; it is not a complete
-transcript or necessarily the original mail text.
+Playback begins only when requested. Listen is optional. The recordings contain modem tones and
+radio noise, and no published entry contains speech. Identified modem events describe timing,
+sender, modulation and decoding results; gaps indicate unidentified activity, not necessarily
+silence. Packet signal measurements have a text view and downloadable numerical data. The
+decoded-byte view shows the bytes as received, which may be incomplete or compressed.
 
 Entering a changing packet panel pauses playback so its controls remain usable for reading, voice input and switch scanning. Use Play to resume. Frames and observations are shown in pages of up to 25 controls, with search and direction/result filters. The exchange ladder shows the latest 40 packets in the chosen view; the event pages provide the full list. Previous event and Next event inspect packets without clicking a plot. Playback position provides a native keyboard-accessible slider.
 
@@ -37,7 +35,10 @@ Keyboard preferences in the footer let you disable letter-key shortcuts. A Short
 
 ## Verification
 
-Accessibility is a release requirement, not a claim of universal access. Automated axe checks cover every generated HTML route in light and dark themes against WCAG 2.2 AA rules. Build checks cover landmarks, local navigation and labels; browser checks cover keyboard operation, focus stability, motion controls and narrow-screen reflow. These checks cannot establish conformance on their own.
+Accessibility is a release requirement. Automated axe checks cover every generated HTML route in
+light and dark themes against WCAG 2.2 AA rules. Build checks cover landmarks, local navigation and
+labels; browser checks cover keyboard operation, focus stability, motion controls and narrow-screen
+reflow.
 
 The operating desktop is a static, simulated demo that cannot operate a radio.
 Its recorded logbook uses the six recorded PACTOR-3, VARA and

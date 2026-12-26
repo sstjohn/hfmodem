@@ -8,7 +8,8 @@ import pytest
 
 from hfmodem.kestrel.vara import vara_arq as A
 from hfmodem.kestrel.vara import vara_mfsk as M
-from .receive_window_helpers import station, replay_window, receive, feed, query, _feed, full_body
+from .receive_window_helpers import (station, replay_window, fixed_rate_prefix, receive, feed,
+                                     query, _feed, full_body)
 from .test_idle_poll import clock, _Clock  # noqa: F401
 
 @pytest.mark.parametrize('bw', ['2300', '2750'])
@@ -17,7 +18,7 @@ def test_held_double_with_undecodable_tail_resent_lower_is_delivered_once(
         monkeypatch, bw, role):
     h, io = station(bw, role)
     singles = [bytes([i]) * 47 for i in range(1, 7)]
-    for p in singles:
+    for p in fixed_rate_prefix(h, singles):
         feed(h, replay_window(bw, p, level=3))
     a, b = bytes(range(47)), bytes(range(100, 147))
     real = A._RX2300.frame_at
@@ -44,7 +45,7 @@ def test_held_double_with_undecodable_tail_resent_lower_is_delivered_once(
 def test_quiet_misread_companion_still_decodes(monkeypatch, bw, role, qdelay):
     h, io = station(bw, role)
     singles = [bytes([i]) * 22 for i in range(1, 7)]
-    for p in singles:
+    for p in fixed_rate_prefix(h, singles):
         feed(h, replay_window(bw, p, level=2))
     a, b = b'defghij\r\nHello Kestrel', b' from Xara. abcdefghij'
     data = replay_window(bw, a, b, level=2)

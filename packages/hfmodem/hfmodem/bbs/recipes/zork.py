@@ -3,9 +3,9 @@
 """Actual MIT Zork I + Frotz recipe, all acquisition performed by operator.
 
 No payloads or fetched dependencies ship in hfmodem. This recipe accepts only
-these exact local inputs; Frotz's dumb target has no external build libraries.
+these exact local inputs. Frotz is built unmodified; its dumb target has no
+external build libraries.
 """
-import hashlib
 from pathlib import Path
 import platform
 import shutil
@@ -13,7 +13,6 @@ import time
 
 from ..games.zmachine import PROFILE, ZMachineAdapter
 from ..install import InstallError, PinnedInput, Recipe, digest, run_offline, safe_extract
-from . import frotz_hook
 
 FROTZ_REVISION = "fe66e2ef738354f5e2fe37c7c01b1781ef659acd"
 ZORK_REVISION = "97b7b3d68c075dd9af7da499c3e9690ada3471fd"
@@ -30,6 +29,7 @@ INPUTS = (
 TOOLCHAINS = frozenset({
     ("macOS arm64", "Apple clang version 21.0.0 (clang-2100.1.1.101)"),
     ("macOS arm64", "Apple clang version 21.0.0 (clang-2100.4.1.1)"),
+    ("macOS arm64", "Apple clang version 21.0.0 (clang-2100.5.3.3)"),
     # The station M4 Air's Command Line Tools.
     ("macOS arm64", "Apple clang version 12.0.0 (clang-1200.0.32.29)"),
     # shackbook: replace None with the recorded cc --version first line in a
@@ -57,7 +57,6 @@ def build(output: Path, inputs: dict[str, Path]) -> dict:
     source_root = output.parent / "source"
     safe_extract(inputs["frotz-source"], source_root)
     source = source_root / ("frotz-" + FROTZ_REVISION)
-    frotz_hook.apply(source)
     # No package manager, submodule, library discovery, downloads or install step.
     # Exact make target only compiles bundled C and links the system C library.
     log = run_offline(["/usr/bin/make", "-j1", "dfrotz", "SOUND=none", "CC=/usr/bin/cc"], cwd=source)
@@ -67,7 +66,6 @@ def build(output: Path, inputs: dict[str, Path]) -> dict:
     shutil.copyfile(inputs["zork-license"], output / "ZORK-LICENSE")
     shutil.copyfile(source / "COPYING", output / "FROTZ-COPYING")
     (output / "build.log").write_text(log)
-    (output / "HF-FROTZ-HOOK.py").write_bytes(Path(frotz_hook.__file__).read_bytes())
     return {"profile": profile, "make": "/usr/bin/make -j1", "external_dependencies": []}
 
 
@@ -134,7 +132,6 @@ def smoke(output: Path, state: Path) -> None:
 
 
 def recipe() -> Recipe:
-    hook_identity = hashlib.sha256(Path(frotz_hook.__file__).read_bytes()).hexdigest()
-    return Recipe("zork", "1", PROFILE, INPUTS,
-        ("dfrotz", "zork1.z3", "ZORK-LICENSE", "FROTZ-COPYING", "HF-FROTZ-HOOK.py", "build.log"),
-        build, smoke, dependency_identity="bundled C only; hook=" + hook_identity, toolchain=toolchain)
+    return Recipe("zork", "2", PROFILE, INPUTS,
+        ("dfrotz", "zork1.z3", "ZORK-LICENSE", "FROTZ-COPYING", "build.log"),
+        build, smoke, dependency_identity="bundled C only", toolchain=toolchain)

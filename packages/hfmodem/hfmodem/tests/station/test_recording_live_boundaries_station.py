@@ -50,7 +50,7 @@ def test_station_installs_shared_boundary_before_capture_subscription(monkeypatc
         assert observed[0].session is station.capture.session
         assert station.recording_boundaries is observed[0]
         assert station.capture.tx.clock != station.capture.rx.clock
-        assert station.capture.session.publish == station.capture.contact_log.publish
+        assert station.capture.session.publish == station.capture._publish
     finally:
         bounded(station.capture.close)
 

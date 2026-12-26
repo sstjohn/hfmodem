@@ -17,7 +17,7 @@ from hfmodem.shrike.p4turn import Proposal, State
 from hfmodem.tests.shrike.test_p4_cutcount_1218 import answer, reachable, row_at, seed
 from hfmodem.tests.shrike.test_p4_step_down_1208 import answer as step
 from hfmodem.tests.shrike.test_p4_trial27_1217 import queue_wire
-from hfmodem.tests.shrike.test_p4turn import FS, Registered, RegisteredObservation, machine, word
+from hfmodem.tests.shrike.test_p4turn import FS, Registered, RegisteredObservation, body as request_body, machine, word
 
 VE3KPG = '20261218T154602'
 
@@ -30,11 +30,12 @@ def sending(text, **knobs):
 
 
 def ask(turn):
-    """Row 43: the peer's Y27 to the offer takes the packet."""
+    """K4MSU-80 12-24 05:56Z uses Y27 for requests and closes."""
     sent = turn.last
     head = word('Y27', sent.stream_sample + round(3.425*FS), extent=.8).observation
     turn.observe(RegisteredObservation(head, Registered.NEW, responds_to=sent.stream_sample),
                  now=head.stream_sample + round(.26*FS))
+    return head
 
 
 def test_record_offered_in_normal_longs():
@@ -64,11 +65,16 @@ def test_ve3kpg_fc_proposal_after_body_t27_offers_in_one_sl6_normal_short(partia
     assert (again.kind, again.level, again.status, again.payload, again.header, again.repeat) == (
         Kind.NORMAL, 6, 0x41, source, 'B', True)
     assert queue.tx_acked_bytes == len(first)
-    # Row 43: the peer's Y27 to the offer takes it.
+    # K4MSU-80 12-24 05:56Z: the request body resolves the Y27.
     head = word('Y27', again.stream_sample + round(.925*FS), extent=.8).observation
     turn.observe(RegisteredObservation(head, Registered.NEW, responds_to=again.stream_sample),
                  now=head.stream_sample + round(.26*FS))
-    assert queue.tx_acked_bytes == len(first) + len(source)
+    assert queue.tx_acked_bytes == len(first) and turn.outbox.held == source
+    assert not turn.outbox.inflight and not queue._outbuf
+    turn.observe(RegisteredObservation(request_body(head.stream_sample, b'').observation,
+                 Registered.ENRICHED, replaced=head, responds_to=again.stream_sample),
+                 now=head.stream_sample + round(.81*FS))
+    assert queue.tx_acked_bytes == len(first) + len(source) and not turn.outbox.held
 
 
 def final_from(row):
@@ -136,8 +142,13 @@ def test_s3_refused_v60_offers_the_final_in_sl2():
     assert (step(m, 'X27').value, step(m, 'Z27').value, step(m, 'Z27').value) == (60, 60, 48)
     offer = step(m, 'U27')
     assert (offer.kind, offer.level, offer.status, offer.payload) == (Kind.LONG, 2, 0x42, b'FF\r')
-    ask(m)
-    assert a.tx_acked_bytes == 3
+    head = ask(m)
+    assert a.tx_acked_bytes == 0 and m.outbox.held == b'FF\r'
+    assert not m.outbox.inflight and not a._outbuf
+    m.observe(RegisteredObservation(request_body(head.stream_sample, b'').observation,
+              Registered.ENRICHED, replaced=head, responds_to=offer.stream_sample),
+              now=head.stream_sample + round(.81*FS))
+    assert a.tx_acked_bytes == 3 and not m.outbox.held
 
 
 def test_long_data_runs_stay_0x6x_and_offer_in_their_form():

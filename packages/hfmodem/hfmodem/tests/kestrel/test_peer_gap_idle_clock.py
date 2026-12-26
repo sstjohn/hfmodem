@@ -61,7 +61,8 @@ def test_positive_reack_notifies_the_mail_cadence_clock():
     assert len(io.sent) == 1
     assert hs.progress == before[0], "Repeating an ACK is not payload progress"
     assert hs.idle_keyed == before[1]
-    assert hs._since_progress == hs._positive_reacks == 1
+    assert hs._peer_replies == hs._positive_reacks == 1
+    assert hs._since_progress == 0
 
 
 def test_served_peer_gap_cannot_key_generic_idle_and_erase_partial_data():

@@ -32,6 +32,7 @@ with open(sys.argv[1], "rb") as declarations:
 (
     cd "$SCRIPT_DIR"
     HFMODEM_NATIVE=1 "$PYTHON" setup.py build_rust --inplace --release
+    "$PYTHON" hfmodem/goshawk/opening.py hfmodem/goshawk/_opening.py
 )
 if [[ "$(uname -s)" == Darwin ]]; then
     suffix=dylib
@@ -53,9 +54,10 @@ while read -r kind crate module library; do
     printf 'Built %s\n' "$destination/$library"
 done <<< "$targets"
 
-# Without these a station runs PACTOR-4 only to SL5. A checkout keeps them
-# across rebuilds until the generator changes.
+# Prewarm Aether and Mercury before the first frame. Without C2 tables PACTOR-4 stops at SL5.
 (
     cd "$SCRIPT_DIR"
+    "$PYTHON" -m hfmodem.kite.patterns
+    "$PYTHON" -m hfmodem.osprey.coding
     "$PYTHON" -m hfmodem.shrike.p4c2generated --package hfmodem/shrike/assets --timeout 1800
 )

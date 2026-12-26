@@ -49,7 +49,8 @@ class Tx:
         vars(self._p4_link_options).update(LINK_1125)
         self.p4_link_mail = None
         self.p4_link_host = SimpleNamespace(
-            arq=arq.PactorArq(IO()), deliver=lambda b: None, supervisor=lambda *a: None
+            arq=arq.PactorArq(IO()), deliver=lambda b: None, supervisor=lambda *a: None,
+            service_cipher=lambda: None
         )
         self.p4_link_host.arq.state = arq.State.CONNECTED
 
@@ -197,10 +198,10 @@ def test_driver_retransmits_unacknowledged_data_without_changing_its_waveform(mo
     assert tx.p4_link_host.arq._buffer_raw == len(tx.p4_link_host.arq._outbuf) > 0
 
 
-def test_source_failure_reaches_mail_verdict_on_the_same_turn(monkeypatch):
+def test_unread_coding_keeps_mail_open_until_the_link_timeout(monkeypatch):
     audio = np.zeros(3 * FS)
     y = round(0.923 * FS)
-    wave = p4breakintx.changeover_packet(b"unsupported", 4)
+    wave = p4breakintx.changeover_packet(b"unsupported", 12)
     audio[y : y + len(wave)] = wave
     stream = Stream(audio)
     tx = Tx(stream)
@@ -226,9 +227,10 @@ def test_source_failure_reaches_mail_verdict_on_the_same_turn(monkeypatch):
         stream,
         onair._MasterGrid(0, 60000, 0, packet_n=36000, cs_n=12000, d_max_n=4800),
     )
-    assert tx.p4_link_mail.session.failure == "unsupported P4 source status 0x04"
+    assert tx.p4_link_mail.session.failure is None
+    assert [e['mode'] for e in tx.p4_probe.link_events if e['event'] == 'source-unread'] == [3]
     assert tx.p4_link_mail.done is False
-    assert "failed" in tx.p4_probe.stopped and closed == [(0, 1)]
+    assert tx.p4_probe.stopped is None and not closed
     # Class B / row 34 and standing rule (27e2193dd), N5TW 12-16 21:17Z: the
     # failed source closes nothing; the packet still draws its V27, taking
     # nothing, and the typed link timeout ends the run.

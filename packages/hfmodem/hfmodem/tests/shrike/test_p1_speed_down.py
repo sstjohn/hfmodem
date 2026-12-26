@@ -258,8 +258,11 @@ def test_reject_restarts_receiver_ack_phase(counter, already_delivered):
         host.arq.on_cycle()
         assert host.arq.rx_seq == seq
     assert host.p1_baud == 100
+    # The first short copy counts toward CS4 only for a new counter.
+    last = pactor1.CS_ACK_A if already_delivered else pactor1.CS_SPEED
     assert peer.cs == [pactor1.CS_ACK_A, pactor1.CS_ACK_A,
-                       pactor1.CS_ACK_B, pactor1.CS_ACK_A]
+                       pactor1.CS_ACK_B, last]
+    assert host.arq.p1_receive.accepted.ack == pactor1.CS_ACK_A
     assert delivered == before + original + b"next"
 
 
@@ -396,8 +399,7 @@ def test_grant_settles_recut_ack_phase_through_entry_fallback(counter, word, gra
     host.arq.on_cycle()
     assert host.protocol is spec.Protocol.PACTOR3 and host.arq.entry_pending
     assert host.arq.tx_acked_bytes == acked + len(granted.payload)
-    # The third keyed copy of a granted entry exhausts the form (211b1704f,
-    # NC3Z 12-19 16:05Z), before a run of PACTOR-1 words would return the link.
+    # A run of PACTOR-1 words with no grant returns the link.
     for _ in range(UPGRADE_SILENCE_CYCLES):
         host.on_rx_event(_cs(pactor1.CS_ACK_A))
         host.arq.on_cycle()
@@ -452,6 +454,9 @@ def test_recut_counts_decoded_characters_across_coding_modes(recut_mode):
         consumed = send(seq, stream[offset:], 100, 0)
         assert consumed == send(seq, stream[offset:], 100, 0)
         word = pactor1.CS_ACK_B if seq % 2 == 0 else pactor1.CS_ACK_A
+        assert host.arq.p1_receive.accepted.ack == word
+        if seq == 0:  # Third new counter after the duplicate re-cut.
+            word = pactor1.CS_SPEED
         assert peer.cs[-2:] == [word, word]
         offset += consumed
         if offset <= accepted:
@@ -547,7 +552,7 @@ def test_wrong_counter_cannot_release_held_reject():
 
     for counter, field, owed in ((2, original[:8], pactor1.CS_ACK_A),
                                  (3, original[8:16], pactor1.CS_ACK_B),
-                                 (0, original[16:] + b"next", pactor1.CS_ACK_A)):
+                                 (0, original[16:] + b"next", pactor1.CS_SPEED)):
         _packet(host, counter, field, baud=100)
         host.arq.on_cycle()
         assert peer.cs[-1] == owed and not host.p1_reject_pending

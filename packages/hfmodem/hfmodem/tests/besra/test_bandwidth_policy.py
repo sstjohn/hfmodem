@@ -181,3 +181,29 @@ def test_policy_survives_session_recreation_and_can_switch_back_to_max(policy):
     host._dispatch(f"ARQBW {width}MAX")
     host._dispatch("ARQCALL N0BBB 2")
     assert sent == [0x31 + POLICIES.index(f"{width}MAX")]
+
+
+@pytest.mark.parametrize("burst", (True, False))
+@pytest.mark.parametrize("reply,word,why", [(0x2D, "REJECTEDBUSY", "REMOTE STATION BUSY"),
+                                            (0x2E, "REJECTEDBW", "INCOMPATIBLE BW")])
+def test_a_refused_caller_says_so_and_stops_calling(reply, word, why, burst):
+    sent = []
+    modem, host, events = besra("500MAX", "N0AAA", lambda ft, *_: sent.append(ft) or 1.75)
+    host._dispatch(f"BESRABURST {str(burst).upper()}")
+    host._dispatch("ARQCALL N0BBB 10")
+    modem._session.on_receive(reply, b"", session_id("N0AAA", "N0CCC"), True)
+    assert modem.state == "ISS"         # another station's refusal
+    modem._session.on_receive(reply, b"", session_id("N0AAA", "N0BBB"), True)
+    assert modem.state == "DISC"
+    for second in range(120):
+        modem.tick(float(second))
+    assert len(sent) == 1
+    assert f"{word} N0BBB" in events
+    assert f"STATUS ARQ CONNECTION REJECTED BY N0BBB, {why}" in events
+    assert not {"CONNECTED", "DISCONNECTED"} & {e.split()[0] for e in events}
+
+
+def test_a_refusing_station_names_the_caller_to_its_host():
+    modem, host, events = besra("2000FORCED", "N0BBB", lambda *_: 0.0)
+    modem._session.on_receive(0x31, pack_callsign("N0AAA") + pack_callsign("N0BBB"), 0xFF, True)
+    assert "REJECTEDBW N0AAA" in events

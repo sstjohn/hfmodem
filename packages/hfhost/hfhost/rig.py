@@ -150,6 +150,9 @@ class Rig:
         # command() cannot authorize a PTT setter with a caller-provided hook.
         if os.name == 'nt' and ('\n' in text or '\r' in text):
             raise RigError('rigctld command must be a single line')
+        # Named here because this package does not import the modems' own check.
+        if os.environ.get('HFMODEM_QUIET') == '1' and re.search(r'(?m)^\+?(T|\\set_ptt)\s+[^0\s]', text):
+            raise RigError('quiet session: nothing is transmitted')
         with self._lock:
             if os.name == 'nt' and self._ptt_off is not None and text in ('T 1', 'T 0'):
                 try:

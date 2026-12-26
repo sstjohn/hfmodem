@@ -16,10 +16,13 @@ the server half does next.
 """
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 
 from hfhost.ptc import (LINK, MSG, OK, LinkStatus, Packet, PtcClient, PtcError,
                         unstuff)
+from hfmodem.shrike.arq import State
 from hfmodem.shrike.ptc import PtcHost, SimPeer
 
 CONNECTED, DISCONNECTED = 4, 0          # the L vector's state field [ptc.py:179]
@@ -161,8 +164,117 @@ def test_only_the_first_packet_ignores_the_counter(bench):
         bench.client.ask(text)
 
     flags = [flags_of(frame) for frame in bench.wire.sent if frame[:2] == b"\xaa\xaa"]
-    assert [bool(f & 0x40) for f in flags] == [True, False, False, False]
-    assert [(f >> 7) & 1 for f in flags] == [1, 0, 1, 0], "the counter must invert"
+    assert [bool(f & 0x40) for f in flags] == [True, False, False, False, False]
+    assert [(f >> 7) & 1 for f in flags] == [1, 0, 1, 0, 1], "the counter must invert"
+
+
+def test_first_one_shot_goes_directly_on_the_wire(bench):
+    bench.open_hostmode()
+    start = len(bench.wire.sent)
+    assert bench.client.ask("I", retries=0).text == bench.host.mycall
+    packet = Packet(bench.host.ptchn, True, b"I", counter=1, ignore_counter=True)
+    assert bench.wire.sent[start:] == [packet.encode()]
+
+
+def test_first_status_repeats_with_bit_six(bench, monkeypatch):
+    bench.open_hostmode()
+    wire = bench.wire
+    start = len(wire.sent)
+    read = wire.read
+    monkeypatch.setattr(wire, "read", lambda n: b"" if len(wire.sent) == start + 1 else read(n))
+    assert bench.client.status(31, timeout=.01, retries=1).state == DISCONNECTED
+    packet = Packet(31, True, b"L 31", counter=1, ignore_counter=True)
+    assert wire.sent[start:] == [packet.encode()] * 2
+
+
+@pytest.mark.parametrize("lost", [True, False], ids=["lost-packet", "late-answer"])
+def test_first_command_with_matching_modem_counter(bench, monkeypatch, lost):
+    bench.open_hostmode()
+    wire, host = bench.wire, bench.host
+    host.feed(Packet(host.ptchn, True, b"G", counter=1).encode())
+    host.channel(host.ptchn).link.extend(["one", "two"])
+    start = len(wire.sent)
+    if lost:
+        feed = host.feed
+
+        def drop_first(data):
+            monkeypatch.setattr(host, "feed", feed)
+            return b""
+
+        monkeypatch.setattr(host, "feed", drop_first)
+    else:
+        read = wire.read
+        monkeypatch.setattr(wire, "read", lambda n: b"" if len(wire.sent) == start + 1 else read(n))
+    assert bench.client.ask("G", timeout=.01, retries=1).text == "one"
+    probe = Packet(0, True, b"L", counter=1, ignore_counter=True).encode()
+    assert wire.sent[start:] == [probe, probe, Packet(host.ptchn, True, b"G").encode()]
+    assert bench.client.ask("G").text == "two"
+
+
+def test_repeating_the_first_poll_does_not_take_a_second_event(bench, monkeypatch):
+    bench.open_hostmode()
+    bench.host.channel(bench.host.ptchn).link.extend(['one', 'two'])
+    wire = bench.wire
+    read = wire.read
+    before = len(wire.sent)
+    monkeypatch.setattr(wire, 'read', lambda n: b'' if len(wire.sent) == before + 2 else read(n))
+    assert bench.client.ask('G', timeout=.01).text == 'one'
+    assert bench.client.ask('G').text == 'two'
+    assert bench.client.ask('G').code == OK
+    assert bench.client.repeats == 1
+
+
+def test_a_lost_poll_reply_preserves_equal_events_in_order(bench, monkeypatch):
+    bench.open_hostmode()
+    wire, client = bench.wire, bench.client
+    client.ask("L")
+    events = ["one"] * 6 + ["two"]
+    bench.host.channel(bench.host.ptchn).link.extend(events)
+    read = wire.read
+
+    def lose_first(n):
+        assert read(n)
+        monkeypatch.setattr(wire, "read", read)
+        return b""
+
+    monkeypatch.setattr(wire, "read", lose_first)
+    assert [client.ask("G", timeout=.01).text for _ in events] == events
+    assert client.repeats == 2
+
+
+@pytest.mark.parametrize("first", [True, False], ids=["after-JHOST4", "after-I"])
+@pytest.mark.parametrize("body", [PAYLOAD, b"C N0DX", b"D", b"U"], ids=["data", "C", "D", "U"])
+def test_several_repeats_execute_one_action(bench, monkeypatch, first, body):
+    bench.open_hostmode()
+    client, host, wire = bench.client, bench.host, bench.wire
+    if body in (PAYLOAD, b"D"):
+        host.arq.on_host_connect(host.mycall, "N0DX")
+        bench.until(lambda: host.arq.state == State.CONNECTED)
+    if not first:
+        client.ask("I")
+
+    start = len(wire.sent) + int(first)
+    read = wire.read
+    monkeypatch.setattr(wire, "read", lambda n: b"" if start < len(wire.sent) < start + 4 else read(n))
+    with patch.object(host, "_pactor", wraps=host._pactor) as execute:
+        packet = Packet(host.ptchn, body != PAYLOAD, body)
+        assert client.exchange(packet, timeout=.01).code == OK
+        execute.assert_called_once()
+    original, *repeats = wire.sent[start:]
+    assert len(repeats) == client.repeats == 3
+    if first:
+        assert wire.sent[start - 1] == Packet(0, True, b"L", counter=1, ignore_counter=True).encode()
+    assert not flags_of(original) & 0x40
+    assert repeats == [original] * 3
+    if body == PAYLOAD:
+        assert host.arq.payload_ledger.accepted == len(PAYLOAD)
+    elif body == b"C N0DX":
+        assert host.arq.state == State.CONNECTING
+    elif body == b"D":
+        assert host.arq._qrt_pending
+    else:
+        assert host.unproto_job is not None
+    assert client.ask("I").text == host.mycall
 
 
 def test_a_corrupt_packet_draws_the_request_packet_and_a_repeat(bench):

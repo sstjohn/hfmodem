@@ -114,7 +114,7 @@ def test_preflight_refuses_before_hardware(monkeypatch):
     from hfmodem.core import native_capabilities as native
     from hfmodem.station import preflight
     monkeypatch.setattr(native, 'require_station', lambda: (_ for _ in ()).throw(RuntimeError('missing p4long')))
-    check = preflight.Preflight(SimpleNamespace())
+    check = preflight.Preflight(SimpleNamespace(protocols={}))
     monkeypatch.setattr(check, '_reference', lambda: pytest.fail('opened hardware'))
     assert check.run() != 0
 
@@ -124,7 +124,7 @@ def test_live_station_refuses_before_claim(monkeypatch):
     from hfmodem.station.process import Station
     monkeypatch.setattr(native, 'require_station', lambda: (_ for _ in ()).throw(RuntimeError('missing tablefit')))
     station = object.__new__(Station)
-    station.replay = None
+    station.replay, station.stops = None, 0
     station.cfg = SimpleNamespace(audio=SimpleNamespace(input="default"))
     with pytest.raises(RuntimeError, match='tablefit'):
         station.own()
@@ -167,6 +167,19 @@ def table_build(setup_config, tmp_path, monkeypatch):
         build.package_c2_tables()
         return commands[-1]
     return SimpleNamespace(run=run, here=here, warned=warned, assets=tmp_path / 'lib/hfmodem/shrike/assets')
+
+
+def test_mfsk_table_build(setup_config, tmp_path):
+    import json
+    from setuptools import Distribution
+    from hfmodem.osprey.t1 import verified
+
+    build = setup_config['cmdclass']['build_py'](Distribution())
+    build.build_lib = str(tmp_path)
+    target = tmp_path / 'hfmodem/osprey/T1.json'
+    target.parent.mkdir(parents=True)
+    build.package_t1()
+    assert len(verified(json.loads(target.read_bytes()))) == 16
 
 
 def test_the_table_build_needs_no_hfmodem_dependency(tmp_path):
@@ -415,6 +428,20 @@ def test_macos_pip_tag_preference_preserves_intel_pure_fallback(arch, native):
         assert supported.index(apple) < supported.index(pure)
 
 
+@pytest.mark.parametrize('arch', ['x86_64', 'aarch64'])
+@pytest.mark.parametrize('system,native', [('manylinux_2_28', True), ('manylinux_2_27', False), ('musllinux_1_2', False)])
+def test_linux_pip_tag_preference_preserves_pure_fallback(arch, system, native):
+    from packaging.tags import Tag, compatible_tags, cpython_tags
+    platforms = [f'{system}_{arch}', f'linux_{arch}']
+    supported = list(cpython_tags((3, 13), abis=['cp313'], platforms=platforms))
+    supported += list(compatible_tags((3, 13), interpreter='cp313', platforms=platforms))
+    pure, linux = Tag('py3', 'none', 'any'), Tag('cp313', 'abi3', f'manylinux_2_28_{arch}')
+    assert pure in supported
+    assert (linux in supported) == native
+    if native:
+        assert supported.index(linux) < supported.index(pure)
+
+
 @pytest.mark.parametrize('platform,suffix', [
     ('win_amd64', '.cp312-win_amd64.pyd'),
     ('win_amd64', '.cp313-win_arm64.pyd'),
@@ -461,3 +488,34 @@ def test_nonlimited_pyo3_requires_interpreter_specific_tag(support, monkeypatch,
     assert 'hfmodem/core/_dsp.cp313-win_amd64.pyd' in result['artifacts']
     with pytest.raises(ValueError, match='tag'):
         support.validate_wheel(wheel(tmp_path), 'win_amd64')
+
+
+def test_aether_wheel_patterns_and_mercury_graphs(setup_config, tmp_path, monkeypatch):
+    from hashlib import sha256
+    from setuptools import Distribution
+    from setuptools.command.build_py import build_py
+    from hfmodem.osprey import coding
+
+    build = setup_config['cmdclass']['build_py'](Distribution())
+    build.build_lib = str(tmp_path)
+    target = tmp_path / 'hfmodem/kite/patterns.bin'
+    graphs = tmp_path / 'hfmodem/osprey/graphs.dat'
+    for package in ('goshawk', 'kite', 'osprey'):
+        (tmp_path / 'hfmodem' / package).mkdir(parents=True)
+    monkeypatch.setattr(build_py, 'run', lambda self: None)
+    monkeypatch.setattr(build_py, 'get_outputs', lambda self, bytecode: [])
+    monkeypatch.setattr(build, 'package_c2_tables', lambda: None)
+    monkeypatch.setitem(build.run.__globals__, 'copy_operator', lambda path: None)
+    build.editable_mode = True
+    build.run()
+    assert not target.exists()
+    assert str(target) not in build.get_outputs()
+    assert not graphs.exists()
+    assert str(graphs) not in build.get_outputs()
+    build.editable_mode = False
+    build.run()
+    assert str(target) in build.get_outputs()
+    assert str(graphs) in build.get_outputs()
+    assert coding._read(graphs)
+    assert sha256(target.read_bytes()).hexdigest() == (
+        '16e8c0d20a21b2fda258e1531619410d30e66a5140ec20c3e194598c0be93e7c')

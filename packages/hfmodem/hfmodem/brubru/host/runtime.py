@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """One connected-packet owner over the station RPR lane.
 
-Tracker, AGWPE and mail are mutually exclusive presentations of this engine. Endpoint
+Tracker, AGWPE, mail and chat are mutually exclusive presentations of this engine. Endpoint
 threads submit bounded requests; RF frames and timers are consumed on this
 owner independently of host polls. The existing RPR worker retains channel
 access, waveform generation, the physical arbiter and actual completion.
@@ -28,7 +28,8 @@ class Attachment:
 
 class PacketRuntime:
     def __init__(self, link, *, mycall='NOCALL', full_scale_mv=3000, contact=None,
-                 clock=time.monotonic, recording_boundaries=None, recording_positions=None):
+                 clock=time.monotonic, recording_boundaries=None, recording_positions=None,
+                 authority=None, fence=None):
         if not full_scale_mv > 0:
             raise ValueError('Tracker drive reference must be positive')
         self.link, self.clock = link, clock
@@ -38,9 +39,11 @@ class PacketRuntime:
         self.full_scale_mv = full_scale_mv
         self.engine = inherit_boundaries(Connection(mycall, self._transmit, clock=clock), self)
         self.contact = contact
+        self.authority, self.fence = authority, fence
         self._incoming_epoch = None
         if self.contact is not None:
-            self.engine.admit_contact = lambda: self.contact.admit(receive_epoch=self._incoming_epoch)
+            self.engine.admit_contact = lambda: self.contact.admit(
+                receive_epoch=self._incoming_epoch, authority=authority, fence=fence)
         self.engine.listen = False
         self._attachment = None
         self._transmission = None
@@ -106,6 +109,11 @@ class PacketRuntime:
                 if session is None:
                     raise ValueError('mail needs a B2F session')
                 host = MailHost(self.engine, session)
+            elif personality == 'chat':
+                from .chat import ChatHost
+                if send is None:
+                    raise ValueError('chat needs an event sink')
+                host = ChatHost(self.engine, send)
             else:
                 raise ValueError('unknown connected-packet personality')
             self._attachment = Attachment(host, failure_callback=failed)
@@ -182,10 +190,16 @@ class PacketRuntime:
         except queue.Full:
             self._rf_overflow.set()
 
+    def _tell(self, way, raw):
+        packet = getattr(getattr(self._attachment, 'host', None), 'packet', None)
+        if packet is not None:
+            packet(way, raw)
+
     def _transmit(self, raw):
         if self._transmission is not None or self._stop.is_set():
             return False
         self._transmission = self.link.enqueue(raw)
+        self._tell('tx', raw)
         self._generation = self.engine.generation
         self.engine.transmission_started()
         return True
@@ -223,8 +237,11 @@ class PacketRuntime:
             if completion is not None:
                 self._transmission = None
                 if self._generation == self.engine.generation:
-                    self.engine.transmission_finished(completion[0] == 'sent')
-                    if completion[0] != 'sent':
+                    refused = getattr(getattr(self._attachment, 'host', None), 'refused', None)
+                    self.engine.transmission_finished(completion[0] == 'sent' or refused is not None)
+                    if completion[0] != 'sent' and refused is not None:
+                        refused(completion[1])
+                    elif completion[0] != 'sent':
                         self._fail(f'packet transmission {completion[0]}: {completion[1]}')
                 else:
                     self.engine.transmission_finished(True)
@@ -249,6 +266,7 @@ class PacketRuntime:
             if self.contact is not None and channel_epoch != self.contact.receive_boundary[0]:
                 continue
             self._incoming_epoch = channel_epoch
+            self._tell('rx', raw)
             try:
                 self.engine.on_frame(raw)
             finally:

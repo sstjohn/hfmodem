@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """DESIGN §§2–6,10,10a: pure decisions, independent peer/channel/witness."""
+from collections import Counter
 from dataclasses import dataclass, replace
 import json
 from pathlib import Path
@@ -342,7 +343,7 @@ def test_row19_proving_next_is_unread_nak(a_phase, q):
     assert not h.rx.trusted
 
 
-@pytest.mark.parametrize('reason', ['zero-zero', 'idle', 'untrusted', 'bw500-poll'])
+@pytest.mark.parametrize('reason', ['idle', 'untrusted', 'bw500-poll'])
 def test_row20_nonproof_inside_bound_reanswers(reason):
     h = Harness()
     h.window(b'A')
@@ -375,8 +376,7 @@ def test_row22_late_frame10_arms_on_head():
     h.arm()
     assert h.rx.T == Replay(0, 1)
     h.window(b'A')
-    h.window(b'B', last=True)
-    assert h.host == b'AB'
+    assert h.keys[-1].kind == 'continue' and not h.closes and h.host == b'A'
 
 
 def test_row23_nak_debt_repeats_same_effect_and_phase():
@@ -467,7 +467,7 @@ def test_refused_timer_nak_debt_precedes_proving_next_query():
     h.query(phase=1)
     assert h.rx.A is debt and h.rx.T == Replay(1, 2)
     h.window(b'K')
-    assert h.host == b'PK' and h.rx.T is None
+    assert h.host == b'PK' and not h.closes and h.keys[-1].kind == 'continue'
 
 
 @pytest.mark.parametrize('located', [False, True])
@@ -540,7 +540,7 @@ def test_key_results_are_serial_and_not_peer_decode_results():
 
 
 SCRIPT_CASES = (
-    'pass2-double-lost-ack-erased-next',
+    'pass2-double-refused-ack-erased-next',
     'pass3-4-PPQZ-erased-second-P', 'pass3-4-PPQZ-lost-first-answer',
     'pass3-xara-two-failed-retries', 'pass3-erased-peer-final-phase0',
     'pass3-erased-peer-final-phase1', 'pass3-possible-invisible-replay-tail',
@@ -571,8 +571,8 @@ def test_section10_fixed_orderings(case, role):
     h = Harness('TEXT' if case == 'pass5-text-fault-replay' else 'OFF')
     expected = b''
     closed = False
-    if case == 'pass2-double-lost-ack-erased-next':
-        h.window(b'P', b'Q', air=True)
+    if case == 'pass2-double-refused-ack-erased-next':
+        h.window(b'P', b'Q', air=False)
         h.arm()
         h.window(b'P')
         h.window(b'Q')
@@ -582,7 +582,7 @@ def test_section10_fixed_orderings(case, role):
         h.window(b'Z', last=True)
         expected = b'PQZ'
     elif case.startswith('pass3-4-PPQZ'):
-        h.window(b'P'*9 + b'P'*9 + b'Q'*9 + b'Z'*20, air=True)
+        h.window(b'P'*9 + b'P'*9 + b'Q'*9 + b'Z'*20, air=False)
         h.arm()
         h.window(b'P'*9)
         if case.endswith('second-P'):
@@ -591,11 +591,10 @@ def test_section10_fixed_orderings(case, role):
         assert h.keys[-1].kind == 'nak' and h.rx.T.alternative == 9
         n = len(h.keys)
         h.window(b'P'*9)
-        assert len(h.keys) == n
-        expected = b'P'*18 + b'Q'*9 + b'Z'*20
-        closed = True
+        assert len(h.keys) == n and h.closes[-1].reason == 'nested candidates both agree'
+        expected, closed = b'P'*18 + b'Q'*9 + b'Z'*20, True
     elif case == 'pass3-xara-two-failed-retries':
-        h.window(b'K', air=True)
+        h.window(b'K', air=False)
         h.arm()
         for _ in range(2):
             h.event('X')
@@ -613,7 +612,7 @@ def test_section10_fixed_orderings(case, role):
         h.window(b'A')
         expected = h.host + b'Z'
         h.erase(b'Z')
-        h.query(phase=0, inside=False)
+        h.query(phase=h.rx.alt, inside=False)
         assert h.keys[-1].kind == 'nak'
         h.window(b'Z', last=True)
     elif case in ('pass3-possible-invisible-replay-tail',
@@ -627,18 +626,18 @@ def test_section10_fixed_orderings(case, role):
         expected = a+b
         closed = True
     elif case == 'pass3-certain-missing-replay-tail':
-        h.window(b'A', b'B', air=True)
+        h.window(b'A', b'B', air=False)
         h.arm()
         h.event('F', frame=Frame(b'A'), verdict='CERTAIN')
         h.event('E')
-        assert h.keys[-1].kind == 'nak' and h.rx.T == Replay(0, 2)
+        assert h.keys[-1].kind == 'nak' and h.rx.T == Replay(0, 2, uncertain=False)
         h.window(b'A')
         h.window(b'B')
         h.window(b'C', last=True)
         expected = b'ABC'
     elif case in ('pass4-19-20-lower-singleton-retry', 'pass4-19-20-floor-singleton-retry'):
         # DESIGN §3, second amendment: floor retry is NONE after our aired NAK.
-        h.window(b'P', b'Q', level=1 if 'floor' in case else 2, air=True)
+        h.window(b'P', b'Q', level=1 if 'floor' in case else 2, air=False)
         h.arm()
         h.window(b'P', level=1)
         assert h.rx.T.cursor == 1
@@ -677,15 +676,14 @@ def test_section10_fixed_orderings(case, role):
     elif case == 'pass5-short-equal-final-next-delivery':
         h.window(b'PQ')
         h.arm()
-        # R1: a genuinely new short final agrees with K's prefix and is omitted.
         h.window(b'P', last=True)
-        assert h.rx.T is None and h.host == b'PQ'
+        assert h.rx.T is None and h.host == b'PQP'
         h.event('T')
         h.event('G')
         h.window(b'Z', last=True)
-        expected = b'PQZ'
+        expected = b'PQPZ'
     elif case == 'pass5-text-fault-replay':
-        h.window(b'PQ', air=True)
+        h.window(b'PQ', air=False)
         h.arm()
         h.window(Prepared(b'PQZ', 'damaged suffix'))
         expected, closed = b'PQZ', True
@@ -696,10 +694,10 @@ def test_section10_fixed_orderings(case, role):
         assert h.keys[-1].basis == 'final'
         expected = b'P'
     elif case == 'pass6-resolved-replay-rearm':
-        h.window(b'PQ', air=True)
+        h.window(b'PQ', air=False)
         h.arm()
         h.window(b'P')
-        h.window(b'Q', air=True)
+        h.window(b'Q', air=False)
         assert h.rx.T is None and h.rx.K.start == 1
         h.arm()
         assert h.rx.T.start == 1
@@ -715,7 +713,7 @@ def test_section10_fixed_orderings(case, role):
         expected = b'PQ'
     elif case == 'pass7-89-byte-progressing-replay':
         data = bytes(range(89))
-        h.window(data, air=True)
+        h.window(data, air=False)
         h.arm()
         for pos in range(0, len(data), 9):
             out = h.window(data[pos:pos+9], air=True)
@@ -726,17 +724,17 @@ def test_section10_fixed_orderings(case, role):
     elif case in ('pass7-repeated-first-chunk-nested', 'pass10-four-lost-chunk-answers',
                   'pass16-PP-new-PC-nested', 'pass17-PQ-nested-repeated-PQ-final'):
         data = b'PP' if case.startswith('pass16') else b'PQRS' if case.startswith('pass10') else b'PQ'
-        h.window(data, air=True)
+        h.window(data, air=False)
         if case.startswith('pass16'):
             h.erase(b'P', b'C')
         h.arm()
         h.window(b'P', air=True)
         h.query(phaseless=True)
-        assert not h.closes and h.rx.T == Replay(0, len(data), alternative=1)
+        assert not h.closes and h.rx.T == Replay(0, len(data), alternative=1, nested_origin=0)
         if case.startswith('pass16'):
             before = len(h.keys)
             h.window(b'P')
-            assert len(h.keys) == before
+            assert len(h.keys) == before and h.closes[-1].reason == 'nested candidates both agree'
             expected, closed = data, True
         elif case.startswith('pass7'):
             for _ in range(3):
@@ -750,16 +748,18 @@ def test_section10_fixed_orderings(case, role):
             for value in (b'Q', b'R', b'S'):
                 h.window(value)
                 h.query(phaseless=True)
+            before = len(h.keys)
             h.window(b'S')
-            h.window(b'Z', last=True)
-            expected = data+b'Z'
+            assert len(h.keys) == before + 1 and h.keys[-1].kind == 'continue'
+            assert h.rx.T is None
+            expected = data
         else:
             h.window(b'P')
             h.window(b'Q')
             h.window(b'Z', last=True)
             expected = data+b'Z'
     elif case == 'pass7-frame10-late-query':
-        partial(h)
+        partial(h, air=False)
         h.arm()
         h.window(b'A')
         h.window(b'B', last=True)
@@ -768,11 +768,12 @@ def test_section10_fixed_orderings(case, role):
         h.window(b'A', b'B')
         h.erase(b'A', b'C')
         h.arm()
-        h.window(b'A')
         before = len(h.keys)
+        h.window(b'A')
+        assert len(h.keys) == before + 1 and h.keys[-1].kind == 'continue'
+        assert h.host == b'AB' and h.rx.T.cursor == 1
         h.window(b'C')
-        assert len(h.keys) == before
-        expected, closed = b'AB', True
+        expected = b'ABAC'
     elif case.startswith('pass9-12-'):
         h.window(b'K')
         if case.endswith('failed-tail'):
@@ -781,11 +782,11 @@ def test_section10_fixed_orderings(case, role):
             h.event('E')
         else:
             h.erase(b'A')
-            h.query(phase=0, inside=False)
+            h.query(phase=1, inside=False)
         assert not h.rx.trusted
         h.window(b'A')
         h.erase(b'B')
-        h.query(phase=h.rx.A.phase, inside=False)
+        h.query(phase=h.rx.alt, inside=False)
         assert h.keys[-1].kind == 'nak'
         h.window(b'B', last=True)
         expected = b'KAB'
@@ -814,14 +815,14 @@ def test_section10_fixed_orderings(case, role):
         h.window(b'A', hint=2, air=True)
         h.arm()
         h.window(b'A', hint=6)
-        h.window(b'Z', last=True)
-        expected = b'AZ'
+        assert h.keys[-1].kind == 'continue' and h.rx.T is None
+        expected = b'A'
     elif case == 'refused-nak-owed-keyed-on-query':
-        h.window(b'PQ', air=True)
+        h.window(b'PQ', air=False)
         h.arm(air=False)
         assert h.rx.T is None
         h.query()
-        assert h.rx.T == Replay(0, 2)
+        assert h.rx.T == Replay(0, 2, uncertain=False)
         h.window(b'PQ')
         h.window(b'Z', last=True)
         expected = b'PQZ'
@@ -861,7 +862,7 @@ def test_section10_fixed_orderings(case, role):
 def test_text_fault_preflight_both_turn_orders(answer_before, replay):
     h = Harness('TEXT')
     if replay:
-        h.window(b'PQ')
+        h.window(b'PQ', air=False)
         h.arm()
     before = len(h.keys)
     h.window(Prepared(b'PQZ', 'invalid TEXT suffix'), answer_before=answer_before)
@@ -916,22 +917,22 @@ def test_pass6_11_13_15_files_orderings(case, answer_before):
         prefix = b'\x00\x06'
         h.window(prefix)
         h.arm()
-        # R1 removes two genuinely new body bytes equal to K, leaving the stored block short.
-        h.window(prefix)
-        h.window(b'ABCD', last=True, answer_before=answer_before)
-        assert not h.host and h.closes[-1].code == 'fault'
+        before = len(h.keys)
+        h.window(prefix, answer_before=answer_before)
+        assert not h.host and len(h.keys) == before + 1 and not h.closes
+        assert h.keys[-1].kind == 'continue' and h.rx.T is None
+        assert h.rx.files.pending == h.parser_pending == h.rx.R
     elif case == 'R9-stored-realignment':
         prefix = b'\x00\x10' + b'P'*7
+        original = prefix+prefix+stored(b'U'*7)+deflated(b'Z')
+        assert witness_files(original, True)[1] is None
         h.window(prefix)
         h.arm()
-        # Pass 13 R9: omitted nine-byte body suffix consumes a whole following stored record.
-        h.window(prefix)
-        h.window(stored(b'U'*7)+deflated(b'Z'), last=True)
-        original = prefix+prefix+stored(b'U'*7)+deflated(b'Z')
-        edited = prefix+stored(b'U'*7)+deflated(b'Z')
-        assert witness_files(original, True)[1] is None
-        assert h.host == witness_files(edited, True)[0] == b'P'*7+b'\x00\x07'+b'U'*7+b'Z'
-        assert not h.closes
+        before = len(h.keys)
+        h.window(prefix, answer_before=answer_before)
+        assert not h.host and len(h.keys) == before + 1 and not h.closes
+        assert h.keys[-1].kind == 'continue' and h.rx.T is None
+        assert h.rx.files.pending == h.parser_pending == h.rx.R
     elif case == 'R9-deflate-realignment':
         # Pass 14 construction: a final DEFLATE stored sub-block has no checksum.
         p = b'ABCDEFGHI'
@@ -942,17 +943,15 @@ def test_pass6_11_13_15_files_orderings(case, answer_before):
         wire = (0x8000 | len(raw)).to_bytes(2, 'big')+raw
         assert len(raw) == 63 and wire[27:45] == p+p
         following = stored(b'U'*7)
-        witness = StreamWitness(wire+following)
-        witness.omit('R1', 3, 36, 45)
         assert witness_files(wire+following, True)[1] is None
         h.window(wire[:27])
         h.window(p)
         h.arm()
-        h.window(p)
-        h.window(wire[45:]+following, last=True)
-        assert h.host == witness_files(witness.edited(), True)[0]
-        assert h.host == b'Z'*500+b'v'*8+p+b'q'*20+following
-        assert not h.closes
+        before = len(h.keys)
+        h.window(p, answer_before=answer_before)
+        assert not h.host and len(h.keys) == before + 1 and not h.closes
+        assert h.keys[-1].kind == 'continue' and h.rx.T is None
+        assert h.rx.files.pending == h.parser_pending == h.rx.R
     elif case == 'R10-exhaustion':
         for _ in range(4):
             h.window(stored(b'x'*32500))
@@ -1036,6 +1035,7 @@ class StreamWitness:
         self.wire = wire
         self.edits = []
         self.sources = {}
+        self.through = 0
 
     def admitted(self, attempt, ordinal, source):
         assert source == 'peer', ('P-DATA-SPAN/source', attempt, ordinal, source)
@@ -1079,21 +1079,53 @@ class StreamWitness:
         return result
 
     def classify_placement(self, step, attempt_start, visible_start, placement, old_s, replay):
+        # Track the peer frontier separately from the receiver cursor. A
+        # restarted piece can match both offsets in already delivered text.
+        assert visible_start >= attempt_start
+        end = visible_start + len(placement.data)
+        assert self.wire[visible_start:end] == placement.data
+        first = max(self.through, visible_start)
+        assert self.mapped(first) == old_s
+        self.through = max(first, end)
+        fresh = self.wire[first:end]
+        start = placement.start
         mapped = self.mapped(visible_start)
-        if placement.start == mapped:
+        if start == mapped and placement.new == fresh and not (replay and replay.alternative is not None):
             return
-        if self.omitted(visible_start):
-            assert all(self.omitted(visible_start+i) or
-                       self.mapped(visible_start+i) == placement.start+i
-                       for i in range(len(placement.data)))
-            return
-        # R1 needs genuinely new bytes after an ambiguous NAK, not a legitimate retransmission.
-        assert replay is not None and replay.alternative is None
-        assert self.mapped(attempt_start) == old_s, (step, self.edits, old_s, attempt_start)
-        assert placement.start == (replay.start if replay.cursor is None else replay.cursor)
-        n = min(len(placement.data), old_s-placement.start)
-        self.omit('R1', step, visible_start, visible_start+n)
-        assert self.mapped(visible_start) == old_s
+        prior = self.edited()[:old_s]
+        choices = []
+        if replay:
+            choices.append(replay.cursor if replay.cursor is not None else replay.start)
+        if replay and replay.alternative is not None:
+            choices.insert(0, replay.alternative)
+        fits = [at for at in choices if placement.data.startswith(
+            prior[at:min(old_s, at + len(placement.data))])]
+        if start < old_s:
+            assert fits == [start]
+            assert start == mapped or replay.uncertain or self.omitted(visible_start)
+            assert placement.new == placement.data[old_s-start:]
+        else:
+            if replay:
+                assert replay.alternative is None
+            else:
+                assert self.omitted(visible_start)
+            assert placement.new.endswith(placement.data)
+        # Only a new wire interval can be lost to a matching replay.
+        n = len(fresh) - len(placement.new)
+        if n > 0:
+            assert start < old_s and placement.new == fresh[n:]
+            self.omit('R1', step, first, first+n)
+        elif n < 0:
+            # A mismatch or a short final can release a held prefix.
+            assert len(placement.new) > len(placement.data)
+            assert placement.new[-n:] == fresh
+            extra = placement.new[:-n]
+            assert self.wire[end-len(placement.new):end-len(fresh)] == extra
+            assert all(self.omitted(i) for i in range(end-len(placement.new), end-len(fresh)))
+            self.insert(step, first, extra)
+        else:
+            assert placement.new == fresh
+        assert self.mapped(self.through) == old_s + len(placement.new)
 
 
 def witness_files(wire, terminal=False):
@@ -1216,18 +1248,15 @@ class ModelPeer:
             frames = tuple(frames)
         phase = self.alt if self.variant == 'xara' else self.over_phase
         if self.variant == 'reference':
-            if frames[-1].last:
-                phase = self.over_phase = 0
-            else:
-                self.over_phase ^= 1
+            self.over_phase ^= 1
         attempt = Attempt(self.number, self.acked, phase, frames, level, self.bw)
         self.number += 1
         self.history.append(attempt)
         return attempt
 
-    def query_form(self, attempt, unphased=False):
-        if unphased:
-            return '288-idle', None
+    def query_form(self, attempt, long_idle=False):
+        if long_idle:
+            return ('288/683', '288/745')[attempt.phase], attempt.phase
         if (self.bw == '500' and self.variant == 'reference' and self.role == 'initiator'
                 and attempt.phase == 1):
             return 'frame12-poll', 1
@@ -1567,9 +1596,10 @@ class PropertyWalk:
                     assert 0 <= onset-unkey < bound
                 if key.basis == 'phase':
                     c = self.context
-                    assert model.trusted and not c['phaseless'] and not c['silent']
+                    assert model.trusted or model.saved.kind == 'frame10' and model.saved.retry_phase is not None
+                    assert not c['phaseless'] and not c['silent']
                     assert not (c['poll'] and model.saved.phase == 1)
-                    assert (model.saved.phase, c['phase']) == (1, 1)
+                    assert model.saved.phase == c['phase']
                     self.checked.add('P-phase')
             self.checked.add('P-decide')
         for commit in (a for a in actions if isinstance(a, Commit)):
@@ -1816,7 +1846,8 @@ class PropertyWalk:
                 end = h.rx.event(end_kind, single=True, envelope=envelope)
                 if any(isinstance(a, Ready) for a in end):
                     w = h.rx.W
-                    assert self.model.span is not None or self.model.close is not None
+                    assert (self.model.span is not None or self.model.close is not None
+                            or self.model.expected == 'nak')
                     assert w.partial == self.model.partial
                     self.checked.add('P-decide')
                     credited_visible = visible[:1] if w.partial else visible
@@ -1831,19 +1862,25 @@ class PropertyWalk:
                             for f, s in zip(attempt.frames, statuses):
                                 if s == 'invisible':
                                     self.witness.omit('R2', self.step, f.offset, f.offset+len(f.replay))
+                        through = self.witness.through
                         self.witness.classify_placement(self.step, attempt.start,
                             attempt.frames[credited_visible[0]].offset, p, h.rx.S, replay)
-                        mapped = self.witness.mapped(attempt.frames[credited_visible[0]].offset)
-                        is_r1 = any(e.code == 'R1' and e.step == self.step for e in self.witness.edits)
-                        start_omitted = self.witness.omitted(attempt.start)
-                        assert p.start == mapped or is_r1 or start_omitted, ('P-place', self.trace)
+                        visible_start = attempt.frames[credited_visible[0]].offset
                         if not truthful:
-                            # An R1-omitted interval has no image in R; subsequent surviving bytes still must place exactly.
-                            assert is_r1 or start_omitted, ('P-truth', self.trace, allowed, true_start)
+                            assert (self.witness.omitted(attempt.start)
+                                    or len(p.new) > len(p.data)), ('P-truth', self.trace, allowed, true_start)
                         for i in range(len(p.data)):
-                            offset = attempt.frames[credited_visible[0]].offset+i
-                            if not any(not e.data and e.start <= offset < e.end for e in self.witness.edits):
-                                assert self.witness.mapped(offset) == p.start+i, ('P-place/byte', self.trace)
+                            offset = visible_start+i
+                            if self.witness.omitted(offset):
+                                continue
+                            if p.start+i < h.rx.S:
+                                assert h.rx.R[p.start+i] == peer.wire[offset]
+                            else:
+                                pos = p.start+i+max(0, len(p.new)-len(p.data))
+                                if offset < through:
+                                    assert p.new[pos-h.rx.S] == peer.wire[offset]
+                                else:
+                                    assert self.witness.mapped(offset) == pos, ('P-place/byte', self.trace)
                     self.checked.add('P-truth')
                     terminal = not self.model.partial and attempt.frames[credited_visible[-1]].last
                     parsed = parse_preview(h.parser_pending, p.new, terminal) if peer.mode == 'FILES' else None
@@ -1869,7 +1906,8 @@ class PropertyWalk:
             if key:
                 air, heard = self.channel.answer(replay=bool(replay), force=attempt.number == self.channel.priming_attempt or attempt.number < self.channel.warmup)
                 if self.progressing and not self.forced_replay and key.kind == 'continue':
-                    air, heard = True, False
+                    # A refused continue proves that the retry starts at the anchor.
+                    air, heard = False, False
                     self.forced_replay = True
                     force_late = True
                 else:
@@ -1906,9 +1944,9 @@ class PropertyWalk:
                     self.channel.counts['query_loss'] += 1
                     self.check_stream()
                     continue
-                unphased = (self.channel.residuals and self.rng.randrange(3) == 0) or (
-                    self.progressing and key and force_late)
-                form, phase = peer.query_form(attempt, unphased)
+                long_idle = self.channel.residuals and self.rng.randrange(3) == 0
+                unphased = bool(self.progressing and key and force_late)
+                form, phase = ('NAK', None) if unphased else peer.query_form(attempt, long_idle)
                 timer = self.cohort != 'completion' and recovery < 2 and self.rng.randrange(6) == 0
                 if timer:
                     self.channel.counts['timer'] += 1
@@ -1920,7 +1958,7 @@ class PropertyWalk:
                 self.trace.append(('R' if timer else 'Q', phase, onset, self.unkey, inside, form))
                 actions = h.rx.event('R' if timer else 'Q', phase=phase, inside=inside,
                     recognized=not timer, phaseless=unphased, bw500_poll=form == 'frame12-poll',
-                    explicit=form != '288-idle')
+                    explicit=not long_idle)
                 key = next((a for a in actions if isinstance(a, Key)), None)
                 air, heard = self.channel.answer(force=recovery == 2, replay=bool(self.model.replay))
                 first = h.rx.A is not None and not h.rx.A.sent
@@ -1991,7 +2029,24 @@ def adversarial_disposition(config):
         if config['content'] == 'head':
             return ((b'RECURRING'+raw[:31])*(n//40+1))[:n]
         return raw
-    if mode == 'OFF':
+    if mode == 'OFF' and config['content'] == 'blocks':
+        # Exercise a restart fitting neither position in both channels.
+        prefix = payload(37)
+        h.window(prefix, air=False)
+        h.arm()
+        h.window(prefix[:9])
+        h.arm()
+        rejected = bytes([prefix[0] ^ 0xff]) + prefix[1:9]
+        assert rejected != prefix[9:18]
+        before = len(h.keys)
+        h.window(rejected)
+        assert len(h.keys) == before and h.host == prefix
+        assert h.closes == [Report('R8', 'nested candidates neither agrees', start=0,
+                                   frontier=len(prefix), rejected=rejected)]
+        trace = [('DATA', prefix.hex()), ('NAK',), ('DATA', prefix[:9].hex()),
+                 ('NAK',), ('DATA', rejected.hex())]
+        outcome = 'R8'
+    elif mode == 'OFF':
         prefix = payload(37)
         h.window(prefix)
         h.event('T')
@@ -2178,6 +2233,7 @@ def test_seeded_aborted_files_decoder_and_next_delivery(seed, new_session):
 def test_replay_oracle_never_labels_a_misplaced_genuine_retry_R1():
     from hfmodem.kestrel.arq.rxwindow import Placement
     witness = StreamWitness(b'PQ')
+    witness.through = 2
     with pytest.raises(AssertionError):
         witness.classify_placement(3, 0, 0, Placement(1, b'P', b'', None), 2, Replay(0, 2))
     assert not witness.edits
@@ -2218,14 +2274,18 @@ def test_seed_corpus_property_and_channel_coverage(record_testsuite_property):
             assert all(sum(r['content'] == v for r in cohort) == 60 for v in ('random', 'zeros', 'blocks', 'head'))
         assert all(r['outcome'] == 'complete' for r in complete)
         assert any(r['outcome'] == 'R8' for r in adversarial)
-    assert {e for r in WALK_RESULTS for e in r['residuals']} >= {'R1', 'R2'}
+    # Only the adversarial channel admits invisible frames and ambiguous
+    # matches. Count wire intervals, including prefixes released later.
+    assert all(not r['residuals'] for r in WALK_RESULTS if r['cohort'] == 'completion')
+    residuals = Counter(e for r in WALK_RESULTS for e in r['residuals'])
+    assert residuals == {'R1': 1000, 'R2': 34, 'R5': 4}
     assert {r['seed'] for r in WALK_RESULTS} == set(SEEDS)
     outcomes = {k: sum(r['outcome'] == k for r in WALK_RESULTS)
                 for k in sorted({r['outcome'] for r in WALK_RESULTS})}
     by_generator = {g: {c: {o: sum(r['generator'] == g and r['cohort'] == c and r['outcome'] == o for r in WALK_RESULTS) for o in outcomes} for c in ('completion', 'adversarial')} for g in ('harsh', 'calibrated')}
     summary = dict(seeds=[f'{s:#x}' for s in SEEDS], walks=len(WALK_RESULTS), by_generator=by_generator,
                    outcomes=outcomes, properties=sorted(checked), channel=channels,
-                   residuals={k: sum(r['residuals'].count(k) for r in WALK_RESULTS) for k in ('R1', 'R2')})
+                   residuals=residuals)
     record_testsuite_property('rxwindow_seed_corpus', json.dumps(summary, sort_keys=True))
 
 
@@ -2271,7 +2331,7 @@ def test_peer_counts_drive_invisible_double_inside_progressing_replay(invisible,
     verdict = 'POSSIBLE' if any_holds >= 6 else 'NONE'
     a = peer.key_data()
     assert len(a.frames) == 2 and verdict == 'POSSIBLE'
-    h.window(*(f.replay for f in a.frames), verdict=verdict, level=4)
+    h.window(*(f.replay for f in a.frames), verdict=verdict, level=4, air=False)
     h.arm()
     peer.hear(h.keys[-1], a)
     for _ in range(2):
@@ -2336,18 +2396,20 @@ def test_files_frame10_unread_terminal_tail_does_not_flush_head():
 
 
 @pytest.mark.parametrize('seed', ['1031', 'c0ffee'])
-def test_base_comparison_history_amended_counts(seed):
-    """Decision B: both base histories complete with unconditional count resets."""
+@pytest.mark.parametrize('refuse_missed', [False, True])
+def test_base_comparison_history_amended_counts(seed, refuse_missed):
+    """A local refusal proves replay. An ambiguous retry keeps the same offset."""
     case = json.loads((Path(__file__).parent/f'fixtures/rxwindow-base-{seed}.json').read_text())
     peer = ModelPeer(case['variant'], case['role'], 'OFF', random.Random(case['seed']).randbytes(256))
     h, model = Harness(), DecisionHistory()
     h.event('G')
+    stop, confirmed, delivered = {'1031': (31, 156, 165), 'c0ffee': (27, 119, 132)}[seed]
     epoch_holds = any_holds = 0
     nak_sent = False
     observed_level = None
     now = unkey = 0.0
     attempt = None
-    for e in case['trace']:
+    for index, e in enumerate(case['trace']):
         if e['event'] == 'DATA':
             model.expected = model.basis = model.close = None
             attempt = peer.key_data()
@@ -2388,10 +2450,29 @@ def test_base_comparison_history_amended_counts(seed):
             actions = h.rx.event('Q', phase=e['phase'], inside=inside, phaseless=e['unphased'])
         keys = [a for a in actions if isinstance(a, Key)]
         assert [k.kind for k in keys] == ([model.expected] if model.expected else []), (e, model.replay, h.rx.T)
-        assert (keys[0].kind if keys else None) == e.get('kind', e.get('answer'))
         closes = [a.report for a in actions if isinstance(a, Close)]
-        if closes:
-            model.verify_close(closes[0])
+        assert not closes
+        if index == stop:
+            # The next recorded transmission assumes a NAK. A phased
+            # continue advances the peer to the next unconfirmed byte.
+            key, = keys
+            assert e['answer'] == 'nak' and e['phase'] == 1
+            assert key.kind == 'continue' and key.basis == 'phase' and key.reanswer
+            assert h.host == model.stream == peer.app[:delivered] and peer.acked == confirmed
+            h.take(actions, air=True)
+            peer.hear(key, attempt)
+            assert peer.acked == attempt.start + sum(len(f.replay) for f in attempt.frames)
+            while peer.acked < len(peer.app):
+                attempt = peer.key_data()
+                h.window(*(f.replay for f in attempt.frames), last=attempt.frames[-1].last)
+                peer.hear(h.keys[-1], attempt)
+                assert h.host == peer.app[:peer.acked]
+            assert not h.closes and h.host == peer.app
+            return
+        assert (keys[0].kind if keys else None) == e.get('kind', e.get('answer'))
+        if (refuse_missed and e.get('kind') == 'continue' and not e['heard']
+                and case['trace'][index + 1].get('answer') == 'nak'):
+            e = dict(e, air=False)
         first = not model.saved.sent
         h.take(actions, air=e['air'])
         if keys:
@@ -2433,7 +2514,7 @@ def test_completion_channel_does_not_lose_a_replay_answer():
 @pytest.mark.parametrize('air', [False, True])
 def test_nested_candidates_wait_for_air_then_require_one_match(data, payload, start, reason, air):
     h = Harness()
-    h.window(data)
+    h.window(data, air=False)
     h.arm()
     h.window(b'P')
     previous = h.rx.T
@@ -2442,7 +2523,7 @@ def test_nested_candidates_wait_for_air_then_require_one_match(data, payload, st
     if not air:
         assert h.rx.T == previous
         h.query(phase=1)
-    assert h.rx.T == Replay(0, len(data), alternative=1)
+    assert h.rx.T == Replay(0, len(data), alternative=1, nested_origin=0)
     before = len(h.keys)
     actions = h.window(payload)
     if reason:
@@ -2574,7 +2655,7 @@ def test_incomplete_double_retry_floor_respects_reset_and_compression(override):
 def test_retry_level_then_envelope_placement(level, next_level, envelope, verdict, replay):
     h = Harness()
     if replay:
-        h.window(b'A', b'B', level=level)
+        h.window(b'A', b'B', level=level, air=False)
         h.arm()
     h.event('F', frame=Frame(b'A'), verdict='CERTAIN', level=level)
     h.event('E')
@@ -2628,7 +2709,7 @@ def test_floor_invisible_retry_is_single_extent_none_r2(invisible):
                                          ('inconclusive', 'POSSIBLE')])
 def test_floor_retry_refines_envelope_when_burst_ends(envelope, want):
     h = Harness()
-    h.window(b'A', b'B')
+    h.window(b'A', b'B', air=False)
     h.arm()
     h.event('F', frame=Frame(b'A'), verdict='CERTAIN')
     h.event('E')

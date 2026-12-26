@@ -2,7 +2,6 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
 """Seeded sample-level bootstrap timing, including fast probe and floor recovery."""
-from pathlib import Path
 import numpy as np
 from hfmodem.sabir.arq import ArqConfig, LinkModem, SessionState, wire
 from hfmodem.sabir.arq.profiles import EXTENDED
@@ -71,10 +70,7 @@ def main():
         mean = lambda key: sum(r[key] for r in results) / len(results)
         lines.append(f'{label:12s} {extensions:15d} {str(snr):>19s} {sum(r["ok"] for r in results):3d}/10'
                      f' {mean("air"):11.3f} {mean("idle"):12.3f} {mean("elapsed"):15.3f}')
-    text = '\n'.join(lines) + '\n'
-    print(text)
-    root = next(p for p in Path(__file__).resolve().parents if (p / 'docs/protocols/sabir').is_dir())
-    (root / 'docs/protocols/sabir/negotiation_campaign_results.txt').write_text(text)
+    print('\n'.join(lines))
 
 
 if __name__ == '__main__':

@@ -14,6 +14,8 @@ build/
 /packages/hfmodem/hfmodem/core/_dsp*
 /packages/hfmodem/hfmodem/shrike/_p4long_native.*
 /packages/hfmodem/hfmodem/kestrel/banks/_tablefit_native.*
+/packages/hfmodem/hfmodem/goshawk/_opening.py
+/packages/hfmodem/hfmodem/osprey/T1.json
 /packages/hfmodem/hfmodem/shrike/assets/c2-*.table.z
 /packages/hfmodem/hfmodem/shrike/assets/c2-*.partial
 

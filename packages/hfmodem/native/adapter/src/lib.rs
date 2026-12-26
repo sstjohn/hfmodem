@@ -7,6 +7,7 @@ use std::ffi::CStr;
 
 mod audio;
 mod decision;
+mod fec;
 mod frontend;
 mod p3;
 mod receive;
@@ -158,6 +159,7 @@ fn _dsp(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(frontend::gather_frames, m)?)?;
     m.add_function(wrap_pyfunction!(frontend::eye_argmax, m)?)?;
     m.add_function(wrap_pyfunction!(frontend::slice_eyes, m)?)?;
+    m.add_function(wrap_pyfunction!(fec::viterbi, m)?)?;
     m.add_function(wrap_pyfunction!(p3::p3_sampled, m)?)?;
     m.add_function(wrap_pyfunction!(p3::p3_mix_correction, m)?)?;
     m.add_function(wrap_pyfunction!(p3::p3_header_scores, m)?)?;

@@ -198,6 +198,7 @@ def reply_value(session_id: int, caller: str, target: str) -> int:
 
 
 ANSWERING, POLL, CLOSING, CLOSED, ABORT = 1, 2, 3, 4, 5
+CONTROL_NAMES = {ANSWERING: 'answer', POLL: 'poll', CLOSING: 'closing', CLOSED: 'closed', ABORT: 'abort'}
 
 
 @dataclass(frozen=True)

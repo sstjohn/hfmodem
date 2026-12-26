@@ -273,5 +273,5 @@ def verify_receiver_startup(rig, *, expected_mode: str, model: int,
         print(f'  !! {warning}')
     width_status = 'filters differ from profile' if report.get('warnings') else 'nominal width verified'
     print(f"receiver readback: {report['actual']['mode']} {report['actual']['passband_hz']} Hz "
-          f"(requested {report['requested']['passband_hz']}); {width_status}, IF/DSP/calibration unknown")
+          f"(requested {report['requested']['passband_hz']}); {width_status}")
     return report

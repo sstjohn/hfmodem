@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Under --no-p3-fallback a granted PACTOR-3 entry is answered until the peer
-is observed quiet; without it the entry fails down after three keyed copies.
+"""A granted PACTOR-3 entry is answered until the peer is observed quiet, or
+until seventy whole reply windows in a row carried nothing readable.
 
 Flight 6d18acb2 (WS8EOC, 2026-12-02) saved no audio. The fixture keeps its
 numbered transcript lines; their TX timestamps measure scheduling, not RF.
@@ -115,7 +115,7 @@ def test_flight_is_answered_through_its_last_recorded_grant():
 
 @pytest.mark.parametrize('evidence, no_fallback', [
     (evidence, True) for evidence in ('complete', 'partial', 'skipped', 'missing', 'truncated',
-                                      'unobserved', 'refused', 'occupied', 'other-control')
+                                      'unobserved', 'refused', 'other-control')
 ] + [('refused', False)])
 def test_no_local_budget_ends_a_granted_entry(evidence, no_fallback):
     host, tx, _ = entered(enabled=no_fallback, payload=b'keep me')
@@ -128,9 +128,6 @@ def test_no_local_budget_ends_a_granted_entry(evidence, no_fallback):
             host.arq.note_entry_window_observed()
         elif evidence == 'other-control':
             host.on_rx_event(cs(pactor1.CS_ACK_A, spec.Protocol.PACTOR1))
-        elif evidence == 'occupied':
-            host.arq.note_burst(90, at_anchor=True)
-            host.arq.note_entry_window_observed()
         elif evidence == 'skipped':
             host.arq.note_entry_window_observed()
         elif evidence == 'refused':
@@ -148,16 +145,14 @@ def test_no_local_budget_ends_a_granted_entry(evidence, no_fallback):
 
 def test_only_whole_empty_windows_in_a_row_end_the_link():
     host, tx, _ = entered(payload=b'not delivered')
-    for reset in ('grant', 'partial', 'skipped', 'truncated', 'burst', 'unobserved'):
+    for reset in ('grant', 'partial', 'skipped', 'truncated', 'unobserved'):
         quiet(host, QUIET - 1)
         assert host.arq.state is arq.State.CONNECTED
         if reset == 'grant':
             repeat(host)
         elif reset == 'partial':
             host.arq.note_entry_grant_repeat(reset)
-        elif reset == 'burst':
-            host.arq.note_peer_heard()
-        if reset in ('skipped', 'truncated', 'burst'):
+        if reset in ('skipped', 'truncated'):
             host.arq.note_entry_window_observed()
         if reset == 'truncated':
             host.arq.note_entry_window_truncated()
@@ -175,11 +170,20 @@ def test_only_whole_empty_windows_in_a_row_end_the_link():
     assert 'LINK FAILURE' in failure and 'not queued for retry' in failure
 
 
+def test_unreadable_windows_end_the_entry_at_the_pactor1_link_limit():
+    host, tx, _ = entered(payload=b'not delivered')
+    for n in range(arq.P1_LINK_TIMEOUT_CYCLES):
+        assert host.arq.state is arq.State.CONNECTED and tx.emissions[-1][1] == 'entry'
+        host.arq.note_burst(90, at_anchor=True)
+        quiet(host)
+    assert host.arq.state is arq.State.DISCONNECTED and not host.arq.said_goodbye
+    assert host.arq.transfer_unconfirmed['suffix'] == b'not delivered'
+
+
 def test_a_peer_answering_in_pactor1_is_followed_there():
-    """Our own answerer stops granting and acknowledges in PACTOR-1 instead.
-    The third keyed copy exhausts the form before the P1-word run does."""
+    """Our own answerer stops granting and acknowledges in PACTOR-1 instead."""
     host, tx, _ = entered(enabled=False, payload=b'carried in P1')
-    for n in range(2):
+    for n in range(1 + arq.UPGRADE_SILENCE_CYCLES):
         assert host.protocol is spec.Protocol.PACTOR3 and tx.emissions[-1][1] == 'entry'
         if n == 1:
             # One grant among them is a peer still asking.
@@ -187,7 +191,6 @@ def test_a_peer_answering_in_pactor1_is_followed_there():
             host.tick()
         host.on_rx_event(cs(pactor1.CS_ACK_A, spec.Protocol.PACTOR1))
         host.tick()
-    assert sum(row[1] == 'entry' for row in tx.emissions) == 3
     assert host.protocol is spec.Protocol.PACTOR1 and not host.arq.entry_pending
     assert host.arq.state is arq.State.CONNECTED
     assert tx.emissions[-1][:2] == (spec.Protocol.PACTOR1, 'packet')

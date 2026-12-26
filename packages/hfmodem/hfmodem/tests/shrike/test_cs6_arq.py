@@ -177,6 +177,51 @@ def test_unplaceable_goodbye_expires_without_spending_refused_retries(long, role
     assert "goodbye could not be placed -> link down" in io.logs
 
 
+def closing_behind_data(*, more=b""):
+    fsm, io = linked(role=arq.ISS)
+    io.protocol = spec.Protocol.PACTOR3
+    fsm.cycle_long = True
+    fsm.on_host_data(b"data")
+    fsm.on_cycle(elapsed_ticks=arq.LONG_TICKS, cycle_ticks=arq.LONG_TICKS)
+    assert fsm._inflight.payload
+    if more:
+        fsm.on_host_data(more)
+    fsm.on_host_disconnect()
+    return fsm
+
+
+@pytest.mark.parametrize("answer, extra_cycles", [
+    ("quiet", 0), ("repeat", 0), ("carrier", 3), ("carrier_then_repeats", 3),
+])
+def test_goodbye_waiting_for_data_allows_one_id(answer, extra_cycles):
+    fsm = closing_behind_data()
+    period = arq.LONG_TICKS
+    for n in range(arq.GOODBYE_PLACE_TICKS // period + extra_cycles):
+        assert fsm.state == arq.State.CONNECTED
+        fsm.on_host_disconnect()
+        if answer == "carrier" or (answer == "carrier_then_repeats" and n == 0):
+            fsm.note_unreadable_answer()
+        elif answer != "quiet":
+            fsm.on_rx_cs(arq.CS_REQUEST)
+        fsm.on_cycle(elapsed_ticks=period, cycle_ticks=period)
+    assert fsm.state == arq.State.DISCONNECTED and fsm.goodbye_unplaceable
+    assert not fsm.said_goodbye
+
+
+def test_id_allowance_charges_skipped_ticks_and_ends_with_the_packet():
+    fsm = closing_behind_data(more=b"last")
+    fsm.note_unreadable_answer()
+    fsm.on_cycle(elapsed_ticks=2 * arq.LONG_TICKS, cycle_ticks=arq.LONG_TICKS)
+    assert fsm._disconnect_ticks == 0
+    fsm.on_rx_cs(arq.CS_ACK)
+    assert fsm._inflight.payload == b"last"
+    fsm.note_unreadable_answer()
+    fsm.on_cycle(elapsed_ticks=arq.GOODBYE_PLACE_TICKS - 1)
+    assert fsm.state == arq.State.CONNECTED
+    fsm.on_cycle()
+    assert fsm.state == arq.State.DISCONNECTED and fsm.goodbye_unplaceable
+
+
 def test_peer_traffic_during_refused_teardown_does_not_renew_deadline():
     fsm, io = linked()
     io.refuse_packet = True

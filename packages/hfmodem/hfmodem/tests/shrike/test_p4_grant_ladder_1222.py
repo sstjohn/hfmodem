@@ -181,20 +181,28 @@ def test_an_empty_turn_stays_on_the_short_raster():
     # 1488.061) and repeats that short (S2 5.610, 6.840).
     turn, _ = empty_counter(91.240)
     assert [hold(turn, 'V27').value for _ in range(2)] == [13]*2
-    assert [hold(turn, name).value for name in ('X27', 'V27', 'X27')] == [12, 11, 10]
-    offer = hold(turn, 'V27')
+    assert [hold(turn, name).value for name in ('X27', 'T27', 'X27')] == [12, 11, 10]
+    offer = hold(turn, 'T27')
     assert (offer.kind, offer.status, offer.payload) == (Kind.NORMAL, 0x40, b'')
-    for name in ['V27']*5+[None]*5+['Z27']*3:
+    for name in ['V27']*5+[None]*5:
         copy = hold(turn, name)
         assert (copy.kind, copy.status, copy.payload) == (Kind.NORMAL, 0x40, b'')
     assert turn.exhausted_hold is not None
+    # Refused, it goes back to the idle short at its counter: VE3KPG-80 12-24
+    # 06:18Z kept Z27 over 33 copies.
+    back = hold(turn, 'Z27')
+    assert (back.kind, back.value) == (Kind.SHORT, 14)
 
 
-def test_an_empty_turn_nobody_reads_goes_to_its_offer():
-    turn, _ = empty_counter(91.240)
-    keys = [hold(turn, 'V27') for _ in range(5)]
-    assert [p.value for p in keys[:3]] == [13]*3
-    assert [(p.kind, p.status, p.payload) for p in keys[3:]] == [(Kind.NORMAL, 0x41, b'')]*2
+def test_an_empty_turn_nobody_takes_stays_on_its_short():
+    # VE3KPG-80 12-20 06:04Z kept V27 under v13 and v49 from 97.490. The normal
+    # keyed behind untaken shorts drew Z27 33 times on 12-24 06:18Z.
+    turn, queue = empty_counter(91.240)
+    assert [hold(turn, 'V27').value for _ in range(12)] == [13]*12
+    # The form for queued bytes walks down as it does behind any short.
+    queue.on_host_data(b'A'*300)
+    keys = [hold(turn, 'V27') for _ in range(4)]
+    assert [(p.kind, p.value) for p in keys] == [(Kind.SHORT, v) for v in (49, 49, 53, 53)]
 
 
 def test_an_empty_long_nobody_takes_goes_back_to_the_offering_short():

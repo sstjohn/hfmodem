@@ -46,6 +46,7 @@ import numpy as np
 
 from .. import banks
 from ..coding.crc import crc16_genibus
+from ...core.vara_callsign import _LETTER_SSIDS, _ssid_code, valid_callsign as valid_callsign
 from .compression import MODE_BITS, setup_mode, validate_mode
 
 # 6-bit packed callsign: A-Z -> 1..26, 0-9 -> 27..36, 0 terminates  [spec 04 §4.2A].
@@ -60,16 +61,6 @@ def _pack_callsign6(call: str) -> bytes:
 
 
 # SSID codes 16 to 19 are spelled with letters on the air.
-_LETTER_SSIDS = "TRXL"
-
-
-def _ssid_code(ssid: str) -> int | None:
-    """The 6-bit code of an SSID: 1 to 19, ``T``/``R``/``X``/``L`` as 16 to 19."""
-    if len(ssid) == 1 and ssid in _LETTER_SSIDS:
-        return 16 + _LETTER_SSIDS.index(ssid)
-    return int(ssid) if ssid.isascii() and ssid.isdigit() and 1 <= int(ssid) <= 19 else None
-
-
 def _ssid_text(code: int) -> str:
     return _LETTER_SSIDS[code - 16] if 16 <= code <= 19 else str(code)
 
@@ -80,14 +71,6 @@ def _split_ssid(call: str) -> tuple[str, int]:
     six bits of body[5]  [spec 04 §4.2A]."""
     base, _, ssid = call.upper().partition("-")
     return base, _ssid_code(ssid) or 0
-
-
-def valid_callsign(call: str) -> bool:
-    """A call the host takes: one to eight letters and digits, and an SSID of
-    1 to 19 or T, R, X or L, following the MYCALL grammar."""
-    base, dash, ssid = call.upper().partition("-")
-    return (0 < len(base) <= 8 and base.isascii() and base.isalnum()
-            and (not dash or _ssid_code(ssid) is not None))
 
 
 _CS6_INV = {v: k for k, v in _CS6.items()}
@@ -1464,6 +1447,15 @@ SESSION_TURN_IDLE_RESPONDER_SHORT = BurstKind(
 # burst that reading was built on is the release above.
 SESSION_DISCONNECT_REQ = BurstKind(
     "session-disconnect-request", (74,), 31, 60, 125, 1)
+
+# Its 16-symbol form, 61/61 at position 2 of the short lattice. A CHAT OFF caller
+# that had handed the turn over with its 17-symbol release closed with it, 0.08 s
+# behind the callee's 11-symbol answer and ahead of its CW ident: BW2750,
+# 2026-09-25, all 16 symbols read. At BW2300
+# (2026-09-07) and BW500 (2026-07-15) a burst of the same length stands in the
+# same place, and its tones are not read.
+SESSION_DISCONNECT_REQ_SHORT = BurstKind(
+    "session-disconnect-request-short", (62,), 15, 61, 61)
 
 # The callee's close, at the same lattice position on the responder's SEED_OFF.
 # stations, 2026-09-28 (BW500): the callee held

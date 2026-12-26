@@ -6,7 +6,9 @@ from __future__ import annotations
 import os
 import shutil
 import signal
+import socket
 import subprocess
+import time
 import tomllib
 from pathlib import Path
 
@@ -118,6 +120,41 @@ def spawn_rigctld(args, **popen_kwargs):
     else:
         popen_kwargs['start_new_session'] = True
     return subprocess.Popen([rigctld_path(), *args], **popen_kwargs)
+
+
+def serve_receive_only(host, port, profile, *, claim_fd, ready_s=12):
+    """A rigctld with no PTT of its own on the configured CAT port, or None where one already serves.
+
+    It ends with this process, however that ends."""
+    from . import native
+    from .config import cat_line_argv
+
+    def serving():
+        try:
+            socket.create_connection((host, port), 1).close()
+        except OSError:
+            return False
+        return True
+    if serving() or not profile.get('cat_port'):
+        return None
+    if host not in ('127.0.0.1', 'localhost'):
+        raise OSError(f'no rigctld answers at {host}:{port}')
+    argv = [rigctld_path(), '-P', 'NONE', '-m', str(profile['model']), '-r', profile['cat_port'],
+            '-s', str(profile['baud']), '--set-conf=ptt_type=None', *cat_line_argv(profile),
+            '-T', '127.0.0.1', '-t', str(port)]
+    null = os.open(os.devnull, os.O_RDWR)
+    try:
+        child = native.spawn_native(argv, claim_fd=claim_fd, long_lived=True, device=profile['cat_port'],
+                                    streams=(null,) * 3, owned=True)
+    finally:
+        os.close(null)
+    deadline = time.monotonic() + ready_s
+    while child.alive() and time.monotonic() < deadline:
+        if serving():
+            return child
+        time.sleep(.1)
+    native._end(child)
+    raise OSError(f"rigctld did not start on {profile['cat_port']}")
 
 
 def stop_rigctld(proc, timeout):

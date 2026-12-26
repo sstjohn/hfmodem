@@ -39,7 +39,7 @@ class AcceptanceHarnessTests(unittest.TestCase):
     def test_random_fixture_is_confined_to_smoke_and_waveform_adapters(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            context = LordContext('a'*32, 'local', 60, time.monotonic()+900,
+            context = LordContext('a'*32, 'local', time.monotonic()+900,
                                   False, Presentation(), True)
             adapter = SmokeLordFactory(root/'install', root/'world').for_session(context)
             self.assertIsInstance(adapter, LordAdapter)

@@ -1,15 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Self-implementation waveform integration; no stock-peer or RF claim."""
-from hfmodem.tests.evidence import optional_path as evidence_path
 import json
 import os
 from pathlib import Path
 import sys
 
-from hfmodem.tests.evidence import require_input
+from hfmodem.tests.evidence import own_code, require_input
 
-BENCH = evidence_path('data/evidence/d984e6b7cdaac09a28fc66518c2e87d17cb0ae8e299edf2d3afc0da35e11f3ac')
+BENCH = own_code('data/evidence/d984e6b7cdaac09a28fc66518c2e87d17cb0ae8e299edf2d3afc0da35e11f3ac')
 require_input(BENCH, allow_module_level=True)
 sys.path.insert(0, str(BENCH))
 
@@ -238,20 +237,26 @@ def test_p4_loss_repeat_final_admission_refusal(monkeypatch, tmp_path):
                 assert denied["after"]["host_pending_bytes"] > 0
 
 
-def test_p4_crc_without_keyed_grant_cannot_open_receive_epoch(monkeypatch, tmp_path):
+def test_p4_y27_body_behind_our_offer_opens_the_receive_turn_and_repeats_deliver_nothing(monkeypatch, tmp_path):
+    """K4MSU 80 m, 12-12 12:52Z: the Y27 and data body at 88.458 took the turn
+    our long at 85.033 had offered. The peer here does the same, with no 0x40
+    request first, then misses our word and sends that body again."""
     from hfmodem.tests.shrike import test_b2f_loopback_ws8eoc as model
     from p4_b2f import run
     message, blob = model.offered()
     remote = model.Ws8eoc(model.cms_script(blob, message.mid, len(message.render())))
     try:
-        host, session, gate = run(monkeypatch, remote, request_grant=False, seconds=60)
+        host, session, gate = run(monkeypatch, remote, request_grant=False,
+                                  miss_turn_word=True, seconds=60)
     finally:
-        save_gate(run.last_gate, "p4-no-grant-negative", tmp_path)
-    assert not session.done and not session.inbox
+        save_gate(run.last_gate, "p4-turn-body-behind-offer", tmp_path)
     observations = gate.bench_metrics["observations"]
-    stale = [o for o in observations if o["has_frame"] and o["state"] == "IRS_ANSWER"
-             and not o["receive_active"]]
-    assert len(stale) >= 2
-    assert {o["receive_epoch"] for o in stale} == {1}
-    assert {o["acked_counter"] for o in stale} == {1}
-    assert {o["frame_counter"] for o in stale} == {1}
+    offer = max(k["sample"] for k in gate.bench_metrics["key_rows"]
+                if k["kind"] == "normal" and k["sample"] < 13 * 48000)
+    taking, repeat, following = [o for o in observations if o["has_frame"] and o["sample"] > offer][:3]
+    assert taking["responds_to"] == offer
+    assert [(o["receive_active"], o["receive_epoch"], o["state"], o["acked_counter"], o["frame_counter"])
+            for o in (taking, repeat, following)] == [
+        (True, 2, "IRS_ANSWER", None, 1), (True, 2, "IRS_ANSWER", 1, 1), (True, 2, "IRS_ANSWER", 1, 0)]
+    assert session.done and not session.failure
+    assert [item.render() for item in session.inbox] == [message.render()]

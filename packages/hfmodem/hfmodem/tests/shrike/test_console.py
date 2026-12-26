@@ -23,7 +23,8 @@ def test_a_console_nobody_reads_does_not_stop_the_process_exiting():
     interpreter abort over a writer lock a blocked console thread held."""
     proc = _python("""
         from hfmodem.shrike import onair
-        onair.CONSOLE_DRAIN_S = 0.2
+        from hfmodem.core import console
+        console.DRAIN_S = 0.2
         @onair._console_off_loop
         def session():
             for n in range(20000):

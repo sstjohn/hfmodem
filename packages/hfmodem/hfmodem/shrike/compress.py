@@ -286,6 +286,11 @@ class Decoder:
         self._pending: list[int] = []
         self.protocol = spec.Protocol.PACTOR3
 
+    @property
+    def unfinished(self) -> bool:
+        """A run is waiting for the rest of its code in the next field."""
+        return bool(self._pending)
+
     def feed(self, data: bytes, data_type: int,
              protocol: str | None = None) -> bytes:
         if protocol is not None:
@@ -333,23 +338,27 @@ def _codes(table_offset: int) -> dict[int, tuple[int, ...]]:
     return codes
 
 
-def pmc(text: str, *, field_bytes: int | None = None) -> bytes:
+class PmcCapacityError(ValueError):
+    """The coded symbols need more bits than the field holds."""
+
+
+def pmc(text: str, *, field_bytes: int | None = None, leading_idles: int = 1) -> bytes:
     """Encode an ASCII callsign line as type-6 PMC English.
 
-    Each field starts with fresh context and an IDLE symbol, as measured on
-    K4MCK's P2 announcement. Finish a partial byte with the next IDLE code;
+    Each field starts with fresh context and the requested IDLE symbols.
+    Finish a partial byte with the next IDLE code;
     `field_bytes` continues that IDLE bitstream to the field boundary. This
     intentionally encodes ASCII text only, not arbitrary binary host data.
     """
     chars = transparent(text.encode("ascii"))
     bits, context = [], 0
-    for symbol in bytes((spec.IDLE,)) + chars:
+    for symbol in bytes((spec.IDLE,)) * leading_idles + chars:
         bits.extend(_codes(context)[symbol])
         ref = REFTAB[symbol]
         context = ref + ENGLISH_BIAS if ref else 0
     size = (len(bits)+7)//8 if field_bytes is None else field_bytes
     if size*8 < len(bits):
-        raise ValueError("PMC text exceeds field capacity")
+        raise PmcCapacityError("PMC text exceeds field capacity")
     while len(bits) < size*8:
         bits.extend(_codes(context)[spec.IDLE])
         context = 0

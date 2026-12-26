@@ -14,7 +14,7 @@ from hfmodem.tests.shrike.test_tx_gear_hold import control, sender
 from hfmodem.tests.shrike.test_p3_ve3kpg_proposal_0924 import PROPOSAL, SID, proposal_leg
 from hfmodem.winlink.lzhuf import decompress
 from hfmodem.winlink.message import Message
-from hfmodem.winlink.session import B2FSession, _Outbound
+from hfmodem.winlink.session import B2FSession, Packed, _Outbound
 
 FIXTURE = Path(__file__).with_name('fixtures') / 'cs4-credit-1003'
 
@@ -275,7 +275,9 @@ def test_recorded_complete_b2f_and_exact_subject_deletion(arm, decoded):
     original = arm['_original']
     rendered = Message.parse(original).render()
     generated = bytearray()
-    B2FSession._send_body(None, _Outbound(Message.parse(original)), 0, generated)
+    message = Message.parse(original)
+    recorded = Packed(message.mid, message.subject, blocks(expected)[1], len(rendered), ())
+    B2FSession('W9SSJ')._send_body(_Outbound(recorded), 0, generated)
     assert generated == expected
     wire = b''.join(decoded[k] for k in arm['locally_settled'])
     assert wire == compress.transparent(expected)

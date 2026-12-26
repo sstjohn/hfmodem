@@ -29,7 +29,7 @@ _TOOLS = str(corpora.TOOLS)
 
 @pytest.fixture
 def rig(monkeypatch):
-    monkeypatch.setattr(bridge, "LineKeyer", FakeLineKeyer)
+    monkeypatch.setattr("hfmodem.core.ptt.LineKeyer", FakeLineKeyer)
 
     def no_cat(*args, **kwargs):
         raise AssertionError("PTT reached CAT")
@@ -61,12 +61,13 @@ import signal, sys, time
 from pathlib import Path
 sys.path.insert(0, {tools!r})
 import rig_client as vrb
+from hfmodem.core import ptt
 from hfmodem.tests.kestrel.fake_line_keyer import FakeLineKeyer
 
-def fake_line(device, log):
+def fake_line(device, log, *args, **kwargs):
     return FakeLineKeyer(device, log, delay={delay!r}, events=Path(sys.argv[1]))
 
-vrb.LineKeyer = fake_line
+ptt.LineKeyer = fake_line
 rig = vrb.Rig(None, armed=True, log=lambda m: print(m, flush=True),
               line_ptt=True, ptt_device="/dev/fake")
 def no_cat(*args, **kwargs):
@@ -273,7 +274,7 @@ def test_disarmed_rigs_never_reach_the_wire(monkeypatch):
     def forbidden(*args, **kwargs):
         raise AssertionError("disarmed rig touched a device or CAT")
 
-    monkeypatch.setattr(bridge, "LineKeyer", forbidden)
+    monkeypatch.setattr("hfmodem.core.ptt.LineKeyer", forbidden)
     monkeypatch.setattr(bridge.Rig, "_cmd", forbidden)
     r = bridge.Rig(None, armed=False, log=lambda m: None)
     try:

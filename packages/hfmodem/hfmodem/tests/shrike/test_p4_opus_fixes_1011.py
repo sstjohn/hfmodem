@@ -13,7 +13,7 @@ from hfmodem.tests.shrike.test_p4turn import word
 
 @pytest.mark.parametrize('breakin', ['body', 'y27'])
 @pytest.mark.parametrize('eligibility', ['empty', 'gated', 'disabled', 'eligible'])
-def test_f1_unassociated_empty_body_preserves_long_answer(breakin, eligibility):
+def test_f1_unassociated_empty_body_gets_v27_in_its_own_slot(breakin, eligibility):
     m, a = setup(breakin=breakin)
     m.observe(packet(), now=AT+158400)
     m.decide(KEY-m.lead)
@@ -21,22 +21,21 @@ def test_f1_unassociated_empty_body_preserves_long_answer(breakin, eligibility):
     if eligibility != 'empty': a.on_host_data(b'TEST\r')
     m.allow_breakin = eligibility != 'gated'
     m.sends_data = eligibility != 'disabled'
-    epoch = m._receive_epoch
-    # Accepted unassociated checked BODY, through the physical registry.
+    # K4MSU 2026-12-17 14:29Z: V27 at 98.731 s answers the body at 97.806 s.
+    at = KEY+60000
     rx = P4Receiver(FS, admitted=True)
-    rx.clock = Clock(Expect.PACKET, KEY+60000, .330, 3.75, -.19)
-    head = rx.register(word('Y27', KEY+60000, extent=.245).observation)
-    m.observe(head, now=KEY+60000+12000)
-    r = rx.register(packet(KEY+60000, Kind.BODY, 0x40).observation)
+    rx.clock = Clock(Expect.PACKET, at, .330, 3.75, -.19)
+    head = rx.register(word('Y27', at, extent=.245).observation)
+    m.observe(head, now=at+12000)
+    r = rx.register(packet(at, Kind.BODY, 0x40).observation)
     assert r.outcome == Registered.ENRICHED and r.responds_to is None
-    m.observe(r, now=KEY+60000+38640)
-    p = m.decide(KEY+60000+44160-m.lead)
-    assert p.kind == Kind.WORD
-    assert (p.word, p.state, p.stream_sample) == (
-        ('Y27', State.IRS_BREAKIN, KEY+CYCLE) if eligibility == 'eligible'
-        else ('X27', State.IRS_ANSWER, KEY+CYCLE))
+    m.observe(r, now=at+38640)
+    due = at+round(m.t[Kind.BODY]*FS)
+    p = m.decide(due-m.lead)
+    assert (p.kind, p.word, p.state, p.stream_sample) == (Kind.WORD, 'V27', State.IRS_ANSWER, due)
     m.keyed()
-    m.observe(word('V27', KEY+CYCLE+44880, extent=.245), now=KEY+CYCLE+58000)
+    epoch = m._receive_epoch
+    m.observe(word('V27', due+44880, responds_to=None, extent=.245), now=due+58000)
     assert not m.outbox.inflight and a.tx_acked_bytes == 0
     assert m._receive_epoch == epoch and m.state != State.ISS_HOLD
     assert not any(e['event'] == 'turn' for e in m.link_events)

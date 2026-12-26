@@ -315,6 +315,73 @@ def holder(descriptor, *, cleanup=False, attempts=3):
             time.sleep(0.01)
 
 
+def current_holder(known=None):
+    """Who has the rig: the published holder while its process lives, else None.
+
+    Nothing is locked, so asking never turns away a session that is claiming the
+    rig. ``known`` is an earlier answer; a holder still the same is not looked up again.
+    """
+    try:
+        return find_holder(known)
+    except (ClaimError, subprocess.TimeoutExpired):
+        return None
+
+
+def published():
+    """The claim's holder line, or None when it was let go. A holder that died leaves its line behind."""
+    try:
+        if os.name == "nt":
+            data = winclaim.read_record(claim_path()) if claim_path().exists() else b""
+        else:
+            data = claim_path().read_bytes()[:_LINE_LIMIT]
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise ClaimError(f"holder unknown: {exc}") from None
+    return _parse_line(data) if data else None
+
+
+def find_holder(known=None):
+    """`current_holder`, but raising when who has the rig cannot be told."""
+    found = published()
+    if found is None or _exited(found.pid):
+        return None
+    try:
+        if found == known or found.pid == os.getpid() or process_matches(found.pid, found.started):
+            return found
+    except ClaimError:
+        if not _exited(found.pid):
+            raise
+    return None
+
+
+def _refusal_path(pid):
+    return state_dir() / f"stopped.{pid}"
+
+
+def refuse(pid, started):
+    """Turn away this process's next acquisition: a STOP came while the rig was on its way to it."""
+    path = _refusal_path(pid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    draft = path.with_name(f"{path.name}.new")
+    draft.write_text(started, encoding="utf-8")
+    os.replace(draft, path)
+
+
+def pardon(pid):
+    _refusal_path(pid).unlink(missing_ok=True)
+
+
+def _check_refused(pid):
+    try:
+        started = _refusal_path(pid).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return
+    pardon(pid)
+    if process_started(pid) == started:
+        raise ClaimError("STOP came while the radio was being handed over; nothing claimed")
+
+
 def _identity(fd, nonce=None):
     info = os.fstat(fd)
     return dict(start=process_started(os.getpid()), fd=fd, dev=info.st_dev,
@@ -570,6 +637,16 @@ def _shared(fd=None, *, deadline=None):
         raise
 
 
+def cleanup_share():
+    """A share of the cleanup mutex: no cleanup starts until `close_share`. Raises ClaimBusy during one."""
+    return _shared()
+
+
+def close_share(fd):
+    _event("admission_closed", fd, 0)
+    _close(fd)
+
+
 def mutex(fd=None, *, timeout=ADMISSION_TIMEOUT, pid=None, **discovery):
     if os.name == "nt":
         return winclaim.mutex(fd, timeout=timeout, pid=pid, **discovery)
@@ -822,7 +899,8 @@ class DeviceVerdict:
 
 
 def serial_port(value):
-    return value if value is not None and str(value).strip() else None
+    """The port `value` names, or None: nothing, or a keying device that is no port."""
+    return value if value is not None and str(value).strip() not in ("", "cat", "vox") else None
 
 
 def serial_nodes(path, *, platform=None):
@@ -992,6 +1070,8 @@ def acquire(kind, operation, *, prove_line=False, cleanup=None, devices=None,
         coexist.checkpoint("after_claim_flock")
         if publish:
             _publish(claim_fd, kind=kind, operation=operation, pid=pid)
+            # After the holder line: a STOP that wrote its refusal too late for this reads that line.
+            _check_refused(os.getpid() if pid is None else pid)
         check_devices(devices, **device_options)
         coexist.checkpoint("after_device_check")
         if prove_line:
@@ -1090,6 +1170,7 @@ def build_parser():
     verbs = parser.add_subparsers(dest="verb", required=True)
     paths = verbs.add_parser("path")
     paths.add_argument("--mutex", action="store_true")
+    paths.add_argument("--both", action="store_true")
     verbs.add_parser("bootstrap")
     spawn = verbs.add_parser("spawn", aliases=["claim_spawn"])
     spawn.add_argument("--fd", type=int, default=9)
@@ -1132,7 +1213,10 @@ def main(argv=None):
             return shell_spawn(args)
         if args.verb in ("path", "bootstrap"):
             paths = bootstrap()
-            print(paths[1] if args.verb == "path" and args.mutex else paths[0])
+            if args.verb == "path" and args.both:
+                print(*paths, sep="\n")
+            else:
+                print(paths[1] if args.verb == "path" and args.mutex else paths[0])
             return 0
         if args.verb == "mutex":
             mutex(args.fd, timeout=args.timeout, pid=os.getppid())

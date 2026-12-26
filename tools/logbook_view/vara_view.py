@@ -311,7 +311,8 @@ def source_fingerprint():
     # happened to import before a lazy decoder branch ran.
     files = list((TREE / 'packages/hfmodem/hfmodem/kestrel').rglob('*.py'))
     files += list((TREE / 'packages/hfmodem/hfmodem/besra').rglob('*.py'))
-    files += [HERE / 'ardop_view.py',TREE / 'tools/rehear/besra.py',TREE / 'packages/hfmodem/hfmodem/station/sessionlog.py']
+    files += [HERE / 'ardop_view.py', HERE / 'burst_view.py', HERE / 'capture_senders.py',
+              TREE / 'tools/rehear/besra.py', TREE / 'packages/hfmodem/hfmodem/station/sessionlog.py']
     files += list((TREE / 'packages/hfmodem/hfmodem/core').glob('*.py'))
     files += list((TREE / 'packages/hfmodem/hfmodem/shrike').glob('*.py'))
     files += [Path(__file__), HERE / 'audio.py', HERE / 'vara_timing.py', HERE / 'vara_signal.py', HERE / 'vara_packets.py', HERE / 'vara_classify.py', HERE / 'vara_live.py', HERE / 'pactor_view.py', HERE / 'pactor_timing.py', HERE / 'tx_timing.py', TREE / 'tools/consolelib/armsource.py']
@@ -457,6 +458,18 @@ def build(book, entry, out_root, recording=None, bw=None):
         options['context_complete'] = selection.complete
         options['local_role'] = selection.local_role
         options['unavailable'] = [s.get('url') for s in unavailable_sources]
+    primary = replay_fn
+    index = path.parent.parent / 'recording.json'
+    if protocol == 'ardop' and selected['kind'] == 'rig rx' and index.is_file():
+        from capture_senders import submitted_audio
+        from hfhost.recordings import stored
+        capture = json.loads(index.read_text())
+        lane = capture.get('lanes', {}).get('submitted-tx', {})
+        parts = [stored(index.parent / row['source']) for row in lane.get('expected', [])]
+        if parts and all(p.is_file() for p in parts):
+            options['submitted_tx_sha256'] = [sha(p) for p in parts]
+            options['capture_sha256'] = sha(index)
+            primary = partial(replay_fn, submitted_audio=partial(submitted_audio, path, capture))
     key = hashlib.sha256(json.dumps([source_hash, digest, options], sort_keys=True).encode()).hexdigest()[:20]
     arm = entry['id']
     if Path(arm).name != arm or arm in ('.', '..'):
@@ -474,7 +487,7 @@ def build(book, entry, out_root, recording=None, bw=None):
         x, source_rate = load_audio(path)
         tx, timing_note = timing_fn(transcript_text, path, selected['kind'], len(x)/FS)
         participating = 'connect' in (entry.get('reached') or [])
-        events = replay_fn(x, bandwidth, options['calls'], out, tx=tx, decode_tx=True)
+        events = primary(x, bandwidth, options['calls'], out, tx=tx, decode_tx=True)
     else:
         if not selected_bounds or not ref:
             raise ValueError('Selected audio bounds are unavailable')
@@ -502,8 +515,8 @@ def build(book, entry, out_root, recording=None, bw=None):
                                                             for name,r in rec['lanes'].items()}})
             kwargs = dict(tx=local_tx, decode_tx=True, selection=payload)
             with tempfile.TemporaryDirectory(dir=out, prefix='.span-') as scratch:
-                found = replay_fn(part, chosen.state.get('bandwidth_hz', bandwidth),
-                                  options['calls'] if chosen.complete else [], Path(scratch), **kwargs)
+                found = primary(part, chosen.state.get('bandwidth_hz', bandwidth),
+                                options['calls'] if chosen.complete else [], Path(scratch), **kwargs)
                 for e in found:
                     e['t0'] += offset
                     e['t1'] += offset
@@ -537,7 +550,7 @@ def build(book, entry, out_root, recording=None, bw=None):
         sources[0]['context'] = dict(state='complete' if selection.complete else 'incomplete', reason=selection.reason)
     sources.extend(unavailable_sources)
     audio_sources = [('rx', x, 0)]
-    source_events = {'rx': list(events)}
+    source_events = {'rx': [e for e in events if e.get('acquisition', {}).get('lane') != 'submitted-tx']}
     for number, (item, candidate, candidate_hash) in enumerate(other_paths):
         source_id = f'source{number}'
         secondary = sessionlog.select(rec, candidate) if rec else None
@@ -733,7 +746,7 @@ def build(book, entry, out_root, recording=None, bw=None):
                            timing_note,
                            'A connected QSO has two participants. Its recovered local transmit schedule identifies local and peer frames; recording prelude and unaligned observations remain outside that assignment.',
                            'PTT, scanner and classifier evidence is grouped under physical packets; individual decoded frames within an over remain selectable.',
-                           'No inferred ACK/retry relationships; replay findings do not replace the original QSO verdict.']}
+                           'No inferred ACK/retry relationships.']}
     if rec:
         manifest['selection'] = ident
         manifest['context'] = dict(state='complete' if selection.complete else 'incomplete', reason=selection.reason)

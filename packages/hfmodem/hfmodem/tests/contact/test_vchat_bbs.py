@@ -40,17 +40,18 @@ def test_single_row_public_example_and_crlf_screenshot_shape():
     assert len(v.bbs_files(LIST.replace('\n', '\r\n'))) == 2
 
 
-@pytest.mark.parametrize('text', ['<BL:>', '<BL:bad>', '<BL:x|2026-01-01|-1>',
-                                 '<BL:x|today|1>', '<BL:x|2026-01-01|1|extra>',
-                                 '<BL:x\x1b|2026-01-01|1>', '<BL:' + 'a' * 65536 + '>'],
+@pytest.mark.parametrize('text, refusal', [
+    ('<BL:>', 'empty or too long'), *((text, 'not understood') for text in (
+        '<BL:bad>', '<BL:x|2026-01-01|-1>', '<BL:x|today|1>', '<BL:x|2026-01-01|1|extra>', '<BL:x\x1b|2026-01-01|1>')),
+    ('<BL:' + 'a' * 65536 + '>', 'over 64 KiB')],
                          ids=['empty', 'short-row', 'negative-size', 'date', 'extra-field', 'control', 'oversize'])
-def test_unknown_or_excessive_directory_preserves_raw_but_does_not_fabricate_entries(text):
+def test_unknown_or_excessive_directory_preserves_raw_but_does_not_fabricate_entries(text, refusal):
     desk = linked()
     desk.session.command('/bbs list')
     desk.receive(text)
     assert desk.session.steps is None
     assert desk.kinds('bbs_directory')[-1]['text'] == text
-    assert any('raw reply retained' in line for line in desk.said)
+    assert f'BBS directory {"" if refusal == "not understood" else "is "}{refusal}; the session log has it' in ' '.join(desk.said)
     assert desk.texts == ['5 <BLR>']
 
 
@@ -83,7 +84,7 @@ def test_stop_cancels_wait_but_does_not_claim_request_unsent():
     desk.session.command('/bbs list')
     desk.session.command('/stop')
     assert desk.session.steps is None and not desk.session._bbs_waiting
-    assert 'may still be delivered' in desk.said[-1]
+    assert 'the request may still go out' in desk.said[-1]
     desk.receive(LIST)
     assert not desk.kinds('bbs_directory')
     assert desk.host.client.connected
@@ -129,11 +130,11 @@ def test_explicit_tag_warns_and_lists_on_calling_frequency():
     desk.flow.dial = desk.session.calling_hz
     desk.session.command('/tag BLR')
     assert desk.texts == ['5 <BLR>']
-    assert any('Warning:' in line and 'QSY off' in line for line in desk.said)
+    assert 'Warning: still on the calling frequency' in desk.said
 
 
 def test_directory_row_limit_and_tag_argument_validation():
-    with pytest.raises(ValueError, match='oversized'):
+    with pytest.raises(ValueError, match='too long'):
         v.bbs_files('<BL:' + '\n'.join(['x.txt|2026-01-01|1'] * 501) + '>')
     desk = linked()
     desk.session.command('/tag BLR unexpected')
@@ -275,8 +276,7 @@ def test_named_offer_on_calling_frequency_during_opening_warns_and_queues():
     desk.session.command('/bbs offer weather.txt')
     assert desk.texts == ['16 <BG:weather.txt>']
     assert desk.session.files.waiting
-    assert any('Warning:' in line and 'calling frequency' in line and 'settled' in line
-               for line in desk.said)
+    assert 'Warning: still on the calling frequency; another exchange is under way' in desk.said
 
 
 

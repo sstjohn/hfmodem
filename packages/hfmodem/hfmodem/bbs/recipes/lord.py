@@ -14,7 +14,6 @@ import stat
 
 from ..games.lord import NODE, PROFILE
 from ..install import InstallError, PinnedInput, Recipe, digest, run_offline, safe_extract
-from . import lord_hook
 from .lord_inputs import TARBALLS, tarballs
 from .zork import observe_toolchain as observe_compiler
 
@@ -150,7 +149,6 @@ def build(output: Path, inputs: dict[str,Path], *, node=None, node_version=None,
     if digest(source/'package-lock.json')!=LOCK_SHA256:
         raise InstallError('LORD npm lock drift')
     lock = json.loads((source/'package-lock.json').read_text())['packages']
-    lord_hook.apply(source)
     cache = output.parent/'npm-cache'
     log = []
     def npm(*args):
@@ -192,7 +190,6 @@ def build(output: Path, inputs: dict[str,Path], *, node=None, node_version=None,
             path.unlink()
     shutil.move(str(source),output/'tree')
     shutil.copyfile(output/'tree/LICENSE',output/'LICENSE')
-    (output/'HF-LORD-HOOK.py').write_bytes(Path(lord_hook.__file__).read_bytes())
     (output/'build.log').write_text('\n'.join(log))
     write_tree(output)
     verify_tree(output)
@@ -216,9 +213,8 @@ def smoke(output: Path,state: Path, *, node=NODE) -> None:
 
 
 def recipe(*, node=None, node_version=None) -> Recipe:
-    identity = digest(Path(lord_hook.__file__))
-    definition = Recipe('lord','1',PROFILE,INPUTS,('lord-tree.json','LICENSE','build.log','HF-LORD-HOOK.py'),
-        build,smoke,validated=False,dependency_identity='npm-lock='+LOCK_SHA256+';hook='+identity,
+    definition = Recipe('lord','2',PROFILE,INPUTS,('lord-tree.json','LICENSE','build.log'),
+        build,smoke,validated=False,dependency_identity='npm-lock='+LOCK_SHA256,
         toolchain=toolchain)
     if node is None and node_version is None:
         # Retain construction of the existing Mac recipe without probing tools.

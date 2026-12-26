@@ -145,6 +145,32 @@ def _matched(z, taps):
     return _convolve(z, taps) / np.dot(taps, taps)
 
 
+def splice_baseband(head, audio, fs, offset):
+    """`head` continued by a conversion of later `audio`, the first sample of
+    which is `head[offset]`: the joined baseband and where the two meet, or None
+    where they are not one recording. The overlap keeps both conversions' edges
+    out of it and turns the second onto the first's carrier phase."""
+    tail = audio_to_baseband(audio, fs)
+    lo, hi = SAMPLE_RATE//20, SAMPLE_RATE//10
+    a, b = head[offset+lo:offset+hi], tail[lo:hi]
+    if len(a) != hi-lo or len(b) != len(a):
+        return None
+    phase = np.vdot(b, a)
+    norm = np.linalg.norm(a)*np.linalg.norm(b)
+    if abs(phase) < .999*max(norm, 1e-30):
+        return None
+    join = offset+hi
+    return np.concatenate((head[:join], tail[hi:]*(phase/abs(phase)))), join
+
+
+def continue_matched(z, cfo_hz, matched, join):
+    """The matched filter of `z` at `cfo_hz`, given it for a z that ran the same
+    up to `join`. The first outputs there depend on samples before it."""
+    begin = join-(len(RRC_TAPS)-1)
+    rotated = z[begin:]*np.exp(-2j*np.pi*cfo_hz*np.arange(begin, len(z))/SAMPLE_RATE)
+    return np.concatenate((matched[:join], matched_filter(rotated)[join-begin:]))
+
+
 _OFFSET_BLOCK = 32
 
 

@@ -1,0 +1,26 @@
+{
+  "source": "onair-20261224T053713454688Z-e8ccbb82-ee25-4f5f-b7da-769f1ffbd6b3/stream-l7278-20261224T0537Z-s00000000000000000000.flac",
+  "source_rate": 48000,
+  "source_first_sample": 2779,
+  "true_start_s": 0.057895833333333334,
+  "true_end_s": 7.557895833333333,
+  "output_rate": 12000,
+  "resample": [
+    1,
+    4
+  ],
+  "sha256": "d8be4af241cb8c6bb5967024f218c0d532b4e6ba5605d4fd775d16e0e9ecdbc2",
+  "slots": {
+    "fsk_entry_3": [
+      1
+    ],
+    "cs1": [
+      2
+    ],
+    "entry_7": [
+      3,
+      4,
+      5
+    ]
+  }
+}

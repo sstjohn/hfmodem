@@ -9,7 +9,7 @@ from hfmodem.shrike.p4observation import Kind, Registered, RegisteredObservation
 from hfmodem.shrike.p4turn import State
 from hfmodem.tests.shrike import test_p4_fq_close_1215 as fq
 from hfmodem.tests.shrike import test_p4_k4msu_0528_1216 as flight
-from hfmodem.tests.shrike.test_p4turn import machine
+from hfmodem.tests.shrike.test_p4turn import machine, word
 
 
 @pytest.mark.parametrize('managed', [False, True])
@@ -57,11 +57,9 @@ def test_recorded_empty_counter_grant_keeps_the_closing_decision(closing, timing
     assert queue.tx_acked_bytes == queue._buffer_raw == 0
     assert not turn.outbox.inflight and not turn._bytes_waiting()
     if closing:
-        # Rows 47–51 / rule 8: this tree's granted close uses 0x20 then
-        # v37, as its other close paths do; no stock tape supports 0x20
-        # instead of row 50's v29 after a grant.
-        assert (proposal.kind, proposal.status, proposal.payload, proposal.state) == (
-            Kind.BODY, 0x20, b'', State.ISS_CLOSE)
+        # Row 50 / rule 8: v29 behind the grant, then v37 (S2 120.230).
+        assert (proposal.kind, proposal.value, proposal.header, proposal.state) == (
+            Kind.SHORT, 29, 'A', State.ISS_CLOSE)
     else:
         assert (proposal.kind, proposal.value, proposal.header, proposal.state) == (
             Kind.SHORT, 13, 'A', State.ISS_LADDER)
@@ -128,3 +126,41 @@ def test_closing_counter_grant_preserves_outstanding_source(pending):
     assert turn.close_context is None and queue.tx_acked_bytes == 0
     assert queue._buffer_raw == len(source)
     assert bytes(queue._outbuf) + (turn.outbox.inflight or b'') == source
+
+
+def test_a_held_grant_repeats_v29_until_x27_takes_it():
+    """VE3KPG-80 12-20 05:33Z held V27 from its grant through 243.0-258.9."""
+    turn, _ = machine(data='long', breakin='stock', answer_offset=.925, app_done=True)
+    turn._body(0, 0x40, State.IRS_BREAKIN)
+    turn.keyed()
+    fs = turn.fs
+
+    def answered(name):
+        onset = turn.last.stream_sample + round(.925 * fs)
+        turn.observe(word(name, onset, extent=.245, responds_to=turn.last.stream_sample),
+                     now=onset + round(.25 * fs))
+        due = turn.last.stream_sample + round(1.25 * fs)
+        if turn.decide(due - turn.lead) is None:
+            turn.silence(due - turn.lead)
+        return turn.keyed()
+
+    keys = [answered(name) for name in ('V27', 'V27', 'V27', 'X27')]
+    assert [(p.kind, p.value) for p in keys] == [(Kind.SHORT, v) for v in (29, 29, 29, 37)]
+    assert [p.header for p in keys[:3]] == ['A', 'B', 'B']
+    onset = turn.last.stream_sample + round(.925 * fs)
+    turn.observe(word('V27', onset, extent=.245, responds_to=turn.last.stream_sample),
+                 now=onset + round(.25 * fs))
+    assert turn.state == State.DOWN and turn.reason == 'close acknowledged'
+
+
+def test_an_operator_close_opened_by_v29_starts_its_silence_count():
+    turn, _ = machine(data='long', breakin='stock', answer_offset=.925, app_done=True)
+    turn._body(0, 0x40, State.IRS_BREAKIN)
+    turn.keyed()
+    turn.operator_close_requested = 0
+    onset = round(.925 * turn.fs)
+    turn.observe(word('V27', onset, extent=.245, responds_to=0), now=onset + round(.25 * turn.fs))
+    turn.decide(round(1.25 * turn.fs) - turn.lead)
+    opened = turn.keyed()
+    assert (opened.kind, opened.value) == (Kind.SHORT, 29)
+    assert turn.operator_close_keyed == opened.stream_sample

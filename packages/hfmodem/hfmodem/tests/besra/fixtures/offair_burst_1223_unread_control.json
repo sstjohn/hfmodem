@@ -1,0 +1,9 @@
+{
+ "source": "onair-1223-1506",
+ "source_sha256": "1398f76097d1688776e0a95163e6d0d81d3a892874af79fefa317fd8a658226e",
+ "first_sample_s": 32.0,
+ "sample_rate": 12000,
+ "bandwidth": 500,
+ "stream": "022C282A-99F6-7E0E-1AB5-B0D974FA59D0",
+ "contents": "decimated from 48 kHz. From 0.24 s a format 23 answer with data joined to it, which fades out. From 17.05 s a format 20 word and a format 18 control word that ends at 21.52 s, neither of which can be read. After that only noise"
+}

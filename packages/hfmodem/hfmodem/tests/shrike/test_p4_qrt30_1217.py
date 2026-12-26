@@ -60,6 +60,7 @@ def peer_word(turn, name, target):
     return at
 
 
+@pytest.mark.posix_only('terminal modes and process signals')
 @pytest.mark.parametrize('role', ['irs', 'iss'])
 @pytest.mark.parametrize('trigger', ['signal', 'key'])
 def test_recorded_flight_operator_close_keys_body_x_v37_v_and_ends(role, trigger):
@@ -81,7 +82,7 @@ def test_recorded_flight_operator_close_keys_body_x_v37_v_and_ends(role, trigger
             qrt.service(turn=turn)
             close = turn.decide(turn._next.stream_sample-turn.lead)
             assert (close.kind, close.status, close.payload, close.state) == (
-                Kind.BODY, 0x20, b'', State.ISS_CLOSE)
+                Kind.BODY, 0x20 | (role == 'iss'), b'', State.ISS_CLOSE)
             assert queue.tx_acked_bytes == 0
             assert turn.close_context.queued == SOURCE
             turn.keyed()
@@ -111,7 +112,7 @@ def test_recorded_boundary_no_x_cannot_skip_to_v37_and_deadline_is_finite(role, 
     turn.keyed()
     turn.silence(close.stream_sample+n(1.1))
     repeat = turn.decide(close.stream_sample+n(1.25)-turn.lead)
-    assert repeat.kind == Kind.BODY and repeat.status == 0x20
+    assert repeat.kind == Kind.BODY and repeat.status == 0x20 | (role == 'iss')
     tx.live.pos = qrt.sample+n(qrt.protocol_s)+1
     with pytest.raises(QrtStop):
         qrt.check()
@@ -187,7 +188,7 @@ def test_driver_replays_recorded_flight_then_stock_close_peer(role, confirmed, t
         replay = flights.replay('qrt30', queue=(), p4_breakin='stock',
             p4_answer_offset=.925, p4_long_answer_offset=3.425, tx_timing_plan=plan)
     keys = [e for e in replay.link_events if e['event'] == 'Keyed']
-    assert keys and keys[0]['kind'] == Kind.BODY and keys[0]['status'] == 0x20
+    assert keys and keys[0]['kind'] == Kind.BODY and keys[0]['status'] == 0x20 | (role == 'iss')
     assert keys[0]['at'] == (tape.LONG+n(7.175) if role == 'irs'
                             else entry['audio_start']+n(1.25))
     if confirmed:

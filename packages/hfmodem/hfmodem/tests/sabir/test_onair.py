@@ -26,7 +26,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from hfmodem.core import audio, band, busy, claim, cwid, posix, regulatory
+from hfmodem.core import audio, band, busy, claim, config, cwid, posix, regulatory
 from hfmodem.core.ptt import PttError, arming_refusal
 from hfmodem.sabir import onair, radio
 
@@ -55,6 +55,7 @@ EMISSION = onair.presence_burst("W9SSJ").emission(DIAL)
 
 class RecordingKeyer:
     """What `LineKeyer` is to `radio.Rig`, minus the ioctl."""
+    settled = False
 
     def __init__(self, *, confirms: bool = True) -> None:
         self.confirms = confirms
@@ -117,11 +118,11 @@ def radio_answers(monkeypatch, tmp_path):
                         lambda *_a, **_k: onair.Sense("clear", -3.0))
     keyers: list[RecordingKeyer] = []
 
-    def keyer(device, log, alarm=None):
+    def keyer(device, log, alarm=None, **kwargs):
         k = RecordingKeyer()
         keyers.append(k)
         return k
-    monkeypatch.setattr(radio, "LineKeyer", keyer)
+    monkeypatch.setattr("hfmodem.core.ptt.LineKeyer", keyer)
     monkeypatch.setattr(radio, "play_drained", lambda audio, fs, device, **kw: None)
     monkeypatch.setattr(audio, "warm_output", lambda device, **kw: None)
     return keyers
@@ -410,7 +411,7 @@ def test_a_rig_that_has_read_back_no_dial_will_not_key():
     has not verified is exactly the one the whole dial gate exists to refuse."""
     r = rig()
     r.dial_hz = None
-    with pytest.raises(regulatory.NotPermitted, match="not verified"):
+    with pytest.raises(regulatory.NotPermitted, match="not been read back"):
         r.key(EMISSION)
     assert not r._keyer.events
 
@@ -458,6 +459,15 @@ def test_the_flags_win_over_the_station_file(radio_answers, station):
     station("technician")
     assert onair.main(cli()) == 0
     assert "key" in radio_answers[0].events
+
+
+def test_a_class_given_by_flag_is_the_one_applied_and_nothing_says_otherwise(radio_answers, station, capsys):
+    path = station("technician")
+    path.write_text(path.read_text().replace('licence    = "technician"', ''))
+    config.warn_unlimited.cache_clear()
+    assert onair.main(without(cli(), "--regulatory", "--licence") + ["--licence", "technician"]) == 2
+    said = capsys.readouterr()
+    assert "licence=technician" in said.out and "no emission limits" not in said.out + said.err
 
 
 def test_a_flag_profile_takes_its_licence_from_the_station_file(radio_answers, station, capsys):
@@ -649,6 +659,16 @@ def test_a_receiver_that_drops_out_mid_window_reads_intermittent(monkeypatch):
     # sees, and this is what tells him the rig is being keyed by something else.
     assert "RECEIVER INTERMITTENT" in said[0]
     assert float(said[0].split(" dB")[0].split()[-1]) >= busy.MUTE_DROP_DB
+
+
+@pytest.mark.parametrize("mute,dropout", [(1.0, False), (0.0003, True)])
+def test_a_strong_signal_neither_makes_nor_hides_a_dropout(monkeypatch, mute, dropout):
+    audio = _noise() * 0.03 / _noise().std()
+    second = int(onair.FS)
+    audio[2 * second:4 * second] *= 10
+    audio[-2 * second:] *= mute
+    _receiver(monkeypatch, audio)
+    assert (onair.listen(8.0, None, log=lambda *_: None).verdict == "intermittent") is dropout
 
 
 @pytest.fixture(autouse=True)

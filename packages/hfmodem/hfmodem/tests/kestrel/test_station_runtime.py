@@ -43,7 +43,7 @@ def station(*, refuse=False):
     sent = []
     st = SimpleNamespace(audio=SimpleNamespace(samples=0),
         rig=SimpleNamespace(dial=lambda: 7100000),
-        cfg=SimpleNamespace(declared_power_w=10, rig=SimpleNamespace(power_w=10, ptt=SimpleNamespace(settle_s=0))))
+        cfg=SimpleNamespace(declared_power_w=10, station=SimpleNamespace(mycall='W9SSJ'), rig=SimpleNamespace(power_w=10, ptt=SimpleNamespace(settle_s=0))))
     def submit(req):
         if refuse:
             raise Refused('test refusal')
@@ -474,6 +474,7 @@ def test_a_full_receive_queue_resumes_at_the_newest_audio_and_credits_the_rest()
         newest = st.audio.samples
         transport.next_rx_burst(.01, hs=hs)
         assert missed == [newest - TICK] and len(heard) == 1
+        assert link.lost_audio == newest - TICK
         _ticks(st, link, 1)
         transport.next_rx_burst(.01, hs=hs)
         assert heard[1:] == [(newest, TICK, 0)]
@@ -482,6 +483,20 @@ def test_a_full_receive_queue_resumes_at_the_newest_audio_and_credits_the_rest()
             'receive continues']
         transport.tx(np.zeros(TICK, np.float32))
         assert transport.tx_went_out() and len(sent) == 1
+    finally:
+        link.stop()
+
+
+def test_an_overflow_before_the_first_read_loses_only_what_passed_since_attaching():
+    st, _ = station()
+    link = KestrelLink(st)
+    transport = link.runtime.transport
+    st.audio.samples = 3600 * 48000
+    try:
+        hs, heard, missed = _reader(link)
+        _ticks(st, link, 140)
+        transport.next_rx_burst(.01, hs=hs)
+        assert missed == [140 * TICK] and link.lost_audio == 140 * TICK
     finally:
         link.stop()
 

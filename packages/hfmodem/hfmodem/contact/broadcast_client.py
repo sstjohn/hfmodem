@@ -30,7 +30,7 @@ class BroadcastClient:
                  f'{self.selected / 1000:.3f} kHz USB dial')
         phase = self.phase or ('pending; waiting for a clear channel' if self.waiting is not None else None)
         self.session.say(f'Broadcast: {phase or self.result or "idle"}; {place}; '
-                         f'{self.possibly_outstanding} possibly outstanding; remote reception is unconfirmed')
+                         f'{self.possibly_outstanding} may still go out')
 
     def reconnected(self):
         if self.possibly_outstanding:
@@ -46,7 +46,7 @@ class BroadcastClient:
         if self._retune_command != command:
             self._retune_command = command
             self.session.say(f'{self.possibly_outstanding} frames written to the host may still key '
-                             'on the new frequency. Proceed? /all yes acknowledges and proceeds; '
+                             'on the new frequency. Proceed? /all yes moves, '
                              '/all no stays here')
         return False
 
@@ -69,7 +69,7 @@ class BroadcastClient:
                 (c.pending, 'the host has a connection pending'),
                 (c.ptt, 'the host reports PTT on'),
                 (s.contact is not None, 'a contact is still open'),
-                (s._band_fault, 'band setup is unverified'),
+                (s._band_fault, 'the rig is not confirmed on this band'),
                 (s.transmit_refusal is not None, s.transmit_refusal)):
             if blocked:
                 raise HostError(f'Broadcast refused: {why}')
@@ -116,7 +116,7 @@ class BroadcastClient:
                 else:
                     s.command(command)
             else:
-                s.say('Retune cancelled; possibly outstanding frames retained')
+                s.say('staying here')
             return
         selecting = words == ['cf'] or words[:1] == ['slot']
         if selecting:
@@ -137,7 +137,7 @@ class BroadcastClient:
             s.arm(True)
             self.result = None
             s.say(f'Broadcast {place} selected: {target / 1000:.3f} kHz USB dial; '
-                  'no RF sent. Auto-answer and periodic beacons paused here; '
+                  'auto-answer and beacons are off here; '
                   '/all TEXT sends, /all off returns to monitoring.')
             return
         if words == ['off']:
@@ -199,12 +199,12 @@ class BroadcastClient:
         s, c = self.session, self.session.client
         def admit():
             if c.busy is not False or c._writes or c.buffer != 0:
-                raise HostError('Directed broadcast deferred: channel or data drain is unverified')
+                raise HostError('broadcast waits: the channel is busy or text is still going out')
             before_admit()
         try:
             self.idle(arming=True)
             if c.busy is not False or c._writes or c.buffer != 0:
-                raise HostError('Directed broadcast deferred: channel or data drain is unverified')
+                raise HostError('broadcast waits: the channel is busy or text is still going out')
             if not valid():
                 raise HostError('Directed broadcast is no longer eligible')
             c.request('LISTEN OFF')
@@ -333,7 +333,7 @@ class BroadcastClient:
                 s.say(f'TX {what} ({keyed[0]}, {keyed[1]:.1f} s)')
             self.outcome = 'complete'
             self.result = 'a host transmission matching this frame followed'
-            s.say('Broadcast: ' + self.result + '; remote reception is unconfirmed')
+            s.say('Broadcast: ' + self.result)
         except InterruptedError as error:
             self.outcome = 'unknown' if attempted else 'cancelled'
             self.result = str(error)
@@ -358,7 +358,7 @@ class BroadcastClient:
             preview = f'{len(message.info)} opaque bytes, hex={message.info.hex()}'
         s.say(f'[broadcast {dial / 1000:.3f} kHz {via}] '
               f'{message.source} → {message.destination}: {preview} '
-              '(RF-declared identity; no connected session)')
+              '(broadcast)')
         s.emit('broadcast_rx', source=message.source, destination=message.destination,
                command=message.command, payload_hex=message.info.hex(), dial_hz=dial, via=via)
         s.mail_collection.notice(message, dial=dial)

@@ -66,11 +66,11 @@ def test_an_sf8_packet_reads_from_the_sum_of_two_copies(flight, first, cfo, stat
     assert frame.status.byte == status and frame.data.startswith(text)
 
 
-def test_an_sl6_long_reads_from_two_copies_without_the_full_domain():
-    # VE3KPG-80 12-20 04:05Z: c3 at 1113.916 and 1117.666. The full
-    # domain is 24 members, more than a slot can search.
-    _, (frame, copies, job) = receive(FLIGHT_0405, 53467972, -.189, 2)
-    assert copies == 2 and frame.status.byte == 0x63
+def test_an_sl6_long_reads_from_its_first_copy_without_the_full_domain():
+    # VE3KPG-80 12-20 04:05Z: c3 at 1113.916. The full domain is 24
+    # members, more than a slot can search.
+    (frame, copies, job), = receive(FLIGHT_0405, 53467972, -.189, 1)
+    assert copies == 1 and frame.status.byte == 0x63
     assert frame.data.startswith(b'\xb0\xbb\x13\x7f\xa2\xc9')
     assert job['search'] is None and len(job['trials'][0].search.members) == 1
 

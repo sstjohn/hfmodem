@@ -179,23 +179,28 @@ def test_changed_qualified_word_retires_seed_before_close():
     p = m.keyed()
     answer(m, p, 'U27')
     assert m._held_word_yield is None and m.counter == 0
-    keys = []
-    while m.data_repeats < 29:
+    p = m.keyed()
+    assert (p.kind, p.value) == (Kind.BODY, None)
+    # Mon 4143.498 holds v53 in silence. The 30-copy budget is local.
+    for header in 'A' + 'B'*29:
+        silent_proposal(m)
         p = m.keyed()
-        keys.append((p.kind, p.value))
-        if m.data_repeats < 29:
-            silent_proposal(m)
-    # Class B / FAILDOWN 41930659e (row 11 rule 4) and standing rule
-    # 27e2193dd: three copies re-cut down the v53 ladder, and the exhausted
-    # copies keep the turn instead of closing (N5TW 12-16 21:17Z).
-    assert keys[:4] == [(Kind.BODY, None), (Kind.SHORT, 53), (Kind.SHORT, 53), (Kind.CHIRP, None)]
+        assert (p.kind, p.value, p.header) == (Kind.SHORT, 53, header)
+    silent_proposal(m)
+    offer = m.keyed()
+    assert (offer.kind, offer.payload) == (Kind.NORMAL, b'')
+    for _ in range(30):
+        silent_proposal(m)
+        p = m.keyed()
+        assert (p.kind, p.value, p.status, p.payload) == (Kind.CHIRP, None, 0x60, DATA[:22])
+    assert m.data_repeats == 29
     held = silent_proposal(m)
     assert (held.kind, held.state) == (Kind.CHIRP, State.ISS_DATA) and m.close_context is None
     m.keyed()
     # The operator's close is authorized; the retired seed does not ride it.
     m.finish_application(m.last.stream_sample + 1, operator=True)
     close = silent_proposal(m)
-    assert (close.kind, close.status, close.state) == (Kind.BODY, 0x20, State.ISS_CLOSE)
+    assert (close.kind, close.status, close.state) == (Kind.BODY, 0x21, State.ISS_CLOSE)
     assert m.close_context.held_word_yield is None
     close = m.keyed()
     assert not m._close_held_v27

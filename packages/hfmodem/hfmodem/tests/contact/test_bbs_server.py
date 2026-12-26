@@ -7,7 +7,7 @@ import pytest
 from hfmodem.contact.bbs import HostCatalog
 from hfmodem.contact.bbs_server import BBSServer, configured_directory
 from hfmodem.contact.bbs_download import decode_file
-from hfmodem.contact.filetransfer import parse_offer
+from hfmodem.contact.filetransfer import ANSWER_SECONDS, parse_offer
 from hfmodem.contact import vchat as v
 from hfmodem.tests.contact.test_vchat import Desk
 
@@ -46,6 +46,7 @@ def test_a_board_without_a_file_catalog_still_offers_vmail(tmp_path):
     d = Desk(mailbox=tmp_path / 'mail', kiss=True, loc='EN63bc')
     d.session.bbs.core = object()
     d.session.bbs_host = BBSServer(d.session, None)
+    d.session.bbs_host.advertise()
     assert d.flow.services == 'VB' and d.session.beacon_text().startswith('20I')
 
 
@@ -120,7 +121,7 @@ def test_pending_transfer_does_not_survive_change(host, change):
     elif change == 'disable':
         catalog.disable()
     elif change == 'timeout':
-        d.host.now += 61
+        d.host.now += ANSWER_SECONDS + 1
     else:
         d.session.command('/' + change)
     d.tick()

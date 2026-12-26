@@ -16,7 +16,7 @@ import pytest
 
 from . import (ardop, arm, claim, fingerprints, logbook, mail, modes, multimode, operator, pactor,
                residency, roster, rtty, station, vara)
-from hfmodem.core import capture_identity
+from hfmodem.core import capture_identity, config
 from hfmodem.tests.console_fakes import (OfflineChild, install_windows_fixture_cleanup,
                                         windows_fixture_launch)
 from hfmodem.tests.evidence import private_source_tree, require_input
@@ -152,9 +152,11 @@ def seed_operator_data(root, *, private):
         directory.mkdir(parents=True)
         if private:
             shutil.copy(FLOWN / flown / 'peers.json', directory)
-    (root / 'working' / 'rpr').mkdir(parents=True)
-    if private:
-        (root / 'working' / 'rpr' / 'peers.json').write_text('{"peers": []}\n', encoding='utf-8')
+    for name in modes.KNOWN:
+        if name not in FLOWN_ROSTERS:
+            (root / 'working' / name).mkdir(parents=True)
+            if private:
+                (root / 'working' / name / 'peers.json').write_text('{"peers": []}\n', encoding='utf-8')
     messages = root / 'working' / 'vara' / 'messages'
     if private:
         shutil.copytree(FLOWN / 'vara-level-air-0915' / 'messages', messages)
@@ -182,9 +184,10 @@ def no_hardware(monkeypatch, tmp_path, operator_data):
     monkeypatch.setattr(station.subprocess, 'Popen', ForbiddenPopen)
     monkeypatch.setattr(arm, 'git_head', lambda: dict(head='0' * 40, dirty=False))
     monkeypatch.setattr(residency, 'probe', probed)
+    monkeypatch.setattr(operator, 'public_files', lambda: ())
     monkeypatch.delenv('MYCALL', raising=False)
     monkeypatch.delenv('IDCALL', raising=False)
-    monkeypatch.setattr(pactor, 'MAIL_PASSWORD_FILE', tmp_path / 'absent-password')
+    monkeypatch.setattr(config, 'PASSWORD_FILE', tmp_path / 'absent-password')
     monkeypatch.setenv('WINLINK_PASSWORD', 'offline-fake-launcher-only')
     monkeypatch.delenv('WINLINK_PASSWORD_FILE', raising=False)
     monkeypatch.setenv('HFMODEM_STATION', str(Path(__file__).with_name('fixtures') / 'station.toml'))
@@ -218,13 +221,15 @@ def flyable(monkeypatch):
 
 def fixture_profile(profile, directory):
     """Give offline tests their own copy of the historical expectation roster."""
-    source = (operator.mode_root('rpr') / 'peers.json' if profile.name == 'rpr' else
-              FLOWN / FLOWN_ROSTERS[profile.name] / 'peers.json')
+    source = (FLOWN / FLOWN_ROSTERS[profile.name] / 'peers.json' if profile.name in FLOWN_ROSTERS else
+              operator.mode_root(profile.name) / 'peers.json')
     if not private_source_tree(FLOWN.parent):
         require_input(source)
     target = directory / 'peers.json'
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(source.read_text(encoding='utf-8'), encoding='utf-8')
+    # A mode with no recorded stations starts from an empty list, whatever data folder the test names.
+    empty = profile.name not in FLOWN_ROSTERS and not source.exists()
+    target.write_text('{"peers": []}\n' if empty else source.read_text(encoding='utf-8'), encoding='utf-8')
     return replace(profile, roster=target)
 
 

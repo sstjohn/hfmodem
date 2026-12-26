@@ -1,19 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""CW identification obeys TX guards and never runs during shutdown unwinding."""
+"""Closing identification obeys TX guards and never runs during shutdown unwinding."""
 import inspect
 import json
 import os
 import signal
 import sys
+from collections import deque
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from hfmodem.core import cwid, levels
-from hfmodem.shrike import onair, ota, pactor1, ptc
+from hfmodem.contact.pchat import Transmissions
+from hfmodem.core import config, cwid, identification, levels
+from hfmodem.shrike import host_cwid, onair, ota, p4probe, pactor1, ptc, unproto
 from hfmodem.tests.shrike.test_armdefaults import BASE, _parsed
 from hfmodem.tests.shrike.test_beacon import LADDER, every_opcode, ladder_rig
 from hfmodem.tests.shrike.test_beacon import stop_handler  # noqa: F401 -- a fixture
@@ -305,9 +307,9 @@ def test_session_shutdown_closes_devices_and_writes_mail_without_keying_id(
     monkeypatch.setattr(winlink, "write_inbox", lambda *a: mail_written.append(True) or [])
     original = onair.RadioTx.identify
 
-    def identify(tx, call):
+    def identify(tx, call, **order):
         ids.append(call)
-        return original(tx, call)
+        return original(tx, call, **order)
 
     monkeypatch.setattr(onair.RadioTx, "identify", identify)
     if ending is not None:
@@ -541,8 +543,206 @@ def test_a_linked_session_closes_with_cw_unless_cwid_is_optional(linked, optiona
     from hfmodem.tests.shrike.test_p4_rx_exception_0344 import run_reporting
     tx = SimpleNamespace(identify=Mock())
     run_reporting(Mock(), Mock(), tx, linked=linked,
-                  args=SimpleNamespace(mycall=CALL, p4_link=True, cwid_optional=optional))
+                  args=SimpleNamespace(mycall=CALL, id_mode='cw', p4_link=True, cwid_optional=optional))
     assert tx.identify.call_count == ids
+
+
+def test_the_modems_closing_id_reaches_chat_once(tmp_path):
+    tx, _, _ = transmitter(tmp_path)
+    records, calls = deque(), []
+    tx.tx_listener = records.append
+    chat = Transmissions(records, identified=calls.append)
+    tx.identify('n0call', as_unproto=True)
+    [record] = records
+    assert record['label'] == identification.id_label('N0CALL', unproto_copies=unproto.COPIES)
+    assert chat.lines() == ['TX ID N0CALL (P1 unproto): sent']
+    assert calls == ['N0CALL']
+
+
+@pytest.mark.parametrize('mode', ['cw', 'mode'])
+@pytest.mark.parametrize('peer', ['silent', 'late', 'carrier'])
+def test_peer_close_listens_for_one_bounded_identification(tmp_path, mode, peer):
+    from hfmodem.tests.shrike.test_p4_rx_exception_0344 import run_reporting
+    tx, _, _ = transmitter(tmp_path, max_key=10)
+    tx.p4_probe = p4probe.EntryProbe()
+    tx.p4_probe.mycall = CALL
+    tx.p4_probe.reason = 'peer closed'
+    fs = onair.FS
+    start = tx.live.pos
+    at = start + round(7.9 * fs)
+    earliest = start + 8 * fs
+    if peer == 'late':
+        audio = cwid.audio('K7ABC') if mode == 'cw' else unproto.signal(b'de K7ABC\r')
+        tx.live.audio[at:at + len(audio)] = audio
+        earliest = at + len(audio)
+    elif peer == 'carrier':
+        signal = tx.live.audio[at:]
+        signal[:] = .3 * np.sin(2 * np.pi * 1500 * np.arange(len(signal)) / fs)
+        earliest = at + 10 * fs
+    run_reporting(lambda *a, **kw: None, lambda: None, tx, linked=True,
+                  args=SimpleNamespace(mycall=CALL, id_mode=mode, p4_link=True, cwid_optional=False))
+    assert tx.rig.edges == [True, False]
+    assert earliest <= tx.tx_key_up <= earliest + fs // 2 + tx.raster.cycle_n
+    assert [e['kind'] for e in tx.p4_probe.id] == ['cw' if mode == 'cw' else 'unproto']
+    budget = onair._p4_id_budget(tx)
+    assert budget['peer_id_seconds'] == 8 + tx.max_key
+
+
+def test_peer_listen_budget_survives_a_receive_failure(tmp_path, monkeypatch):
+    from hfmodem.shrike.station_runtime import _IdHold
+
+    tx, _, _ = transmitter(tmp_path, max_key=10)
+    start = tx.live.pos
+    monkeypatch.setattr(tx.live, 'take_until', lambda end: np.empty(0))
+    tx.identify(CALL, after_peer=True)
+    assert not tx.rig.edges
+    fallback = _IdHold(start, tx.peer_id_until)
+    assert fallback.place() == (start + 18 * onair.FS, None)
+    assert fallback.cap == start + 18 * onair.FS
+
+
+@pytest.mark.parametrize('ending', ['clean', 'lost', 'still answering', 'unanswered'])
+def test_mode_closes_once_in_pactor_after_the_peer(tmp_path, capsys, ending):
+    from hfmodem.tests.shrike.test_p4_rx_exception_0344 import run_reporting
+    from hfmodem.tests.shrike.test_ptc_unproto import decoded
+    tx, _, _ = transmitter(tmp_path)
+    tx.p4_probe = p4probe.EntryProbe()
+    tx.set_host_control('FSKAMPL', 750)
+    live, cycle = tx.live, tx.raster.cycle_n
+    start = live.pos
+    clean = ending == 'clean'
+    if clean:
+        tx.raster.note_peer_codeword(tx.boundary - 4000, 5760, 'CS1/ack', 'K7ABC')
+    elif ending == 'still answering':
+        at = start + cycle - 8000
+        answer = pactor1.control_signal(pactor1.CS_SPEED)
+        live.audio[at:at + len(answer)] = answer
+    capsys.readouterr()
+    run_reporting(lambda *a, **kw: None, lambda: None, tx, linked=ending != 'unanswered',
+                  host=SimpleNamespace(arq=SimpleNamespace(goodbye_acked=clean)),
+                  args=SimpleNamespace(mycall='TACTIC', idcall='K1ABC', id_mode='mode',
+                                       p4_link=True, cwid_optional=True))
+    [audio] = live.sent
+    assert decoded(audio) == b'de K1ABC\r'
+    expected = tx._keyed_audio(unproto.signal(b'de K1ABC\r', 100, unproto.COPIES),
+                               tx._fsk_drive, onair.P1_PACKET_TAIL_N)
+    np.testing.assert_array_equal(audio, expected)
+    if clean:
+        assert tx.tx_key_up >= tx.raster.boundary(1) + 1760
+    else:
+        assert tx.tx_key_up >= start + cycle
+        assert any(a == start and b >= start + cycle for a, b in live.taken)
+        if ending == 'still answering':
+            assert tx.tx_key_up > at + len(answer) + cycle
+        else:
+            assert tx.slot == 2
+    [event] = _tx_events(capsys.readouterr().out)
+    assert 'unproto' in event['label'] and 'K1ABC' in event['label']
+    assert tx.p4_probe.closing_id_completed and not tx.p4_probe.result()['missing_closing_id']
+    assert tx.p4_probe.id == [dict(kind='unproto', call='K1ABC',
+                                   start_sample=tx.tx_audio_start, end_sample=tx.tx_end)]
+
+
+@pytest.mark.parametrize('reason', ['cw', 'none', 'encrypted', 'CWID 4 2', 'id_only',
+                                    'refused', 'render failure'])
+def test_morse_closing_exceptions(tmp_path, monkeypatch, reason):
+    from hfmodem.tests.kestrel.test_station_id import _decode
+    from hfmodem.tests.shrike.test_p4_rx_exception_0344 import run_reporting
+    tx, _, _ = transmitter(tmp_path)
+    tx.p4_probe = p4probe.EntryProbe()
+    if reason == 'render failure':
+        def failed(data):
+            raise ValueError('cannot render unproto')
+        monkeypatch.setattr(unproto, 'signal', failed)
+    tx.encrypted_contact = reason == 'encrypted'
+    attempts, emit = [], tx._tx
+
+    def refuse(audio, label, *args, **kw):
+        attempts.append(label)
+        if 'unproto' in label:
+            return onair.REFUSED
+        return emit(audio, label, *args, **kw)
+
+    monkeypatch.setattr(tx, '_tx', refuse)
+    mode = reason if reason in ('cw', 'none') else 'mode'
+    run_reporting(lambda *a, **kw: None, lambda: None, tx, linked=True,
+                  scs_closing=reason == 'CWID 4 2',
+                  host=SimpleNamespace(arq=SimpleNamespace(goodbye_acked=True)),
+                  args=SimpleNamespace(mycall=CALL, id_mode=mode, id_only=reason == 'id_only',
+                                       p4_link=True, cwid_optional=False))
+    if reason == 'none':
+        assert not attempts and not tx.live.sent and not tx.rig.edges and not tx.p4_probe.id
+        assert not tx.p4_probe.closing_id_completed and not tx.p4_probe.result()['missing_closing_id']
+    else:
+        [audio] = tx.live.sent
+        assert _decode(audio, cwid.WPM) == CALL
+        assert len(attempts) == (2 if reason == 'refused' else 1)
+        assert [e['kind'] for e in tx.p4_probe.id] == ['cw']
+    if reason == 'CWID 4 2':
+        assert tx.p4_probe.closing_id_completed
+        expected = tx._keyed_audio(cwid.audio(CALL, tone_hz=host_cwid.CENTER_HZ),
+                                   tx._fsk_drive * 10**(-3/20), 0)
+        np.testing.assert_array_equal(audio, expected)
+
+
+@pytest.mark.parametrize('ending', ['lost', 'local', 'unanswered'])
+def test_none_sends_no_closing_id(tmp_path, ending):
+    from hfmodem.tests.shrike.test_p4_rx_exception_0344 import run_reporting
+    tx, _, _ = transmitter(tmp_path)
+    tx.p4_probe = p4probe.EntryProbe()
+    tx._local_stop_requested = ending == 'local'
+    result = run_reporting(lambda *a, **kw: None, lambda: None, tx,
+                           linked=ending != 'unanswered',
+                           host=SimpleNamespace(arq=SimpleNamespace(goodbye_acked=False)),
+                           args=SimpleNamespace(mycall=CALL, id_mode='none', p4_link=True,
+                                                cwid_optional=False))
+    assert not tx.live.sent and not tx.rig.edges and not tx.p4_probe.id
+    assert not tx.p4_probe.closing_id_completed and not tx.p4_probe.result()['missing_closing_id']
+    assert result['code'] == (3 if ending == 'local' else 0)
+
+
+@pytest.mark.parametrize('mode', ['mode', 'none'])
+@pytest.mark.parametrize('local', [False, True])
+@pytest.mark.parametrize('profile', ['encrypted', 'CWID 4 2', 'encrypted with CWID 4 2'])
+def test_lost_link_and_local_stop_keep_required_morse(tmp_path, profile, local, mode):
+    from hfmodem.tests.kestrel.test_station_id import _decode
+    from hfmodem.tests.shrike.test_p4_rx_exception_0344 import run_reporting
+    tx, _, _ = transmitter(tmp_path)
+    tx.p4_probe = p4probe.EntryProbe()
+    tx.encrypted_contact = profile.startswith('encrypted')
+    tx._local_stop_requested = local
+    requested = profile.endswith('CWID 4 2')
+    run_reporting(lambda *a, **kw: None, lambda: None, tx, linked=True,
+                  scs_closing=requested,
+                  host=SimpleNamespace(arq=SimpleNamespace(goodbye_acked=False)),
+                  args=SimpleNamespace(mycall=CALL, id_mode=mode, p4_link=True,
+                                       cwid_optional=True))
+    if mode == 'none' and not requested:
+        assert not tx.rig.edges and not tx.live.sent and not tx.p4_probe.id
+        assert tx.p4_probe.closing_id_disabled and not tx.p4_probe.closing_id_completed
+    else:
+        [audio] = tx.live.sent
+        assert tx.rig.edges == [True, False]
+        assert _decode(audio, cwid.WPM) == CALL
+        assert tx.p4_probe.closing_id_completed
+        assert [e['kind'] for e in tx.p4_probe.id] == ['cw']
+
+
+def test_cli_station_default_closes_with_unproto(tmp_path, monkeypatch, capsys):
+    from hfmodem.tests.shrike.test_ptc_unproto import decoded
+    path = tmp_path / 'station.toml'
+    path.write_text('schema = 1\n[station]\ncontrol = "local"\nregulatory = "unregulated"\n'
+                    'because = "dummy load"\nidcall = "K1ABC"\n')
+    monkeypatch.setenv(config.STATION_ENV, str(path))
+    monkeypatch.delenv('IDCALL', raising=False)
+    monkeypatch.setattr(p4probe, 'code_revision', lambda *a: None)
+    monkeypatch.setattr(onair.PtcHost, 'tick', lambda host: host.peer.p4_probe.request(0, b'', 0))
+    monkeypatch.setattr(onair, '_run_p4_probe', lambda *a, **kw: 'link lost')
+    clock = Clock()
+    _flown(tmp_path, monkeypatch, '--after-connect', 'p1-robust', '--p4-link',
+           '--max-cycles', '1', max_key=40, live=clock)
+    assert decoded(clock.sent[-1]) == b'de K1ABC\r'
+    assert 'P4 identification: closing unproto ID present' in capsys.readouterr().out
 
 
 def test_cwid_optional_is_off_by_default():
@@ -556,9 +756,9 @@ def test_distinct_cw_survives_optional_link_suppression(linked):
     from hfmodem.tests.shrike.test_p4_rx_exception_0344 import run_reporting
     tx = SimpleNamespace(identify=Mock())
     run_reporting(Mock(), Mock(), tx, linked=linked,
-                  args=SimpleNamespace(mycall='TACTIC', idcall='K1ABC', p4_link=True,
+                  args=SimpleNamespace(mycall='TACTIC', idcall='K1ABC', id_mode='cw', p4_link=True,
                                        cwid_optional=True))
-    tx.identify.assert_called_once_with('K1ABC')
+    tx.identify.assert_called_once_with('K1ABC', listen=True)
 
 
 def test_pactor_tactical_digital_call_and_distinct_cw_audio(tmp_path, monkeypatch):

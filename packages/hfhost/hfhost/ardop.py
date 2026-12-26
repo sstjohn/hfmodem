@@ -787,7 +787,7 @@ class ArdopLink:
         return self.client.command("STATE").fields["value"]
 
     def send_id(self) -> None:
-        """Key an ID frame now. ABORT skips the closing ID a DISCONNECT sends."""
+        """Request an ID frame on an idle modem."""
         self.client.command("SENDID")
 
     # -- data --------------------------------------------------------------

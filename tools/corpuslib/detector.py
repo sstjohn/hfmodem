@@ -8,6 +8,7 @@ import signal
 import sys
 
 import numpy as np
+from scipy.fft import fft, ifft, next_fast_len
 from scipy.signal import fftconvolve, resample_poly, stft
 
 from creance.monitor.runners.shrike_runner import fsk_offset
@@ -57,7 +58,11 @@ def chirp_events(audio, max_offset, centre=0.):
     if len(lanes[0]) < 180:
         return []
     n = len(lanes[0])
-    tt = np.arange(n)/1200
+    # Only the valid part of each correlation is used. Reuse the lane
+    # transforms and turn the 150 ms templates through the carrier offsets.
+    size = next_fast_len(n)
+    spectra = [fft(lane, size) for lane in lanes]
+    tt = np.arange(180)/1200
     energy = [np.convolve(abs(lane)**2, np.ones(180), mode='valid') for lane in lanes]
     matches = []
     # The recorded Dragon headers have an additional pi/4 per symbol relative
@@ -65,13 +70,17 @@ def chirp_events(audio, max_offset, centre=0.):
     # rotation; coherent acquisition must search both explicit constructions.
     for marker, rotation in ((8, 0.), (9, 0.), (8, np.pi/4), (9, np.pi/4)):
         templates = chirp_templates(marker, rotation)
+        scales = []
+        for template, power in zip(templates, energy):
+            denom = np.sqrt(power * np.sum(abs(template)**2))
+            scales.append(np.divide(1., denom, out=np.zeros_like(denom),
+                                    where=denom > max(float(denom.max())*1e-5, 1e-15)))
         for cfo in np.arange(-max_offset, max_offset + .1, 4.):
             scores = []
-            for lane, template, power in zip(lanes, templates, energy):
-                corr = abs(fftconvolve(lane*np.exp(-2j*np.pi*cfo*tt), template[::-1].conj(), mode='valid'))
-                denom = np.sqrt(power * np.sum(abs(template)**2))
-                scores.append(np.divide(corr, denom, out=np.zeros_like(corr),
-                                        where=denom > max(float(denom.max())*1e-5, 1e-15)))
+            turn = np.exp(2j*np.pi*cfo*tt)
+            for spectrum, template, scale in zip(spectra, templates, scales):
+                kernel = fft(template * turn, size).conj()
+                scores.append(abs(ifft(spectrum * kernel)[:len(scale)]) * scale)
             score = np.minimum(*scores)
             # Keep separated maxima, so a strong repeated caller cannot hide
             # a different chirp in the same block. At most two CRC attempts.
@@ -106,7 +115,9 @@ def chirp_events(audio, max_offset, centre=0.):
             grade='confirmed' if decoded is not None else 'tentative',
             detail=f'entry chirp marker={marker} header={score:.3f} cfo={centre + cfo:+.1f} Hz; '
             + (f'CRC valid status=0x{decoded.frame.status.byte:02x}' if decoded is not None
-               else 'no complete CRC-valid field')))
+               else 'no complete CRC-valid field'),
+            **(dict(status=decoded.frame.status.byte, raw_hex=decoded.frame.data.hex())
+               if decoded is not None else {})))
         if len(found) == 2:
             break
     return found

@@ -826,6 +826,9 @@ def drop_lines():
                 pass
 
 
+_KEY_OVERRUN = b"hfmodem: a key outlasted its watchdog; lines dropped, exiting\n"
+
+
 def _stop_write(message):
     try:
         blocking = os.get_blocking(2)
@@ -1007,6 +1010,34 @@ class Watchdog:
             token = object()
             self._leases = (*self._leases, token)
             return token
+
+    def borrow_key(self, seconds):
+        """Protection for one key of up to `seconds`, or a refusal.
+
+        A key may join another lease's deadline, never move it, so one that ends
+        too soon refuses this key. A stop or an unwind deadline admits none.
+        """
+        with self._deadline_lock:
+            if self._stop_deadline or self.expired:
+                raise OSError('Windows native deadman not armed for key; transmit refused')
+            fresh = not self._timer_deadline
+            if fresh:
+                self.arm(seconds, _KEY_OVERRUN, _stop_write)
+                self._borrowed_deadline = self._timer_deadline
+            elif (self._timer_deadline != self._borrowed_deadline
+                    or self._timer_deadline - self._clock() < seconds * _TICKS_PER_SECOND):
+                raise OSError('Windows native deadman already armed for less than this key; transmit refused')
+            if not self.armed:
+                if fresh:
+                    self.arm(None)
+                    self._borrowed_deadline = 0
+                raise OSError('Windows native deadman not armed for key; transmit refused')
+            return self.borrow(seconds, armed=True)
+
+    @property
+    def lent(self):
+        """Whether the deadline that counts protects a borrowed step, not an unwind."""
+        return bool(self._borrowed_deadline) and self._word.value == self._borrowed_deadline
 
     def release(self, token):
         """Return a lease only after confirmed OFF/safe completion."""

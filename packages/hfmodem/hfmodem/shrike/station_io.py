@@ -17,8 +17,9 @@ import time
 
 import numpy as np
 
-from hfmodem.core.audio import StreamChunk
+from hfmodem.core.audio import StreamChunk, arm_notice
 from hfmodem.core import cwid
+from hfmodem.core.identification import identifies
 from hfmodem.core.rig import RigError
 from hfmodem.core.regulatory import centred
 from hfmodem.station.arbiter import LIVE, MissedIndex, TxRequest
@@ -80,6 +81,9 @@ class StationInput:
             raise ValueError('PACTOR station input requires native 48000 Hz')
         self.link = link
         self.audio = link.station.audio
+        if getattr(link.station, '_receiver', None) is not None:
+            from .p1rx import CallActivity
+            self.call_activity = CallActivity()
         arbiter = link.station.arbiter
         history = arbiter.transmit_history() if arbiter is not None else None
         self.pos = int(self.audio.samples)
@@ -119,6 +123,8 @@ class StationInput:
         self.pull = pull
         self._polling = False
         self._identifying = None
+        #: The card already holds the burst whose key-up is awaited.
+        self.armed = False
         self.keyed_at = None
         self._keyed_start = None
         self.ever_keyed = False
@@ -140,6 +146,10 @@ class StationInput:
     @property
     def samples(self):
         return int(self.audio.samples)
+
+    @property
+    def pending_loss(self):
+        return getattr(self.audio, 'pending_loss', 0)
 
     @property
     def backlog_n(self):
@@ -177,7 +187,12 @@ class StationInput:
 
     @property
     def key_notice(self):
-        return self.audio.loop_lat + 3 * self.audio.blocksize
+        return self.audio.loop_lat + arm_notice(self.audio.blocksize)
+
+    @property
+    def key_spare_n(self):
+        """How far past `key_notice` a queued burst may still key: until its audio leaves the card."""
+        return self.key_notice - self.audio.tx_latency_n if self.armed else 0
 
     def sample_now(self):
         return self.audio.sample_now()
@@ -303,6 +318,10 @@ class StationInput:
                 self._polling = False
             self._check_state()
 
+    def service_host(self):
+        """Between post-key decodes, service serial I/O without taking capture."""
+        self._check()
+
     def _check_state(self):
         arbiter = self.link.station.arbiter
         if arbiter is not None and arbiter.receive_boundary[0] != self.channel_epoch:
@@ -331,15 +350,17 @@ class StationInput:
         # air moves the grid; timestamp-only steps await frame corroboration.
         steps = getattr(self.audio, 'lost_at', ())
         holes = getattr(self.audio, 'air_at', ())
-        for at, n, silence in steps[self._source_steps:]:
+        # Never advance a cursor past entries appended while copying.
+        end_steps, end_holes = len(steps), len(holes)
+        for at, n, silence in steps[self._source_steps:end_steps]:
             if at >= self._epoch_floor:
                 self.lost_at.append((at, n, silence))
                 self.lost += n
-        for at, n in holes[self._source_holes:]:
+        for at, n in holes[self._source_holes:end_holes]:
             if at >= self._epoch_floor:
                 self.air_at.append((at, n))
                 self.air_lost += n
-        self._source_steps, self._source_holes = len(steps), len(holes)
+        self._source_steps, self._source_holes = end_steps, end_holes
 
     def _fail(self, reason):
         self._fault = reason
@@ -376,7 +397,18 @@ class StationInput:
                     self._frames.put_nowait(part)
                 except queue.Full:
                     self._overflow.set()
+                    self.link.lost_audio += self._others(chunk.at + offset,
+                                                         chunk.at + len(chunk.samples))
                     return
+
+    def _others(self, start, end):
+        """How much of a capture span lies outside our own key."""
+        # The owner thread moves both between keys.
+        began, held = self.keyed_at, self.keyed_s
+        if began is None:
+            return end - start
+        stop = began + round(held * FS) if held else end
+        return end - start - max(0, min(end, stop) - max(start, began))
 
     def _capture(self, timeout):
         self._check(service=False)
@@ -535,26 +567,36 @@ class StationInput:
         self._skip_before = max(self._skip_before, index)
 
     @contextmanager
-    def identification_scope(self, call, *, centre_hz):
-        """Credit only the native producer's configured CW identity after output.
+    def identification_scope(self, call, *, centre_hz, unproto=False, required_cw=False):
+        """Credit only the native producer's configured station identity after output.
 
-        The producer still owns the rendered CW, gain and guarded raster slot.
+        The producer still owns the waveform, gain and guarded raster slot.
         This scope gives that emission the station's identification request
         type, so an overdue ID can discharge its own interlock.
         """
         self._check()
         arbiter = self.link.station.arbiter
         identity = arbiter.identity if arbiter is not None else None
-        if (identity is None or identity.mode != 'cw' or call != identity.mycall
+        if (identity is None or not self._valid_id(identity, call, unproto, required_cw)
                 or not math.isfinite(centre_hz)):
-            raise ValueError('PACTOR CW must identify the configured station')
+            raise ValueError('PACTOR ID must identify the configured station')
         if self._identifying is not None:
             raise RuntimeError('PACTOR identification scope is already active')
-        self._identifying = (call, centre_hz, identity)
+        # The contact retains the channel through the guarded ID.
+        identity.end()
+        self._identifying = (call, centre_hz, identity, unproto, identity.mode)
         try:
             yield
         finally:
             self._identifying = None
+
+    @staticmethod
+    def _valid_id(identity, call, unproto, required_cw):
+        if identity.mycall != call:
+            return False
+        if unproto:
+            return identity.mode == 'mode' and not required_cw
+        return identifies(identity.mode) or required_cw and identity.mode == 'none'
 
     def transmit(self, audio, *, at=None, settle=0.0, key=None,
                  max_key=40.0, admit=None):
@@ -596,28 +638,35 @@ class StationInput:
         def current():
             # Final key admission must not run a parser or other owner work.
             self._check(service=False)
+            if at is not None and self.pending_loss:
+                from .onair import _MissedTxSlot, _pending_key_loss
+                if _pending_key_loss(self):
+                    raise _MissedTxSlot("pending capture loss")
             if self._identifying is not None:
-                call, _, identity = self._identifying
-                if (station.arbiter.identity is not identity or identity.mode != 'cw'
-                        or identity.mycall != call):
-                    raise ValueError('PACTOR station CW identity changed before keying')
+                call, _, identity, _, mode = self._identifying
+                if (station.arbiter.identity is not identity or identity.mycall != call
+                        or identity.mode != mode):
+                    raise ValueError('PACTOR station identity changed before keying')
             if admit is not None:
                 admit()
 
         current()
         self.pin_dial()
+        unproto = self._identifying is not None and self._identifying[3]
         emission = (self.link.waveform.emission(self._dial,
                         power_w=station.cfg.declared_power_w)
-                    if self._identifying is None else
+                    if self._identifying is None or unproto else
                     centred(self._dial, cwid.BANDWIDTH_HZ,
                             centre_hz=self._identifying[1], power_w=station.cfg.declared_power_w))
         request = TxRequest(priority=LIVE, seq=0,
             protocol='pactor' if self._identifying is None else 'ident', audio=samples,
+            about=dict(packet_kind='unproto', call=self._identifying[0]) if unproto else None,
             rate=FS, at=at, settle_s=settle, responding=self.responding(), gain=gain,
             emission=emission,
             on_ptt=ptt, admit=current,
             owner_poll=self._check if self.owner_poll is not None else None)
         history = station.arbiter.transmit_history()
+        self.armed = True
         try:
             end = station.arbiter.submit(request)
         except MissedIndex as exc:
@@ -630,6 +679,8 @@ class StationInput:
                 self.corrected_emission_start = retired.emission_start
                 self._keyed_start = retired.emission_start
             raise
+        finally:
+            self.armed = False
         first = end - len(samples)
         self.corrected_emission_start, self.corrected_emission_end = first, end
         self._keyed_start = first

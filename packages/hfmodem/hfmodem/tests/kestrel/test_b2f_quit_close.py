@@ -117,12 +117,12 @@ def test_a_host_disconnect_behind_the_peers_quit_waits_for_its_close_then_closes
     assert hs.state == VA.VaraState.DISCONNECTED
 
 
-def test_a_host_disconnect_behind_ordinary_bytes_closes_at_once():
+def test_a_host_disconnect_behind_ordinary_bytes_asks_for_the_turn_at_once():
     hs, io = _station("2300")
     kinds = _kinds(io)
     hs._deliver_block(b"FQ\rmore")
     hs.disconnect(acquire=True)
-    assert kinds == [VF.SESSION_DISCONNECT_REQ.name]
+    assert kinds == [VF.SESSION_TURN_REQUEST.name]
 
 
 @corpora._requires(HANDOVER2, what="the 2026-08-26 handover2 session")

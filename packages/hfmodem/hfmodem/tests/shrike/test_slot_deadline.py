@@ -306,52 +306,39 @@ def _wide_window(run, *, reps=4):
     inside its own cycle, and this one is not.
     """
     bench, slot_n = run.bench, run.grid.slot_n
-    widest, overruns = 0, []
+    widest, totals, overruns = 0, set(), []
     with run._charging(), _rolling_decodes() as seen:
         for _ in range(reps):
             seen.clear()
             onair._listen_until_answer(bench, 2 * slot_n, run.host, run.sessrx,
                                        onair.FEED_MAX_SLOTS * slot_n)
             widest = max(widest, max(seen, default=0))
+            totals.add(sum(seen))
             overruns.append(bench.now - bench.pos)
             run.sessrx.flush()
-    return widest, float(np.median(overruns))
+    return widest, totals, float(np.median(overruns))
 
 
 def test_the_window_a_lost_slot_builds_costs_only_its_fed_tail(tmp_path,
                                                                monkeypatch):
-    """A lost slot may not cost the next one.
+    """Decode only the fed tail so a lost slot cannot cost the next key.
 
-    `RollingRx.hold` puts the held audio in the buffer `push` decodes, so a
-    window longer than a cycle was re-decoded whole on every 0.25 s slide: the
-    2.507 s window a handed-back slot builds cost 1026 ms of rolling feed on
-    the 0913-2320 arm's own audio against 290 ms for the 1.250 s one, and the
-    loop is bound in samples, so all of that lands past the key instant. One
-    lost slot then built the window that lost the next -- thirteen of the
-    fourteen lost slots from 215 on alternate +95.0/+107.0 ms.
-
-    Both halves are measured here in one process, on one recording, through the
-    production listen loop against the sample clock. What the fix is, is one
-    line: `live.RollingRx.push` lets go of whatever is held in FRONT of the
-    audio it is about to decode (`forget_held`), which the frame scan has read
-    entire in any case.
+    The frame scan covers the held prefix. Keeping it would decode it again
+    on every 0.25 s slide.
     """
     run = Replay('e07', tmp_path, charge_feed=True)
     fed_n = onair.FEED_MAX_SLOTS * run.grid.slot_n
-    widest, overrun = _wide_window(run)
-    # The decoder is never handed more than the loop fed it. This is the whole
-    # mechanism, and it is arithmetic rather than a timing: the held prefix
-    # cannot be re-read on a slide it is no longer in.
+    widest, totals, overrun = _wide_window(run)
     assert widest <= fed_n, (widest, fed_n)
-    # ...and the cost that follows from it: the clock stands well inside the
-    # slot the next key needs, where the whole point is that the slot survives.
+    # Decoding starts at half a second and grows by one slide per feed.
+    assert totals == {24_000 + 36_000 + 48_000 + 60_000}
     assert overrun < run.grid.slot_n / 2, overrun / onair.FS
 
     monkeypatch.setattr(live.RollingRx, 'forget_held', lambda self: None)
     reverted = Replay('e07', tmp_path, charge_feed=True)
-    was_widest, was_overrun = _wide_window(reverted)
+    was_widest, was_totals, _ = _wide_window(reverted)
     assert was_widest > fed_n, (was_widest, fed_n)
-    assert was_overrun > 3 * overrun, (was_overrun, overrun)
+    assert was_totals == {72_000 + 84_000 + 96_000 + 108_000 + 120_000}
 
 
 def test_the_entry_render_is_byte_identical_and_built_once_per_payload(tmp_path):

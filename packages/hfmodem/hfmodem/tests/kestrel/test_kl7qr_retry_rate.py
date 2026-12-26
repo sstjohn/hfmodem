@@ -84,12 +84,15 @@ def test_recorded_early_query_repeats_ack_instead_of_restarting_delivery(query, 
     h._unkeyed_at = _Clock.t
     h._delivery_read, h._peer_over = True, 35
     h._rx_read = (6, None)  # Saved ACK held L6 after a clean L6 over.
-    h._rx_window.A = RW.Answer(35, 0, 'continue', original=A.OVER_CONTINUE_BURST, sent=True)
-    h._rx_window.alt = 1
+    # The first short query is 361 in clip 97 and 331 in clip 103.
+    phase = int(query == 97)
+    h._rx_window.A = RW.Answer(35, phase, 'continue', original=A.OVER_CONTINUE_BURST, sent=True)
+    h._rx_window.alt = phase ^ 1
     # Keep a little trailing silence so every callback size sees the whole query.
     feed(h, np.concatenate([x, np.zeros(4800)]), block)
-    assert len(io.sent) == 1, io.msgs
-    assert any('re-keying it' in m for m in io.msgs)
+    # A long query follows the short one in the same phase.
+    assert len(io.sent) == 2, io.msgs
+    assert sum('re-keying it' in m for m in io.msgs) == len(io.sent)
     assert not any('was not read' in m for m in io.msgs)
     assert h._rx_resend is None and h._expect_level == 6
 

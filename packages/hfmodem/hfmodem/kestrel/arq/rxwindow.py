@@ -59,6 +59,9 @@ class Answer:
     retry_double: bool = False
     retry_level: int | None = None
     retry_single: bool = False
+    retry_phase: int | None = None
+    replay_known: bool = False
+    previous: 'Answer | None' = None
 
 
 @dataclass(frozen=True)
@@ -76,6 +79,12 @@ class Replay:
     frontier: int
     cursor: int | None = None
     alternative: int | None = None
+    uncertain: bool = True
+    nested_origin: int | None = None
+
+    @property
+    def origin(self):
+        return self.start if self.nested_origin is None else self.nested_origin
 
 
 @dataclass(frozen=True)
@@ -173,6 +182,7 @@ class Report:
     start: int = 0
     frontier: int = 0
     rejected: bytes = b''
+    undecided: bytes = b''
 
 
 @dataclass(frozen=True)
@@ -243,7 +253,15 @@ class ReceiveWindow:
                       self.files.pending if pending is None else pending,
                       start, self.S, rejected)
 
+    def _held_prefix(self):
+        t = self.T
+        if t and t.cursor is not None and t.uncertain:
+            return self.R[t.origin:t.cursor]
+        return b''
+
     def _close(self, report):
+        if held := self._held_prefix():
+            report = replace(report, undecided=held)
         self.closed = True
         self.no_doubles = False
         self._retry_single = False
@@ -253,30 +271,42 @@ class ReceiveWindow:
         self.files = FilesHold()
         return [Close(report), ResetDecoder()]
 
-    def _negative(self, phase, *, arm=False, key=True, retry_double=False, retry_level=None,
-                  retry_single=False):
+    def _negative(self, phase, *, arm=False, repeat=False, key=True, retry_double=False,
+                  retry_level=None, retry_single=False):
         effect = None
         if arm and self.K is not None:
             if self.K.possible_single:
                 return self._close(self._report('R8', 'POSSIBLE single recovery backstop'))
-            effect = self.K.start, self.T.cursor if self.T else self.S
+            effect = self.K.start, self.T.cursor if self.T and not repeat else self.S
+        refused = arm and self.A is not None and not self.A.sent
+        previous = self.A
         self._answer(phase, 'nak', effect=effect)
+        if self.trusted and previous is not None and previous.kind == 'continue' and previous.sent:
+            self.A.previous = previous
+        self.A.replay_known = refused or repeat
+        if repeat:
+            self.A.retry_phase = phase ^ 1
         self.A.retry_double = retry_double
         self.A.retry_level = retry_level
         self.A.retry_single = retry_single
         return self._key(basis='unread') if key else []
 
-    def event(self, kind, *, frame=None, level=1, verdict='NONE', envelope=None, limited_pair=False,
+    def event(self, kind, *, frame=None, prepend=False, level=1, verdict='NONE', envelope=None, limited_pair=False,
               peer_keying=False, single=False, phase=None, phaseless=False,
-              bw500_poll=False, inside=False, recognized=True, explicit=True,
+              bw500_poll=False, check_pair=False, final_zero=False, inside=False, recognized=True, explicit=True,
               budget=True, session_budget=True, greeting=True, new_session=False):
         if self._pending_key is not None:
             raise ValueError('record the keying result before the next event')
         if kind == 'T':
             final = self.A is not None and self.A.kind == 'final'
+            unused = (self.trusted and self.W is self.K is self.T is None
+                      and (self.A is None or self.before_data and not self.A.sent))
             out = []
+            if held := self._held_prefix():
+                out.append(replace(self._report('undecided', 'retry ended before placement'),
+                                   undecided=held))
             if not final and self.mode == 'FILES':
-                out = [self._report('abort', 'delivery aborted'), ResetDecoder()]
+                out.extend([self._report('abort', 'delivery aborted'), ResetDecoder()])
             self.W = self.T = self.K = None
             self._retry_double = False
             self._retry_level = None
@@ -288,7 +318,7 @@ class ReceiveWindow:
             if not final or new_session:
                 self.A = None
             self.alt = 0
-            self.trusted = bool(new_session or final and self.A.sent)
+            self.trusted = bool(new_session or unused or final and self.A.sent)
             if new_session:
                 self.closed = False
             return out
@@ -299,6 +329,11 @@ class ReceiveWindow:
             self._answer(self.alt, 'nak')
             return []
         if self.state == 'IDLE' and kind in ('F', 'X'):
+            # One keyed over consumes one reply, even for a pair or a
+            # repacked retry. A repeated query consumes none.
+            if self.A and self.A.sent and self.A.retry_phase is not None:
+                self.alt = self.A.retry_phase
+                self.trusted = True
             self.before_data = False
             if verdict not in ('NONE', 'CERTAIN', 'POSSIBLE'):
                 raise ValueError(verdict)
@@ -335,10 +370,10 @@ class ReceiveWindow:
             self.state = 'OPEN'
             return []
         if self.state == 'OPEN' and kind == 'F':
-            self._append(frame)
+            self._append(frame, prepend=prepend)
             return []
         if self.state == 'OPEN' and kind == 'X':
-            self._append(None)
+            self._append(None, prepend=prepend)
             return []
         if self.state == 'OPEN' and kind in ('E', 'Q', 'C'):
             w = self.W
@@ -366,12 +401,12 @@ class ReceiveWindow:
             if complete and len(w.frames) == 1 and w.frames[0].ambiguous:
                 w.frames = (replace(w.frames[0], last=True),)
         elif self.state == 'ENDED-COMPLETE' and kind == 'F' and self.W.held:
-            self._append(frame)
+            self._append(frame, prepend=prepend)
             self.W.held = self.W.ready = False
             self.state = 'OPEN'
             return []
         elif self.state == 'ENDED-COMPLETE' and kind == 'X' and self.W.held:
-            self._append(None)
+            self._append(None, prepend=prepend)
             self.W.ready = False
             self.state = 'ENDED-INCOMPLETE'
         if self.state == 'ENDED-COMPLETE':
@@ -401,10 +436,27 @@ class ReceiveWindow:
         a = self.A
         if not session_budget:
             return self._close(self._report('budget', 'pre-greeting session give-up cap exhausted'))
+        phased = recognized and not phaseless and phase in (0, 1)
+        if a.kind == 'nak':
+            # An erased retry can intervene between two queries for DATA.
+            if phased:
+                a.retry_phase = phase ^ 1
+            elif a.sent and not inside:
+                a.retry_phase = None
         if a.kind == 'nak' and self.before_data and phase is None and recognized:
             return self._key(basis='debt', reanswer=True, budgeted=False)
         if not budget:
             return self._close(self._report('budget', 're-answer budget exhausted'))
+        if (a.kind == 'nak' and a.sent and not (a.reanswers or a.retry_double or a.retry_single)
+                and a.effect is None and a.previous and phased
+                and inside and phase == a.previous.phase and not (final_zero or bw500_poll)):
+            # No resend fits before this query, but a partial read would
+            # prove the peer already sent another over before the NAK.
+            self.A = a.previous
+            self.alt, self.trusted = phase ^ 1, True
+            self._retry_double = self._retry_single = False
+            self._retry_level = None
+            return self._key(basis='phase', explicit=explicit, reanswer=True)
         if a.kind == 'nak' and not a.sent:
             return self._key(basis='debt', reanswer=True)
         if a.kind == 'final':
@@ -414,25 +466,43 @@ class ReceiveWindow:
             if a.kind == 'nak':
                 return self._key(basis='debt', reanswer=True)
             return [] if inside else self._negative(self.alt, arm=True)
-        proof = (self.trusted and phase in (0, 1) and not phaseless
-                 and not (bw500_poll and a.phase == 1)
-                 and not (a.phase == phase == 0) and not silent)
-        names_a = proof and a.phase == phase
-        if a.kind == 'frame10' and (names_a or inside):
-            return self._key(basis='phase' if names_a else 'bound', reanswer=True)
+        synchronized = self.trusted or (a.kind == 'frame10' and a.retry_phase is not None)
+        proof = (synchronized and phased
+                 and not (bw500_poll and a.phase == 1))
         if proof:
-            if names_a:
+            if a.phase == phase:
+                # A final query may ignore the count, so a late zero can also
+                # name an unread short last over. Ask for either one.
+                if final_zero and not inside and a.kind == 'continue' and self.K:
+                    actions = self._negative(phase, arm=True)
+                    self.A.retry_phase = phase ^ 1
+                    return actions
+                # A silent companion shares the head's phase.
+                if (not inside and a.kind == 'continue' and self.K
+                        and len(self.K.frames) == 1 and (check_pair or self.K.possible_single)):
+                    return self._negative(phase, arm=True, repeat=True)
                 return self._key(basis='phase', explicit=explicit, reanswer=True)
-            return self._negative(self.alt)
-        if not silent and a.kind in ('continue', 'frame10') and inside:
-            return self._key(basis='bound', explicit=explicit, reanswer=True)
-        if a.kind in ('continue', 'frame10') and not inside:
+            actions = self._negative(phase)
+            self.A.retry_phase = phase ^ 1
+            return actions
+        if a.kind in ('continue', 'frame10'):
+            if inside:
+                return self._key(basis='bound', explicit=explicit, reanswer=True)
             return self._negative(self.alt, arm=True)
         if a.kind == 'nak':
             return self._key(basis='debt', reanswer=True)
         return []
 
-    def _append(self, frame):
+    def _append(self, frame, *, prepend):
+        if prepend:
+            # The stream held the companion. A bracket can locate its head
+            # later, including a hole before the first readable frame.
+            if len(self.W.frames) == 2 and self.W.frames[0] is not None:
+                raise ValueError('head already present')
+            if frame is not None and frame.ambiguous:
+                frame = replace(frame, last=False)
+            self.W.frames = (frame, self.W.frames[-1])
+            return
         if len(self.W.frames) >= 2:
             raise ValueError('a window has at most two frames')
         if self.W.frames[0] is not None and self.W.frames[0].ambiguous:
@@ -462,11 +532,20 @@ class ReceiveWindow:
                 return Placement(start, data, b'', replay, 'POSSIBLE single inside replay')
             start = replay.start if replay.cursor is None else replay.cursor
             agrees = self._agrees(data, start)
+            # After choosing between two replay positions, a later
+            # mismatch cannot start a third placement.
+            if replay.alternative is None and replay.uncertain and replay.nested_origin is None:
+                # Matching pieces already live in R. Release them together
+                # if a mismatch or a shorter final proves new text.
+                end = start + len(data)
+                terminal = not w.partial and frames[-1].last and not any(v.error for v in prepared)
+                if not agrees or terminal and end < replay.frontier:
+                    return Placement(self.S, data, self._held_prefix() + data, None)
             if replay.alternative is not None:
                 other = self._agrees(data, replay.alternative)
                 if agrees == other:
-                    return Placement(start, data, b'', replay, 'nested candidates both agree' if agrees
-                                     else 'nested candidates neither agrees')
+                    reason = 'nested candidates both agree' if agrees else 'nested candidates neither agrees'
+                    return Placement(start, data, b'', replay, reason)
                 if other:
                     start = replay.alternative
                 agrees = True
@@ -511,15 +590,24 @@ class ReceiveWindow:
             previous = (self.T.cursor if self.T.cursor is not None else
                         self.T.alternative if self.T.alternative is not None else self.T.start)
             replay_advanced = p.start + len(p.data) > previous
+        undecided = None
+        if self.T and self.T.uncertain and p.start < self.S:
+            if p.replay is None or terminal:
+                end = min(self.S, p.start + len(p.data))
+                undecided = Report('undecided', 'matching retry without a trusted phase',
+                                   start=self.T.origin, frontier=end, undecided=self.R[self.T.origin:end])
+        anchor_start = p.start + max(0, len(p.new) - len(p.data))
         self.R += p.new
         self.T = None if terminal else p.replay
         self.files = next_files
-        self.K = Anchor(p.start, p.start + len(p.data), w.level, frames,
+        self.K = Anchor(anchor_start, anchor_start + len(p.data), w.level, frames,
                         w.verdict == 'POSSIBLE' and len(frames) == 1)
         self.W = None
         self.state = 'IDLE'
         progressed = bool(p.new or replay_advanced)
-        actions = [Commit(p.start, p.start + len(p.data), p.new, progressed)]
+        actions = [Commit(p.start, anchor_start + len(p.data), p.new, progressed)]
+        if undecided:
+            actions.append(undecided)
         if emitted:
             actions.append(Emit(emitted))
         if fault:
@@ -542,16 +630,22 @@ class ReceiveWindow:
         if a.sent:
             return []
         a.sent = True
-        self.alt ^= 1
+        self.alt = a.phase ^ 1
         if a.kind in ('nak', 'frame10'):
+            if self.trusted and a.effect is None and a.retry_phase is None:
+                a.retry_phase = a.phase ^ 1
             self.trusted = False
         if a.kind == 'nak':
+            # A repacked retry can start a fresh run toward pairs.
+            self.no_doubles = False
             self._retry_double = a.retry_double
             self._retry_level = a.retry_level
             self._retry_single = a.retry_single
         if a.kind == 'nak' and a.effect is not None:
             start, other = a.effect
-            self.T = Replay(start, self.S, alternative=other if other < self.S else None)
+            alternative = other if other is not None and other < self.S else None
+            self.T = Replay(start, self.S, alternative=alternative, uncertain=not a.replay_known,
+                            nested_origin=self.T.origin if alternative is not None else None)
         if a.kind == 'final':
             self.alt, self.trusted, self.T = 0, True, None
         return []

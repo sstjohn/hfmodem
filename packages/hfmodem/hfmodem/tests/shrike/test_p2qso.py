@@ -136,7 +136,8 @@ class P2AudioLink(AudioLink):
             if field is not None:
                 return [rxfront.Event(ev.t, "packet", "P2 BREAK-IN",
                                       protocol=Protocol.PACTOR2, breakin=True,
-                                      packet=(1, field[-3], spec.field_payload(field[:-3]), True))]
+                                      packet=(1, field[-3], spec.field_payload(field[:-3]), True),
+                                      information=bytes(field[:-2]))]
         return [ev]
 
     def _receive(self, heard: np.ndarray, dst) -> list:

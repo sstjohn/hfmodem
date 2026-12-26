@@ -48,7 +48,7 @@ class EmailClient:
         from .vchat import HostError, decode_application
         s, c = self.session, self.session.client
         if c.closed or not c.connected or s._closing:
-            raise HostError('email needs an established link')
+            raise HostError('email needs a link')
         if generation is not None and c.link_generation != generation:
             raise HostError('email link changed; no retry sent')
         self.session.require_service('email', generation=generation, operator=True, settled=not owned)
@@ -58,12 +58,12 @@ class EmailClient:
                     for seq, text in c.messages if seq > c.link_message_start
                     for part in decode_application(text).parts if part.tag)
         if not ready:
-            warn(s, 'this link has not advertised email gateway service (<E> or <S:...E...>)')
+            warn(s, 'this station has not offered email (<E> or <S:...E...>)')
 
     def check_compose(self, recipient, reply_to, subject):
         if self.sent_generation == self.session.client.link_generation:
             from .chat_services import warn
-            warn(self.session, 'one email per link is the default; late confirmations may be ambiguous')
+            warn(self.session, 'an email already went on this link; a late answer could be for either')
         self._guard()
         email = Email(recipient, reply_to, subject)
         email.wire()
@@ -76,7 +76,7 @@ class EmailClient:
             self.phase = None
             self.draft = (s.client.link_generation, email, [])
             s.say(f'Email via {s.peer} to {email.recipient}; replies to {email.reply_to}. '
-                  'Type body; . sends, /stop drops draft. No message sent yet.')
+                  'Type the text; a line with only . sends it, /stop drops it.')
         elif words == ['status']:
             s.say('email: ' + (self.phase or ('composing' if self.draft else 'idle')))
         elif words[:1] in (['get'], ['receive']):
@@ -94,7 +94,7 @@ class EmailClient:
         self._guard(generation)
         if self.session.steps is not None:
             from .chat_services import warn
-            warn(self.session, 'another exchange is active; replacing its wait')
+            warn(self.session, 'this replaces the exchange under way')
         email = Email(email.recipient, email.reply_to, email.subject, '\r\n'.join(lines))
         email.wire()
         self.draft = None
@@ -108,37 +108,37 @@ class EmailClient:
         s.mail_ack.reserve('email', email, self.confirmation, operator=True)
         self.waiting = True
         self.sent_generation = generation
-        self.phase = 'queued; gateway outcome unknown'
+        self.phase = 'email queued'
         delivered = False
         self.results = set()
         try:
             c.send_vmail(email)
             s.emit('email', event='queued', peer=s.peer, recipient=email.recipient,
                    reply_to=email.reply_to, subject=email.subject)
-            s.say('Email queued; awaiting modem delivery and gateway confirmation')
+            s.say('email queued')
             sent_after = c._sent_after
             while True:
                 self._guard(generation, owned=True)
                 if self.results & {'EJ', 'SMF', 'SMFP'}:
                     s.semantic('email_rejected')
-                    raise HostError('gateway rejected the email/VMail; no automatic retry')
+                    raise HostError('the gateway refused the email')
                 if not delivered and 'BUFFER 0' in c.since(sent_after) and c.buffer == 0:
                     delivered = True
-                    s.say('Modem acknowledged email payload; this does not confirm email delivery')
+                    s.say('email delivered to the station; waiting for the gateway')
                     s.emit('email', event='modem_acknowledged', peer=s.peer)
                 if 'ER' in self.results:
                     return
                 if c.clock() >= end:
-                    raise TimeoutError('email confirmation timed out; outcome unknown, do not blindly resend')
+                    raise TimeoutError('no answer from the gateway; the email may have gone, so ask before sending it again')
                 yield .1
         except GeneratorExit:
-            self.phase = 'wait cancelled; queued email may still be sent'
+            self.phase = 'stopped waiting; the email may still go out'
             s.say(self.phase)
             s.emit('email', event='wait_cancelled', peer=s.peer)
             raise
         except (HostError, TimeoutError) as error:
             s.mail_ack.interrupt(str(error))
-            self.phase = 'failed or unconfirmed; inspect session evidence before retrying'
+            self.phase = 'not confirmed'
             s.emit('email', event='unconfirmed', peer=s.peer)
             raise
         finally:
@@ -155,14 +155,14 @@ class EmailClient:
         self.results.add(tag)
         if tag == 'SMR':
             if 'ER' not in self.results:
-                self.phase = 'gateway accepted VMail; awaiting email-send confirmation'
-            s.say('Gateway accepted the VMail; email send is not yet confirmed')
+                self.phase = 'the gateway has the email'
+            s.say('the gateway has the email')
             s.emit('email', event='vmail_accepted', peer=s.peer)
         elif tag == 'ER':
-            self.phase = 'gateway reported email sent; recipient inbox delivery not verified'
+            self.phase = 'the gateway sent the email'
             s.say(self.phase)
             s.emit('email', event='gateway_reported_sent', peer=s.peer,
                    recipient=s.mail_ack.attempt.recipient)
         else:
-            self.phase = 'gateway rejected the email/VMail; no automatic retry'
+            self.phase = 'the gateway refused the email'
             s.say(self.phase)

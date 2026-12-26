@@ -21,6 +21,7 @@ FS = spec.SAMPLE_RATE
 CYCLE = round(spec.CYCLE_SHORT_S * FS)
 PACKET = round(spec.P1_PACKET_S * FS)
 CONTROL = round(spec.P1_CS_S * FS)
+P3_RESERVE = round(.020 * FS)
 
 
 @dataclass(frozen=True, eq=False)
@@ -81,11 +82,10 @@ class _Arq(PactorArq):
     those hooks until its pending I/O completes; the on-air owner has no
     completion checks, callback closures, or context copies.
     """
-    def _packet_reply_sent(self, emitted, answer, status, *, keep_on_refusal):
+    def _packet_reply_sent(self, emitted, answer, status, *, p1_goodbye=False, changeover=None):
         finish = super()._packet_reply_sent
-        keep_on_refusal |= isinstance(emitted, Completion)
-        return then(emitted, lambda value: finish(
-            value, answer, status, keep_on_refusal=keep_on_refusal))
+        return then(emitted, lambda value: finish(value, answer, status,
+                                                  changeover=changeover))
 
     def _start_next_packet(self, *args, **kwargs):
         if getattr(self.io.peer.owner, '_p4_requested', False):
@@ -216,7 +216,8 @@ class _Tx(onair.RadioTx):
         if yielded is not None:
             own, _ = yielded
             pulse = own + round((pulse - own) / r.slot_n) * r.slot_n
-        target = max(pulse - self._p3_control_lead(cs),
+        r._p3_reply_lead = self._p3_control_lead(cs)
+        target = max(pulse - r._p3_reply_lead,
                      max(phase, r._p3_peer[0]) + r._p3_peer[1]
                      + self.owner.settle + round(onair.P3_PTT_CLEAR_S * FS))
         moved = r.p3_reply_shift(slot, target=target, own=yielded is not None)
@@ -224,9 +225,30 @@ class _Tx(onair.RadioTx):
             return f'P3 reply pulse at {pulse}, audio at {target}, packet phase {phase}'
         return None
 
+    def _breakin_reference(self, raster, slot):
+        # The comb is a control's audio start, and CS3 stands on its pulse: put
+        # on the audio start, it begins while the peer is still switching over.
+        return (super()._breakin_reference(raster, slot)
+                + (getattr(raster, '_p3_reply_lead', 0)
+                   if raster.protocol == spec.Protocol.PACTOR3 else 0))
+
+    def _p3_ordinary_pulse(self):
+        # After seating the turn head, ordinary packets follow that same pulse.
+        if self.reply_clock is None and hasattr(self.raster, '_p3_reply_lead'):
+            return self._breakin_reference(self.raster, self.slot)
+        return super()._p3_ordinary_pulse()
+
     def _place_breakin(self):
         self._breakin_reply_boundary = self.boundary
         return super()._place_breakin()
+
+    def _unplaceable(self, end, raster, slot):
+        # The first audible tail after our deaf interval can look like a
+        # packet onset. A packet ending after this slot cannot place its retry.
+        if (end.cycles < 0 and self.host.protocol == spec.Protocol.PACTOR1
+                and self.host.arq.unconfirmed_breakin):
+            return 'the observed packet would end after the retry slot'
+        return super()._unplaceable(end, raster, slot)
 
     def _tx(self, audio, what, drive=None, lead_n=0, *, tail_n=0, **kwargs):
         placed, self.placed = self.placed, False
@@ -235,6 +257,9 @@ class _Tx(onair.RadioTx):
         pcm = (held.reply.audio if self._p3_forcing and held is not None
                else self._keyed_audio(audio, drive, tail_n))
         self._pending_pulse_offsets = kwargs.get('pulse_offsets')
+        if self.host.pactor2_only:
+            self._pending_p2 = (getattr(self, '_p2_phase_lead', None),
+                                getattr(self, '_p2_swap', None))
         if self._pending_pulse_offsets is None and 'pulse_offsets' in kwargs:
             self._pending_pulse_offsets = (onair.placement.pulse_lead(audio),)
         reply, self._breakin_reply_boundary = self._breakin_reply_boundary, None
@@ -294,6 +319,14 @@ class _Tx(onair.RadioTx):
             self.raster.protocol = self.host.protocol
         return super()._render_p3_control(*args, **kwargs)
 
+    def _emit_pending_cs(self):
+        # The on-air loops tick before they key an owed word, so a break-in this
+        # packet armed takes the slot. A word here would repeat the last packet's
+        # and push the CS3 behind the next packet, which it then acknowledges.
+        if self._pending_p3_cs is None and self.host.arq._breakin_armed:
+            return
+        return super()._emit_pending_cs()
+
     def _p3_pending_emitted(self, emission, *state):
         finish = super()._p3_pending_emitted
         return then(emission, lambda value: finish(value, *state))
@@ -322,6 +355,15 @@ class _Rx(onair._SessionRx):
         self._work_left -= 1
         self.work_used += 1
         return True
+
+    def _deliver_frame(self, ev):
+        # The live receiver does this before ARQ can render the next packet,
+        # inside the reply-clock path. Staged transmitters have no reply clock.
+        peer = self.host.peer
+        if (peer.reply_clock is None and ev.protocol == spec.Protocol.PACTOR3
+                and ev.kind == 'cs' and ev.cs != onair.CS_BREAKIN):
+            peer.p3_short_answer(round(ev.t * FS))
+        super()._deliver_frame(ev)
 
     def _p3_long_head_spent(self, started):
         return self.P3_LONG_HEAD_S
@@ -404,6 +446,8 @@ class StagedPactorRuntime:
         self.rx = _Rx(self.ptc, tag='STAGED')
         self.tx.sessrx = self.rx
         self._last_packet = self._last_word = -CYCLE
+        self._turn_body = None
+        self._probing = False
         self._last_p3_data_pulse = None
         self._p1_close_refused_at = None
         self._drain()
@@ -445,8 +489,9 @@ class StagedPactorRuntime:
         return answer
 
     def _grid(self, start):
-        return onair._MasterGrid(start, CYCLE, 0, packet_n=PACKET,
-            cs_n=CONTROL, d_max_n=onair._d_max_n(spec.CYCLE_SHORT_S, self.settle / FS))
+        cycle = self.ptc.arq.slot_s
+        return onair._MasterGrid(start, round(cycle * FS), 0, packet_n=PACKET,
+            cs_n=CONTROL, d_max_n=onair._d_max_n(cycle, self.settle / FS))
 
     def _aim(self):
         grid = self.tx.raster
@@ -485,6 +530,8 @@ class StagedPactorRuntime:
         self.rx.p1_memory.clear()
         self._last_p3_data_pulse = None
         self._p1_close_refused_at = None
+        self._turn_body = None
+        self._probing = False
 
     def _cancel_held(self):
         held, self._held = self._held, None
@@ -627,6 +674,12 @@ class StagedPactorRuntime:
             self.tx.slots_used.append(self.tx.slot)
             self.tx.raster.keyed_slot = self.tx.slot
             grid = self.tx.raster
+            if self.ptc.protocol == spec.Protocol.PACTOR2 and self.ptc.pactor2_only:
+                lead, swapped = self.tx._pending_p2
+                ticks = onair.LONG_TICKS if len(emission.pcm) > grid.slot_n else 1
+                grid._p2_keyed_reply = (None if lead is None or swapped is None else
+                    onair._P2KeyedReply(slot, emission.start_sample + lead, sample,
+                                        grid.slot_n * ticks, swapped))
             if self.ptc.protocol == spec.Protocol.PACTOR3:
                 if grid.sending and self.tx.tx_pulse_offsets:
                     self._last_p3_data_pulse = (emission.start_sample
@@ -679,14 +732,54 @@ class StagedPactorRuntime:
             # A robust grant's entry is answered in PACTOR-3 in its own slot,
             # as AI4Y answered K4MCK's, ahead of the P2 word the grid is aimed at.
             if self.ptc.protocol == spec.Protocol.PACTOR3 or self.ptc.robust_entry_due():
-                self._rx_due -= round(.020 * FS)
+                self._rx_due -= P3_RESERVE
+            elif (self.ptc.protocol == spec.Protocol.PACTOR2 and self.ptc.pactor2_only
+                  and not self.tx.raster.sending):
+                # The marker can move the packet-relative reply ahead of the old aim.
+                self._rx_due -= onair.P2_IRS_REACH_N
             self._tick_due = self._rx_due
             self._tick_ticks = self.tx.raster.ticks
+            probe = self.tx._p3_short_probe(self.tx.raster)
+            if probe is not None and self._slot == self.tx.raster.next_slot(self.tx.raster.keyed_slot):
+                self._probe_turn(probe)
             early = self._rx_due - round(.140 * FS)
             self._upgrade_due = (early if not self.ptc.decode_pactor1_only
                 and self.ptc.protocol == spec.Protocol.PACTOR1
                 and not self.tx.raster.sending and early > self.sample else None)
             self.tx.arm_p3_reply()
+
+    def _probe_turn(self, slot):
+        # Interior slots are reads only until a word answers the changeover.
+        grid = self.tx.raster
+        available = max(self.sample, self._unkey or 0)
+        while (slot < grid.next_slot(grid.keyed_slot)
+               and grid.boundary(slot) - self.settle - P3_RESERVE <= available):
+            slot += 1
+        self._slot = slot
+        self._rx_due = self.tx.aim(grid, slot) - self.settle - P3_RESERVE
+        self._tick_due = self._rx_due
+        self._tick_ticks = slot - grid.keyed_slot
+
+    def _finish_turn(self):
+        head, self._turn_body = self._turn_body, None
+        if self.ptc.protocol == spec.Protocol.PACTOR3:
+            self.rx.changeover_body(self._buffer, self._origin, head)
+        elif self.sample >= head + onair.P2_PACKET_N:
+            # All requested samples are already admitted, so no live collect is needed.
+            onair._receive_p2_changeover(None, self.tx.raster, self.tx, self.rx,
+                self._slot, self._buffer, self._origin, self.settle)
+        self._sync_role()
+
+    def _read_turn(self, width):
+        # CS3 turns the grid now. Keep the same decoder cycle open through
+        # the body, before the tick can commit a repeat request.
+        self._sync_role()
+        self._turn_body = self.rx.cs_at
+        due = min(self._turn_body + width, self.tx.boundary - self.settle)
+        if due > self.sample:
+            self._rx_due = self._tick_due = due
+        else:
+            self._finish_turn()
 
     def receive(self, sample, pcm):
         self._admit(sample, 'RX')
@@ -764,12 +857,38 @@ class StagedPactorRuntime:
                     audio[lo:], origin + lo)):
                 self._robust_start = None
             return
+        if self._turn_body is not None:
+            return self._finish_turn()
         if not self.ptc.decode_pactor1_only:
-            self.rx.new_cycle()
+            if not self._probing:
+                self.rx.new_cycle()
+            self._probing = False
+            if self.ptc.protocol == spec.Protocol.PACTOR2 and self.ptc.pactor2_only:
+                lo = max(0, len(audio) - grid.cycle_n)
+                if grid.sending:
+                    self.rx.control_signal_in(audio[lo:], origin + lo, grid)
+                    if self.rx.cs_heard == onair.CS_BREAKIN and arq.role == onair.IRS:
+                        return self._read_turn(onair.P2_PACKET_N)
+                else:
+                    phase = onair._p2_irs_phase(grid, self._slot)
+                    if phase is not None:
+                        at = phase - (origin + lo)
+                        reach = at - onair.P2_IRS_REACH_N, at + onair.P2_IRS_REACH_N
+                        onair._scan_frame(self.rx, audio[lo:], origin + lo, p2_phase_reach=reach)
+                self._sync_role()
+                return
             if self.ptc.protocol == spec.Protocol.PACTOR3:
                 lo = max(0, len(audio) - grid.cycle_n - CYCLE // 2)
                 self.rx.acquire_ahead(audio[lo:], origin + lo, grid)
                 self.rx.control_signal_in(audio[lo:], origin + lo, grid)
+                if (grid.sending and arq.role == onair.IRS
+                        and self.rx.cs_heard == onair.CS_BREAKIN):
+                    return self._read_turn(self.rx.CHANGEOVER_READ_N)
+                if (self.tx._p3_short_probe(grid) is not None
+                        and self._pending is None and self._slot < grid.next_slot(grid.keyed_slot)):
+                    self._probing = True
+                    self._probe_turn(self._slot + 1)
+                    return
                 if self._pending is None:
                     onair._scan_frame(self.rx, audio[lo:], origin + lo)
                 self._sync_role()
@@ -782,7 +901,7 @@ class StagedPactorRuntime:
                     self._sync_role()
                     return
         # Same bounded packet search and soft-memory combiner as native P1.
-        lo = max(0, len(audio) - CYCLE)
+        lo = max(0, len(audio) - grid.slot_n)
         onsets = [origin + lo + round(at * FS)
                   for at in rxfront.p1_burst_onsets(audio[lo:])]
         grid.update(onsets, audio[lo:], origin + lo,
@@ -821,13 +940,17 @@ class StagedPactorRuntime:
                 start = min(start, self.sample - CONTROL)
                 self._last_word = start
                 name = onair._cs_name(event)
-                grid.note_peer_codeword(start, CONTROL, name,
-                                        arq.dxcall, protocol=event.protocol)
+                event = replace(event, t=start / FS)
+                if not self.rx._note_p1_rebreak(grid, event):
+                    grid.note_peer_codeword(start, CONTROL, name,
+                                            arq.dxcall, protocol=event.protocol)
                 before = self._word_context()
-                self.ptc.on_rx_event(replace(event, t=start / FS))
+                self.ptc.on_rx_event(event)
                 self._observations.append(('rx-cs', name, start, self.tx.slot,
                                            *before, self._word_context()[1]))
                 self._sync_role()
+                if event.cs == onair.CS_BREAKIN and before[0] == ISS and not grid.sending:
+                    self._rx_due = self._tick_due = self.tx.boundary - self.settle
                 return
         if arq.role == ISS and arq.state in onair.LINKED:
             self._observations.append(('rx-cs', None, None, self.tx.slot,
@@ -846,8 +969,8 @@ class StagedPactorRuntime:
         if command not in ('connect', 'data', 'over', 'breakin', 'close', 'abort'):
             raise ValueError('unknown core-session command')
         if command == 'connect':
-            if not isinstance(argument, str) or parse_connect_arg(argument)[1] != 'normal':
-                raise ValueError('only normal P1 connect is admitted')
+            if not isinstance(argument, str) or parse_connect_arg(argument)[1] == 'robust':
+                raise ValueError('connect requires a normal or longpath P1 call')
         if command == 'data':
             if not isinstance(argument, (bytes, bytearray, memoryview)):
                 raise ValueError('data must be a byte buffer')
@@ -903,7 +1026,10 @@ class StagedPactorRuntime:
             # RX may already have queued this slot's answer. The native tick
             # still owns its cycle bookkeeping, including consuming
             # _rx_this_cycle; deferring it lets that latch erase a silent slot.
-            self.ptc.tick(elapsed_ticks=self._tick_ticks, cycle_ticks=self._tick_ticks)
+            self.ptc.tick(elapsed_ticks=self._tick_ticks, cycle_ticks=self.tx.raster.ticks)
+            if (self.ptc.protocol == spec.Protocol.PACTOR3 and self._pending is None
+                    and self._held is None and self.tx.slot not in self.tx.slots_used):
+                self.tx.emit_pending_cs()
             self._sync_role()
             if self._pending is None and self._held is None:
                 self._slot = self.tx.raster.next_slot(self._slot)

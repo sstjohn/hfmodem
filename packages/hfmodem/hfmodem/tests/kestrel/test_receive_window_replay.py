@@ -13,15 +13,16 @@ from hfmodem.kestrel.tx import varahf2300_tx as tx
 from hfmodem.kestrel.vara import vara_arq as A, vara_frames as F, vara_mfsk as M
 from .test_idle_poll import clock, _Clock, _feed  # noqa: F401
 from .receive_window_helpers import (
-    station, window, replay_window, receive, feed, query, full_body,
+    station, window, refused_continue, replay_window, fixed_rate_prefix, receive, feed, query, full_body,
     assert_missing_nak, commit_bodies, arm_replay, assert_r8, terminal_retry, rx_evidence,  # noqa: F401
 )
+
 
 @pytest.mark.parametrize('bw', ['2300', '2750'])
 @pytest.mark.parametrize('same', [False, True], ids=['distinct', 'identical'])
 @pytest.mark.parametrize('failed_retry', [False, True])
 @pytest.mark.parametrize('retry_level', [4, 2])
-def test_incomplete_window_replay_prefix_is_consumed_once(bw, same, failed_retry, retry_level, unextended=False):
+def test_incomplete_window_replay_prefix_is_consumed_once(bw, same, failed_retry, retry_level):
     h, io = station(bw, 'initiator')
     a = bytes(range(89))
     b = a if same else bytes(range(89, 178))
@@ -40,10 +41,8 @@ def test_incomplete_window_replay_prefix_is_consumed_once(bw, same, failed_retry
     else:
         for chunk in chunks:
             feed(h, window(bw, chunk, level=retry_level))
-        terminal_retry(h, io, chunks[-1], a + b, unextended=unextended)
-        if unextended:
-            assert b''.join(io.host) == (a + b)[:176]
-            return
+        assert h._rx_window.A.kind == 'final'
+    assert h._rx_window.W is None
     assert b''.join(io.host) == a + b, io.msgs
     assert h._rx_window.T is None
 
@@ -57,6 +56,7 @@ def test_completed_double_late_query_replay_is_consumed_once(bw, role, streamed,
     a, b = b'A' * 89, (b'A' if same else b'B') * 89
     data = window(bw, a, b)
     feed(h, data)
+    assert h._rx_window.A.sent
     assert b''.join(io.host) == a + b
     assert tuple(f.body for f in h._rx_window.K.frames) == (full_body(a, h.caller), full_body(b, h.caller))
     arm_replay(h, io)
@@ -69,17 +69,27 @@ def test_completed_double_late_query_replay_is_consumed_once(bw, role, streamed,
 @pytest.mark.parametrize('bw', ['2300', '2750'])
 @pytest.mark.parametrize('role', ['initiator', 'responder'])
 @pytest.mark.parametrize('streamed', [False, True], ids=['bracket', 'stream'])
-def test_lost_equal_next_over_with_advanced_field_is_new_data(bw, role, streamed):
+@pytest.mark.parametrize('phased', [False, True])
+def test_lost_equal_next_over_with_advanced_field_is_new_data(bw, role, streamed, phased):
     h, io = station(bw, role)
     record = phy.level_key(bw, 4)
     payload = b'A' * 89
     a = full_body(payload, h.caller, field=0x95)
     b = full_body(payload, h.caller, field=0x91)
     feed(h, tx.synth_burst(a, record, 0))
-    arm_replay(h, io)
+    if phased:
+        assert h._rx_query(phase=1, query_start=h._unkeyed_at + 12)
+        assert h._rx_window.A.kind == 'nak' and h._rx_window.T is None
+    else:
+        assert h._rx_query(query_start=h._unkeyed_at + 12)
+    before = len(io.sent)
     receive(h, tx.synth_burst(b, record, 1), 'stream' if streamed else 'bracket')
-    # LEDGER #row-49; R1: a changed field cannot prove equal payload new.
-    assert b''.join(io.host) == payload
+    if phased:
+        assert b''.join(io.host) == payload * 2 and len(io.sent) == before + 1
+    else:
+        assert len(io.sent) == before + 1 and h._rx_window.A.kind == 'continue'
+        assert b''.join(io.host) == payload and not h._rx_window.closed
+        assert [r.undecided for r in h._receive_reports] == [payload]
     assert h._rx_window.T is None
 
 
@@ -89,7 +99,8 @@ def test_lost_equal_next_over_with_advanced_field_is_new_data(bw, role, streamed
 def test_silent_tail_bracket_keeps_matching_replay_head_ambiguous(bw, role, resolution):
     h, io = station(bw, role)
     a, b, c = b'A' * 22, b'B' * 22, b'C' * 22
-    receive(h, replay_window(bw, a, b, level=2), 'bracket')
+    with refused_continue(h):
+        receive(h, replay_window(bw, a, b, level=2), 'bracket')
     assert b''.join(io.host) == a + b
     arm_replay(h, io)
     head = replay_window(bw, a, level=2)
@@ -118,7 +129,8 @@ def test_initial_silent_tail_bracket_recovers_without_repeating_head(bw, role):
     damaged = data.copy()
     damaged[len(head):] = 0
     assert rx.detect_overs(damaged, min_len=0) == rx.detect_overs(np.r_[head, np.zeros(len(damaged) - len(head))], min_len=0)
-    receive(h, damaged[:len(head)], 'bracket')
+    with refused_continue(h):
+        receive(h, damaged[:len(head)], 'bracket')
     _Clock.t += (len(damaged) - len(head)) / M.FS
     assert b''.join(io.host) == a
     arm_replay(h, io)
@@ -134,7 +146,8 @@ def test_answered_ambiguous_prefix_cannot_join_next_window(bw, role, route, clos
     h, io = station(bw, role)
     a, b, c = b'A' * 22, b'B' * 22, b'C' * (7 if closing else 22)
     data = replay_window(bw, a, b, level=2)
-    receive(h, data, 'bracket')
+    with refused_continue(h):
+        receive(h, data, 'bracket')
     arm_replay(h, io)
     damaged = data.copy()
     damaged[len(replay_window(bw, a, level=2)):] = 0
@@ -170,7 +183,8 @@ def test_ambiguous_prefix_retires_only_at_transmitted_answer(monkeypatch, bw, ro
     h, io = station(bw, role)
     h._rx_read = 2, None
     a, b, c = [full_body(p * 22, h.caller, 23, 0x99) for p in (b'A', b'B', b'C')]
-    commit_bodies(h, [a, b])
+    with refused_continue(h):
+        commit_bodies(h, [a, b])
     arm_replay(h, io)
     original_commit = h._rx_window.commit
     def ordered(prepared, **kwargs):
@@ -248,7 +262,7 @@ def test_bracket_proves_end_only_with_accounted_extent(
         assert h._rx_window.A.kind == 'continue'
         assert h._rx_window.A.sent
     before = len(io.sent)
-    query(h, delay=12.)
+    query(h, delay=12., phase=0)
     assert_missing_nak(h, io, before)
     assert h._rx_window.A.kind == 'nak' and h._rx_window.A.sent
     assert b''.join(io.host) == (b'' if partial else a)
@@ -256,6 +270,7 @@ def test_bracket_proves_end_only_with_accounted_extent(
         assert h._rx_window.T is None
     else:
         assert (h._rx_window.T.start, h._rx_window.T.frontier) == (0, 22)
+    before = len(io.sent)
     receive(h, data, 'bracket')
     assert b''.join(io.host) == a + b, io.msgs
     assert h._rx_window.T is None
@@ -293,7 +308,8 @@ def test_ambiguous_new_identical_head_ack_heard_then_erased_next_window_resolves
     authorized = True
     h, io = station(bw, role)
     a, b, c = b'A' * 22, b'B' * 22, b'C' * 22
-    receive(h, replay_window(bw, a, b, level=2), 'bracket')
+    with refused_continue(h):
+        receive(h, replay_window(bw, a, b, level=2), 'bracket')
     if authorized:
         arm_replay(h, io)
     with monkeypatch.context() as patch:
@@ -318,7 +334,8 @@ def test_repacked_equal_chunk_with_advanced_field_advances_original_prefix(bw, r
     h, io = station(bw, 'initiator')
     a = b'A' * 89
     h._rx_read = 4, None
-    commit_bodies(h, [full_body(a, h.caller, field=0x95)])
+    with refused_continue(h):
+        commit_bodies(h, [full_body(a, h.caller, field=0x95)])
     arm_replay(h, io)
     h._rx_read = 2, None
     partial = full_body(a[:22], h.caller, 23, 0x95)
@@ -337,7 +354,8 @@ def test_repacked_equal_chunk_with_advanced_field_advances_original_prefix(bw, r
 def test_nested_double_replay_consumes_one_obligation(bw, role, streamed):
     h, io = station(bw, role)
     a = bytes(range(89))
-    feed(h, window(bw, a))
+    with refused_continue(h):
+        feed(h, window(bw, a))
     arm_replay(h, io)
     route = 'stream' if streamed else 'bracket'
     partial = window(bw, a[:22], a[22:44], level=2)
@@ -370,9 +388,9 @@ def test_crc_failure_retires_held_window_before_prompt_retry(monkeypatch, bw, ro
             fr = original(mag, level)
             return replace(fr, crc_ok=False) if bytes(fr.payload) == damaged else fr
 
-        def failed_over():
+        def failed_over(*, identified=False):
             observed.append((h._held_answer, h._held_samples))
-            return undecoded()
+            return undecoded(identified=identified)
 
         with monkeypatch.context() as patch:
             patch.setattr(rx, 'frame_at', fail_companion)
@@ -407,7 +425,10 @@ def test_crc_failure_retires_held_window_before_prompt_retry(monkeypatch, bw, ro
     if retry_level == 4:
         feed(h, window(bw, *chunks))
     else:
-        for chunk in chunks:
+        prefix = A._SINGLES_BEFORE_PAIR if retry_level == 2 else 0
+        for chunk in fixed_rate_prefix(h, chunks[:prefix]):
+            feed(h, window(bw, chunk, level=retry_level))
+        for chunk in chunks[prefix:]:
             feed(h, window(bw, chunk, level=retry_level))
         if retry_level == 2:
             terminal_retry(h, io, chunks[-1], a + b, unextended=unextended)
@@ -535,13 +556,11 @@ def test_erased_next_window_recurring_head_uses_complete_identity(bw, role, rout
     assert h._rx_window.K.frames[-1].body[-1] == 0x99
     query(h, delay=.2)
     before = len(io.sent)
-    query(h, delay=12.)
+    query(h, delay=12., phase=0)
     assert_missing_nak(h, io, before)
-    assert (h._rx_window.T is None) is (role == 'responder')
+    assert h._rx_window.T is None
     receive(h, replay_window(bw, a, b) if longer else replay_window(bw, a), route)
-    # LEDGER #row-63/#row-65; R1: equal new bytes match K after a phaseless NAK.
-    expected = b''.join(singles) + (a if role == 'responder' else b'') + (b if longer else b'')
-    assert b''.join(io.host) == expected, io.msgs
+    assert b''.join(io.host) == b''.join(singles) + a + (b if longer else b'')
 
 
 @pytest.mark.parametrize('bw', ['2300', '2750'])
@@ -605,7 +624,8 @@ def test_incomplete_repeat_prefix_stays_ambiguous_until_recovery_authorized_rese
     level = 2
     size = phy.body_size(bw, phy.level_key(bw, level)) - 1
     a, b = b'A' * size, b'B' * size
-    receive(h, replay_window(bw, a, b, level=level), route)
+    with refused_continue(h):
+        receive(h, replay_window(bw, a, b, level=level), route)
     assert b''.join(io.host) == a + b
     if authorized:
         arm_replay(h, io)
@@ -708,10 +728,10 @@ def test_singleton_proof_decides_recurring_head_recovery(monkeypatch, bw, role, 
     prefix = b'P' * 22 if proof == 'after-held' else b''
     assert b''.join(io.host) == prefix + a
     before = len(io.sent)
-    query(h, delay=12.)
+    query(h, delay=12., phase=0)
     assert_missing_nak(h, io, before)
     receive(h, replay_window(bw, a, b, level=2), route)
-    assert b''.join(io.host) == prefix + a + (a if role == 'responder' and proof == 'after-held' else b'') + b, io.msgs
+    assert b''.join(io.host) == prefix + a + (a if proof == 'after-held' else b'') + b, io.msgs
     assert not h._owed_block and h._rx_window.T is None
 
 
@@ -721,7 +741,7 @@ def test_singleton_proof_decides_recurring_head_recovery(monkeypatch, bw, role, 
 def test_f5f_l2_quiet_misread_recovers_missing_tail(monkeypatch, bw, role, route):
     h, io = station(bw, role)
     singles = [bytes([i]) * 22 for i in range(1, 7)]
-    for payload in singles:
+    for payload in fixed_rate_prefix(h, singles):
         feed(h, replay_window(bw, payload, level=2))
     a, b = b'defghij\r\nHello Kestrel', b' from Xara. abcdefghij'
     assert len(a) == len(b) == 22
@@ -779,18 +799,20 @@ def test_damaged_repeat_repacked_lower_keeps_complete_candidate(monkeypatch, bw,
             receive(h, data, route)
     assert h._owed_block and h._rx_window.W is None
     if not h._rx_window.A.sent:
-        query(h, delay=6.35)
+        query(h, delay=6.35, phase=1)
     size = phy.body_size(bw, phy.level_key(bw, 1)) - 1
     chunks = [(a + b)[i:i + size] for i in range(0, len(a + b), size)]
-    receive(h, replay_window(bw, chunks[0], level=1), route)
     if nested:
-        if route == 'stream':
-            feed(h, np.zeros(M.FS))
-        assert h._rx_window.W is None and h._rx_window.A.sent
+        with refused_continue(h):
+            receive(h, replay_window(bw, chunks[0], level=1), route)
+            if route == 'stream':
+                feed(h, np.zeros(M.FS))
+        assert h._rx_window.W is None
         before = len(io.sent)
-        query(h, delay=12.)
+        query(h, delay=12., phase=0)
         assert_missing_nak(h, io, before)
-        receive(h, replay_window(bw, chunks[0], level=1), route)
+        assert h._rx_window.T is not None and not h._rx_window.T.uncertain
+    receive(h, replay_window(bw, chunks[0], level=1), route)
     for chunk in chunks[1:]:
         receive(h, replay_window(bw, chunk, level=1), route)
     receive(h, replay_window(bw, b'new', level=1), route)
@@ -806,7 +828,8 @@ def test_damaged_repeat_repacked_lower_keeps_complete_candidate_authorized_resen
     authorized = True
     h, io = station(bw, role)
     a, b = bytes(range(22)), bytes(range(22, 44))
-    receive(h, replay_window(bw, a, b, level=2), route)
+    with refused_continue(h):
+        receive(h, replay_window(bw, a, b, level=2), route)
     assert b''.join(io.host) == a + b
     if authorized:
         arm_replay(h, io)
@@ -831,7 +854,7 @@ def test_damaged_repeat_repacked_lower_keeps_complete_candidate_authorized_resen
             receive(h, data, route)
     assert h._owed_block and h._rx_window.W is None
     if not h._rx_window.A.sent:
-        query(h, delay=6.35)
+        query(h, delay=6.35, phase=1)
     size = phy.body_size(bw, phy.level_key(bw, 1)) - 1
     chunks = [(a + b)[i:i + size] for i in range(0, len(a + b), size)]
     receive(h, replay_window(bw, chunks[0], level=1), route)
@@ -840,7 +863,7 @@ def test_damaged_repeat_repacked_lower_keeps_complete_candidate_authorized_resen
             feed(h, np.zeros(M.FS))
         assert h._rx_window.W is None and h._rx_window.A.sent
         before = len(io.sent)
-        query(h, delay=12.)
+        query(h, delay=12., phase=0)
         assert_missing_nak(h, io, before)
         receive(h, replay_window(bw, chunks[0], level=1), route)
     for chunk in chunks[1:]:
@@ -857,11 +880,10 @@ def test_damaged_repeat_repacked_lower_keeps_complete_candidate_authorized_resen
 def test_quiet_replay_head_waits_for_its_own_window_end(monkeypatch, bw, role, route, end):
     h, io = station(bw, role)
     a, b, c = b'A' * 22, b'B' * 22, b'C' * 22
-    receive(h, replay_window(bw, a, b, level=2), route)
+    with refused_continue(h):
+        receive(h, replay_window(bw, a, b, level=2), route)
     assert b''.join(io.host) == a + b
-    before = len(io.sent)
-    query(h, delay=12.)
-    assert_missing_nak(h, io, before)
+    arm_replay(h, io)
     assert b''.join(io.host) == a + b and h._rx_window.T is not None
     data = replay_window(bw, a, b, level=2)
     before = len(io.sent)
@@ -956,7 +978,8 @@ def test_unproven_candidate_survives_empty_nested_closure(bw, role):
     h, io = station(bw, role)
     h._rx_read = 2, None
     a, b = [full_body(payload, h.caller, 23, 0x99) for payload in (b'A' * 22, b'B' * 22)]
-    commit_bodies(h, [a])
+    with refused_continue(h):
+        commit_bodies(h, [a])
     arm_replay(h, io)
     anchor = h._rx_window.K
     h._deliver([a], hold=True)
@@ -975,11 +998,10 @@ def test_unproven_candidate_survives_empty_nested_closure(bw, role):
 def test_failed_companion_after_quiet_replay_head_retires_current_prefix(monkeypatch, bw, role, route):
     h, io = station(bw, role)
     a, b = b'A' * 22, b'B' * 22
-    receive(h, replay_window(bw, a, b, level=2), route)
+    with refused_continue(h):
+        receive(h, replay_window(bw, a, b, level=2), route)
     assert b''.join(io.host) == a + b
-    before = len(io.sent)
-    query(h, delay=12.)
-    assert_missing_nak(h, io, before)
+    arm_replay(h, io)
     assert b''.join(io.host) == a + b and h._rx_window.T is not None
     data = replay_window(bw, a, b, level=2)
     before = len(io.sent)
@@ -1143,13 +1165,6 @@ def test_open_window_ceiling_drops_uncommitted_prefix(bw, repeat):
 
 
 @pytest.mark.parametrize('bw', ['2300', '2750'])
-@pytest.mark.parametrize('same', [False, True], ids=['distinct', 'identical'])
-@pytest.mark.parametrize('failed_retry', [False, True])
-def test_incomplete_terminal_unextended(bw, same, failed_retry):
-    test_incomplete_window_replay_prefix_is_consumed_once(bw, same, failed_retry, 2, unextended=True)
-
-
-@pytest.mark.parametrize('bw', ['2300', '2750'])
 @pytest.mark.parametrize('role', ['initiator', 'responder'])
 def test_crc_failure_terminal_unextended(monkeypatch, bw, role):
     test_crc_failure_retires_held_window_before_prompt_retry(
@@ -1170,3 +1185,47 @@ def test_double_found_from_its_second_frame_reads_both_frames_and_no_hole():
     reads = h._window_reads(audio, (level, hits, of, mag, None))
     assert [item[3] is not None and item[3].crc_ok for item in reads] == [True, True]
     assert [bytes(item[3].payload) for item in reads] == bodies
+
+
+@pytest.mark.parametrize('bw', ['2300', '2750'])
+@pytest.mark.parametrize('role', ['initiator', 'responder'])
+@pytest.mark.parametrize('retry', ['last', 'pair'])
+def test_late_zero_after_a_pair_asks_for_the_unread_over(bw, role, retry):
+    # hfmodem 0.9.2 always asks about a wide final with phase zero.
+    h, io = station(bw, role)
+    a, b, c = b'A' * 89, b'B' * 89, b'A'
+    receive(h, window(bw, a, b), 'stream')
+    assert b''.join(io.host) == a + b and h._rx_window.A.phase == 0
+    before = len(io.sent)
+    query(h, delay=12., phase=0)
+    assert_missing_nak(h, io, before)
+    if retry == 'pair':
+        receive(h, window(bw, a, b), 'stream')
+        assert b''.join(io.host) == a + b and h._rx_window.A.phase == 1
+    receive(h, window(bw, c), 'stream')
+    assert b''.join(io.host) == a + b + c, io.msgs
+    assert h._rx_window.A.kind == 'final' and h._rx_window.T is None and not h._rx_window.closed
+
+
+@pytest.mark.parametrize('phase', [0, 1])
+def test_prompt_query_after_receiver_nak(phase):
+    from hfmodem.kestrel.tx import varahf500_tx as tx500
+    from .receive_window_helpers import burst
+
+    h, io = station('500', 'initiator')
+    h._link_high_speed = True
+    a = bytes(range(43))
+    feed(h, burst(4, a))
+    assert io.host == [a] and h._rx_window.A.kind == 'continue' and h._rx_window.A.phase == 0
+    bad = bytearray(tx500.build_frame(a, 0x95))
+    bad[-1] ^= 1
+    feed(h, tx500.synth_burst(bytes(bad), onset=24000))
+    assert_missing_nak(h, io, 1)
+    assert h._rx_window.A.effect is None
+    query(h, delay=.2, phase=phase)
+    if phase:
+        assert_missing_nak(h, io, 2)
+        return
+    assert len(io.sent) == 3 and h._rx_window.A.kind == 'continue', io.msgs
+    feed(h, burst(4, b'next'))
+    assert b''.join(io.host) == a + b'next', io.msgs

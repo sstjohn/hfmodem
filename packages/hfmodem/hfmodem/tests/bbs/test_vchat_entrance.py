@@ -292,6 +292,31 @@ def test_stale_zero_buffer_cannot_release_outstanding_page(board):
     assert core.session.outstanding is None
 
 
+def accepted(d):
+    return [event['accepted'] for event in d.events if event['kind'] == 'bbs_input']
+
+
+def test_a_line_that_crosses_a_page_is_taken_once_the_page_is_delivered(board):
+    d, core, *_ = board
+    play(board)
+    d.host.data.respond = lambda payload: None
+    d.receive('look')
+    for _ in range(400):
+        d.tick()
+        if d.session.bbs.inflight and d.session.bbs.inflight['after'] is not None:
+            break
+        time.sleep(.001)
+    before, taken = len(sent(d)), len(accepted(d))
+    d.receive('north')
+    d.tick()
+    assert len(accepted(d)) == taken and d.session.bbs.typed
+    drive(d, core)
+    d.tick()
+    drive(d, core)
+    assert not d.session.bbs.typed and accepted(d)[taken:] == [True]
+    assert not any('current page first' in text for text in sent(d)[before:])
+
+
 def test_game_gates_unsolicited_services_but_operator_chat_takes_control(board):
     d, core, games, _ = board
     play(board)
@@ -308,7 +333,7 @@ def test_game_gates_unsolicited_services_but_operator_chat_takes_control(board):
     d.session.command('/email send a@b c@d subject')
     drive_writer(d)
     assert sent(d)[count:] == ['<SMF>', 'operator chat\n']
-    assert any('Warning:' in line and 'returning control' in line for line in d.said)
+    assert any('Warning:' in line and 'takes the link back' in line for line in d.said)
     assert games[0].submissions == []
     assert not d.session.mailbox.entries()
     assert not d.session.email.waiting
@@ -534,14 +559,29 @@ def test_waiting_mail_has_priority_over_bbs_entry_then_releases_it_after_smr(boa
     assert core.session is None and not d.session.bbs.active
     drive_writer(d)
     drive_writer(d)
-    assert any('settled link' in text for text in sent(d))
+    assert core.session is None and not any('settled link' in text for text in sent(d))
     assert d.session.parking.store.get(row['id'])['state'] == 'in_flight'
     assert sum('<SM>' in text for text in sent(d)) == 1
     d.receive('<SMR>')
-    drive_writer(d)
-    enter(board)
+    drive(d, core)
+    assert d.session.bbs.active and core.session.state == 'lobby'
     assert d.session.parking.store.get(row['id'])['state'] == 'delivered'
     assert d.session.bbs.connection.deadline == deadline
+
+
+def test_a_request_that_crossed_our_text_opens_the_board_once(board):
+    d, core, *_ = board
+    d.hear('BUFFER 40')
+    d.receive('BBS')
+    assert not d.session.bbs.active
+    d.hear('BUFFER 0')
+    d.receive('BBS')
+    drive(d, core)
+    assert d.session.bbs.active
+    d.receive('BBS EXIT')
+    for _ in range(50):
+        drive_writer(d)
+    assert not d.session.bbs.active
 
 
 @pytest.mark.parametrize('mode', ['lobby', 'game'])
@@ -709,7 +749,7 @@ def test_operator_presentation_without_bbs_view_warns_and_requests_it(board):
     drive_writer(d)
     assert sent(d) == ['BBS TERM PLAIN 80 24']
     assert d.session.bbs.remote_view and core.session is None
-    assert any('Warning:' in line and 'no interactive BBS view' in line for line in d.said)
+    assert any('Warning:' in line and 'no BBS page is open' in line for line in d.said)
 
 
 
@@ -721,54 +761,125 @@ def test_operator_bbs_request_takes_control_from_the_local_game(board, command, 
     d.session.command(command)
     drive_writer(d)
     assert sent(d)[-1] == wire
-    assert any('Warning:' in line and 'returning control' in line for line in d.said)
+    assert any('Warning:' in line and 'takes the link back' in line for line in d.said)
 
 
-@pytest.mark.parametrize('profile', ['VaraWireProfile', 'PchatWireProfile', 'ArdopWireProfile'])
-def test_lines_typed_while_a_page_is_going_out_wait_their_turn(board, profile):
-    from hfmodem.contact import wire_profile
+@pytest.mark.parametrize('profile', ['vara', 'rpr'])
+def test_a_player_who_types_early_reads_every_page_and_each_line_is_played_in_turn(board, profile):
+    from hfmodem.bbs.games.base import GameEvent
+    from hfmodem.contact.wire_profile import PacketWireProfile, VaraWireProfile
+    from hfmodem.bbs.frontends.vchat import TYPED_LIMIT
     d, core, games, _ = board
     play(board)
-    wire = getattr(wire_profile, profile)()
+    wire = PacketWireProfile() if profile == 'rpr' else VaraWireProfile()
     d.flow.wire_profile = d.host.client.wire_profile = wire
-    d.host.client._messages = wire.parser()
+    core.session.presentation = replace(core.session.presentation, page_bytes=240)
+    entrance, words = d.session.bbs, ' '.join(f'word{n}' for n in range(120))
+    games[0].events = [GameEvent('text', words + '\n'), GameEvent('prompt', '> ', 'line')]
+    before = len(d.host.data.sent)
+
+    def until(done):
+        for _ in range(2000):
+            d.tick()
+            if done():
+                return
+            if not d.host.client.data_writer.pending:
+                d.hear('BUFFER 0')
+            time.sleep(.001)
+        pytest.fail('the board stopped')
+    until(lambda: entrance.inflight)
+    lines = [f'step {n}' for n in range(TYPED_LIMIT + 2)]
+    d.host.data.incoming.append(b''.join(
+        wire.frame(line) if profile == 'rpr' else v.frame_message(line) for line in lines))
+    d.tick()
+    assert not games[0].submissions
+    until(lambda: len(games[0].submissions) == TYPED_LIMIT and core.session.ready and not core.session.outstanding)
+    assert games[0].submissions == [(line, 'default') for line in lines[:TYPED_LIMIT]]
+    read = b''.join(d.host.data.sent[before:]).decode()
+    assert read.count('Last 2 line(s) not taken') == 1
+    assert [w for w in read.split() if w.startswith('word')] == words.split()
+    assert 'Read the current page' not in read
+    games[0].events = [GameEvent('text', words + '\n'), GameEvent('prompt', '> ', 'line')]
+    until(lambda: core.session.paused)
+    entrance.message('q')                 # an answer to the page prompt itself is not held
+    assert not entrance.typed and not core.session.paused
+
+
+@pytest.mark.parametrize('word', ['B', 'bye'])
+def test_a_packet_caller_leaves_by_the_word_the_menus_show(board, word):
+    from hfmodem.contact.wire_profile import PacketWireProfile
+    d, core, *_ = board
+    d.flow.wire_profile = d.host.client.wire_profile = PacketWireProfile()
+    enter_text = lambda text: (d.host.data.incoming.append(text.encode() + b'\r'), d.tick())
+    enter_text('BBS')
+    drive(d, core)
+    core.session.prefs['expert'] = False
+    before = len(d.host.data.sent)
+    enter_text('?')
+    drive(d, core)
+    menu = b''.join(d.host.data.sent[before:]).decode()
+    assert '[B] Bye' in menu and '[BULLETINS]' in menu and 'Goodbye' not in menu
+    enter_text(word)
+    for _ in range(400):
+        d.tick()
+        if not d.host.client.data_writer.pending:
+            d.hear('BUFFER 0')
+        if not d.session.bbs.active and b'DISCONNECT\r' in d.host.command.sent:
+            break
+        time.sleep(.001)
+    assert not d.session.bbs.active and b'DISCONNECT\r' in d.host.command.sent
+
+
+def test_a_packet_caller_can_leave_from_the_greeting(board):
+    from hfmodem.contact.wire_profile import PacketWireProfile
+    d, core, *_ = board
+    d.flow.wire_profile = d.host.client.wire_profile = PacketWireProfile()
+    d.session.bbs.entry = 'line'
+    d.host.data.incoming.append(b'B\r')
+    for _ in range(400):
+        d.tick()
+        if not d.host.client.data_writer.pending:
+            d.hear('BUFFER 0')
+        if b'DISCONNECT\r' in d.host.command.sent:
+            break
+        time.sleep(.001)
+    assert b'DISCONNECT\r' in d.host.command.sent and core.session is None
+
+
+@pytest.mark.parametrize('profile', ['vara', 'rpr'])
+def test_a_message_typed_while_a_page_is_going_out_keeps_every_line(board, profile):
+    from hfmodem.contact.wire_profile import PacketWireProfile, VaraWireProfile
+    d, core, *_ = board
+    enter(board)
+    wire = PacketWireProfile() if profile == 'rpr' else VaraWireProfile()
+    d.flow.wire_profile = d.host.client.wire_profile = wire
+    core.session.presentation = replace(core.session.presentation, page_bytes=120)
 
     def type_in(lines):
-        d.host.data.incoming.append(b''.join(wire.frame(line) for line in lines))
+        d.host.data.incoming.append(b''.join(
+            wire.frame(line) if profile == 'rpr' else v.frame_message(line) for line in lines))
         d.tick()
 
     def settled():
-        for _ in range(4000):
+        for _ in range(3000):
             d.tick()
             if not d.host.client.data_writer.pending:
                 d.hear('BUFFER 0')
-            state = core.session
-            if not (d.session.bbs.typed or core._jobs or state.pending or state.outstanding or d.session.bbs._outbox):
+            if not d.session.bbs.typed and not core._jobs:
                 return
             time.sleep(.001)
         pytest.fail('the board stopped')
-    type_in([f'step {n}' for n in range(12)])
-    settled()
-    steps = [text for text, *_ in games[0].submissions]
-    assert steps == [f'step {n}' for n in range(len(steps))] and 8 <= len(steps) < 12
-    told = b''.join(d.host.data.sent).replace(b'\r\n', b' ')
-    assert f'Last {12 - len(steps)} line(s) not taken'.encode() in told
-
-    type_in(['BBS MENU'])
-    settled()
-    type_in(['BBS CONFIRM'])
-    settled()
-    assert core.session.state == 'lobby'
-    core.session.presentation = replace(core.session.presentation, page_bytes=120)
-    body = [f'line {n}' for n in range(12)]
+    body = [f'line {n}' for n in range(12)] + ['', 'chat', 'B']
     type_in(['SYSOP hello', *body])
     settled()
-    type_in(['.preview', 'one', '', 'last'])        # the preview takes several pages
+    assert core.message_ui.view.draft.lines == body
+    type_in(['.preview', 'one', '', 'more', 'last'])     # the preview takes several pages
     settled()
-    assert core.message_ui.view.draft.lines == [*body, 'one', '', 'last']
+    assert core.message_ui.view.draft.lines == [*body, 'one', '', 'more', 'last']
+    assert not any(b'not taken' in sent for sent in d.host.data.sent)
 
 
-@pytest.mark.parametrize('profile', ['VaraWireProfile', 'PchatWireProfile', 'ArdopWireProfile'])
+@pytest.mark.parametrize('profile', ['VaraWireProfile', 'PchatWireProfile', 'ArdopWireProfile', 'PacketWireProfile'])
 @pytest.mark.parametrize('ending', ['BBS EXIT', 'BBS GOODBYE', 'expired', '/bye'])
 def test_leaving_waits_for_typed_lines_and_an_unsent_message_is_reported(board, profile, ending):
     from hfmodem.contact import wire_profile
@@ -814,7 +925,7 @@ def test_leaving_waits_for_typed_lines_and_an_unsent_message_is_reported(board, 
     assert 'Your message was not sent.' in out and posted == ['first']
 
 
-@pytest.mark.parametrize('profile', ['VaraWireProfile', 'PchatWireProfile', 'ArdopWireProfile'])
+@pytest.mark.parametrize('profile', ['VaraWireProfile', 'PchatWireProfile', 'ArdopWireProfile', 'PacketWireProfile'])
 def test_blank_lines_take_room_and_a_goodbye_always_has_a_place(board, profile):
     from hfmodem.bbs.frontends.vchat import TYPED_LIMIT, WRITTEN_BYTES
     from hfmodem.contact import wire_profile

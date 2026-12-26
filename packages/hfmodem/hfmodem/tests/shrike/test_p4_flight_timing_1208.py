@@ -4,13 +4,15 @@
 word: a provisional read, the key, then the whole word."""
 import pytest
 
+from hfmodem.shrike.arq import PactorArq
+from hfmodem.shrike.p4host import P4Host, P4Outbox
 from hfmodem.shrike.p4observation import Kind, Observation, Registered
 from hfmodem.shrike.p4receiver import Emission, P4Receiver, Role
 from hfmodem.shrike.p4turn import ANSWER_S, LONG_ANSWER_S, P4Turn, State
 from hfmodem.tests.shrike.test_p4_client_turn_1125 import STOCK, at, client, hear
 from hfmodem.tests.shrike.test_p4_offered_turn_1128 import offered
 from hfmodem.tests.shrike.test_p4_part_a_1011 import packet
-from hfmodem.tests.shrike.test_p4turn import FS, body, machine, word
+from hfmodem.tests.shrike.test_p4turn import FS, IO, body, machine, word
 
 FLYING = dict(answer_offset=ANSWER_S, long_answer_offset=LONG_ANSWER_S)
 # The driver's word waveform and its 100 ms turnaround search bound.
@@ -19,8 +21,8 @@ WORD_N, SEARCH_N = 11709, FS // 10
 
 def test_the_defaults_answer_at_925_and_3425_ms():
     assert (ANSWER_S, LONG_ANSWER_S) == (.925, 3.425)
-    defaults = P4Turn.__init__.__kwdefaults__
-    assert (defaults['answer_offset'], defaults['long_answer_offset']) == (ANSWER_S, LONG_ANSWER_S)
+    turn = P4Turn(P4Outbox(PactorArq(IO())), P4Host())
+    assert (turn.t[Kind.SHORT], turn.t[Kind.LONG]) == (ANSWER_S, LONG_ANSWER_S)
 
 
 @pytest.mark.parametrize('status', [0x01, 0x02])

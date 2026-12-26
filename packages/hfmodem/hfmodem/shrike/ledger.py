@@ -25,16 +25,25 @@ class PayloadLedger:
     def __init__(self):
         self.spans = deque()
         self.held = deque()
+        self.waiting = deque()     # accepted host bytes the link has yet to take
         self.accepted = self.confirmed = self.discarded = 0
         self.wire_pending = 0
+        self._passed = self._behind = 0
 
     @property
     def pending(self):
         return self.accepted - self.confirmed - self.discarded
 
     @property
+    def reached(self):
+        """How far into the host's stream the peer's acknowledgements have come. Bytes
+        a changeover left unanswered count once something after them is confirmed."""
+        return self.confirmed + self._passed
+
+    @property
     def unconfirmed(self):
-        return b"".join(span.original for span in (*self.held, *self.spans))
+        return b"".join((*(span.original for span in (*self.held, *self.spans)),
+                         *self.waiting))
 
     def hold(self):
         """Retain this turn without credit; later replies settle independently.
@@ -43,18 +52,38 @@ class PayloadLedger:
         delivery remains ambiguous. None of that turn may be sent under the
         next turn's counters, or settled by acknowledgements of later writes.
         """
+        self._behind += sum(len(span.original) for span in self.spans)
         self.held.extend(self.spans)
         self.spans.clear()
         self.wire_pending = 0
 
-    def queue(self, wire: bytes, original: bytes | None = None):
+    def settle_held(self) -> bytes:
+        """Credit every held turn."""
+        out = b"".join(span.original for span in self.held)
+        self.held.clear()
+        self.confirmed += len(out)
+        return out
+
+    def accept(self, original: bytes):
+        """Take host bytes that wait until the link's encryption is known."""
+        self.accepted += len(original)
+        self.waiting.append(original)
+
+    def withdraw(self) -> None:
+        """Discard what still waits."""
+        while self.waiting:
+            self.discarded += len(self.waiting.pop())
+
+    def queue(self, wire: bytes, original: bytes | None = None, *, waited: bool = False):
+        """`waited` says that `accept` has counted `original` already."""
         if original is None:
             if wire:
                 self.spans.append(_Span(len(wire), b""))
         else:
             if transparent(original) != wire:
                 raise ValueError("host provenance does not match transparent stream")
-            self.accepted += len(original)
+            if not waited:
+                self.accepted += len(original)
             start = 0
             for index, byte in enumerate(original):
                 if byte not in (SB, RUN_PREFIX, IDLE):
@@ -62,7 +91,7 @@ class PayloadLedger:
                 if start < index:
                     blob = original[start:index]
                     self.spans.append(_Span(len(blob), blob, False))
-                self.spans.append(_Span(2, bytes((byte,))))
+                self.spans.append(_Span(2, original[index:index + 1]))
                 start = index + 1
             if start < len(original):
                 blob = original[start:]
@@ -84,6 +113,8 @@ class PayloadLedger:
             n -= take
             if not span.remaining:
                 out += self.spans.popleft().original
+        if out:
+            self._passed, self._behind = self._passed + self._behind, 0
         self.confirmed += len(out)
         return bytes(out)
 
@@ -139,6 +170,7 @@ class PayloadLedger:
         self.discarded += count
 
     def retire(self):
+        self.withdraw()
         self.discard(0, self.wire_pending)
         self.discarded += sum(len(span.original) for span in self.held)
         self.held.clear()

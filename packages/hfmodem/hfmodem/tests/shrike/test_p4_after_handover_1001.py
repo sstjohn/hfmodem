@@ -95,13 +95,13 @@ def test_untaken_word_yield_ladder_keeps_its_last_rung(arm, continuation):
     # Rows 3/46: each untaken rung goes A then B, and the last one keeps its
     # slot. A copy count closes no link whose peer still decodes (N5TW
     # 12-16 21:17Z; rows 47-51).
-    walk = [(13, 'B'), (49, 'A'), (49, 'B'), (53, 'A')] + [(53, 'BA'[i % 2]) for i in range(32)]
+    walk = [(13, 'B'), (49, 'A'), (49, 'B'), (53, 'A')] + [(53, 'B')] * 32
     for n, rung in enumerate(walk, 1):
         at = m.last.stream_sample+round(.93*FS)
         reg = word('V27', at, responds_to=m.last.stream_sample)
-        # The receiver marks V27 unexpected while v13 requires X27.
-        m.observe(replace(reg, observation=replace(reg.observation, unexpected=True)),
-                  now=at+round(.24*FS))
+        # Rows 3/46, mon 4000.717-4008.223: the held register is still expected.
+        assert 'V27' in m.expected_words() and not reg.observation.unexpected
+        m.observe(reg, now=at+round(.24*FS))
         m.silence(m.last.stream_sample+60000-m.lead)
         assert m.decide(m.last.stream_sample+60000-m.lead) is not None
         short = m.keyed()

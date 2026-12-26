@@ -7,8 +7,8 @@ K4MCK (Kiwi 0925), each as a third station heard it: the Robust Call, the k9
 opening and the level-2 callsign packet, with the callee's FSK answer, P2 CS1
 and P2 grant between them. We stand in the callee's place: the standby search
 finds the call, and every word we would key is placed against the one the
-stock callee keyed. K4MCK's callsign is at counter 1, and AI4Y, a PACTOR-3
-station, granted it with entry 6, as we do. KJ5XF's is at counter 2, asking
+stock callee keyed. K4MCK's callsign leads with one IDLE, and AI4Y, a PACTOR-3
+station, granted it with entry 6, as we do. KJ5XF's leads with two, asking
 PACTOR-4, and NC3Z granted it with entry 7, as we do; the PACTOR-4 opening
 behind it is `test_p4_robust_callee_1222`.
 """
@@ -114,7 +114,7 @@ class _Tx:
 
 def _host(tx, mycall="NC3Z", *, p4=True, **settings):
     host = PtcHost(tx, mycall=mycall)
-    host.robust_callee, host.robust_p4_callee = True, p4
+    host.robust_callee, host.p4_callee = True, p4
     for name, value in settings.items():
         host._store(name, value)
     host.arq.on_host_listen(True)
@@ -177,14 +177,56 @@ def _caller_packet(host, tx, raster, slot, protocol, sl, status):
     return [form for at, form, *_ in tx.keyed if at == slot]
 
 
-def test_a_counter_2_callsign_is_granted_pactor3_by_a_station_without_pactor4():
+@pytest.mark.parametrize("counter", range(4))
+@pytest.mark.parametrize("coding,field,grant", [
+    (0, "7739731e1e", None),
+    (0, "1e77397373", 6),
+    (0, "1e1e6e6333", 7),
+    (0, "1e1e773973", 7),
+    (0, "1e1e1e7739", 7),
+    (0x18, "2a3ab44512320f8f87c7c3e3e1f1", None),
+    (0x18, "0f0f2a3ab44512320f8f87c7c3e3", 6),
+    (0x10, "0f8f87071565a88e05671e1e0f8f", 7),
+])
+def test_only_leading_idles_choose_the_grant(counter, coding, field, grant):
+    tx = _Tx()
+    host = _host(tx)
+    call = p1rx.Connect("Robust", "NC3Z", False)
+    raster = onair._called_grid(0, call, tx.settle, offset_n=0)
+    tx.aim(raster, 0)
+    host.on_rx_event(rxfront.Event(0.0, "connect", "", connect=call))
+    host.take_robust_opening()
+    tx.aim(raster, 2)
+    host.take_robust_callsign(2 if coding else 1, coding | counter, bytes.fromhex(field))
+    assert host.protocol is Protocol.PACTOR2 and host._grant_counter == counter
+    assert tx.keyed[-1][1:3] == ("P2", grant if grant else counter % 2)
+    assert host.robust_entry_due() == (grant is not None)
+    assert host.p4_entry_due() == (grant == 7)
+    if grant == 6:
+        for seq in range(4):
+            packet = rxfront.Event(3.75, "packet", "", protocol=Protocol.PACTOR3,
+                                   packet=(1, 0x18 | seq, b"", True))
+            assert host._granted_entry(packet) == (seq == (counter + 1) % 4)
+        assert _caller_packet(host, tx, raster, 3, Protocol.PACTOR3, 1, 0x18 | ((counter + 1) % 4)) == ["P3"]
+        assert host.protocol is Protocol.PACTOR3 and not host.robust_entry_due()
+
+
+@pytest.mark.parametrize("field,count", [
+    ("", 0), ("0f", 0), ("0f0e", 0), ("0f8f", 1), ("0f8f87", 1),
+    ("0f8f8706", 1), ("0f8f87c7", 2), ("1e1e", 0),
+])
+def test_coded_prefix_counts_only_complete_idle_words(field, count):
+    assert robust.leading_idles(bytes.fromhex(field), 0x18) == count
+
+
+def test_a_two_idle_callsign_is_granted_pactor3_by_a_station_without_pactor4():
     """KA3ZAI's callsigns at counter 2 took our entry 6 into PACTOR-3 on
     2026-12-11 at 21:23Z and 21:28Z. NC3Z's sat out 73 CS1s (12-21 15:51Z)."""
     start, call, air, tx, host, raster = _bridged("nc3z", p4=False)
     assert [(slot, form, entry) for slot, form, entry, _ in tx.keyed] == [
         (0, "FSK", 0), (1, "P2", 0), (2, "P2", 6)]
     assert host.protocol is Protocol.PACTOR2 and host.robust_entry_due()
-    assert not host.robust_p4_entry_due()
+    assert not host.p4_entry_due()
     assert _caller_packet(host, tx, raster, 3, Protocol.PACTOR3, 1, 0x1b) == ["P3"]
     assert host.protocol is Protocol.PACTOR3
 

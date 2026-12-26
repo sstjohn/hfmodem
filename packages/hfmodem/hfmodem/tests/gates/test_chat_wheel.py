@@ -91,10 +91,8 @@ def test_installed_chat_wheel_without_textual(tmp_path):
     wheels = list(output.glob('hfmodem-*.whl'))
     assert len(wheels) == 1
     with zipfile.ZipFile(wheels[0]) as wheel:
-        assert wheel.read('hfmodem/ui/assets/station_chat.mjs') == (
-            REPO / 'packages/hfmodem/hfmodem/ui/assets/station_chat.mjs').read_bytes()
-        assert wheel.read('hfmodem/ui/assets/hfdesk_chat.mjs')
-        assert wheel.read('hfmodem/_operator/tools/logbook_view/chat_mock.mjs')
+        assert wheel.read('hfmodem/_operator/tools/logbook_view/chat.mjs') == (
+            REPO / 'tools/logbook_view/chat.mjs').read_bytes()
         metadata = wheel.read(next(name for name in wheel.namelist() if name.endswith('.dist-info/METADATA'))).decode()
         assert 'Provides-Extra: tui' in metadata
         assert any('textual' in line and 'extra == "tui"' in line for line in metadata.splitlines())
@@ -106,7 +104,6 @@ def test_installed_chat_wheel_without_textual(tmp_path):
     script = r'''
 import importlib
 import importlib.abc
-import importlib.resources
 from pathlib import Path
 import socket
 import sys
@@ -140,7 +137,6 @@ sys.path.insert(0, str(Path(sys.argv[1]) / 'hfmodem/_operator/tools'))
 import chat_terminal
 assert Path(chat_terminal.__file__).is_relative_to(Path(sys.argv[1]))
 assert chat_terminal.parser() is not None
-assert importlib.resources.files('hfmodem.ui').joinpath('assets/station_chat.mjs').read_bytes()
 assert not any(name == 'textual' or name.startswith('textual.') for name in sys.modules)
 '''
     result = subprocess.run([sys.executable, '-c', script, str(installed)],

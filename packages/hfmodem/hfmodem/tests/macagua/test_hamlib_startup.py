@@ -192,7 +192,7 @@ def test_full_voice_startup_through_installed_backend_without_keying(hamlib, mon
         transmit=True, control='local', regulatory='unregulated', because='PTY test'),
         rig=dict(model='ftdx10', port=port, ptt=dict(port='fake', settle_s=0))), environ={})
     line = FakePtt()
-    monkeypatch.setattr(ptt, 'RtsPtt', lambda *args: line)
+    monkeypatch.setattr(ptt, 'RtsPtt', lambda *args, **kw: line)
     session = SimpleNamespace(cfg=cfg, dial_hz=dial, rig=None, event=lambda *args, **kwargs: None)
     try:
         prepare(session, dial)

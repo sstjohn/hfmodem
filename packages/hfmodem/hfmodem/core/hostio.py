@@ -21,13 +21,30 @@ MAX_DELIVERY = 8 * 1024 * 1024
 STALL_S = 2.0
 _request = threading.local()
 #: Windows has no MSG_DONTWAIT; there the select() before the peek is what keeps it from blocking.
-_PEEK = socket.MSG_PEEK | getattr(socket, "MSG_DONTWAIT", 0)
+PEEK = socket.MSG_PEEK | getattr(socket, "MSG_DONTWAIT", 0)
+
+
+def report_over(observer, orderly, unacknowledged):
+    """`modem_over`, to an observer that may be older than it."""
+    report = getattr(observer, 'modem_over', None)
+    if report is not None:
+        report(orderly, unacknowledged)
+
+
+def one_listener(sock):
+    """Let `sock` bind a port whose last connections are still closing, but not one in use.
+
+    SO_REUSEADDR means that on POSIX. On Windows it lets a second program listen on the
+    same port, and an application reaches either of the two.
+    """
+    option = getattr(socket, 'SO_EXCLUSIVEADDRUSE', socket.SO_REUSEADDR)
+    sock.setsockopt(socket.SOL_SOCKET, option, 1)
 
 
 def listen(host, port, backlog=1):
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        one_listener(sock)
         sock.bind((host, port))
         sock.listen(backlog)
         sock.settimeout(0.2)
@@ -84,9 +101,11 @@ def join_threads(threads, deadline):
 class Connection:
     """One writer owns the socket; producers wait for output capacity."""
 
-    def __init__(self, sock, *, line=False, eager=False, line_limit=MAX_LINE, nodelay=True):
+    def __init__(self, sock, *, line=False, eager=False, line_limit=MAX_LINE, nodelay=True, raw=False):
+        """`raw` input is a session's payload, passed on whatever it begins with."""
         self.sock = sock
         self._opening = Opening(line=line, line_limit=line_limit)
+        self._opening.done = raw
         self._input = bytearray()
         sock.settimeout(0.5)
         if nodelay and getattr(sock, 'family', socket.AF_INET) in (socket.AF_INET, socket.AF_INET6):
@@ -174,7 +193,7 @@ class Connection:
             return False
         try:
             ready, _, _ = select.select([self.sock], [], [], 0)
-            if ready and not self.sock.recv(1, _PEEK):
+            if ready and not self.sock.recv(1, PEEK):
                 self.close()
         except BlockingIOError:
             pass
@@ -293,13 +312,20 @@ class Connection:
                 self._bytes -= len(data)
                 self._drained.notify_all()
 
-    def _drain_output(self):
+    def finish(self, timeout=STALL_S):
+        """Send what waits, then end our direction. The other end may still write."""
+        with self._close_lock:
+            self._drain_output(timeout)
+            if not self.closed:
+                self.sock.shutdown(socket.SHUT_WR)
+
+    def _drain_output(self, timeout=.25):
         with self._drained:
             self._closing = True
             self._drained.notify_all()
             if threading.current_thread() is not self._writer:
                 self._drained.wait_for(lambda: self.closed or (
-                    not self._bytes and not self._delivery and not self._delivering), timeout=0.25)
+                    not self._bytes and not self._delivery and not self._delivering), timeout=timeout)
 
     def shutdown(self, how):
         if how == socket.SHUT_RDWR:

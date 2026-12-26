@@ -9,8 +9,6 @@ slot 199's notice, and nothing re-armed: the commit came 1.5 ms past the notice,
 the stale CS2 keyed as TX[108] at audio 12029180, and the owed CS1 waited for
 slot 202.
 """
-import ast
-import inspect
 from types import SimpleNamespace
 
 import numpy as np
@@ -157,23 +155,6 @@ def test_a_rearm_inside_the_prekey_margin_keeps_the_armed_word(tmp_path):
     assert tx._p3_armed.cs == CS2 and live.armed_at == at
 
 
-def hold_sweep(s, tx, live, grid, **names):
-    """Run the hold loop's own sweep branch, the one that answers a frame the
-    last window left unread."""
-    tree = ast.parse(inspect.getsource(onair._drive_session))
-    branch = next(node for node in ast.walk(tree) if isinstance(node, ast.If)
-                  and ast.unparse(node.test) == 'whole.size'
-                  and any(isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
-                          and child.func.id == '_scan_previous_window'
-                          for child in ast.walk(node)))
-    scope = dict(vars(onair), tx=tx, host=s.host, sessrx=s.rx, raster=grid,
-                 whole=np.zeros(1, np.float32), prev_start=live.pos, flowing=False,
-                 quiet=False, slot=tx.slot, boundary=tx.boundary,
-                 key_at=tx.key_instant(grid, tx.slot), **names)
-    exec(compile(ast.Module(body=[branch], type_ignores=[]), onair.__file__, 'exec'),
-         scope)
-
-
 @pytest.mark.parametrize('combined', [False, True], ids=['swept', 'soft-combined'])
 def test_the_hold_rearms_after_its_sweep_finds_a_frame(tmp_path, monkeypatch, combined):
     s, tx, live, grid, slot = slot_199(tmp_path)
@@ -187,7 +168,20 @@ def test_the_hold_rearms_after_its_sweep_finds_a_frame(tmp_path, monkeypatch, co
         seq_two(s, True)
         return object()
 
+    listen = onair._listen_until_answer
+
+    def listen_after_rearm(*args, **kwargs):
+        assert tx._p3_armed.slot == slot and tx._p3_armed.cs == CS1
+        assert live.armed_at == grid.boundary(slot)
+        return listen(*args, **kwargs)
+
+    monkeypatch.setattr(onair, '_listen_until_answer', listen_after_rearm)
     monkeypatch.setattr(s.rx, 'combine_previous', combine)
-    hold_sweep(s, tx, live, grid, _scan_previous_window=sweep)
+    monkeypatch.setattr(onair, '_scan_previous_window', sweep)
+    onair._read_hold(
+        live, grid, tx, s.host, s.rx, slot, tx.boundary, tx.key_instant(grid, slot),
+        np.zeros(1, np.float32), live.pos, round(tx.settle * onair.FS),
+        prefix=live.audio[:0], prefix_at=live.pos, flowing=False, quiet=False,
+        listen=False, args=SimpleNamespace(replay=True), h=1, final_listen=False)
     assert tx._p3_armed.slot == slot and tx._p3_armed.cs == CS1
     assert live.armed_at == grid.boundary(slot)

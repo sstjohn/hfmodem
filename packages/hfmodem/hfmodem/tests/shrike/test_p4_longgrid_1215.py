@@ -13,22 +13,19 @@ from hfmodem.shrike import onair, p4oracle
 from hfmodem.shrike.p4observation import Observation
 from hfmodem.shrike.p4receiver import Clock, Emission, Expect, Kind, P4Receiver, Role
 from hfmodem.shrike.p4turn import P4Turn, Proposal, State
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as flights
 from hfmodem.tests.shrike.test_p4_late_answer_1215 import n, pending_tape, read_word
 from hfmodem.tests.shrike.test_p4turn import FS, machine
 
 RECORD = 'onair-20261217T053156989212Z-4fb924d0-00cc-4e1b-8b11-52f22f47877d'
-COPIED = FLIGHT_RECORDS / 'flights-1217a'
 ANNOUNCEMENT = 2568780
 CFO = 5.801831824369085
 
 
 def capture_dir():
     capture = OPERATOR_DATA / 'captures' / RECORD
-    if not capture.exists():
-        capture = COPIED / RECORD
     return capture
 
 

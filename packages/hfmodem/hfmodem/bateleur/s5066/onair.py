@@ -198,6 +198,12 @@ class OnAir(Observer):
     def rx_data(self, data: bytes) -> None:
         self.node.rx_bytes(self.clock(), data)
 
+    def rx_faded(self) -> None:
+        self.node.rx_fade(self.clock())
+
+    def rx_returned(self) -> None:
+        self.node.rx_start(self.clock())
+
     def rx_ended(self, complete, snr_db, why) -> None:
         self.node.rx_end(self.clock(), complete)
 

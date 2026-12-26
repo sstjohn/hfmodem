@@ -18,7 +18,7 @@ from .bank import BANDWIDTHS, PHASES
 
 def parser():
     p = argparse.ArgumentParser(prog='console vara tables')
-    verbs = p.add_subparsers(dest='verb', required=True, metavar='VERB')
+    verbs = p.add_subparsers(dest='verb', required=True, metavar='VERB', help='what to do; `VERB --help` lists its options')
 
     v = verbs.add_parser('observe', help='table-free measurements of receive-only recordings')
     v.add_argument('recordings', nargs='+', metavar='REC', help='receive-only recordings or session directories')

@@ -76,6 +76,12 @@ class _Session:
     opened: float = 0
     door_seconds: float = 0
     door_started: float | None = None
+    strays: int = 0
+
+
+#: Entries in a row the lobby does not recognise before the board ends the contact. What sends them
+#: may be another station's board, which answers every answer.
+STRAYS = 3
 
 
 class BBSCore:
@@ -103,6 +109,7 @@ class BBSCore:
         self._cleanup = []
         self._uncertain_cleanup = False
         self._revoked = {}
+        self._counts = False
         self._shutdown = False
         from .mail import MailUI
         from .message_ui import MessageUI
@@ -238,6 +245,28 @@ class BBSCore:
     def input(self, session_id, input_id, action):
         self.tick()
         s = self._current(session_id)
+        # An entry that only came too early is no stray, nor is one to a game or a draft.
+        self._counts = bool(s and s.state in ('lobby', 'choosing') and input_id not in s.input_ids
+                      and not (s.outstanding or self._jobs or s.pending and not s.paused)
+                      and not (self.message_ui.drafting or self.mail.drafting))
+        accepted = self._input(session_id, input_id, action)
+        if accepted and action.strip():
+            s.strays = 0
+        return accepted
+
+    def _stray(self, text):
+        """Answer an entry that is no command with `text`; the last of several ends the contact."""
+        s = self.session
+        s.strays += self._counts
+        if s.strays >= STRAYS:
+            self.close(s.id, 'goodbye')
+            s.pending[-1] = replace(s.pending[-1],
+                                    farewell=f'Goodbye: {STRAYS} entries in a row were not for this menu.')
+        else:
+            self._notice(text + ' One more ends this contact.' * (s.strays == STRAYS - 1))
+
+    def _input(self, session_id, input_id, action):
+        s = self._current(session_id)
         if not s or s.state == 'closed' or not isinstance(input_id, str) or len(input_id) > 128 or input_id in s.input_ids:
             return False
         if not isinstance(action, str) or '\n' in action or '\r' in action:
@@ -249,7 +278,7 @@ class BBSCore:
             self._notice('Command is not valid UTF-8 text.')
             return False
         if input_bytes > 256 or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in action):
-            self._notice('Command is too long or contains control characters.')
+            self._stray('Command is too long or contains control characters.')
             return False
         # Bound replay history without forgetting IDs within this attachment.
         if len(s.input_ids) >= 100000:
@@ -263,10 +292,10 @@ class BBSCore:
         word = word.upper()
         if explicit and word in ('STATUS', 'MENU', 'GOODBYE', 'EXIT', 'MORE', 'REPEAT', 'SKIP',
                                   'SAVE', 'RESTORE', 'ENTER', 'CANCEL', 'CONFIRM') and argument:
-            self._notice('That control takes no argument.')
+            self._stray('That control takes no argument.')
             return False
         if s.state == 'lobby' and word in ('T', 'TIME', 'STATUS') and argument:
-            self._notice('That control takes no argument.')
+            self._stray('That control takes no argument.')
             return False
         pager_control = (explicit and word in ('MORE', 'REPEAT', 'SKIP')
                          or s.paused and upper in ('', 'R', 'Q', '?'))
@@ -355,7 +384,7 @@ class BBSCore:
             self._notice('Wait for preferences to save.')
             return False
         if arg and word not in ('L', 'READ', 'GET', 'PLAY', 'MENUS'):
-            self._notice('Choose one menu item without extra text.')
+            self._stray('Choose one menu item without extra text.')
             return False
         accepted = True
         if word in ('G', 'GOODBYE', 'EXIT'):
@@ -421,7 +450,7 @@ class BBSCore:
         elif s.view in ('files', 'bulletins') and word.isdecimal():
             accepted = self._read_file(word)
         else:
-            self._notice('Choose one menu item. ? shows this menu.')
+            self._stray('Choose one menu item. ? shows this menu.')
             accepted = False
         return accepted
 
@@ -572,7 +601,7 @@ class BBSCore:
                 return False
             return self._admit_selected(word in ('R', 'RESUME'))
         else:
-            self._notice(self._choice_prompt() if s.state == 'choosing' else 'Checking saved game. Q back.')
+            self._stray(self._choice_prompt() if s.state == 'choosing' else 'Checking saved game. Q back.')
             return False
         return True
 
@@ -864,7 +893,12 @@ class BBSCore:
             if s.state == 'starting' and now - s.started >= 10:
                 self._force_game('Resume timed out. Saved game retained.' if s.resume_phase else 'Game startup timed out.')
             elif s.state == 'playing' and s.adapter and not s.ready and not s.door_pause and 'structured_prompts' in s.adapter.capabilities and now - s.turn_started >= 30:
-                self._force_game('Game response timed out.')
+                recover = getattr(s.adapter, 'recover_prompt', None)
+                if recover is None:
+                    self._force_game('Game response timed out.')
+                else:
+                    s.turn_started, s.managed_operation = now, None
+                    recover()
         if s.usage and not s.renewal_pending and not s.renewal_failed and s.usage.deadline - now <= 5:
             s.renewal_pending = True
             if not self._job('renew', self.quota.renew, s.usage):
@@ -905,7 +939,7 @@ class BBSCore:
                     return
                 self._force_game('Door access unavailable or daily allowance exhausted. Check Time left for reset details.')
             else:
-                self._notice('That operation failed; no success was recorded.')
+                self._notice('That did not work.')
                 if kind == 'get':
                     s.state = 'lobby'
                 if kind in ('player', 'classic_logon'):
@@ -994,7 +1028,7 @@ class BBSCore:
                 return
             from .games.lord import LordContext
             status, sampled_at = result
-            context = LordContext(s.player.id, s.mode, s.connection.limits.idle_seconds,
+            context = LordContext(s.player.id, s.mode,
                 min(s.connection.deadline, sampled_at + status.remaining_seconds), s.output_utf8,
                 self._presentation(), s.prefs.get('pause', True))
             self._start_game(context)
@@ -1175,9 +1209,8 @@ class BBSCore:
                     s.ready = False
                 continue
             if event.kind in ('text', 'prompt'):
-                # The worker orders stdout before its explicit control hooks.
                 # Hold restore-operation text until success and a new prompt;
-                # this includes restored text emitted before the success hook.
+                # this includes restored text emitted before the success event.
                 clean = s.parser.feed(event.text)
                 s.resume_bytes += len(clean.text.encode())
                 if s.resume_bytes > 32768:

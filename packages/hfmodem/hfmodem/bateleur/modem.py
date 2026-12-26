@@ -177,6 +177,8 @@ class Observer:
 
     def rx_started(self, standard: str, mode: str, freq_hz: float) -> None: ...
     def rx_data(self, data: bytes) -> None: ...
+    def rx_faded(self) -> None: ...
+    def rx_returned(self) -> None: ...
     def rx_ended(self, complete: bool, snr_db: float, why: str) -> None: ...
     def tx_started(self, mode: Mode, n_bytes: int, seconds: float) -> None: ...
     def tx_ended(self, sent: bool, why: str) -> None: ...
@@ -222,6 +224,11 @@ class BateleurModem(ModemWorker):
         self._init_worker()
         self.transmitting = False
         self._rx_owner = None
+        self._faded = False
+        self._samples = 0                       # baseband samples taken in
+        #: What other receivers found since the owner was last heard:
+        #: when, in baseband samples, and their events.
+        self._rivals: dict[str, tuple[int, list]] = {}
         #: Counted, so a test can assert on them.
         self.sent = self.refused = self.received = 0
 
@@ -328,7 +335,7 @@ class BateleurModem(ModemWorker):
     def _rebuild(self) -> None:
         if self._rx_owner is not None:
             self.observer.rx_ended(False, float("nan"), "receiver reset")
-            self._rx_owner = None
+        self._own(None)
         self._rx110 = stream.Receiver110(bit_order=self.bit_order,
                                          zero_interleave=self.zero_interleave)
         self._rx4539 = stream.Receiver4539(bit_order=self.bit_order)
@@ -392,6 +399,7 @@ class BateleurModem(ModemWorker):
 
     def _audio(self, samples: np.ndarray) -> None:
         bb = self._fe.push(samples)
+        self._samples += len(bb)
         if not self.listen:
             return
         have = self._rx39.mode.name if self._rx39.mode is not None else None
@@ -421,26 +429,68 @@ class BateleurModem(ModemWorker):
                           + traceback.format_exc())
                 if self._rx_owner == name:
                     self.observer.rx_ended(False, float("nan"), "receiver reset")
-                    self._rx_owner = None
+                    self._own(None)
+                self._rivals.pop(name, None)
                 continue
             for e in events:
-                if isinstance(e, stream.Started) and (chunk_owner is None or
-                                                    (chunk_owner == name and self._rx_owner is None)):
-                    chunk_owner = self._rx_owner = name
-                    src = name[3:].upper()
-                    if self._async(src):
-                        self._deframers[src] = charframe.Deframer(self.framing)
-                    self.observer.rx_started(e.standard, e.mode, e.freq_hz)
-                elif name == self._rx_owner:
-                    if isinstance(e, stream.Data):
-                        data = e.data
-                        src = name[3:].upper()
-                        if self._async(src):
-                            deframer = self._deframers.setdefault(src, charframe.Deframer(self.framing))
-                            data = deframer.push(charframe.unpack(data, self.bit_order))
-                        if data:
-                            self.observer.rx_data(data)
-                    elif isinstance(e, stream.Ended):
-                        self.received += 1
-                        self.observer.rx_ended(e.complete, e.snr_db, e.why)
-                        self._rx_owner = None
+                owner = self._rx_owner
+                if name == owner:
+                    self._deliver(name, e)
+                    if isinstance(e, stream.Faded):
+                        self._yield_to_rival()
+                elif isinstance(e, stream.Started) and (chunk_owner is None or
+                                                        (chunk_owner == name and owner is None)):
+                    self._own(name)
+                    self._deliver(name, e)
+                elif owner == "_rx110":
+                    if isinstance(e, stream.Started):
+                        self._rivals[name] = self._samples, [e]
+                    elif name in self._rivals:
+                        self._rivals[name][1].append(e)
+                    if self._faded:
+                        self._yield_to_rival()
+                chunk_owner = self._rx_owner or chunk_owner
+
+    def _own(self, name: str | None) -> None:
+        self._rx_owner = name
+        self._faded = False
+        self._rivals.clear()
+
+    def _yield_to_rival(self) -> None:
+        """Another waveform that began since the faded signal was last heard
+        ends the wait for it, as another 188-110 preamble does."""
+        heard = self._samples - self._rx110.unheard
+        for name, (at, events) in list(self._rivals.items()):
+            if at > heard:
+                for e in self._rx110.flush("signal lost before EOM"):
+                    self._deliver("_rx110", e)
+                self._own(name)
+                for e in events:
+                    self._deliver(name, e)
+                return
+        self._rivals.clear()
+
+    def _deliver(self, name: str, e) -> None:
+        """An event of the receiver that owns the reception, to the observer."""
+        src = name[3:].upper()
+        if isinstance(e, stream.Started):
+            if self._async(src):
+                self._deframers[src] = charframe.Deframer(self.framing)
+            self.observer.rx_started(e.standard, e.mode, e.freq_hz)
+        elif isinstance(e, stream.Data):
+            data = e.data
+            if self._async(src):
+                deframer = self._deframers.setdefault(src, charframe.Deframer(self.framing))
+                data = deframer.push(charframe.unpack(data, self.bit_order))
+            if data:
+                self.observer.rx_data(data)
+        elif isinstance(e, stream.Faded):
+            self._faded = True
+            self.observer.rx_faded()
+        elif isinstance(e, stream.Returned):
+            self._faded = False
+            self.observer.rx_returned()
+        elif isinstance(e, stream.Ended):
+            self.received += 1
+            self.observer.rx_ended(e.complete, e.snr_db, e.why)
+            self._own(None)

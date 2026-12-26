@@ -109,7 +109,9 @@ class TrafficLog:
             return "ACK/REPEAT (packet counter unknown)"
         if direction == "TX":
             seq = arq.rx_seq
-            if getattr(arq, "_rx_seen", False) and ci == (seq & 1) ^ getattr(arq, "p3_ack_phase", 0):
+            if getattr(arq, "_rx_seen", False) and ci in (
+                    (seq & 1) ^ getattr(arq, "p3_ack_phase", 0),
+                    getattr(arq, "p3_copy_ack", None)):
                 return f"ACK seq={seq}"
             return f"REPEAT/await seq={(seq + 1) % 4}"
         seq = arq.tx_seq

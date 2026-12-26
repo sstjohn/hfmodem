@@ -6,10 +6,12 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
+import os
 import threading
 import time
 import uuid
 
+from hfmodem.core import claim
 from . import wire
 
 
@@ -73,24 +75,12 @@ class Registry:
         self._expires = 0
         self._recovered = False
         self.provenance = {}
-        self._control_observers = []
 
     def _owner(self):
         return next((s for s in tuple(self._sessions.values())
                      if s.holds_rig and s.state != 'ended'), None)
 
-    def watch_control(self, observer):
-        with self.lock:
-            self._control_observers.append(observer)
-            observer(deepcopy(self._control), self._expires)
-
-    def unwatch_control(self, observer):
-        with self.lock:
-            self._control_observers.remove(observer)
-
     def _changed(self):
-        for observer in tuple(self._control_observers):
-            observer(deepcopy(self._control), self._expires)
         owner = self._owner()
         self.publish('owner', {'owner': owner.record() if owner else None,
                                'control': deepcopy(self._control)})
@@ -130,7 +120,11 @@ class Registry:
         with self._writes:
             if self._recovered:
                 return
+            holder = claim.current_holder()
+            flying = holder.pid if holder is not None and holder.pid != os.getpid() else None
             for record in self.records.read(warning=self.warning) if self.records is not None else ():
+                if record['state'] != 'ended' and flying is not None and record['holder_pid'] == flying:
+                    continue  # A session under way in another process, which writes its own end.
                 record['authority'] = tuple(record['authority'])
                 session = Session(**record)
                 if session.state != 'ended':

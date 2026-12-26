@@ -88,3 +88,30 @@ def test_macos_linkage():
         commands = subprocess.check_output(['otool', '-l', str(path)], text=True)
         _check_macos_linkage(path, dependencies, commands,
                              os.environ.get('MACOSX_DEPLOYMENT_TARGET', '11.0'))
+
+
+def _check_linux_linkage(dynamic, versions, glibc):
+    """The three binaries need only the C library and the compiler's runtime."""
+    assert not re.search(r'\((?:RPATH|RUNPATH|TEXTREL)\)', dynamic), dynamic
+    needed = set(re.findall(r'\(NEEDED\).*\[(.+)\]', dynamic))
+    system = r'(?:lib(?:c|m|dl|pthread|rt)\.so\.\d|libgcc_s\.so\.1|ld-linux-(?:x86-64|aarch64)\.so\.\d)'
+    assert needed and all(re.fullmatch(system, name) for name in needed), needed
+    required = {tuple(map(int, v.split('.'))) for v in re.findall(r'\bGLIBC_([\d.]+)', versions)}
+    assert required and max(required) <= glibc, max(required, default=None)
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='ELF linkage check requires Linux')
+def test_linux_linkage():
+    from hfmodem.core import _dsp
+    from hfmodem.shrike import p4longnative
+    from hfmodem.kestrel.banks import fit
+
+    policy = os.environ.get('HFMODEM_WHEEL_PLATFORM', '')
+    floor = re.match(r'manylinux_(\d+)_(\d+)_', policy)
+    assert floor, f'not a manylinux platform: {policy!r}'
+    for path in [Path(_dsp.__file__), p4longnative._library_path(), fit._library_path()]:
+        _installed(path)
+        dynamic, versions = (subprocess.check_output(['readelf', option, str(path)], text=True)
+                             for option in ('-dW', '-VW'))
+        print(dynamic)
+        _check_linux_linkage(dynamic, versions, tuple(map(int, floor.groups())))

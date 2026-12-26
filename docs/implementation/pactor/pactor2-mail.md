@@ -43,6 +43,9 @@ Conflicting generation presets are rejected before opening hardware. P1/P2
 occupancy uses 1200–1800 Hz. The power preset's `p3_watts` field also applies to
 the P2 PSK phase; `p1_watts` is the setup and fallback phase.
 
+A station listed with PACTOR-2 at most is called with this preset unless another
+is named.
+
 ## Running as a PACTOR-2-only station
 
 A peer will try to go to P3 or P4. To meet it as a PTC-II would, run

@@ -377,7 +377,7 @@ def test_missing_qsyr_sends_no_profile_and_returns_to_the_calling_dial_with_the_
     host, tunes, flow = session()
     host.client._text(v.frame_message('<AWQ>'))  # current-link readiness prerequisite
     host.data.respond = lambda data: host.lines('BUFFER 0')
-    with pytest.raises(v.HostError, match='back on calling dial .* with the link kept'):
+    with pytest.raises(v.HostError, match=r'nothing heard on 14108\.750; back on 14105\.000'):
         flow.request_qsy(15, timeout=.2)
     assert tunes == [14_108_750, v.CALLING_HZ[20]]
     assert flow.dial == v.CALLING_HZ[20] and flow.state == v.State.CONNECTED

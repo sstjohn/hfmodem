@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, redirect_stdout, redirect_stderr
-import errno
 import io
 import os
 import signal
@@ -17,13 +16,15 @@ from hfmodem.core import claim as hardware
 from hfmodem.core import coexist, posix
 from hfmodem.core.native import NativeChild, REAP_GRACE_S
 from hfmodem.core.rigs import CAT_BACKENDS
-from hfmodem.station import client as station_client
+from hfmodem.station import client as station_client, handover
 
 from . import logbook, operator, roster, station
 
 ADMISSION_TIMEOUT_S = 30.0
 _local = threading.local()
 _descriptor_lock = threading.RLock()
+#: The stops a run of several calls has been sent, while `noting_stops` is in force.
+_stops = None
 
 
 def exit_code(error):
@@ -59,55 +60,118 @@ def release_confirmation():
         _local.confirmed_releases = previous
 
 
-def release(station_file=None, *, timeout=45.0, confirm=None):
+def release(station_file=None, *, timeout=45.0, confirm=None, resume=True):
+    # A session needs no console: this never starts one solely to ask it for the radio.
     station_file = station_file or operator.station_file()
-    # A legacy session needs no daemon. Probe without attach(), which would
-    # start one solely to ask it to give the hardware back.
-    client = station_client.Client(station_file)
-    deadline = time.monotonic() + timeout
-    try:
-        snapshot = client.state()
-    except OSError as error:
-        if error.errno == errno.ECONNREFUSED:
-            return None
-        raise
-    if snapshot['service']['state'] != 'observing' and snapshot.get('owner'):
-        confirmed = getattr(_local, 'confirmed_releases', None)
-        key = client.station_file
-        if confirmed is None or key not in confirmed:
-            confirm = confirm or (lambda state: input(
-                'The station has an active session. Release it for this legacy session? [y/N] '
-            ).strip().lower() == 'y')
-            try:
-                accepted = confirm(snapshot)
-            except EOFError:
-                raise RuntimeError('station release declined: no input; nothing claimed') from None
-            if not accepted:
-                raise RuntimeError('station release declined; nothing claimed')
-            if confirmed is not None:
-                confirmed.add(key)
-    while snapshot['service']['state'] != 'observing':
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise RuntimeError('station did not reach observing before the release deadline')
+    ask = confirm or handover.ask
+    confirmed = getattr(_local, 'confirmed_releases', None)
+    key = str(station_file)
+
+    def accepted(snapshot):
+        if confirmed is not None and key in confirmed:
+            return True
         try:
-            client.release(timeout=remaining)
-        except station_client.CommandFailed as error:
-            if error.result.get('reason') != 'transitioning':
-                raise
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise RuntimeError('station did not reach observing before the release deadline')
-        snapshot = client.state(timeout=min(2, remaining))
-        if snapshot['service']['state'] != 'observing':
-            time.sleep(min(.1, max(0, deadline - time.monotonic())))
-    return client
+            yes = ask(snapshot)
+        except EOFError:
+            raise RuntimeError('station release declined: no input; nothing claimed') from None
+        if yes and confirmed is not None:
+            confirmed.add(key)
+        return yes
+
+    return handover.hand_over(station_file, timeout=timeout, confirm=accepted, resume=resume)
+
+
+def _stop(signum, frame):
+    _stops.append(signum)
+    if len(_stops) == 1:
+        raise stop_of(signum)
+
+
+def stop_of(signum):
+    """A stop as an exception. It names its signal unless that was Ctrl-C's."""
+    return KeyboardInterrupt() if signum == signal.SIGINT else KeyboardInterrupt(signum)
+
+
+def noting():
+    return _stops is not None
+
+
+def stopped():
+    return bool(_stops)
+
+
+@contextmanager
+def noting_stops():
+    """Yield the stops sent during a run of several calls, for the run to end on.
+
+    The first one interrupts, or is only noted where a teardown is under way.
+    Any later one is only noted, so none can cut a teardown short.
+    """
+    global _stops
+    if threading.current_thread() is not threading.main_thread() or _stops is not None:
+        yield [] if _stops is None else _stops
+        return
+    _stops = noted = []
+    previous = {sig: signal.signal(sig, _stop)
+                for sig in (signal.SIGINT, signal.SIGTERM, posix.SIGHUP)}
+    try:
+        yield noted
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        _stops = None
+
+
+def _mask(how):
+    """Block or unblock what a terminal sends its whole process group.
+
+    A teardown's own children inherit this thread's mask, so they do not die of it.
+    """
+    if hasattr(signal, 'pthread_sigmask'):
+        signal.pthread_sigmask(how, [signal.SIGINT, posix.SIGHUP])
+
+
+@contextmanager
+def _teardown():
+    """`uninterrupted` within `noting_stops`."""
+    held = signal.pthread_sigmask(signal.SIG_BLOCK, []) if hasattr(signal, 'pthread_sigmask') else ()
+    previous = {sig: signal.signal(sig, lambda signum, frame: _stops.append(signum))
+                for sig in (signal.SIGINT, signal.SIGTERM, posix.SIGHUP)}
+    _mask(getattr(signal, 'SIG_BLOCK', None))
+    try:
+        yield
+    finally:
+        if signal.SIGINT not in held:
+            _mask(getattr(signal, 'SIG_UNBLOCK', None))     # delivers what waited, to be noted
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+@contextmanager
+def interruptible():
+    """Let an interrupt end one wait inside a teardown."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler if _stops is None else _stop)
+    try:
+        if _stops is not None:
+            _mask(getattr(signal, 'SIG_UNBLOCK', None))
+        yield
+    finally:
+        if _stops is not None:
+            _mask(getattr(signal, 'SIG_BLOCK', None))
+        signal.signal(signal.SIGINT, previous)
 
 
 @contextmanager
 def uninterrupted():
     if threading.current_thread() is not threading.main_thread():
         yield
+        return
+    if _stops is not None:
+        with _teardown():
+            yield
         return
     previous = {sig: signal.signal(sig, signal.SIG_IGN)
                 for sig in (signal.SIGINT, signal.SIGTERM, posix.SIGHUP)}
@@ -132,16 +196,18 @@ def defer_interrupts():
         for sig, handler in previous.items():
             signal.signal(sig, handler)
     if caught:
+        if _stops is not None:
+            _stops.extend(caught)
         raise KeyboardInterrupt
 
 
 @contextmanager
 def stopping():
-    if threading.current_thread() is not threading.main_thread():
+    if threading.current_thread() is not threading.main_thread() or _stops is not None:
         yield
         return
     def stop(signum, frame):
-        raise KeyboardInterrupt
+        raise stop_of(signum)
     previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, posix.SIGHUP)}
     try:
         yield
@@ -165,6 +231,7 @@ def lease(mode, *, env=None):
             ptt_port=selection.PTT_PORT or None, capture=selection.AUDIO_IN,
             playback=selection.AUDIO_OUT, cat=CAT_BACKENDS[cfg.rig.cat if cfg else selection.RIG_PROFILE.get('cat', 'yaesu')])
         saved = hardware.vacate()
+        _local.after_release = []
         acquired = None
         old = os.environ.get('RIG_CLAIMED')
         try:
@@ -205,6 +272,17 @@ def lease(mode, *, env=None):
                     else:
                         os.environ['RIG_CLAIMED'] = old
                     hardware.restore(saved)
+                    actions, _local.after_release = _local.after_release, []
+    for action in actions:
+        action()
+
+
+def after_release(action):
+    """Campaigns can hold the outer lease across an individual call."""
+    if getattr(_local, 'held', None):
+        _local.after_release.append(action)
+    else:
+        action()
 
 
 def remember(process, *, entry=None):
@@ -534,6 +612,8 @@ def end_group(process):
                 os.killpg(child.pid, sig)
             except ProcessLookupError:
                 return
+            except PermissionError:
+                pass    # macOS, until the last of them is reaped
             deadline = time.monotonic() + REAP_GRACE_S
             while time.monotonic() < deadline:
                 process.poll()  # Reap the leader before checking its group.
@@ -541,6 +621,8 @@ def end_group(process):
                     os.killpg(child.pid, 0)
                 except ProcessLookupError:
                     return
+                except PermissionError:
+                    pass
                 time.sleep(.05)
         raise hardware.ClaimError(f'process group {child.pid} did not terminate')
 
@@ -674,8 +756,8 @@ def launch(descriptor):
         admission.failed()
 
 
-def assess(mode, dial, emission, bandwidth='', *, env):
-    from . import sense
+def on_channel(mode, dial, read, *, env):
+    """Tune to a dial under a lease and hand `read` the capture device; its exit code and output."""
     from .launch import Failure, Launcher, environment
     stdout, stderr = io.StringIO(), io.StringIO()
     with lease(mode, env=env) as descriptor, launch(descriptor):
@@ -688,13 +770,18 @@ def assess(mode, dial, emission, bandwidth='', *, env):
                 launcher.descriptor = descriptor
                 launcher.tune_channel(dial)
                 # No child owns this capture; keep our admission through its final read.
-                code = sense.sense_channel(dial, emission, bandwidth, 0,
-                                           device=launcher.audio_in)
+                code = read(launcher.audio_in)
             except Failure as exc:
                 code = exc.code
                 print(f'!! {exc}', file=sys.stderr, flush=True)
-    return subprocess.CompletedProcess([emission, str(dial), str(bandwidth)], code,
-                                       stdout.getvalue(), stderr.getvalue())
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+def assess(mode, dial, emission, bandwidth='', *, env):
+    from . import sense
+    code, said, trouble = on_channel(mode, dial, lambda device: sense.sense_channel(
+        dial, emission, bandwidth, 0, device=device), env=env)
+    return subprocess.CompletedProcess([emission, str(dial), str(bandwidth)], code, said, trouble)
 
 
 def spacing_note(mode, call, now):

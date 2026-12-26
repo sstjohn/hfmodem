@@ -66,6 +66,22 @@ def test_a_forward_step_does_not_fire_the_tx_watchdog(forward_step, playing):
     assert rig.unkeyed == []
 
 
+def test_a_silenced_modem_stops_the_player_and_unkeys(playing, monkeypatch):
+    def play(audio, fs, device, *, cancelled):
+        assert not cancelled()
+        link.modem.transmit_held = True
+        assert cancelled()
+        raise InterruptedError
+    keyed = []
+    rig = SimpleNamespace(ptt=keyed.append, settle=0, unkey=keyed.append)
+    link = _link(rig, 10.)
+    link.modem = SimpleNamespace(transmit_held=False)
+    monkeypatch.setattr(R, 'play_drained', play)
+    with pytest.raises(InterruptedError):
+        link._transmit(np.zeros(1200, '<i2'))
+    assert keyed == [True, False]
+
+
 def test_the_tx_watchdog_fires_on_monotonic_time_through_a_backward_step(backward_step, playing):
     rig = Rig()
     start = time.monotonic()

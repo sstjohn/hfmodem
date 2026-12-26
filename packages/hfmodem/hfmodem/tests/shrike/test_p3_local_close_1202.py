@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Operator closes spend one guarded P1 QRT slot on a granted P3 entry."""
+"""An exhausted P3 entry gets one guarded P1 QRT slot on local close."""
 import contextlib
 import io
 import sys
@@ -21,10 +21,17 @@ def grid():
                              cs_n=5760, d_max_n=6240)
 
 
+def exhaust_entry(host):
+    for _ in range(arq.UPGRADE_SILENCE_CYCLES - 1):
+        grant(host)
+        host.tick()
+
+
 def closing(tmp_path, guard='enabled'):
     """A local close on the bench stream, one tick short of its QRT."""
     from hfmodem.tests.shrike.p3_reply_support import duplex
     host, _, _ = entered(payload=b'keep these bytes')
+    exhaust_entry(host)
     g = grid()
     tx = duplex(g, tmp_path, seconds=8)
     tx.attach(host)
@@ -271,10 +278,13 @@ def test_confirmed_p3_disconnect_handshake_is_unchanged(fallback):
     a = host.arq
     assert host._txbuf == 0 and a._p3_entry_confirmed and not a.entry_pending
     mark = len(tx.emissions)
+    idle = a._inflight
     a.on_host_disconnect()
     assert host.protocol is spec.Protocol.PACTOR3
     assert not a._entry_local_close and not a._entry_p1_close
-    for _ in range(3):
+    assert a._inflight is idle and not idle.payload
+    acknowledge(host)
+    for _ in range(2):
         host.tick()
         assert a.state is arq.State.DISCONNECTING and a.said_goodbye
     qrts = tx.emissions[mark:]
@@ -304,6 +314,7 @@ def test_serial_host_close_and_crc_retry_owe_only_one_qrt(command):
     host.arq.on_host_data(b'retained application bytes')
     grant(host)
     host.tick()
+    exhaust_entry(host)
     mark = len(tx.emissions)
     assert client.cmd(command).code == ptc.OK
     assert client.retry().code == ptc.OK
@@ -335,9 +346,16 @@ def test_host_close_spends_one_slot_without_sending_retained_data(fallback, evid
     wire = a._inflight.payload + bytes(a._outbuf)
     sent, mark, counter = host.sent_total, len(tx.emissions), a.tx_seq
     a.on_host_disconnect()
-    assert host.protocol is spec.Protocol.PACTOR1 and a.terminal_pending
-    assert not a.on_host_data(b'late bytes', before_qrt=True)
+    assert a.terminal_pending
+    if evidence in ('initial', 'current'):
+        for _ in range(arq.UPGRADE_SILENCE_CYCLES + 1 - a._inflight.sent_at_level):
+            host.tick()
+            assert tx.emissions[mark] == tx.emissions[mark - 1]
+            mark += 1
+    else:
+        assert host.protocol is spec.Protocol.PACTOR1
     host.tick()
+    assert not a.on_host_data(b'late bytes', before_qrt=True)
     assert a.state is arq.State.DISCONNECTING and a.said_goodbye
     assert tx.emissions[mark:] == [
         (spec.Protocol.PACTOR1, 'packet', pactor1.qrt_field('WS8EOC', host.p1_baud), counter)]
@@ -365,6 +383,7 @@ def test_host_close_spends_one_slot_without_sending_retained_data(fallback, evid
 def test_host_close_uses_grid_and_never_stands_down(tmp_path, monkeypatch, overlap):
     from hfmodem.tests.shrike.p3_reply_support import duplex
     host, _, _ = entered(payload=b'retained host data')
+    exhaust_entry(host)
     a = host.arq
     wire = a._inflight.payload + bytes(a._outbuf)
     g = onair._MasterGrid(5 * onair.FS, SLOT_N, 0, packet_n=46080,
@@ -406,7 +425,7 @@ def test_driver_ceiling_spends_one_guarded_qrt_slot(tmp_path, monkeypatch, overl
     budget_init = onair._HoldBudget.__init__
 
     def short_ceiling(self, *args, **kwargs):
-        kwargs['ceiling'] = 8  # expire inside entry, before the three-copy fail-down
+        kwargs['ceiling'] = 3  # slots since the last byte: inside entry, before the three-copy fail-down
         budget_init(self, *args, **kwargs)
 
     def keyed(self, audio, what, *args, **kwargs):

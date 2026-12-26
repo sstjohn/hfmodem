@@ -9,13 +9,15 @@ symbol at the band's centre and stagger, summed real. The burst's onset and tail
 are the pulses' own: the first and last symbols ramp in and out over the pulse.
 
 The lead and the reference's phase come from the session's Rnd stream
-(docs/protocols/vara/evidence/LEAD-GENERATORS.md): 9 x bands draws of
+(docs/protocols/vara/evidence/LEAD-GENERATORS.md): for a single frame, 9 x bands draws of
 ``Int(Rnd*4)``, time-major, Gray to quarter turns; row 0 is the reference, rows
 1..8 the lead, each times conj(grid row) at column t, the columns the data at
 t + 8 reads. Read off BW2300 L5-9, and confirmed cell by cell at BW2750 L5-10
 and BW500 L5-6 (LEAD-CHECK-tone.md).
 """
 from __future__ import annotations
+
+from collections.abc import Sequence
 
 import numpy as np
 from scipy.signal import fftconvolve
@@ -63,36 +65,40 @@ def body(frame: bytes, rec: ToneRecord, ref: np.ndarray) -> np.ndarray:
     return 1j ** ((ref[:, None] + quadrants(frame, rec)) % 4) * np.exp(-2j * np.pi * g / 128)
 
 
-def cells(frame: bytes, rec: ToneRecord, rnd: VB6Rnd) -> np.ndarray:
-    """(bands, nsym) cells as keyed, drawing the over's lead from ``rnd``."""
-    q = rx.GRAY[np.array([rnd.draw(2) for _ in range(9 * rec.nb)]).reshape(9, rec.nb).T]
-    lead = 1j ** q[:, 1:] * np.exp(-2j * np.pi * rx.grid(rec.nb)[:, :C0] / 128)
-    return np.concatenate([lead, body(frame, rec, q[:, 0])], 1)
+def cells(frames: Sequence[bytes], rec: ToneRecord, rnd: VB6Rnd) -> np.ndarray:
+    """(bands, symbols) cells as keyed: one lead, then each frame from a reference
+    of its own. ``rnd`` gives every frame's reference before the lead, 60 draws for
+    a two-frame L7 over and 54 for a single (VARA HF, BW2300, 2026-10-31)."""
+    rows = len(frames) + C0
+    q = rx.GRAY[np.array([rnd.draw(2) for _ in range(rows * rec.nb)]).reshape(rows, rec.nb).T]
+    lead = 1j ** q[:, len(frames):] * np.exp(-2j * np.pi * rx.grid(rec.nb)[:, :C0] / 128)
+    return np.concatenate([lead, *(body(f, rec, q[:, k]) for k, f in enumerate(frames))], 1)
 
 
 def render(c: np.ndarray, rec: ToneRecord) -> np.ndarray:
     """Cells to real audio, band 0's t = 0 pulse centred on sample ``len(pulse)//2``."""
     p = rec.taps
     hp = len(p) // 2
-    n = 2 * hp + max(rec.stagger) + H * (rec.nsym - 1) + 1
+    nsym = c.shape[1]
+    n = 2 * hp + max(rec.stagger) + H * (nsym - 1) + 1
     out = np.zeros(n)
     k = np.arange(n)
     for b, fc in enumerate(rec.centres):
         z = np.zeros(n, complex)
-        z[rec.stagger[b] + H * np.arange(rec.nsym) + hp] = c[b]
+        z[rec.stagger[b] + H * np.arange(nsym) + hp] = c[b]
         bb = fftconvolve(z, p)[hp:hp + n]
         out += np.real(bb * np.exp(2j * np.pi * fc * k / FS))
     return out
 
 
-def synth_frame(frame: bytes, bw: int, level: int, rnd: VB6Rnd) -> np.ndarray:
-    """One built frame keyed at ``bw``/``level``, its lead drawn from ``rnd``."""
+def synth_frames(frames: Sequence[bytes], bw: int, level: int, rnd: VB6Rnd) -> np.ndarray:
+    """One over of built frames keyed at ``bw``/``level``, its lead drawn from ``rnd``."""
     rec = ROWS[bw, level]
-    x = render(cells(frame, rec, rnd), rec)
+    x = render(cells(frames, rec, rnd), rec)
     return x * (RMS / np.sqrt(np.mean(x ** 2)))
 
 
 def synth_burst(payload: bytes, bw: int, level: int, control: int, rnd: VB6Rnd, *,
                 caller: str) -> np.ndarray:
-    return synth_frame(build_frame(payload, control, ROWS[bw, level], caller=caller),
-                       bw, level, rnd)
+    return synth_frames([build_frame(payload, control, ROWS[bw, level], caller=caller)],
+                        bw, level, rnd)

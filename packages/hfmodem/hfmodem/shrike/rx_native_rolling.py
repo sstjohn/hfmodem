@@ -41,17 +41,15 @@ def events(record):
                                 connect=cn)
         elif kind == 'packet':
             p = p1rx.Packet(r['payload'], r['status'], 0, r['baud'], False,
-                            r['breakin'], r['start'])
+                            r['breakin'], r['start'], field=r['field'])
             yield rxfront._p1_packet_event(p, r['start'])
         elif kind == 'fsk':
             yield rxfront.Event(t, kind,
-                'energy at both FSK tones (1400/1600 Hz) -- shape only, '
-                'no callsign, and a strong carrier near 1500 Hz reads the same')
+                'energy at both FSK tones (1400/1600 Hz), not read')
         elif kind == 'p1reply':
             ms, concurrency, weaker = r['reply']
             yield rxfront.Event(t, kind,
                 f'1400/1600 Hz burst {ms:.0f} ms, weaker tone '
-                f'+{weaker:.1f} dB over guard, concurrency {concurrency:.2f} -- '
-                'shape only, not decoded, not attributed (VARA and 500 Hz ARQ look the same)')
+                f'+{weaker:.1f} dB over guard, concurrency {concurrency:.2f}, not read')
         else:
             raise ValueError(f'unknown rolling observation {kind!r}')

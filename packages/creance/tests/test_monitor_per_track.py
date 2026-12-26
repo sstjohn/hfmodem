@@ -281,12 +281,11 @@ def test_an_upgraded_link_gets_its_pactor3_search_and_every_header_is_read():
 @needs
 def test_a_dragon_chirp_is_read_on_its_track(tmp_path):
     import numpy as np
-    from hfmodem import tests
+    from hfmodem.tests.shrike import corpora
     from scipy.signal import resample_poly
 
-    with np.load(Path(tests.__file__).parent / "shrike/fixtures/sigidwiki/p4-chirps/audio.npz") as z:
-        fs, x = int(z["fs"]), z["audio"][0].astype(float)
-    x = np.r_[np.zeros(6 * 48000), resample_poly(_moved(x, 242.4, fs), 48000, fs),
+    fs, rows, _ = corpora.chirps()
+    x = np.r_[np.zeros(6 * 48000), resample_poly(rows[0], 48000, fs),
               np.zeros(4800)]
     path = _write(tmp_path / "chirp.wav", x / np.abs(x).max() * 0.5)
     [whole] = [d for d in _decoded(_dispatch(path, "whole-band")) if d.modem == "p4"]

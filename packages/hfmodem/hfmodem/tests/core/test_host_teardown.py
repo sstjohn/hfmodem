@@ -18,11 +18,13 @@ from hfmodem.bateleur.modem import BateleurModem, Mode
 from hfmodem.bateleur.ale.modem import AleModem
 from hfmodem.bateleur.ale.controller import Config
 from hfmodem.bateleur.dsc.modem import DscModem
+from hfmodem.peregrine.modem import HfdlModem, settings
+from hfmodem.peregrine.selcal_station import SelcalModem
 from hfmodem.bateleur.selcall.modem import SelcallModem
 from hfmodem.bateleur.s5066.onair import OnAir
 from hfmodem.bateleur.s5066.server import NodeService
 from hfmodem.brubru.host.server import KissServer
-from hfmodem.station.link import BateleurLink, AleLink, DscLink, SelcallLink
+from hfmodem.station.link import AirSelcalLink, BateleurLink, AleLink, DscLink, HfdlLink, SelcallLink
 from hfmodem.tests.core.test_station_hosts import _Socket, _server, socketpair_network
 
 
@@ -136,7 +138,7 @@ def test_connection_opening_is_cancelled_while_waiting_for_first_bytes():
         assert conn.join(20)
 
 
-@pytest.mark.parametrize('kind', ['bateleur', 'ale', 'selcall', 'dsc', 'sis'])
+@pytest.mark.parametrize('kind', ['bateleur', 'ale', 'selcall', 'dsc', 'hfdl', 'air-selcal', 'sitor', 'sis'])
 @pytest.mark.parametrize('pinned', [False, True])
 def test_host_checks_client_handler_and_connection(monkeypatch, kind, pinned):
     listeners = socketpair_network(monkeypatch)
@@ -208,7 +210,7 @@ def test_bateleur_checks_accept_autosend_and_data(monkeypatch, method, pinned):
     assert not any(t.is_alive() for t in host_threads(server))
 
 
-@pytest.mark.parametrize('kind', ['bateleur', 'ale', 'selcall', 'dsc'])
+@pytest.mark.parametrize('kind', ['bateleur', 'ale', 'selcall', 'dsc', 'hfdl', 'air-selcal', 'sitor'])
 def test_replaced_client_remains_in_teardown(monkeypatch, kind):
     listeners = socketpair_network(monkeypatch)
     server = _server(kind)
@@ -243,7 +245,7 @@ def test_replaced_client_remains_in_teardown(monkeypatch, kind):
         assert server.stop(2)
 
 
-@pytest.mark.parametrize('kind', ['bateleur', 'ale', 'selcall', 'dsc', 'sis'])
+@pytest.mark.parametrize('kind', ['bateleur', 'ale', 'selcall', 'dsc', 'hfdl', 'air-selcal', 'sitor', 'sis'])
 def test_host_checks_connection_writer_after_handler_exits(monkeypatch, kind):
     listeners = socketpair_network(monkeypatch)
     pin = Pin()
@@ -336,6 +338,10 @@ def make_worker(kind):
         return SelcallModem(['1234'], send=lambda *a: None)
     if kind == 'dsc':
         return DscModem(['366999999'], send=lambda *a: None)
+    if kind == 'hfdl':
+        return HfdlModem(settings({'role': 'ground', 'gs': 9}), send=lambda *a: None)
+    if kind == 'air-selcal':
+        return SelcalModem(['AB-CD'], send=lambda *a: None)
     worker = ModemWorker()
     worker.card_rate = 48000
     worker._log = lambda *args: None
@@ -343,7 +349,7 @@ def make_worker(kind):
     return worker
 
 
-@pytest.mark.parametrize('kind', ['worker', 'bateleur', 'ale', 'selcall', 'dsc'])
+@pytest.mark.parametrize('kind', ['worker', 'bateleur', 'ale', 'selcall', 'dsc', 'hfdl', 'air-selcal'])
 @pytest.mark.parametrize('pinned', [False, True])
 def test_modem_stop_checks_worker(kind, pinned):
     worker = make_worker(kind)
@@ -385,7 +391,8 @@ def test_worker_cleanup_is_also_bounded(started):
 
 
 @pytest.mark.parametrize('kind,link_type', [('bateleur', BateleurLink), ('ale', AleLink),
-                                           ('selcall', SelcallLink), ('dsc', DscLink)])
+                                           ('selcall', SelcallLink), ('dsc', DscLink), ('hfdl', HfdlLink),
+                                           ('air-selcal', AirSelcalLink)])
 @pytest.mark.parametrize('pinned', [False, True])
 def test_lane_checks_actual_modem_stop(monkeypatch, kind, link_type, pinned):
     lane = object.__new__(link_type)
@@ -468,7 +475,7 @@ def test_kiss_checks_retained_thread(monkeypatch, pinned):
     assert server.stop(0) is True
 
 
-@pytest.mark.parametrize('kind', ['connection', 'bateleur', 'ale', 'selcall', 'dsc', 'sis', 'onair', 'kiss', 'worker'])
+@pytest.mark.parametrize('kind', ['connection', 'bateleur', 'ale', 'selcall', 'dsc', 'hfdl', 'air-selcal', 'sitor', 'sis', 'onair', 'kiss', 'worker'])
 def test_stop_from_retained_thread_reports_it_alive(monkeypatch, kind):
     done = threading.Event()
     result = []
@@ -485,7 +492,7 @@ def test_stop_from_retained_thread_reports_it_alive(monkeypatch, kind):
         stop = obj.join
         go.set()
     else:
-        if kind in ('bateleur', 'ale', 'selcall', 'dsc', 'sis'):
+        if kind in ('bateleur', 'ale', 'selcall', 'dsc', 'hfdl', 'air-selcal', 'sitor', 'sis'):
             obj = _server(kind)
         elif kind == 'onair':
             obj = make_onair()
@@ -585,7 +592,7 @@ def test_kiss_real_loop_and_nonreading_client(monkeypatch):
         assert server.stop(2)
 
 
-@pytest.mark.parametrize('kind', ['bateleur', 'ale', 'selcall', 'dsc', 'sis'])
+@pytest.mark.parametrize('kind', ['bateleur', 'ale', 'selcall', 'dsc', 'hfdl', 'air-selcal', 'sitor', 'sis'])
 def test_host_joins_share_one_deadline_and_close_first(monkeypatch, kind):
     clock = [100.0]
     calls = []
@@ -670,7 +677,7 @@ def test_cancel_during_write_shutdown(monkeypatch):
     assert not thread.is_alive()
 
 
-@pytest.mark.parametrize('kind', ['bateleur', 'ale', 'selcall', 'dsc', 'sis'])
+@pytest.mark.parametrize('kind', ['bateleur', 'ale', 'selcall', 'dsc', 'hfdl', 'air-selcal', 'sitor', 'sis'])
 def test_host_stop_never_drains(monkeypatch, kind):
     listeners = socketpair_network(monkeypatch)
     server = _server(kind)
@@ -763,7 +770,8 @@ def test_cleanup_posted_after_final_clean_prevents_success(monkeypatch):
 
 
 @pytest.mark.parametrize('kind,link_type', [('bateleur', BateleurLink), ('ale', AleLink),
-                                           ('selcall', SelcallLink), ('dsc', DscLink)])
+                                           ('selcall', SelcallLink), ('dsc', DscLink), ('hfdl', HfdlLink),
+                                           ('air-selcal', AirSelcalLink)])
 @pytest.mark.parametrize('overrun', [False, True])
 @pytest.mark.wall_clock
 def test_lane_stop_waits_for_keyup(monkeypatch, kind, link_type, overrun):
@@ -877,7 +885,7 @@ def test_close_waits_for_output_before_cancelling(monkeypatch, deferred):
         assert conn.join(20)
 
 
-@pytest.mark.parametrize('kind', ['bateleur', 'ale', 'selcall', 'dsc', 'sis'])
+@pytest.mark.parametrize('kind', ['bateleur', 'ale', 'selcall', 'dsc', 'hfdl', 'air-selcal', 'sitor', 'sis'])
 def test_registration_prunes_only_ended_entries(monkeypatch, kind):
     listeners = socketpair_network(monkeypatch)
     server = _server(kind)

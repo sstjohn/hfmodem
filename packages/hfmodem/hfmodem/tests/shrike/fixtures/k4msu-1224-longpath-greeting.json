@@ -1,0 +1,15 @@
+{
+  "source": "monitor-20261224T022303Z/receive-l7278-20261224T0223Z-s00000000000000000000.flac",
+  "source_sha256": "4d4a84bb1ee25cd9829a22f97af9faa4891c6c75d711199c4c3ce0139244a8d1",
+  "source_rate": 48000,
+  "crop_s": [
+    0.0,
+    42.0
+  ],
+  "output_rate": 8000,
+  "resample": [
+    1,
+    6
+  ],
+  "sha256": "942ffcd1d3951f802189261e8169541a72cb88c2b3d485bcb3f3f42d7760cd03"
+}

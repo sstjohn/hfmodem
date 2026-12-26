@@ -164,13 +164,17 @@ def test_windows_table_resize_obeys_observation_budget(monkeypatch, ending):
     assert len(calls) == 2
 
 
-def test_x6100_listener_requires_exact_private_owner_settings():
+def test_owned_listener_requires_a_daemon_of_our_own_shape():
     command = native.x6100_rigctld_argv('rigctld', '/fake/cat3', 19200, 43123)
     observed = native._observation(command, '/fake/cat3')
     assert observed.listener == ('127.0.0.1', 43123)
     assert observed.nodes == claim.serial_nodes('/fake/cat3')
-    for index, value in ((2, '1'), (4, '/other/cat3'), (7, '--set-conf=ptt_type=None'),
-                         (9, '0.0.0.0')):
+    assert command == ['rigctld', '-m', '3087', '-r', '/fake/cat3', '-s', '19200',
+                       '--set-conf=ptt_type=RIG,write_delay=0,timeout=1250,retry=0,timeout_retry=0,'
+                       'rts_state=OFF,dtr_state=OFF', '-T', '127.0.0.1', '-t', '43123']
+    generic = native.owned_rigctld_argv('rigctld', 3073, '/fake/civ', 115200, 43124)
+    assert native._observation(generic, '/fake/civ').listener == ('127.0.0.1', 43124)
+    for index, value in ((4, '/other/cat3'), (7, 'ptt_type=RIG'), (9, '0.0.0.0')):
         altered = list(command)
         altered[index] = value
         assert native._observation(altered, '/fake/cat3').listener is None

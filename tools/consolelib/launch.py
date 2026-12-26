@@ -4,10 +4,11 @@
 from __future__ import annotations
 
 import codecs
-from contextlib import ExitStack, contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
 from datetime import datetime, timezone
 import glob
 import io
+import json
 import math
 import os
 from pathlib import Path
@@ -24,31 +25,34 @@ import time
 from hfhost import executables
 from hfhost._lifecycle_worker import worker as lifecycle_worker
 from hfhost.lifecycle import on_windows_worker
-from hfmodem.core import claim as hardware, down, ftdx10, hamlib, posix
-from hfmodem.core.config import require_supported_line_ptt
+from hfmodem.core import claim as hardware, down, ftdx10, goodbye, hamlib, posix
+from hfmodem.core.config import cat_line_argv
+from hfmodem.core.generic_cat import LOCAL_HOSTS
 from hfmodem.core.hamlib import rigctld_port
 from hfmodem.core.launcher_args import MAIL_VALUES, mail_words
 from hfmodem.core.band import AMATEUR_HF_BANDS
 from hfmodem.core.native import KILL_WAIT_S, OPEN_TIMEOUT_S, REAP_GRACE_S, spawn_native
 from hfmodem.core.recording import control_launch
 from hfmodem.core.rigs import CAT_BACKENDS, mode_passband, refuse_device_in_test, resolve_profile
-from hfmodem.station import client
+from hfmodem.station import client, handover
 from rig_client import CAT_UNKEY_CONFIRMED_STATUSES, CAT_UNKEY_UNCONFIRMED
 
 from . import launch_io
-from .operator import data_root, mode_root
+from .operator import data_root, mode_root, station_file
 from .launch_io import ENCODING, ERRORS, Reader
 
 ROOT = Path(__file__).resolve().parents[2]
-PORTED = frozenset({'check', 'power', 'listen', 'down'})
+PORTED = frozenset({'check', 'power', 'listen', 'down', 'bench'})
 CAT_PTT_FLIGHTS = frozenset({'vara', 'vara-mail'})
-MAIL_FLIGHTS = CAT_PTT_FLIGHTS | {'ardop', 'ardop-mail', 'rpr-mail'}
+#: Mail flights a private station of ours runs: the lane, and the name on the line that announces one.
+STATION_MAIL = {'rpr-mail': ('rpr', 'RPR'), 'mercury-mail': ('mercury', 'Mercury'), 'data2g-mail': ('data2g', 'Data2G')}
+MAIL_FLIGHTS = CAT_PTT_FLIGHTS | {'ardop', 'ardop-mail', *STATION_MAIL}
 LAST_FLIGHTS = frozenset({'sabir', 'vara-chat', 'pactor-chat', 'chat', 'vara-txcal', 'rtty', 'pounce'})
 #: The attended chats: the script each runs once the rig is on the dial, and its leading flag.
 CHATS = {'vara-chat': ('kestrel_host.py', ('--chat',)), 'pactor-chat': ('chat_terminal.py', ('--pactor',)),
          'chat': ('chat_terminal.py', ('--all-protocols',))}
 AVAILABLE = PORTED | {'pactor', 'pactor-answer', 'preflight'} | MAIL_FLIGHTS | LAST_FLIGHTS
-RECORDING_VERBS = ('pactor', 'vara', 'ardop', 'rpr-mail', 'sabir', 'rtty', 'listen', 'pounce')
+RECORDING_VERBS = ('pactor', 'vara', 'ardop', *STATION_MAIL, 'sabir', 'rtty', 'listen', 'pounce')
 
 CHILD_STOP_S = 45.0
 READER_CLOSE_S = 1.5
@@ -60,6 +64,10 @@ READOUT_S = 15.0
 ACKNOWLEDGE_S = 30.0
 CAT_QUERY_S = 3.0
 NATIVE_COMMAND_S = 10.0
+# rigctl waits out its 2 s serial timeout after each raw command the radio does not
+# answer, and a Yaesu answers no setter. The FTDX10's tune sends four, so 8 s of that
+# batch pass in silence with the radio set as asked.
+SILENT_SETTER_S = 2.0
 DAEMON_READY_S = 12.0
 DAEMON_POLL_S = .1
 TUNE_QUERY_S = 5.0
@@ -75,6 +83,12 @@ UNWIND_GRACE_S = (5 * CHILD_STOP_S + 3 * READER_CLOSE_S + DAEMON_UNWIND_S
                   + READOUT_S + CHILD_STOP_S + READER_CLOSE_S)
 
 
+def native_budget(words):
+    """Seconds for one rigctl run of `words`; a raw query is `XX;` or `XX0;`, a setter longer."""
+    return NATIVE_COMMAND_S + SILENT_SETTER_S * sum(
+        word == 'w' and len(command) > 4 for word, command in zip(words, words[1:]))
+
+
 def pounce_stage_bounds():
     from hfmodem.core.busy import POUNCE_WINDOW_S, WINDOW_S
     native = (hardware.ADMISSION_TIMEOUT + OPEN_TIMEOUT_S + NATIVE_COMMAND_S
@@ -84,7 +98,8 @@ def pounce_stage_bounds():
                 daemon=hardware.ADMISSION_TIMEOUT + OPEN_TIMEOUT_S + DAEMON_READY_S + CAT_QUERY_S + DAEMON_POLL_S,
                 power=2 * (CAT_QUERY_S + native),
                 tuning=CAT_QUERY_S + max(2 * CAT_QUERY_S + TUNE_QUERY_S + 3 * native,
-                                        tcp_tune + TUNE_SETTLE_S),
+                                        tcp_tune + TUNE_SETTLE_S)
+                       + SILENT_SETTER_S * (1 + len(ftdx10.filter_commands())),
                 sense=ACKNOWLEDGE_S + max(WINDOW_S, 2 * POUNCE_WINDOW_S),
                 receive_level=ACKNOWLEDGE_S + 2, modem_start=ACKNOWLEDGE_S,
                 capture_start=hardware.ADMISSION_TIMEOUT)
@@ -189,14 +204,13 @@ def key_arguments(words):
             if word.startswith('-'):
                 flagged = True
             if not flagged:
-                raise Failure(f"'{word}' is one positional more than this verb takes, and nothing here knows "
-                              'what to do with it -- the usage at the top of onair.sh says what each verb reads, '
-                              'and its flags come after')
+                raise Failure(f"'{word}' is one positional more than this verb takes -- the usage "
+                              'at the top of onair.sh says what each verb reads, and its flags come after')
             arguments.extend(group)
     return arguments, force
 
 
-def rpr_arguments(words):
+def station_arguments(verb, words):
     result, iterator = [], iter(words)
     for group in mail_words(iterator):
         word = group[0]
@@ -209,7 +223,7 @@ def rpr_arguments(words):
                 raise Failure('mail flag needs a value')
             result.extend(group)
         else:
-            raise Failure(f'unknown rpr-mail flag {word}')
+            raise Failure(f'unknown {verb} flag {word}')
     return result
 
 
@@ -225,6 +239,9 @@ class Interrupted(KeyboardInterrupt):
 
 
 class MailControl:
+    """A station that reads its stops from a pipe. It has its own session, so a terminal's
+    Ctrl-C reaches it once, through here. SIGUSR2 is a caller's copy of the first one."""
+
     def __init__(self, seconds):
         self.seconds, self.code = seconds, 0
         self.process = self.deadline = None
@@ -236,9 +253,14 @@ class MailControl:
     def stop(self, signum, frame):
         self.code = self.code or 128 + signum
         self.sent += 1
-        if self.deadline is None:
-            self.deadline = time.monotonic() + self.seconds
+        now = time.monotonic()
+        self.deadline = (now + self.seconds if self.deadline is None else
+                         min(self.deadline, now + goodbye.LAUNCHER_ANSWER_S))
         self.send()
+
+    def ask(self, signum, frame):
+        if self.deadline is None:
+            self.stop(signal.SIGINT, frame)
 
     def send(self):
         if self.process is not None and self.sent:
@@ -251,13 +273,18 @@ class MailControl:
 
     def poll(self):
         self.send()
-        if self.deadline is not None and time.monotonic() >= self.deadline:
+        if self.overdue():
             raise Interrupted(self.code - 128)
+
+    def overdue(self):
+        return self.deadline is not None and time.monotonic() >= self.deadline
 
     @contextmanager
     def signals(self):
         previous = {sig: signal.signal(sig, self.stop)
                     for sig in (signal.SIGINT, signal.SIGTERM, posix.SIGHUP)}
+        if hasattr(signal, 'SIGUSR2'):
+            previous[signal.SIGUSR2] = signal.signal(signal.SIGUSR2, self.ask)
         try:
             yield
         finally:
@@ -278,27 +305,62 @@ def signals():
 
 
 @contextmanager
-def forward_qrt(process, enabled=True):
-    sig = getattr(signal, 'SIGUSR2', None)
-    if not enabled or sig is None:
+def copies_ignored():
+    """A caller's copy of a Ctrl-C can come at any time, and must not end the cleanup."""
+    if not hasattr(signal, 'SIGUSR2') or threading.current_thread() is not threading.main_thread():
         yield
         return
-    sent = False
+    previous = signal.signal(signal.SIGUSR2, lambda *_: None)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGUSR2, previous)
 
-    def request(_signum, _frame):
-        nonlocal sent
-        if not sent:
+
+#: The workers that close their link on the first Ctrl-C.
+CLOSED_BY_INTERRUPT = frozenset({'vara', 'vara-mail', 'ardop client', 'ardop-mail'})
+
+
+@contextmanager
+def forward_qrt(process, enabled=True, *, ready=None):
+    """Pass a request to close the link on to the modem, once.
+
+    With `ready`, Ctrl-C is such a request when `ready()` is true. A terminal gives
+    the modem its own Ctrl-C as well, so the second one stops it with no help from here.
+    A `process` of None is a launcher below this one, which has its own Ctrl-C and
+    passes it on: this one only waits for it.
+
+    Yields whether the modem has had its time, to close or after a second Ctrl-C to stop,
+    and must be ended from here.
+    """
+    sig = getattr(signal, 'SIGUSR2', None)
+    if not enabled or sig is None:
+        yield lambda: False
+        return
+    sent, end = False, None
+    unwinding = UNWIND_GRACE_S if process is None else 0
+
+    def request(signum, _frame):
+        nonlocal sent, end
+        if signum == signal.SIGINT and not ready():
+            raise KeyboardInterrupt
+        if ready and end is None:
+            end = time.monotonic() + goodbye.LAUNCHER_S + unwinding
+        elif signum == signal.SIGINT:
+            end = min(end, time.monotonic() + goodbye.LAUNCHER_ANSWER_S + unwinding)
+        if not sent and process is not None:
             sent = True
             try:
                 process.send_signal(sig)
             except ProcessLookupError:
                 pass
 
-    previous = signal.signal(sig, request)
+    previous = {s: signal.signal(s, request) for s in ((sig, signal.SIGINT) if ready else (sig,))}
     try:
-        yield
+        yield lambda: end is not None and time.monotonic() >= end
     finally:
-        signal.signal(sig, previous)
+        for s, handler in previous.items():
+            signal.signal(s, handler)
 
 
 def say(message):
@@ -467,7 +529,7 @@ class Launcher:
         ports = [os.environ.get(env) or self.profile.get(field, '')
                  for field, env in (('cat_port', 'CAT_PORT'), ('ptt_port', 'PTT_PORT'))]
         self.cat_port, self.ptt_port = ports
-        if self.cat_keying:
+        if self.cat_keying or self.vox_keying:
             self.ptt_port = ''
             ports[1] = ''
         refuse_device_in_test(*ports)
@@ -495,6 +557,19 @@ class Launcher:
     def cat_keying(self):
         from .station import cat_ptt
         return cat_ptt(self.profile)
+
+    @property
+    def vox_keying(self):
+        return self.profile.get('ptt_backend') == 'vox'
+
+    @property
+    def generic_cat_keying(self):
+        return self.name == 'generic' and self.cat_keying
+
+    @property
+    def ptt_device(self):
+        """What the modems' --ptt-device names: a port, or a generic rig's `cat` or `vox`."""
+        return 'cat' if self.generic_cat_keying else 'vox' if self.vox_keying else self.ptt_port
 
     def owner_commands(self, commands, *, extended=True):
         self.require_cat_unkey()
@@ -526,7 +601,7 @@ class Launcher:
     def require_cat(self, *, transmit=False):
         if transmit and self.cfg and self.cfg.rig.cat == 'none':
             raise Failure('transmitting requires a real CAT connection; station CAT is none')
-        if (self.name == 'generic' and self.cat_keying) or self.cat_port or (not transmit and self.cfg and self.cfg.rig.cat == 'none'):
+        if self.generic_cat_keying or self.cat_port or (not transmit and self.cfg and self.cfg.rig.cat == 'none'):
             return
         how = ('list_ports' if os.name == 'nt' else
                'ls /dev/cu.*' if sys.platform == 'darwin' else 'ls /dev/serial/by-id/*')
@@ -560,8 +635,7 @@ class Launcher:
 
     @contextmanager
     def lease(self, verb):
-        # The console's lease offers a station release; external launchers must
-        # instead refuse a held claim, as bash does.
+        handover.borrow(station_file())
         saved = hardware.vacate()
         previous = os.environ.get('RIG_CLAIMED')
         descriptor = None
@@ -693,7 +767,8 @@ class Launcher:
             with phase('CAT recovery OFF'), unwind_bound(driver.fatal_cleanup_budget_s + CLAIM_CLOSE_S):
                 result = driver.fatal_cleanup()
             print(f'  {result}', flush=True)
-            self.cat_unkey_unconfirmed = not result.startswith('daemon accepted recovery OFF;')
+            self.cat_unkey_unconfirmed = not result.startswith(
+                ('daemon accepted recovery OFF;', 'rigctl sent recovery OFF;', 'RTS and DTR of '))
         except (Failure, RigError, hardware.ClaimError, OSError, subprocess.SubprocessError) as exc:
             print(f'  CAT recovery unavailable: {exc}; RF unknown', flush=True)
         return not self._cat_survivors_pending
@@ -751,7 +826,7 @@ class Launcher:
                 raise Failure(str(exc)) from exc
         disabled = (self.cfg and self.cfg.resolved_profile.get('ptt_port') == ''
                     and self.cfg.resolution_sources.get('ptt_port') == 'station-toml')
-        if not self.ptt_port and not disabled and not self.cat_keying:
+        if not self.ptt_port and not disabled and not self.cat_keying and not self.vox_keying:
             from hfmodem.core.ptt import derive_ptt_port
             try:
                 self.ptt_port = derive_ptt_port(self.cat_port)
@@ -768,7 +843,9 @@ class Launcher:
         for label, port, message in (
             ('CAT', self.cat_port, 'is the rig on and cabled?'),
             ('PTT', self.ptt_port, 'set PTT_PORT if the key is not on the second interface of the CAT adapter')):
-            if label == "CAT" and self.name == "generic" and self.cat_keying:
+            if label == "CAT" and self.generic_cat_keying and not (
+                    self.profile.get('model') and (self.cfg is None or self.cfg.rig.host in LOCAL_HOSTS)):
+                # Somebody else's rigctld has the port.
                 continue
             if port and os.name != 'nt' and not Path(port).exists():
                 raise Failure(f'{label} port {port} missing — {message}')
@@ -777,7 +854,7 @@ class Launcher:
     def codecs(self):
         import sounddevice as sd
         from hfmodem.core.devices import find_device
-        print(f'  CAT {self.cat_port} / PTT {self.ptt_port} present', flush=True)
+        print(f'  CAT {self.cat_port} / PTT {self.ptt_device} present', flush=True)
         hardware.inherited(self.descriptor)
         self.require_hamlib()
         print(f'  rigctl {executables.executable_path("rigctl")}', flush=True)
@@ -848,9 +925,9 @@ class Launcher:
             return subprocess.CompletedProcess(words, 0, self.owner_commands(commands, extended=False), '')
         from hfcapture import native_command
         argv = [executables.executable_path('rigctl', required=True), '-P', 'NONE', '-m', str(self.profile['model']),
-                '-r', self.cat_port, '-s', str(self.profile.get('baud', 38400))]
+                '-r', self.cat_port, '-s', str(self.profile.get('baud', 38400)), *cat_line_argv(self.profile)]
         argv += list(map(str, words))
-        return native_command(argv, timeout=NATIVE_COMMAND_S, descriptor=self.descriptor)
+        return native_command(argv, timeout=native_budget(words), descriptor=self.descriptor)
 
     def query(self, commands, pattern, *fallback):
         try:
@@ -871,7 +948,7 @@ class Launcher:
             from . import station
             selection = station.resolve_selection(self.name)
             watts = station.rfpower_w(selection, descriptor=self.descriptor)
-            print(f'  TX power: {watts} W setting (RF output unmeasured)', flush=True)
+            print(f'  TX power: {watts} W setting', flush=True)
             return
         if self.cfg and self.cfg.rig.cat == 'none':
             print('  TX power: CAT none; power setting unavailable', flush=True)
@@ -880,12 +957,13 @@ class Launcher:
         if not re.fullmatch(r'[0-9.]+', level):
             print('  TX power: CAT did not answer; power setting unavailable', flush=True)
             return
-        watts = self.query(f'\\power2mW {level} {dial} PKTUSB\nq\n', r'[0-9]+', '2', level, dial, 'PKTUSB')
+        mode = self.profile.get('mode', 'PKTUSB')
+        watts = self.query(f'\\power2mW {level} {dial} {mode}\nq\n', r'[0-9]+', '2', level, dial, mode)
         if watts.isdigit():
             value = int(watts)
-            print(f'  TX power: RFPOWER {level} -> {value // 1000}.{value % 1000 // 100} W setting (not measured RF output)', flush=True)
+            print(f'  TX power: RFPOWER {level} -> {value // 1000}.{value % 1000 // 100} W setting', flush=True)
         else:
-            print(f'  TX power: RFPOWER {level} (setting; RF output unmeasured)', flush=True)
+            print(f'  TX power: RFPOWER {level} (setting)', flush=True)
 
     @phase('rigctld startup')
     @on_windows_worker
@@ -909,7 +987,7 @@ class Launcher:
         argv = [hamlib.rigctld_path(), '-P', 'NONE', '-m', '1' if dummy else str(self.profile['model'])]
         if not dummy:
             argv += ['-r', self.cat_port, '-s', str(self.profile.get('baud', 38400))]
-        argv += ['--set-conf=ptt_type=None']
+        argv += ['--set-conf=ptt_type=None', *([] if dummy else cat_line_argv(self.profile))]
         if dummy:
             argv += ['-T', '127.0.0.1']
         elif bind:
@@ -1014,7 +1092,7 @@ class Launcher:
                 print('  IPO verified' if readings[0] == '0' else f'  !! PREAMP reads {readings[0]} (not IPO)', flush=True)
 
     def worker(self, verb, *, internal=False, seconds=None, command=None, ready=None, control=None,
-               handles=None, timeout=None, service=None, acknowledge=ACKNOWLEDGE_S):
+               handles=None, timeout=None, service=None, acknowledge=ACKNOWLEDGE_S, closes=False):
         admission = hardware.inherited(self.descriptor, launch=True)
         process = reader = None
         forwarding = ExitStack()
@@ -1027,6 +1105,10 @@ class Launcher:
         try:
             with phase(f'{verb} worker spawn/admission acknowledgement'):
                 options = {'stdin': subprocess.PIPE} if control else {}
+                if (verb == 'ardop' and command or control) and os.name != 'nt':
+                    # A terminal's Ctrl-C is not for these: an ARDOP client closes the call before
+                    # its modem may end, and a controlled station reads its stops from the pipe.
+                    options['own_session'] = True
                 env, passed = control_launch(os.environ)
                 if self.cat_keying:
                     env = dict(env, PTT_PORT='')
@@ -1036,7 +1118,10 @@ class Launcher:
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                     **options, **passed)
                 self.attempted = True
-            forwarding.enter_context(forward_qrt(process, verb == 'pactor'))
+            closing = closes or verb in CLOSED_BY_INTERRUPT
+            overdue = forwarding.enter_context(forward_qrt(
+                None if closes else process, verb == 'pactor' or closing,
+                ready=(lambda: admitted) if closing else None))
             if control:
                 control.attach(process)
             reader = Reader(process.stdout, lines=True)
@@ -1071,6 +1156,13 @@ class Launcher:
                         print(line, end='', flush=True)
                 except Empty:
                     pass
+                if (overdue() or control and control.overdue()) and process.poll() is None:
+                    print('  the modem does not answer; ending it', flush=True)
+                    if not closes:
+                        # Its keying line falls with it, and a radio keyed by CAT gets the recovery OFF.
+                        process.kill()
+                    if not control:
+                        raise Interrupted(signal.SIGINT)
                 if control:
                     control.poll()
                 if reader.error:
@@ -1153,7 +1245,7 @@ class Launcher:
 
     def cat_free(self):
         self.pending('cat-free')
-        if (self.name == 'generic' and self.cat_keying) or not self.cat_port or self.cfg and self.cfg.rig.cat == 'none':
+        if self.generic_cat_keying or not self.cat_port or self.cfg and self.cfg.rig.cat == 'none':
             return
         if self.cat_keying and os.name == 'nt':
             from hfmodem.core.x6100_pc import WINDOWS_HELPER_LIMITATION
@@ -1200,7 +1292,7 @@ class Launcher:
             except RigError as error:
                 print(f'  warning: dial {dial} configured; CAT readback unavailable: {error}', flush=True)
             else:
-                print(f'  dial requested {dial}, CAT reads {got}; RF unverified', flush=True)
+                print(f'  dial requested {dial}, CAT reads {got}', flush=True)
 
     def tune_native(self, dial):
         if self.cat_keying:
@@ -1257,7 +1349,11 @@ class Launcher:
         self.pending('power')
         print(f'  before the gate: setup {time.monotonic() - self.started:.0f}s '
               f'({time.monotonic() - self.started:.0f}s since launch)', flush=True)
+        self.pending('tune')
         self.tune_channel(dial)
+        if force and modem in ('mercury', 'data2g'):
+            print('  --force: calling now, without listening first', flush=True)
+            return arguments
         if modem == 'vara':
             self.gate_rx_level(force)
             print(f'  occupancy check delegated to ready VARA caller (wait budget {wait}s)', flush=True)
@@ -1286,7 +1382,8 @@ class Launcher:
         from . import sense
         self.pending('rx-level')
         with self.capture() as opened:
-            rc = sense.rx_level(device=self.audio_in, opened=opened)
+            rc = sense.rx_level(device=self.audio_in, opened=opened,
+                                **({'descriptor': self.descriptor} if os.environ.get('HFMODEM_RF_GAIN', 'off') != 'off' else {}))
         if rc == 3:
             print('  quiet but live: calling anyway; nothing keyed from here may read back', flush=True)
         elif rc == 2:
@@ -1314,15 +1411,14 @@ class Launcher:
                     print('CLAIM NOT ADMITTED capture open failed', flush=True)
 
     def require_keyer(self, verb):
-        """A line-only keyer's guard, for every mail verb but VARA on a rig its profile
-        keys by CAT: kestrel keys that one through the station's CAT owner."""
-        if verb.startswith('vara') and self.cat_keying:
-            if os.name == 'nt':
-                from hfmodem.core.x6100_pc import WINDOWS_HELPER_LIMITATION
-                raise Failure(WINDOWS_HELPER_LIMITATION)
-            return
-        require_supported_line_ptt(self.cfg if verb == "rpr-mail" else None,
-                                   rig_name=self.name, error=Failure)
+        """CAT keying needs its helper, which runs on macOS and Linux."""
+        if self.cat_keying and os.name == 'nt' and (verb.startswith('vara') or self.generic_cat_keying):
+            from hfmodem.core.x6100_pc import WINDOWS_HELPER_LIMITATION
+            raise Failure(WINDOWS_HELPER_LIMITATION)
+
+    def key_worker(self, verb, **kwargs):
+        """The flight, and after a generic rig keyed by CAT a last OFF where the flight did not confirm its own."""
+        return (self.cat_worker if self.generic_cat_keying else self.worker)(verb, **kwargs)
 
     def mail_flight(self, words, witness=False):
         self.require_keyer(words[0])
@@ -1330,7 +1426,7 @@ class Launcher:
         self.started = time.monotonic()
         evidence = LegacyEvidence()
         verb = words[0]
-        vara, rpr = verb.startswith('vara'), verb == 'rpr-mail'
+        vara, station = verb.startswith('vara'), verb in STATION_MAIL
         mail = verb.endswith('-mail')
         if len(words) < 2 or not words[1]:
             raise Failure('gateway callsign')
@@ -1346,17 +1442,16 @@ class Launcher:
                 if bandwidth not in {'500', '2300', '2750'}:
                     raise Failure(f"BW '{bandwidth}' is not one this station calls -- 500, 2300 or 2750")
                 at += 1
-        elif not rpr:
+        elif verb != 'rpr-mail':
             if len(words) > at:
                 bandwidth = words[at] or bandwidth
             positional('bandwidth', bandwidth, integer=False)
             at += 1
         dial = centre - 1500
-        modem = 'vara' if vara else 'rpr' if rpr else 'ardop'
-        title = 'RPR' if rpr else 'VARA' if vara else 'ARDOP'
+        modem, title = STATION_MAIL.get(verb) or (('vara', 'VARA') if vara else ('ardop', 'ARDOP'))
         self.require_hardware(transmit=True)
         cat_keyed = vara and self.cat_keying
-        if os.name == 'nt' and not self.ptt_port and not cat_keyed:
+        if os.name == 'nt' and not self.ptt_device and not cat_keyed:
             raise Failure(f'{verb} requires a dedicated PTT port; CAT cannot key this flight')
         with self.possession(verb):
             self.codecs()
@@ -1370,9 +1465,9 @@ class Launcher:
             if verb == 'ardop' and extra:
                 raise Failure("ardop takes <gw> [centre] [bw] [--force] and "
                               f"nothing after -- '{extra[0]}' would go nowhere")
-            if rpr:
+            if station:
                 evidence.session.mkdir(parents=True, exist_ok=True)
-                evidence.session = Path(tempfile.mkdtemp(prefix='rpr-', dir=evidence.session))
+                evidence.session = Path(tempfile.mkdtemp(prefix=f'{modem}-', dir=evidence.session))
             self.pending('witness')
             with evidence.witness(self, dial, gateway, enabled=witness):
                 if vara:
@@ -1380,7 +1475,7 @@ class Launcher:
                     data = Path(os.environ.get('HFMODEM_DATA_DIR', ROOT / 'operator-data'))
                     keying = (['--cat-ptt'] if cat_keyed else
                               ['--rigctld', f'127.0.0.1:{self.rigctld_port}',
-                               '--ptt-device', self.ptt_port, '--line-ptt'])
+                               '--ptt-device', self.ptt_device, '--line-ptt'])
                     command = [sys.executable, str(ROOT / 'tools/kestrel_connect.py'),
                         '--gateway', gateway, '--mycall', os.environ['MYCALL'], '--bw', bandwidth,
                         '--tx-device', self.audio_out, '--rx-device', self.audio_in,
@@ -1394,26 +1489,28 @@ class Launcher:
                               'Kestrel did not confirm final CAT OFF and owner cleanup.', flush=True)
                         return CAT_UNKEY_UNCONFIRMED
                     label = 'kestrel_connect.py'
-                elif rpr:
-                    rc = self.rpr_mail(gateway, centre, evidence, extra)
-                    label = 'RPR mail'
+                elif station:
+                    rc = self.station_mail(verb, gateway, centre, bandwidth, evidence, extra)
+                    label = f'{title} mail'
                 else:
+                    from .roster import burst_known
+                    burst_known()
                     command = [sys.executable, '-m', 'hfmodem.besra.host.run_server',
                         '--radio', self.name, '--rigctld', f'127.0.0.1:{self.rigctld_port}',
                         '--audio-in', self.audio_in, '--audio-out', self.audio_out,
                         '--channel', str(centre), '--bandwidth', bandwidth,
-                        '--ptt-device', self.ptt_port, '--line-ptt',
+                        '--ptt-device', self.ptt_device, '--line-ptt',
                         '--run-dir', str(self.destination or evidence.session)]
                     if mail:
                         command += ['--mycall', os.environ['MYCALL'], '--call', gateway, '--transmit', *extra]
-                        rc = self.worker(verb, command=command)
+                        rc = self.key_worker(verb, command=command)
                         label = 'besra run_server'
                     else:
                         rc = self.ardop_call(command, gateway, bandwidth)
                         label = 'ardop_call.py'
                 if rc == 2:
                     raise Failure(f'{label} refused its arguments (exit 2) -- NOTHING WAS TRANSMITTED. That is a\n'
-                                  '   launcher bug, not a band result; do not record it as an attempt.')
+                                  '   launcher bug; do not record it as an attempt.')
                 cat_ready = True
                 if vara and self.cat_port and self.cat_backend == 'serial':
                     try:
@@ -1433,7 +1530,7 @@ class Launcher:
                 return rc
 
     def expected_model(self):
-        """The name kestrel refuses to arm without: the profile's radio, or for the
+        """The name the VARA and chat tools refuse to arm without: the profile's radio, or for the
         generic profile the identity the station file declares."""
         names = {'ft891': 'FT-891', 'ftdx10': 'FTDX-10', 'g90': 'G90', 'x6100': 'X6100'}
         identity = self.profile.get('identity', self.name)
@@ -1441,7 +1538,7 @@ class Launcher:
             return names[identity]
         declared = self.cfg.rig.identity if self.cfg else ''
         if not declared:
-            raise Failure('VARA arms only a radio it can name: set [rig] identity to the '
+            raise Failure('this keys only a radio it can name: set [rig] identity to the '
                           "model your rigctld reports, e.g. identity = \"IC-7300\"")
         return declared
 
@@ -1468,34 +1565,54 @@ class Launcher:
         time.sleep(2)
         return result[0]
 
-    def rpr_mail(self, gateway, centre, evidence, extra):
+    def station_mail(self, verb, gateway, centre, bandwidth, evidence, extra):
         import argparse
         import rpr_mail
-        mail = rpr_arguments(extra)
+        mail = station_arguments(verb, extra)
         parser = argparse.ArgumentParser()
         rpr_mail.mail_flags(parser)
         args = parser.parse_args(mail)
+        # Choosing messages reads the same terminal, a line at a time.
+        choosing = json.loads(args.mail_receive or '{}').get('choose')
         path = rpr_mail.prepare(os.environ.get('HFMODEM_STATION', str(ROOT / 'station.toml')),
-            centre, evidence.session, port=self.rigctld_port, send=args.mail_send, to=args.mail_to, subject=args.mail_subject)
-        print(f'  captures: {evidence.session} (station.toml, capture-*/stream, tx_events.jsonl, mail/)', flush=True)
+            centre, evidence.session, port=self.rigctld_port, send=args.mail_send, to=args.mail_to, subject=args.mail_subject,
+            mode=STATION_MAIL[verb][0])
+        print(f'  captures: {evidence.session} (station.toml, capture-*/, mail/)', flush=True)
         bound = rpr_mail.stop_bound(path, cwid_optional=args.cwid_optional)
         if os.name == 'nt':
             from hfmodem.core import winproc
             winproc.declare_grace(UNWIND_GRACE_S + bound)
         control = MailControl(bound)
-        with control.signals():
-            rc = self.worker('rpr-mail', command=[sys.executable, '-u', str(ROOT / 'tools/rpr_mail.py'),
-                'run', str(path), gateway, '--launcher-control', *mail], control=control)
-        streams = sorted(evidence.session.glob('capture-*/stream.json'))
-        if streams:
-            evidence.witness_stream = streams[-1].with_suffix('.wav')
+        # The station reads its stops from a pipe, so the key is read here.
+        keys = nullcontext() if choosing else goodbye.keys(lambda: os.kill(os.getpid(), signal.SIGINT))
+        with control.signals(), keys:
+            rc = self.key_worker(verb, command=[sys.executable, '-u', str(ROOT / 'tools/rpr_mail.py'),
+                'run', str(path), gateway, '--bandwidth', str(bandwidth), '--launcher-control', *mail], control=control)
+        from hfmodem.station.capture import receive_lane
+        if lane := receive_lane(evidence.session):
+            evidence.witness_root, evidence.witness_stream = lane
         return rc
+
+    def bench(self, words):
+        self.started = time.monotonic()
+        self.require_keyer('bench')
+        self.require_hardware(transmit=True)
+        with self.possession('bench'):
+            self.codecs()
+            if not self.cat_keying:
+                self.start_daemon()
+            drive = '--find-drive' in words
+            say('Measuring drive at operating power' if drive else 'bench (keys into a dummy load)')
+            rc = self.key_worker('bench', command=[sys.executable, '-u', str(ROOT / 'tools/rig_bench.py'),
+                os.environ['HFMODEM_STATION'], *([] if drive else ['--dummy-load']), *words[1:]])
+            proof = self.prove_unkeyed()
+            return rc or proof
 
     def flight(self, words, evidence=None, witness=False):
         self.started = time.monotonic()
         verb = words[0]
         if verb == 'preflight':
-            require_supported_line_ptt(self.cfg, rig_name=self.name, error=Failure)
+            self.require_keyer(verb)
             self.require_hardware(transmit=True)
             with self.possession(verb):
                 self.codecs()
@@ -1567,13 +1684,13 @@ class Launcher:
                     print(f'  captures: {evidence.session}', flush=True)
                 if rc == 2:
                     raise Failure('shrike onair refused its arguments (exit 2) -- NOTHING WAS TRANSMITTED. That is a\n'
-                                  '   launcher bug, not a band result; do not record it as an attempt.')
+                                  '   launcher bug; do not record it as an attempt.')
                 self.power(dial)
                 self.prove_unkeyed()
                 return rc
 
     def sabir(self, words, witness=False):
-        require_supported_line_ptt(rig_name=self.name, error=Failure)
+        self.require_keyer('sabir')
         from hfmodem.core import config
         from .launch_capture import LegacyEvidence
         if len(words) < 2 or not words[1]:
@@ -1582,7 +1699,7 @@ class Launcher:
         dial = centre - 1500
         self.started = time.monotonic()
         self.require_hardware(transmit=True)
-        if os.name == 'nt' and not self.ptt_port:
+        if os.name == 'nt' and not self.ptt_device:
             raise Failure('sabir requires a dedicated PTT port; CAT cannot key this flight')
         with self.possession('sabir'):
             self.codecs()
@@ -1615,13 +1732,13 @@ class Launcher:
                 evidence.session.mkdir(parents=True, exist_ok=True)
                 command = [sys.executable, '-m', 'hfmodem.sabir.onair', '--transmit',
                     '--radio', self.name, '--rigctld', f'127.0.0.1:{self.rigctld_port}',
-                    '--ptt-device', self.ptt_port, '--line-ptt', '--channel', str(centre),
+                    '--ptt-device', self.ptt_device, '--line-ptt', '--channel', str(centre),
                     '--audio-in', self.audio_in, '--audio-out', self.audio_out,
                     '--mycall', os.environ['MYCALL'], *grid_args,
                     '--run-dir', str(self.destination or evidence.session),
                     *(['--force'] if force else []), *extra, *fallback]
                 try:
-                    rc = self.worker('sabir', command=command)
+                    rc = self.key_worker('sabir', command=command)
                 finally:
                     print(f'  captures: {evidence.session}', flush=True)
                 self.power(dial)
@@ -1629,13 +1746,13 @@ class Launcher:
                 return rc
 
     def terminal_flight(self, words):
-        require_supported_line_ptt(rig_name=self.name, error=Failure)
         verb = words[0]
+        self.require_keyer(verb)
         if len(words) < 2 or not words[1]:
             raise Failure('the calling frequency in Hz' if verb in CHATS
                           else 'a dial in Hz, or - to leave the rig where it is')
         self.require_hardware(transmit=True)
-        if os.name == 'nt' and not self.ptt_port:
+        if os.name == 'nt' and not self.ptt_device:
             raise Failure(f'{verb} requires a dedicated PTT port; CAT cannot key this flight')
         with self.possession(verb):
             self.codecs()
@@ -1676,12 +1793,12 @@ class Launcher:
             if verb == 'rtty':
                 adif = [] if '--adif' in given else ['--adif', str(data_root() / 'working' / 'qso-log.adi')]
                 command = [sys.executable, '-m', 'hfmodem.lanner.qso', '--dial', str(dial),
-                    '--rig', self.name, '--ptt-device', self.ptt_port,
+                    '--rig', self.name, '--ptt-device', self.ptt_device,
                     '--audio-in', self.audio_in, '--audio-out', self.audio_out,
                     '--mycall', os.environ['MYCALL'], '--launcher', str(os.getpid()), *adif, *warning, *words[2:]]
                 label = 'lanner qso'
             else:
-                expected = {'ft891': 'FT-891', 'ftdx10': 'FTDX-10', 'g90': 'G90', 'x6100': 'X6100'}[self.profile.get('identity', self.name)]
+                expected = self.expected_model()
                 script = CHATS.get(verb, ('vara_txcal.py',))[0]
                 defaults, destination = [], []
                 if verb == 'vara-txcal':
@@ -1704,15 +1821,15 @@ class Launcher:
                     *CHATS.get(verb, ('', ()))[1],
                     '--mycall', os.environ['MYCALL'], '--expect-model', expected,
                     '--rigctld', f'127.0.0.1:{self.rigctld_port}',
-                    '--ptt-device', self.ptt_port, '--tx-device', self.audio_out,
+                    '--ptt-device', self.ptt_device, '--tx-device', self.audio_out,
                     '--rx-device', self.audio_in, *defaults, *words[2:], *destination]
                 label = ' '.join((script, *CHATS[verb][1])) if verb in CHATS else script
             self.after_down = dial
-            rc = self.worker(verb, command=command, handles=handles)
+            rc = self.key_worker(verb, command=command, handles=handles)
             self.after_down = None
             if rc == 2:
                 raise Failure(f'{label} refused its arguments (exit 2) -- NOTHING WAS TRANSMITTED. That is a\n'
-                              '   launcher bug, not a band result; do not record it as an attempt.')
+                              '   launcher bug; do not record it as an attempt.')
             self.power(dial)
             self.prove_unkeyed()
             return rc
@@ -1752,6 +1869,7 @@ class Launcher:
             acknowledge = pounce_acknowledge(values['POUNCE_WAIT'])
             with environment(values):
                 for attempt in range(1, 6):
+                    print(goodbye.WAITING, flush=True)
                     destination = []
                     if self.destination and evidence is not None:
                         destination = ['--run-dir', str(self.destination / f'{evidence.capture.capture_id}-attempt-{attempt}')]
@@ -1760,7 +1878,7 @@ class Launcher:
                     try:
                         rc = (self.cat_worker if cat_keyed else self.worker)(
                             'pounce', command=[*command, *destination, *parent_args],
-                            handles=handles, acknowledge=acknowledge)
+                            handles=handles, acknowledge=acknowledge, closes=words[1] in MAIL_FLIGHTS)
                     except Failure as exc:
                         rc = exc.code
                         if str(exc):
@@ -1826,7 +1944,7 @@ class Launcher:
                         self.start_daemon()
                     say(f'listening on centre {centre} (dial {centre - 1500}) for {shown}s — NO TX')
                     if cat:
-                        self.tcp(f'+\\set_mode PKTUSB {mode_passband(self.profile, 3000)}\nq\n', 5)
+                        self.tcp(f'+\\set_mode {self.profile.get("mode", "PKTUSB")} {mode_passband(self.profile, 3000)}\nq\n', 5)
                         self.tune(centre - 1500)
                     else:
                         print('  CAT none; dial unverified', flush=True)
@@ -1862,8 +1980,7 @@ def worker(verb, device):
         elif not is_digital_silence(audio):
             print(f'  receiver rms {rms:.5f} ({20 * np.log10(rms):.1f} dBFS) -> QUIET: the codec is delivering audio and '
                   'the band is not. Check the radio\'s AF gain, its VFO and its mode '
-                  'before suspecting the keying line. This reading is of the room; the '
-                  "one that measures the line itself is the PTT verdict 'down' prints.", flush=True)
+                  'before suspecting the keying line.', flush=True)
         else:
             print(f'  receiver rms {rms:.5f} -> NO AUDIO: {NO_AUDIO_CAUSE}', flush=True)
         return 0 if rms > .01 else 1
@@ -1982,7 +2099,7 @@ def run_main(argv, *, evidence=None, recording=None, destination=None):
     except (Failure, OSError) as exc:
         print(f'\n!! {exc}', file=sys.stderr, flush=True)
         return 1
-    with transcript(log):
+    with transcript(log), goodbye.terminal_kept(), copies_ignored():
         launcher = None
         try:
             if argv[:1] == ['down']:
@@ -2017,6 +2134,8 @@ def run_main(argv, *, evidence=None, recording=None, destination=None):
                 return launcher.terminal_flight(words)
             if words[0] in MAIL_FLIGHTS:
                 return launcher.mail_flight(words, witness)
+            if words[0] == 'bench':
+                return launcher.bench(words)
             if words[0] in {'pactor', 'pactor-answer', 'preflight'}:
                 return launcher.flight(words, evidence, witness)
             return launcher.run(words)

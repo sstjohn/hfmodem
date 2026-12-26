@@ -12,7 +12,7 @@ import pytest
 
 from hfmodem.sabir.arq import wire
 from hfmodem.sabir.arq.fsm import ArqConfig
-from hfmodem.sabir.host import cbor
+from hfmodem.core import cbor
 from hfmodem.sabir.host import messages as M
 from hfmodem.sabir.host.hostlink import HostClient, HostLink, HostLinkServer
 from hfmodem.sabir.host.modem_core import SabirModem, ModemCore

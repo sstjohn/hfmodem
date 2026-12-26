@@ -27,6 +27,7 @@ from .kiss_tx import KissTxDisposition as TxDisposition
 from ..rx import beacon as B
 from ..rx.cq import build_frame
 from ..rx.cq_stream import CQDetector
+from hfmodem.core.hostio import report_over
 from ..rx.receive_context import ReceiveContext
 from ..tx.beacon import synth_beacon
 from ..tx.cq import synth_frame
@@ -70,6 +71,10 @@ class _HostIO:
 
     def __getattr__(self, name):
         return getattr(self.transport, name)
+
+    def accept_caller(self, caller, called):
+        accept = getattr(self.modem.observer, 'modem_accept_caller', None)
+        return accept is None or accept(caller, called) is not False
 
     def key(self, on):
         if on and self.modem._stopping:
@@ -144,6 +149,7 @@ class _HostIO:
             return
         self.modem._incoming_pending_at = None
         self.transport.connected(caller, called, bw)
+        self.modem.peer_closed = None
         self.modem._connected = True
         self.modem._intent_active = True
         if self.modem.observer:
@@ -172,6 +178,18 @@ class _HostIO:
         if self.modem.observer:
             self.modem.observer.modem_pending()
 
+    def too_wide(self, called, bw):
+        if self.modem.observer:
+            self.modem.observer.modem_too_wide(called, bw)
+
+    @property
+    def busy_width(self):
+        """Sense the next call's passband while idle, even when listening wider."""
+        station = self.modem.station
+        if station.state in (VaraState.DISCONNECTED, VaraState.LISTENING):
+            return self.modem._bandwidth
+        return station.bw
+
     def channel_activity(self, busy):
         self.modem.report_channel_activity(busy, kiss_active=self.transport.kiss_receiving)
 
@@ -190,6 +208,11 @@ class _HostIO:
         else:
             self.transport.data(payload)
 
+    def peer_idle(self):
+        report = getattr(self.modem.observer, 'modem_peer_idle', None)
+        if report is not None:
+            report()
+
     def snr(self, sn):
         if self.modem.observer:
             self.modem.observer.modem_snr(sn)
@@ -199,6 +222,8 @@ class _HostIO:
             self.modem.observer.modem_bitrate(level, bps, tx)
 
     def cq(self, result):
+        if (overheard := getattr(self.transport, 'overheard', None)) is not None:
+            overheard.vara(result)
         if not self.modem.observer:
             return
         from ..broadcast import Broadcast
@@ -220,6 +245,8 @@ class _HostIO:
 class VaraHostModem(ModemCore):
     """Queue-based binding; ``poll`` belongs to the audio driver's owner thread."""
     default_compression = 'TEXT'
+    #: BWnMAXm calls at n and answers up to m. BWnMAX uses n for both.
+    answers_any_width = True
 
     def __init__(self, transport, *, bandwidth='2300', high_speed=True,
                  answer_cipher_modes='none', regulatory='', clock=time.monotonic,
@@ -251,7 +278,7 @@ class VaraHostModem(ModemCore):
                 bind(self.receive_context)
         self._events = queue.Queue(maxsize=64)
         self._lock = threading.RLock()
-        self._queued_original = self._accepted = self._confirmed_before = self._discarded_before = 0
+        self._queued_original = self._accepted = 0
         self._admission_closing = False
         self._intent_active = False
         self._cq_pending = False
@@ -273,19 +300,20 @@ class VaraHostModem(ModemCore):
         self._channel_busy = None
         self._activity = self._activity_since = None
         self.attempt_caller = None
-        self._bandwidth = bandwidth
+        self._bandwidth, self._answer_max = bandwidth, None
         self._high_speed = high_speed
         self._answer_cipher_modes, self._regulatory = answer_cipher_modes, regulatory
         self._compression = self.default_compression
         self._mycall = []
         self._wanted_calls = []
-        self._wanted_bandwidth = bandwidth
+        self._wanted_bandwidth = bandwidth, False
         self._wanted_compression = self._compression
         self._session_mode = self._wanted_session_mode = None
         self._listen = False
         self._incoming_pending_at = None
         self._chat = False
         self._connected = False
+        self.peer_closed = None
         self._closing = False
         self._close_discards = False
         self._close_reason = 'link closed'
@@ -294,10 +322,14 @@ class VaraHostModem(ModemCore):
         self._ptt_active = False
         self._broadcast_bracket = self._broadcast_keyed = False
         self.station = self._new_station()
+        # Lock-free readers need both offsets paired with the ledger they precede.
+        self._payload_totals = (0, 0, self.station.payload_ledger)
 
-    def _new_station(self):
+    def _new_station(self, *, calling=False):
+        limit = None if calling else self._answer_max
         station = VaraStationHandshake(self._mycall, _HostIO(self, self._transport),
-                                       bw=self._bandwidth, high_speed=self._high_speed,
+                                       bw=limit or self._bandwidth, any_width=limit is not None,
+                                       high_speed=self._high_speed,
                                        compression=self._compression, chat=self._chat,
                                        answer_cipher_modes=self._answer_cipher_modes,
                                        regulatory=self._regulatory,
@@ -310,7 +342,8 @@ class VaraHostModem(ModemCore):
 
     @property
     def bandwidth(self):
-        return self._bandwidth
+        """The link width during a contact and the receive width while listening."""
+        return self.station.bw
 
     @property
     def connect_retry_quiet_seconds(self):
@@ -323,10 +356,18 @@ class VaraHostModem(ModemCore):
     def accepted_total(self): return self._accepted
 
     @property
-    def confirmed_total(self): return self._confirmed_before+self.station.payload_ledger.confirmed
+    def confirmed_total(self):
+        confirmed, _, ledger = self._payload_totals
+        return confirmed + ledger.confirmed
 
     @property
-    def discarded_total(self): return self._discarded_before+self.station.payload_ledger.discarded
+    def discarded_total(self):
+        _, discarded, ledger = self._payload_totals
+        return discarded + ledger.discarded
+
+    def _discard_queued(self, count):
+        confirmed, discarded, ledger = self._payload_totals
+        self._payload_totals = (confirmed, discarded + count, ledger)
 
     @property
     def payload_evidence_sequence(self):
@@ -350,7 +391,7 @@ class VaraHostModem(ModemCore):
         if report is not None:
             report(boundary)
 
-    def _replace_station(self, *, preserve_data=False, reason='replacement'):
+    def _replace_station(self, *, calling=False, preserve_data=False, reason='replacement'):
         old = self.station
         contact_ended(old, reason)
         if self.incoming_pending:
@@ -363,13 +404,15 @@ class VaraHostModem(ModemCore):
             original = old.retire_payload()
             ledger = old.payload_ledger
             self._retired_payload_evidence.append(ledger.evidence())
-            self._confirmed_before += ledger.confirmed
-            self._discarded_before += ledger.discarded
             if ledger.accepted:
                 self.retired.append(dict(generation=self.generation, reason=reason,
                     accepted=ledger.accepted, confirmed=ledger.confirmed,
                     discarded=ledger.discarded, unconfirmed=original))
-        self.station = self._new_station()
+        self.station = self._new_station(calling=calling)
+        if not preserve_data:
+            confirmed, discarded, _ = self._payload_totals
+            self._payload_totals = (confirmed + ledger.confirmed, discarded + ledger.discarded,
+                                    self.station.payload_ledger)
         self.received_cursor = self.received_ack_cursor = 0
         self.last_unkey_at = None
         self.generation += 1
@@ -391,6 +434,7 @@ class VaraHostModem(ModemCore):
     def start(self, observer):
         if self._stopping:
             raise RuntimeError("stopped VARA adapter cannot be reused; create a fresh attachment")
+        CIPHER.provider()               # one that cannot be loaded is said now, not at a call
         self.observer = observer
 
     def stop(self):
@@ -484,14 +528,15 @@ class VaraHostModem(ModemCore):
             self._enqueue(('calls', list(calls)))
             self._wanted_calls = list(calls)
 
-    def set_bandwidth(self, bw):
+    def set_bandwidth(self, bw, *, answer_max=None):
+        # A connected retune can change the next answer limit.
         with self._lock:
             if (self._intent_active or self.station.state in
                     (VaraState.CONNECTING, VaraState.CONNECTED, VaraState.DISCONNECTING)) \
-                    and bw != self._wanted_bandwidth:
+                    and (bw, answer_max is not None) != self._wanted_bandwidth:
                 raise ValueError('VARA bandwidth changes require an idle contact')
-            self._enqueue(('bandwidth', bw))
-            self._wanted_bandwidth = bw
+            self._enqueue(('bandwidth', bw, answer_max))
+            self._wanted_bandwidth = bw, answer_max is not None
 
     def set_compression(self, mode):
         from ..vara.compression import validate_mode
@@ -538,6 +583,11 @@ class VaraHostModem(ModemCore):
                 return
             self._enqueue(('clean',))
 
+    def withdraw_tx_buffer(self):
+        """Take back what no over has carried, in the states `clean_tx_buffer` refuses in too."""
+        with self._lock:
+            self._enqueue(('withdraw',))
+
     def connect(self, src, dst, vias=None):
         if vias:
             raise ValueError('VARA repeater connections are not qualified')
@@ -552,6 +602,19 @@ class VaraHostModem(ModemCore):
             self._admission_closing = False
             self._intent_active = True
 
+    @property
+    def room(self):
+        """How many more bytes `transmit` takes now."""
+        with self._lock:
+            ledger = self.station.payload_ledger
+            return ledger.limit - ledger.pending - self._queued_original
+
+    @property
+    def unacknowledged(self):
+        """The bytes written that the peer has yet to acknowledge."""
+        with self._lock:
+            return self.station.payload_ledger.pending + self._queued_original
+
     def reply(self, blob):
         """`transmit` on the link that is up. Bytes written as it ends go nowhere,
         where `transmit` would keep them for the next link."""
@@ -563,8 +626,7 @@ class VaraHostModem(ModemCore):
         with self._lock:
             if self._admission_closing:
                 raise ConnectionAbortedError('VARA contact is closing')
-            if (self._queued_original+self.station.payload_ledger.pending+len(blob)
-                    > self.station.payload_ledger.limit):
+            if len(blob) > self.room:
                 raise ConnectionAbortedError('VARA original payload queue full')
             self._enqueue(('data', bytes(blob), generation))
             self._queued_original += len(blob)
@@ -836,7 +898,8 @@ class VaraHostModem(ModemCore):
                     if force and not self.station._tx_went_out():
                         self.observer.modem_forced_frame_refused()
                     return _completion.NEXT
-                return _completion.then(self.station._transmit_audio(audio, packet_kind='BEACON' if beacon else 'CQ', modulation='MFSK'), _tx_resume_4)
+                return _completion.then(self.station._transmit_audio(
+                    audio, packet_kind='BEACON' if beacon else 'CQ', bandwidth_hz=int(self._bandwidth)), _tx_resume_4)
             return _completion.then(self.station._key(True), _tx_resume_2)
         def _tx_block_6():
             return _completion.NEXT
@@ -864,6 +927,12 @@ class VaraHostModem(ModemCore):
     def disconnect(self):
         with self._lock:
             self._enqueue(('disconnect',))
+            self._admission_closing = True
+
+    def hang_up(self):
+        """`disconnect` that reports nothing where no call or link is left to end."""
+        with self._lock:
+            self._enqueue(('disconnect', 'quiet'))
             self._admission_closing = True
 
     def abort(self):
@@ -906,7 +975,7 @@ class VaraHostModem(ModemCore):
             report = getattr(self.observer, 'modem_registered', None)
             if report is not None:
                 report(' '.join(['REGISTERED', *self._mycall]) if self._high_speed else 'REGISTERED')
-                if CIPHER.provider() is None:
+                if isinstance(CIPHER.provider(), (type(None), CIPHER.Unusable)):
                     report('ENCRYPTION DISABLED')
 
     def _poll(self, *, timers=True, commands=True, close=True):
@@ -931,7 +1000,7 @@ class VaraHostModem(ModemCore):
                 if ev[0] == 'data':
                     cancelled.extend(ev[1])
             if cancelled:
-                self._discarded_before += len(cancelled)
+                self._discard_queued(len(cancelled))
                 self.retired.append(dict(generation=self.generation,
                     reason='unapplied host queue cancelled', accepted=len(cancelled),
                     confirmed=0, discarded=len(cancelled), unconfirmed=bytes(cancelled)))
@@ -1004,9 +1073,11 @@ class VaraHostModem(ModemCore):
                     def _tx_after_15():
                         return _tx_after_14()
                     if kind == 'bandwidth':
-                        self._bandwidth = ev[1]  # next connection, never mutate live PHY
-                        if (self.station.bw != ev[1] and not self._intent_active
-                                and self.station.state in (VaraState.DISCONNECTED, VaraState.LISTENING)):
+                        self._bandwidth, self._answer_max = ev[1:]
+                        if (not self._intent_active
+                                and self.station.state in (VaraState.DISCONNECTED, VaraState.LISTENING)
+                                and (self.station.bw != (self._answer_max or self._bandwidth)
+                                     or self.station.any_width != (self._answer_max is not None))):
                             listening = self.station.state == VaraState.LISTENING
                             self._replace_station(preserve_data=True)
                             if listening:
@@ -1044,6 +1115,9 @@ class VaraHostModem(ModemCore):
                         return _tx_after_18()
                     def _tx_after_19():
                         return _tx_after_18()
+                    if kind == 'withdraw':
+                        self.station.withdraw_tx_buffer()
+                        return _tx_after_19()
                     if kind == 'clean':
                         result = self.station.clean_tx_buffer()
                         if result == 'OK':
@@ -1059,7 +1133,7 @@ class VaraHostModem(ModemCore):
                         if pending_cq is not None:
                             pending_cq = None
                             self._cq_pending = False
-                        self._replace_station(preserve_data=True)
+                        self._replace_station(calling=True, preserve_data=True)
                         self._intent_active = True
                         def _tx_resume_21(_tx_value_22):
                             return _tx_after_20()
@@ -1069,7 +1143,7 @@ class VaraHostModem(ModemCore):
                     if kind == 'data':
                         self._queued_original -= len(ev[1])
                         if ev[2] not in (None, self.generation):
-                            self._discarded_before += len(ev[1])
+                            self._discard_queued(len(ev[1]))
                             return _tx_after_23()
                         def _tx_resume_24(_tx_value_25):
                             return _tx_after_23()
@@ -1081,7 +1155,7 @@ class VaraHostModem(ModemCore):
                         self._closing = False
                         if self.station.state in (VaraState.CONNECTED, VaraState.DISCONNECTING):
                             if self.station.role in ('initiator', 'responder'):
-                                self._closing = True
+                                self._closing = self.station.close_when_drained = True
                             elif self.observer:
                                 # Do not promise a close the protocol driver cannot key.
                                 self.observer.modem_disconnect_refused(
@@ -1089,10 +1163,11 @@ class VaraHostModem(ModemCore):
                                 self._admission_closing = False
                         else:
                             # Defensive DISCONNECT cancels an attempt, never a future link.
+                            told = len(ev) == 1 or self._intent_active
                             self._replace_station()
                             if self._listen:
                                 self.station.listen()
-                            if self.observer:
+                            if self.observer and told:
                                 self.observer.modem_disconnected()
                             self._admission_closing = False
                     return _tx_after_23()
@@ -1131,10 +1206,13 @@ class VaraHostModem(ModemCore):
                         nonlocal depth, live
                         live = self.station.state in (VaraState.CONNECTED, VaraState.DISCONNECTING)
                         if self._connected and not live:
+                            if self.station.closed_in_order:
+                                self.peer_closed = self.station._closed_by_peer
                             contact_ended(self.station, self._close_reason)
                             self._connected = False
                             self._closing = False
                             if self.observer:
+                                report_over(self.observer, self.station.closed_in_order, self.unacknowledged)
                                 self.observer.modem_disconnected()
                             self._replace_station(reason=self._close_reason)
                             self._admission_closing = False

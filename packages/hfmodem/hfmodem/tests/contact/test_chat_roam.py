@@ -19,7 +19,9 @@ from hfmodem.core import band
 from hfmodem.shrike.ptc import PtcHost, SimPeer
 from hfmodem.station.arbiter import ERRAND, Refused, TxArbiter, TxRequest
 from hfmodem.tests.bbs.test_ptc_entrance import Memory
+from hfmodem.tests.contact.test_pchat_session import closing_id, key_late_beacon, recorded_chat as recorded_chat
 from hfmodem.tests.contact.test_vchat import BEACON, CQ_DONE, Desk
+from hfmodem.tests.station.test_listener import listener as listener
 
 
 class FakeStation:
@@ -110,7 +112,7 @@ def test_a_parked_vara_slot_watch_hears_nothing_until_it_starts_afresh(roam, des
     roam.command('/band 40 pactor')
     assert desk.session.slots.paused and moves == []
     roam.command('/band 40 vara')
-    assert not desk.session.slots.paused and moves == [(7_105_000, 7_105_000)]
+    assert not desk.session.slots.paused and moves == [(7_105_000, desk.session.flow.channel_plan)]
     watch = SlotWatch.__new__(SlotWatch)
     queued = []
     watch._in = SimpleNamespace(put_nowait=queued.append)
@@ -183,6 +185,21 @@ def test_a_pactor_cq_owes_no_id_on_leaving(roam, desk, ptc):
     assert roam.active.protocol == 'vara' and desk.ids == []
     assert len(ptc.peer.unproto) == unproto and ptc.host.arq.last_connect is None
     assert station.arbiter.sent == 0, 'no CW ID went through the arbiter'
+
+
+def test_the_listener_can_leave_the_dial_after_a_pactor_unproto_id(listener, recorded_chat):
+    s, records = recorded_chat
+    roam = Roam(listener, [Stack('pactor', s.session)], builtin('pchat40'), say=s.said.append)
+    key_late_beacon(s)
+    records.append(closing_id('unconfirmed'))
+    roam.tick()
+    assert not records and s.session.owed and listener.dial_hz == 7_120_000
+    records.append(closing_id())
+    roam.tick()
+    assert not records and not s.session.owed
+    roam.move(builtin('pchat20'))
+    assert not s.lines('The closing ID for')
+    assert listener.dial_hz == s.session.flow.dial == 14_120_000
 
 
 def test_a_failed_readback_returns_to_the_previous_channel(roam, desk, ptc):
@@ -448,19 +465,17 @@ def test_a_row_decoded_while_parked_is_not_booked(roam, desk, ptc):
     assert [(e.call, e.observation.protocol, e.band) for e in roam.heard] == [('OE8RGL', 'pactor', 40)]
 
 
-def test_revisit_still_holds_dial_peer_protocol_and_attachment(desk):
+def test_an_answer_from_an_earlier_stay_holds_dial_peer_protocol_and_attachment(desk):
     desk.hear('CQFRAME K7QB 500')
     entry, session = desk.session.heard[0], desk.session
     session.flow._channel_revision += 1
-    with pytest.raises(ValueError, match='revision is stale'):
-        session.check_answer(1)
-    assert session.check_answer(1, revisit=True) is entry
+    assert session.check_answer(1) is entry
     held = entry.observation
     for change, why in ((dict(dial_hz=14_106_000), 'destination changed'), (dict(peer='N0PE'), 'peer or bandwidth'),
                         (dict(protocol='pactor'), 'protocol/profile'), (dict(attachment_epoch='other'), 'stale')):
         entry.observation = replace(held, **change)
         with pytest.raises(ValueError, match=why):
-            session.check_answer(1, revisit=True)
+            session.check_answer(1)
 
 
 def pactor_link(ptc, roam):
@@ -658,7 +673,7 @@ def test_a_refused_hop_names_the_word_it_did_not_understand(roam, suffix, word):
     roam, station, said = roam
     roam.command('/beacon hop ' + suffix)
     assert said[-1] == (f"error: didn't understand {word!r} in /beacon hop; "
-                        'use /beacon hop [auto] BANDS [vara|pactor|ardop] [every MINUTES], bands named once')
+                        'use /beacon hop [auto] BANDS [vara|pactor|ardop|aether] [every MINUTES], bands named once')
     assert not roam.hop.channels
 
 
@@ -981,6 +996,28 @@ def pactor_caller(ptc, roam, call='OE8RGL'):
     ptc.peer.pump()
     ptc.peer.send(f'1{call.lower()}\r'.encode())
     run(roam, ptc, lambda: ptc.session.contact is not None)
+
+
+@pytest.mark.parametrize('remind', [False, True])
+def test_pactor_chat_reminder_never_writes_to_the_ptc(roam, ptc, remind):
+    roam, _, _ = roam
+    roam.command('/channel pchat20')
+    session = ptc.session
+    session.id_interval_s, session.id_reminder = 60., remind
+    pactor_caller(ptc, roam)
+    now = session.client.clock()
+    session.client.clock = lambda: now
+    before = bytes(ptc.peer.received)
+    sent = ptc.host.arq.payload_ledger.accepted
+    for interval in range(1, 4):
+        now += 60
+        for _ in range(5):
+            ptc.host.tick()
+            roam.tick(0)
+        assert session.client.connected and not session._identifying
+        assert ptc.host.arq.payload_ledger.accepted == sent
+        assert bytes(ptc.peer.received) == before
+        assert sum('type N0CALL in your text' in line for line in ptc.said) == (interval if remind else 0)
 
 
 def test_away_set_on_vara_greets_a_pactor_caller_after_a_hop(roam, ptc):

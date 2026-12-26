@@ -53,12 +53,12 @@ def test_help_exits_clean():
 
 
 def test_loopback_mode_boots_and_answers():
-    assert _boot().startswith("VERSION besra-")
+    assert _boot().startswith("VERSION hfmodem-")
 
 
 @pytest.mark.slow
 def test_besra_mode_boots_and_answers():
-    assert _boot("--modem", "besra").startswith("VERSION besra-")
+    assert _boot("--modem", "besra").startswith("VERSION hfmodem-")
 
 
 def _mail_argv(*extra: str) -> list[str]:

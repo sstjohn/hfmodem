@@ -35,8 +35,15 @@ def test_exact_x6100_settings_are_admitted_with_owned_port(grammar, tmp_path):
     assert grammar._hamlib_endpoints(argv, daemon=True) == 43123
 
 
+def test_no_handshake_is_admitted(grammar, tmp_path):
+    argv = native.x6100_rigctld_argv('rigctld', str(tmp_path / 'cat3'), 19200, 43123)
+    argv[7] += ',serial_handshake=None'
+    assert grammar._hamlib_endpoints(argv, daemon=True) == 43123
+
+
 @pytest.mark.parametrize('bad', ['write_delay=1', 'timeout=0', 'retry=1',
-    'timeout_retry=1', 'rts_state=ON', 'dtr_state=ON', 'ptt_pathname=/dev/radio3'])
+    'timeout_retry=1', 'rts_state=ON', 'dtr_state=ON', 'ptt_pathname=/dev/radio3',
+    'serial_handshake=Hardware', 'serial_handshake=XONXOFF', 'serial_handshake=none', 'serial_handshake=None1'])
 def test_other_configuration_values_remain_refused(grammar, tmp_path, bad):
     argv = native.x6100_rigctld_argv('rigctld', str(tmp_path / 'cat3'), 19200, 43123)
     argv[7] += ',' + bad

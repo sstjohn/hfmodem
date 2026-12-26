@@ -21,7 +21,6 @@ from hfmodem.tests.evidence import TREE
 
 HARNESS = TREE / 'tools/compatibility/verify_pat_mail.py'
 SENTINEL = 'Pat-secret-sentinel-1127'
-PIN = '2e6a8d14baf0268f4e2aa4d01784a54ca935cf52'
 pytestmark = pytest.mark.posix_only('Real Pat requires Unix local modem fixtures')
 
 
@@ -49,15 +48,18 @@ def linux_network_namespace():
 @pytest.fixture
 def real_mail(tmp_path):
     def run(method, variant='stock', *, coalesced=False):
+        if not HARNESS.is_file():
+            pytest.skip('the real Pat harness is not in this source tree')
         variable = f'HFMODEM_TEST_PAT_{variant.upper()}'
         selected = os.environ.get(variable) or ('pat' if variant == 'stock' else 'pat-crc-fixed')
         binary = shutil.which(selected)
         if binary is None:
             pytest.skip(f'no real {variant} Pat binary; set {variable}')
         binary = str(Path(binary).resolve())
+        pins = json.loads(HARNESS.with_name('pat_versions.json').read_text())
         source = os.environ.get('HFMODEM_TEST_PAT_SOURCE')
         if not source or not Path(source, 'go.mod').is_file():
-            pytest.skip(f'set HFMODEM_TEST_PAT_SOURCE to clean Pat source at {PIN}')
+            pytest.skip(f"set HFMODEM_TEST_PAT_SOURCE to clean Pat source at {', '.join(pins)}")
         if sys.platform == 'darwin':
             if not Path('/usr/bin/sandbox-exec').exists():
                 pytest.skip('real Pat fixture requires sandbox-exec')
@@ -110,8 +112,9 @@ def real_mail(tmp_path):
         result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=390)
         assert receipt.exists(), result.stdout + result.stderr
         evidence = json.loads(receipt.read_text())
-        assert evidence['pat_source_head'] == PIN
-        assert f'vcs.revision={PIN}' in evidence['pat_build']
+        pin = pins[evidence['pat_version']]['revision']
+        assert evidence['pat_source_head'] == pin
+        assert f'vcs.revision={pin}' in evidence['pat_build']
         if method == 'pactor' and sys.platform == 'darwin':
             assert crc_status(evidence['pat_build']) == ('known affected' if variant == 'stock' else 'patched')
             warning = 'stock Pat cannot open the PTY on macOS'
@@ -131,21 +134,30 @@ def real_mail(tmp_path):
     return run
 
 
-def assert_stock_macos_pty_failure(result, evidence):
+def stock_dial_blocked(evidence, variant):
+    return variant == 'stock' and (sys.platform == 'darwin' or evidence['pat_version'] == 'v1.1.0')
+
+
+def assert_stock_dial_failure(result, evidence):
     assert result.returncode != 0 and not evidence.get('pass')
     assert evidence['pat']['exit_code'] != 0
+    assert not evidence.get('mailbox_round_trip')
+    if sys.platform == 'linux':
+        assert crc_status(evidence['pat_build']) == 'known affected'
+        assert 'Unsupported URL scheme' in evidence['pat']['stderr']
+        assert not any(event[0] == 'connected' for event in evidence['peer_modem_events'])
+        return
     assert ('pactor initialization failed: invalid serial port: operating system error: '
             'inappropriate ioctl for device') in evidence['pat']['stderr']
     assert 'stock Pat cannot open the PTY on macOS' in result.stderr
     assert 'contrib/pat/build-pat.sh' in result.stderr
-    assert not evidence.get('mailbox_round_trip')
 
 
 @pytest.mark.parametrize('method,variant', [('pactor', 'stock'), ('pactor', 'patched'), ('ardop', 'stock')])
 def test_real_pat_operator_config_authentication_and_exact_mail(real_mail, method, variant):
     result, evidence = real_mail(method, variant)
-    if sys.platform == 'darwin' and method == 'pactor' and variant == 'stock':
-        assert_stock_macos_pty_failure(result, evidence)
+    if method == 'pactor' and stock_dial_blocked(evidence, variant):
+        assert_stock_dial_failure(result, evidence)
         return
     peer = json.loads(evidence['peer']['stdout'])
     assert peer['exchange_complete'] and peer['secure_login_validated']
@@ -180,8 +192,8 @@ def test_real_pat_operator_config_authentication_and_exact_mail(real_mail, metho
 @pytest.mark.parametrize('variant', ['stock', 'patched'])
 def test_real_pat_pactor_coalesced_crc_frames(real_mail, variant):
     result, evidence = real_mail('pactor', variant, coalesced=True)
-    if sys.platform == 'darwin' and variant == 'stock':
-        assert_stock_macos_pty_failure(result, evidence)
+    if stock_dial_blocked(evidence, variant):
+        assert_stock_dial_failure(result, evidence)
         return
     assert any(event['event'] == 'coalesced_reply' for event in evidence['ptc_host_events'])
     assert any(event[0] == 'connected' for event in evidence['peer_modem_events'])

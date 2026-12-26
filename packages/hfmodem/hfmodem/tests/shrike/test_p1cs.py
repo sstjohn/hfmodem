@@ -778,29 +778,14 @@ def test_an_empty_acquisition_band_is_said_to_be_empty() -> None:
     assert not fits and "NONE of which is long enough to read" in line, line
 
 
-@pytest.mark.parametrize("settle_of,refuses", [("g90", True), ("x6100", True),
-                                               ("ft891", False)])
-def test_a_schedule_that_does_not_close_refuses_to_key(settle_of, refuses, tmp_path,
-                                                       monkeypatch) -> None:
-    """The refusal itself, not the verdict behind it.
-
-    `_budget` returning False is asserted above; that it stops the transmitter was
-    not. Neutering the guard -- `if False and not fits and args.transmit:` -- left
-    all 145 tests here green, and the behaviour it removes is the one a commit
-    message headlines: shrike will not key on a rig whose PTT settle closes the
-    acquisition band, because the way a schedule that does not close fails is by
-    transmitting over the far end while reporting that it stayed quiet.
-
-    Driven through the real argv, and both sides of it: a rig the budget refuses
-    must never reach `ota.Rig`, and one it passes must, or the case above would be
-    satisfied by a station that never keys for anybody.
-
-    Slow settles are tried on the FT-891 to exercise its unchanged LINE refusal.
-    CAT profiles keep their requested mode and report this geometry as advisory.
-    """
+@pytest.mark.parametrize("settle_of,warns", [("g90", True), ("x6100", True), ("ft891", False)])
+def test_a_schedule_that_does_not_close_warns_and_reaches_the_rig(
+        settle_of, warns, tmp_path, monkeypatch, capsys) -> None:
+    """Every settle reaches the line-PTT rig. Only a cycle that does not fit warns."""
     from hfmodem.shrike import onair  # noqa: E402
 
-    monkeypatch.setitem(onair.RIGS["ft891"], "settle", onair.RIGS[settle_of]["settle"])
+    settle = onair.RIGS[settle_of]["settle"]
+    monkeypatch.setitem(onair.RIGS["ft891"], "settle", settle)
 
     class _ReachedTheRig(Exception):
         pass
@@ -811,21 +796,17 @@ def test_a_schedule_that_does_not_close_refuses_to_key(settle_of, refuses, tmp_p
     monkeypatch.setattr(onair.ota, "Rig", _no_rig)
     monkeypatch.setattr(onair.ota, "find_rigctl", lambda *_a: "fake-rigctl")
 
-    # --serial names a real character device: the arm gate ahead of `ota.Rig`
-    # refuses a path that is not there, and this test is about the BUDGET
-    # refusal, which must be the one that fires for the g90 and x6100 settles
-    # and must not for the ft891's own.
     monkeypatch.setattr(sys, "argv",
                         ["onair", "--transmit", "--rig", "ft891", "--dial", "7101500",
                          "--dxcall", "N0DX", "--serial", os.devnull,
                          "--outdir", str(tmp_path / "capture")])
-    if refuses:
-        with pytest.raises(SystemExit) as e:
-            onair.main()
-        assert "not keying" in str(e.value), e.value
-    else:
-        with pytest.raises(_ReachedTheRig):
-            onair.main()
+    with pytest.raises(_ReachedTheRig):
+        onair.main()
+    warning = (f"!! Yaesu FT-891 takes {settle * 1e3:.0f} ms to switch to transmit, "
+               "too long for a PACTOR call. The other station's answer can be cut off, "
+               "so it may answer and not be read. Use the radio's shortest transmit delay.")
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if "too long for a PACTOR call" in line] == ([warning] if warns else [])
 
 
 @pytest.mark.parametrize("rig", [name for name, row in RIGS.items()
@@ -1053,6 +1034,7 @@ def test_the_connect_budget_outlasts_the_evidence_rule() -> None:
     from hfmodem.shrike.arq import PactorArq, State  # noqa: E402
 
     class _IO:
+        def dial_cipher(self, *a): pass
         def connect_burst(self, *a): pass
         def send_packet(self, *a, **k): pass
         def send_cs(self, *a): pass

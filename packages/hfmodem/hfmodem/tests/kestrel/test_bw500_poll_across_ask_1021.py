@@ -147,6 +147,7 @@ def _answered_last_over(chat, frame):
     hs, io = _released(chat)
     hs.turn = VA._TURN_OURS
     hs.send(b"hi from A\r")
+    _Clock.t += len(io.sent[-1][1]) / MK.FS
     assert io.keyed("tx DATA over #1") == 1
     hs.on_rx_audio(_bracket(VF.control_bursts(CALLER, "500", frame)[1]))
     assert hs.payload_ledger.pending == 0 and hs.turn == VA._TURN_PEER
@@ -177,6 +178,7 @@ def test_the_stream_reads_the_answers_frame_before_choosing_the_release():
     hs, io = _released(chat=True)
     hs.turn = VA._TURN_OURS
     hs.send(b"hi from A\r")
+    _Clock.t += len(io.sent[-1][1]) / MK.FS
     rng = np.random.default_rng(7)
     x = np.concatenate([np.zeros(int(0.1 * MK.FS)), _bracket(VF.control_bursts(CALLER, "500", 1)[1]),
                         np.zeros(int(0.5 * MK.FS))])
@@ -207,6 +209,7 @@ def _closed_at_level_12(chat=True):
     hs, io = _released(chat)
     hs.turn = VA._TURN_OURS
     hs._tx_pending = (phy.vara_body(b"x" * 20, CALLER), 9, 12)
+    hs._pending_answer_at = _Clock.t
     return hs, io
 
 

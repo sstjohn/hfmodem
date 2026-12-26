@@ -34,6 +34,21 @@
 # there. tools/autopilot.sh spends `--wait`, and campaign.sh spends nothing
 # because nobody is there.
 
+# The longest a modem lets one mail call last (MAIL_CAP_S in
+# winlink/limit.py). The bound outside it leaves time to connect and close.
+MAIL_CAP_S=3600
+
+# Run a modem under an outer bound, for one that is stuck and cannot end itself.
+bounded() {  # <seconds> <log> <command...>
+  local bound="$1" log="$2" rc=0
+  shift 2
+  claim_run timeout -k 5 "$bound" "$@" >"$log" 2>&1 || rc=$?
+  case "$rc" in
+    124|137) printf '!! the modem was still running after %s s and was ended from outside\n' "$bound" \
+                 | tee -a "$log" ;;
+  esac
+}
+
 # A child wedged in a CAT transaction holds the port with the line as it stands,
 # and whether the line falls when the owning process dies is unmeasured on this
 # hardware (core/ptt.py). So read it back rather than assume.
@@ -237,9 +252,10 @@ pactor_try() {
 
 vara_try() {
   require_vara_line_ptt || return $?
-  local call="$1" centre="$2" tag
+  local call="$1" centre="$2" bound=300 tag
   tag="$OUT/vara-$call-$centre"          # see pactor_try: bash 3.2 and `local`
   shift 2
+  case " $* " in *' --mail-'*) bound=$((MAIL_CAP_S + 300)) ;; esac
   # THE DAEMON NEVER HOLDS THE KEY, so it is started with ptt_type=None and
   # kestrel drives $PTT_PORT itself — the shape onair.sh's vara and vara-mail
   # verbs hold. The wire records of 2026-08-13 say why the daemon may not hold
@@ -261,14 +277,14 @@ vara_try() {
     *) gate_unattended VARA "$call" "$centre" vara 2300 || return 0 ;;
   esac
   mkdir -p "$tag"
-  claim_run timeout -k 5 300 "${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/kestrel_connect.py" \
+  bounded "$bound" "$tag.log" "${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/kestrel_connect.py" \
       --gateway "$call" --mycall "$MYCALL" --bw 2300 \
       --tx-device "$AUDIO_OUT" --rx-device "$AUDIO_IN" \
       --rigctld "127.0.0.1:$RIGCTLD_PORT" --freq "$(printf '%d.%03d' "$(((centre - 1500) / 1000))" "$(((centre - 1500) % 1000))")" \
       --arm --expect-model "$RIG_EXPECT_MODEL" --ptt-device "$PTT_PORT" --line-ptt \
       --tx-tail 0.05 --cr-interval 8.0 \
       --timeout 95 --record "$tag" "$@" \
-      --gateways "${HFMODEM_DATA_DIR:-$REPO/operator-data}/cache/winlink-vara-gateways.csv" >"$tag.log" 2>&1 || true
+      --gateways "${HFMODEM_DATA_DIR:-$REPO/operator-data}/cache/winlink-vara-gateways.csv"
   local br res detail
   br=$(grep -c "bracketed burst is not the connected-ack" "$tag.log" 2>/dev/null | head -1 || true)
   br=${br:-0}
@@ -309,14 +325,14 @@ ardop_try() {
   gate_unattended ARDOP "$call" "$centre" ardop "$bw" || return 0
   mkdir -p "$tag"
   # One process owns the radio AND the B2F session: no host client, and the
-  # whole exchange is bounded by --mail-timeout inside and `timeout` outside.
-  claim_run timeout -k 5 420 "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.besra.host.run_server \
+  # modem ends an exchange whose peer is silent. `timeout` ends a modem that is stuck.
+  bounded "$((MAIL_CAP_S + 300))" "$tag.log" "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.besra.host.run_server \
       --radio ft891 --rigctld "127.0.0.1:$RIGCTLD_PORT" \
       --audio-in "$AUDIO_IN" --audio-out "$AUDIO_OUT" \
       --channel "$centre" --bandwidth "$bw" \
       --ptt-device "$PTT_PORT" --line-ptt \
       --mycall "$MYCALL" --call "$call" --transmit \
-      --mail-fetch --mail-timeout 300 --record "$tag" "$@" >"$tag.log" 2>&1 || true
+      --mail-fetch --record "$tag" "$@"
   local rx res
   rx=$(grep -c " RX " "$tag.log" 2>/dev/null | head -1 || true)
   rx=${rx:-0}

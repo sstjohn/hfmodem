@@ -160,7 +160,7 @@ def test_retired_p2_key_details_preserve_first_cycle_and_total_count():
     assert len(raster.p2_keyed_cycles) == 10000
     message = raster.entry_verdict()
     assert '10000 burst(s), first in cycle 0' in message
-    assert 'does not confirm the peer received' in message
+    assert 'PACTOR-2 WAS KEYED' in message
 
 
 def test_binding_grid_diagnostics_cannot_drop_existing_entry_observations():

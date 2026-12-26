@@ -43,6 +43,7 @@ def _answered(frame: int, expect: int = 4):
     hs.turn = A._TURN_OURS
     hs.send(b'K9TST last over')
     assert hs._tx_pending is not None and A._phy.over_is_last(hs._tx_pending[0], hs.caller)
+    _Clock.t += len(io.sent[-1]) / M.FS
     hs.send(b'more text queued behind it')
     assert hs._txq
     answer = M.synth_tone_pairs(F.control_bursts(hs.caller, '500', frame)[0])

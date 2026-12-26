@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from hfmodem.contact.bbs_download import decode_file, save_file
+from hfmodem.contact.bbs_download import STALL_SECONDS, decode_file, save_file
 from hfmodem.contact.filetransfer import parse_offer
 from hfmodem.contact import vchat as v
 from hfmodem.tests.contact.test_vchat import Desk
@@ -73,7 +73,7 @@ def test_failure_never_acknowledges_or_publishes(tmp_path, monkeypatch, failure)
     elif failure == 'truncated':
         d.receive(MESSAGE[:-4])
     elif failure == 'timeout':
-        d.session.files.recorder.deadline = d.host.client.clock()
+        d.host.now += STALL_SECONDS + 1
     elif failure == 'disconnect':
         d.hear('DISCONNECTED')
     elif failure == 'cancel':

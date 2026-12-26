@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 import numpy as np
+from scipy.signal import iirnotch, lfilter
 
 from . import words as W
 
@@ -85,6 +86,7 @@ def air_seconds(ws: list) -> float:
 
 _HOP = 8                                                  # 1 ms
 _PHASES = SPS // _HOP
+_WORD_SAMPLES = W.TRIPLE_BITS // 3 * SPS
 #: Tribit -> which tones have each of its bits at 0 (for soft bits).
 _ZERO = np.array([[((BITS_OF_TONE[k] >> (2 - j)) & 1) == 0 for k in range(8)]
                   for j in range(3)])
@@ -151,6 +153,9 @@ class Receiver:
     SLIP_MARGIN = 4
     SHIFT_MARGIN = 10
     MISSES = 4                                           # A.5.5.2.4
+    #: A frame of one word has no second word to bear it out, so its three
+    #: copies must (A.5.2.6.3). Noise that decodes agrees on 10 to 20 of 48.
+    LONE_VOTES = 28
 
     def __init__(self, window: int = SPS, *, max_dtm_words=60, max_dbm_depth=196) -> None:
         #: Samples of each tone integrated, from its end back.
@@ -170,6 +175,7 @@ class Receiver:
         self._noise = 1e-6
         self._spec = np.zeros(0)
         self._spec_at = 0
+        self._notch = None
         # Soft bits and where each ended.
         self.llr: list[float] = []
         self.hard: list[int] = []
@@ -255,7 +261,13 @@ class Receiver:
             s += _HOP
         if starts:
             idx = np.array(starts)[:, None] - self.base + np.arange(SPS)[None, :]
-            e = np.abs(self.buf[idx] @ self._templates) ** 2          # (n, 8)
+            samples = self.buf
+            if self._notch is not None:
+                # Prime the narrow filter with the preceding 128 ms.
+                first = max(0, starts[0] - self.base - self._FFT // 2)
+                samples = lfilter(*self._notch, samples[first:])
+                idx -= first
+            e = np.abs(samples[idx] @ self._templates) ** 2          # (n, 8)
             for s0, row in zip(starts, e):
                 self._window(s0, row, out)
             self.next_window = starts[-1] + _HOP
@@ -266,34 +278,66 @@ class Receiver:
             self.base += cut
         return out
 
-    #: Offsets searched, and how far the comb must stand above its own
-    #: valley — the offsets that put it between the tones — to be believed.
-    _OFFSETS = np.arange(-124.0, 125.0, 2.0)
-    _SEARCH = np.abs(_OFFSETS) <= 80
-    _CONTRAST = 2.0
+    _FFT = 2048
+    _DF = FS / _FFT
+    _SPACING = round((TONES[1] - TONES[0]) / _DF)
+    _BINS = np.arange(-2 * _SPACING, 2 * _SPACING + 1)
+    _COMB = np.rint(TONES / _DF).astype(int) + _BINS[:, None]
+    _NEAR = np.abs(_BINS) <= round(100 / _DF)
+    _HANN = np.hanning(_FFT)
 
     def _track_frequency(self) -> None:
-        """The comb of eight tones in a quarter-second spectrum, smoothed;
-        held while a frame is being read."""
-        n = 2048
-        df = FS / n
-        while self._spec_at + n <= self.base + self.buf.size:
-            if self._spec_at < self.base:
-                self._spec_at = self.base
-                continue
-            seg = self.buf[self._spec_at - self.base: self._spec_at - self.base + n]
+        """Find the common shift of the eight tones and hold it during a frame."""
+        n = self._FFT
+        while self._spec_at + n <= self.samples:
+            i = self._spec_at - self.base
             self._spec_at += n // 2
-            if self._lock is not None:
+            if self.locked:
                 continue
-            p = np.abs(np.fft.rfft(seg * np.hanning(n))) ** 2
+            p = np.abs(np.fft.rfft(self.buf[i:i + n] * self._HANN)) ** 2
+            # A steady carrier concentrates its energy in the Hann main lobe.
+            # Exclude it from the search and from the symbol correlators.
+            k = int(p.argmax())
+            self._notch = None
+            if (5 <= k < len(p) - 5 and p[k] > 0.03 * p.sum()
+                    and p[k - 1:k + 2].sum() > 0.8 * p[k - 5:k + 6].sum()):
+                peak = p[k - 2:k + 3]
+                hz = (k + peak @ np.arange(-2, 3) / peak.sum()) * self._DF
+                self._notch = iirnotch(hz, hz / 16, fs=FS)
+                p[k - 3:k + 4] = np.median(p)
             self._spec = p if self._spec.size == 0 else 0.7 * self._spec + 0.3 * p
-            centre = np.rint((TONES[None, :] + self._OFFSETS[:, None]) / df).astype(int)
-            comb = sum(self._spec[centre + d].sum(axis=1) for d in (-1, 0, 1))
-            j = int(np.argmax(np.where(self._SEARCH, comb, -np.inf)))
-            if comb[j] < self._CONTRAST * float(np.min(comb)):
+
+            # The 8 ms symbols put a peak at each tone and a null 125 Hz
+            # away. Give each tone at most one vote, regardless of power.
+            power = np.cumsum(self._spec)
+            band = power[25:] - power[:-25]
+            centres = self._COMB - 13
+            on = band[centres]
+            half = self._SPACING // 2
+            off = (band[centres - half] + band[centres + half]) / 2
+            votes = (on - off) / (on + off + 1e-20)
+            score = votes.sum(axis=1)
+            j = int(score.argmax())
+            if score[j] < 2:
                 continue
-            if abs(self._OFFSETS[j] - self._freq) >= 6:
-                self._freq = float(self._OFFSETS[j])
+            near = int(np.argmax(np.where(self._NEAR, score, -np.inf)))
+            # Adjacent combs share seven tones. Moving one spacing
+            # should gain an edge tone without losing one at the other end.
+            gain, loss = (-1, 0) if j > near else (0, -1)
+            alias = abs(j - near) > half
+            if (score[near] + 0.2 >= score[j] or votes[j, gain] < 0.25
+                    or (alias and votes[near, loss] >= 0.25)):
+                j = near
+
+            # Resolve the peak within the selected band. The geometric mean
+            # favours a line shared by several tones over one loud neighbour.
+            lo = max(0, j - 10)
+            bins = self._COMB[lo:j + 11]
+            lines = power[bins + 1] - power[bins - 2]
+            strength = np.log(np.maximum(lines, 1e-20)).sum(axis=1)
+            offset = float(self._BINS[lo + strength.argmax()] * self._DF)
+            if abs(offset - self._freq) >= 6:
+                self._freq = offset
                 self._templates = self._make_templates(self._freq, self.window)
 
     def _window(self, s0: int, e: np.ndarray, out: list) -> None:
@@ -741,26 +785,38 @@ class Receiver:
         self._frame.append(h)
         out.append(h)
 
+    def _reading(self) -> Received:
+        """Snapshot of the words and data blocks read so far."""
+        f = W.parse([h.word for h in self._frame],
+                    {i for i, h in enumerate(self._frame) if h.errors < 0},
+                    _slots(self._frame))
+        done = iter(self._dbm_done)
+        f.dbm = [next(done, d) if d.depth else d for d in f.dbm]
+        # A.5.4.1.1: a word that did not decode counts as 48.
+        votes = [48 if h.errors < 0 else 48 - h.unanimous for h in self._frame]
+        if not self._dbm_done:
+            slots = round((self._frame[-1].end - self._frame[0].end) / _WORD_SAMPLES)
+            votes += [48] * (slots + 1 - len(votes))
+        ber = float(np.mean(votes))
+        s = np.mean(self._sinad[-3 * 49 * len(self._frame):]) if self._sinad else 1.0
+        sinad = 10 * np.log10(max(s, 1.0))
+        first = self._frame[0].end - _WORD_SAMPLES
+        seed = None
+        if self.lp is not None and self._lp_states:
+            seed = ("fine", "coarse", "clear")[self._lp_states[0].kind]
+        return Received(f, list(self._frame), first, self._frame[-1].end, ber,
+                        float(sinad), self._freq, seed)
+
     def _end(self, out: list, leftover: Heard | None = None) -> None:
         if self.lp is not None and len(self._frame) < 2:
             # Protected, one word is no evidence: some seed or other makes
             # a plausible word of one in thirteen. Word sync is the second
             # word checking under that seed's successors (B.4.4).
             self._frame = []
+        if len(self._frame) == 1 and self._frame[0].unanimous < self.LONE_VOTES:
+            self._frame = []
         if self._frame:
-            f = W.parse([h.word for h in self._frame],
-                        {i for i, h in enumerate(self._frame) if h.errors < 0})
-            done = iter(self._dbm_done)
-            f.dbm = [next(done, d) if d.depth else d for d in f.dbm]
-            ber = float(np.mean([48 - h.unanimous for h in self._frame]))
-            s = np.mean(self._sinad[-3 * 49 * len(self._frame):]) if self._sinad else 1.0
-            sinad = 10 * np.log10(max(s, 1.0))
-            first = self._frame[0].end - int(W.TRIPLE_BITS / 3 * SPS)
-            seed = None
-            if self.lp is not None and self._lp_states:
-                seed = ("fine", "coarse", "clear")[self._lp_states[0].kind]
-            out.append(Received(f, self._frame, first, self._frame[-1].end, ber,
-                                float(sinad), self._freq, seed))
+            out.append(self._reading())
         self._frame = []
         self._concluded = False
         self._conclusion_words = 0
@@ -794,8 +850,8 @@ class DualReceiver:
 
     def __init__(self, **limits) -> None:
         self.parts = [Receiver(window=w, **limits) for w in self.WINDOWS]
-        self._recent: list[tuple[tuple, int]] = []
-        self._held: list[list] = []
+        self._held: list[tuple[int, Received]] = []
+        self._reported: list[Received | None] = [None, None]
 
     @property
     def freq_hz(self) -> float:
@@ -822,46 +878,106 @@ class DualReceiver:
         for p in self.parts:
             p.lp = view
 
-    #: A frame carrying a DTM block waits this long for the other window's
-    #: copy of it, to be merged word by word.
-    HOLD = 2 * (W.TRIPLE_BITS // 3) * SPS
-
     def push(self, audio: np.ndarray) -> list:
         out: list = []
         for i, part in enumerate(self.parts):
             for o in part.push(audio):
                 if isinstance(o, Received):
-                    key = (tuple(o.frame.to), o.frame.caller, o.frame.terminator,
-                           tuple(o.frame.amd), len(o.frame.dtm), len(o.frame.dbm))
-                    near = [(k, e) for k, e in self._recent
-                            if k == key and abs(e - o.end) < 3 * W.TRIPLE_BITS // 3 * SPS]
-                    held = next((h for h in self._held if h[0] == key
-                                 and abs(h[1].end - o.end) < 3 * W.TRIPLE_BITS // 3 * SPS), None)
-                    if held is not None:
-                        held[1] = _merged(held[1], o)
-                        continue
-                    if near:
-                        continue
-                    self._recent = [(k, e) for k, e in self._recent if o.end - e < FS * 10]
-                    self._recent.append((key, o.end))
-                    if any(d.words for d in o.frame.dtm) or any(d.depth for d in o.frame.dbm):
-                        self._held.append([key, o])
-                    else:
-                        out.append(o)
+                    sent = self._reported[i]
+                    self._reported[i] = None
+                    if sent is None or not _same_call(sent, o):
+                        self._held.append((i, o))
                 elif i == 0 or not self.parts[0].locked:
                     out.append(o)
-        now = self.samples
-        for h in [h for h in self._held if now - h[1].end >= self.HOLD]:
-            self._held.remove(h)
-            out.append(h[1])
+
+        # A short reading can finish while the other window is still
+        # reading the conclusion. Wait only for that transmission.
+        pending = []
+        while self._held:
+            i, a = self._held.pop(0)
+            for k, (j, b) in enumerate(self._held):
+                if i != j and _same_call(a, b):
+                    self._held.pop(k)
+                    out.append(_merged(a, b))
+                    break
+            else:
+                peer = self.parts[1 - i]
+                if peer._frame and _shared_word(a.words, peer._frame):
+                    # A carrier can keep the peer locked indefinitely. Only
+                    # a conclusion or a data block can still improve a call.
+                    longer = peer._frame[-1].end > a.end + SPS
+                    extending = peer._concluded and (longer or a.ber > 6)
+                    block = a.frame.dtm or a.frame.dbm
+                    if not a.frame.complete or (
+                            self.samples < a.end + 2 * _WORD_SAMPLES
+                            and (extending or peer._lp_hold or (block and (peer._block or peer._dbm)))):
+                        pending.append((i, a))
+                        continue
+                    if peer._concluded or block:
+                        b = peer._reading()
+                        if _same_call(a, b):
+                            a = _merged(a, b)
+                    self._reported[1 - i] = a
+                out.append(a)
+        self._held = pending
         out.sort(key=lambda o: o.end)
         return out
+
+
+def _shared_word(a: list[Heard], b: list[Heard]) -> bool:
+    # The two windows can lock on different copies of a repeated word.
+    tolerance = _WORD_SAMPLES // 2
+    if min(a[-1].end, b[-1].end) + tolerance < max(a[0].end, b[0].end):
+        return False
+    j = 0
+    for h in a:
+        while j < len(b) and b[j].end < h.end - tolerance:
+            j += 1
+        if j < len(b) and b[j].end <= h.end + tolerance and b[j].word == h.word:
+            return True
+    return False
+
+
+def _same_call(a: Received, b: Received) -> bool:
+    x, y = a.frame.caller, b.frame.caller
+    return (x.startswith(y) or y.startswith(x)) and _shared_word(a.words, b.words)
+
+
+def _slots(words: list[Heard]) -> list[int]:
+    """The redundant-word slot of each word, counted from the word that
+    ends the calling cycle, by when the word phase is settled. A word read
+    again from a copy or two of the one before shares its slot."""
+    settled = next((h for h in words if h.preamble in (W.FROM, W.CMD, W.TIS, W.TWAS)), words[-1])
+    back = [round((settled.end - h.end) / _WORD_SAMPLES) for h in words]
+    return [back[0] - b for b in back]
 
 
 def _merged(a: Received, b: Received) -> Received:
     """Two windows' readings of one frame, word by word: where one could not
     decode a DTM data word and the other could, the other's. Aligned on the
     first CMD DTM word each read. A DBM block: the one that passed its CRC."""
+    # A long scanning call can dilute a noisy extension in the frame
+    # average. Noise alone agrees on 12 of 48 votes in the last word.
+    longer = max((a, b), key=lambda r: len(r.frame.caller))
+    similar = abs(a.ber - b.ber) <= 6 and longer.words[-1].unanimous > 12
+
+    def coverage(r):
+        slots = _slots(r.words)
+        return {(k - slots[-1], h.word) for k, h in zip(slots, r.words) if h.errors >= 0}
+
+    def quality(r):
+        return (r.frame.complete, len(r.frame.caller) if similar else 0,
+                -r.ber, len(r.words))
+
+    # A copy read twice fills just one slot. Compare coverage only for
+    # identical callers so that noise cannot extend the conclusion.
+    prefer_b = quality(b) > quality(a)
+    if a.frame.caller == b.frame.caller and a.frame.complete and b.frame.complete:
+        left, right = coverage(a), coverage(b)
+        if left < right or right < left:
+            prefer_b = left < right
+    if prefer_b:
+        a, b = b, a
     if len(a.frame.dbm) == len(b.frame.dbm):
         a.frame.dbm = [y if (not x.ok and y.ok) else x for x, y in zip(a.frame.dbm, b.frame.dbm)]
 
@@ -875,6 +991,6 @@ def _merged(a: Received, b: Received) -> Received:
         j = k - ia + ib
         if words[k].errors < 0 and 0 <= j < len(b.words) and b.words[j].errors >= 0:
             words[k] = b.words[j]
-    f = W.parse([h.word for h in words], {i for i, h in enumerate(words) if h.errors < 0})
+    f = W.parse([h.word for h in words], {i for i, h in enumerate(words) if h.errors < 0}, _slots(words))
     f.dbm = a.frame.dbm
     return Received(f, words, a.start, a.end, a.ber, a.sinad_db, a.freq_hz, a.seed)

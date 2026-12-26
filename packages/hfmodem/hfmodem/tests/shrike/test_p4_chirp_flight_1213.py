@@ -10,7 +10,7 @@ import pytest
 
 from hfmodem.core.rigs import TxTimingPlan
 from hfmodem.shrike import compress
-from hfmodem.shrike.p4turn import Kind, P4Turn
+from hfmodem.shrike.p4turn import Kind, P4Turn, State
 from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as flights
 from hfmodem.tests.shrike import test_p4_owed_slots_1210 as owed
@@ -73,9 +73,11 @@ def flown(*, recorded_prefix=True):
 
     def recorded_counter(machine, due, sample, **kwargs):
         if abs(sample-round(90.3594375*FS)) < FS//50:
-            machine._begin_data_turn(due)
+            # The flight numbered this body 0; the gateway's words answer it.
+            with patch.object(P4Turn, '_next_number', lambda machine: 0):
+                machine._begin_data_turn(due, State.ISS_DATA_ACK)
             machine._train_initial_data = False
-            machine._next = replace(machine._next, purpose='peer-counter', current_slot=sample)
+            machine._next = replace(machine._next, state=State.ISS_DATA, current_slot=sample)
             assert machine._next.kind == Kind.BODY and machine._next.status == 0
             assert machine._next.payload == proposal[:31]
             assert due/FS == pytest.approx(91.28741666666667,abs=.0031)

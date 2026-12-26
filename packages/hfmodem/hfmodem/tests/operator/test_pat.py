@@ -25,7 +25,8 @@ HELPER = Path(__file__).with_name('pat_child.py')
 SENTINEL = 'Pat-secret-sentinel-1127'
 BUILD = 'pat: go1.24\n\tdep\tgithub.com/harenber/ptc-go/v2\tv2.2.4\th1:example\n'
 PATCHED_BUILD = BUILD + '\t=>\t../ptc-go\t(devel)\n\tbuild\t-tags=hfmodem_pat_patched\n'
-pytestmark = pytest.mark.posix_only('Pat supervision uses Unix process groups and PTYs')
+if os.name != 'posix':
+    pytest.skip('POSIX only: Pat supervision uses Unix process groups and PTYs', allow_module_level=True)
 
 
 def ports(reserved):
@@ -212,7 +213,7 @@ input = "fake-in"
 output = "fake-out"
 [protocols.{protocol}]
 enabled = true
-host = "{'ptc' if protocol == 'pactor' else protocol}"
+host = "{dict(pactor='ptc', data2g='vara').get(protocol, protocol)}"
 ''' + (f'pty = "{alias}"\n' if protocol == 'pactor' else
        f'cmd_port = {command}\ndata_port = {data}\nbandwidth = "500"\n'))
         # Validate the baseline before negative tests deliberately corrupt it.
@@ -332,7 +333,17 @@ def test_reserved_ports_transfer_without_a_bind_gap(session, protocol):
             probe.bind(('127.0.0.1', port))
 
 
-@pytest.mark.parametrize('protocol,method', [('pactor', 'pactor'), ('vara', 'varahf'), ('ardop', 'ardop')])
+def test_mail_runs_while_another_process_has_the_station_port(session):
+    case = session.setup('vara')
+    console = next(s for s in session.reserved if s.getsockname()[1] == case.ports[0])
+    session.reserved.remove(console)
+    with console:
+        assert session.pat.run(case.args, station_launcher=session.launch) == 0
+    assert any(row['kind'] == 'pat' for row in rows(session.audit))
+
+
+@pytest.mark.parametrize('protocol,method', [('pactor', 'pactor'), ('vara', 'varahf'), ('ardop', 'ardop'),
+                                             ('mercury', 'varahf'), ('data2g', 'varahf')])
 def test_transport_config_secrecy_streaming_and_retirement(session, protocol, method, capfdbinary):
     s = session
     case = s.setup(protocol)
@@ -374,7 +385,7 @@ def test_transport_config_secrecy_streaming_and_retirement(session, protocol, me
     else:
         transport = cfg[method]
         assert transport['addr'] == f'127.0.0.1:{case.ports[1]}' and not transport['ptt_ctrl']
-        if protocol == 'vara':
+        if method == 'varahf':
             assert transport['bandwidth'] == 500 and transport['rig'] == ''
         else:
             assert transport['arq_bandwidth'] == dict(Forced=False, Max=500)
@@ -419,7 +430,7 @@ def test_repeated_signals_interrupt_pat_twice_without_double_signalling_station(
     assert len(station_signals) == 1 and station_signals[0]['signal'] == sig
 
 
-@pytest.mark.parametrize('failure', ['missing-pat', 'early-death', 'startup-timeout', 'host-occupied', 'service-occupied', 'alias-occupied'])
+@pytest.mark.parametrize('failure', ['missing-pat', 'early-death', 'startup-timeout', 'host-occupied', 'alias-occupied'])
 def test_startup_failures_never_start_pat_or_remove_another_owner(session, monkeypatch, failure, capfd):
     s = session
     case = s.setup('vara' if failure == 'host-occupied' else 'pactor')
@@ -433,7 +444,7 @@ def test_startup_failures_never_start_pat_or_remove_another_owner(session, monke
     elif failure == 'alias-occupied':
         case.alias.symlink_to('/does-not-exist')
     else:
-        port = case.ports[-1] if failure == 'host-occupied' else case.ports[0]
+        port = case.ports[-1]
         held = next(listener for listener in s.reserved if listener.getsockname()[1] == port)
         # Keep this listener in the test, so the child must really fail to bind.
         s.reserved.remove(held)
@@ -444,7 +455,6 @@ def test_startup_failures_never_start_pat_or_remove_another_owner(session, monke
         expected = {'missing-pat': 'Pat executable not found',
                     'early-death': 'station exited before readiness',
                     'startup-timeout': 'station startup timed out',
-                    'service-occupied': 'station exited before readiness',
                     'host-occupied': 'station host startup failed',
                     'alias-occupied': 'station host startup failed'}
         assert expected[failure] in error

@@ -156,9 +156,10 @@ def test_refused_query_answer_preserves_the_granted_turn_and_its_budget():
     c._took_answer_query(0)
     assert (c.progress, c._reacks, c._rx_resend, c._expect_level) == before
     ci.tx_went_out = lambda: True
-    for phase in (0, 1, 0, 1):
-        c._took_answer_query(phase)
-    assert c._reacks == A._REACK_MAX and c.progress == before[0]
+    for n in range(A._QUERY_MAX):
+        c._took_answer_query(n % 2)
+        assert c._peer_replies == n + 1
+    assert c._reacks == before[1] and c.progress == before[0]
     c._took_answer_query(0)
     assert c.state != A.VaraState.CONNECTED or c._close_asked_at is not None
     assert b''.join(ci.host) == b'last over'
@@ -269,22 +270,20 @@ def test_host_can_ask_for_a_possibly_idle_granted_turn(high_speed):
 
 @pytest.mark.parametrize('high_speed', [False, True])
 @pytest.mark.parametrize('block', [960, 4096, 24000])
-@pytest.mark.parametrize('lit_tail', [False, True])
-def test_ordinary_bw500_query_reack_uses_the_complete_query_end(monkeypatch, high_speed, block, lit_tail):
+@pytest.mark.parametrize('quiet', [None, 0.0, 1.0])
+def test_ordinary_bw500_query_reack_uses_the_complete_query_end(monkeypatch, high_speed, block, quiet):
     from .test_answer_query_recovery import caller_owing
     c, ci = caller_owing(monkeypatch, high_speed=high_speed)
     # Keep the saved ACK, with no missing-DATA obligation.
     sent, answer = len(ci.sent), c._over_answer
-    if lit_tail:
-        # The envelope can still read lit after the whole frame fits.
-        monkeypatch.setattr(c, '_band_quiet_s', lambda: 0.0)
+    monkeypatch.setattr(c, '_band_quiet_s', lambda: quiet)
     poll = M.synth_tone_pairs(F.answer_query(c.called, '500'))
     start = _Clock.t
     lead = M.FS // 5
     feed(c, np.r_[np.zeros(lead), poll, np.zeros(M.FS // 2)], block)
     assert len(ci.sent) == sent + 1 and c._over_answer == answer, ci.msgs
     age = ci.at[-1] - (start + (lead + len(poll)) / M.FS)
-    assert 0 <= age <= A._ANSWER_HELD_S + block / M.FS + .03
+    assert A._ANSWER_HELD_S <= age <= A._ANSWER_HELD_S + block / M.FS + .03
     assert any('answering again' in m for m in ci.msgs)
 
 

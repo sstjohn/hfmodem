@@ -10,12 +10,12 @@ matched-filters with 11.8's printed taps and unwinds 11.6's printed pointer walk
 -- so a render that got any of those wrong fails the CRC here rather than
 agreeing with itself.
 
-Two things here are no longer the document's, both off the sigidwiki recording
-`Pactor_IV_chirps` (four chirp packets, one station, 2026-09-16): the header's
+Two things here are no longer the document's, both off VE3KPG's chirps
+as received here (four packets, one station): the header's
 codeword-to-carrier assignment, crossed against PACTOR-2's, and the whitened
 CRC residual `p4chirp.CHIRP_CRC_XOR`. Dewhitening restores ordinary X-25;
 the residual is not an alternative CRC convention. `REAL_FIELDS` carries the fields
-from the recording's fixture -- each is an exact codeword of `coding.CODE_K9`
+from that recording -- each is an exact codeword of `coding.CODE_K9`
 under 11.6's pointer walk, so the coding chain under the field is a station's
 and not ours.
 
@@ -26,45 +26,24 @@ renderer.
 """
 from __future__ import annotations
 
-import json
 import sys
-from collections.abc import Sequence
-from functools import cached_property
-from pathlib import Path
 
 import numpy as np
-import pytest
 from scipy.signal import resample_poly
 
 from hfmodem.shrike import coding, onair, p4chirp, p4frame, pactor1, pactor2, placement, spec
 from hfmodem.shrike import arq as arq_mod
 from hfmodem.shrike.ptc import PtcHost
+from hfmodem.tests import evidence
+from hfmodem.tests.shrike import corpora
 from hfmodem.tests.shrike.test_p3_offer import MESSAGE, Keyed, cs_event
 
 FS = spec.SAMPLE_RATE
 
-FIELDS = Path(__file__).parent / "fixtures/sigidwiki/p4-chirps/fields.json"
-
-
-class _Recorded(Sequence):
-    """The fixture's fields, read on first use: without it, the test using them skips."""
-
-    @cached_property
-    def _fields(self) -> tuple[bytes, ...]:
-        if not FIELDS.exists():
-            pytest.skip(f"{FIELDS} is absent")
-        return tuple(map(bytes.fromhex, json.loads(FIELDS.read_text())))
-
-    def __getitem__(self, index):
-        return self._fields[index]
-
-    def __len__(self):
-        return len(self._fields)
-
-
-REAL_FIELDS = _Recorded()
-"""Four P4dragon chirp packets' fields, in transmission order, read off
-`Pactor_IV_chirps` -- 22 payload bytes, the status byte, the CRC-16 last."""
+REAL_FIELDS = tuple(bytes.fromhex(f) for f in evidence.manifest_rows(
+    corpora.FIXTURES / f"{corpora.CHIRPS}.json")[0]["fields"])
+"""Four P4dragon chirp packets' fields, in transmission order: 22 payload
+bytes, the status byte, the CRC-16 last."""
 
 
 def _spec_pointer_walk(packet_size: int, depth: int) -> np.ndarray:
@@ -107,9 +86,7 @@ def _demod(audio: np.ndarray) -> tuple[bytes, float, float, float]:
         dmin = min(dmin, float(np.min(np.abs(d) / np.max(np.abs(d)))))
         # THE DRAGON CROSSES THE PAIR against PACTOR-2: `marker_steps`' first
         # word -- P2's LOWER tone -- is keyed at 1530 Hz, so rank indexes it
-        # directly. Measured off the sigidwiki P4dragon recording
-        # (Pactor_IV_chirps), four chirp packets, correlation 0.93-1.00 this way
-        # against 0.55-0.70 the P2 way.
+        # directly. Measured off recorded P4dragon chirps.
         steps = pactor2.marker_steps(p4chirp.MARKER_K)
         err = np.angle(np.exp(1j * (np.angle(d[:8]) - steps[rank])))
         hdr_err = max(hdr_err, float(np.max(np.abs(err))))
@@ -229,8 +206,8 @@ def main() -> int:
     check("...and X-25 alone checks none of them, which is what the constant is",
           not any(int.from_bytes(f[-2:], "little") == coding.crc16(f[:-2])
                   for f in REAL_FIELDS))
-    check("dewhitened SPUG statuses carry counters 3, 0, 1, 3",
-          tuple(p4frame.whiten(f)[22] for f in REAL_FIELDS) == (0x63, 0x60, 0x61, 0x63),
+    check("dewhitened statuses carry counters 2, 2, 3, 0",
+          tuple(p4frame.whiten(f)[22] for f in REAL_FIELDS) == (0x62, 0x62, 0x63, 0xe0),
           " ".join(f"{p4frame.whiten(f)[22]:02x}" for f in REAL_FIELDS))
 
     print("\nthe wiring, and the default it must not move:")

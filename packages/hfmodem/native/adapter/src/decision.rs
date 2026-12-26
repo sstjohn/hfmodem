@@ -9,6 +9,7 @@ use pyo3::types::{PyBytes, PyDict, PyList};
 
 use hfmodem_engine::receive::p1_decision::{Proposal, expected};
 use hfmodem_engine::receive::p1_memory::{self, Combined, Lane, Memory, Softs};
+use hfmodem_engine::receive::p1_packet::{Bytes, packet_payload};
 use hfmodem_engine::receive::p1_tones::Arithmetic;
 
 use super::receive::RxOwnedBuffer;
@@ -190,6 +191,7 @@ impl RxP1Transaction {
                 packet_record(
                     py,
                     &p.payload,
+                    &p.key.2,
                     p.status,
                     p.header,
                     p.baud,
@@ -265,6 +267,7 @@ fn soft_record<'py>(py: Python<'py>, softs: &Softs) -> PyResult<Bound<'py, PyDic
 fn packet_record<'py>(
     py: Python<'py>,
     payload: &[u8],
+    field: &[u8],
     status: u8,
     header: u8,
     baud: usize,
@@ -275,6 +278,7 @@ fn packet_record<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
     out.set_item("payload", PyBytes::new(py, payload))?;
+    out.set_item("field", PyBytes::new(py, field))?;
     out.set_item("status", status)?;
     out.set_item("header", header)?;
     out.set_item("baud", baud)?;
@@ -287,14 +291,12 @@ fn packet_record<'py>(
 
 fn combined_record<'py>(py: Python<'py>, p: &Combined) -> PyResult<Bound<'py, PyDict>> {
     let status = p.row[p.row.len() - 3];
-    let payload: Vec<_> = p.row[1..p.row.len() - 3]
-        .iter()
-        .copied()
-        .filter(|&b| matches!((status >> 2) & 3, 1 | 2) || b != 0x1e)
-        .collect();
+    let field = Bytes::try_from(&p.row[1..p.row.len() - 3])
+        .map_err(|_| invalid("packet field exceeds its capacity"))?;
     packet_record(
         py,
-        &payload,
+        &packet_payload(field.clone(), status),
+        &field,
         status,
         p.row[0],
         p.baud,

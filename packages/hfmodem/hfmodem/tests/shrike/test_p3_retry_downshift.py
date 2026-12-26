@@ -77,12 +77,16 @@ def test_refused_slots_do_not_spend_either_levels_transmit_budget(answered):
     for _ in range(4):
         a._on_nak(False, answered=answered)
     assert a.speed_level == 2 and a._inflight.sent_sl == 3
-    assert len(a._inflight.payload) == 23
+    assert len(a._inflight.payload) == 59
     assert_pending(host)
     seam.refuse = False
     a._on_nak(False, answered=answered)
-    assert a._inflight.sent_sl == 2 and a._inflight.sent_at_level == 1
-    assert len(a._inflight.payload) == 23
+    if answered:
+        assert a._inflight.sent_sl == 2 and a._inflight.sent_at_level == 1
+        assert len(a._inflight.payload) == 23
+    else:
+        # The peer may have read the field, so it stays whole at its own level.
+        assert a._inflight.sent_sl == 3 and len(a._inflight.payload) == 59
     assert_pending(host)
 
 

@@ -276,7 +276,7 @@ def test_ve3kpg_1908_a_late_read_word_never_costs_the_repeat_its_slot():
     # and v37 never follows (row 49 keys v37 to the word that takes it).
     assert len(chirps) >= 5
     assert len(closing) >= 7 and all(
-        (e['kind'], e.get('status')) == (Kind.BODY, 0x20) for _, e in closing)
+        (e['kind'], e['status'] & 0x60) == (Kind.BODY, 0x20) for _, e in closing)
     # The gateway's U27 is the one it held through the chirps: no new word.
     assert {h['word'] for h in probe.heard if h['kind'] == Kind.WORD and h['word'] is not None
             and not h['provisional'] and close[0] * FS <= h['onset_sample']} == {'U27'}
@@ -595,14 +595,39 @@ def test_row14_v27_to_our_first_body_draws_v13_not_another_copy(copy_keyed):
 
 @pytest.mark.slow
 def test_rule1_the_packet_after_a_taken_chirp_keys_3750_ms_after_our_last_chirp():
+    # Rows 25/44 grant the request behind v60 at 62.861 with V27. The flight
+    # countered instead. Resume at its v52 with the body and normal short taken.
+    keyed_spans = owed.keyed_spans
+
+    def from_v52(capture, recorded):
+        spans = keyed_spans(capture, recorded)
+        recorded['emissions'] = [e for e in recorded['emissions'] if e.get('value') == 52]
+        return spans
+
+    def announced(turn, emissions, observations, *, values):
+        short, = emissions
+        turn.data_kind, turn.ladder = Kind.CHIRP, (short['value'],)
+        turn.counter, turn._first_data = 2, False
+        turn.start(short['audio_start'])
+        turn.keyed()
+
+    name = 'ws8eoc-40-1212-2131'
+    with patch.object(owed, 'keyed_spans', from_v52), \
+            patch.object(P4Turn, 'seed_opening', announced), \
+            patch.dict(QUEUE, {name: ((90., WS8EOC_2131[31+40:]),)}):
+        probe = flown(name, 112, Station())
+
     # WS8EOC-40 12-12 21:31Z: X27 at 94.697 took our chirp; the next proposal
     # sat at 96.294, 1.250 s behind the chirp of 95.044, and from there every
     # slot was refused for 37 s while the gateway keyed X27 eleven times.
-    probe = flown('ws8eoc-40-1212-2131', 112, Station())
+    taken, = [e for e in probe.link_events if e['event'] == 'IssAck' and n(94) < e['at'] < n(95)]
+    assert (taken['word'], taken['verdict']) == ('X27', 'ack')
     chirps = [e['at'] for e in probe.link_events
               if e['event'] == 'Keyed' and e.get('kind') == Kind.CHIRP and e['at'] > n(94)]
     assert len(chirps) >= 4
+    assert abs(chirps[0] - taken['responds_to'] - n(3.75)) <= n(.005)
     assert all(abs(b - a - n(3.75)) <= n(.005) for a, b in zip(chirps, chirps[1:]))
+    assert not owed.unkeyed(probe)
     assert not [e for e in probe.link_events if e['event'] in ('KeyGuarantee', 'Refused') and e['at'] > n(94)]
 
 

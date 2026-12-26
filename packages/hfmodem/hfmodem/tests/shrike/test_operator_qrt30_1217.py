@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from hfmodem.core import goodbye
 from hfmodem.shrike import onair
 from hfmodem.shrike.operator_qrt import OperatorQrt, QrtExpired, QrtStop, flight_interrupt
 from hfmodem.tests.shrike import test_graceful_stop as local
@@ -235,13 +236,13 @@ with flight_interrupt(tx, 'W9SSJ'):
     process = subprocess.Popen([sys.executable, str(script), mode], stdin=slave,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
-        assert process.stdout.readline().strip() == 'Ctrl-G: QRT (clean close, 30 s max)'
+        assert process.stdout.readline().strip() == 'Ctrl-G: QRT (clean close, 0.5 s max). Ctrl-C: unkey and stop at once'
         assert process.stdout.readline().strip() == 'READY'
         start = time.monotonic()
         if mode == 'key':
             os.write(master, b'\x07')
         stdout, stderr = process.communicate(timeout=3)
-        assert process.returncode in ((0,) if mode == 'key' else (1, 3)), stderr
+        assert process.returncode in ((0,) if mode == 'key' else (1, goodbye.STUCK)), stderr
         assert time.monotonic()-start < 1.5
         restored = termios.tcgetattr(slave)
         restored[3] &= ~getattr(termios, 'PENDIN', 0)

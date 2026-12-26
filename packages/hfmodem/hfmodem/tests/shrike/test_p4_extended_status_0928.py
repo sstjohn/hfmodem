@@ -93,8 +93,8 @@ def test_unknown_or_truncated_extension_refuses_atomically(prefix, terminal, sta
         assert adapter.accept(frame(b'`', 1)) == b'\x00'
 
 
-@pytest.mark.parametrize('status', [0x87, 0xa3, 0xc7, 0xe7])
-def test_observed_prefix_does_not_authorize_other_status_modes(status):
+@pytest.mark.parametrize('status', [0x8f, 0xa3, 0xcf, 0xef])
+def test_observed_prefix_excludes_reserved_coding_and_close(status):
     with pytest.raises(P4StreamFailure):
         P4Host().accept(frame(status=status))
 

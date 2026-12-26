@@ -10,7 +10,7 @@ import pytest
 from hfmodem.shrike import compress, p4waveforms
 from hfmodem.shrike.p4observation import Kind, Registered
 from hfmodem.shrike.p4turn import sender_reaction
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_one_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike.test_p4_t27_forms_1213 import answer
 from hfmodem.tests.shrike.test_p4turn import FS, machine, word
 
@@ -23,7 +23,14 @@ S2 = bytes.fromhex(
     '3e4212584bde7b3fd244cdcdb7290ad25a82168287f0a66cc77032998b0ffa61d7339b112b8f8121be693c64d2744d37'
     '9c0aa5129f131c7e48e34f'
 )
-COPIED = FLIGHT_RECORDS / 'flights-1217b'
+RECORDS = {
+    '204254': 'onair-20261216T204254111341Z-a8a4d746-5071-40d2-88fb-2f7135c6a05d',
+    '205103': 'onair-20261216T205103911112Z-e8ae3d5e-76ce-4219-88e3-226a08de667d',
+    '205802': 'onair-20261216T205802606609Z-e8911d0d-18d2-496b-889f-3fc6e7fbccb7',
+    '142452': 'onair-20261217T142452182775Z-f4739c08-2bfa-4341-a19b-94d0e965e98d',
+    '153631': 'onair-20261217T153631074387Z-ec50a611-4d8d-4d2b-aa92-fef65bad49cb',
+    '183559': 'onair-20261217T183559234837Z-3d7c2525-9298-4a19-bb74-f7f675f033a5',
+}
 
 
 def queue_wire(queue, wire):
@@ -98,23 +105,11 @@ def test_s2_63_to_86_trial_rejection_retains_c1_and_exact_source_prefixes(partia
 
 @cache
 def flight(prefix):
-    pattern = 'onair-20261217T'+prefix+'*/p4-probe.json'
-    directory = OPERATOR_DATA/'captures'
-    if not list(directory.glob(pattern)):
-        directory = COPIED
-    return json.loads(require_one_input(directory, pattern).read_text())
+    path = require_input(OPERATOR_DATA / 'captures' / RECORDS[prefix] / 'p4-probe.json')
+    return json.loads(path.read_text())
 
 
-@pytest.mark.parametrize('partial', [False, True])
-@pytest.mark.parametrize('prefix,body_at,take_at,key_at', [
-    ('142452', 47.542563, 55.967771, 56.292563),
-    ('183559', 33.786458, 42.211000, 42.536458),
-])
-def test_first_body_w27_held_through_the_cap_announces_c1_down(
-        prefix, body_at, take_at, key_at, partial):
-    # Row 10 / rule 3: W27 opens no trial. The flown copies of c1 spent
-    # their form under the held W27; the step-down goes behind v8, which
-    # the X27 takes as a rung, and v59 announces c1's SL4 recut (row 12).
+def held_w27(prefix, body_at, take_at, key_at, partial):
     probe = flight(prefix)
     body = next(e for e in probe['emissions'] if abs(e['audio_start']/FS-body_at)<.001)
     fields = [e for e in probe['emissions'] if e.get('payload')
@@ -123,6 +118,8 @@ def test_first_body_w27_held_through_the_cap_announces_c1_down(
     flown = fields[-1]
     successor = bytes.fromhex(flown['payload'])
     assert (flown['kind'], flown['level'], flown['status'] & 3) == (Kind.LONG, 4, 2)
+    assert flown['audio_start'] == round(key_at*FS)
+    assert len(bytes.fromhex(body['payload'])) == 31
     wire = bytes.fromhex(body['payload'])+c1+successor+b'tail'*100
     turn, queue = machine(data='long', normal_long=True, breakin='stock',
         answer_offset=.925, long_answer_offset=3.425)
@@ -132,14 +129,45 @@ def test_first_body_w27_held_through_the_cap_announces_c1_down(
     words = [h for h in probe['heard'] if h['kind'] == Kind.WORD
         and not h['provisional'] and body['audio_start'] < h['onset_sample'] <= round(take_at*FS)+1]
     assert [h['word'] for h in words] == ['W27']*4+['X27']
-    for h in words:
-        cut = respond(turn, h['word'], h['onset_sample']/FS, partial)
+    for h in words[:-1]:
+        rung = respond(turn, h['word'], h['onset_sample']/FS, partial)
+    assert (rung.kind, rung.value, rung.header) == (Kind.SHORT, 8, 'A')
+    assert rung.stream_sample == body['audio_start'] + 4*round(1.25*FS)
+    return turn, queue, wire, words[-1]
+
+
+@pytest.mark.parametrize('partial', [False, True])
+@pytest.mark.parametrize('prefix,body_at,take_at,key_at', [
+    ('142452', 47.542563, 55.967771, 56.292563),
+    ('183559', 33.786458, 42.211000, 42.536458),
+])
+def test_first_body_w27_held_through_the_cap_announces_c1_down(
+        prefix, body_at, take_at, key_at, partial):
+    # Rows 10/12. The recorded X27 answered a long. The v8 answer is due at +0.925 s.
+    turn, queue, wire, take = held_w27(prefix, body_at, take_at, key_at, partial)
+    rung = turn.last
+    cut = respond(turn, take['word'], rung.stream_sample/FS+.925, partial)
     assert (cut.kind, cut.value, cut.header) == (Kind.SHORT, 59, 'A')
-    assert cut.stream_sample/FS == pytest.approx(key_at, abs=.015)
-    assert queue.tx_acked_bytes == len(bytes.fromhex(body['payload'])) == 31
+    assert cut.stream_sample == rung.stream_sample + round(1.25*FS)
+    assert queue.tx_acked_bytes == 31
     assert turn.outbox.inflight+bytes(queue._outbuf) == wire[31:]
-    sl4 = respond(turn, 'U27', key_at+.925, partial)
+    sl4 = respond(turn, 'U27', cut.stream_sample/FS+.925, partial)
     assert (sl4.kind, sl4.level, sl4.status & 3, sl4.payload) == (Kind.LONG, 4, 3, wire[31:172])
+
+
+def test_x27_in_the_long_answer_slot_does_not_take_v8():
+    key_at = 56.292563
+    turn, queue, wire, take = held_w27('142452', 47.542563, 55.967771, key_at, False)
+    rung = turn.last
+    at = take['onset_sample']
+    turn.observe(word(take['word'], at, responds_to=rung.stream_sample), now=at+round(.245*FS))
+    assert turn._next is None and turn._heard == 'W27'
+    turn.silence(round(key_at*FS)-turn.lead)
+    repeat = turn.keyed()
+    assert (repeat.kind, repeat.value, repeat.header, repeat.stream_sample) == (
+        Kind.SHORT, 8, 'B', round(key_at*FS))
+    assert queue.tx_acked_bytes == 31
+    assert turn.outbox.inflight+bytes(queue._outbuf) == wire[31:]
 
 
 @pytest.mark.parametrize('partial', [False, True])
@@ -215,18 +243,13 @@ def test_classifier_trial_has_one_credit_decision(plain):
 
 
 @pytest.mark.parametrize('partial', [False, True])
-@pytest.mark.parametrize('prefix,folder,start', [
-    ('204254', 'flights-1216e', 34.390563),
-    ('205103', 'flights-1216f', 45.691333),
-    ('205802', 'flights-1216f', 31.940833),
+@pytest.mark.parametrize('prefix,start', [
+    ('204254', 34.390563),
+    ('205103', 45.691333),
+    ('205802', 31.940833),
 ])
-def test_dec16_successful_sends_keep_the_flown_bytes_counters_and_forms(prefix, folder, start, partial):
-    # Accepted controls from a8a4d746, e8ae3d5e, e8911d0d. Read the
-    # retained copies only when operator-data has no named capture yet.
-    captures = OPERATOR_DATA/'captures'
-    pattern = 'onair-20261216T'+prefix+'*/p4-probe.json'
-    directory = captures if list(captures.glob(pattern)) else COPIED.parent/folder
-    probe = json.loads(require_one_input(directory, pattern).read_text())
+def test_dec16_successful_sends_keep_the_flown_bytes_counters_and_forms(prefix, start, partial):
+    probe = flight(prefix)
     first = next(e for e in probe['emissions'] if abs(e['audio_start']/FS-start)<.001)
     rows = [e for e in probe['emissions'] if e.get('payload')
             and first['audio_start'] <= e['audio_start'] <= first['audio_start']+round(8*FS)][:3]

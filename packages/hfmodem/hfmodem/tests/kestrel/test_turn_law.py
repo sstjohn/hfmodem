@@ -463,8 +463,10 @@ def test_a_turn_still_carrying_data_is_not_given_back(monkeypatch):
     hs.on_rx_audio(_peer_control())
     pending, queued = hs._tx_pending, list(hs._txq)
     assert hs.turn == VA._TURN_OURS and len(queued) == 2
-    for attempt in range(VA._FINAL_QUERY_MAX):
+    for attempt in range(VA._QUERY_MAX):
         now[0] += 5.0  # Beyond the intermediate query's 4.5 s reply window.
+        if attempt == 9:
+            hs._took_idle_response()
         hs.idle_keepalive()
         assert hs.turn == VA._TURN_OURS
         assert hs._tx_pending == pending and hs._txq == queued
@@ -632,7 +634,7 @@ def test_an_idle_answer_queries_the_outstanding_over(monkeypatch):
     assert hs._tx_pending == pending and hs._txq == queued
     assert len(io.sent) == sent and hs.progress == progress
     assert hs._intermediate_query_for is None
-    assert any('awaiting DATA answer (not delivery progress)' in m for m in io.msgs)
+    assert any('awaiting DATA answer' in m for m in io.msgs)
     now[0] += hs.intermediate_query_due_in() + .01
     assert hs.query_intermediate_answer()
     assert hs._intermediate_query_for == pending
@@ -656,7 +658,7 @@ def test_the_gateways_answer_is_not_read_as_a_turn_grant():
     assert io.keys == 0
     assert hs._txq, "the queue went with a turn that was never given"
     assert (hs._asked, hs.progress, hs._since_progress) == (asked, progress, since)
-    assert any("idle response while awaiting turn grant (not progress)" in m
+    assert any("idle response while awaiting turn grant" in m
                for m in io.msgs), io.msgs
 
 
@@ -920,22 +922,7 @@ def test_the_responder_idle_is_found_in_the_recording_it_was_fitted_from():
 
 
 def test_the_responder_idle_is_named_and_is_not_progress():
-    """A gateway keying every 3.4 s, read and answered but not banked.
-
-    Nothing read the frame KE8LVA was transmitting on 2026-08-23, so the link
-    closed on a station that had never stopped talking, and the fix was to name it
-    — which this checks. Banking it as progress was the other half of that fix and
-    is gone: the frame says the peer is transmitting, and a peer transmitting is
-    what a stalled session looks like too. On 2026-08-31 a reply over
-    that would not decode was followed by eighteen of these, each one zeroing the
-    budget, and the session hung ~100 s with no route out but the mail timeout.
-
-    What it DOES draw is the one burst a station keys back at it — 683 takes a
-    `session-over-nak`, one per idle, in the gap the idle opens (2026-09-16, 45 of
-    45 at both wide bandwidths)  [see _answer_peer_idle]. That answer is neither
-    progress nor charged to the budget, which is what the two assertions above
-    still pin.
-    """
+    """Each recorded idle draws one NAK without spending a silence check."""
     x = E.samples(_IDLE_WAV)
     x = x / (np.abs(x).max() or 1.0)
     hs, io = _connected()
@@ -947,10 +934,9 @@ def test_the_responder_idle_is_named_and_is_not_progress():
         hs.on_rx_stream(window[i:i + MK.FS // 10])
     named = sum("session-responder-idle" in m for m in io.msgs)
     assert named == 2, io.msgs
-    assert hs._since_progress == VA._MAX_WITHOUT_PROGRESS
-    assert hs.state == VA.VaraState.DISCONNECTED
-    assert hs._receive_reports[-1].code == 'budget'
-    assert io.keys == 1
+    assert hs._since_progress == VA._MAX_WITHOUT_PROGRESS - 1
+    assert hs.state == VA.VaraState.CONNECTED
+    assert hs._peer_replies == io.keys == 2
     assert all("session-over-nak" in m
                for m in io.msgs if m.startswith("tx ")), io.msgs
 
@@ -1399,9 +1385,9 @@ def test_one_gateway_burst_is_named_once():
     for i in range(0, len(window), MK.FS // 10):
         hs.on_rx_stream(window[i:i + MK.FS // 10])
     named = [m for m in io.msgs if "session-responder-idle" in m]
-    assert len(named) == VA._REACK_MAX + 1, (len(named), io.msgs)
-    assert hs.state == VA.VaraState.DISCONNECTED
-    assert hs._receive_reports[-1].code == 'budget'
+    assert len(named) == 10, (len(named), io.msgs)
+    assert hs.state == VA.VaraState.CONNECTED
+    assert hs._peer_replies == 10
 
 
 def test_the_close_line_says_what_the_session_read():

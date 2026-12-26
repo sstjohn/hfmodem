@@ -103,6 +103,15 @@ def test_announcement_intersects_the_selected_ceiling_with_armed_entry(maximum, 
     assert host.p1_announcement_bits(3) == expected
 
 
+@pytest.mark.parametrize('level', ['3', '4'])
+def test_a_called_station_announces_no_level(level):
+    # Stock stations called at PACTOR-4 send all their PACTOR-1 data so.
+    host = PtcHost()
+    host._store('MYLEVEL', level)
+    host.arq.answering = True
+    assert [host.p1_announcement_bits(bits) for bits in (2, 3)] == [0, 0]
+
+
 def test_allowed_p1_ack_still_confirms_originals(monkeypatch):
     host = PtcHost()
     client = Client(host)

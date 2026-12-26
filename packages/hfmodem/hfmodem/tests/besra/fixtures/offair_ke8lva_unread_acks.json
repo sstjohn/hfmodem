@@ -1,0 +1,55 @@
+{
+ "source": "logs/onair/20260924T135838Z-besra-7102000.flac",
+ "source_sha256": "1c4555cf34dfeb8b169bc085f97173070330156ff642e3348212604d6e743a43",
+ "session": "0x51",
+ "sample_rate": 48000,
+ "block": 4800,
+ "first_block_s": 13.0,
+ "blocks": 145,
+ "log_minus_capture_s": 39.4,
+ "keyed_blocks": [
+  [
+   12,
+   21
+  ],
+  [
+   39,
+   48
+  ],
+  [
+   66,
+   75
+  ],
+  [
+   93,
+   102
+  ],
+  [
+   120,
+   130
+  ]
+ ],
+ "contents": "the blocks RadioLink._capture pushed from KE8LVA's ConAck2000 to its fifth DATAACK, in order; a keyed block arrived muted and is not stored. The keyings are our five confirming ConAck2000s",
+ "keyed_by_log": [
+  [
+   "2026-09-24 08:58:53,618 TX ConAck2000 0.70s",
+   "2026-09-24 08:58:54,564"
+  ],
+  [
+   "2026-09-24 08:58:56,329 TX ConAck2000 0.70s",
+   "2026-09-24 08:58:57,266"
+  ],
+  [
+   "2026-09-24 08:58:59,037 TX ConAck2000 0.70s",
+   "2026-09-24 08:58:59,992"
+  ],
+  [
+   "2026-09-24 08:59:01,751 TX ConAck2000 0.70s",
+   "2026-09-24 08:59:02,694"
+  ],
+  [
+   "2026-09-24 08:59:04,481 TX ConAck2000 0.70s",
+   "2026-09-24 08:59:05,425"
+  ]
+ ]
+}

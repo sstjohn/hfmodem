@@ -269,13 +269,12 @@ def test_a_stalled_gateway_still_closes_while_its_idles_are_answered():
     """The whole point of the counter split: answering the cadence must not hold a
     dead exchange open. Ticks and idles interleaved, as the driver runs them."""
     hs, io = _peer_turn()
-    for _ in range(VA._MAX_WITHOUT_PROGRESS):
+    for _ in range(VA._QUERY_MAX):
         _idle(hs, VF.SESSION_RESPONDER_OVER_IDLE)
         assert hs.state is VA.VaraState.CONNECTED
         hs.idle_keepalive()
-    assert hs._since_progress == VA._MAX_WITHOUT_PROGRESS, (
-        f"answered {hs.idle_answers} idles and the budget stood at "
-        f"{hs._since_progress}")
+    assert hs._since_progress == 0
+    assert hs.idle_answers == hs._peer_replies == VA._QUERY_MAX
     _idle(hs, VF.SESSION_RESPONDER_OVER_IDLE)
     hs.idle_keepalive()                      # the budget is spent
     assert hs.state is VA.VaraState.DISCONNECTED, (

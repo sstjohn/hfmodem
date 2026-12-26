@@ -40,6 +40,7 @@ from __future__ import annotations
 import atexit
 import errno
 from contextlib import contextmanager, nullcontext
+from functools import partial
 import hashlib
 import io
 import json
@@ -58,7 +59,6 @@ from math import gcd
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
-from hfhost import executables
 import numpy as np
 from scipy.io import wavfile
 
@@ -69,6 +69,8 @@ from .capture_identity import _absolute
 
 log = logging.getLogger(__name__)
 SEGMENT_SAMPLES = 3600 * 48000
+#: How long an exit waits for an interrupted `store`, which first ends the hash it is in.
+STORE_STOP_S = 5
 _HEADER = struct.Struct('<4sI4s4sIHHIIHH4sI')
 
 
@@ -109,21 +111,22 @@ def stored(path: str | Path) -> Path:
 
 
 @contextmanager
-def opened_source(path):
+def opened_source(path, *, deadline=None):
     """One file in WAV form, held open across storage replacement."""
     from hfhost.recordings import open_segment
     from .capture_identity import validate_artifact
     with open_segment(_absolute(path)) as stream:
         validate_artifact(Path(stream.name))
-        with decoded(stream) as out:
+        with decoded(stream, deadline=deadline) as out:
             yield out
 
 
-def decoded(stream):
+def decoded(stream, *, deadline=None):
     """An open WAV or FLAC as the WAV it was written as."""
     from hfhost.recordings import wave_source
+    decode = _flac if deadline is None else partial(_flac, deadline=deadline)
     return wave_source(stream, decode=lambda encoded, out:
-                       _flac('-d', '--keep-foreign-metadata-if-present', '-o', out, encoded))
+                       decode('-d', '--keep-foreign-metadata-if-present', '-o', out, encoded))
 
 
 def source(path: str | Path):
@@ -162,14 +165,15 @@ def pcm_frames(path, block):
                        audio.getnframes(), stream.name)
 
 
-def store(path: str | Path, *, ownership=None) -> dict:
+def store(path: str | Path, *, ownership=None, stop=None) -> dict:
     """Keep the closed WAV at `path` as FLAC, byte for byte, and delete the WAV.
 
     Returns sidecar fields: `wav`, the name of the file now holding the
     recording, and `sha256`, the original WAV's, which the FLAC decodes back
     to. Anything short of a verified round trip leaves the WAV in place and
     says why under `kept`. Never raises: this runs as recorders close, and a
-    recording is worth more than its compression.
+    recording is worth more than its compression. An event given as `stop` ends
+    the work early when set, which is no fault: whoever set it stores the WAV next.
     """
     path = Path(path)
     if ownership is not None:
@@ -178,6 +182,7 @@ def store(path: str | Path, *, ownership=None) -> dict:
             raise ValueError('Recording ownership path differs')
     flac = path.with_suffix(".flac")
     part = path.with_suffix(".flac.part") if ownership is None else None
+    flac_tool = _flac if stop is None else partial(_flac, stop=stop)
     try:
         facts = {"wav": path.name, "sha256": _sha256(path)}
     except OSError as exc:
@@ -190,10 +195,10 @@ def store(path: str | Path, *, ownership=None) -> dict:
         if ownership is not None:
             part, reserved = ownership.container.temporary()
             reserved.close()
-        _flac("-5", "--keep-foreign-metadata", "-o", part, path)
+        flac_tool("-5", "--keep-foreign-metadata", "-o", part, path)
         with tempfile.TemporaryDirectory() as tmp:
             back = Path(tmp) / path.name
-            _flac("-d", "--keep-foreign-metadata", "-o", back, part)
+            flac_tool("-d", "--keep-foreign-metadata", "-o", back, part)
             if _sha256(back) != facts["sha256"]:
                 return _kept(facts, "the FLAC does not decode back to this WAV")
         if ownership is None:
@@ -212,6 +217,8 @@ def store(path: str | Path, *, ownership=None) -> dict:
             ownership.container.publish_file(part)
         path.unlink()
     except OSError as exc:
+        if stop is not None and stop.is_set():
+            return facts | {"kept": "interrupted"}
         return _kept(facts, str(exc))
     finally:
         if part is not None:
@@ -219,44 +226,227 @@ def store(path: str | Path, *, ownership=None) -> dict:
     return facts | {"wav": flac.name}
 
 
-def store_later(path: str | Path, log: str | Path) -> None:
-    """`store` the closed WAV at `path` once this process exits, from a child that outlives it.
+def store_into(sidecar: Path, path: Path, *, stop=None) -> bool:
+    """`store` one closed segment and name the result in its recording's sidecar.
+    False when `stop` ended it first, the WAV then whole and still to be stored."""
+    facts = store(path, stop=stop)
+    if 'kept' in facts and stop is not None and stop.is_set():
+        return False
+    _name_stored(sidecar, path, facts)
+    return True
 
-    A six-hour session's store held its exit for most of a minute (10-23), so the
-    exit unkeys, reports and hands back the station first, and the store runs on
-    in its own session with `log` its only output. The WAV goes only once the
-    FLAC decodes back to it, as in `store`.
+
+def _name_stored(sidecar: Path, path: Path, facts: dict) -> None:
+    try:
+        side = json.loads(sidecar.read_text())
+        named = {path.name: facts['wav']}
+        side['segments'] = [named.get(name, name) for name in side['segments']]
+        side['wav'] = named.get(side['wav'], side['wav'])
+        if len(side['segments']) == 1:
+            side |= facts
+        _write_json(sidecar, side)
+    except (OSError, ValueError, KeyError) as exc:
+        log.warning("%s: sidecar not updated: %s", sidecar.name, exc)
+
+
+def _claim_stores(sidecar: Path, wait: float = 0):
+    """The open lock of the one process storing this recording's segments, or None.
+
+    A recorder that stores behind its close holds it from its first sample, so
+    a free lock beside unstored segments means their owner is gone.
     """
-    atexit.register(store_detached, Path(path), Path(log))
+    path, end = sidecar.with_suffix('.store.lock'), time.monotonic() + wait
+    while True:
+        lock = path.open('ab')
+        try:
+            _hold(lock)
+            # The last owner removes the file, perhaps between our open and our lock.
+            if os.path.samestat(os.fstat(lock.fileno()), path.stat()):
+                return lock
+        except FileNotFoundError:
+            pass
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                lock.close()
+                return None
+            time.sleep(.1)
+        lock.close()
 
 
-_STORE = ("import json, sys, time; from hfmodem.core.wav import store; "
-          "print(time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), sys.argv[1], flush=True); "
-          "facts = store(sys.argv[1]); print(json.dumps(facts), flush=True); "
-          "sys.exit('kept' in facts)")
+def _release_stores(lock) -> None:
+    path = Path(lock.name)
+    if os.name != 'nt':
+        path.unlink(missing_ok=True)
+        lock.close()
+        return
+    lock.close()
+    try:
+        path.unlink(missing_ok=True)    # Windows removes no open file: the next owner's stays.
+    except PermissionError:
+        pass
 
 
-def store_detached(path: Path, log: Path) -> None:
+def _finish_stores(sidecar: Path, *, stop=None) -> bool:
+    """Store what a claimed recording still names as WAV. False when `stop` ended it."""
+    try:
+        side = json.loads(sidecar.read_text())
+        paths = [sidecar.with_name(name) for name in side['segments']]
+    except (OSError, ValueError, KeyError) as exc:
+        log.warning("%s: segments not stored: %s", sidecar.name, exc)
+        return True
+    for path in paths:
+        path.with_suffix('.flac.part').unlink(missing_ok=True)
+        if path.suffix != '.wav' or 'kept' in side:
+            continue
+        flac = path.with_suffix('.flac')
+        if path.is_file():
+            if not store_into(sidecar, path, stop=stop):
+                return False
+        elif flac.is_file():        # stored, and stopped before the sidecar said so
+            with opened_source(flac) as original:
+                sha = hashlib.file_digest(original, 'sha256').hexdigest()
+            _name_stored(sidecar, path, {'wav': flac.name, 'sha256': sha})
+    return True
+
+
+def finish_stores(root: Path, pattern: str, wait: float = 0) -> None:
+    """Finish the stores under `root` whose owner is gone; `pattern` matches their sidecars."""
+    for sidecar in sorted(Path(root).glob(pattern)):
+        beside = sidecar.parent
+        if not any((*beside.glob(sidecar.stem + '*.wav'), *beside.glob(sidecar.stem + '*.flac.part'))):
+            continue
+        try:
+            if (lock := _claim_stores(sidecar, wait)) is None:
+                continue
+            try:
+                _finish_stores(sidecar)
+            finally:
+                _release_stores(lock)
+        except (OSError, ValueError) as exc:
+            log.warning("%s: segments not stored: %s", sidecar, exc)
+
+
+def store_behind(sidecar: Path, log_path: Path, lock) -> None:
+    """Store closed segments without holding up their recorder's owner.
+
+    An hour of audio takes longer to compress than a session may take to close.
+    The WAVs and their sidecar are complete already, so a thread does it, and a
+    process that exits first leaves the rest to a child that outlives it.
+    `lock` is the recorder's claim, released once everything is stored.
+    """
+    stop, stored_all = threading.Event(), threading.Event()
+
+    def run():
+        if _finish_stores(sidecar, stop=stop):
+            stored_all.set()
+            _release_stores(lock)
+            atexit.unregister(hand_over)
+
+    def hand_over():
+        stop.set()
+        worker.join(STORE_STOP_S)
+        if not stored_all.is_set():
+            if not worker.is_alive():
+                lock.close()
+            store_detached(sidecar.parent, sidecar.name, log_path, exiting=True)
+
+    worker = threading.Thread(target=run, name='capture-store', daemon=True)
+    atexit.register(hand_over)
+    worker.start()
+
+
+def resume_stores(root: Path, pattern: str) -> None:
+    """At a start: finish, in a low-priority child, stores an earlier process left."""
+    root = Path(root)
+    wavs = pattern.removesuffix('.json') + '*'
+    if _flac_exe() and any(next(root.glob(wavs + kind), None) for kind in ('.wav', '.flac.part')):
+        try:
+            store_detached(root, pattern, root / 'store.log')
+        except OSError as exc:
+            log.warning("earlier recordings stay WAV for now: %s", exc)
+
+
+# A child started beside a live audio stream inherits what this process shares with
+# its own children, the rig claim among it, and lets go of it before anything else.
+_STORE = ("import os, sys; os.closerange(3, 1024); "
+          "hasattr(os, 'setsid') and os.getpgrp() != os.getpid() and os.setsid(); "
+          "import time; from pathlib import Path; "
+          "from hfmodem.core.childproc import lower_priority; from hfmodem.core.wav import finish_stores; "
+          "lower_priority(19); root, pattern, wait = sys.argv[1:]; "
+          "print(time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), root, pattern, flush=True); "
+          "finish_stores(Path(root), pattern, float(wait))")
+
+
+def store_detached(root: Path, pattern: str, log_path: Path, *, exiting=False) -> None:
+    """`finish_stores` in a child that outlives this process, waiting for an exiting one's claims."""
     package = str(Path(__file__).resolve().parents[2])
     env = os.environ | {"PYTHONPATH": os.pathsep.join(filter(None, (package, os.environ.get("PYTHONPATH"))))}
-    with Path(log).open("ab") as out:
-        subprocess.Popen([sys.executable, "-c", _STORE, str(path)], stdin=subprocess.DEVNULL,
-                         stdout=out, stderr=subprocess.STDOUT, start_new_session=True, env=env)
+    command = [sys.executable, "-c", _STORE, str(root), pattern, str(60 if exiting else 0)]
+    with Path(log_path).open("ab") as out:
+        streams = dict(stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, env=env)
+        if os.name == 'nt':
+            _detach_windows(command, exiting, streams)
+        else:
+            # close_fds=False without a new session is what permits posix_spawn: see `_flac`.
+            subprocess.Popen(command, start_new_session=exiting, close_fds=exiting, **streams)
+
+
+_NO_WINDOW, _NEW_GROUP, _BREAKAWAY = 0x08000000, 0x00000200, 0x01000000
+_LAUNCH = ("import subprocess, sys; subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, "
+           f"stdout=sys.stdout, stderr=sys.stderr, creationflags={_NO_WINDOW | _NEW_GROUP})")
+
+
+def _detach_windows(command, exiting, streams):
+    """Outside the console, the launcher's Job and the launcher's child tree.
+
+    The launcher ends every descendant it can trace through living parents, so a
+    short-lived parent starts the store and is gone before this returns. A Job
+    that lets nothing leave ends the store with the chat: at an exit it is then
+    left whole for the next start, and at a start it runs as an ordinary child.
+    """
+    try:
+        subprocess.run([sys.executable, "-I", "-S", "-c", _LAUNCH, *command], timeout=10,
+                       creationflags=_NO_WINDOW | _NEW_GROUP | _BREAKAWAY, **streams)
+    except PermissionError:
+        if not exiting:
+            subprocess.Popen(command, creationflags=_NO_WINDOW | _NEW_GROUP, **streams)
 
 
 def _flac_exe() -> str | None:
-    return executables.executable_path("flac")
+    from hfhost.executables import executable_path      # brings ssl, which a reader of WAV does without
+    return executable_path("flac")
 
 
-def _flac(*args) -> None:
+def _plain(arg) -> str:
+    r"""`arg` without the `\\?\` form of a Windows path, which flac cannot open."""
+    arg = str(arg)
+    if arg.startswith('\\\\?\\UNC\\'):
+        return '\\\\' + arg[8:]
+    return arg.removeprefix('\\\\?\\')
+
+
+def _flac(*args, stop=None, deadline=None) -> None:
     if not (exe := _flac_exe()):
         raise OSError("no `flac` on PATH to store or read FLAC recordings")
     # On POSIX, the absolute path and close_fds=False enable posix_spawn
     # without forking a process holding a live audio stream.
-    run = subprocess.run([exe, "-s", "-f", *map(str, args)], close_fds=os.name == "nt",
-                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    with subprocess.Popen([exe, "-s", "-f", *map(_plain, args)], close_fds=os.name == "nt",
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as run:
+        while True:
+            try:
+                timeout = None if stop is None else .1
+                if deadline is not None:
+                    timeout = max(0., deadline - time.monotonic())
+                _, said = run.communicate(timeout=timeout)
+                break
+            except subprocess.TimeoutExpired:
+                if deadline is not None:
+                    run.kill()
+                    raise TimeoutError from None
+                if stop.is_set():
+                    run.kill()
     if run.returncode:
-        raise OSError(f"flac {' '.join(map(str, args))}: {run.stderr.strip()}")
+        raise OSError(f"flac {' '.join(map(str, args))}: {said.strip()}")
 
 
 def _sha256(path: Path) -> str:
@@ -1053,6 +1243,9 @@ class CaptureRecorder:
     converter's own timestamps. `tools/clock_shortfall.py` reads the sessions
     recorded before either count existed.
 
+    With `store_behind`, `close` returns once the WAVs and sidecar are complete
+    and their FLACs are made afterwards.
+
     `rate` is required, for this module's reason: a writer with a default rate is
     how a 12 kHz capture ends up labelled 48 kHz. 48 kHz mono int16 costs 5.8 MB
     a minute, and the bound on a recording is the session it belongs to — there
@@ -1069,10 +1262,15 @@ class CaptureRecorder:
     ended.
     """
 
-    def __init__(self, path, *, rate: int, source: str = "", ownership=None) -> None:
+    def __init__(self, path, *, rate: int, source: str = "", ownership=None, store_behind=False) -> None:
+        if store_behind and ownership is not None:
+            raise ValueError('An owned recording is stored before it closes')
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.facts: dict = {}
+        self._behind = store_behind
+        self._claim = _claim_stores(self.path.with_suffix('.json')) if store_behind else None
+        self._store_stop = threading.Event()
         self._rate = rate
         self._source = source
         self._ownership = ownership
@@ -1089,6 +1287,7 @@ class CaptureRecorder:
         self._stores = ThreadPoolExecutor(max_workers=1, thread_name_prefix='capture-store')
         self._pending = []
         self._store_results = {}
+        self._left = False
         self._drain_lock = threading.RLock()
         self._closing = False
         self._closing_failed = False
@@ -1116,12 +1315,20 @@ class CaptureRecorder:
         return self._n / self._rate
 
     def _store_segment(self, path):
-        if not self._closing_failed:
-            self._pending.append(self._stores.submit(self._store_one, path))
+        if self._closing_failed:
+            return
+        if self._store_stop.is_set():        # closing: `store_behind` has it
+            self._left = True
+            return
+        self._pending.append((path, self._stores.submit(self._store_one, path)))
 
     def _store_one(self, path):
+        if self._store_stop.is_set():
+            return
         owner = self._out.owners[path]
-        facts = store(path, ownership=owner)
+        facts = store(path, ownership=owner, stop=self._store_stop if self._behind else None)
+        if 'kept' in facts and self._store_stop.is_set():
+            return
         if owner is not None and 'kept' in facts:
             from .capture_identity import audio_metadata
             prior = audio_metadata(path)
@@ -1155,10 +1362,12 @@ class CaptureRecorder:
         if self._wav is None:                    # a pump thread that outlived `close`
             return
         error = self._push_error
-        for b in blocks:
-            self._n += b.size
+        if blocks:
+            # Each write patches the header, so a drain writes its blocks as one.
+            joined = np.concatenate(blocks)
+            self._n += joined.size
             try:
-                self._wav.write_converted(b, self._convert)
+                self._wav.write_converted(joined, self._convert)
             except Exception as exc:
                 error = error or exc
         if error is not None:
@@ -1226,6 +1435,8 @@ class CaptureRecorder:
         self._closing_failed = error is not None and self._out.error is None
         if error is not None:
             self._out._segment_failed = True
+        if self._behind:
+            self._store_stop.set()
         try:
             self._wav.close()
         except BaseException as exc:
@@ -1233,7 +1444,7 @@ class CaptureRecorder:
         finally:
             self._wav = None
         self._stores.shutdown(wait=True)
-        for pending in self._pending:
+        for _, pending in self._pending:
             try:
                 pending.result()
             except BaseException as exc:
@@ -1242,6 +1453,11 @@ class CaptureRecorder:
             self._write_sidecar(error is None)
         except BaseException as exc:
             error = error or exc
+        if self._claim is not None:
+            if self._left or any(path not in self._store_results for path, _ in self._pending):
+                store_behind(self.path.with_suffix('.json'), self.path.with_suffix('.store.log'), self._claim)
+            else:
+                _release_stores(self._claim)
         if error is not None:
             raise error
 

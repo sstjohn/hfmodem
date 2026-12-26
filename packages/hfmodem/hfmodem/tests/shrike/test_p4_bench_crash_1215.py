@@ -138,7 +138,8 @@ def test_matrix_crash(case, record_property):
     # Rule 3 / noisy-8b37f60: reserved bytes remain owned through native
     # teardown; row 34's held opening answer keeps the effective IRS role.
     # No stock tape covers staged host admission or wrapper state.
-    record_property('nice', os.getpriority(os.PRIO_PROCESS, 0))
+    if os.name == 'posix':
+        record_property('nice', os.getpriority(os.PRIO_PROCESS, 0))
     pair = MatrixPair(case)
     while pair.sample <= case['stop']:
         pair.block = min(480, case['stop']+1-pair.sample)
@@ -154,8 +155,9 @@ def test_matrix_crash(case, record_property):
         # Class B / stock reference facts (12-12) §7 and standing rule, N5TW
         # 21:20Z: this local retry close had no stock tape or operator command.
         assert not s.ptc.arq._qrt_pending and s.ptc.arq.state.name == 'CONNECTED'
-        admitted = case['cell'].startswith('bbe0e8d465')
-        assert s.flow().host_pending_original == (0 if admitted else 256)
+        # The last 256 bytes arrive at the stop. They wait only while a key is out.
+        keying = s._pending is not None or s._unkey is not None
+        assert s.flow().host_pending_original == (256 if keying else 0)
         assert not any(e.event_id == 'host:queue' for e in s.events())
         flow = s.flow()
         assert flow.native_pending_original == (
@@ -209,7 +211,7 @@ def test_identity_matrix_drains_then_acknowledges_goodbye(case, record_property)
          [(p.stream_sample, p.kind, p.status, p.word, p.value, len(p.payload))
           for p in list(s.p4._emissions.values())[-10:]]) for s in pair.stations]
     assert pair.stations[closer].ptc.arq.goodbye_acked
-    close = next(p for p in sent if p.kind == Kind.BODY and p.status == 0x20)
+    close = next(p for p in sent if p.kind == Kind.BODY and p.status & 0x60 == 0x20)
     terminal = next(p for p in sent if p.kind == Kind.SHORT and p.value == 37)
     assert terminal.stream_sample == close.stream_sample+round(1.25*FS)
     answers = list(pair.stations[1-closer].p4._emissions.values())

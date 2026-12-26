@@ -56,16 +56,15 @@ no DATA and recovery stays with the query.
 
 ## Evidence and scope
 
-The full development recordings do not ship. The mapping runs
-select entry records and suppress Kestrel's automatic
-NACK action to record replies. Its clean descents deliver exact bytes through
-all four records at every bandwidth. CRC failures and lost frames are separate
-arms; an arm being a valid measurement does not imply transport succeeded.
-`transport/` exercises production ARQ and records each direction independently.
-The early BW500 fault renderer preserved exact encoded body/CRC bytes but
-used different leading padding from production. From `20260920T004942Z` onward,
-it uses production onset and column settings too; prior runs are retained as
-negative/candidate evidence rather than padding-identical CRC-only controls.
+The full development recordings do not ship. The mapping runs select entry records
+and suppress Kestrel's automatic NACK action to record replies. Its clean descents
+deliver exact bytes through all four records at every bandwidth. CRC failures and
+lost frames are separate arms. `transport/` exercises production ARQ and records
+each direction independently. The early BW500 fault renderer preserved exact encoded
+body/CRC bytes but used different leading padding from production. From
+`20260920T004942Z` onward, it uses production onset and column settings too; prior
+runs are retained as negative/candidate evidence rather than padding-identical
+CRC-only controls.
 
 | Production run | Result |
 |---|---|

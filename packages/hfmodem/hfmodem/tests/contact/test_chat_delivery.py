@@ -56,6 +56,18 @@ def admit(desk, ledger, *, compressed=False):
     return payload
 
 
+def test_a_text_action_queues_behind_lines_that_wait():
+    desk, port, _, _ = bound()
+    se = desk.session
+    se.hold('one')
+    before = len(desk.host.data.sent)
+    for action in (s.ChatSend('two'), s.ChatSend('three', exact=True)):
+        _, result = execute(port, action)
+        assert result.state == 'done' and isinstance(result.result, s.Applied)
+    assert [line for _, line in se._held] == ['one', 'two', '/exact three']
+    assert len(desk.host.data.sent) == before
+
+
 def test_tags_between_messages_partial_ack_and_nonprefix_discard():
     desk, port, events, ledger = bound()
     ids = []

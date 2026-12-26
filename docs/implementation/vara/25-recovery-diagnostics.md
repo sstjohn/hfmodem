@@ -4,9 +4,8 @@
 
 Intermediate queries have distinct diagnostic names:
 `session-intermediate-answer-query-a` (60/683) and
-`session-intermediate-answer-query-b` (60/745). The short-final query retains
-`session-final-answer-query` (60/683). These labels distinguish caller intent;
-the underlying measured waveforms are unchanged.
+`session-intermediate-answer-query-b` (60/745). A short final uses
+`session-final-answer-query` with the same two phases, 60/683 and 60/745.
 
 Query, refusal, retry and unconfirmed-close logs report the pending over number,
 record, pending payload-byte count, queued-byte count, query attempts and NAK
@@ -24,24 +23,21 @@ Examples from the same recovery boundary:
 
 ```text
 tx session-intermediate-answer-query-b keyed-by=KC9GHZ
-intermediate query 2/3 (60/745) — retaining over #1, record 101, 22 pending bytes, 72 queued bytes, intermediate queries 2/3, NAK retries 1/3
-rx session-retry-query-answer (288/249) — acknowledged over #1, record 101, 22 pending bytes, 72 queued bytes, intermediate queries 2/3, NAK retries 1/3
+intermediate query 2/18 (60/745) — retaining over #1, record 101, 22 pending bytes, 72 queued bytes, intermediate queries 2/18, NAK retries 1/18
+rx session-retry-query-answer (288/249) — acknowledged over #1, record 101, 22 pending bytes, 72 queued bytes, intermediate queries 2/18, NAK retries 1/18
 ```
 
 The names do not broaden recognition or change delivery ownership. Waveform
 identity and native reply/action diagnostics are checked by regression tests.
 
-Interactive CHAT uses at most seven unanswered status queries per transmitted
-DATA over, in either connection role. Exhaustion ends the query train while
-retaining the pending bytes and the link. The recorded 60-second no-decode loss
-in `docs/protocols/vara/20-peer-turn-measurements.md` governs closure.
-Queued host writes and rejected receive candidates do not restart that budget;
-refused transmissions do not consume it. A qualified NAK can authorize a DATA
-retry under the separate, existing three-retry bound. Non-chat BW500 retains
-the eighteen-query allowance. The query limit is a local transmission budget,
-not a claim that the VARA protocol requires that count.
+At every bandwidth either station can send 18 status queries per transmitted
+DATA over, including the final over. Interactive CHAT allows seven. The sender
+retains unconfirmed bytes when it exhausts the allowance. The link closes
+after 60 seconds without a decoded peer frame. Queued host writes and rejected
+receive candidates leave the count unchanged. A fresh NAK authorizes one
+DATA retry, up to 18 retries per pending over.
 
-W1HPC on 2026-10-25 reached seventeen of the old eighteen queries while our QSY
+W1HPC on 2026-10-25 reached seventeen queries while our QSY
 invitation remained unconfirmed. Its recorded DATA rejection has all 29 leading
 payload tones correct, with the final two unreadable. Requiring a clear final
 tone caused us to ignore the rejection and query again instead of retransmitting.
@@ -80,18 +76,21 @@ completely. A refused grant creates no obligation. A new grant discards the
 previous delivery's saved ACK so it cannot acknowledge unread new data.
 
 Valid retransmitted DATA replaces the missing-data obligation with its ACK.
-Queries and repeated answers do not reset the progress clock. Successful
-responses consume the recovery budget; refused transmissions do not. Exhausted
-query recovery closes without claiming delivery. Locally queued chat does not
-alter these receive-side decisions.
+Between progress events, the receiver allows 18 replies to recognized queries,
+idles and unread overs. Each transmitted reply counts once. When the receiver
+identifies an unread over and defers its answer, the over itself counts once
+and the 18th closes the link. A recognized request restarts the silence clock
+without advancing the delivery. A silent peer still gets at most four clock-driven re-answers
+and six idle checks. An interval containing a recognized request counts
+as active. The setup greeting retains its separate timeout.
 
 The W5JAB recording from 2026-10-25 exposed a missing grant-to-DATA transition:
 the modem granted the caller's turn but retained no receive obligation, then
 silently ignored complete W9SSJ-addressed queries. Tests replay the recorded
-post-grant window and queries, erase DATA entirely, exercise all supported
-query encodings, and verify successful resend, duplicate suppression, refused
+post-grant window and queries, erase DATA entirely, exercise all supported query
+encodings, and verify successful resend, duplicate suppression, refused
 transmission, wrong-call rejection, and bounded recovery. These are offline
-checks; they do not establish a subsequent on-air QSO.
+checks.
 
 ## Recovery invariants
 
@@ -115,17 +114,16 @@ control audio and recorded queries, including interleaved grant/query cycles,
 transmission refusals and stale responses.
 
 A BBS gateway's 2026-10-25 transfer exposed a separate receive-rate disagreement:
-after predicting level 1, the active session located a complete CRC-clean
-level-4 retransmission and then discarded it solely because of the prediction.
-The peer's next idle drew another NAK. A transmitted NAK does not prove that
-the peer heard it. The BW500 base reader now accepts complete CRC-clean DATA
-at an earlier rate in the active retry ladder, subject to the same receive-turn,
-broadcast, echo and duplicate gates. Unrequested rates and failed off-level
-high-speed candidates remain rejected. The locator log reports the actual and
-predicted levels separately when they differ. Recorded replay tests cover both
-stream callback sizes and the bracket reader; delivery occurs once.
-Requested-rate history also survives replacement of an unheard direct NAK by
-a missing-DATA query response. A new recovery transaction starts fresh history.
+after predicting level 1, the active session located a complete CRC-clean level-4
+retransmission and then discarded it solely because of the prediction. The peer's
+next idle drew another NAK. The BW500 base reader now accepts complete CRC-clean
+DATA at an earlier rate in the active retry ladder, subject to the same
+receive-turn, broadcast, echo and duplicate gates. Unrequested rates and failed
+off-level high-speed candidates remain rejected. The locator log reports the
+actual and predicted levels separately when they differ. Recorded replay tests
+cover both stream callback sizes and the bracket reader; delivery occurs once.
+Requested-rate history also survives replacement of an unheard direct NAK by a
+missing-DATA query response. A new recovery transaction starts fresh history.
 
 The same contact ended locally at 21:42:56 UTC after duplicate bytes
 corrupted application framing. A 332-byte delivered block was resent in smaller

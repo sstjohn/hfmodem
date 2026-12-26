@@ -679,15 +679,177 @@ def test_open_without_factory_uses_pyserial(model):
 
 
 @PTY
-def test_idle_loop_error_is_separate_from_open_error():
+@pytest.mark.parametrize('stray', ['VS0;', 'FA014105000;IF001;', 'FA0141', '?;'])
+def test_unexpected_input_while_idle_is_dropped_and_noted_once(stray, caplog):
     with yaesu() as (driver, fake):
-        fake.send('VS0;')  # An unsolicited reply fails the idle parser.
-        join(driver._thread)
-        assert driver._open_error is None
-        assert isinstance(driver._runtime_error, CatDesync)
-        assert str(driver._runtime_error) == "unsolicited or ambiguous CAT reply 'VS0;'"
-        assert driver.poisoned and driver._serial is None
-    assert driver._runtime_error is None
+        for _ in range(3):
+            fake.send(stray)
+            time.sleep(.1)
+            assert driver.freq() == 7100000
+        assert driver._thread.is_alive() and driver.source == 'live'
+        assert len([r for r in caplog.records if 'nobody asked for' in r.getMessage()]) == 1
+        assert driver.emergency_unkey() is None
+        fake.wait_for('TX0;')
+
+
+@PTY
+def test_endless_input_while_idle_is_dropped():
+    with yaesu() as (driver, fake):
+        for _ in range(40):
+            fake.send('x' * 2000)
+        time.sleep(.5)
+        assert driver._thread.is_alive() and driver.freq() == 7100000
+
+
+@PTY
+@pytest.mark.parametrize('said', [
+    [(0, 'TX0;'), (.03, 'TX1;')],
+    [(0, 'TX0;'), (.01, 'TX'), (.03, '1;')],
+    [(0, 'TX0;'), (.04, 'TX')],
+    [(0, 'TX0;TX0;')],
+    [(0, 'FA014105000;'), (.01, 'TX0;')],
+    [(0, 'TX1;')],
+    [(0, '?;')]])
+def test_an_unkey_is_confirmed_only_by_one_answer_and_nothing_beside_it(said):
+    def answer(command):
+        for delay, piece in said:
+            fake.send(piece, delay=delay)
+    with yaesu(replies={'TX;': answer}) as (driver, fake):
+        assert driver.emergency_unkey() is None
+        fake.wait_for('TX0;')
+
+
+@PTY
+@pytest.mark.parametrize('early', ['TX1;', 'TX2;', '?;'])
+def test_an_unkey_asked_again_is_confirmed_once_the_radio_has_let_go(early):
+    """The radio releases 12 ms after the first TX0; and answers in 3 ms."""
+    told = []
+
+    def answer(command):
+        told.append(time.monotonic())
+        fake.send('TX0;' if told[-1] - told[0] > .012 else early, delay=.003)
+    with yaesu(replies={'TX;': answer}) as (driver, fake):
+        assert [driver.emergency_unkey() for _ in range(4)] == [None, False, False, False]
+
+
+@PTY
+def test_an_emergency_unkey_outlives_a_port_that_goes_away(monkeypatch):
+    with yaesu(replies={'TX;': None}) as (driver, fake):
+        def gone(*args):
+            raise EOFError
+        monkeypatch.setattr(driver, '_everything_said', gone)
+        assert driver.emergency_unkey() is None
+        assert driver._thread.is_alive()
+
+
+@PTY
+@pytest.mark.parametrize('during', ['idle', 'a read'])
+def test_an_unkey_after_what_nobody_asked_for_is_not_confirmed(during):
+    with yaesu(replies={'TX;': 'TX0;', **({'FA;': 'FA007100000;TX0;'} if during == 'a read' else {})}) as (driver, fake):
+        if during == 'idle':
+            fake.send('TX0;')
+            time.sleep(.05)
+        else:
+            with pytest.raises(RigError):
+                driver.freq()
+        assert driver.emergency_unkey() is None
+        fake.wait_for('TX0;')
+
+
+@PTY
+def test_endless_input_during_a_read_is_dropped():
+    def flood(command):
+        for _ in range(40):
+            fake.send('x' * 2000)
+    with yaesu(replies={'FA;': flood}) as (driver, fake):
+        with pytest.raises(RigError, match='timed out'):
+            driver.freq()
+        assert driver._thread.is_alive() and not driver.poisoned
+
+
+@PTY
+def test_an_emergency_unkey_does_not_wait_for_a_port_that_is_slow_to_close(monkeypatch):
+    with yaesu() as (driver, fake):
+        closing, go_on, shut = threading.Event(), threading.Event(), driver._serial.close
+
+        def slow():
+            closing.set()
+            wait_until(go_on.wait, time.monotonic() + 10)
+            shut()
+        monkeypatch.setattr(driver._serial, 'close', slow)
+        thread, _ = background(driver.close)
+        try:
+            assert wait_until(closing.wait, time.monotonic() + 10)
+            unkey, result = background(driver.emergency_unkey)
+            assert joined(unkey, time.monotonic() + 2) and result == [None]
+        finally:
+            go_on.set()
+            join(thread)
+
+
+@PTY
+def test_an_emergency_unkey_beside_a_close_never_raises():
+    for n in range(20):
+        with yaesu() as (driver, fake):
+            thread, result = background(driver.emergency_unkey)
+            time.sleep(n * .0005)
+            driver.close()
+            join(thread)
+            assert result[0] in (False, None)
+            assert driver.emergency_unkey() is None
+
+
+@PTY
+def test_an_emergency_unkey_queued_as_the_reader_stops_is_sent_before_the_port_closes(monkeypatch):
+    with yaesu() as (driver, fake):
+        idle, reached, go_on = driver._idle_input, threading.Event(), threading.Event()
+
+        def held(*args):
+            reached.set()
+            wait_until(go_on.wait, time.monotonic() + 10)
+            idle(*args)
+        monkeypatch.setattr(driver, '_idle_input', held)
+        assert wait_until(reached.wait, time.monotonic() + 10)
+        driver._stop.set()
+        thread, result = background(driver.emergency_unkey)
+        assert sleep_until(lambda: driver.poisoned, time.monotonic() + 10)
+        go_on.set()
+        join(thread)
+        assert result == [None]
+        fake.wait_for('TX0;')
+
+
+@PTY
+def test_a_late_reply_and_a_stray_one_while_idle_leave_the_link_usable():
+    with yaesu(replies={'FA;': (.15, 'IF001;FA007100000;')}) as (driver, fake):
+        with pytest.raises(RigError, match='timed out'):
+            driver.exchange('FA;', 'FA', timeout=.05)
+        assert sleep_until(lambda: not driver._owed, time.monotonic() + 10)
+        assert not driver.poisoned
+        fake.replies['FA;'] = 'FA014105000;'
+        assert driver.freq() == 14105000
+
+
+@PTY
+@pytest.mark.parametrize('dies', ['before', 'with it queued'])
+def test_the_emergency_unkey_goes_out_after_the_cat_thread_has_died(monkeypatch, dies):
+    with yaesu() as (driver, fake):
+        gate = threading.Event()
+
+        def broken(*args):
+            wait_until(gate.wait, time.monotonic() + 10)
+            raise ValueError('worker fault')
+        monkeypatch.setattr(driver, '_packets', broken)
+        if dies == 'before':
+            gate.set()
+            join(driver._thread)
+        else:
+            time.sleep(.05)
+            threading.Timer(.1, gate.set).start()
+        assert driver.emergency_unkey() is None
+        fake.wait_for('TX0;')
+        assert driver._open_error is None and isinstance(driver._runtime_error, ValueError)
+    assert driver._runtime_error is None and driver._serial is None
 
 
 @PTY
@@ -887,10 +1049,11 @@ def test_panic_unkeys_and_does_not_take_an_earlier_tx_reply_for_its_own(timed_ou
 
 
 @PTY
+@pytest.mark.parametrize('read', ['freq', 'freq_aside'])
 @pytest.mark.parametrize('timed_out', [False, True])
-def test_the_emergency_unkey_goes_out_over_an_unanswered_dial_read(timed_out):
+def test_the_emergency_unkey_goes_out_over_an_unanswered_dial_read(read, timed_out):
     with yaesu(replies={'FA;': None}) as (driver, fake):
-        thread, result = background(driver.freq)
+        thread, result = background(getattr(driver, read))
         fake.wait_for('FA;')
         if timed_out:
             join(thread)
@@ -901,7 +1064,23 @@ def test_the_emergency_unkey_goes_out_over_an_unanswered_dial_read(timed_out):
 
 
 @PTY
-@pytest.mark.parametrize('reply,expected', [('TX0;', False), ('TX1;', True), ('TX2;', True),
+def test_a_reply_that_pauses_past_its_deadline_is_still_put_together():
+    """The rest of it comes after the next command has gone out."""
+    paused = iter(['FA0141'])
+
+    def identity(command):
+        fake.send('05000;')
+        return 'ID0650;'
+    with yaesu(replies={'FA;': lambda command: next(paused, 'FA014105000;'), 'ID;': identity}) as (driver, fake):
+        with pytest.raises(RigError, match='timed out'):
+            driver.freq()
+        driver.freq_retry_at = 0
+        assert driver.freq() == 14105000
+        assert driver.source == 'live'
+
+
+@PTY
+@pytest.mark.parametrize('reply,expected', [('TX0;', False), ('TX1;', None), ('TX2;', None),
                                             ('TX9;', None), ('VS0;', None), (None, None)])
 @pytest.mark.wall_clock
 def test_emergency_evidence_and_absolute_bound(reply, expected):
@@ -1115,7 +1294,7 @@ def test_the_emergency_unkey_asks_rigctld_for_nothing_before_the_unkey(monkeypat
 
         def held(line):
             reply = answer(line)
-            answering.wait(10)
+            wait_until(answering.wait, time.monotonic() + 10)
             return reply
         monkeypatch.setattr(fake, '_reply', held)
         fake.log.clear()

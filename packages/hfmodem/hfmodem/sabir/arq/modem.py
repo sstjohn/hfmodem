@@ -307,6 +307,8 @@ class _LinkModem:
                 self._datagram(ctrl, body)
             elif ctrl.type == wire.DATA:
                 self._data(ctrl, body, hdr_fast)
+            elif ctrl.type == wire.PROBE:
+                self._events.append(f"PROBE {ctrl.source}")
             elif wire.BEACON_LO <= ctrl.type <= wire.BEACON_HI:
                 self.on_beacon(ctrl)
             else:

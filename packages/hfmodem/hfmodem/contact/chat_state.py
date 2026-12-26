@@ -97,6 +97,19 @@ class Link:
 
 
 @dataclass(frozen=True, slots=True)
+class OnAir:
+    """What the status line says (contact.air.status_line)."""
+    text: tuple[str,...]
+    air: str
+    heard_at: int|None
+    heard_db: int|None
+    heard_unread: str
+    until: int|None
+    until_what: str
+    behind: int|None
+
+
+@dataclass(frozen=True, slots=True)
 class Operation:
     phase: Phase
     subphase: str|None
@@ -110,6 +123,7 @@ class Operation:
     closing: bool
     quitting: bool
     close_error: str|None
+    on_air: OnAir|None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -388,6 +402,8 @@ class SlotRow:
     at: float
     sn: float|None
     one_side: bool
+    mode: str = ''
+    form: str = ''
 
 
 @dataclass(frozen=True, slots=True)
@@ -904,8 +920,24 @@ class ChessCommand:
 
 
 @dataclass(frozen=True, slots=True)
+class ReportCommand:
+    line: str
+    kind: Literal['report.command'] = 'report.command'
+
+
+@dataclass(frozen=True, slots=True)
+class GameCommand:
+    line: str
+    #: The game whose own command this is; '' for `/game`.
+    game: str = ''
+    kind: Literal['game.command'] = 'game.command'
+
+
+@dataclass(frozen=True, slots=True)
 class ChatSend:
     text: str
+    #: Sent as it is, with no line end.
+    exact: bool = False
     kind: Literal['chat.send'] = 'chat.send'
 
 
@@ -1162,8 +1194,8 @@ class BBSReload:
     kind: Literal['bbs.reload'] = 'bbs.reload'
 
 
-OperationalAction = (ChessCommand | ChatSend | ChatCall | ChatAnswer | ChatCQ | ChatQSY | ChatTag | ChatCancelWait | ChatClose | ChatExit | BufferClear | FollowSet | BandSet | BroadcastSelect | BroadcastSend | BroadcastClear | BroadcastConfirm | BroadcastOff | BeaconConfigure | BeaconOnce | BeaconHop | AwaySet | AutoSet | AwayBack | VerboseSet | PSKReporterOff | InquireHeard | VMailCompose | EmailCompose | DraftAppend | DraftDrop | VMailSend | EmailSend | VMailCollect | VMailDismiss | BBSList | BBSGet | BBSRequest | BBSCapture | BBSEnter | BBSTerm | BBSInput | BBSReload)
-Action = (ChessCommand | ChatSnapshot | ChatProjection | ChatCheck | ChatOutcome | ChatHelp | HeardList | SlotsList | FilesList | VMailList | VMailRead | VMailPending | BroadcastStatus | BeaconHopStatus | EmailStatus | PSKReporterStatus | ChatSend | ChatCall | ChatAnswer | ChatCQ | ChatQSY | ChatTag | ChatCancelWait | ChatClose | ChatExit | BufferClear | FollowSet | BandSet | BroadcastSelect | BroadcastSend | BroadcastClear | BroadcastConfirm | BroadcastOff | BeaconConfigure | BeaconOnce | BeaconHop | AwaySet | AutoSet | AwayBack | VerboseSet | PSKReporterOff | InquireHeard | VMailCompose | EmailCompose | DraftAppend | DraftDrop | VMailSend | EmailSend | VMailCollect | VMailDismiss | BBSList | BBSGet | BBSRequest | BBSCapture | BBSEnter | BBSTerm | BBSInput | BBSReload)
+OperationalAction = (ChessCommand | ReportCommand | GameCommand | ChatSend | ChatCall | ChatAnswer | ChatCQ | ChatQSY | ChatTag | ChatCancelWait | ChatClose | ChatExit | BufferClear | FollowSet | BandSet | BroadcastSelect | BroadcastSend | BroadcastClear | BroadcastConfirm | BroadcastOff | BeaconConfigure | BeaconOnce | BeaconHop | AwaySet | AutoSet | AwayBack | VerboseSet | PSKReporterOff | InquireHeard | VMailCompose | EmailCompose | DraftAppend | DraftDrop | VMailSend | EmailSend | VMailCollect | VMailDismiss | BBSList | BBSGet | BBSRequest | BBSCapture | BBSEnter | BBSTerm | BBSInput | BBSReload)
+Action = (ChessCommand | ReportCommand | GameCommand | ChatSnapshot | ChatProjection | ChatCheck | ChatOutcome | ChatHelp | HeardList | SlotsList | FilesList | VMailList | VMailRead | VMailPending | BroadcastStatus | BeaconHopStatus | EmailStatus | PSKReporterStatus | ChatSend | ChatCall | ChatAnswer | ChatCQ | ChatQSY | ChatTag | ChatCancelWait | ChatClose | ChatExit | BufferClear | FollowSet | BandSet | BroadcastSelect | BroadcastSend | BroadcastClear | BroadcastConfirm | BroadcastOff | BeaconConfigure | BeaconOnce | BeaconHop | AwaySet | AutoSet | AwayBack | VerboseSet | PSKReporterOff | InquireHeard | VMailCompose | EmailCompose | DraftAppend | DraftDrop | VMailSend | EmailSend | VMailCollect | VMailDismiss | BBSList | BBSGet | BBSRequest | BBSCapture | BBSEnter | BBSTerm | BBSInput | BBSReload)
 ApplicationResult = (Applied | DraftAccepted | WriteAccepted | ConnectionResult | WaitStopped | LinkClosed | BeaconResult | BroadcastResult | DirectoryResult | FileResult | MailResult | TermResult | ReloadResult)
 ReadValue = (Snapshot | Projection | CapabilityCheck | RequestResult | NotFound | HelpText | HeardRows | SlotRows | FileEntries | MailHeaders | MailBody | MailNotices | Broadcast | Hop | EmailState | ReporterStatus)
 EventPayload = (StateChanged | RequestChanged | ReadResult | TextRecord | Notice | SlotRecord | TxTextOutcome | TxCredit | BBSPage | ApplicationOutcome | Gap | Lifecycle | DisplayChanged | ResultAvailable)
@@ -1185,6 +1217,8 @@ ACTIONS = {
     'email.status': (EmailStatus, Effect.R),
     'pskreporter.status': (PSKReporterStatus, Effect.R),
     'chess.command': (ChessCommand, Effect.L),
+    'report.command': (ReportCommand, Effect.L),
+    'game.command': (GameCommand, Effect.X),
     'chat.send': (ChatSend, Effect.X),
     'chat.call': (ChatCall, Effect.X),
     'chat.answer': (ChatAnswer, Effect.X),
@@ -1338,10 +1372,10 @@ def initial_snapshot() -> Snapshot:
         1, '', 0, 0, 0., '',
         Identity('', '', 20, None, 14105000, None, None, False, ()),
         Link(0, 'idle', State.MONITORING, None, None, None, None, None, False, False, False, None),
-        Operation(Phase.MONITORING, None, 'monitoring', 'Choose an action', None,
+        Operation(Phase.MONITORING, None, 'monitoring', '', None,
                   False, None, False, None, False, False, None),
         Tx(False, None, None, 0, 0, 0, None, False, False, False,
-           'no pending text reported (not proof the peer read it)', False, ()),
+           'nothing waiting to send', False, ()),
         Policy(False, False, 'off', None, None, None, 0, None, False, False,
                (('enabled', 'false'),)),
         Beacon(None, None, None, None, None, None, False, 0, None,
@@ -1358,7 +1392,7 @@ def initial_snapshot() -> Snapshot:
 
 def preserves_draft(action: Action) -> bool:
     return effect(action) is Effect.R or action.kind in (
-        'chess.command', 'follow.set', 'auto.set', 'away.set', 'away.back', 'verbose.set',
+        'chess.command', 'report.command', 'follow.set', 'auto.set', 'away.set', 'away.back', 'verbose.set',
         'pskreporter.off', 'vmail.dismiss', 'bbs.enter', 'bbs.term', 'bbs.input',
         'bbs.reload', 'vmail.compose', 'email.compose', 'draft.append', 'draft.drop',
         'vmail.send', 'email.send')

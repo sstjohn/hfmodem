@@ -48,34 +48,44 @@ def test_compact_samples_match_full_filter_and_reject_missing_indices(pattern):
                 z[c][missing]
 
 
-def test_corrected_and_nominal_share_carriers_and_filter_spectrum(monkeypatch):
+def _assert_grid_matches_full_filter(plan, bank, audio):
+    fs = plan.fs
+    for c in range(18):
+        expected = rx._baseband(audio, c, fs, rx._pulse(fs // 100))
+        idx = np.arange(plan.first, expected.size, plan.step)
+        assert bank[c].size == expected.size
+        np.testing.assert_allclose(bank[c][idx], expected[idx], atol=2e-12, rtol=2e-11)
+
+
+def test_corrected_and_nominal_share_the_filter_spectrum(monkeypatch):
     audio = np.random.default_rng(1201).normal(size=48000)
     corrected = p3acquire.compensate(audio, -11.7)
-    calls, spectra = [], []
-    carrier, fft = rx.carrier, p3rx.fft
-
-    def counted(c, fs, start, count):
-        calls.append((c, fs, start, count))
-        return carrier(c, fs, start, count)
+    spectra = []
+    fft = p3rx.fft
 
     def counted_fft(a, *args, **kw):
         assert kw.get('workers') == 1
-        if a.ndim == 1 and a.size == rx._pulse(rxfront.SPS).size:
-            spectra.append(a.size)
+        spectra.append(a.size)
         return fft(a, *args, **kw)
 
-    with monkeypatch.context() as patch:
-        patch.setattr(rx, 'carrier', counted)
-        patch.setattr(p3rx, 'fft', counted_fft)
-        plan = p3rx.HeadedPreparation(len(audio))
-        banks = [plan.baseband(a) for a in (corrected, audio)]
-    assert len(calls) == 18
-    assert len(spectra) == 1
+    p3rx._headed_spectrum.cache_clear()
+    monkeypatch.setattr(p3rx, 'fft', counted_fft)
+    plan = p3rx.HeadedPreparation(len(audio))
+    banks = [plan.baseband(a) for a in (corrected, audio)]
+    assert spectra == [rx._pulse(rxfront.SPS).size]
     for a, z in zip((corrected, audio), banks):
-        for c in z:
-            np.testing.assert_allclose(z[c], rx._baseband(a, c, rxfront.FS,
-                                       rx._pulse(rxfront.SPS)), atol=2e-12, rtol=2e-11)
-    assert not np.array_equal(banks[0][5], banks[1][5])
+        _assert_grid_matches_full_filter(plan, z, a)
+    assert not np.array_equal(banks[0][5].values, banks[1][5].values)
+
+
+def test_prepared_bank_refuses_samples_off_its_grid():
+    plan = p3rx.HeadedPreparation(12000)
+    tone = plan.baseband(np.ones(12000))[5]
+    on = plan.first + 7 * plan.step
+    assert tone[on] == tone.values[7]
+    for missing in (on - 1, on + 1, plan.first - plan.step, on + tone.size):
+        with pytest.raises(IndexError, match='not prepared'):
+            tone[missing]
 
 
 def test_preparation_does_not_cache_a_mutable_source_or_decisions():
@@ -84,7 +94,7 @@ def test_preparation_does_not_cache_a_mutable_source_or_decisions():
     first = plan.baseband(audio)
     audio[5000] = 1
     second = plan.baseband(audio)
-    assert not np.array_equal(first[5], second[5])
+    assert not np.array_equal(first[5].values, second[5].values)
     with pytest.raises(ValueError):
         plan.baseband(np.zeros(12001))
     with pytest.raises(ValueError):
@@ -137,16 +147,13 @@ def test_read_ffts_ignore_ambient_worker_override(monkeypatch):
 
 
 @pytest.mark.parametrize('fs,n', [(48000, 1), (48000, 137), (48000, 1860),
-                                  (48000, 45974), (48000, 180000), (12000, 12001)])
+                                  (48000, 45974), (48000, 180000), (12000, 12001), (8000, 9001)])
 @pytest.mark.parametrize('dtype', [np.float32, np.float64])
 def test_prepared_filter_keeps_linear_convolution_edges(fs, n, dtype):
     audio = np.random.default_rng(1201).normal(size=n).astype(dtype)
     audio[0], audio[-1] = 1, -1
-    z = p3rx.HeadedPreparation(n, fs=fs).baseband(audio)
-    for c in z:
-        expected = rx._baseband(audio, c, fs, rx._pulse(fs // 100))
-        assert z[c].shape == expected.shape
-        np.testing.assert_allclose(z[c], expected, atol=2e-12, rtol=2e-11)
+    plan = p3rx.HeadedPreparation(n, fs=fs)
+    _assert_grid_matches_full_filter(plan, plan.baseband(audio), audio)
 
 
 def test_sl1_work_does_not_grow_with_retained_history(monkeypatch):
@@ -207,7 +214,7 @@ def test_session_preserves_both_hypotheses_and_memory_ownership(offset, monkeypa
     assert plans[-1] is not plans[0]
 
 
-def test_paired_session_prepares_each_carrier_once(monkeypatch):
+def test_paired_session_prepares_the_segment_once(monkeypatch):
     receiver = _Session(role=arq.IRS).rx
     receiver.p3_receive_offset_hz = -11.7
     audio = np.random.default_rng(1201).normal(size=12000)
@@ -215,15 +222,15 @@ def test_paired_session_prepares_each_carrier_once(monkeypatch):
     monkeypatch.setattr(receiver, '_p3_changeover_packet', lambda *a, **kw: None)
     monkeypatch.setattr(p3rx, 'header_anchors', lambda *a, **kw: [])
     monkeypatch.setattr(p3rx, 'vh_anchors', lambda *a, **kw: [])
-    calls, carrier = [], rx.carrier
+    sizes, prepare = [], p3rx.HeadedPreparation
 
-    def counted(cn, fs, start, count):
-        calls.append((cn, start, count))
-        return carrier(cn, fs, start, count)
+    def counted(size, **kw):
+        sizes.append(size)
+        return prepare(size, **kw)
 
-    monkeypatch.setattr(rx, 'carrier', counted)
+    monkeypatch.setattr(p3rx, 'HeadedPreparation', counted)
     assert receiver._read_p3_packet(audio) is None
-    assert calls == [(cn, 0, len(audio)) for cn in range(18)]
+    assert sizes == [len(audio)]
 
 
 @pytest.mark.parametrize('swapped', [False, True])
@@ -289,6 +296,20 @@ def test_prepared_broad_scan_matches_parent_packets_and_memory(swapped):
         assert replace(a, phase_rotation=0) == replace(b, phase_rotation=0)
         assert a.phase_rotation == pytest.approx(b.phase_rotation, abs=1e-10)
     assert vars(memory) == vars(parent_memory)
+
+
+@pytest.mark.parametrize('bad', [np.nan, np.inf, -np.inf])
+@pytest.mark.parametrize('sl', [2, 5])
+def test_a_bad_sample_costs_no_more_than_itself(sl, bad):
+    audio = np.pad(placement.link_packet(sl, b'one bad sample', 0x21), (4800, 4800))
+    clean, _ = p3rx.decode_headed(audio, 0, len(audio))
+    assert [p.sl for p in clean.packets] == [sl]
+    # One before the packet, one where the level is read, one later in the field.
+    field = clean.packets[0].start
+    audio[1000] = audio[field + rxfront.FS // 5] = audio[len(audio) // 2] = bad
+    read, _ = p3rx.decode_headed(audio, 0, len(audio))
+    assert [replace(p, phase_rotation=0) for p in read.packets] == [
+        replace(p, phase_rotation=0) for p in clean.packets]
 
 
 def test_prepared_scan_keeps_failed_frame_memory_exactly_once(monkeypatch):

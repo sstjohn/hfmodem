@@ -155,7 +155,7 @@ class KeyedCard(QuietCard):
 def armed(tmp_path, monkeypatch, line: FakePtt, *, arms=True):
     """A `Preflight` whose rig is armed against a fake rigctld and `line`."""
     rigctld = FakeRigctld(ptt_line=line, ptt_type="None")
-    monkeypatch.setattr(preflight, "RtsPtt", lambda port, **kwargs: line)
+    monkeypatch.setattr("hfmodem.core.ptt.RtsPtt", lambda port, **kwargs: line)
     # None of these tests is about the arm path's real-time bounds, so the CAT
     # deadline and the proof's watchdog slack are only hang bounds here.
     monkeypatch.setattr(cat_module, "EXCHANGE_S", 30.0)
@@ -509,7 +509,7 @@ def test_cat_only_rig_opens_no_ptt(tmp_path, monkeypatch, capsys, transmit, ptt_
     monkeypatch.setattr(claim, "acquire", lambda *a, **kw: devices.append(kw["devices"]))
     monkeypatch.setattr(claim, "release", lambda descriptor: None)
     monkeypatch.setattr(claim, "close", lambda descriptor: None)
-    monkeypatch.setattr(ptt, "RtsPtt", lambda port: pytest.fail("constructed a PTT line"))
+    monkeypatch.setattr(ptt, "RtsPtt", lambda port, **kw: pytest.fail("constructed a PTT line"))
     try:
         assert cli.main(["rig", str(path)]) == 0
         assert len(devices) == 1 and devices[0].ptt_port is None
@@ -911,7 +911,7 @@ def test_a_fault_at_rig_construction_is_a_finding_not_a_crash(cfg, monkeypatch):
     def eager(port, **kwargs):
         raise preflight.PttError(f"cannot open PTT port {port}: no such tty")
 
-    monkeypatch.setattr(preflight, "RtsPtt", eager)
+    monkeypatch.setattr("hfmodem.core.ptt.RtsPtt", eager)
     p = preflight.Preflight(cfg)
     assert p._rig() is None
     assert p.lines[-1].name == "keying"
@@ -928,7 +928,7 @@ def test_a_rig_that_could_not_be_armed_is_not_left_under_the_signal_guard(
     ladder and prints UNKEY NOT CONFIRMED for a station that never keyed."""
     line = FakeLine()
     rigctld = FakeRigctld(ptt_line=line, ptt_type="None", refuse=True)
-    monkeypatch.setattr(preflight, "RtsPtt", lambda port, **kwargs: line)
+    monkeypatch.setattr("hfmodem.core.ptt.RtsPtt", lambda port, **kwargs: line)
     p = preflight.Preflight(config.load(
         station_file(tmp_path, transmit=True, port=rigctld.port, cat="rigctld")))
     try:
@@ -1154,7 +1154,7 @@ def test_cat_preflight_arms_owner_without_proof_or_keying(monkeypatch, name):
     line = NS(open=lambda: calls.append('line open'))
     driver = NS(keying_line=lambda: line, reads_ptt=False, cache_free=False)
     monkeypatch.setattr(preflight, 'cat_driver', lambda cfg: driver)
-    monkeypatch.setattr(preflight, 'RtsPtt', lambda *a: pytest.fail('RTS constructor'))
+    monkeypatch.setattr('hfmodem.core.ptt.RtsPtt', lambda *a, **kw: pytest.fail('RTS constructor'))
     class CatRig:
         def __init__(self, **kw):
             assert kw['cat'] is driver and kw['ptt'] is line

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-import {frequencyView,eventLabel,signalDescription,setWaveforms,waveformRows,linkState,radioMode,packetAt,packetProgress,symbolVisible,exchangeNote,evidenceClass,evidenceAvailable,directionLabel,playbackSummary,matchesEvent,byteRecords,hexDump,readableBytes,trafficBytes,exchangeRows,packetAnatomy,listenSources} from './link-state.js?v=logbook-1202-3';
+import {frequencyView,eventLabel,signalDescription,setWaveforms,waveformRows,linkState,radioMode,packetAt,packetProgress,symbolVisible,exchangeNote,evidenceClass,resultLabel,evidenceAvailable,directionLabel,playbackSummary,matchesEvent,byteRecords,hexDump,readableBytes,trafficBytes,exchangeRows,packetAnatomy,listenSources,burstProgress,stations} from './link-state.js?v=burst';
 import {installDeskEmbedding} from './desk-embed.mjs';
 import {unpackRaster} from './raster-codec.mjs';
 const compactSpectrum = document.querySelector('.contact-band [data-spectrum-url]');
@@ -56,7 +56,7 @@ async function prepareAudio(a,target,token){
 
 function decodeRaster(value){return Uint8Array.from(atob(value),c=>c.charCodeAt(0));}
 const seconds = t => `${t.toFixed(2)} s`;
-const color = e => ({verified:'#59d9c0',failed:'#efb56f',partial:'#e6cc87',control:'#79a9ee',tx:'#b8a2ef',candidate:'#a8b9cd'})[evidenceClass(e)];
+const color = e => e.direction==='tx'?'#b8a2ef':({verified:'#59d9c0',failed:'#efb56f',partial:'#e6cc87',control:'#79a9ee',tx:'#b8a2ef',candidate:'#a8b9cd'})[evidenceClass(e)];
 const senderColor = e => e.direction==='tx'?'#b8a2ef':e.direction==='rx'?'#59d9c0':'#a8b9cd';
 async function json(url){const r=await fetch(url);if(!r.ok)throw Object.assign(Error(`Could not load ${url} (${r.status})`),{status:r.status});const bytes=new Uint8Array(await r.arrayBuffer());const text=bytes[0]===31&&bytes[1]===139?await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text():new TextDecoder().decode(bytes);const data=JSON.parse(text);if(data.map_base64){data.map=decodeRaster(data.map_base64);delete data.map_base64;}if(data.map_u8)data.map=await unpackRaster(data.map_u8);if(data.raster_u8)data.raster=await unpackRaster(data.raster_u8);return data;}
 function memo(cache,key,loader,max){if(!cache.has(key)){const pending=loader().catch(error=>{if(cache.get(key)===pending)cache.delete(key);throw error;});cache.set(key,pending);while(cache.size>max)cache.delete(cache.keys().next().value);}return cache.get(key);}
@@ -89,9 +89,9 @@ function fields(id,data){const key=JSON.stringify(data);if($(id).dataset.content
 function details(e){
  const sender=e?.sender_evidence;
  const detail=sender?e.detail?.replace(/ Waveform identity; sender not established\.$/,''):e?.detail;
- fields('details',e?{Event:eventLabel(e),Waveform:radioMode(e,manifest.protocol,manifest.bw_hz),Result:e.status,Time:`${seconds(e.t0)} – ${e.t1==null?'Open':seconds(e.t1)}`,Direction:directionLabel(e,manifest),Details:detail}:{Selection:'Choose a frame, or play the recording.'});
- fields('metrics',e?{'Symbol SNR':e.snr_db!=null?`${e.snr_db.toFixed(1)} dB · decoder estimate`:'Not measured','Carrier offset':e.offset_hz!=null?`${e.offset_hz.toFixed(2)} Hz`:'Not measured','Modem quality':e.quality!=null?`${e.quality} / 100 · decoder score, not SNR`:null,Combining:e.combined||/combining|CRC pass after/.test(e.status)?'Decoded using multiple transmissions; dots show this transmission.':null}:{});
- fields('evidence',e?{Attribution:e.attribution||'Attribution basis not stored in this replay','Sender log lines':sender?.log_lines?.join(', '),'Turn evidence':sender?.turn_events?.join(', '),Source:e.identity_provenance||e.origin,'Live record':e.live_evidence?`Line ${e.live_evidence.line} · SHA-256 ${e.live_evidence.sha256}`:null,'Replay result':e.replay_evidence?`${e.replay_evidence.kind} · ${e.replay_evidence.status}`:null,'Payload/symbol evidence':e.payload_provenance,'Not identified':e.not_identified_reason,'Timing precision':e.timing_precision||'See recording alignment below','Result available':`${seconds(e.available_at_s??e.t1??e.t0)}${e.available_at_s==null?' · frame-end proxy; decoder latency not recorded':''}`,'Original receiver log':e.original_observations?.join(' → '),'Session log':e.transmit_label,'Supporting evidence':e.observations?.map(o=>`${eventLabel(o)} · ${o.status} · ${o.origin}`).join('\n')}:{});
+ fields('details',e?{Event:eventLabel(e),Waveform:radioMode(e,manifest.protocol,manifest.bw_hz),Result:resultLabel(e)||(e.status?'Control signal · no CRC':null),Time:`${seconds(e.t0)} – ${e.t1==null?'Open':seconds(e.t1)}`,Direction:directionLabel(e,manifest),Carries:e.summary,Details:detail}:{Selection:'Choose a frame, or play the recording.'});
+ fields('metrics',e?{'Symbol SNR':e.snr_db!=null?`${e.snr_db.toFixed(1)} dB · decoder estimate`:'Not measured','Carrier offset':e.offset_hz!=null?`${e.offset_hz.toFixed(2)} Hz`:'Not measured','Modem quality':e.quality!=null?`${e.quality} / 100 · decoder score, not SNR`:null,Combining:e.combined||/combining|CRC pass after/.test(e.status)?(e.burst?'Read together with an earlier copy of the same bytes.':'Decoded using multiple transmissions; dots show this transmission.'):null}:{});
+ fields('evidence',e?{Attribution:e.attribution,'Sender log lines':sender?.log_lines?.join(', '),'Turn evidence':sender?.turn_events?.join(', '),Source:e.identity_provenance||e.origin,'Live record':e.live_evidence?`Line ${e.live_evidence.line} · SHA-256 ${e.live_evidence.sha256}`:null,'Replay result':e.replay_evidence?`${e.replay_evidence.kind} · ${e.replay_evidence.status}`:null,'Payload/symbol evidence':e.payload_provenance,'Not identified':e.not_identified_reason,'Timing precision':e.timing_precision,'Result available':`${seconds(e.available_at_s??e.t1??e.t0)}${e.available_at_s==null?' · end of frame':''}`,'Original receiver log':e.original_observations?.join(' → '),'Session log':e.transmit_label,'Supporting evidence':e.observations?.map(o=>`${eventLabel(o)} · ${o.status} · ${o.origin}`).join('\n')}:{});
 }
 function filterEvents(reset=false){
  if(reset)state.eventPage=0;
@@ -115,7 +115,7 @@ function replaceReading(host,nodes){
 function signalText(e,data,file,frame=e){
  const description=$('signal-description'),link=$('signal-data'),values=$('signal-values');
  if($('signal-download')){$('signal-download').hidden=!e||!data;$('signal-download').onclick=()=>downloadSignal(data);}
- if(!e||!data){delete values.dataset.key;description.textContent='No packet signal retained at this position; unidentified audio is unknown.';link.hidden=true;values.textContent='';return;}
+ if(!e||!data){delete values.dataset.key;description.textContent='No packet at this position.';link.hidden=true;values.textContent='';return;}
  const key=base+file;if(values.dataset.key===key)return;values.dataset.key=key;
  description.textContent=signalDescription(e,frame,manifest);
  link.href=base+file;link.hidden=false;
@@ -132,11 +132,12 @@ function downloadSignal(data){
  const url=URL.createObjectURL(new Blob(lines,{type:'text/csv'})),a=document.createElement('a');a.href=url;a.download=`${manifest.arm}-signal.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function sessionOverview(){
- $('waterfallLocal').textContent=`${manifest.caller||'Local station'} · TX`;
- $('waterfallPeer').textContent=`${manifest.called||manifest.call||'Peer'} · RX`;
+ const {local,peer}=stations(manifest);
+ $('waterfallLocal').textContent=`${local} · TX`;
+ $('waterfallPeer').textContent=`${peer} · RX`;
  $('sessionOutcome').textContent=document.body.dataset.publicOutcome??manifest.comparison?.original_summary??'';
  const session=manifest.session||{};
- $('sessionFacts').textContent=[manifest.protocol==='VOICE'?`${manifest.caller} ↔ ${manifest.called}`:`${manifest.caller||'Local station'} → ${manifest.called||manifest.call} · local station is the caller`,session.dial_hz!=null?`${(session.dial_hz/1e6).toFixed(4)} MHz dial`:null,session.tx_w!=null?`${session.tx_w} W configured`:null,manifest.bw_hz?`${manifest.bw_hz} Hz bandwidth`:null,manifest.sources?.length?`${manifest.sources.length} recording sources`:null,manifest.waterfall||manifest.spectrum_strip||manifest.recording.url?`${seconds(manifest.duration_s)} primary recording`:null,document.body.dataset.contact?null:manifest.outcome_note||(manifest.protocol==='VOICE'?'Operator ADIF contact; this recording window can include other callers.':'Mail delivery comes from the original session log; replay CRCs do not establish delivery.')].filter(Boolean).join(' · ');
+ $('sessionFacts').textContent=[manifest.protocol==='VOICE'?`${manifest.caller} ↔ ${manifest.called}`:`${manifest.caller||'Local station'} → ${manifest.called||manifest.call} · ${stations(manifest).local} is the local station`,session.dial_hz!=null?`${(session.dial_hz/1e6).toFixed(4)} MHz dial`:null,session.tx_w!=null?`${session.tx_w} W configured`:null,manifest.bw_hz?`${manifest.bw_hz} Hz bandwidth`:null,manifest.sources?.length>1?`${manifest.sources.length} recordings`:null,manifest.waterfall||manifest.spectrum_strip||manifest.recording.url?`${seconds(manifest.duration_s)} long`:null,document.body.dataset.contact?null:manifest.outcome_note||(manifest.protocol==='VOICE'?'Other callers can be heard in this recording.':null)].filter(Boolean).join(' · ');
 }
 function timeline(){
 const [c,w,h]=context('timeline'),duration=manifest.duration_s||1,left=82,pw=w-left;
@@ -215,12 +216,12 @@ function toneProgress(e,data,source){if(state.selected)return null;const shift=m
 
 async function comparisons(e,generation){
  const host=$('comparisons');if(!$('compare').checked){host.replaceChildren();state.comparisonKey=null;return;}
- const sources=manifest.sources||[];$('alignmentNote').textContent=sources.filter(s=>s.offset_s!==0).map(s=>`${sourceName(s.id)}: ${s.alignment}`).join(' ')+' Levels refer to the stored audio; receiver gain and SDR normalization can differ.';
+ const sources=manifest.sources||[];$('alignmentNote').textContent=sources.filter(s=>s.offset_s!==0).map(s=>`${sourceName(s.id)}: ${s.alignment}`).join(' ')+' Levels are those of the stored audio.';
  if(!e?.views){host.replaceChildren();state.comparisonKey=null;return;}
  const key=base+e.id+$('signalMode').value;
  if(state.comparisonKey===key){for(const r of state.comparisonCards){if(r.points)plotConstellation(r.canvas,r.points);else plotSignal(r.canvas,r.data,$('signalMode').value,toneProgress(e,r.data,r.source.id));}return;}
  const cards=await Promise.all(sources.filter(s=>e.views[s.id]).map(async source=>{const view=e.views[source.id],data=await jsonCached(view.signal),frame=view.frames.find(f=>f.status==='CRC pass')||view.frames[0];const points=frame&&$('signalMode').value==='auto'?await symbols(frame):null;return {source,view,data,frame,points};}));if(generation!==state.generation)return;
- state.comparisonKey=key;state.comparisonCards=[];host.replaceChildren(...cards.map(({source,view,data,frame,points})=>{const card=document.createElement('article');card.className='receiver';const title=document.createElement('h3');title.textContent=sourceName(source.id)+(source.id===e.preferred_source?' · preferred':'');const link=document.createElement('a');link.href=source.url;link.target='_blank';link.rel='noopener';link.textContent=title.textContent;link.title=source.alignment;if(source.url)title.replaceChildren(link);const note=document.createElement('p');note.className='caption';note.textContent=frame?`${radioMode(frame,manifest.protocol,manifest.bw_hz)} · rehear result: ${frame.status}${view.frames.length>1?` · ${view.frames.length} symbol frames in this interval`:''}`:view.decoded?.length?view.decoded.map(d=>`${d.kind} · ${d.status}`).join(' / '):'Measured tone / frequency energy · no decoded constellation';const stats=document.createElement('span');stats.className='stats';stats.textContent=`${data.rms_dbfs} whole-packet recording dBFS RMS · peak bin ${data.peak_dbfs} dBFS`;const canvas=document.createElement('canvas');canvas.setAttribute('role','img');canvas.setAttribute('aria-label',sourceName(source.id)+' packet signal');canvas.setAttribute('aria-details','signal-text');
+ state.comparisonKey=key;state.comparisonCards=[];host.replaceChildren(...cards.map(({source,view,data,frame,points})=>{const card=document.createElement('article');card.className='receiver';const title=document.createElement('h3');title.textContent=sourceName(source.id)+(source.id===e.preferred_source?' · preferred':'');const link=document.createElement('a');link.href=source.url;link.target='_blank';link.rel='noopener';link.textContent=title.textContent;link.title=source.alignment;if(source.url)title.replaceChildren(link);const note=document.createElement('p');note.className='caption';note.textContent=frame?`${radioMode(frame,manifest.protocol,manifest.bw_hz)} · ${resultLabel(frame)||'no CRC'}${view.frames.length>1?` · ${view.frames.length} symbol frames in this interval`:''}`:view.decoded?.length?view.decoded.map(d=>`${d.kind} · ${d.status}`).join(' / '):'Measured tone / frequency energy · no decoded constellation';const stats=document.createElement('span');stats.className='stats';stats.textContent=`${data.rms_dbfs} whole-packet recording dBFS RMS · peak bin ${data.peak_dbfs} dBFS`;const canvas=document.createElement('canvas');canvas.setAttribute('role','img');canvas.setAttribute('aria-label',sourceName(source.id)+' packet signal');canvas.setAttribute('aria-details','signal-text');
 const text=document.createElement('button');text.textContent='Signal measurements in text';text.onclick=()=>{stop();$('signalSource').value=source.id;$('signal-text').open=true;$('signal-text').querySelector('summary').focus();draw();};
 card.append(title,stats,canvas,note,text);state.comparisonCards.push({canvas,points,data,source});requestAnimationFrame(()=>{if(card.isConnected){if(points)plotConstellation(canvas,points);else plotSignal(canvas,data,$('signalMode').value,toneProgress(e,data,source.id));}});return card;}));
 }
@@ -229,7 +230,7 @@ const chosen=$('signalSource').value==='auto'?e?.preferred_source:$('signalSourc
 const view=e?.views?.[chosen];
 const frames=view?.frames||[];
 const frame=frames.find(f=>f.status.startsWith('CRC pass'))||frames[0]||(chosen===e?.source_id?e:null);
-$('plotBasis').textContent=chosen?`${sourceName(chosen)} · ${frame?.status||view?.decoded?.map(d=>d.status).join(' / ')||'No decoded symbols; measured audio only'} · whole-frame replay evidence`:'';
+$('plotBasis').textContent=chosen?`${sourceName(chosen)} · ${frame?.status||view?.decoded?.map(d=>d.status).join(' / ')||'No decoded symbols; measured audio only'}`:'';
 const whole=!!state.selected, rolling=!whole&&$('cloud').value==='recent';
 if(frame?.symbols&&$('signalMode').value==='auto'){
  const data=await symbols(frame);if(generation!==state.generation)return;
@@ -251,7 +252,7 @@ function packetCaption(e){
 const whole=!!state.selected,active=e&&e.t0<=state.time&&state.time<e.t1;
 $('packetName').textContent=e?eventLabel(e):'Waiting for the first observed packet';
 $('packetMode').textContent=e?radioMode(e,manifest.protocol,manifest.bw_hz):'';
-$('packetResult').textContent=e?`${e.identity_provenance==='live log'?'Live session result':whole||!active?'Rehear result':'Hindsight result'}${e.source_id?' · '+sourceName(e.source_id):''}: ${e.status}`:'';
+$('packetResult').textContent=e?[e.evidence_type==='ptt'||e.identity_provenance==='live log'?'From the session log':'From the recording',e.source_id?sourceName(e.source_id):'',resultLabel(e)].filter(Boolean).join(' · '):'';
 $('packetPosition').textContent=e?whole?'Whole frame':active?`${Math.max(0,state.time-e.t0).toFixed(2)} / ${(e.t1-e.t0).toFixed(2)} s`:`Ended ${Math.max(0,state.time-e.t1).toFixed(1)} s ago`:'';
 $('packetFill').style.width=`${whole?100:packetProgress(e,state.time)*100}%`;
 $('replayFrame').disabled=!e;$('replayFrame').textContent=state.loop?'Stop loop':'Loop this packet';
@@ -259,12 +260,15 @@ $('exchangeNote').textContent=exchangeNote(state.events,state.time);
 state.currentPacket=e;
 }
 function showLinkState(){
-const s=linkState(state.events,state.time,manifest.protocol,null,manifest.bw_hz);
+const s=linkState(state.events,state.time,manifest.protocol,null,manifest.bw_hz,manifest);
 $('linkPhase').textContent=s.phase;$('linkActivity').textContent=s.active?directionLabel(s.active,manifest):s.activity;
-$('linkMode').textContent=s.active&&!evidenceAvailable(s.active,state.time)?(directionLabel(s.active,manifest).startsWith('Local TX')?(s.active.tx_waveform?radioMode({...s.active,status:'acquiring'},manifest.protocol,manifest.bw_hz):'Local TX · waveform decode pending'):'Receiving · decode pending'):s.mode;
-const counts=playbackSummary(state.events,state.time);$('playbackCounts').textContent=`RX observations so far: ${counts.verified} CRC verified (${counts.combined} combined), ${counts.failed} CRC mismatch, ${counts.partial} provisional, ${counts.controls} checked controls.`;
-for(const [direction,id] of [['tx','linkTx'],['rx','linkRx']]){const e=s.last[direction];$(id).textContent=e?`${radioMode(e,manifest.protocol,manifest.bw_hz)} · ${seconds(e.t0)}`:'Not observed';}
-$('linkEvidence').textContent=s.evidence?`Playback · ${eventLabel(s.evidence)} · ${s.evidence.status} · ${seconds(s.evidence.t1)}${s.age>0?` · ${(s.age).toFixed(1)} s since evidence`:''}. Speed levels describe individual transmissions.`:'No completed link-state evidence at this point. Signal candidates do not establish a link or speed level.';
+$('linkMode').textContent=s.active&&!evidenceAvailable(s.active,state.time)&&!(s.active.burst&&s.active.direction==='tx')?(directionLabel(s.active,manifest).startsWith('Local TX')?(s.active.tx_waveform?radioMode({...s.active,status:'acquiring'},manifest.protocol,manifest.bw_hz):'Local TX · waveform decode pending'):'Receiving · decode pending'):s.mode;
+const counts=playbackSummary(state.events,state.time);$('playbackCounts').textContent=`Received so far: ${counts.verified} frames with good CRC${counts.combined?` (${counts.combined} from combined repeats)`:''}, ${counts.failed} failed, ${counts.partial} without CRC, ${counts.controls} checked control signals.`;
+for(const [direction,id] of [['tx','linkTx'],['rx','linkRx']]){const e=s.last[direction];$(id).textContent=e?`${e.burst?eventLabel(e):radioMode(e,manifest.protocol,manifest.bw_hz)} · ${seconds(e.t0)}`:direction==='tx'&&!playbackSummary(state.events,Infinity).tx?'Sent packets are not listed here':direction==='rx'?'None decoded yet':'None yet';}
+$('linkEvidence').textContent=s.evidence?`${[eventLabel(s.evidence),s.evidence.summary,resultLabel(s.evidence)].filter(Boolean).join(' · ')} · ${seconds(s.evidence.t1)}${s.age>0?` · ${(s.age).toFixed(1)} s ago`:''}`:'No completed link-state evidence at this point.';
+ const progress=burstProgress(state.events,state.time),host=$('linkProgress');host.hidden=!progress.length;
+ host.replaceChildren(...progress.map(row=>{const {local,peer}=stations(manifest),from=row.by===local?peer:local,label=document.createElement('label'),bar=document.createElement('progress');
+  bar.max=row.total;bar.value=row.received;label.append(`${from} → ${row.by} · ${row.received} of ${row.total} bytes acknowledged`,bar);return label;}));
 }
 function showBytes(e){
  const source=$('signalSource').value==='auto'?e?.preferred_source:$('signalSource').value;
@@ -272,17 +276,17 @@ function showBytes(e){
  const visible=rows.filter(p=>whole||evidenceAvailable(p,state.time));
  const key=[base,e?.id,source,$('byteMode').value,whole,visible.length].join('|');
  if(key!==state.byteKey){state.byteKey=key;
-  $('byteNote').textContent=!manifest.byte_schema?'This older replay did not retain bytes. Rehear this QSO to capture them.':rows.length&&!visible.length?'Decoding this packet. Bytes appear when its checked result becomes available.':visible.length?`${sourceName(source)} · ${whole?'whole-frame inspection; may be ahead of playback':'available at the playhead'} · checked decoder bytes, not an acknowledged application stream.`:'No CRC-verified bytes for this packet in the chosen recording. Control fields remain in frame inspection.';
+  $('byteNote').textContent=!manifest.byte_schema?'No decoded bytes were saved for this contact.':rows.length&&!visible.length?'Bytes appear when the packet ends.':visible.length?`${sourceName(source)} · ${whole?'whole frame':'at the playhead'}`:e?.burst?(e.burst.step==='data'?'This copy gave no bytes by itself.':'This frame carries no data.'):e&&evidenceClass(e)==='verified'?'No decoded bytes were saved for this packet.':'No data with a good CRC in this packet from the chosen recording.';
   $('packetBytes').replaceChildren(...visible.map(p=>{const box=document.createElement('article'),title=document.createElement('p'),pre=document.createElement('pre'),download=document.createElement('button');
    pre.tabIndex=0;pre.setAttribute('role','region');pre.setAttribute('aria-label','Decoded packet bytes; scroll horizontally');
    const raw=$('byteMode').value==='frame',data=raw?p.hex:(p.payload_hex??p.hex),length=data.length/2,layer=raw?p.layer:(p.payload_layer??p.layer);
-   title.className='caption';title.textContent=`${length} bytes · ${layer}${p.payload_hex!=null&&!raw?' · frame fields, CRC and padding removed':''}${p.sequence!=null?' · sequence '+p.sequence:''}${p.status_byte!=null?' · status 0x'+p.status_byte.toString(16).padStart(2,'0'):''}${p.combined?' · combined receptions':''}`;
+   title.className='caption';title.textContent=`${length} bytes · ${layer}${p.payload_hex!=null&&!raw?' · frame fields, CRC and padding removed':''}${p.position!=null?` · from byte ${p.position+1} of the stream`:''}${p.sequence!=null?' · sequence '+p.sequence:''}${p.status_byte!=null?' · status 0x'+p.status_byte.toString(16).padStart(2,'0'):''}${p.combined?' · combined receptions':''}`;
    const hex=data.slice(0,16384);pre.textContent=($('byteMode').value==='text'?readableBytes(hex):hexDump(hex))+(data.length>hex.length?'\n… display limited to 8192 bytes; download contains all bytes.':'');
    download.textContent=raw?'Download decoder bytes':'Download bytes';download.onclick=()=>{const bytes=Uint8Array.from(data.match(/../g)||[],h=>parseInt(h,16));const url=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));const a=document.createElement('a');a.href=url;a.download=`${manifest.arm}-${e.id}-${source}-${p.index}${raw?'-frame':''}.bin`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};box.append(title,pre,download);return box;}));
  }
  const traffic=trafficBytes(state.events,state.time),trafficKey=base+'|'+traffic.length;
  if(trafficKey!==state.trafficKey){state.trafficKey=trafficKey;
-  $('trafficNote').textContent=`${traffic.length} checked blocks · ${traffic.reduce((n,p)=>n+p.length,0)} payload bytes including repeats. VARA frame fields, CRC and padding are removed where retained. Each packet uses its recorded source; repeats are not deduplicated and compressed mail remains binary. Nonprinting bytes use escapes. Showing the latest 100 blocks.`;
+  $('trafficNote').textContent=traffic.length?`${traffic.length} block${traffic.length===1?'':'s'} · ${traffic.reduce((n,p)=>n+p.length,0)} bytes, repeats included. Compressed mail shows as escaped bytes.${traffic.length>100?' Latest 100 shown.':''}`:'No data decoded yet.';
   replaceReading($('byteTraffic'),traffic.slice(-100).map(p=>{const b=document.createElement('button');b.textContent=`${seconds(p.available_at_s)} · ${directionLabel(p.event,manifest)} · ${sourceName(p.event.source_id)} · ${p.length} B · ${readableBytes(p.hex.slice(0,160)).replace(/\n/g,' ↵ ')}${p.hex.length>160?'…':''}`;b.onclick=()=>select(p.event);return b;}));
   $('byteTraffic').scrollTop=$('byteTraffic').scrollHeight;
  }
@@ -290,17 +294,17 @@ function showBytes(e){
 function showExchange(){
  const whole=$('exchangeScope').value==='whole';const rows=exchangeRows(state.events,state.time,whole);
  const key=base+'|'+whole+'|'+rows.map(r=>`${r.event.id}:${r.identified}:${r.active}:${r.future}`).join(',');
- $('ladderLocal').textContent=`${manifest.caller||'Local station'} · local`;$('ladderPeer').textContent=`${manifest.called||manifest.call||'Peer'} · called`;
- $('ladderNote').textContent=(whole?'Whole recording · includes future results. ':'Evidence up to the playhead. ')+'Showing the latest 40 packets in this view; use Frames and observations for the full list. Arrows show direction, not confirmed delivery. ACKs stand alone unless a response relationship was recorded.';
+ const {local,peer}=stations(manifest);$('ladderLocal').textContent=`${local} · local`;$('ladderPeer').textContent=`${peer} · ${manifest.local_role==='called'?'caller':'called'}`;
+ $('ladderNote').textContent=(whole?'Whole recording':'Up to the playhead')+' · latest 40 packets. Frames and observations has the full list.';
  if(key!==state.ladderKey){state.ladderKey=key;
   const host=$('ladder'),oldScroll=host.scrollTop;
-  replaceReading(host,rows.slice(-40).map(r=>{const e=r.event,b=document.createElement('button'),t=document.createElement('time'),flight=document.createElement('span'),note=document.createElement('small');
+  replaceReading(host,rows.slice(-40).map(r=>{const e=r.event,mode=radioMode(e,manifest.protocol,manifest.bw_hz),b=document.createElement('button'),t=document.createElement('time'),flight=document.createElement('span'),note=document.createElement('small');
    b.dataset.id=e.id;b.className=[r.direction,r.active?'active':'',r.future?'future':''].join(' ');
    t.textContent=seconds(e.t0);flight.className='flight';flight.textContent=r.identified?eventLabel(e):r.label;flight.style.color=r.identified?color(e):'#cad7e5';
-   note.textContent=[r.result,r.identified?radioMode(e,manifest.protocol,manifest.bw_hz):'',e.direction==='rx'&&/assumed/.test(e.attribution||'')?'Peer attribution assumed':'',r.repeat?`Same checked bytes as ${seconds(r.repeat.t0)}; retry relationship unconfirmed`:''].filter(Boolean).join(' · ');
+   note.textContent=e.burst&&r.identified?[e.summary,r.result.startsWith('CRC pass')?r.result:'',e.snr_db!=null?`${e.snr_db.toFixed(1)} dB SNR`:''].filter(Boolean).join(' · '):[r.identified?e.summary:'',r.identified&&e.snr_db!=null?`${e.snr_db.toFixed(1)} dB SNR`:'',r.result,r.identified&&!(r.result&&mode==='Unconfirmed signal')?mode:'',e.direction==='rx'&&/assumed/.test(e.attribution||'')?'Sender assumed':'',r.repeat?`Same bytes as ${seconds(r.repeat.t0)}`:''].filter(Boolean).join(' · ');
    b.append(t,flight,note);b.onclick=()=>select(e);return b;}));
   host.scrollTop=oldScroll;
-  if(state.playing){const row=host.querySelector('.active')||host.lastElementChild;if(row)host.scrollTop=Math.max(0,row.offsetTop-host.offsetTop-host.clientHeight/2);}
+  if(state.playing||!whole){const row=host.querySelector('.active')||host.lastElementChild;if(row)host.scrollTop=Math.max(0,row.offsetTop-host.offsetTop-host.clientHeight/2);}
  }
  for(const b of $('ladder').children)b.classList.toggle('selected',b.dataset.id===state.selected?.id);
  if(state.selected&&state.ladderSelection!==state.selected.id){const host=$('ladder'),row=host.querySelector('.selected');if(row)host.scrollTop+=row.getBoundingClientRect().top-host.getBoundingClientRect().top-host.clientHeight/2;}
@@ -315,7 +319,7 @@ function showAnatomy(e){
  $('anatomyCursor').hidden=a.progress===null||!e||state.time<e.t0||state.time>e.t1;
  $('anatomyCursor').style.left=`${(a.progress||0)*100}%`;
  $('anatomyPosition').textContent=e?duration==null?'Open interval · duration unknown':`${Math.max(0,Math.min(duration,state.time-e.t0)).toFixed(2)} / ${duration.toFixed(2)} s`:'';
- $('anatomyNote').textContent=e?(a.current?`${a.current.label} · ${a.current.basis}`:a.parts.map(p=>`${p.label}: ${p.basis}`).join(' '))+' Recording inspection shows known section boundaries ahead of playback. Click a section to seek.':'';
+ $('anatomyNote').textContent=e?(a.current?`${a.current.label} · ${a.current.basis}`:a.parts.map(p=>`${p.label}: ${p.basis}`).join(' '))+' Click a section to go to it.':'';
 }
 function draw(){if(!manifest)return;const gen=++state.generation;showLinkState();timeline();const e=state.selected||packetAt(state.events,state.time);packetCaption(e);details(state.selected||e);showBytes(e);showExchange();showAnatomy(e);Promise.all([waterfall(gen),cloud(e,gen),comparisons(e,gen)]).then(()=>{if(gen===state.generation&&state.plotLoadError){state.plotLoadError=false;$('notice').textContent=(manifest.sources||[]).filter(s=>s.offset_s===null).map(s=>`${sourceName(s.id)} is unaligned. ${s.alignment}`).join('\n');}}).catch(error=>{if(gen!==state.generation)return;state.plotLoadError=true;$('notice').textContent=`${error.message}. The affected plot retains its last loaded view. Seek again to retry.`;});}
 async function load(index){stop();state.loop=null;state.generation++;const a=artifacts[index];manifest=a.manifest;base=a.base;state.cache.clear();state.tiles.clear();state.events=await json(manifest.events);clearSelection();setTime(0);$('seek').max=manifest.duration_s;if($('title'))$('title').textContent=`${manifest.call} · ${manifest.protocol}${manifest.protocol==='VARA'?' BW'+manifest.bw_hz:''}`;if($('subtitle'))$('subtitle').textContent=`${manifest.started_utc} · ${manifest.recording.kind} · ${seconds(manifest.duration_s)}`;const listenable=listenSources(manifest);if(listenable.length)$('audio').src=listenable[0].url;else $('audio')?.removeAttribute('src');
@@ -332,11 +336,13 @@ if(document.body.dataset.contact){
  const live=Math.max(Number(document.body.dataset.liveReceived),comparison?.logged_rx_overs??0);
  const show=count>0&&count>=live;
  $('comparison').hidden=!show;
- $('comparison').textContent=show?`${count} CRC-valid received data frames`:'';
+ $('comparison').textContent=show?`${count} data frame${count===1?'':'s'} received`:'';
+ const moved=burstProgress(state.events,Infinity);
+ if(moved.length){$('comparison').hidden=false;$('comparison').textContent=moved.map(row=>`${row.by} received ${row.received} bytes`).join(' · ')+' over Burst';}
 }else{
- $('comparison').textContent=comparison?.logged_rx_overs!=null?`Original session: ${comparison.logged_rx_overs} incoming data overs logged. This replay: ${comparison.replayed_rx_frames} CRC-valid received data frames. Replay may be incomplete; the logbook outcome comes from the original session.`:manifest.protocol==='PACTOR'?'PACTOR replay · packets, control words and signal candidates are distinguished. Combined decodes are labelled; replay does not replace the original session outcome.':'Replay findings are incomplete observations of the recording; they do not replace the original session outcome.';
+ $('comparison').textContent=comparison?.logged_rx_overs!=null?`${comparison.logged_rx_overs} data overs received on the air · ${comparison.replayed_rx_frames} data frames decoded from the recording`:'';
 }
-$('provenance').textContent=`${manifest.clock} ${manifest.timing||''} Decoder source ${manifest.decoder.source_sha256.slice(0,12)}. Replay source SHA256 ${manifest.recording.sha256}.${manifest.recording.listening_sha256?` Listening file SHA256 ${manifest.recording.listening_sha256}.`:''}`;$('limits').replaceChildren(...manifest.limits.map(t=>{const li=document.createElement('li');li.textContent=t;return li;}));$('events').replaceChildren(...state.events.map(e=>{const b=document.createElement('button');b.dataset.id=e.id;const t=document.createElement('time');t.textContent=seconds(e.t0);const kind=document.createElement('span');kind.textContent=eventLabel(e);kind.style.color=color(e);const small=document.createElement('small');small.textContent=`${directionLabel(e,manifest)} · ${e.status}`;b.append(t,kind,small);b.onclick=()=>select(e);return b;}));$('signalSource').replaceChildren(new Option('Best available','auto'),...(manifest.sources||[]).map(s=>{const option=new Option(sourceName(s.id)+(s.offset_s===null?' · unaligned':''),s.id);option.disabled=s.offset_s===null;option.title=s.alignment;return option;}));sessionOverview();filterEvents();$('workspace').hidden=false;$('notice').textContent='';draw();}
+$('provenance').textContent=`${manifest.clock} ${manifest.timing||''} Decoder source ${manifest.decoder.source_sha256.slice(0,12)}. Replay source SHA256 ${manifest.recording.sha256}.${manifest.recording.listening_sha256?` Listening file SHA256 ${manifest.recording.listening_sha256}.`:''}`;$('limits').replaceChildren(...manifest.limits.map(t=>{const li=document.createElement('li');li.textContent=t;return li;}));$('events').replaceChildren(...state.events.map(e=>{const b=document.createElement('button');b.dataset.id=e.id;const t=document.createElement('time');t.textContent=seconds(e.t0);const kind=document.createElement('span');kind.textContent=eventLabel(e);kind.style.color=color(e);const small=document.createElement('small');small.textContent=[directionLabel(e,manifest),e.snr_db!=null?`${e.snr_db.toFixed(1)} dB SNR`:'',resultLabel(e)].filter(v=>v&&v!==eventLabel(e)).join(' · ');b.append(t,kind,small);b.onclick=()=>select(e);return b;}));$('signalSource').replaceChildren(new Option('Best available','auto'),...(manifest.sources||[]).map(s=>{const option=new Option(sourceName(s.id)+(s.offset_s===null?' · unaligned':''),s.id);option.disabled=s.offset_s===null;option.title=s.alignment;return option;}));sessionOverview();filterEvents();$('workspace').hidden=false;$('notice').textContent='';draw();}
 for(const id of ['eventDirection','eventResult','eventSearch'])$(id).oninput=()=>filterEvents(true);
 $('eventsPrevious').onclick=()=>{if($('eventsPrevious').getAttribute('aria-disabled')==='true')return;state.eventPage--;filterEvents();};$('eventsNext').onclick=()=>{if($('eventsNext').getAttribute('aria-disabled')==='true')return;state.eventPage++;filterEvents();};
 $('replayFrame').onclick=()=>{if(state.loop){state.loop=null;stop();draw();return;}const e=state.currentPacket;if(!e)return;state.loop=e;setTime(Math.max(0,e.t0-.15));play();};

@@ -154,7 +154,7 @@ def test_the_live_arm_claims_no_answer_the_ungated_arm_cannot_reproduce(name, tm
         assert sha256(path.read_bytes()).hexdigest() == (
             "9c2817dc709a0b2ed8592faed6e7fe4494a05217f5d9e3e0e66bdf79723ee957")
         assert not r.live, r.note
-        assert [hit.at for hit in r.ungated] == pytest.approx([52.2, 60.6, 69.0])
+        assert [hit.at for hit in r.ungated] == pytest.approx([51.8, 60.2, 68.6])
         assert all(hit.detail == "our own search, ungated" for hit in r.ungated)
 
         # Exact winning FFT histories observed on this hash-pinned recording.
@@ -460,7 +460,7 @@ def test_an_alignment_the_capture_cannot_settle_is_refused():
     edges, _quiet, _level = B._key_edges(au)
     with pytest.raises(B.sessionlog.Ambiguous) as raised:
         B.sessionlog.align(log, [a for a, _ in edges], lambda _offset: 0)
-    assert "Refusing rather than picking" in str(raised.value), str(raised.value)
+    assert "Not aligned" in str(raised.value), str(raised.value)
 
 
 def test_the_clocks_settle_what_a_level_capture_cannot(tmp_path):

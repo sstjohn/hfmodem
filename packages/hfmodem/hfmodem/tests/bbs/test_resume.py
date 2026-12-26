@@ -4,6 +4,7 @@
 from dataclasses import replace
 from pathlib import Path
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,7 +12,8 @@ from hfmodem.bbs.config import BBSConfig, Limits
 from hfmodem.bbs.core import BBSCore
 from hfmodem.bbs.games.base import GameEvent
 from hfmodem.bbs.games.registry import ZorkFactory
-from hfmodem.bbs.games.zmachine import Checkpoints, PROFILE
+from hfmodem.bbs.games.zmachine import Checkpoints
+from hfmodem.bbs.model import Presentation
 from hfmodem.bbs.store import Store
 from hfmodem.tests.bbs.test_core import Clock, Game, drain, settle
 from hfmodem.tests.bbs.test_games import quetzal
@@ -311,6 +313,13 @@ def test_corrupt_probe_explains_new_back_without_auto_launch(board):
     assert 'FRESH SCENE' in drain(core, sid)
 
 
+def test_zork_writes_lines_of_the_callers_length():
+    factory = ZorkFactory(Path('/unused/dfrotz'), Path('/unused/zork.z3'), 'r' * 64, 's' * 64)
+    for width in (69, 80):
+        argv = factory.for_session(SimpleNamespace(presentation=Presentation(width=width))).argv
+        assert argv[argv.index('-w') + 1] == str(width)
+
+
 def test_zork_probe_distinguishes_missing_valid_corrupt_and_incompatible_without_writes(tmp_path):
     factory = ZorkFactory(Path('/unused/dfrotz'), Path('/unused/zork.z3'), 'r' * 64, 's' * 64)
     directory = tmp_path / 'player'
@@ -318,13 +327,14 @@ def test_zork_probe_distinguishes_missing_valid_corrupt_and_incompatible_without
     directory.mkdir()
     source = directory / 'source.qzl'
     source.write_bytes(quetzal())
-    manager = Checkpoints(directory, {'profile': PROFILE, 'runtime_sha256': 'r' * 64, 'story_sha256': 's' * 64})
+    manager = Checkpoints(directory, {'story_sha256': 's' * 64})
     generation = manager.publish(source)
     manifest = (manager.root / 'manifest.json').read_bytes()
     assert factory.saved_game(directory)
     assert (manager.root / 'manifest.json').read_bytes() == manifest
+    assert replace(factory, runtime_sha256='rebuilt').saved_game(directory)
     incompatible = replace(factory, story_sha256='changed')
-    with pytest.raises(ValueError, match='another runtime or story'):
+    with pytest.raises(ValueError, match='another story'):
         incompatible.saved_game(directory)
     payload = manager.root / generation / 'payload.qzl'
     payload.write_bytes(b'corrupt')

@@ -162,10 +162,11 @@ def test_unterminated_cms_line_is_in_the_summary_when_the_link_ends():
     assert 'link ended' in session.failure
 
 
-def test_unterminated_cms_line_fails_the_stage_at_the_deadline():
-    a, session, timer, at, last, _ = fly(K4MSU_1010)
-    assert timer.expired and timer.close_requested and a._qrt_pending
-    assert last + 120. <= at < last + 120. + CYCLE
+def test_unterminated_cms_line_fails_the_stage_at_the_next_turn_offered():
+    """The gateway offers us the turn behind its words, so no more of the line is coming."""
+    _, session, timer, _, _, stages = fly(K4MSU_1010)
+    offered = len(K4MSU_1010) + IDLE.index((0x41, b''))
+    assert stages.index('failed') == offered and not timer.expired
     assert session.remote_refusal == CMS_DOWN
     assert CMS_DOWN in session.failure
     assert session.remote_text.count(CMS_DOWN) == 1

@@ -32,6 +32,8 @@ class Served:
     says it keys and does not is the failure this field exists to prevent.
     """
     endpoint_attrs: tuple[str, ...] = ()
+    wmhi: object = None
+    """The modem's second interface, where it has one."""
 
     @property
     def ports(self) -> tuple[int, ...]:
@@ -41,7 +43,24 @@ class Served:
     @property
     def endpoints(self) -> tuple[str, ...]:
         return tuple(str(port) for port in self.ports) + tuple(
-            str(getattr(self.server, attr)) for attr in self.endpoint_attrs)
+            str(getattr(self.server, attr)) for attr in self.endpoint_attrs) + (
+            (f"WMHI {self.wmhi.port}",) if self.wmhi else ())
+
+    def start(self) -> None:
+        _start(self.server)
+        if self.wmhi:
+            self.wmhi.start()
+            if hasattr(self.server, "wmhi_port"):
+                self.server.wmhi_port = self.wmhi.port
+
+    def stop(self, timeout=5.0) -> bool:
+        deadline = time.monotonic() + timeout
+        try:
+            if self.wmhi:
+                self.wmhi.stop(timeout=timeout)
+        finally:
+            stopped = self.server.stop(timeout=max(1., deadline - time.monotonic()))
+        return stopped
 
 
 def _start(server) -> None:
@@ -80,7 +99,7 @@ def build(cfg, *, station=None, log=print, failed=None, retain=None) -> dict[str
             # A console's own lane, attached in process; no application reaches it.
             continue
         try:
-            served = _build_one(name, p, station)
+            served = _build(name, p, station)
         except Exception as exc:            # noqa: BLE001
             log(f"{name}: host dialect not served ({exc})")
             if failed is not None:
@@ -88,7 +107,7 @@ def build(cfg, *, station=None, log=print, failed=None, retain=None) -> dict[str
             continue
         out[name] = served
         try:
-            _start(served.server)
+            served.start()
         except Exception as exc:            # noqa: BLE001
             log(f"{name}: host dialect would not start ({exc})")
             stop_all({name: served})
@@ -100,7 +119,8 @@ def build(cfg, *, station=None, log=print, failed=None, retain=None) -> dict[str
         radio = "" if served.keys else \
             "  -- NO RADIO: an application attaching here does not reach the air"
         endpoint = f" on {', '.join(served.endpoints)}" if served.endpoints else ' in process'
-        log(f"{name}: {p.host}{endpoint}{radio}")
+        using = getattr(station.lanes.get(name), 'using', None) if station is not None else None
+        log(f"{name}: {p.host}{endpoint}{f', {using}' if using else ''}{radio}")
     return out
 
 
@@ -111,9 +131,33 @@ def restart(station, name: str) -> Served:
     if old is not None:
         stop_all({name: old})
     station.lanes[name].restart()
-    served = _build_one(name, station.cfg.protocols[name], station)
-    _start(served.server)
+    served = _build(name, station.cfg.protocols[name], station)
+    served.start()
     station.hosts[name] = served
+    return served
+
+
+def _build(name: str, p, station=None) -> Served:
+    served = _build_one(name, p, station)
+    if port := getattr(p, "wmhi_port", 0):
+        from .wmhi import WmhiServer, profile, serve_with
+        link = station.lanes.get(name) if station is not None else None
+        if name == "ardop":
+            from hfmodem.station.ardop_link import ArdopLink
+            serve = serve_with(lambda: ArdopLink(served.server))
+        elif name == "vara" and link is not None:
+            from .chat_attachment import serve_pair
+
+            def serve(make):
+                serve_pair(link.runtime, None, None, lambda _command, _data, modem: make(modem))
+        elif name == "pactor":
+            from hfmodem.station.ptc_link import PactorLink
+            serve = serve_with(lambda: PactorLink(served.server.runtime))
+        else:
+            serve = serve_with(served.server.modem_factory)
+        extra = ({"burst": served.server.modem.burst} if name == "ardop"
+                 else {"mylevel": served.server.runtime.mylevel} if name == "pactor" else {})
+        served.wmhi = WmhiServer(served.server, serve, profile(name, **extra), port=port)
     return served
 
 
@@ -159,6 +203,9 @@ def _build_one(name: str, p, station=None) -> Served:
     if name == "vara":
         from hfmodem.kestrel.host.server import HostSession, VaraServer
         from hfmodem.kestrel.host.modem_core import LoopbackModem
+        from hfmodem.core.identification import check_vara_call
+        if station is not None and station.cfg.station.mycall:
+            check_vara_call(station.cfg.station.mycall, '[station] mycall')
         link = station.lanes.get('vara') if station is not None else None
         kwargs = {'modem_factory': link.runtime.modem_factory} if link is not None else {}
         if link is not None:
@@ -200,6 +247,33 @@ def _build_one(name: str, p, station=None) -> Served:
         return Served(name, s, ("cmd_port", "data_port"),
                       keys=link is not None and station.rig is not None
                       and station.arbiter is not None)
+    if name == "mercury":
+        from hfmodem.kestrel.host.server import HostSession, VaraServer
+        link = station.lanes.get('mercury') if station is not None else None
+        if link is None:
+            raise ValueError('mercury needs its station lane: the modem runs there')
+
+        class MercurySession(HostSession):
+            def _dispatch_live(self, cmd):
+                if cmd.lstrip('\n') != 'VERSION':
+                    return super()._dispatch_live(cmd)
+                from hfmodem.osprey.profile import VERSION
+                self._send_cmd('VERSION ' + (link.runtime.version or f'MERCURY HF v4.9.0 (Mercury v{VERSION})'))
+
+        class MercuryServer(VaraServer):
+            session_class = MercurySession
+
+        s = MercuryServer(cmd_port=p.cmd_port or 8400, data_port=p.data_port or 8401,
+                          modem_factory=link.modem_factory)
+        return Served(name, s, ("cmd_port", "data_port"),
+                      keys=station.rig is not None and station.arbiter is not None)
+    if name == "data2g":
+        from hfmodem.kestrel.host.server import VaraServer
+        link = station.lanes.get('data2g') if station is not None else None
+        if link is None:
+            raise ValueError("Data2G needs a station receive lane")
+        return Served(name, VaraServer(cmd_port=p.cmd_port, data_port=p.data_port, modem_factory=link.modem_factory),
+                      ("cmd_port", "data_port"), keys=station.rig is not None and station.arbiter is not None)
     if name == "ardop":
         from hfmodem.besra.host.server import HostServer
         link = station.lanes.get('ardop') if station is not None else None
@@ -218,6 +292,14 @@ def _build_one(name: str, p, station=None) -> Served:
         return Served(name, s, ("control_port", "data_port"),
                       keys=link is not None and station.rig is not None
                       and station.arbiter is not None)
+    if name == "aether":
+        from hfmodem.kestrel.host.server import VaraServer
+        link = station.lanes.get("aether") if station is not None else None
+        if link is None:
+            raise ValueError("aether needs a station receive lane")
+        return Served(name, VaraServer(cmd_port=p.cmd_port, data_port=p.data_port,
+                                       modem_factory=link.runtime.modem_factory),
+                      ("cmd_port", "data_port"), keys=station.rig is not None and station.arbiter is not None)
     if name == "sabir":
         # A fresh session core attaches to the station's one Sabir audio lane.
         air = getattr(station.lanes.get("sabir"), "air", None) if station else None
@@ -245,7 +327,7 @@ def _build_one(name: str, p, station=None) -> Served:
         from hfmodem.sabir.host.hostlink import HostLinkServer
         s = HostLinkServer(_factory, port=p.port)
         return Served(name, s, ("port",), keys=air is not None)
-    if name in ("bateleur", "ale", "selcall", "dsc"):
+    if name in ("bateleur", "ale", "selcall", "dsc", "hfdl", "air-selcal", "sitor"):
         link = station.lanes.get(name) if station else None
         if link is None:
             raise RuntimeError(f"{name} needs its lane: the modem runs there")
@@ -266,6 +348,15 @@ def _build_one(name: str, p, station=None) -> Served:
         elif name == "dsc":
             from hfmodem.bateleur.dsc.host import DscHost
             server = DscHost(link.modem, port=p.port)
+        elif name == "hfdl":
+            from hfmodem.peregrine.host import HfdlHost
+            server = HfdlHost(link.modem, port=p.port, channel_names=link.names)
+        elif name == "air-selcal":
+            from hfmodem.peregrine.selcal_station import SelcalHost
+            server = SelcalHost(link.modem, port=p.port)
+        elif name == "sitor":
+            from hfmodem.lanner.arqhost import SitorHost
+            server = SitorHost(link.modem, port=p.port)
         else:
             from hfmodem.bateleur.selcall.host import SelcallHost
             server = SelcallHost(link.modem, port=p.port, emergency=p.emergency)
@@ -315,7 +406,7 @@ def stop_all(served: dict[str, Served], timeout=5.0) -> None:
 
     for name, item in served.items():
         result = []
-        thread = threading.Thread(target=stop, args=(item.server, result),
+        thread = threading.Thread(target=stop, args=(item, result),
                                   name=f"stop-{name}", daemon=True)
         deadline = time.monotonic() + timeout + 0.25
         thread.start()

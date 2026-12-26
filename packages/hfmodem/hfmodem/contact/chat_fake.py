@@ -425,13 +425,13 @@ class FakeSession:
             self.state = patched(self.state, (('link.state', 'established'), ('link.connected', True),
                 ('link.pending', False), ('link.flow_state', s.State.CONNECTED),
                 ('operation.phase', s.Phase.READY_SLOT), ('operation.active', False),
-                ('operation.description', 'link established; no exchange in progress')))
+                ('operation.description', 'linked, idling')))
         elif kind == 'chat.qsy':
             slot = pending.request.action.slot
             self.state = patched(self.state, (('identity.slot', slot),
                 ('identity.channel_hz', self.state.identity.calling_hz + slot * 250),
                 ('operation.phase', s.Phase.READY_SLOT), ('operation.active', False),
-                ('operation.subphase', None), ('operation.description', 'link established; QSY complete')))
+                ('operation.subphase', None), ('operation.description', 'linked; QSY complete')))
         elif kind == 'chat.cq':
             self.state = patched(self.state, (('operation.phase', s.Phase.MONITORING),
                                              ('operation.active', False)))
@@ -520,6 +520,8 @@ class FakeSession:
                 ('application.email.waiting', draft.kind == 'email'),
                 ('operation.phase', s.Phase.VMAIL_ACK if draft.kind == 'vmail' else s.Phase.EMAIL)))
             return self._wait(request, s.MailResult(draft.kind, 'smr' if draft.kind == 'vmail' else 'er'))
+        if kind in ('report.command', 'game.command'):
+            return Disposition('done', s.Applied(0))
         if kind == 'chess.command':
             return Disposition('done', s.HelpText('chess', 'Offline chess (simulated)'))
         if kind in ('chat.send', 'chat.tag', 'inquire.heard', 'bbs.input'):
@@ -717,7 +719,7 @@ CONNECTED = (
     ('link.connected', True), ('link.pending', False), ('link.peer', 'N0XYZ'),
     ('link.peer_source', 'host-connected'), ('identity.channel_hz', 14106500),
     ('identity.slot', 12), ('operation.phase', s.Phase.READY_SLOT),
-    ('operation.description', 'link established; no exchange in progress'),
+    ('operation.description', 'linked, idling'),
 )
 HEARD = (
     s.HeardRow(1, 'N0XYZ', 12, 500, -5., 0., False, '', 'B', '', 20, 14106500),
@@ -806,7 +808,7 @@ SCENARIOS = {
         ScenarioStep(0., 'poll', None, (('receive.heard', HEARD), ('receive.host_busy', False)), ()),
         ScenarioStep(0., 'broadcast.select', s.BroadcastSelect(12), (), ()),
         ScenarioStep(0., 'broadcast.send', s.BroadcastSend('hello all'), (), ()),
-        ScenarioStep(1., 'poll', None, (), (s.Notice('Broadcast sent; reception unconfirmed', 'info'),)),
+        ScenarioStep(1., 'poll', None, (), (s.Notice('Broadcast sent', 'info'),)),
     ),
     'failure-close': (
         ScenarioStep(0., 'poll', None, CONNECTED + (('beacon.minutes', 10),

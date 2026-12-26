@@ -17,6 +17,8 @@ pytestmark = pytest.mark.skipif(not (ROOT / 'tools/consolelib/onboarding.py').ex
 def onboarding(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(ROOT / 'tools'))
     from consolelib import onboarding
+    # A station without a mail_dir keeps its outbox in the home folder.
+    monkeypatch.setenv('HOME', str(tmp_path / 'home'))
     monkeypatch.setenv('HFMODEM_DATA_DIR', str(tmp_path / 'data'))
     monkeypatch.setenv('HFMODEM_STATION', str(tmp_path / 'station.toml'))
     return onboarding
@@ -99,7 +101,7 @@ def test_ardop_gateways_by_licence_band_and_distance(onboarding, tmp_path, monke
     assert seen[0][:3] == ['ardop', 'fly', 'W1AAA-40m-7101500-500']
     assert seen[0][seen[0].index('--bw') + 1] == '500'
     menu = capsys.readouterr().out
-    assert menu.index('1. PACTOR-3') < menu.index('2. VARA HF') < menu.index('3. ARDOP')
+    assert menu.index('1. PACTOR:') < menu.index('2. VARA HF') < menu.index('3. ARDOP')
 
 
 def test_password_restored_and_receive_first(onboarding, tmp_path, monkeypatch):
@@ -110,7 +112,7 @@ def test_password_restored_and_receive_first(onboarding, tmp_path, monkeypatch):
     seen = []
     with patch('hfmodem.operator.bootstrap.console', side_effect=lambda words: seen.append(words) or 0):
         assert onboarding.winlink(['pactor', 'W1AAA', '--csv', str(csv), '--execute']) == 0
-    assert '--p3-mail' in seen[0] and '--send' not in seen[0]
+    assert not {'--p1-mail', '--p2-mail', '--p3-mail', '--p4-mail', '--send'} & set(seen[0])
     assert os.environ['WINLINK_PASSWORD'] == 'fixture secret'
 
 
@@ -189,15 +191,38 @@ def test_empty_password_file_refused_before_open(onboarding, tmp_path):
 
 def test_native_text_message_round_trip(onboarding, capsys):
     from hfmodem.winlink.message import Message
-    cfg = station(onboarding)
-    path = onboarding.compose_mail(cfg, 'operator@example.net', 'Radio test', 'Hello from the radio.\nSecond line.')
-    msg = Message.parse(path.read_bytes())
+    station(onboarding)
+    sent = onboarding.compose_mail('operator@example.net', 'Radio test', 'Hello from the radio.\nSecond line.')
+    msg = Message.parse(sent.render())
     assert msg.sender == 'W1TEST' and msg.recipients == ['SMTP:operator@example.net']
     assert msg.body == b'Hello from the radio.\r\nSecond line.'
-    destination = Path(os.environ['HFMODEM_DATA_DIR']) / 'working/vara/mail' / path.name
-    destination.parent.mkdir(parents=True); destination.write_bytes(path.read_bytes())
+    destination = Path(os.environ['HFMODEM_DATA_DIR']) / 'working/vara/mail' / f'{sent.mid}.b2f'
+    destination.parent.mkdir(parents=True); destination.write_bytes(sent.render())
     assert onboarding.winlink(['--inbox']) == 0
     assert 'Hello from the radio.' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('how, answers, kept', [(['--dry-run'], [], 0), ([], ['n'], 1), (['--execute'], [], 0)])
+def test_a_message_is_queued_only_for_a_call_that_starts(onboarding, tmp_path, monkeypatch, how, answers, kept):
+    from consolelib import drafts, mail
+    station(onboarding)
+    csv = tmp_path / 'peers.csv'; csv.write_text(CSV)
+    monkeypatch.setenv('WINLINK_PASSWORD', 'fixture secret')
+    monkeypatch.setattr(onboarding, 'dependencies', lambda *args: None)
+    monkeypatch.setattr(onboarding.sys.stdin, 'isatty', lambda: True)
+    monkeypatch.setattr('builtins.input', lambda prompt: answers.pop(0))
+    seen = []
+
+    def console(words):
+        seen.append((words, len(mail.queued()), Path(words[words.index('--send') + 1]).read_bytes()))
+        return 0
+    monkeypatch.setattr('hfmodem.operator.bootstrap.console', console)
+    assert onboarding.winlink(['pactor', 'W1AAA', '--csv', str(csv), '--to', 'operator@example.net',
+                               '--subject', 'Test', '--body', 'Text', *how]) == 0
+    flown = '--execute' in how
+    assert len(mail.queued()) == flown and len(drafts.listing()) == kept
+    assert len(seen) == bool(how) and all(queued == flown and b'Text' in data for _, queued, data in seen)
+    assert not (tmp_path / 'data' / 'outbox').exists()
 
 
 def test_plain_vara_is_the_2300_service(onboarding):

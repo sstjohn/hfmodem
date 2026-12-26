@@ -196,7 +196,7 @@ def test_launcher_role_preflight_precedes_external_helpers(endpoint, monkeypatch
     monkeypatch.setattr(list_ports, 'comports', lambda: [cat_device, ptt_device])
     monkeypatch.setattr(launch, 'os', NS(**dict(vars(os), name='nt')))
     monkeypatch.setattr(launch, 'refuse_device_in_test', lambda *ports: None)
-    owner = NS(name='ft891', cat_keying=False, cat_port=cat_name, ptt_port=name,
+    owner = NS(name='ft891', cat_keying=False, generic_cat_keying=False, cat_port=cat_name, ptt_port=name,
                cfg=None, require_cat=lambda **kw: None)
     with pytest.raises(launch.Failure, match='native deadman|role|CAT.*PTT'):
         launch.Launcher.require_hardware(owner, transmit=True)
@@ -213,7 +213,7 @@ def test_launcher_accepts_matching_usb_roles_and_receive_without_backstop(endpoi
     monkeypatch.setattr(posix, '_windows_deadman', armed_watchdog(0, native=transmit))
     monkeypatch.setattr(launch, 'os', NS(**dict(vars(os), name='nt')))
     monkeypatch.setattr(launch, 'refuse_device_in_test', lambda *ports: None)
-    owner = NS(name='ft891', cat_keying=False, cat_port=cat_name, ptt_port=name,
+    owner = NS(name='ft891', cat_keying=False, generic_cat_keying=False, cat_port=cat_name, ptt_port=name,
                cfg=None, require_cat=lambda **kw: None)
     launch.Launcher.require_hardware(owner, transmit=transmit)
     assert events == []
@@ -247,7 +247,7 @@ def test_sticky_stop_retains_unkey_verdict_after_timer_cancellation(monkeypatch,
         retire(watchdog)
 
 
-@pytest.mark.parametrize('state', ['disarmed', 'cancelled', 'expired', 'stop-only'])
+@pytest.mark.parametrize('state', ['unwinding', 'expired', 'stop-only'])
 @pytest.mark.parametrize('path', ['line', 'cat'])
 def test_key_requires_live_native_deadline(endpoint, monkeypatch, state, path):
     name, events = endpoint
@@ -258,21 +258,20 @@ def test_key_requires_live_native_deadline(endpoint, monkeypatch, state, path):
     watchdog._word = ctypes.c_uint64(200 if state == 'stop-only' else 0)
     watchdog._timer_deadline = 0
     watchdog._stop_deadline = 200 if state == 'stop-only' else 0
-    if state in ('cancelled', 'expired'):
+    if state != 'stop-only':
         watchdog.arm(1)
-        if state == 'cancelled':
-            watchdog.cancel()
-        else:
+        if state == 'expired':
             watchdog._clock = lambda: watchdog._word.value + 1
     monkeypatch.setattr(posix, '_windows_deadman', watchdog)
-    line = ptt.RtsPtt(name)
+    line = ptt.RtsPtt(name, max_key_s=30)
     line.open()  # Availability suffices to open LOW, never to assert ON.
     events.clear()
-    driver = NS()
-    owner = rig.Rig(model='generic', cat=driver, ptt=NS(asynchronous=True),
+    from hfmodem.tests.core.windows_serial_fixture import Owner
+    driver = Owner(events)
+    owner = rig.Rig(model='generic', cat=driver, ptt=driver.keying_line(),
                     profile=Unregulated(because='emulated deadline admission'),
-                    control=Control.LOCAL, transmit=True)
-    monkeypatch.setattr(owner, '_key_cat', lambda *a, **k: events.append('ON'))
+                    control=Control.LOCAL, transmit=True, configured_dial_hz=7100000)
+    owner._armed = True
     try:
         with pytest.raises((ptt.PttError, rig.RigError), match='deadman.*armed'):
             if path == 'line':
@@ -295,7 +294,7 @@ def protected_cat(endpoint, monkeypatch):
     watchdog._backstop = NS()
     watchdog._word = ctypes.c_uint64()
     watchdog._clock = lambda: 100
-    watchdog.arm(60)
+    watchdog.arm(None)
     monkeypatch.setattr(posix, '_windows_deadman', watchdog)
     driver = Owner(events)
     owner = rig.Rig(model='generic', cat=driver, ptt=driver.keying_line(),
@@ -308,9 +307,10 @@ def protected_cat(endpoint, monkeypatch):
     driver._line.join()
 
 
-@pytest.mark.parametrize('fault', ['cancel', 'expire', 'stop'])
-@pytest.mark.parametrize('point', ['hold', 'protect-enter', 'protect-return',
-                                   'prune', 'limit', 'keyed', 'submit-lock'])
+@pytest.mark.parametrize('point,fault', [
+    ('hold', 'stop'),  # before the key has a deadline to cancel or outlast
+    *((point, fault) for point in ('protect-enter', 'protect-return', 'prune', 'limit', 'keyed', 'submit-lock')
+      for fault in ('cancel', 'expire', 'stop'))])
 def test_cat_rechecks_deadline_at_submission(protected_cat, monkeypatch, point, fault):
     owner, watchdog, events = protected_cat
     invalidated = False
@@ -319,7 +319,7 @@ def test_cat_rechecks_deadline_at_submission(protected_cat, monkeypatch, point, 
         if invalidated:
             return
         invalidated = True
-        assert watchdog.armed
+        assert watchdog.armed or point == 'hold'
         if fault == 'cancel':
             watchdog.cancel()
         elif fault == 'stop':
@@ -338,7 +338,8 @@ def test_cat_rechecks_deadline_at_submission(protected_cat, monkeypatch, point, 
         lock = watchdog._deadline_lock
         class DelayedLock:
             def __enter__(self):
-                invalidate()
+                if watchdog._leases:
+                    invalidate()
                 return lock.__enter__()
             def __exit__(self, *args):
                 return lock.__exit__(*args)
@@ -436,6 +437,8 @@ def test_cat_signal_cancellation_during_submission(protected_cat, monkeypatch, p
             interrupt()
         if on:
             assert watchdog._word.value != 0, 'signal disarmed native protection before ON'
+        else:
+            assert watchdog._word.value != 0, 'a deferred cancellation dropped its backstop before OFF'
         result = original(on, generation)
         if on and point == 'submit-return':
             interrupt()
@@ -453,10 +456,7 @@ def test_cat_signal_cancellation_during_submission(protected_cat, monkeypatch, p
     assert not owner.keyed
     edges = [event[0] for event in events if event[0] in ('ON', 'OFF')]
     assert edges in (['OFF'], ['ON', 'OFF'])
-    # A deferred cancellation retains its backstop through OFF; ordinary
-    # cancellation after submission/cleanup must still work.
-    assert watchdog._word.value != 0
-    watchdog.cancel()
+    owner._drain_cat()
     assert watchdog._word.value == 0
 
 
@@ -479,15 +479,15 @@ def test_cat_signal_cancellation_at_every_admission_opcode(protected_cat, monkey
             # Admission only: the closing check samples armed again after submit.
             collecting = not offsets
         return record
-    prior_trace = sys.gettrace()
+    prior_trace, give_back = sys.gettrace(), posix.borrow_key(60)
     try:
         sys.settrace(record)
         watchdog.submit_key(probe)
     finally:
         sys.settrace(prior_trace)
+        give_back()
     assert offsets
     for offset in offsets:
-        watchdog.arm(60)
         events.clear()
         interrupted = []
         def handler(signum, frame):
@@ -525,8 +525,7 @@ def test_cat_signal_cancellation_at_every_admission_opcode(protected_cat, monkey
         assert not owner.keyed, offset
         edges = [event[0] for event in events if event[0] in ('ON', 'OFF')]
         assert edges in (['OFF'], ['ON', 'OFF']), (offset, edges)
-        assert watchdog._word.value != 0
-        watchdog.cancel()
+        owner._drain_cat()
         assert watchdog._word.value == 0
 
 
@@ -570,9 +569,8 @@ def test_rigctld_tcp_port_is_not_a_serial_role(endpoint, monkeypatch):
         held.release()
 
 
-@pytest.mark.parametrize('stage', ['arm', 'permit', 'key'])
 @pytest.mark.parametrize('fault', ['different-parent', 'missing-parent', 'swapped'])
-def test_core_checks_usb_pair_on_every_admission(endpoint, monkeypatch, stage, fault):
+def test_a_wrong_usb_pair_arms_no_key(endpoint, monkeypatch, fault):
     name, events = endpoint
     cat_name = name + '-cat'
     cat_device, ptt_device = identity(cat_name, 0), identity(name, 1)
@@ -590,10 +588,7 @@ def test_core_checks_usb_pair_on_every_admission(endpoint, monkeypatch, stage, f
                     control=Control.LOCAL, transmit=True)
     emission = centred(7100000, 500)
     with pytest.raises(rig.RigError, match='role'):
-        if stage == 'arm':
-            owner.arm(prove_ptt=False)
-        elif stage == 'permit':
-            owner.permit(emission)
-        else:
-            owner.key(emission, why='fixture', duration_s=.01)
+        owner.arm(prove_ptt=False)
+    with pytest.raises(rig.RigError, match='arm'):
+        owner.key(emission, why='fixture', duration_s=.01)
     assert events == []

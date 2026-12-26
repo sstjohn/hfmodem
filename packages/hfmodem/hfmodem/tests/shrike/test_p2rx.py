@@ -12,7 +12,6 @@ Two kinds of check, kept distinct on purpose:
     until a full P2 session capture exists that an independent decoder will
     acquire.
 """
-import json
 import os
 from pathlib import Path
 
@@ -20,10 +19,11 @@ import numpy as np
 import pytest
 
 
-from hfmodem.shrike import p2rx, spec
+from hfmodem.shrike import p2rx, pactor2, spec
 from hfmodem.tests import evidence
 
 ARCHIVE = evidence.WORKING / "pactor"
+FIXTURES = Path(__file__).parent / "fixtures"
 FS = 48000
 PASS = 0
 FAILURES: list[str] = []
@@ -118,63 +118,46 @@ def test_real_audio():
     check("real FEC both carriers DQPSK", orders.count("DQPSK") == 2, str(orders))
 
 
-REFERENCE_SOFTS = Path(__file__).parent / "fixtures/sigidwiki/p2-fec/softs.json"
-"""Reference channel-order softs for one frame on this recording.
+@pytest.mark.parametrize("name", ["w6ids-20261208T173858-p2-turn",
+                                  "kc0tps-20261208T213001-p2-idle-sl1",
+                                  "w6ids-20261208T211803-p2-sl2-ybrid"])
+def test_carrier_order_on_recorded_packets(name):
+    """The channel's even symbols come off the carrier the marker says they do.
 
-144 int8 values at level 0: 72 symbols on each of two carriers, interleaved
-one symbol at a time. See pactor2.md section 5.12 for the comparison."""
-
-
-def test_matches_an_independent_front_end():
-    """Our demodulator against an independent one, on the same real audio.
-
-    The statistic is rotation-invariant -- |sum d*s| over a 72-symbol window,
-    which is the correlation of Re(d e^{i theta}) with the reference softs
-    maximised over an unknown constellation rotation -- so it assumes no polarity
-    or labelling convention. Every symbol start in the recording is offered on
-    both carriers, and the null is the same search against shuffles of the same
-    soft vector, measured here rather than taken on trust.
-
-    It also pins the carrier assignment: the reference decoder's EVEN channel
-    positions come off the UPPER carrier. pactor2.md section 5.12."""
-    fec = str(ARCHIVE / "captures/PACTOR-II_FEC.wav")
-    if not os.path.exists(fec):
-        print(f"  skip front-end comparison ({fec} absent)")
-        return
-    if not REFERENCE_SOFTS.exists():
-        pytest.skip(f"{REFERENCE_SOFTS} is absent")
-    audio, fs = p2rx._read_wav_mono(fec)
-    f_lo, f_hi = p2rx.measure_carriers(audio, fs)
+    A CRC-valid packet says what every symbol on each carrier was, so the
+    demodulator is held to the packet rather than to itself. The statistic is
+    |sum d*conj(s)| over the packet's symbols at every start in the recording,
+    which no constellation rotation moves; the null is the same search against
+    shuffles of the same symbols. pactor2.md section 5.12."""
+    audio, fs = p2rx._read_wav_mono(str(FIXTURES / f"{name}.wav"))
+    _, path, field, _, swapped = p2rx.decode_expected_burst(
+        audio.astype(np.float32), fs, include_arrangement=True)
     streams = {}
-    for name, f0 in (("lo", f_lo), ("hi", f_hi)):
+    for tone, f0 in zip(("lower", "upper"), p2rx.measure_carriers(audio, fs)):
         period, phase = p2rx.measure_symbol_period(audio, fs, f0)
-        sym = p2rx.symbol_stream(audio, fs, f0, period, phase)
-        d = sym[1:] * np.conj(sym[:-1])
-        streams[name] = (d / (np.abs(d) + 1e-30), period, phase)
+        symbols = p2rx.symbol_stream(audio, fs, f0, period, phase)
+        steps = symbols[1:] * np.conj(symbols[:-1])
+        streams[tone] = steps / (np.abs(steps) + 1e-30), period, phase
 
-    softs = np.array(json.loads(REFERENCE_SOFTS.read_text()), float)
-    rng = np.random.default_rng(512)
-
-    def scan(d, s):
-        c = np.abs(np.correlate(d, s, "valid")) / (np.sqrt(s.size) * np.linalg.norm(s))
+    def scan(steps, sent):
+        c = np.abs(np.correlate(steps, sent, "valid")) / sent.size
         return float(c.max()), int(np.argmax(c))
 
-    when = {}
-    for lane, want in (("even", "hi"), ("odd", "lo")):
-        s = softs[0 if lane == "even" else 1::2]
-        best = {n: scan(d, s) for n, (d, _, _) in streams.items()}
-        other = "lo" if want == "hi" else "hi"
-        null = max(scan(streams[n][0], rng.permutation(s))[0]
-                   for n in streams for _ in range(20))
-        d, period, phase = streams[want]
-        when[lane] = (phase + best[want][1] * period) / fs
-        check(f"{lane} channel positions correlate with the {want} carrier",
-              best[want][0] > null > best[other][0],
-              f"{want} {best[want][0]:.3f}, {other} {best[other][0]:.3f}, "
-              f"null {null:.3f}")
-    check("both lanes land on the same frame",
-          abs(when["even"] - when["odd"]) * spec.SYMBOL_RATE_BD < 1.0,
-          f"{when['even']:.4f}s vs {when['odd']:.4f}s")
+    rng = np.random.default_rng(512)
+    bits = path.bits_per_cell
+    cells = [pactor2.cell_steps(bits)[pactor2._cell_values(lane, bits)]
+             for lane in pactor2._data_lanes(field, path)]
+    when = []
+    for rank, steps in enumerate(cells):
+        sent = np.exp(1j * steps)
+        tone, other = ("lower", "upper") if swapped == (rank == 0) else ("upper", "lower")
+        best = {t: scan(streams[t][0], sent) for t in streams}
+        null = max(scan(streams[t][0], rng.permutation(sent))[0]
+                   for t in streams for _ in range(20))
+        assert best[tone][0] > .85 > .6 > max(null, best[other][0]), (rank, best, null)
+        _, period, phase = streams[tone]
+        when.append((phase + best[tone][1] * period) / fs)
+    assert abs(when[0] - when[1]) * spec.SYMBOL_RATE_BD < 1.0
 
 
 def test_frame_markers_on_real_audio():

@@ -25,7 +25,6 @@ def stage4(monkeypatch, tmp_path, tools):
     monkeypatch.setenv('TMPDIR', str(tmp_path))
     monkeypatch.setattr(wav, 'SEGMENT_SAMPLES', 48000)
     monkeypatch.setattr(wav, '_flac', lambda *a: (_ for _ in ()).throw(OSError('encoder unavailable')))
-    monkeypatch.setattr(wav, 'store_later', lambda *a, **k: None)
     monkeypatch.setattr(wav, 'store_detached', lambda *a, **k: None)
     monkeypatch.setitem(sys.modules, 'sounddevice', NS(
         rec=forbidden, wait=forbidden, stop=forbidden, InputStream=forbidden,

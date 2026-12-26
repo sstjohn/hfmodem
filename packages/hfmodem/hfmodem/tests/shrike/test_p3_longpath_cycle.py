@@ -11,7 +11,8 @@ from hfmodem.tests.shrike.onair_support import _Session
 FS = onair.FS
 
 
-@pytest.mark.parametrize('variant, late_ms', [('normal', 140), ('longpath', 180)])
+@pytest.mark.parametrize('variant, late_ms', [('normal', 140), ('longpath', 180),
+                                              ('longpath', 290)])
 def test_the_answer_to_our_first_changeover_is_read_where_it_arrives(variant, late_ms):
     s = _Session(role=arq.IRS)
     a = s.host.arq
@@ -46,6 +47,8 @@ def test_the_long_answer_is_two_of_the_links_own_slots_after_the_short(variant, 
     g = onair._MasterGrid(0, short, 8880, packet_n=46080, cs_n=5760, d_max_n=6240)
     assert (onair._p3_cycle_n(s.host), onair._p3_cycle_n(s.host, long=True)) == (short, long)
     assert g._comb_reply_n(True) - g._comb_reply_n(False) == 2 * short
+    replies = [onair._P2KeyedReply(1, 0, 0, cycle, False).nominal for cycle in (short, long)]
+    assert replies[1] - replies[0] == 2 * short
 
 
 @pytest.mark.parametrize('ticks', [1, 3])

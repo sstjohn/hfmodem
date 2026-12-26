@@ -19,7 +19,7 @@ from hfmodem.shrike.p4observation import Kind, Observation, Registered, Register
 from hfmodem.shrike.p4receiver import Emission, Role
 from hfmodem.shrike.p4turn import P4Turn, State
 from hfmodem.shrike.ptc import PtcHost, SimPeer
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike.test_p4_bare_y27_0929 import k0003
 from hfmodem.tests.shrike.test_p4_body_t27_1215 import decode
@@ -31,7 +31,6 @@ from hfmodem.winlink import B2FSession, MailClient
 from hfmodem.winlink.session import _DONE
 
 RECORD = 'onair-20261216T145638861942Z-3b2dd9a0-5ab0-4fb7-9496-4cdf30a0414f'
-SCRATCH = FLIGHT_RECORDS / 'flights-1456'
 BODY, LONG, REQUEST = 7105602, 7285602, 7449920
 
 
@@ -57,8 +56,6 @@ def lane_tape(capture, metadata):
 @cache
 def recording():
     capture = OPERATOR_DATA / 'captures' / RECORD
-    if not capture.exists():
-        capture = SCRATCH / RECORD
     probe = json.loads(require_input(capture / 'p4-probe.json').read_text())
     with patch.object(arms, '_lane_tape', lane_tape):
         return probe, arms.tape(capture), arms.tape(capture, 'submitted-tx.json')
@@ -112,9 +109,13 @@ def request(turn, *, head=False):
         assert word.word == 'Y27'
         turn.observe(RegisteredObservation(word, Registered.CONFIRMED, responds_to=LONG),
                      now=row['received_at_sample'] - 5)
-        assert turn.outbox.arq.tx_acked_bytes == 3 and turn._blocked_redue
+        # K4MSU-80 12-24 05:56Z closes with this same Y27.
+        assert turn.outbox.arq.tx_acked_bytes == 0 and turn._blocked_redue
+        assert turn.outbox.held == b'FQ\r' and not turn.outbox.inflight
+        assert not turn.outbox.arq._outbuf
     turn.observe(RegisteredObservation(obs, Registered.ENRICHED, responds_to=LONG),
                  now=row['received_at_sample'])
+    assert turn.outbox.arq.tx_acked_bytes == 3 and not turn.outbox.held
     return obs.stream_sample + n(.925)
 
 

@@ -358,6 +358,18 @@ def test_quit_during_stuck_bye_never_queues_second_farewell_and_waits_for_unkey(
     assert not desk.host.client.ptt and desk.session.steps is None
 
 
+@pytest.mark.parametrize('again', ['/bye', '/stop'])
+def test_a_second_goodbye_drops_the_link_at_once(again):
+    desk = stuck_desk(**{'DISCONNECT': ['OK'], 'ABORT': ['OK', 'PTT OFF']})
+    desk.session.command('/bye')
+    desk.tick()
+    start = desk.host.now
+    assert desk.session.command(again) and desk.said[-1] == 'dropping the link now'
+    desk.drive()
+    assert desk.sent.count('ABORT') == 1 and desk.host.now - start < 1
+    assert not desk.host.client.connected and desk.texts.count('8 73<DISC>') == 1
+
+
 def test_bye_cannot_restart_beacon_or_answer_qsy_while_closing():
     desk = stuck_desk(**{'DISCONNECT': ['OK'], 'ABORT': ['OK', 'PTT OFF']})
     desk.session.set_beacon(15)
@@ -618,6 +630,26 @@ def test_quit_waits_out_a_burst_still_keyed_at_close():
     burst_ending_at(desk, .9)
     desk.session.quit()
     assert desk.session.line_state() is False
+
+
+def test_quit_waits_out_an_id_longer_than_the_settle_bound():
+    desk = Desk(**{'ABORT': ['OK', 'PTT OFF']})
+    start = desk.host.now
+    burst_ending_at(desk, v.UNKEY_SETTLE_S + 2)
+    desk.session.key_left = lambda: start + v.UNKEY_SETTLE_S + 4 - desk.host.now
+    desk.session.quit()
+    assert desk.session.line_state() is False
+
+
+@pytest.mark.parametrize('lasts', [1, 7])
+def test_quit_reports_a_line_still_high_past_its_transmission_s_end(lasts):
+    desk = Desk(**{'ABORT': ['OK', 'PTT OFF']})
+    start = desk.host.now
+    desk.session.line_state = lambda: True
+    desk.session.key_left = lambda: start + lasts - desk.host.now
+    with pytest.raises(v.HostError, match='keying line remains HIGH after close; stopping runtime'):
+        desk.session.quit()
+    assert desk.host.now - start < lasts + v.UNKEY_MARGIN_S + .5
 
 
 def test_quit_still_stops_on_a_line_high_past_the_settle_bound():

@@ -61,6 +61,8 @@ def validate_ale(p: "ProtocolConfig", ctx: str, provided: frozenset[str] = froze
         raise ConfigError(f"{ctx}: sound_s must be zero or at least 60 seconds")
     if not math.isfinite(p.activity_s) or p.activity_s < 0:
         raise ConfigError(f"{ctx}: activity_s must be finite and nonnegative")
+    if not isinstance(p.sound_invites, bool):
+        raise ConfigError(f"{ctx}: sound_invites must be true or false")
     if p.conventions == "hflink" and (p.sound_s != 0 or p.activity_s != 30 or
                                      provided & {"sound_s", "activity_s"}):
         raise ConfigError(f"{ctx}: hflink sets sound_s and activity_s; remove those overrides")

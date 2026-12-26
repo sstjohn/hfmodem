@@ -106,9 +106,11 @@ def test_irs_keys_every_cs_inside_its_cycle_and_reads_the_greeting(tmp_path, mon
     keyed, rx, log = run_irs(tmp_path, monkeypatch)
     assert len(keyed) >= len(PAYLOADS), log
     greeting_acks = keyed[1:1+len(PAYLOADS)]
+    # The break-in is the first clean packet. The peer stays at 100 Bd.
+    words = [pactor1.CS_ACK_B, pactor1.CS_SPEED, pactor1.CS_ACK_B, pactor1.CS_ACK_A]
     assert [(at, cs, sense) for _, at, cs, sense in greeting_acks] == [
         ((BREAKIN+1+i)*SLOT_N+PACKET_N+round(.100*FS)+PACKET_N+round(.070*FS),
-         pactor1.CS_ACK_B if i % 2 == 0 else pactor1.CS_ACK_A, i % 2)
+         words[i], i % 2)
         for i in range(len(PAYLOADS))]
     # The event, not the token: BEHIND THE GRID names SLOT_GONE in its prose.
     assert not re.search(rf'SLOT \d+ {onair.SLOT_GONE}', log), log

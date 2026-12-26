@@ -18,11 +18,17 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 
+from hfmodem.core import quiet
+from hfmodem.core.config import add_recognition
+from hfmodem.contact.chat_channels import MODES
 from hfmodem.contact.vchat import (AWAY_LINK_S, BANDWIDTHS, BEACON_MIN, CALLING_HZ, CLEAR_S,
                                    CQ_FRAMES, CQ_PERIOD_S, DEFAULT_BW, SLOT_WAIT_S,
                                    SNIFF_S, emit_tag)
+from hfmodem.station import pskreporter
 from . import arm, operator, rtty, station
 
 HOLDS = SimpleNamespace(name='vara', lock=operator.mode_root('vara-chat') / 'arm.lock',
@@ -30,6 +36,9 @@ HOLDS = SimpleNamespace(name='vara', lock=operator.mode_root('vara-chat') / 'arm
 PROFILE = ('name', 'qth', 'loc', 'services')
 #: The VARA chat calling bands and the PACTOR chat ones.
 BANDS = tuple(sorted({*CALLING_HZ, 160, 60, 6}))
+BW_HELP = (f'VARA call, CQ and beacon width. Defaults to {DEFAULT_BW} Hz in VARA chat or the widest call '
+           'that fits a slot in multimode chat. Answers 500, 2300 and 2750 Hz callers where the band rules '
+           'allow. /answer uses the width advertised in the CQ.')
 
 
 PACTOR = """Chat with PACTOR chat stations.
@@ -48,12 +57,12 @@ A literal \\n in --name or --qth is sent as a line break.
 """
 
 
-ANY = """Chat in VARA, PACTOR and ARDOP at once, on one frequency at a time.
+ANY = """Chat in every mode this station answers, on one frequency at a time.
 
-All three modes listen together, and incoming calls in any of them are answered
+All the modes listen together, and incoming calls in any of them are answered
 until you type /auto off. The session starts on the VARA calling frequency of
 --band; --channel starts it elsewhere: vchat20 is VARA's on 20 m, pchat20
-PACTOR's. /channel ID and /band N [vara|pactor] move it.
+PACTOR's. /channel ID and /band N [vara|pactor|js8] move it.
 
 One list holds everyone heard. /answer N answers in the mode that station used,
 moving to its channel first; /call CALL uses the mode CALL was last heard in.
@@ -66,14 +75,16 @@ def parser(protocol='vara'):
     p = argparse.ArgumentParser(prog=f'console {protocol} chat' if protocol else 'console chat',
                                 description=PACTOR if protocol == 'pactor' else ANY if protocol is None else __doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    from hfmodem.core.rfgain import add_choice
+    add_choice(p)
     if protocol is not None:
         p.add_argument('--ui', choices=('auto', 'textual', 'line'), default='auto',
                        help='chat interface (default: sense a rich terminal)')
     else:
         p.add_argument('--mail', action='store_true', help='also answer P2P mail on this listener')
-        p.add_argument('--mail-ssid', help='mail called callsign; overrides [listener] mail_ssid')
+        p.add_argument('--radiopost', action='store_true', help='also answer RadioPost callers on this listener')
         p.add_argument('--bbs-answer', action='store_true',
-                       help='answer every caller, VARA, PACTOR or ARDOP, into the BBS (/bbs answer off stops it)')
+                       help='answer every caller, in any mode, into the BBS (/bbs answer off stops it)')
         p.add_argument('--advertise', metavar='"BANDS [MODES] every N [dwell S]"',
                        help='from the home --dial, make advertising trips to those bands\' calling frequencies '
                             '(/advertise)')
@@ -82,6 +93,8 @@ def parser(protocol='vara'):
     p.add_argument('--no-answer', action='store_true',
                    help='start with auto-answer off; /auto on turns it on'
                         + ('; with --mail, calls to the mail callsign are still answered' if protocol is None else ''))
+    p.add_argument('--quiet', action='store_true',
+                   help='receive only: nothing is transmitted, whatever is typed or received, until the session ends')
     p.add_argument('--channels', type=Path, help='saved channel JSON file')
     p.add_argument('--channel', help='channel to start on' if protocol is None else 'saved channel to activate')
     if protocol is not None:
@@ -91,21 +104,19 @@ def parser(protocol='vara'):
                         'the band whose calling frequency to monitor (default 20)')
     p.add_argument('--dial', type=int, metavar='HZ', help='start on this USB dial')
     p.add_argument('--bw', type=int, choices=BANDWIDTHS, default=DEFAULT_BW if protocol else None,
-                   help=f'VARA bandwidth override (default: channel cap in multimode chat, else {DEFAULT_BW}); '
-                        '/answer uses the bandwidth the CQ advertised')
+                   help=BW_HELP)
     helps = dict(loc='sent as <LOC:...> in the opening and in the beacon '
                      '(default [station] grid; not sent when there is none)',
                  services='sent as <S:...> in the opening report')
     for field in PROFILE:
         p.add_argument('--' + field, help=helps.get(field, f'sent as <{field.upper()}:...> in the opening'))
-    if protocol is not None:
-        p.add_argument('--bbs-directory', help='serve this directory and advertise BBS; overrides station.toml')
-        p.add_argument('--no-bbs', action='store_true', help='disable the configured BBS export')
+    p.add_argument('--bbs-directory', help='serve this directory and advertise BBS; overrides station.toml')
+    p.add_argument('--no-bbs', action='store_true', help='disable the configured BBS export')
     p.add_argument('--bbs-config', help='shared BBS config; overrides station.toml [bbs] config')
     p.add_argument('--no-bbs-service', action='store_true', help='disable interactive BBS service')
-    p.add_argument('--pskreporter', action='store_true',
-                   help='opt in to public PSKReporter CQ/beacon reports (default off)' if protocol else
-                        'opt in to public PSKReporter CQ/beacon reports and to asking it who hears us (default off)')
+    pskreporter.add_choice(p)
+    if protocol is None:
+        add_recognition(p)
     p.add_argument('--idcall', help='CW call for the closing ID (default IDCALL, [station] idcall, then MYCALL)')
     p.add_argument('--kiwi', nargs='?', const='', metavar='HOST',
                    help='place a KiwiSDR witness, preferring HOST when one is named')
@@ -117,11 +128,25 @@ def parser(protocol='vara'):
     return p
 
 
-def plan(args, now):
+def recognition_words(args):
+    return [f'--{"" if value else "no-"}{name}' for name in ('recognize', 'upgrade')
+            if (value := getattr(args, name, None)) is not None]
+
+
+def plan(args, now, talk=None):
+    """`talk` is a station to call, the `Way`s to reach it, and whether to probe for it."""
+    from hfmodem.contact.chat_channels import spoken_modes
     from hfmodem.core import config
     from hfmodem.bbs.config import configured_path
 
     agnostic = getattr(args, 'agnostic', False)
+    hush = getattr(args, 'quiet', False)
+    if hush:
+        if sends := quiet_conflicts(args, talk=talk):
+            raise ValueError(f'--quiet transmits nothing, and {" and ".join(sends)} would; leave one of them out')
+        if getattr(args, 'kiwi', None) is not None:
+            raise ValueError('--quiet makes no witness recording; leave out --kiwi')
+        args.no_bbs = args.no_bbs_service = True
     selected_channel = start_channel(args) if agnostic else saved_channel(args)
     station_path = os.environ.get(config.STATION_ENV)
     if not station_path and (station.ROOT / 'station.toml').is_file():
@@ -145,7 +170,8 @@ def plan(args, now):
             finally:
                 check.close()
     selection = station.resolve_selection()
-    station.warn_receive_only(selection)
+    if not hush:
+        station.warn_receive_only(selection)
     from hfmodem.core.recording import resolve_recording
     selected = resolve_recording(getattr(args, 'recording', None), config=selection._STATION_CONFIG,
         record=getattr(args, 'record', None), no_record=getattr(args, 'no_record', False), environ=dict(os.environ))
@@ -164,13 +190,18 @@ def plan(args, now):
         raise ValueError('heard-events must name an existing monitor JSONL file')
     if not agnostic and args.bw != DEFAULT_BW and not pactor:
         print(f'warning: VARA chat keeps its calling frequencies and slots at {DEFAULT_BW} Hz; '
-              f'this session monitors and calls at {args.bw} Hz')
-    command = station.launcher_command(verb) + [str(dial), '--band', str(args.band),
+              f'this session calls at {args.bw} Hz')
+    head = quiet_command(verb, selection) if hush else station.launcher_command(verb) + [str(dial)]
+    command = [*head, '--band', str(args.band),
                *([] if pactor or args.bw is None else ['--bw', str(args.bw)]), '--session', str(directory)]
-    if agnostic and (getattr(args, 'mail', False) or getattr(args, 'mail_ssid', None)):
+    if agnostic and getattr(args, 'mail', False):
         command += ['--mail']
-        if args.mail_ssid:
-            command += ['--mail-ssid', args.mail_ssid]
+    if agnostic and getattr(args, 'radiopost', False):
+        command += ['--radiopost']
+    if talk is not None:
+        command += ['--talk', talk[0], *['--find'] * talk[2], *(word for way in talk[1] for word in ('--way', way.word()))]
+    if getattr(args, 'call', None):
+        command += ['--call', args.call]
     if selected_channel is not None:
         command += [*(['--channels', str(args.channels)] if args.channels else []),
                     '--channel', selected_channel.id]
@@ -200,11 +231,15 @@ def plan(args, now):
         command += ['--advertise', args.advertise]
         if args.advertise_text:
             command += ['--advertise-text', args.advertise_text]
-    if getattr(args, 'pskreporter', False):
-        command += ['--pskreporter']
+    if (choice := getattr(args, 'pskreporter', None)) is not None:
+        command += ['--pskreporter' if choice else '--no-pskreporter']
+    command += recognition_words(args)
+    if getattr(args, 'rf_gain', None) is not None:
+        command.append('--rf-gain' if args.rf_gain else '--no-rf-gain')
+    reports = pskreporter.wanted(selection._STATION_CONFIG, choice)
     if args.idcall is not None:
         command += ['--idcall', args.idcall]
-    env = dict(CAT_PORT=selection.CAT_PORT, PTT_PORT=selection.PTT_PORT,
+    env = dict(CAT_PORT=selection.CAT_PORT, **({} if hush else dict(PTT_PORT=selection.PTT_PORT)),
                HFMODEM_STATION=os.environ.get(config.STATION_ENV)
                               or str(station.ROOT / 'station.toml'))
     env['HFMODEM_RECORDING'] = selected.policy
@@ -217,7 +252,8 @@ def plan(args, now):
             command += ['--' + field, value]
     if selection.RIG_NAME != 'ft891':
         env['HFMODEM_RIG'] = selection.RIG_NAME
-    answers = ('incoming calls are answered until /auto off' if not getattr(args, 'no_answer', False) else
+    answers = ('quiet: receive only; nothing is transmitted' if hush else
+               'incoming calls are answered until /auto off' if not getattr(args, 'no_answer', False) else
                'incoming calls go unanswered until /auto on, except calls to the mail callsign'
                if getattr(args, 'mail', False) else 'incoming calls go unanswered until /auto on')
     if agnostic:
@@ -225,18 +261,18 @@ def plan(args, now):
         return dict(arm=f'chat-{stamp}', directory=str(directory), mode='chat', call='',
                     band_m=selected_channel.band, dial_hz=dial, bandwidth_hz=args.bw, locator=args.loc,
                     protocol=selected_channel.protocol, profile=selected_channel.profile,
-                    channel=selected_channel.id, protocols=['vara', 'pactor', 'ardop'],
-                    pskreporter=bool(getattr(args, 'pskreporter', False)),
+                    channel=selected_channel.id, protocols=list(MODES),
+                    pskreporter=reports,
                     rig=selection.RIG_NAME, rig_mode=cfg.rig.mode if cfg else 'PKTUSB',
                     power_w=cfg.rig.power_w if cfg else None,
                     power_clamp_w=cfg.rig.power_clamp_w if cfg else None,
-                    flow=['the rig is claimed once; VARA, PACTOR and ARDOP run in-process on one listener, '
-                          'all three receiving on one channel',
+                    flow=[f'the rig is claimed once; {spoken_modes()} run in-process on one listener, '
+                          'all of them receiving on one channel',
                           f'starts on {selected_channel.id}; /channel ID and /band N [vara|pactor] move, '
                           'read back before anything keys',
                           'one heard list: /answer N moves to where N was heard; /call CALL uses the mode CALL '
-                          'was last heard in, else the default; /call CALL [vara|pactor|ardop]',
-                          '/beacon hop [auto] BANDS [vara|pactor|ardop] [every MINUTES]: VARA chat then PACTOR chat '
+                          'was last heard in, else the default; /call CALL [MODE]',
+                          '/beacon hop [auto] BANDS [vara|pactor|ardop|aether] [every MINUTES]: VARA chat then PACTOR chat '
                           'within each band, plus ARDOP wherever its FEC form fits; ardop alone visits both; '
                           'beacons on arrival once clear; '
                           'default 15 min, 5 at the lowest',
@@ -259,7 +295,7 @@ def plan(args, now):
         return dict(arm=f'{verb}-{stamp}', directory=str(directory), mode='chat', call='',
                     band_m=args.band, dial_hz=dial, locator=args.loc, protocol='pactor',
                     profile=selected_channel.profile, channel=selected_channel.id,
-                    pskreporter=bool(getattr(args, 'pskreporter', False)),
+                    pskreporter=reports,
                     rig=selection.RIG_NAME, rig_mode=cfg.rig.mode if cfg else 'PKTUSB',
                     power_w=cfg.rig.power_w if cfg else None,
                     power_clamp_w=cfg.rig.power_clamp_w if cfg else None,
@@ -280,7 +316,7 @@ def plan(args, now):
     return dict(arm=f'vara-chat-{stamp}', directory=str(directory), mode='chat', call='',
                 band_m=args.band, dial_hz=dial, bandwidth_hz=args.bw, locator=args.loc,
                 protocol='vara', profile='vchat', channel=selected_channel.id if selected_channel else None,
-                pskreporter=bool(getattr(args, 'pskreporter', False)),
+                pskreporter=reports,
                 flow=['monitor the calling frequency; list heard CQs as they come',
                       "/answer N: QSY to that CQ's slot at its bandwidth and connect",
                       f'/cq [SLOT]: sniff the slot for {SNIFF_S} s, send {CQ_FRAMES} CQFRAMEs '
@@ -309,6 +345,32 @@ def plan(args, now):
                 adjustments=dict(kiwi=args.kiwi, witness_seconds=rtty.SESSION_S, retune=True),
                 console_argv=getattr(args, 'console_argv', None), git=arm.git_head(),
                 env=env, command=command, recording=dict(policy=selected.policy, source=selected.source))
+
+
+def pactor_distances(home, talk=None):
+    """Read the local roster once, before chat starts taking calls."""
+    from hfmodem.core.locator import grid_miles
+    from . import roster
+
+    miles = {}
+    try:
+        listing = operator.read_roster(operator.mode_root('pactor') / 'peers.json')
+        for peer in listing['peers']:
+            distance = grid_miles(home, peer.get('grid'))
+            if distance == float('inf'):
+                distance = roster.distance_km(peer) / 1.609344
+            if distance < float('inf'):
+                for call in (peer['call'], peer.get('bbs')):
+                    if call:
+                        miles[call.upper()] = distance
+        if talk and talk not in miles:
+            # The directory also knows stations heard since the last roster refresh.
+            from . import directory
+            miles[talk] = next((one['miles'] for one in directory.known(talk)
+                                if one['miles'] < float('inf')), float('inf'))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return miles
 
 
 def pchat_channel(band):
@@ -409,31 +471,76 @@ def in_band(dial, band):
     return dial
 
 
+#: What `--quiet` cannot be given with, by argument name.
+SENDING = {'mail': '--mail', 'radiopost': '--radiopost', 'bbs_answer': '--bbs-answer', 'advertise': '--advertise',
+           'advertise_text': '--advertise-text', 'bbs_directory': '--bbs-directory', 'call': '--call', 'talk': '--talk'}
+
+
+def quiet_conflicts(args, talk=None):
+    given = [flag for name, flag in SENDING.items() if getattr(args, name, None)]
+    return given if talk is None else [*given, f'a call to {talk[0]}']
+
+
+def quiet_command(verb, selection):
+    """The chat itself, with neither the launcher that keys nor a device to key with."""
+    from .launch import CHATS
+    cfg = selection._STATION_CONFIG
+    if not (mycall := os.environ.get('MYCALL') or cfg and cfg.station.mycall):
+        raise ValueError('set [station] mycall in station.toml, or MYCALL')
+    flags = CHATS[verb][1] if CHATS[verb][0] == 'chat_terminal.py' else ()
+    return [sys.executable, str(station.ROOT / 'tools' / 'chat_terminal.py'), *flags, '--quiet',
+            '--mycall', mycall,
+            '--rx-device', selection.AUDIO_IN]
+
+
+def fly_quiet(plan):
+    """Run the chat in this terminal. It takes the station's receive claim itself."""
+    directory = Path(plan['directory'])
+    directory.mkdir(parents=True)
+    (directory / 'provenance.json').write_text(json.dumps(plan, indent=2) + '\n', encoding='utf-8')
+    print(header(plan), flush=True)
+    process = subprocess.Popen(plan['command'], cwd=station.ROOT, env=dict(os.environ, **plan['env']))
+    while True:
+        try:
+            return process.wait()
+        except KeyboardInterrupt:
+            pass        # the chat has it too, and closes itself
+
+
 def fly(plan):
+    if plan.get('quiet'):
+        return fly_quiet(plan)
     return rtty.fly(plan, holds=HOLDS, header=header)
 
 
 def header(plan):
     """The launch in one line; the rig readings and the command go to arm.log."""
+    if plan.get('quiet'):
+        return (f"quiet: receive only; {plan['channel'] or plan['protocol'] + ' chat'} on "
+                f"{plan['dial_hz'] / 1e3:.3f} kHz, nothing is transmitted")
     power = plan['readings'].get('rfpower')
     locator = f", locator {plan['locator']}" if plan['locator'] else ', no locator set'
     width = 'in PACTOR' if plan['protocol'] == 'pactor' else f"at {plan['bandwidth_hz']} Hz"
     if 'protocols' in plan:
-        return (f"chat on {plan['channel']}: {plan['dial_hz'] / 1e3:.3f} kHz, VARA, PACTOR and ARDOP, "
+        from hfmodem.contact.chat_channels import spoken_modes
+        return (f"chat on {plan['channel']}: {plan['dial_hz'] / 1e3:.3f} kHz, {spoken_modes()}, "
                 + (f'RFPOWER {power}' if power else 'RFPOWER unread') + locator)
     return (f"{plan['protocol']} chat {plan['band_m']} m: calling frequency {plan['dial_hz'] / 1e3:.3f} kHz "
             f"{width}, " + (f'RFPOWER {power}' if power else 'RFPOWER unread')
             + locator)
 
 
-def run(argv, *, protocol='vara'):
-    """`protocol` None is the protocol-agnostic `console chat`."""
+def run(argv, *, protocol='vara', talk=None):
+    """`protocol` None is the protocol-agnostic `console chat`; `talk` is what `plan` takes."""
     args = parser(protocol).parse_args(argv)
     args.console_argv = [*([protocol] if protocol else []), 'chat', *argv]
     args.agnostic = protocol is None
     if protocol == 'pactor' and not args.channel:
         args.channel = f'pchat{args.band}'
-    built = plan(args, datetime.now(timezone.utc))
+    built = plan(args, datetime.now(timezone.utc), talk)
+    if args.quiet:
+        built.update(quiet=True, env=dict(built['env'], **{quiet.ENV: '1'}),
+                     flow=[line for line in built['flow'] if line.startswith('quiet')] or built['flow'])
     if protocol == 'pactor' and built['protocol'] != 'pactor':
         raise ValueError(f'{args.channel} is not a PACTOR channel')
     if args.dry_run:

@@ -126,6 +126,21 @@ def test_ptt_notifications_follow_the_actual_arbiter_key(station):
     assert not events
 
 
+def test_the_arbiter_reports_each_transmission_with_what_the_modem_said_it_was(station):
+    from hfmodem.station.bursts import Bursts
+    station.arbiter.bursts = bursts = Bursts(station.arbiter.audio)
+    link = _Toy(station)
+    about = dict(packet_kind='data', payload_bytes=28)
+    assert link.transmit(np.zeros(4800, np.float32), about=about) is not None
+    (key, begun, keyed), (unkey, ended, sent) = bursts.take()
+    assert (key, unkey) == ('key', 'unkey') and ended >= begun
+    assert keyed == dict(protocol=link.waveform.name, about=about)
+    assert sent['about'] == about and sent['seconds'] >= 0 and not sent['cut']
+    station.rig.transmit = False
+    assert link.transmit(np.zeros(4800, np.float32), about=about) is None
+    assert list(bursts.take()) == []
+
+
 def test_host_notification_failure_cannot_leave_the_station_keyed(station):
     link = _Toy(station)
     def broken(on):

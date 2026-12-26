@@ -14,7 +14,7 @@ from hfmodem.shrike.p4host import source_payload
 from hfmodem.shrike.p4observation import Kind, Observation, Registered, RegisteredObservation
 from hfmodem.shrike.p4receiver import Clock, Emission, Expect, P4Receiver, Role
 from hfmodem.shrike.p4turn import P4Turn, Proposal, State
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as flights
 from hfmodem.tests.shrike.test_p4_body_t27_1215 import decode
@@ -23,7 +23,6 @@ from hfmodem.tests.shrike.test_p4_late_answer_1215 import n, read_word
 from hfmodem.tests.shrike.test_p4_longgrid2_1215 import lane
 from hfmodem.tests.shrike.test_p4turn import FS, machine
 
-COPIED = FLIGHT_RECORDS / 'flights-1217b'
 RECORDS = {
     'k4msu': ('onair-20261217T142718858685Z-07350b5c-087f-4a8d-9771-0142c08bf164',
                1892938, 1937242),
@@ -44,8 +43,7 @@ RECORDS.update({name: row[:3] for name, row in TAKEN.items()})
 
 def capture(name):
     record = RECORDS[name][0]
-    path = OPERATOR_DATA / 'captures' / record
-    return path if path.exists() else COPIED / record
+    return OPERATOR_DATA / 'captures' / record
 
 
 @cache

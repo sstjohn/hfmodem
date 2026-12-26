@@ -17,8 +17,7 @@ transmitted end bounds the search, and the last qualifying edge avoids the
 startup mute. An incomplete or unsupported edge uses the existing fallback.
 
 The TX hold and echo-guard constants are unchanged. Playback still drains before
-the key can be released. This does not remove the radio's own receive mute or
-establish an RF emission length from a local monitor recording.
+the key can be released. The radio's own receive mute remains.
 
 An offline replay of 1449 capture snapshots from 119 September 17/18 recordings
 found 1325 supported AC edges. The cursor moves earlier on 1273 snapshots, by

@@ -19,7 +19,6 @@ from hfmodem.tests.shrike.test_p4turn import machine, word
 from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 
 FS = 48000
-COPIED = annrep.COPIED
 RECORDS = {
     'k4msu': 'onair-20261217T053426461839Z-bfdd8f20-408b-455e-a804-31ab83c9503a',
     'ws8eoc': annrep.RECORD,
@@ -34,8 +33,6 @@ PAYLOADS = {
 @cache
 def replay(name, read_window=.004, read_partial=.003, capture_lag=0.):
     capture = OPERATOR_DATA / 'captures' / RECORDS[name]
-    if not capture.exists():
-        capture = COPIED / RECORDS[name]
     recorded = json.loads(require_input(capture / 'p4-probe.json').read_text())
     plan = recorded['config']['timing_plan']
     options = {k: tuple(v) if isinstance(v, list) else v

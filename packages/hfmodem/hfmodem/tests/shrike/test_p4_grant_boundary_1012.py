@@ -9,7 +9,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 from hfmodem.shrike import onair, p4turn, p4robusttx, p4shorttx
-from hfmodem.shrike.p4receiver import Emission, Expect, Kind, Role, NO_DECODE_REASON
+from hfmodem.shrike.p4receiver import Emission, Expect, Kind, Role
 from hfmodem.tests.shrike.test_p4_link_0927 import FS, Stream, Tx
 
 
@@ -138,14 +138,16 @@ def test_real_two_short_receive_prefix_then_normal_no_output_grant(queued,return
         assert tx.p4_link_host.arq.tx_acked_bytes==0
         # Class B / standing rule (27e2193dd), N5TW 12-16 21:17Z: the grant
         # count no longer closes; our data keeps the turn until the typed
-        # 35 s timeout, short of the stock 16 undecoded cycles (621dd2763).
+        # 35 s timeout, short of the 90 s of undecoded cycles that end a link.
         assert not any(r['turn_last']['state']==p4turn.State.ISS_CLOSE for r in before)
-        assert tx.p4_probe.reason=='session ceiling' and rx.silent_cycles<16
+        assert tx.p4_probe.reason=='session ceiling' and rx.silent_cycles<rx.max_error
         assert m._grant_receive_origin is None
         return
     assert len(grants)==4 and tx.p4_link_host.arq.tx_acked_bytes==0
     assert not m.outbox.inflight and not delivered
-    assert tx.p4_probe.reason==NO_DECODE_REASON and rx.silent_cycles==16
+    # The caller's normal packet followed our words, so MAXError bounds the
+    # silence and the typed 35 s ends the link first.
+    assert tx.p4_probe.reason=='session ceiling' and rx.peer_read and rx.silent_cycles>16
     assert not any(e.kind==Kind.SHORT or e.kind==Kind.BODY and m._emissions[e.stream_sample].status!=0x40 for e in physical)
     if return_tail:
         successful=[s for s in side_reads if tail in s['onsets']]

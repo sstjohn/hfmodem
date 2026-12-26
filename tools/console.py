@@ -2,7 +2,8 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """usage: hfmodem console COMMAND [options]   (tools/console in a source checkout)
 
-COMMAND --help lists every option. MODE is pactor, vara, ardop or rpr.
+COMMAND --help lists every option.
+MODE is pactor, vara, ardop, rpr, mercury or data2g.
 With --dry-run a command prints its plan and sends nothing; put --execute in its
 place to send. Chat takes --dry-run too, and sends without --execute.
 
@@ -18,7 +19,8 @@ Listen
                            listen through a remote KiwiSDR receiver
   monitor --wav FILE       decode a recording
   monitor --arm NAME       decode the recording of one of our own calls
-  MODE monitor             decode one mode only
+  pactor|vara|ardop|rpr monitor
+                           decode one mode only; monitor pactor is the same
   monitor --list-modes     the other modes: rtty, cw, ale, navtex, wwv and more
   pactor collect --preview
                            rank the busiest PACTOR channels
@@ -26,10 +28,18 @@ Listen
                            listen to them in turn and record; never sends
 
 Chat
-  chat --band 40           VARA, PACTOR and ARDOP chat in one; answers callers
+  talk                     list the stations around, newest first
+  talk CALL                talk with a station; mode and frequency are found
+                           for you, and --find looks for a better path
+  bbs                      list the BBSes worth trying now
+  bbs CALL --dry-run       call one and use it from here
+  chat --band 40           chat in every mode at once; answers callers
   vara chat --band 20      VARA chat alone
   pactor chat --band 40    PACTOR chat alone
   rtty qso --freq 14080    type RTTY; nothing is sent until you key
+  ft8 qso --band 40        FT8 contacts by typing; you pick whom to work
+  ft8|wspr send --band 40 --dry-run
+                           send one call in its time slot; --times N for more
   voice fly --dial 14.285 --cq --dry-run
                            speech or CW contact; Enter sends each over
   voice test               the same through speakers and microphone, no radio
@@ -42,9 +52,13 @@ Chat
                            automatic ALE station: scan, calls and text
   selcall station --freq 7102 --no-sound --dry-run
                            selective calls and text pages on one channel
+  sitor-a station --address 12345 --freq 14080 --dry-run
+                           radiotelex contacts, calling and answering
+  games                    games in the saved chats; --text shows each contact
 
 Send and receive mail
   wl mail new              write a message and queue it
+  wl mail drafts           show the drafts saved on the station page
   wl mail list             show the queue
   wl mail inbox            show received mail; --pending shows what waits
   wl mail read MID         read a message; --save DIR keeps its attachments
@@ -52,28 +66,52 @@ Send and receive mail
                            answer or pass on a message
   wl mail listen --band 40
                            answer stations that call with mail, beside chat
+  wl mail held status|list|refused
+                           mail held here for other stations
+  wl mail held headers|pause|release|delete MID
+                           look at a held message, or say what becomes of it
   MODE fly CALL --band 40 --sense --dry-run
-                           call one gateway; vara also needs --bw 2300
+                           call one gateway; vara also needs --bw 2300,
+                           pactor is PACTOR-3 unless you add --p4-mail
   MODE fly CALL --sense --send outbox --dry-run
                            the same, and send the queue
   MODE campaign --band 80 --cycles 3 --sense --dry-run
                            call each gateway on a band until it answers
   campaign --band 80 --sense --dry-run --with pactor --with vara --bw 2300
                            one campaign in several modes
+  plan new --goal both --band 80 40
+                           rank whom to call, and why; --go also calls them
+  plan show|run FILE       show a plan and its results, or carry it on
+  rp key|credential|trust  this station's RadioPost account
+  rp distrust DOMAIN       stop accepting a post office's accounts
+  rp issue ADDRESS CALL KEY
+                           sign an account as a post office of your own
+  rp mail new              write a RadioPost message and queue it
+  rp mail list|inbox       show the queue, or received messages
+  rp mail read|reply|forward|withdraw MID
+                           read, answer, pass on or take back a message
+  rp mail call CALL        plan an exchange with a station; --execute calls
+  rp mail listen --band 40
+                           answer RadioPost callers, beside chat
 
 Stations and past calls
   peers                    where each mode's station list came from, and its age
   MODE peers               the stations listed; --refresh updates them first
-  data init                make empty station lists
+  data init                make empty station lists, fetch the JS8 words
   data refresh kiwi        update the list of remote receivers
   data import-roster vara FILE
                            use your own station list
+  data import-calls FOLDER
+                           learn from the calls logged in another folder
   MODE status              recent calls in one mode and how they ended
   log --station CALL       every call made, in every mode
   logbook --export DIR     write the public logbook; --imap ACCOUNT checks mail
   fingerprints             what past calls show about each station's timing
 
 Radio and station
+  rig drive                measure drive at operating power
+  rig bench                time your radio on a dummy load; saves its profile
+  rig save|load FILE       share a radio's profile, or use one somebody shared
   MODE rig                 read the rig's settings
   MODE levels              the power and audio drive presets
   MODE gain                suggest a receive level; --set applies it
@@ -101,8 +139,10 @@ from datetime import datetime, timezone
 from difflib import get_close_matches
 from itertools import takewhile
 import json
+import os
 from pathlib import Path
 import re
+import signal
 import sys
 import textwrap
 
@@ -138,7 +178,7 @@ def commands():
         if re.fullmatch(r'\S[^.:]*', line):
             section = found.setdefault(line, [])
         elif re.match(r'  \S', line):
-            command = takewhile(re.compile(r'MODE|[a-z][a-z|-]*').fullmatch, line.split('  ')[1].split())
+            command = takewhile(re.compile(r'MODE|[a-z][a-z0-9|-]*').fullmatch, line.split('  ')[1].split())
             section.append((' '.join(command), line))
         elif line.startswith('   '):
             section[-1] = section[-1][0], f'{section[-1][1]}\n{line}'
@@ -214,6 +254,8 @@ def watts(text):
 
 def fly_arguments(parser, mode, own, flight):
     """Everything that shapes one arm: the substrate's flags, then the mode's own."""
+    from hfmodem.core.rfgain import add_choice
+    add_choice(flight)
     flight.add_argument('--level', default='current', choices=tuple(mode.levels),
                         help='transmit power and drive preset for this arm (default %(default)s)')
     choice = flight.add_mutually_exclusive_group(required=True)
@@ -232,23 +274,23 @@ def fly_arguments(parser, mode, own, flight):
                              'held to [rig] power_clamp_w')
     flight.add_argument('--cwid-optional', action='store_true',
                         help='skip the closing CW ID only when digital and CW callsigns are equal')
-    if mode.name in ('pactor', 'vara', 'ardop', 'rpr'):
+    if mode.name in ('pactor', 'vara', 'ardop', 'rpr', 'mercury', 'data2g'):
         flight.add_argument('--idcall', help='CW station callsign, independent of the digital caller; '
                             'default: IDCALL, [station] idcall, then digital mycall')
-    flight.add_argument('--send', metavar='FILE|delivery|long|noise[:SIZE]|outbox',
+    flight.add_argument('--send', metavar='FILE|delivery|long|noise[:SIZE]|outbox|again',
                         help='a message to send; `delivery` sends a test message addressed out of Winlink, '
                              'its subject naming this gateway and mode; `long` sends lorem text '
                              '(about 11.6 KB raw, 4.1 KB compressed) so the link can step up; '
                              '`noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the '
                              "delivery test, whose body gives the file's name, size and SHA-256; SIZE is "
                              'bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all '
-                             'queued messages, oldest first. Accepted messages move to sent/ only '
+                             'queued messages, oldest first. `again` retries the last unfinished mail with '
+                             'the same IDs. Accepted messages move to sent/ only '
                              'after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.')
     from consolelib.mail import receive_arguments
     receive_arguments(flight)
-    if mode.name in modes.KNOWN:
-        flight.add_argument('--mail-sid', dest='client_sid', default='',
-                            help='client name and version to announce; defaults to [station] client_sid')
+    flight.add_argument('--mail-sid', dest='client_sid', default='',
+                        help='client name and version to announce; defaults to [station] client_sid')
 
     recording = parser.add_argument_group('witness and recording')
     from hfmodem.core.recording import add_recording_argument
@@ -290,8 +332,10 @@ def parser_for(mode):
                                      description=f'Listen, call and look things up in {mode.name}. '
                                                  f'`console {mode.name} COMMAND --help` lists the options.')
     commands = parser.add_subparsers(dest='action', required=True)
-    commands.add_parser('monitor', parents=[monitor_parser(mode.name)], add_help=False,
-                        help='decode this mode only; never sends')
+    from consolelib import monitor_modes
+    if mode.name in monitor_modes.NAMES:
+        commands.add_parser('monitor', parents=[monitor_parser(mode.name)], add_help=False,
+                            help='decode this mode only; never sends')
     if mode.name == 'pactor':
         import corpus_watch
         commands.add_parser('collect', parents=[corpus_watch.parser()], add_help=False,
@@ -420,6 +464,8 @@ def monitor_parser(mode=None):
         description='What the receiver is hearing, one line a detection, and every record '
                     'in events.jsonl beside provenance.json. Receive-only: the rig is '
                     'tuned once when --freq asks, and never keyed.')
+    from hfmodem.core.rfgain import add_choice
+    add_choice(parser)
     source = parser.add_mutually_exclusive_group()
     source.add_argument('--kiwi', metavar='HOST[:PORT]', help='a remote KiwiSDR, in IQ')
     source.add_argument('--wav', metavar='PATH',
@@ -468,22 +514,43 @@ def monitor_parser(mode=None):
                             help='bit order of each received character (default %(default)s)')
         parser.add_argument('--audio-centre', type=float, metavar='HZ',
                             help='CW audio tone (default: 700 Hz) or DSC centre (default: 1700 Hz)')
+        from consolelib import harrier
+        if mode in harrier.REPORTED:
+            harrier.add_choice(parser)
         parser.set_defaults(monitor_mode=mode, dispatch='whole-band')
     return parser
 
 
+def mode_first(argv):
+    """`monitor [OPTIONS] MODE` as `MODE monitor [OPTIONS]`; anything else as it came."""
+    from consolelib import monitor_modes
+
+    def named(words):
+        return bool(words) and (words[0] == 'voice' or monitor_modes.known(words[0]))
+
+    words = argv[1:]
+    rest = words if named(words) else monitor_parser().parse_known_args(words)[1]
+    if not named(rest):
+        return argv
+    mode = rest[0]
+    words.remove(mode)
+    return [mode, 'monitor', *words]
+
+
 def peers_parser():
-    from consolelib.gateways import RADAR, WINLINK
+    from consolelib.gateways import HUBS, RADAR, SPOTS, WINLINK
     parser = argparse.ArgumentParser(
         prog='console peers', description="Each mode's list of stations to call. With no words, where "
                                           'each list is, what it came from and how old it is.')
-    commands = parser.add_subparsers(dest='action')
+    commands = parser.add_subparsers(dest='action', help='refresh updates the lists first')
     refresh = commands.add_parser(
         'refresh', help='bring in the stations on the air now and say what moved',
-        description=f'Read the stations on the air now from {RADAR}. Your own fields stay, and a '
+        description=f'Read the stations on the air now from {RADAR}, and which have a BBS from {HUBS}. Your own fields stay, and a '
                     'station that is no longer listed is kept as inactive.')
     refresh.add_argument('modes', nargs='*', metavar='MODE',
                          help=f'{", ".join(modes.KNOWN)}; default all of them')
+    refresh.add_argument('--spots', action='store_true',
+                         help=f'also ask {SPOTS} which chat stations were heard in the last hour')
     choice = refresh.add_mutually_exclusive_group()
     choice.add_argument('--winlink', action='store_true',
                         help=f'also read the list {WINLINK} serves, which stands where the two differ')
@@ -496,7 +563,8 @@ def peers(args):
         from consolelib import gateways
         for name in args.modes:
             modes.resolve(name)
-        print('\n'.join(gateways.refresh(args.modes or modes.KNOWN, winlink=args.winlink, csv_path=args.csv)))
+        print('\n'.join(gateways.refresh(args.modes or modes.KNOWN, winlink=args.winlink,
+                                         spots=args.spots, csv_path=args.csv)))
         return 0
     for name in modes.KNOWN:
         print(roster.provenance(modes.resolve(name)))
@@ -507,7 +575,7 @@ def log_parser():
     parser = argparse.ArgumentParser(
         prog='console log',
         description='Every arm this station has flown, across modes, read out of the '
-                    'provenance each one wrote. Nothing here writes anything.')
+                    'provenance each one wrote.')
     parser.add_argument('--mode', nargs='*', choices=modes.KNOWN, metavar='NAME',
                         help='only arms in these modes')
     parser.add_argument('--station', metavar='CALL', help='only arms with this station')
@@ -537,7 +605,7 @@ def fingerprint_parser():
         prog='console fingerprints',
         description='Where each gateway answers on the raster, how its cycle runs against '
                     'our own stream clock, and which codeword arrives beside which -- read '
-                    'off the transcripts the arms already wrote. Derived, and regenerable.')
+                    'off the transcripts the arms already wrote.')
     parser.add_argument('--write', nargs='?', const=str(fingerprints.FOUND), metavar='FILE',
                         help='also save the whole census as JSON')
     return parser
@@ -587,6 +655,7 @@ def dispatch(mode, args):
     plan = arm.plan(mode, args, now)
     if args.dry_run:
         print(json.dumps(plan, indent=2))
+        arm.said_first(mode, plan)
         print(arm.spelled(plan))
         arm.warn_after_robust_p3(mode, plan)
         if args.qualify:
@@ -602,6 +671,8 @@ def run(argv):
     if not argv or argv[0] in ('-h', '--help', 'help'):
         print(help_text().strip())
         return 0 if argv else 2
+    if argv[0] == 'monitor':
+        argv = mode_first(argv)
     if argv[1:2] != ['monitor'] and argv[0] not in first_words():
         print(unknown(argv), file=sys.stderr)
         return 2
@@ -609,6 +680,9 @@ def run(argv):
         if argv[0] == 'wl':
             from consolelib import mail
             return mail.run_namespace(argv[1:])
+        if argv[0] == 'rp':
+            from consolelib import radiopost
+            return radiopost.run(argv[1:])
         if argv[0] == 'power':
             capability.check('power', 'cat')
         if argv[0] == 'logbook':
@@ -626,13 +700,18 @@ def run(argv):
             if argv[0] == 'own':
                 result = claim.own(args.station, receive=args.receive)
             else:
-                client = getattr(claim, argv[0])(args.station)
+                client = (claim.attach(args.station) if argv[0] == 'attach' else
+                          claim.release(args.station, resume=False))
                 result = client.state() if client is not None else {'state': 'not running'}
             print(json.dumps(result, indent=2))
             return 0
         if argv[0] == 'setup':
             from consolelib import onboarding
             return onboarding.setup(argv[1:])
+        if argv[0] == 'rig':
+            capability.check('rig', 'cat')
+            from consolelib import rigprofile
+            return rigprofile.run(argv[1:])
         if argv[0] == 'winlink':
             from consolelib import onboarding
             return onboarding.winlink(argv[1:])
@@ -649,6 +728,10 @@ def run(argv):
             args.peer = args.peer or args.peer_option
             args.console_argv = argv
             return monitor.report(args)
+        if argv[0] in ('ft8', 'wspr'):
+            from consolelib import harrier
+            capability.flight(argv[0], harrier.parser(argv[0]).parse_args(argv[1:]))
+            return harrier.run(argv[0], argv[1:])
         if argv[:2] == ['rtty', 'qso']:
             from consolelib import rtty
             capability.flight('rtty qso', rtty.parser().parse_args(argv[2:]))
@@ -682,6 +765,15 @@ def run(argv):
         if argv[0] == 'data':
             from consolelib import operator
             return operator.run(argv[1:])
+        if argv[0] == 'talk':
+            from consolelib import talk
+            return talk.run(argv[1:])
+        if argv[0] == 'games':
+            from consolelib import games
+            return games.run(argv[1:])
+        if argv[0] == 'bbs':
+            from consolelib import bbs
+            return bbs.run(argv[1:])
         if argv[0] == 'peers':
             return peers(peers_parser().parse_args(argv[1:]))
         if argv[0] == 'log':
@@ -702,6 +794,13 @@ def run(argv):
             capability.check(argv[0], 'hflink' if argv[0] == 'ale' else argv[0])
             from consolelib import hflink
             return hflink.run(argv[1:], family=argv[0])
+        if argv[0] == 'plan':
+            from consolelib import planner
+            return planner.run(argv[1:])
+        if argv[0] == 'sitor-a':
+            capability.check(argv[0], argv[0])
+            from consolelib import sitor
+            return sitor.run(argv[1:])
         if argv[0] == 'campaign' and argv[1:] in (['-h'], ['--help']):
             print(CAMPAIGN.strip())
             return 0
@@ -739,9 +838,13 @@ def main(argv=None):
     place an interrupt can land, and the status a shell reads as interrupted.
     """
     capability.check()
+    if os.environ.get('HFMODEM_RUN_HEADLESS'):
+        # A page's Stop is a SIGINT, which a console started in the background was told to ignore.
+        signal.signal(signal.SIGINT, signal.default_int_handler)
     argv = list(sys.argv[1:] if argv is None else argv)
-    # Editing and listing mail are local file operations, with no hardware lease.
-    if argv[:1] != ['wl'] or argv[:3] == ['wl', 'mail', 'listen']:
+    # Editing and listing mail are local file operations, with no hardware lease,
+    # and a RadioPost call goes through a modem that already holds the station.
+    if argv[:1] not in (['wl'], ['rp']) or argv[1:3] == ['mail', 'listen']:
         claim.hardware.reserve()
     try:
         return run(argv)

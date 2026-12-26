@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+import hashlib
 import json
-import pathlib
-import uuid
+import re
+import threading
+import time
 from dataclasses import replace
-from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
@@ -12,26 +13,28 @@ import pytest
 from scipy.signal import resample_poly
 
 from hfmodem.besra.arq import modem as arq_modem
-from hfmodem.besra.arq.modem import BesraModem
+from hfmodem.besra.arq.modem import PINGACK, BesraModem
 from hfmodem.besra.arq.session import BREAK, IDLE
-from hfmodem.besra.burst import stream as stream_module, wire
+from hfmodem.besra.burst import wire
 from hfmodem.besra.burst.acquire import SyncFinder
 from hfmodem.besra.burst.code import stream_code
 from hfmodem.besra.burst.demod import analytic
-from hfmodem.besra.burst.formats import (CALL, CALL_SLOW, CONTROL_STEPS, SYMBOL, format_at,
-                                         format_ids)
+from hfmodem.besra.burst.formats import CONTROL_STEPS, SYMBOL, format_at
+from hfmodem.besra.burst.known import Known
 from hfmodem.besra.burst.link import _Channel
-from hfmodem.besra.burst.receiver import BurstReceiver, Frame, Word, decode_word
-from hfmodem.besra.burst.stream import KEYING_S, Stream, reads_at
+from hfmodem.besra.burst.receiver import BurstReceiver, Frame, Word
+from hfmodem.besra.burst.stream import _READS_AT_DB, KEYING_S, Stream, reads_at
+from hfmodem.besra.burst.waveform import render
+from hfmodem.besra.burst.wire import Control
 from hfmodem.besra.host.modem_core import TransmitRefused
 from hfmodem.besra.host.protocol import ArdopState
 from hfmodem.besra.host.run_server import main, parser
 from hfmodem.besra.host.server import HostServer
 from hfmodem.besra.sim.air import StepAir
 from hfmodem.core.audio import Block
-from hfmodem.core.wav import read_pcm
-from hfmodem.tests.evidence import require_input
+from hfmodem.station.ardop_link import ArdopLink
 
+from .test_burst_frames import read as read_frames, recorded_burst
 from .test_integration import Recorder
 from .test_station_runtime import station
 
@@ -190,6 +193,21 @@ def test_contact_both_ways_and_close(bandwidth, verb):
     assert 'BURST-STREAM CLOSED ACK=700 RX=990' in bo.status
 
 
+@pytest.mark.parametrize('offset', [-65., -36., 36., 65.])
+@pytest.mark.parametrize('verb', ['connect', 'burst_connect'])
+def test_a_contact_between_stations_off_each_others_frequency(verb, offset):
+    air, a, b, ao, bo = pair(1000, Path(noise=600))
+    for modem, hz in ((a, offset), (b, -offset)):
+        def shifted(samples, key=modem.audio_out, hz=hz):
+            turn = np.exp(2j * np.pi * hz * np.arange(len(samples)) / 12000)
+            key((analytic(np.asarray(samples, dtype=float)) * turn).real)
+        modem.audio_out = shifted
+    getattr(a, verb)('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 40)
+    exchange(air, a, b, ao, bo, payload(900, 1), payload(400, 2))
+    close(air, a, a, b)
+
+
 def test_every_kind_of_transmission_may_be_lost():
     path = Path(noise=300, lose=(0, 3, 6, 8, 11, 15, 18))
     air, a, b, ao, bo = pair(1000, path)
@@ -307,7 +325,7 @@ def test_a_station_without_burst_keeps_its_legacy_link(burst):
     close(air, a, a, b)
 
 
-@pytest.mark.parametrize('bandwidth,limit', [(500, 22), (1000, 22), (2000, 17)])
+@pytest.mark.parametrize('bandwidth,limit', [(500, 22), (1000, 22), (2000, 19.2)])
 def test_unanswered_offers_end_on_time(bandwidth, limit):
     air, a, _, ao, _ = pair(bandwidth, burst=(True, False))
     a.connect('K7ABC')
@@ -367,25 +385,66 @@ def test_the_same_offer_gets_the_same_answer():
     assert link._answer != answer and link.name != name
 
 
-def test_a_station_that_only_receives_identifies(monkeypatch):
+@pytest.mark.parametrize('joined', [False, True])
+def test_an_overdue_id_does_not_delay_a_burst_answer(joined):
+    def start(overdue):
+        air, _, b, _, _ = pair(air=TimedAir())
+        link = b._burst
+        reply = b'reply' if joined else b''
+        link.stream = stream(False, outbound=reply)
+        link.width = link.stream.width
+        link._channel = _Channel(link.width)
+        frames, seconds = key(stream(outbound=b'upload'), 0.)
+        air.at = round(seconds * 12000)
+        b._clock = air.clock
+        b._unidentified_since = air.clock - arq_modem.ID_INTERVAL_S - 1 if overdue else air.clock
+        hear(link.stream, frames, air.clock)
+        assert link.stream.got == b'upload'
+        sent = labels(b)[b]
+        link._drive(air.clock)
+        assert ' answer' in sent[-1] and link.stream.in_flight == len(reply)
+        assert b._id_due() == overdue
+        return air.keyed[-1][1] - air.at
+
+    assert start(True) == start(False) == 0
+
+
+@pytest.mark.parametrize('attended', [False, True])
+def test_a_station_that_only_receives_identifies(monkeypatch, attended):
     monkeypatch.setattr(arq_modem, 'ID_INTERVAL_S', 60.)
     air, a, b, ao, bo = pair(500, air=TimedAir())
     a.connect('K7ABC')
     assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 40)
-    sent = []
-    send = b._send_identification
-    monkeypatch.setattr(b, '_send_identification',
-                        lambda *who: sent.append(air.clock) or send(*who))
+    b.attended = attended
+    b.set_cwid(True)
+    replies = labels(b)[b]
+    a.set_cwid(True)
+    sent, traffic = [], []
+    emit = a._emit_samples
+
+    def record(samples, *, label, **about):
+        traffic.append((label, about.get('payload_bytes')))
+        if label.startswith('IDFrame'):
+            sent.append(air.clock)
+        return emit(samples, label=label, **about)
+    a._emit_samples = record
     a.transmit(payload(45000))
     assert run_until(air, lambda: not a.queued, 700)
+    assert not any(label.startswith('IDFrame') for label in replies)
     assert len(sent) >= 2 and max(np.diff([0., *sent])) < 60 + KEYING_S + 5
+    assert min(np.diff(sent)) >= 60
     moving = len(sent)
     run_until(air, lambda: False, 80)
-    assert a.connected and len(sent) > moving
-    last = len(sent)
+    assert a.connected and len(sent) == moving
+    assert not any(label.startswith('IDFrame') for label in replies)
+    for i, (label, _) in enumerate(traffic):
+        if label.startswith('IDFrame'):
+            assert label == 'IDFrame' and traffic[i+1][1] > 0
     close(air, a, a, b)
     run_until(air, lambda: False, 10)
-    assert len(sent) == last + 1
+    assert len(sent) == moving + 1 and traffic[-1][0] == 'IDFrame + CWID'
+    assert [label for label in replies if label.startswith('IDFrame')] == ['IDFrame + CWID']
+    assert replies[-1] == 'IDFrame + CWID'
     assert 'BURST-STREAM CLOSED ACK=0 RX=45000' in bo.status
 
 
@@ -424,7 +483,7 @@ def fading_contact(monkeypatch, bandwidth, old=False, longest=34.):
         ear = b._burst._ears[-1].receiver
         at, ear._sync = ear._sync.at, SyncFinder(ear.width, (38, 39, 40, 41))
         ear._sync.at = at
-    air.fade, air.noise = 8., 2500
+    air.fade, air.noise, air.rng = 8., 2500, np.random.default_rng(2)
     return air, a, b, ao, bo, formats_keyed(monkeypatch, a)
 
 
@@ -499,12 +558,12 @@ def test_the_closing_identification_follows_a_repeated_goodbye(bandwidth):
     exchange(air, a, b, ao, bo, payload(300), payload(200))
     keyed = {a: [], b: []}
     for modem in (a, b):
-        def emit(samples, *, label, modem=modem, send=modem._emit_samples):
+        def emit(samples, *, label, modem=modem, send=modem._emit_samples, **about):
             keyed[modem].append(label)
             stream = modem._burst.stream
             if stream is not None and stream.outcome == 'closed' and label.startswith('Burst.'):
                 return len(samples) / 12000
-            return send(samples, label=label)
+            return send(samples, label=label, **about)
         modem._emit_samples = emit
     a.disconnect()
     assert run_until(air, lambda: a.state == b.state == ArdopState.DISC, 90)
@@ -554,7 +613,7 @@ def test_format_42_at_500_hz_is_carriers_and_a_loss_does_not_end_it(monkeypatch)
     s, keyed = a._burst.stream, formats_keyed(monkeypatch, a)
     path.lose = {path.count}
     for size in (400, 800):
-        s.path = reads_at(format_at(42, 500)) + s.margin + .5
+        s.path, s._share = reads_at(format_at(42, 500)) + s.margin + .5, 0.
         a.transmit(payload(800, 3)[size - 400:size])
         assert run_until(air, lambda: bytes(bo.rx[200:]) == payload(800, 3)[:size]
                          and not a.queued, 300)
@@ -594,6 +653,29 @@ def test_a_burst_call_is_pending_before_it_has_been_read(monkeypatch, bandwidth,
     _, _, ended, _ = air.keyed[0]
     assert [cancel for _, cancel in said] == told
     assert said[0][0] < ended / 12000 - .3
+
+
+@pytest.mark.parametrize('noise', [3000., 6000.])
+def test_both_ends_of_a_burst_link_report_its_modes_and_the_reader_its_noise(monkeypatch, noise):
+    air, a, b, _, bo = pair(2000, air=TimedAir(noise=noise))
+    speeds, sn = {a: [], b: []}, []
+    for modem in (a, b):
+        monkeypatch.setattr(modem._observer, 'modem_speed', speeds[modem].append)
+    monkeypatch.setattr(bo, 'modem_sn', sn.append)
+    a.burst_connect('K7ABC', 2)
+    assert run_until(air, lambda: a.connected and b.connected, 30)
+    blob = np.random.default_rng(1).bytes(6000)
+    a.transmit(blob)
+    assert run_until(air, lambda: bytes(bo.rx) == blob, 120)
+    sent, read = ([re.fullmatch(r'(\d)/([SN])/(\d+) (TX|RX) BURST (.+) \| (\d+) B PAYLOAD \| '
+                                r'LDPC \d+/\d+( X\d)?', line).groups() for line in speeds[m]]
+                  for m in (a, b))
+    assert sum(int(size) for *_, size, _ in sent) >= len(blob)
+    assert {line[:3] + line[4:] for line in read} <= {line[:3] + line[4:] for line in sent}
+    assert {way for *_, way, _, _, _ in sent} == {'TX'} and {line[3] for line in read} == {'RX'}
+    widest = [audio for m, _, _, audio in air.keyed if m is a][-1]
+    power = np.mean(widest[2400:-2400] ** 2)
+    assert abs(np.median(sn) - 10 * np.log10(power / (noise ** 2 * 3000 / 6000))) < 2.5
 
 
 def test_a_host_hears_of_a_burst_call_before_it_is_answered():
@@ -656,6 +738,384 @@ def test_abort_leaves_both_ready_for_another_contact():
     a.connect('K7ABC')
     assert run_until(air, lambda: a.connected and b.connected, 40)
     exchange(air, a, b, ao, bo, payload(300), payload(200))
+
+
+def labels(*modems):
+    """What each modem sends from now on, and when."""
+    keyed = {modem: [] for modem in modems}
+    for modem in modems:
+        def emit(samples, *, label, modem=modem, send=modem._emit_samples, **about):
+            keyed[modem].append(label)
+            return send(samples, label=label, **about)
+        modem._emit_samples = emit
+    return keyed
+
+
+@pytest.mark.parametrize('lost', [0, 1, 2])
+def test_a_peer_is_told_of_a_hosts_abort_until_it_hears_it(lost):
+    path = Path(noise=300)
+    air, a, b, ao, bo = pair(1000, path)
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 40)
+    exchange(air, a, b, ao, bo, payload(300), payload(200))
+    keyed = labels(a)
+    path.lose = {path.count} if lost else set()
+    if lost > 1:
+        path.lose.add(path.count + 2)
+    a.abort()
+    assert a.state == ArdopState.DISC and ao.disconnected
+    assert run_until(air, lambda: b.state == ArdopState.DISC, 60)
+    run_until(air, lambda: False, 30)
+    assert keyed[a] == ['BurstAbort'] * (1 + lost) + ['IDFrame']
+
+
+@pytest.mark.parametrize('after', [.3, 3., 8.])
+def test_an_abort_during_the_peers_transmission_follows_it(after):
+    air, a, b, ao, bo = pair(1000, air=TimedAir())
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 40)
+    b.transmit(payload(6000))
+    assert run_until(air, lambda: len(bo.rx) or b.queued < 6000 or air._busy(b, air.at, air.at + 1)
+                     and air.keyed[-1][2] - air.at > 10 * 12000, 60)
+    until = air.clock + after
+    while air.clock < until:
+        air.step()
+    assert air._busy(b, air.at, air.at + 1)
+    ends = air.keyed[-1][2]
+    a.abort()
+    assert not air._busy(a, air.at, air.at + 1)
+    assert run_until(air, lambda: b.state == ArdopState.DISC, 60)
+    assert min(start for m, start, _, _ in air.keyed if m is a and start > ends - 1) >= ends
+
+
+@pytest.mark.parametrize('how', ['held', 'silent'])
+def test_an_abort_that_ends_all_sending_keys_nothing(how):
+    air, a, b, ao, bo = pair(1000)
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 40)
+    keyed = labels(a)
+    if how == 'held':
+        a.hold_transmit(True)
+    a.abort(silent=how == 'silent')
+    assert a.state == ArdopState.DISC and not keyed[a]
+
+
+def test_an_abort_asked_for_while_a_transmission_ends_is_sent():
+    air, a, b, ao, bo = pair(1000)
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 40)
+    keyed, play = labels(a), a.audio_out
+
+    def aborting(samples):
+        a.audio_out = play
+        play(samples)
+        a.abort()
+    a.audio_out = aborting
+    a.transmit(payload(300))
+    assert run_until(air, lambda: a.state == b.state == ArdopState.DISC, 60)
+    assert keyed[a][-1] == 'BurstAbort'
+
+
+def test_a_goodbye_that_is_lost_twice_is_repeated():
+    air, a, b, ao, bo = pair(1000, air=TimedAir())
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 40)
+    exchange(air, a, b, ao, bo, payload(300), payload(200))
+    lost = []
+    for modem in (a, b):
+        def emit(samples, *, label, send=modem._emit_samples, **about):
+            if (label.endswith(' closed') or label == 'BurstEnd') and len(lost) < 2:
+                lost.append(label)
+                return len(samples) / 12000
+            return send(samples, label=label, **about)
+        modem._emit_samples = emit
+    a.disconnect()
+    assert run_until(air, lambda: a.state == b.state == ArdopState.DISC, 90)
+    assert len(lost) == 2
+    assert not any('END NOT RECEIVED' in s for r in (ao, bo) for s in r.status)
+
+
+def test_an_identification_that_falls_due_at_the_end_follows_the_goodbye():
+    air, a, b, ao, bo = pair(1000)
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 40)
+    exchange(air, a, b, ao, bo, payload(300), payload(200))
+    keyed = labels(a, b)
+    send = b._emit_samples
+
+    def closing(samples, *, label, **about):
+        if label.endswith(' closing'):
+            a._unidentified_since = air.clock - 541
+        return send(samples, label=label, **about)
+    b._emit_samples = closing
+    a.disconnect()
+    assert run_until(air, lambda: a.state == b.state == ArdopState.DISC, 60)
+    run_until(air, lambda: False, 20)
+    end = next(i for i, label in enumerate(keyed[a]) if label.endswith(' closed'))
+    assert [label.startswith('IDFrame') for label in keyed[a][:end + 2]] == [False] * (end + 1) + [True]
+
+
+def test_repeated_goodbyes_do_not_put_off_an_identification_past_ten_minutes():
+    air, a, b, ao, bo = pair(1000, air=TimedAir())
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 40)
+    exchange(air, a, b, ao, bo, payload(300), payload(200))
+    sent, send = [], a._emit_samples
+
+    def unheard(samples, *, label, **about):
+        sent.append((label, air.clock))
+        if label.endswith(' closed'):
+            a._unidentified_since = air.clock - 555
+        if label.endswith(' closed') or label == 'BurstEnd':
+            return len(samples) / 12000
+        return send(samples, label=label, **about)
+    a._emit_samples = unheard
+    a.disconnect()
+    run_until(air, lambda: False, 100)
+    last = next(at for label, at in sent if label.endswith(' closed')) - 555
+    at = next(at for label, at in sent if label.startswith('IDFrame'))
+    assert sum(label == 'BurstEnd' for label, _ in sent) >= 2
+    assert 575 < at - last < 598
+
+
+@pytest.mark.parametrize('width', [500, 1000, 2000])
+@pytest.mark.parametrize('after', [0., .6])
+def test_an_abort_after_our_data_waits_for_the_answer(width, after):
+    air, a, b, ao, bo = pair(width, air=TimedAir())
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 60)
+    run_until(air, lambda: False, 2)
+    a.transmit(payload(2500))
+    until = air.clock + 60
+    while air.clock < until and not (ours := [k for k in air.keyed if k[0] is a and k[2] > air.at
+                                              and k[2] - k[1] > 18000]):
+        air.step()
+    end = ours[-1][2]
+    while air.at < end + after * 12000:
+        air.step()
+    spans = {}
+
+    def told():
+        spans.update({id(k): k for k in air.keyed})
+        return b.state == ArdopState.DISC
+    a.abort()
+    until = air.clock + 60
+    while air.clock < until and not told():
+        air.step()
+    assert told()
+    mine = [k for k in spans.values() if k[0] is a and k[1] >= end]
+    theirs = [k for k in spans.values() if k[0] is b]
+    assert mine and not any(x[1] < y[2] and y[1] < x[2] for x in mine for y in theirs)
+
+
+def abort_with_data_out(heard, level=None, times=1):
+    """The caller's host aborts as its data ends, heard by the peer or by nobody."""
+    air, a, b, ao, bo = pair(1000, air=TimedAir())
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 60)
+    run_until(air, lambda: False, 2)
+    play, ends = a.audio_out, []
+
+    def key(samples):
+        if heard:
+            play(samples)
+        ends.append(air.at + len(samples))
+    a.audio_out = key
+    a.transmit(payload(600))
+    assert run_until(air, lambda: ends, 60)
+    while air.at < ends[-1]:
+        air.step()
+    a.audio_out = play
+    if level is not None:
+        b._burst.stream.level = level
+    keyed = labels(a)
+    for _ in range(times):
+        a.abort()
+    assert 'BurstAbort' not in keyed[a]
+    start = air.clock
+    assert run_until(air, lambda: b.state == ArdopState.DISC, 90)
+    took = air.clock - start
+    run_until(air, lambda: False, 60)
+    return keyed[a].count('BurstAbort'), took
+
+
+def test_a_second_abort_leaves_one_that_has_not_gone_out():
+    assert abort_with_data_out(True, times=2)[0] == 1
+
+
+@pytest.mark.parametrize('level', [None, -6., -12.])
+@pytest.mark.parametrize('times', [1, 2])
+def test_an_abort_goes_out_once_no_answer_has_come(level, times):
+    count, took = abort_with_data_out(False, level, times)
+    assert count == 1 and took < 30
+
+
+def test_an_abort_still_waiting_is_dropped_for_a_new_call():
+    air, a, b, ao, bo = pair(1000, air=TimedAir())
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 60)
+    run_until(air, lambda: False, 2)
+    a.audio_out = lambda samples: None
+    a.transmit(payload(600))
+    assert run_until(air, lambda: a._burst.stream.awaiting(air.clock), 60)
+    keyed = labels(a)
+    a.abort()
+    a._burst._linger.ear.receiver = SimpleNamespace(busy=False, push=lambda audio, at: [])
+    a.connect('N0XYZ', 5)
+    run_until(air, lambda: False, 60)
+    assert any(label.startswith('ConReq') for label in keyed[a]) and 'BurstAbort' not in keyed[a]
+
+
+@pytest.mark.parametrize('unread,sent', [(1, 1), (3, 0)])
+def test_an_abort_outwaits_a_peer_that_cannot_be_read_for_two_minutes(unread, sent):
+    air, a, b, ao, bo = pair(1000, air=TimedAir())
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 60)
+    run_until(air, lambda: False, 2)
+    a.audio_out = b.audio_out = lambda samples: None
+    a.transmit(payload(600))
+    link = a._burst
+    assert run_until(air, lambda: link.stream.awaiting(air.clock), 60)
+    link.stream.level = -12.
+    keyed, start = labels(a), air.clock
+    a.abort()
+    link._linger.ear.receiver = SimpleNamespace(busy=False, push=lambda audio, at: [])
+    word = Frame(format_at(18, 1000), 0, 0., 0., 1)
+    for n in range(unread):
+        run_until(air, lambda: False, 4 if n == 0 else 45)
+        link._hear_aborted(('over', word, []))
+    assert 'BurstAbort' not in keyed[a]
+    run_until(air, lambda: link._linger is None or 'BurstAbort' in keyed[a], 150)
+    assert keyed[a].count('BurstAbort') == sent and air.clock - start < 135
+
+
+def test_a_new_link_at_another_width_forgets_the_one_before():
+    air, a, b, ao, bo = pair(2000)
+    b._session.burst_wide = a._session.burst_wide = False
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 60)
+    b.abort()
+    assert b._burst._linger is not None
+    assert run_until(air, lambda: a.state == ArdopState.DISC, 30)
+    bo.status.clear()
+    a.set_bandwidth(500, False)
+    b.set_bandwidth(500, False)
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(bo), 60)
+    run_until(air, lambda: False, 1)
+    assert b._burst._linger is None and b._burst._channel.width == b._burst.width == 500
+
+
+@pytest.mark.parametrize('how', ['abort', 'silent', 'hold', 'codec', 'rxo'])
+def test_nothing_repeats_an_abort_once_sending_has_been_ended(how):
+    path = Path(noise=300)
+    air, a, b, ao, bo = pair(1000, path)
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 40)
+    exchange(air, a, b, ao, bo, payload(300), payload(200))
+    b.transmit(payload(1500))
+    path.lose = {path.count}
+    a.abort()
+    if how == 'abort':
+        a.abort()
+    elif how == 'silent':
+        a.abort(silent=True)
+    elif how == 'hold':
+        with a.transmit_hold():
+            pass
+    elif how == 'codec':
+        a.set_codec(False)
+        a.set_codec(True)
+    else:
+        a.set_protocolmode('RXO')
+        a.set_protocolmode('ARQ')
+    keyed = labels(a)
+    run_until(air, lambda: False, 60)
+    assert 'BurstAbort' not in keyed[a]
+
+
+def test_a_failed_transmitter_is_not_keyed_to_tell_of_the_abort():
+    air, a, b, ao, bo = pair(1000)
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 40)
+    run_until(air, lambda: False, 2)
+    tried, faults = [], []
+    ao.modem_fault = faults.append
+
+    def broken(samples):
+        tried.append(len(samples))
+        raise OSError('no transmitter')
+    a.audio_out = broken
+    a.transmit(payload(300))
+    a._t0 = time.monotonic() - air.clock - 60
+    a._running = True
+    pump = threading.Thread(target=a._run)
+    pump.start()
+    until = time.monotonic() + 10
+    while time.monotonic() < until and not faults:
+        time.sleep(.01)
+    time.sleep(.5)
+    a._running = False
+    pump.join()
+    assert len(tried) == 1 and faults and a.state == ArdopState.DISC
+
+
+def test_an_abort_that_cannot_be_sent_is_not_tried_again():
+    air, a, b, ao, bo = pair(1000)
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 40)
+    exchange(air, a, b, ao, bo, payload(300), payload(200))
+    b.transmit(payload(1500))
+    faults, play = [], a.audio_out
+    ao.modem_fault = faults.append
+
+    def broken(samples):
+        raise OSError('no transmitter')
+    a.audio_out = broken
+    a._burst.stream._deadline = None
+    a._burst._channel.audible = None
+    a.abort()
+    a.audio_out = play
+    keyed = labels(a)
+    run_until(air, lambda: False, 60)
+    assert faults and 'BurstAbort' not in keyed[a]
+
+
+def test_a_lost_host_tells_the_peer_nothing_and_identifies():
+    air, a, b, ao, bo = pair(1000)
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 40)
+    run_until(air, lambda: False, 2)
+    server, sock = HostServer(a, quiet=True), SimpleNamespace(
+        shutdown=lambda how: None, close=lambda: None, setsockopt=lambda *a: None)
+    server._cmd_sock = sock
+    keyed = labels(a)
+    server._host_link_lost(sock)
+    run_until(air, lambda: False, 40)
+    assert a.state == ArdopState.DISC and keyed[a] == ['IDFrame']
+
+
+def test_a_wmhi_host_that_leaves_lets_the_goodbye_finish():
+    path = Path(noise=300)
+    air, a, b, ao, bo = pair(1000, path)
+    server = HostServer(a, quiet=True)
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 40)
+    exchange(air, a, b, ao, bo, payload(300), payload(200))
+    server._mycall, server._pairs = 'W9SSJ', SimpleNamespace(take_back=lambda: None)
+    link = ArdopLink(server)
+    link.start(SimpleNamespace(modem_disconnected=lambda: None))
+    b.transmit(payload(1500))
+    path.lose = {path.count}
+    keyed = labels(a)
+    link.abort()
+    link.stop()
+    server.take_back()
+    began = air.clock
+    assert run_until(air, lambda: b.state == ArdopState.DISC, 90)
+    assert air.clock - began < 60
+    run_until(air, lambda: False, 90)
+    assert 'BurstAbort' in keyed[a] and keyed[a].count('IDFrame') == 1 and keyed[a][-1] == 'IDFrame'
 
 
 def test_purged_bytes_are_not_sent():
@@ -748,8 +1208,7 @@ def test_a_keying_stays_inside_the_stations_own_limit(width, longest):
 @pytest.mark.parametrize('width', [2000, 2400])
 def test_only_format_42_uses_a_limit_above_23_seconds(width):
     longest = 42.
-    a, b = stream(True, width, 12., payload(30000), longest=longest), stream(False, width, 12.)
-    b.out += payload(30000)
+    a, b = (stream(caller, width, 12., payload(30000), longest=longest) for caller in (True, False))
     now, longer, tone = 0., 0, 0
     for turn in range(16):
         for one, other in ((a, b), (b, a)):
@@ -780,6 +1239,245 @@ def test_the_station_daemon_tells_burst_its_limit(daemon):
     daemon.peer.burst_connect('W9SSJ', 5)
     assert daemon.run_until(lambda: on_burst(daemon.so), 40)
     assert ours.core._burst.stream._longest == 18.
+
+
+def closing(width=1000):
+    """A caller that has sent its goodbye, and its peer."""
+    a, b = stream(True, width, 10., payload(200)), stream(False, width, 10.)
+    now = 0.
+    for one, other in ((a, b), (b, a)):
+        frames, seconds = key(one, now)
+        now += seconds + .3
+        hear(other, frames, now)
+    a.finished = True
+    frames, seconds = key(a, now)
+    assert Control.unpack(frames[0][1][0].body[:18]).kind == wire.CLOSING
+    return a, b, now + seconds
+
+
+def test_a_heading_without_a_word_does_not_divert_a_goodbye():
+    a, b, now = closing()
+    ghost = Frame(format_at(4, 1000), 1 << 5, 0., 0., 2, snr=-10.)
+    for _ in range(2):
+        hear(a, [(ghost, [Word(i, None, np.zeros(ghost.fmt.n)) for i in range(2)])], now + 3)
+        assert not a._owe and a.holder and a._closing
+        while (keyed := key(a, now)) is None:
+            now += .1
+        frames, seconds = keyed
+        assert Control.unpack(frames[0][1][0].body[:18]).kind == wire.CLOSING
+        now += seconds
+    hear(b, frames, now + .3)
+    answer, seconds = key(b, now + .4)
+    hear(a, answer, now + seconds + .5)
+    assert a.outcome == b.outcome == 'closed' and a.matched and b.matched
+
+
+def test_an_unread_answer_on_a_busy_channel_does_not_hold_back_a_goodbye():
+    a, _, now = closing()
+    fmt = format_at(16, 1000)
+    frame = Frame(fmt, 16, 0., 0., 1, snr=-5.)
+    hear(a, [(frame, [Word(0, None, np.zeros(fmt.n))])], now + 1)
+    end = now + 20
+    while now < end and a.next(now, quiet=0.) is None:
+        now += .1
+    assert now < end and a._closing == 2
+
+
+def test_data_heard_after_our_goodbye_is_answered():
+    a, b, now = closing()
+    b.out += payload(400, 3)
+    b.holder = True
+    frames, seconds = key(b, now)
+    hear(a, frames, now + seconds)
+    answer, _ = key(a, now + seconds + .1)
+    assert Control.unpack(answer[0][1][0].body[:18]).kind == wire.ANSWERING and a.got
+
+
+@pytest.mark.parametrize('width', [500, 1000, 2000, 2400])
+@pytest.mark.parametrize('told', [-20., -9., -3., 4., 15.])
+def test_data_is_always_offered_again_after_unanswered_transmissions(width, told):
+    s, now = stream(True, width, told, payload(9000)), 0.
+    s._tones, last = None, None
+    for _ in range(40):
+        while (keyed := key(s, now)) is None:
+            now += .5
+        frames, seconds = keyed
+        now += seconds
+        if not frames[-1][0].fmt.control:
+            last = frames[-1]
+    assert s.outcome is None
+    frame, words = last
+    assert not frame.fmt.tone and frame.fmt.id < 25 or frame.fmt.id == 42 and width == 500
+    assert reads_at(frame.fmt) <= 0 and (len(words) == 1 or reads_at(frame.fmt) + 3 <= told)
+
+
+@pytest.mark.parametrize('lost', [False, True])
+def test_the_station_daemon_tells_the_peer_of_an_abort(daemon, lost):
+    ours, peer = daemon.ours, daemon.peer
+    daemon.start(1000)
+    ours.set_listen(True)
+    peer.burst_connect('W9SSJ', 5)
+    assert daemon.run_until(lambda: on_burst(daemon.so) and on_burst(daemon.po), 40)
+    daemon.run_until(lambda: False, 1)
+    keyed = labels(ours.core)
+    if lost:
+        hear = peer.receive_audio
+
+        def deaf(samples):
+            if keyed[ours.core] != ['BurstAbort']:
+                hear(samples)
+        peer.receive_audio = deaf
+    ours.abort()
+    assert ours.state == ArdopState.DISC
+    assert daemon.run_until(lambda: peer.state == ArdopState.DISC, 60)
+    assert len(keyed[ours.core]) == 1 + lost and not daemon.faults
+
+
+@pytest.mark.parametrize('since', [None, 'retune', 'contact'])
+def test_an_abort_still_waiting_is_dropped_once_the_station_moves_on(daemon, since):
+    ours, peer = daemon.ours, daemon.peer
+    daemon.start(1000)
+    assert ours.contact.admit()
+    peer.set_listen(True)
+    ours.core.burst_connect('K7ABC', 5)
+    assert daemon.run_until(lambda: on_burst(daemon.so) and on_burst(daemon.po), 40)
+    daemon.run_until(lambda: False, 2)
+    peer.receive_audio = lambda samples: None
+    ours.transmit(payload(600))
+    link = ours.core._burst
+    assert daemon.run_until(lambda: link.stream.awaiting(ours.clock()), 20)
+    keyed = labels(ours.core)[ours.core]
+    ours.abort()
+    assert daemon.run_until(lambda: ours.contact.token is None, 1) and 'BurstAbort' not in keyed
+    arbiter = ours.contact.arbiter
+    if since == 'retune':
+        with arbiter.try_hold() as held:
+            assert held
+        ours._sync_channel()
+    elif since == 'contact':
+        token = arbiter.claim_contact('vara')
+        assert token is not None
+        ours._sync_channel()
+        daemon.run_until(lambda: False, 1)
+        arbiter.release_contact('vara', token)
+    daemon.run_until(ours._sync_channel, 40)
+    assert ('BurstAbort' in keyed) is (since is None)
+    assert ('IDFrame' in keyed) is (since != 'retune')
+
+
+def test_an_owed_id_does_not_keep_another_protocol_from_sending(daemon):
+    ours, arbiter = daemon.ours, daemon.ours.contact.arbiter
+    arbiter.active_protocols = lambda: ('ardop',) if ours.active else ()
+    daemon.start(1000)
+    assert ours.contact.admit()
+    daemon.peer.set_listen(True)
+    ours.core.burst_connect('K7ABC', 5)
+    assert daemon.run_until(lambda: on_burst(daemon.so) and on_burst(daemon.po), 40)
+    daemon.run_until(lambda: False, 2)
+    daemon.peer.receive_audio = lambda samples: None
+    ours.transmit(payload(600))
+    assert daemon.run_until(lambda: ours.core._burst.stream.awaiting(ours.clock()), 20)
+    keyed = labels(ours.core)[ours.core]
+    ours.abort()
+    assert daemon.run_until(lambda: ours.contact.token is None, 1)
+    token = arbiter.claim_contact('vara')
+
+    def vara_may_send():
+        ours._sync_channel()
+        arbiter._check_active_protocols(SimpleNamespace(protocol='vara'))
+    daemon.run_until(vara_may_send, 40)
+    assert not keyed
+    arbiter.release_contact('vara', token)
+    daemon.run_until(ours._sync_channel, 30)
+    assert keyed == ['IDFrame'] and ours.contact.token is None
+
+
+@pytest.mark.parametrize('sent', ['ping answer', 'refused ID'])
+def test_what_went_out_before_a_retune_is_not_identified_after_it(daemon, sent):
+    ours, arbiter = daemon.ours, daemon.ours.contact.arbiter
+    daemon.start(1000)
+    assert ours.contact.admit()
+    if sent == 'ping answer':
+        ours.core._send_probe(PINGACK, bytes(3))
+    else:
+        ours.core.send(0xff, b'', 1)
+        ours.abort()
+        play = ours.core.audio_out
+
+        def refuse(samples):
+            raise TransmitRefused('busy')
+        ours.core.audio_out = refuse
+        daemon.run_until(lambda: False, 7)
+        assert ours.core.identification_pending
+        ours.core.audio_out = play
+    ours._refresh()
+    assert ours.contact.token is None
+    with arbiter.try_hold() as held:
+        assert held
+    ours._sync_channel()
+    keyed = labels(ours.core)[ours.core]
+    ours.abort()
+    daemon.run_until(ours._sync_channel, 20)
+    assert not keyed
+
+
+@pytest.mark.parametrize('wait', [3., 4.])
+def test_an_owed_id_does_not_go_over_a_new_burst_caller(wait):
+    air, a, b, ao, bo = pair(1000, air=TimedAir())
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 60)
+    run_until(air, lambda: False, 3)
+    a.set_listen(True)
+    a.abort(silent=True)
+    b.abort(silent=True)
+    ao.status.clear()
+    bo.status.clear()
+    run_until(air, lambda: False, wait)
+    keyed = labels(a)[a]
+    b.burst_connect('W9SSJ', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 60)
+    assert keyed[0] == 'BurstAck' and 'IDFrame' not in keyed
+
+
+def test_a_host_that_leaves_while_a_caller_is_answered_leaves_no_link():
+    air, a, b, ao, bo = pair(1000, air=TimedAir())
+    server = HostServer(b, quiet=True)
+    server._mycall, server._pairs = 'K7ABC', SimpleNamespace(take_back=lambda: None)
+    link = ArdopLink(server)
+    link.start(SimpleNamespace(modem_target=lambda call: None, modem_disconnected=lambda: None,
+                               modem_pending=lambda cancel: None))
+    link.set_mycall(['K7ABC'])
+    link.set_listen(True)
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: b._burst.phase == 'agreed', 60)
+    link.stop()
+    server.take_back()
+    keyed = labels(b)[b]
+    run_until(air, lambda: False, 30)
+    assert b.state == ArdopState.DISC and b._burst.phase == 'legacy'
+    assert set(keyed) <= {'IDFrame'}
+
+
+def test_a_boundary_that_moves_leaves_a_live_link_and_its_abort_alone(daemon):
+    ours, peer = daemon.ours, daemon.peer
+    daemon.start(1000)
+    assert ours.contact.admit()
+    peer.set_listen(True)
+    ours.core.burst_connect('K7ABC', 5)
+    assert daemon.run_until(lambda: on_burst(daemon.so) and on_burst(daemon.po), 40)
+    daemon.run_until(lambda: False, 2)
+    for text in (payload(300, 1), payload(300, 2)):
+        ours.contact.arbiter._retire_receive()
+        ours._sync_channel()
+        got = len(daemon.po.rx)
+        ours.transmit(text)
+        assert daemon.run_until(lambda: len(daemon.po.rx) == got + 300, 60)
+    keyed = labels(ours.core)[ours.core]
+    ours.contact.arbiter._retire_receive()
+    ours._sync_channel()
+    ours.abort()
+    assert daemon.run_until(lambda: peer.state == ArdopState.DISC, 40)
+    assert 'BurstAbort' in keyed
 
 
 def on_tones(width=2400, **kw):
@@ -907,6 +1605,26 @@ def test_a_loss_after_a_whole_transmission_is_taken_for_a_fade():
         assert reads_at(probe[0]) < reads_at(first[0])
 
 
+def formats_sent(snr, *reports):
+    """The format of each whole transmission at 1000 Hz, given what the peer then reports."""
+    a = stream(width=1000, snr=snr, outbound=payload(9000))
+    sent = []
+    for report in reports:
+        fmt, _, words = a._data(KEYING_S)
+        sent.append(fmt.id)
+        a._take(wire.Control(wire.ANSWERING, a.counter, (1 << len(words)) - 1, a.sent,
+                             snr=report, measured=True), True)
+    return sent
+
+
+def test_one_whole_transmission_on_a_weak_steady_path_buys_a_faster_format():
+    assert formats_sent(1., 1., 1., 1.) == [0, 1, 1]
+
+
+def test_one_lower_report_on_a_weak_path_keeps_a_format_that_works():
+    assert formats_sent(1., -1., 1.) == [0, 0]
+
+
 def test_a_lost_word_does_not_rule_out_tones_that_have_worked():
     for proven, tries in ((True, 4), (False, 1)):
         a = stream(width=2400, snr=22., outbound=payload(30000), longest=33.)
@@ -1006,6 +1724,84 @@ def carry(width, snr, reports, ours, fading=0., size=6000, seed=1, trust=False):
     return size / now, failed
 
 
+def told(sender, arrived, snr, measured=True):
+    """The answer to the last transmission: which of its parts arrived, and at what level."""
+    sender._deadline = None
+    sender._take(wire.Control(wire.ANSWERING, sender.counter & 0xffff, arrived,
+                              sender.sent if arrived == (1 << len(sender._flight)) - 1 else sender.base,
+                              snr=snr, measured=measured), False)
+
+
+def sending(sender):
+    fmt, _, raw = sender._data(KEYING_S)
+    return fmt.id, len(raw)
+
+
+@pytest.mark.parametrize('snr, first, arrived', [(-2., (14, 5), 0b11), (3., (1, 11), 0b111111)])
+def test_a_partial_loss_does_not_slow_the_sender_below_what_it_got_through(snr, first, arrived):
+    a = stream(True, 2000, snr, payload(30000))
+    assert sending(a) == first
+    fmt = format_at(first[0], 2000)
+    got = arrived.bit_count() * fmt.payload / fmt.seconds(first[1])
+    for _ in range(4):
+        told(a, arrived, snr - 6)
+        fid, count = sending(a)
+        assert count * format_at(fid, 2000).payload / format_at(fid, 2000).seconds(count) >= got
+        first = fid, count
+        arrived = 1
+        got = format_at(fid, 2000).payload / format_at(fid, 2000).seconds(count)
+
+
+def test_a_path_that_is_gone_still_ends_in_the_most_robust_format():
+    a = stream(True, 2000, 3., payload(30000))
+    sending(a)
+    for _ in range(3):
+        told(a, 0, -14., measured=False)
+        last = sending(a)
+    assert last == (24, 1)
+
+
+def test_a_format_that_never_got_through_is_not_sent_twice():
+    a = stream(True, 2000, 9.5, payload(30000))
+    fid, count = sending(a)
+    told(a, 0, 9., measured=False)
+    slower, _ = sending(a)
+    assert reads_at(format_at(slower, 2000)) < reads_at(format_at(fid, 2000))
+
+    b = stream(True, 2000, 9.5, payload(30000))
+    fid, count = sending(b)
+    told(b, (1 << count) - 1, 9.5)
+    b.margin = 3.
+    assert sending(b)[0] == fid
+    told(b, 0, 9., measured=False)
+    assert sending(b)[0] == fid
+
+
+def test_the_sender_climbs_back_after_one_clean_transmission():
+    a = stream(True, 2000, 3., payload(30000))
+    for _ in range(3):
+        sending(a)
+        told(a, 0, -14., measured=False)
+    assert a.margin > 10 and sending(a) == (24, 1)
+    told(a, 1, 5.)
+    assert a.margin == 3.
+    assert sending(a)[0] != 24
+
+
+def test_only_the_same_bytes_sent_again_count_as_another_try():
+    a = stream(True, 2000, -12., payload(30000))
+    assert sending(a) == (24, 1)
+    told(a, 0, -12.)
+    assert sending(a) == (24, 1) and a.attempt == 2
+
+    b = stream(True, 2000, 3., payload(30000))
+    _, count = sending(b)
+    told(b, 1, 3.)
+    b._outbound = b._outbound[:b.sent - b.base]     # nothing new to send with the rest
+    assert sending(b)[1] < count
+    assert b.repeated and b.attempt == 1
+
+
 def low(snr):
     return snr - 3.5 if snr < 0 else snr - 3.5 * max(0, 1 - snr / 7)
 
@@ -1034,16 +1830,21 @@ def test_a_peer_that_reports_correctly_costs_one_trial_at_most(width, better, fa
 
 
 def test_a_weak_words_copies_add_up():
-    rng = np.random.default_rng(1)
-    b, fmt = stream(False), format_at(4, 1000)
-    raw = wire.pack_data(fmt, wire.DataWord(0, b'twice'), 0x1234)
-    sent = 1 - 2. * stream_code(fmt.k, fmt.n).encode(wire.word_bits(raw))
-    for copy in range(2):
-        soft = 2 * (.75 * sent + rng.normal(0, 1, fmt.n))
-        assert decode_word(fmt, soft, 0x1234) is None
-        value = fmt.id | 1 << 11 | copy << 17
-        hear(b, [(Frame(fmt, value, 0., 0., 1, snr=5.), [Word(0, None, soft)])], copy * 10.)
-    assert bytes(b.got) == b'twice'
+    first = recorded_burst('offair_burst_1223_weak_word.flac')
+    again = recorded_burst('offair_burst_1223_weak_repeat.flac')
+    got = []
+    s = Stream(first[0].width, first[0].session, bytearray(), caller=False, snr=10.,
+               deliver=got.append, confirm=None)
+    for copy, (receiver, audio) in enumerate((first, again)):
+        events = read_frames(receiver, audio, step=1200)
+        assert [what for what, _, _ in events] == ['begin', 'words', 'end', 'over']
+        _, frame, words = events[1]
+        assert frame.fmt.id == 4 and [w.body for w in words] == [None]
+        hear(s, [(frame, words)], copy * 12.)
+        assert len(got) == copy
+    assert s.in_order == len(got[0]) == 192
+    assert hashlib.sha256(got[0]).hexdigest() == (
+        'ac1714f8f13fcf7dc677d95ea9965cf4e722a22aa6097dab24b9b9ccebdb2c27')
 
 
 def test_a_frame_that_was_given_up_leaves_nothing_to_the_next():
@@ -1130,6 +1931,11 @@ def test_a_kept_copy_counts_only_for_its_own_word():
     assert b.in_order == 0 and b._map == 0b10
 
 
+def test_the_first_control_step_follows_the_level_heard():
+    levels = (-6., 5., 20., None)
+    assert [stream(width=2000, snr=s).next(0.)[0][1] for s in levels] == [23, 18, 16, 16]
+
+
 def test_control_words_go_to_the_sturdiest_step_while_answers_are_missed():
     a = stream(width=2400)
     steps = []
@@ -1164,14 +1970,9 @@ def test_a_silence_is_broken_only_after_the_peers_poll_and_never_by_both(width):
 
 
 def test_a_recorded_control_word_that_cannot_be_read_is_answered():
-    clip = pathlib.Path(__file__).parent / 'fixtures' / 'offair_burst_1223_unread_control.flac'
-    audio = np.frombuffer(read_pcm(require_input(clip))[1], '<i2').astype(np.float32)
-    about = json.loads(clip.with_suffix('.json').read_text())
-    session = wire.session_value(uuid.UUID(about['stream']).bytes_le)
-    width = about['bandwidth']
-    receiver = BurstReceiver(width, session, formats=set(format_ids(width)) - {CALL, CALL_SLOW})
-    s, channel = stream(width=width, snr=3.), _Channel(width)
-    assert s.next(0.)[0][1] == 18
+    receiver, audio = recorded_burst('offair_burst_1223_unread_control.flac')
+    s, channel = stream(width=receiver.width, snr=3.), _Channel(receiver.width)
+    assert s.next(0.)[0][1] == 23
     s.keyed(0.)
     heard, answered = [], None
     for at in range(0, len(audio), 1200):
@@ -1245,6 +2046,29 @@ def test_a_station_does_not_key_over_data_behind_an_unread_control_word(width, f
     assert done[0] + 1 <= keyed[0] < done[0] + 5
 
 
+def test_an_empty_map_leaves_time_for_the_peers_retry_and_poll():
+    a = stream(width=2000, snr=5., outbound=bytes(40))
+    b = stream(False, width=2000, snr=5.)
+    frames, end = key(a, 0.)
+    for frame, _ in frames:
+        frame.path_snr = 5.
+    hear(b, frames, end, lambda f, w: not f.fmt.control)
+    reply, duration = key(b, end)
+    now = end + duration
+    hear(a, reply, now)
+    assert not b.holder and b.in_order == 0
+    assert b.next(now + b._wakes_s - .1) is None
+
+    now += b._wakes_s
+    retry, duration = key(a, now)
+    retry[-1][0].path_snr = 5.
+    now += duration
+    hear(b, retry, now)
+    assert b.in_order == 40
+    _, answer = key(b, now)
+    assert b.next(now + answer + 40.) is not None
+
+
 @pytest.mark.parametrize('width', [500, 2000])
 @pytest.mark.parametrize('level,longest', [(5., 23), (0., 23), (-.1, 28), (-5., 28), (-9., 60)])
 def test_an_unheard_peer_is_polled_after_the_longest_keying_at_its_level(width, level, longest):
@@ -1304,6 +2128,202 @@ def test_the_channel_is_quiet_when_it_falls_from_its_level_during_the_word(width
     assert 3 <= channel.quiet <= 4.5
     channel.mark(Frame(fmt, 0, start, 0., 1, snr=-9., end=at))
     assert channel.quiet is None
+
+
+@pytest.mark.parametrize('width', [500, 2000])
+def test_a_dip_in_data_after_a_strong_word_is_not_quiet(width):
+    fmt, noise = format_at(18, width), 300. * np.sqrt(6000 / width)
+
+    def after(gain_db):
+        """The longest and the last quiet in 8 s behind a word at 10 dB."""
+        rng, channel = np.random.default_rng(3), _Channel(width)
+        start, end, quiet = 12000, 12000 + 31200, []
+        for at in range(0, end + 96000, 1200):
+            t = np.arange(at, at + 1200) / 12000
+            level = 300. * np.sqrt(10) if start <= at else 0.
+            if at >= end:
+                level *= 10 ** (gain_db((at - end) / 12000) / 20)
+            tone = level * np.sqrt(2) * np.sin(2 * np.pi * 1480 * t)
+            channel.feed((tone + rng.normal(0, noise, 1200)).astype(np.float32), at)
+            if at + 1200 == end:
+                channel.mark(Frame(fmt, 0, start, 0., 1, snr=10., end=end))
+            elif at >= end:
+                quiet.append(channel.quiet)
+        return max(quiet), quiet[-1]
+
+    def dip(t):
+        return -8 - 3 * np.cos(2 * np.pi * t / 2.5)
+
+    assert after(dip)[0] < 2
+    assert after(lambda t: -60.)[1] > 7
+
+
+@pytest.mark.parametrize('width', [500, 2000])
+@pytest.mark.parametrize('fid', [38, 41])
+@pytest.mark.parametrize('kind', ['carrier', 'keyed'])
+def test_opening_tones_in_interference_do_not_hide_the_control_word_behind_them(width, fid, kind):
+    rng, session = np.random.default_rng(4), 0x1234
+    fmt = format_at(fid, width)
+    word = bytes(wire.pack_control(wire.Control(wire.POLL, 3, in_order=98).pack(), session))
+    false = render(fmt, session, 0, [np.zeros(fmt.k, dtype=np.uint8)])
+    false = false[:16 * (fmt.tone_body + fmt.tone_guard)]
+    level = false.std()
+    audio = np.zeros(12000 * 14)
+    t = np.arange(len(audio)) / 12000
+    audio += .7 * level * np.sin(2 * np.pi * 1540 * t) * (kind == 'carrier' or t % .3 < .18)
+    audio[6000:6000 + len(false)] = false
+    control = format_at(18, width)
+    real = render(control, session, 18, [wire.word_bits(word)])
+    audio[36000:36000 + len(real)] = real
+    audio += rng.normal(0, .3 * level * np.sqrt(6000 / width), len(audio))
+    receiver, begun, read = BurstReceiver(width, session), [], []
+    for at in range(0, len(audio), 1200):
+        for what, frame, words in receiver.push(audio[at:at + 1200].astype(np.float32), at):
+            if what == 'begin':
+                begun.append(frame.fmt.id)
+            elif what == 'words':
+                read.append((frame.fmt.id, words[0].body is not None, at / 12000))
+    assert begun[0] == fid
+    assert [r[:2] for r in read] == [(18, True)] and read[0][2] < 7
+
+
+def _long_frame(fid, width, over, seed, words=1):
+    """A frame of data words half a second in, and noise that leaves it `over` dB above need."""
+    rng, session, fmt = np.random.default_rng(seed), 0x1234, format_at(fid, width)
+    sent = [rng.integers(0, 256, fmt.payload, dtype=np.uint8).tobytes() for _ in range(words)]
+    frame = render(fmt, session, fid, [wire.word_bits(wire.pack_data(
+        fmt, wire.DataWord(i * fmt.payload, w, index=i, count=words), session))
+        for i, w in enumerate(sent)])
+    frame = frame / frame.std()
+    snr = _READS_AT_DB[fid] + over - 10 * np.log10(2000 / width)
+    noise = rng.normal(0, np.sqrt(3 * 10 ** (-snr / 10)), 6000 + len(frame) + 24000)
+    return frame, noise
+
+
+def _hear(receiver, audio, until):
+    """The words read, and whether the receiver was busy from the first frame to `until`."""
+    read, begun, busy = [], False, True
+    for at in range(0, len(audio) - 1199, 1200):
+        for what, frame, words in receiver.push(audio[at:at + 1200].astype(np.float32), at):
+            begun |= what == 'begin'
+            if what == 'words':
+                read += [frame.fmt.id for w in words if w.body is not None]
+        busy &= receiver.busy or not begun or at >= until
+    assert begun
+    return read, busy
+
+
+@pytest.mark.parametrize('width,seconds,carrier', [(2000, 4, 0), (2000, 6, 0), (500, 0, 200)])
+def test_a_long_word_is_read_through_a_fade_or_beside_a_carrier(width, seconds, carrier):
+    for seed in range(3):
+        frame, audio = _long_frame(39, width, 12 if carrier else 6, seed)
+        until = 6000 + len(frame)
+        if carrier:
+            t = np.arange(len(audio)) / 12000
+            audio += np.sqrt(2) * np.sin(2 * np.pi * (1500 + carrier) * t)
+        frame[4800:4800 + 12000 * seconds] *= .03
+        audio[6000:until] += frame
+        assert _hear(BurstReceiver(width, 0x1234), audio, until) == ([39], True)
+
+
+@pytest.mark.parametrize('fid,width,over,level,seed', [
+    (41, 500, 6, .7, 5), (39, 2000, 13, .6, 1), (40, 2400, 13, .6, 1),
+    (40, 1000, 13, .6, 1), (41, 500, 13, .6, 1)])
+def test_a_carrier_or_noise_behind_a_false_long_opening_is_let_go_by_40_s(fid, width, over, level, seed):
+    fmt = format_at(fid, width)
+    frame, audio = _long_frame(fid, width, over, seed)
+    opening = 16 * (fmt.tone_body + fmt.tone_guard)
+    audio[6000:6000 + opening] += frame[:opening]
+    audio = np.concatenate((audio, audio[-240000:]))[:45 * 12000]
+    t = np.arange(len(audio)) / 12000
+    audio += level * np.sin(2 * np.pi * 1540 * t)
+    receiver, held = BurstReceiver(width, 0x1234), []
+    for at in range(0, len(audio) - 1199, 1200):
+        receiver.push(audio[at:at + 1200].astype(np.float32), at)
+        if receiver.busy:
+            held.append(at / 12000)
+    assert held and 27 < held[-1] < fmt.seconds(1) + 11
+
+
+def test_a_quiet_channel_is_released_after_one_unread_long_word():
+    fmt = format_at(39, 2000)
+    frame, audio = _long_frame(39, 2000, 8, 2)
+    audio = np.resize(audio, int(31.7 * 12000))
+    frame[16 * (fmt.tone_body + fmt.tone_guard):] *= .28
+    until = 6000 + len(frame)
+    audio[6000:until] += frame
+    receiver = BurstReceiver(2000, 0x1234, formats=set(), synced=(39,))
+    assert _hear(receiver, audio, until) == ([], True)
+    assert not receiver.busy
+
+
+@pytest.mark.parametrize('over,first,second', [(8, .28, 1.), (11, .2, .3)])
+def test_the_second_long_word_is_read_after_the_first_fades(over, first, second):
+    fmt = format_at(39, 2000)
+    frame, audio = _long_frame(39, 2000, over, 2, words=2)
+    opening = 16 * (fmt.tone_body + fmt.tone_guard)
+    frame[opening:len(frame) // 2] *= first
+    start = len(frame) // 2 + opening
+    frame[start:start + 3 * 12000] *= second
+    until = 6000 + len(frame)
+    audio[6000:until] += frame
+    receiver = BurstReceiver(2000, 0x1234, formats=set(), synced=(39,))
+    read, begun = [], False
+    for at in range(0, len(audio) - 1199, 1200):
+        for what, _, words in receiver.push(audio[at:at + 1200], at):
+            begun |= what == 'begin'
+            if what == 'words':
+                read += [(w.index, w.body is not None) for w in words]
+        if begun and at + 1200 < until:
+            assert receiver.busy
+    assert read == [(0, False), (1, True)]
+    assert not receiver.busy
+
+
+@pytest.mark.parametrize('fid', [24, 41])
+def test_data_of_which_nothing_was_read_does_not_take_the_turn(fid):
+    s = stream(outbound=payload(300), width=500)
+    s.next(0.)
+    s.keyed(10.)
+    fmt = format_at(fid, 500)
+    frame = Frame(fmt, 0, 0., 0., None, path_snr=-7.)
+    word = Word(0, None, np.zeros(fmt.n))
+    frame.words.append(word)
+    s.begins(frame)
+    s.words(frame, [word])
+    s.over(frame, 13.)
+    assert s.holder and s.next(13.4) is None
+    assert wire.Control.unpack(s.next(13.6)[0][2][0][:18]).kind == wire.POLL
+
+
+def recorded_control(filename):
+    events = read_frames(*recorded_burst(filename), step=1200)
+    read = [(f.fmt.id, w.body) for what, f, ws in events if what == 'words' for w in ws]
+    assert [fid for fid, _ in read] == [23]
+    return wire.Control.unpack(read[0][1][:18])
+
+
+def test_a_recorded_control_word_is_read_behind_a_faint_heading():
+    control = recorded_control('offair_burst_1223_faint_control.flac')
+    assert (control.kind, control.transmission, control.in_order) == (wire.ANSWERING, 2, 101)
+    assert control.finished
+
+
+def test_a_weak_answer_is_read_behind_a_faint_heading():
+    control = recorded_control('offair_burst_1224_weak_answer.flac')
+    assert (control.kind, control.transmission, control.in_order) == (wire.ANSWERING, 8, 471)
+
+
+def test_a_faint_heading_does_not_replace_the_control_word_before_it():
+    s = stream(width=500)
+    good = Frame(format_at(18, 500), 0, 0., 0., 1)
+    s.begins(good)
+    body = bytes(wire.pack_control(wire.Control(wire.ANSWERING, 1).pack(), s.session))
+    s.words(good, [Word(0, body, np.zeros(1))])
+    behind = Frame(format_at(23, 500), 0, 0., 0., 1)
+    behind.faint = True
+    s.begins(behind)
+    assert s._now_hearing.frame is good
 
 
 @pytest.mark.parametrize('waiting,ends', [(0, 90), (50, 150)])
@@ -1393,6 +2413,56 @@ def test_words_heard_under_a_misread_number_never_vouch_for_later_ones(by, polle
     assert bytes(b.got) == payload(6000)
 
 
+@pytest.mark.parametrize('width', [500, 1000, 2000])
+def test_cancel_waits_for_data_joined_to_the_answer_to_closing(width, monkeypatch):
+    a, b = stream(width=width), stream(False, width, outbound=payload(500))
+    # A 0.9.2 peer drains its queue even when CLOSING omits FINISHED.
+    monkeypatch.setattr(b, 'cancel', lambda: None)
+    a.cancel()
+    frames, now = key(a, 0.)
+    hear(b, frames, now)
+    answer, seconds = key(b, now)
+    assert len(answer) == 2 and Control.unpack(answer[0][1][0].body[:18]).joined
+    hear(a, answer[:1], now + answer[0][0].fmt.seconds(1))
+    assert a.next(now + seconds - .1) is None
+    now += seconds
+    hear(a, answer[1:], now)
+    frames, seconds = key(a, now)
+    assert Control.unpack(frames[0][1][0].body[:18]).kind == wire.CLOSING
+    now += seconds
+    hear(b, frames, now)
+    reply, seconds = key(b, now)
+    hear(a, reply, now + seconds)
+    assert a.outcome == b.outcome == 'closed' and a.matched and b.matched
+
+
+@pytest.mark.parametrize('width', [500, 1000, 2000])
+@pytest.mark.parametrize('lost', [1, 2])
+def test_cancel_polls_for_a_lost_answer_before_sending_the_digest(width, lost):
+    a, b = stream(width=width, outbound=payload(500)), stream(False, width)
+    frames, now = key(a, 0.)
+    a.cancel()
+    hear(b, frames, now)
+    for _ in range(lost):
+        key(b, now)
+        now += 20
+        frames, seconds = key(a, now)
+        assert Control.unpack(frames[0][1][0].body[:18]).kind == wire.POLL
+        now += seconds
+        hear(b, frames, now)
+    reply, seconds = key(b, now)
+    now += seconds
+    hear(a, reply, now)
+    assert a.base == len(b.got) > 0 and a.out == payload(500)
+    frames, seconds = key(a, now)
+    assert Control.unpack(frames[0][1][0].body[:18]).kind == wire.CLOSING
+    now += seconds
+    hear(b, frames, now)
+    reply, seconds = key(b, now)
+    hear(a, reply, now + seconds)
+    assert a.outcome == b.outcome == 'closed' and a.matched and b.matched
+
+
 def test_a_poll_recovers_the_map_of_a_lost_answer():
     a, b = stream(outbound=payload(1500)), stream(False)
     frames, seconds = key(a, 0.)
@@ -1433,7 +2503,7 @@ def announce(monkeypatch):
         def announcing(self, *args, **kw):
             with monkeypatch.context() as patch:
                 if self.caller == caller:
-                    patch.setattr(stream_module, 'Control', partial(wire.Control, encryption=mode))
+                    patch.setattr(self, '_mode', mode)
                 return control(self, *args, **kw)
 
         def taking(self, c, with_data):
@@ -1470,6 +2540,16 @@ def test_a_peer_that_requires_encryption_may_end_the_link(announce, caller):
     assert run_until(air, lambda: ours.state == ArdopState.DISC, 30)
     assert any(s.startswith('BURST-STREAM CLOSED') for s in rec.status)
     assert ours._burst.phase == 'legacy' and not ours._burst.caller
+
+
+def test_a_peer_that_announces_encryption_is_worked_in_the_clear():
+    a = stream()
+    fmt = format_at(16, 1000)
+    body = wire.Control(wire.POLL, encryption=1).pack()
+    hear(a, [(Frame(fmt, 16, 0., 0., 1, snr=9.),
+              [Word(0, wire.pack_control(body, 0x1234), np.zeros(fmt.n))])], 1.)
+    fmt, _, words = a.next(9.)[0]
+    assert a.outcome is None and fmt.control and wire.Control.unpack(words[0][:18]).encryption == 0
 
 
 def test_burst_is_on_unless_turned_off(monkeypatch, capsys):
@@ -1510,9 +2590,22 @@ def test_an_ardop_1_station_is_worked_as_before(bandwidth):
     answered, *_ = ardop1_contact(bandwidth, (False, True))
     assert np.allclose(answered, plain, atol=1.1)
     called, *_ = ardop1_contact(bandwidth, (True, False))
-    offers = {200: 0, 500: 22, 1000: 22, 2000: 17}[bandwidth]
+    # The plain caller sends IDLE before the host queues data.
+    extra = {200: 0, 500: 22, 1000: 22, 2000: 17}[bandwidth]
     assert called[0] == plain[0]
-    assert np.allclose(np.diff(called), np.diff(plain) + [offers, 0], atol=2.1)
+    assert np.allclose(np.diff(called), np.diff(plain) + [extra, 0], atol=2.1)
+
+
+def test_unanswered_offers_end_before_a_shortened_reply_window(known, monkeypatch):
+    air, a, _, ao, _ = pair(1000, burst=(True, False))
+    a.burst_known = known
+    known.keep('K7ABC')
+    keyed = formats_keyed(monkeypatch, a)
+    a.connect('K7ABC')
+    assert run_until(air, lambda: len(keyed) == 2, 20)
+    a.tick(a._burst._deadline - 8)
+    assert keyed == [[21], [21]]
+    assert 'BURST-SELECTION NOT ANSWERED' in ao.status
 
 
 def test_a_peers_legacy_turn_ends_the_offer():
@@ -1581,10 +2674,12 @@ def test_what_a_host_is_told_of_a_burst_contact(verb, caller, answerer, width):
     else:
         started = {a: [chosen, f'CONNECTED K7ABC {bw}'],
                    b: [f'STATUS {ARMED}', f'CONNECTED W9SSJ {bw}', chosen]}
-    for modem, counts in ((a, 'ACK=300 RX=0'), (b, 'ACK=0 RX=300')):
+    for modem, peer, counts in ((a, 'K7ABC', 'ACK=300 RX=0'), (b, 'W9SSJ', 'ACK=0 RX=300')):
         told = [line for line in said[modem]
                 if line.split()[0] in ('CONNECTED', 'STATUS', 'BW', 'FAULT', 'DISCONNECTED')]
-        assert told == [*started[modem], *opening, f'STATUS BURST-STREAM CLOSED {counts}',
+        assert told == [*started[modem], *opening,
+                        f'STATUS ENCRYPTION: link with {peer} is in the clear',
+                        f'STATUS BURST-STREAM CLOSED {counts}',
                         'DISCONNECTED']
 
 
@@ -1751,9 +2846,9 @@ def test_a_repeated_goodbye_keeps_the_station_until_its_identification(daemon):
     assert link._linger is not None
     keyed, send = [], ours.core._emit_samples
 
-    def emit(samples, *, label):
+    def emit(samples, *, label, **about):
         keyed.append((label, ours.contact.token is not None))
-        return send(samples, label=label)
+        return send(samples, label=label, **about)
     ours.core._emit_samples = emit
     fmt, _, bodies = closing
     link._hear_close(('words', None, [Word(0, bodies[0], np.zeros(fmt.n))]))
@@ -1777,7 +2872,7 @@ def test_a_reply_that_fails_as_burst_is_heard_is_told_apart_from_one_declined(
     def answer(_):
         raise error('refused by part97')
     ours.core.receive_stream = answer
-    ours.deliver_audio(np.zeros(4800, np.float32), generation=ours.generation,
+    ours.deliver_audio(np.zeros(4800, np.float32), at=0, generation=ours.generation,
                        channel_epoch=ours.channel_epoch)
     ours._hear_burst()
     assert said == [(name, text)] and ours.state == ArdopState.DISC
@@ -1861,3 +2956,221 @@ def test_station_option():
     for bad in ({'burst': 'yes'}, {'bust': True}):
         with pytest.raises(ConfigError):
             BesraLink.validate_options(bad)
+
+
+@pytest.fixture
+def known(tmp_path):
+    return Known(tmp_path / 'ardop' / 'burst.json')
+
+
+def met(known, burst, bandwidth=1000):
+    """One contact from W9SSJ to K7ABC: each offer's time and length, and whether Burst came."""
+    air, a, b, ao, bo = pair(bandwidth, burst=(True, burst))
+    a.burst_known = known
+    offers, emit = [], a._emit_samples
+
+    def noted(samples, *, label, **about):
+        if label == 'BurstProbe':
+            offers.append((air.clock, len(samples)))
+        return emit(samples, label=label, **about)
+    a._emit_samples = noted
+    a.connect('K7ABC', 5)
+    assert run_until(air, lambda: a.connected and b.connected, 40)
+    exchange(air, a, b, ao, bo, payload(400, 1), payload(400, 2))
+    close(air, a, a, b)
+    return offers, on_burst(ao)
+
+
+@pytest.mark.parametrize('bandwidth', [500, 1000, 2000])
+def test_a_station_that_declined_burst_gets_the_same_offer_again(known, bandwidth):
+    offers, burst = met(known, False, bandwidth)
+    assert len(offers) >= 2 and not burst and not known.stations()
+    assert met(known, False, bandwidth) == (offers, False)
+    again, burst = met(known, True, bandwidth)
+    assert again == offers[:len(again)] and again and burst
+    assert list(known.stations()) == ['K7ABC']
+    more, burst = met(known, False, bandwidth)
+    assert not burst and more[:len(offers)] == offers and len(more) == 5
+    assert list(known.stations()) == ['K7ABC']
+
+
+def test_only_a_finished_burst_contact_counts_for_that_station_and_ssid(known, tmp_path):
+    air, a, b, ao, bo = pair(2000)
+    a.burst_known = known
+    b.set_mycall('K7ABC-5')
+    a.connect('k7abc-5')
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 40)
+    assert 'K7ABC-5' not in known
+    close(air, b, a, b)
+    saved = Known(known.path)
+    assert 'k7abc-5' in saved
+    assert 'K7ABC' not in saved and 'K7ABC-6' not in saved
+    assert 'K7ABC-5' not in Known(tmp_path / 'other' / 'burst.json')
+    known.keep('k7abc-0')
+    assert 'K7ABC' in saved and 'K7ABC-0' in saved
+
+
+def test_an_answer_alone_does_not_count_as_a_burst_link(known):
+    air, a, b, ao, bo = pair(2000, Path(lose=[5, 7]))
+    a.burst_known = b.burst_known = known
+    a.connect('K7ABC')
+    assert run_until(air, lambda: 'BURST-SELECTION NOT ANSWERED' in ao.status, 30)
+    assert b._burst.phase == 'agreed'
+    close(air, a, a, b)
+    assert not known.stations()
+
+
+def test_a_burst_caller_is_known_to_have_it(known):
+    air, a, b, ao, bo = pair(1000)
+    b.burst_known = known
+    a.burst_connect('K7ABC', 5)
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 40)
+    exchange(air, a, b, ao, bo, payload(300), payload(200))
+    close(air, a, a, b)
+    assert list(known.stations()) == ['W9SSJ']
+
+
+@pytest.mark.parametrize('text', ['', '[]', '{"K7ABC": 1}', '\0', '[' * 200000])
+def test_a_damaged_record_of_stations_is_replaced(known, text):
+    known.path.parent.mkdir()
+    known.path.write_text(text)
+    assert not known.stations()
+    known.keep('K7ABC')
+    assert list(known.stations()) == ['K7ABC']
+
+
+@pytest.mark.parametrize('fault', ['nested', 'folder', 'writing'])
+def test_a_link_ends_whatever_the_record_of_stations_holds(known, fault, monkeypatch):
+    known.path.parent.mkdir()
+    if fault == 'nested':
+        known.path.write_text('[' * 200000)
+    elif fault == 'folder':
+        known.path.mkdir()
+    else:
+        def broken(*args):
+            raise RuntimeError('no disk')
+        monkeypatch.setattr('hfmodem.besra.burst.known.atomic_json', broken)
+    offers, burst = met(known, True)
+    assert offers and burst
+    assert list(known.stations()) == (['K7ABC'] if fault == 'nested' else [])
+
+
+def test_the_station_daemon_keeps_what_it_learns(known):
+    from hfmodem.station.link import BesraLink
+    st = SimpleNamespace(cfg=SimpleNamespace(protocols={}), arbiter=None, burst_known=known,
+                         audio=SimpleNamespace(samples=0))
+    core = BesraLink._modem(SimpleNamespace(validate_options=BesraLink.validate_options,
+                                            _output=None), st).core
+    assert core.burst_known is known
+
+
+@pytest.fixture
+def arms(tmp_path):
+    return tmp_path / 'logs'
+
+
+@pytest.fixture
+def contact(arms):
+    def contact(call, end, line='BURST-STREAM CONNECTED id', protocol='ardop'):
+        arm = arms / call
+        arm.mkdir(parents=True)
+        (arm / 'provenance.json').write_text(json.dumps(dict(
+            protocol=protocol, call=call, ended_utc=end)))
+        (arm / 'arm.log').write_text(f'  {line}\n')
+
+    return contact
+
+
+def test_station_import_uses_finished_burst_logs_once(tmp_path, arms, contact):
+    early, late = '2026-12-20T12:00:00+00:00', '2026-12-21T12:00:00+00:00'
+    contact('X0TST-0', late)
+    contact('x0tst', early)
+    contact('X0TST-5', early)
+    contact('X0TST-6', None)
+    contact('X0TST-7', late, 'BURST-SELECTION ARMED id')
+    contact('X0TST-8', late, protocol='vara')
+    contact('X0TST-9', 'bad date')
+    saved = Known.for_station(tmp_path, arms=arms)
+    assert saved.stations() == {'X0TST': late, 'X0TST-5': early}
+    saved.keep('X0NEW')
+    contact('X0TST-1', late)
+    assert set(Known.for_station(tmp_path, arms=arms).stations()) == {'X0TST', 'X0TST-5', 'X0NEW'}
+    record = json.loads(saved.path.read_text())
+    assert {k: v for k, v in record.items() if isinstance(v, str)} == saved.stations()
+
+
+def test_station_import_merges_plain_station_list(tmp_path, known, arms, contact):
+    seen = '2026-12-24T14:12:50+00:00'
+    later = '2026-12-25T14:12:50+00:00'
+    plain = {'X0TST': seen, 'X0TST-5': seen, 'X0TST-7': later}
+    known.path.parent.mkdir()
+    known.path.write_text(json.dumps(plain, indent=2) + '\n')
+    contact('x0tst-0', later)
+    contact('X0TST-7', seen)
+    contact('X0NEW', seen)
+    assert Known.for_station(tmp_path, arms=arms).stations() == {
+        **plain, 'X0TST': later, 'X0NEW': seen}
+
+
+@pytest.mark.parametrize('import_first', [True, False])
+def test_station_keeps_newest_link_in_either_import_order(tmp_path, known, arms, contact, import_first):
+    future = '9999-01-01T00:00:00+00:00'
+    contact('X0TST', '2000-01-01T00:00:00+00:00')
+    contact('X0TST-5', future)
+    if import_first:
+        Known.for_station(tmp_path, arms=arms)
+    known.keep('X0TST-0')
+    seen = known.stations()['X0TST']
+    known.keep('X0TST-5')
+    if not import_first:
+        Known.for_station(tmp_path, arms=arms)
+    assert known.stations() == {'X0TST': seen, 'X0TST-5': future}
+
+
+def test_station_import_preserves_a_link_saved_during_the_scan(tmp_path, known, arms, monkeypatch):
+    def scan(folder):
+        assert folder == arms
+        known.keep('X0NEW')
+        return {'X0TST': '2026-12-20T12:00:00+00:00'}
+
+    monkeypatch.setattr('hfmodem.besra.burst.known._finished', scan)
+    assert set(Known.for_station(tmp_path, arms=arms).stations()) == {'X0NEW', 'X0TST'}
+
+
+def test_station_without_arms_only_reads_the_list(tmp_path, known, arms, contact):
+    contact('X0TST', '2026-12-20T12:00:00+00:00')
+    assert Known.for_station(tmp_path).stations() == {}
+    assert not known.path.exists()
+    known.keep('X0NEW')
+    assert set(Known.for_station(tmp_path).stations()) == {'X0NEW'}
+    assert set(Known.for_station(tmp_path, arms=arms).stations()) == {'X0NEW', 'X0TST'}
+
+
+@pytest.mark.parametrize('text', ['{', '[]'])
+def test_station_import_leaves_unreadable_list_intact(tmp_path, known, arms, text, caplog):
+    known.path.parent.mkdir()
+    known.path.write_text(text)
+    Known.for_station(tmp_path, arms=arms)
+    assert known.path.read_text() == text
+    assert 'Burst stations not imported' in caplog.text
+
+
+def test_only_the_expected_caller_gets_a_burst_answer():
+    air, a, b, _, bo = pair(1000)
+    b._session.accept_caller = lambda caller, target: caller == 'N0TEST'
+    a.burst_connect('K7ABC', 1)
+    run_until(air, lambda: a.state == ArdopState.DISC, 30)
+    assert b.state == ArdopState.DISC and bo.connected_to is None
+
+
+def test_only_a_call_that_drew_no_answer_ends_calling():
+    air, a, b, ao, bo = pair(500, burst=(False, False))
+    b.set_listen(False)
+    a.connect('K7ABC')
+    run_until(air, lambda: any('FAILED' in s for s in ao.status), 90)
+    assert a.ended_calling
+    b.set_listen(True)
+    a.connect('K7ABC')
+    assert run_until(air, lambda: any(s.startswith('CONNECTED') for s in ao.status) or a.connected, 90)
+    run_until(air, lambda: False, 10)
+    assert not a.ended_calling

@@ -21,9 +21,15 @@ anything that keys unbidden or holds PTT the way `SECURITY.md` asks.
 - **kestrel** — VARA
 - **besra** — ARDOP
 - **sabir** — a clean-sheet protocol
-- **lanner** — RTTY, SITOR-B and NAVTEX
+- **lanner** — RTTY, SITOR and NAVTEX
 - **brubru** — [Robust Packet](docs/implementation/robust-packet/station.md)
+- **osprey** — [Mercury](docs/implementation/mercury/MODEM.md)
+- **goshawk** — [Data2G](docs/implementation/data2g/MODEM.md)
 - **melierax** — [WWV and WWVH time signals](docs/clock.md)
+- **kite** — [Aether HF](docs/console-radiopost.md#aether-hf)
+- **peregrine** — [HFDL](docs/protocols/hfdl/HFDL.md), as an aircraft or a ground station, and
+  aviation [SELCAL](docs/protocols/selcal/SELCAL.md)
+- **harrier** — [JS8](docs/protocols/harrier/JS8.md), [FT8 and WSPR](docs/protocols/harrier/FT8-WSPR.md)
 
 with **hfhost** (host-protocol clients) and **creance** (the conformance bench).
 
@@ -96,7 +102,7 @@ hfmodem winlink
 The first run guides you through the radio, callsign, regulatory profile,
 licence class, CAT/PTT and audio settings. Grid is optional: press Enter to skip
 it. Setup only saves configuration. Set the radio's CAT speed to 38400 baud.
-Choose PACTOR-3, VARA HF or ARDOP and the band your antenna is ready for. hfmodem
+Choose PACTOR, VARA HF or ARDOP and the band your antenna is ready for. hfmodem
 downloads the current public gateway list, filters it for your configured
 licence and UTC operating hours, and ranks channels by distance when a grid
 is provided. Choose a gateway, then receive mail or send a text message. Receiving is the default;
@@ -119,13 +125,16 @@ hfmodem winlink
 After setup, start directly with `hfmodem winlink pactor`,
 `hfmodem winlink vara` or `hfmodem winlink ardop`. Add `--band 40` to select 40 m or `--refresh` to update the gateway list. A saved-setup preview such as
 `hfmodem winlink vara --dry-run` opens no radio hardware. Ctrl-C stops the call;
-read the transfer and teardown results. Use `hfmodem console setup --replace`
+read the transfer and teardown results. To call one gateway from the console, preview
+`hfmodem console pactor fly CALL --band 40 --sense --dry-run`: PACTOR-3 mail, or
+PACTOR-4 with `--p4-mail`. Use `hfmodem console setup --replace`
 to change the saved station settings. Read received messages offline
 with `hfmodem winlink --inbox`.
 
 hfmodem is Python with Rust kernels: the PACTOR-1/PACTOR-3 receive front end,
 the PACTOR-4 long-frame decoder and the VARA table fit. Released wheels carry
-them for macOS on Apple Silicon and Windows x86-64; elsewhere pip installs the
+them for macOS on Apple Silicon, Windows x86-64, and Linux on x86-64 and arm64 with
+glibc 2.28 or later (Debian 10, Ubuntu 20.04, RHEL 8); elsewhere pip installs the
 pure Python wheel, whose Python fallbacks run replays and development, and the
 station service refuses live operation without the kernels. With Rust installed,
 `HFMODEM_NATIVE=1 python3 -m pip install --pre --no-binary hfmodem hfmodem`
@@ -134,9 +143,8 @@ Every released wheel carries the tables for all ten PACTOR-4 speed levels. A sou
 build generates them, which takes several minutes and a C compiler; without one the
 install stops at SL5.
 
-The [operator guide](docs/CONSOLE.md) covers named gateways, sending mail,
-monitoring and the logbook. Installation time depends on downloads and system
-dependencies; making a contact also depends on the channel and propagation.
+The [operator guide](docs/CONSOLE.md) covers named gateways, sending mail, monitoring and the
+logbook.
 
 ## Offline validation against other modems
 
@@ -213,9 +221,8 @@ PACTOR-3 answers a peer's changeover with CS5 (SL5) or CS4 (SL3) by its graded q
 keys its own changeover on the narrow stock pulse, acknowledges each packet in its own
 slot, and calls robust for P3 mail. See [P3 operation](docs/pactor3-operation.md).
 
-[Development status](docs/STATUS.md) gives the evidence and limits behind these
-results. [The documentation index](docs/README.md) maps the guides and protocol
-descriptions. The project remains an experimental prerelease for developers only.
+[Development status](docs/STATUS.md) gives the evidence and limits behind these results. [The
+documentation index](docs/README.md) maps the guides and protocol descriptions.
 
 ## Licensing
 

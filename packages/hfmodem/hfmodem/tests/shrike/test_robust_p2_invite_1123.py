@@ -76,13 +76,13 @@ def test_stock_p3_controls_never_read_as_cs1_or_cs2():
     assert not [c for got in reads if got for c in got if c.entry in (0, 1)]
 
 
-def test_noise_accepts_within_the_stated_rate():
+@pytest.mark.parametrize("counter, words", [(1, (0, 6, 7, 1, 4)), (2, (0, 6, 7, 4))])
+def test_noise_accepts_within_the_stated_rate(counter, words):
     """24,000 noise acquisitions through Bridge.read's exact-word reader.
 
-    Count CS1, CS2, entry 6 and CS5 together, at a minimum of 17 bits. The union
-    bound is 20 alignments x 2 arrangements x 4 words x 2^-bits, no more than
-    the 41 alignments at 18 bits it replaced; accepts stay under its count's
-    99.9th percentile at 17 bits and at 20.
+    At 17 bits, 20 alignments x 2 arrangements give a union bound of
+    200 / 2**17 for counter 1 and 160 / 2**17 for counter 2, which omits CS2.
+    Check the 99.9th percentile for each word set at 17 and 20 bits.
     """
     rng = np.random.default_rng(1123)
     n, at = 24000, round(robust.P2_BEFORE_S * FS)
@@ -91,9 +91,10 @@ def test_noise_accepts_within_the_stated_rate():
     radius, lower = robust._bracket(FS)
     upper = round(radius / FS * p2rx.ACQ_RATE)
     alignments = upper - lower + 1
-    assert alignments == 20 and set(robust.P2_ENTRIES) == {0, 1, 6, 4}
-    hypotheses = alignments * 2 * len(robust.P2_ENTRIES)
-    assert hypotheses == 160 and hypotheses * 2 ** -17 <= 328 * 2 ** -18
+    entries = robust.BRIDGE_ENTRIES[counter]
+    assert alignments == 20 and entries == words
+    hypotheses = alignments * 2 * len(entries)
+    assert hypotheses == (200 if counter == 1 else 160)
     # The latest alignment holds exactly 17 bits, as at a delivered cut.
     frames = len(p2rx.bin_phasors(np.zeros(size, np.float32), FS))
     last = round(reference / FS * p2rx.ACQ_RATE) + p2rx.CS_FRAME_LAG + upper
@@ -103,7 +104,7 @@ def test_noise_accepts_within_the_stated_rate():
         audio = rng.standard_normal(size).astype(np.float32)
         for bits in accepted:
             got = robust.acquire(audio, reference, radius=radius, fs=FS,
-                                 lower=lower, bits=bits)
+                                 lower=lower, bits=bits, entries=entries)
             accepted[bits] += got is not None
     for bits, count in accepted.items():
         assert count <= poisson.ppf(.999, hypotheses * 2 ** -bits * n), (bits, accepted)

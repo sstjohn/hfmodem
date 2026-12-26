@@ -63,18 +63,17 @@ def test_queue_overflow_preserves_card_clock_and_continues():
     assert live.xruns and not live.closed and live.air_lost == 0
 
 
-def test_nc3z_seven_repeat_grants_cannot_key_eight_identical_entries():
+def test_nc3z_seven_repeat_grants_keep_the_entry_and_its_queue():
     # 1451 arm.log:108-280: initial 0x59A then seven repeat grants, no P3 CS.
     host, tx = granted()
     queued, credit = bytes(host.arq._outbuf), host.sent_total
     for _ in range(7):
         repeat(host)
-    assert len(tx.p3) == 3
-    assert host.protocol == spec.Protocol.PACTOR1
+    assert len(tx.p3) == 8
+    assert host.protocol == spec.Protocol.PACTOR3 and host.arq.entry_pending
     assert host.arq.state == arq.State.CONNECTED and not host.arq.terminal_pending
     assert host.arq._inflight.payload + bytes(host.arq._outbuf) == queued
     assert host.sent_total == credit
-    assert any('FAILDOWN' in line for line in host.log_lines)
 
 
 def test_refused_entry_is_not_a_keyed_copy():

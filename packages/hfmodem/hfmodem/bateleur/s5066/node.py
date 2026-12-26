@@ -216,11 +216,20 @@ class Node:
     def rx_end(self, now: float, complete: bool = True) -> None:
         """The transmission heard has ended: at its end (``complete``), or
         lost before it."""
-        self.receiving = False
+        if self.receiving:
+            self._turn_over(now, complete)
         self.parser.flush()
+        self.eot_end = 0.0
+
+    def rx_fade(self, now: float) -> None:
+        """The signal has gone, and the receiver waits for it. The node does
+        not: its sender may have finished and be waiting for an answer."""
+        self._turn_over(now, complete=False)
+
+    def _turn_over(self, now: float, complete: bool) -> None:
+        self.receiving = False
         end = now if complete else max(now, self.eot_end)
         self.free_at = max(self.free_at, end + self.turnaround_s)
-        self.eot_end = 0.0
         # Whatever it held, its sender's turn is over: an answer owed us that
         # was not in it is late from now, not from before we heard it.
         grace = now + self.turnaround_s

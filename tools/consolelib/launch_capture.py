@@ -128,7 +128,7 @@ class Evidence:
         wav, log = self.session / 'witness.wav', self.witness_path
         data = Path(os.environ.get('HFMODEM_DATA_DIR', ROOT / 'operator-data'))
         argv = [sys.executable, str(ROOT / 'tools/kiwi_witness.py'), '--dial', f'{dial / 1000:.3f}',
-                '--seconds', os.environ.get('WITNESS_MAX_S', '3600'), '--out', str(wav),
+                '--seconds', os.environ.get('WITNESS_MAX_S', '4800'), '--out', str(wav),
                 '--witness-near', os.environ.get('WITNESS_NEAR', 'us'),
                 '--place-seconds', f'{place_s:g}', '--receiver-seconds', '5',
                 '--candidates', os.environ.get('HFMODEM_WITNESS_CANDIDATES', str(data / 'kiwi-candidates.csv')),
@@ -169,7 +169,8 @@ class Evidence:
                 os.environ[CONTROL_OUT] = previous
             os.close(writer)
             report(launcher, child, self.session, wav, log,
-                   getattr(self, 'witness_stream', self.session / 'stream.wav'))
+                   getattr(self, 'witness_stream', self.session / 'stream.wav'),
+                   root=getattr(self, 'witness_root', None))
 
     def ready(self):
         child = getattr(self, 'witness_child', None)
@@ -215,8 +216,7 @@ def policy():
 
 def no_witness(why):
     # "!! NO WITNESS" is what the console's arm summary looks for.
-    return (f'  !! NO WITNESS for this arm -- witness unavailable: capture failed; {why}. The arm\n'
-            '   above stands on its own, and nothing in it was delayed or refused by this.')
+    return (f'  !! NO WITNESS for this arm -- witness unavailable: capture failed; {why}.')
 
 
 def align(*words):
@@ -232,7 +232,7 @@ def align(*words):
             print('  ' + line, flush=True)
 
 
-def report(launcher, child, session, wav, log, stream):
+def report(launcher, child, session, wav, log, stream, *, root=None):
     from hfhost.recordings import available
     from .launch import CHILD_STOP_S, unwind_bound
     import witness_select
@@ -252,7 +252,7 @@ def report(launcher, child, session, wav, log, stream):
         print(no_witness(f'{log} says why'), flush=True)
         return
     if policy() == 'contacts':
-        chosen = witness_select.selected(launcher.destination or session, wav)
+        chosen = witness_select.selected(root or launcher.destination or session, wav)
         for local, remote, selection in chosen:
             align(local, remote, '--selection', json.dumps(selection))
         if chosen:

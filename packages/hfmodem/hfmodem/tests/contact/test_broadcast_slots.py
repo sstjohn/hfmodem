@@ -27,7 +27,7 @@ def test_off_channel_ui_routes_as_broadcast_without_decoding_or_executing_info()
         ident=SimpleNamespace(push=lambda y: []),
         frames=SimpleNamespace(feed=lambda *a, **k: [], overflows=0, expired=0),
     )
-    assert monitor._read(ch, SimpleNamespace(caller="", called="", keyed=""), np.empty(0)) == [
+    assert monitor._read(ch, SimpleNamespace(caller="", called="", keyed="", mode=""), np.empty(0)) == [
         ("broadcast", 1, message)
     ]
     assert heard == [("K1ABC", None)]
@@ -40,4 +40,4 @@ def test_broadcast_packet_does_not_create_passive_qso_or_gibberish(info):
     monitor = object.__new__(S.SlotMonitor)
     monitor._lit = lambda *a, **k: None
     monitor._link = lambda *a: (_ for _ in ()).throw(AssertionError("UI is not a QSO"))
-    assert monitor._frame(SimpleNamespace(), SimpleNamespace(), frame) == []
+    assert monitor._frame(SimpleNamespace(), S._Evidence(), frame) == []

@@ -138,8 +138,8 @@ def entry_packet(payload: bytes, status: int,
     # Physical index 0 is the upper carrier; 11.7 delays the lower by T/2.
     # Only data lanes swap. The marker pair stays on these physical tones.
     # The header pair is CROSSED against PACTOR-2's: a P4dragon keys the word
-    # `marker_steps` puts on P2's lower tone at 1530 Hz. Measured on the
-    # sigidwiki recording -- four chirp packets score 0.93-1.00 crossed against
+    # `marker_steps` puts on P2's lower tone at 1530 Hz. Measured on
+    # four recorded chirp packets, which score 0.93-1.00 crossed against
     # 0.55-0.70 the other way.
     for rank, marker, tone, delay8 in ((0, p2_lower, TONES_HZ[1], 0),
                                        (1, p2_upper, TONES_HZ[0], delay_max)):

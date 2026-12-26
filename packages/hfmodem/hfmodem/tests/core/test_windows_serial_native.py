@@ -8,12 +8,13 @@ import time
 
 import pytest
 
-pytestmark = pytest.mark.skipif(os.name != 'nt', reason='native Windows serial supervision')
+pytestmark = nt_only = pytest.mark.skipif(os.name != 'nt', reason='native Windows serial supervision')
 
 PRELUDE = '''
 from tools.windows_contract.probe import install_audio_barrier
 install_audio_barrier()
 import ctypes, os, signal, sys, threading, time
+sys.path.insert(0, 'tools')
 from hfmodem.core import posix, rig, windeadman, winproc
 assert posix._windows_deadman.native
 import serial
@@ -153,7 +154,7 @@ if {mode!r} in ('late', 'rearm') and hasattr(watchdog._backstop, '_page'):
     kernel.WaitForThreadpoolTimerCallbacks.argtypes = [ctypes.c_void_p, ctypes.c_int]
     kernel.SetThreadpoolTimer(watchdog._backstop._timer, None, 0, 0)
     kernel.WaitForThreadpoolTimerCallbacks(watchdog._backstop._timer, True)
-held = Rig(host='127.0.0.1', port={server.server_address[1]})
+held = Rig(host='127.0.0.1', port={server.server_address[1]}, key_policy=posix)
 if {mode!r} in ('busy', 'stuck', 'stderr-full', 'inflight'):
     # A real loopback send accepts ON; its native caller is then suspended
     # before returning to _rig_send_thunk and releasing that stream's lock.
@@ -331,8 +332,7 @@ serialline.read_outputs = lambda *args: int(state['dtr']) | (int(state['rts']) <
 windeadman._escape = lambda handle, op: None
 held = ptt.RtsPtt(endpoint)
 held.open()
-rig.arm_deadman(60)
-held.assert_(True)  # Emulated memory state only, under a live native deadline.
+held.assert_(True)  # Emulated memory state only.
 client = rig_client.Rig.__new__(rig_client.Rig)
 client.cat = None
 client._panicked = False
@@ -367,10 +367,8 @@ from hfmodem.tests.core.windows_serial_fixture import Owner
 exit_path, cleanup = {exit_path!r}, {cleanup!r}
 owner = Owner([])
 owner.fatal_cleanup_budget_s = 0
-rig_client._id_reminders_owed = lambda log: False
 client = rig_client.Rig(None, True, lambda text: None, cat=owner)
 rig_client._install_unkey_handlers(client)
-rig.arm_deadman(60)
 assert client.key(True)
 assert posix._windows_deadman.armed
 assert client.cat_on_submitted
@@ -426,7 +424,7 @@ while True:
 
 
 @pytest.mark.parametrize('state', ['disarmed', 'cancelled', 'stop-only', 'armed-gil'])
-def test_native_key_requires_armed_deadline(state):
+def test_native_key_joins_or_arms_a_deadline_but_never_a_stop(state):
     code, output = run_child(f'''
 from types import SimpleNamespace
 from hfmodem.core import ptt, serialline
@@ -447,14 +445,18 @@ elif state == 'armed-gil':
 try:
     held.assert_(True)
 except ptt.PttError as exc:
-    assert state != 'armed-gil' and 'armed' in str(exc), str(exc)
+    assert state == 'stop-only' and 'armed' in str(exc), str(exc)
     assert not edges
     held.assert_(False)
     assert edges == [False]
     print('REFUSED', flush=True)
 else:
-    assert state == 'armed-gil', 'unprotected emulated ON accepted'
-    assert edges == [True] and watchdog._word.value != 0
+    assert state != 'stop-only', 'unprotected emulated ON accepted'
+    assert edges == [True] and watchdog.armed
+    if state != 'armed-gil':
+        assert 59 < watchdog.left() <= 60
+        print('LENT', flush=True)
+        raise SystemExit(0)
     print('ARMED', time.perf_counter(), flush=True)
     ctypes.PyDLL('kernel32').Sleep(60000)
 ''')
@@ -462,7 +464,7 @@ else:
         assert code == 1 and output.startswith('ARMED ')
         assert .3 - .016 <= time.perf_counter() - float(output.split()[1]) < 1.02
     else:
-        assert code == 0 and output.strip() == 'REFUSED'
+        assert code == 0 and output.strip() == ('REFUSED' if state == 'stop-only' else 'LENT')
 
 
 @pytest.mark.parametrize('mode', ['close', 'context', 'exit', 'abandoned-exit', 'shared-exit', 'refused-exit', 'lost-exit', 'superseded'])
@@ -498,10 +500,10 @@ def test_rigctld_orderly_shutdown_confirms_off(mode):
             code, output = run_child(f'''
 from hfhost.rig import Rig
 watchdog = posix._windows_deadman
-held = Rig(host='127.0.0.1', port={server.server_address[1]})
+held = Rig(host='127.0.0.1', port={server.server_address[1]}, key_policy=posix)
 held.ptt(True)
 if {mode!r} in ('shared-exit', 'refused-exit'):
-    other = Rig(host=held.host, port=held.port)
+    other = Rig(host=held.host, port=held.port, key_policy=posix)
     other.ptt(True)
 if {mode!r} == 'abandoned-exit':
     import gc
@@ -580,7 +582,7 @@ def test_rigctld_interrupted_reply_cannot_retire_keyed_protection(error):
             code, output = run_child(f'''
 import socket
 from hfhost.rig import Rig, RigError
-held = Rig(host='127.0.0.1', port={server.server_address[1]})
+held = Rig(host='127.0.0.1', port={server.server_address[1]}, key_policy=posix)
 real_socket = socket.socket
 interrupted = [False]
 class Borrowed:

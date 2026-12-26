@@ -99,6 +99,8 @@ def source(device=None, *, freq_hz=None, dial_hz=None, path=None,
     selected_input = device or input_device(cfg)
     if not selected_input:
         raise ValueError(f"[audio.chains.{station.RIG_PROFILE.get('audio_chain', '')}] input is required for capture")
+    if dial.hz:
+        os.environ['HFMODEM_CAPTURE_DIAL_HZ'] = str(dial.hz)
     audio = device_source(selected_input, descriptor=descriptor)
     audio.window = window(dial, cfg)
     return audio, dial

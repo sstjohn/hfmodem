@@ -42,6 +42,8 @@ def feed(hs, io, x, chunk):
 @pytest.mark.parametrize('chunk', [960, 4096, 4800])
 def test_recorded_greeting_reaches_host_and_is_answered_at_its_end(chunk):
     hs, io = connected()
+    hs._start_compression('OFF')
+    hs._rx_window.alt = 1  # The recorded greeting attempt draws 745.
     feed(hs, io, audio(), chunk)
     assert io.payloads == [PAYLOAD], io.logs
     # Column zero is +0.0912 s; 228 columns of 1024 samples end at +4.9552 s.

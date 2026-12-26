@@ -9,7 +9,7 @@ import pytest
 
 from hfmodem.station import chat
 from hfmodem.contact import slots
-from hfmodem.core import wav
+from hfmodem.core import config, wav
 from hfmodem.kestrel.host import audio_runtime, station_runtime
 from hfmodem.station import chat_capture, contactlog
 from hfmodem.station.arbiter import Identity
@@ -97,8 +97,8 @@ def test_successful_open_borrows_owned_runtime_and_registers_authority_before_li
             self.ptt = False
             seen['client'] = self
 
-        def initialize(self, mycall):
-            assert mycall == 'W9SSJ'
+        def initialize(self, mycall, *, cfg, dial, warn):
+            assert mycall == 'W9SSJ' and cfg is station.cfg and dial == 14_105_000 and callable(warn)
             assert seen['modem'] is not None
             events.append('initialized')
 
@@ -139,7 +139,8 @@ def test_successful_open_borrows_owned_runtime_and_registers_authority_before_li
             from hfmodem.contact.mail_parking import ParkedStore
             self.parking = SimpleNamespace(store=ParkedStore(tmp_path / 'vmail'))
             self.link = SimpleNamespace(bind_owner=lambda *a, **kw: seen.update(link_owner=kw))
-            self.options = kwargs
+            self.options, self.emit = kwargs, kwargs['emit']
+            self.operator = SimpleNamespace(bursts=False)
             self.client = client
             self.flow = flow
             seen['session'] = self
@@ -161,8 +162,9 @@ def test_successful_open_borrows_owned_runtime_and_registers_authority_before_li
             events.append('quit')
 
     class Capture:
-        def __init__(self, audio, recorder, watch, *, keyed, contact_log):
+        def __init__(self, audio, recorder, watch, *, keyed, contact_log, meter):
             assert audio is station.audio
+            assert meter.bursts is station.bursts is station.arbiter.bursts
             assert recorder is seen['recorder'] and watch is seen['slots']
             assert keyed() is False
             self.audio = audio
@@ -203,12 +205,12 @@ def test_successful_open_borrows_owned_runtime_and_registers_authority_before_li
     def make_slots(*args, **kwargs):
         assert args == (14_105_000, chat.CALLING_HZ[20])
         assert kwargs == {'mycall': 'W9SSJ', 'passband': 3000}
-        seen['slots'] = object()
+        seen['slots'] = SimpleNamespace()
         return seen['slots']
 
     def make_recorder(path, **kwargs):
         assert path == tmp_path / 'chat/incarnation/1/receive.wav'
-        assert kwargs == {'rate': 48000, 'source': 'station chat'}
+        assert kwargs == {'rate': 48000, 'source': 'station chat', 'store_behind': True}
         seen['recorder'] = object()
         return seen['recorder']
 
@@ -233,7 +235,7 @@ def test_successful_open_borrows_owned_runtime_and_registers_authority_before_li
         diagnostics=SimpleNamespace(subscribe=diagnostics_subscribe),
         is_ready=True, station_file=str(tmp_path / 'station.toml'),
         cfg=SimpleNamespace(bbs=SimpleNamespace(config='bbs.toml'),
-            station=SimpleNamespace(mycall='W9SSJ', idcall='', name='Saul', qth='Chicago', grid='EN63'),
+            station=config.Station(mycall='W9SSJ', name='Saul', qth='Chicago', grid='EN63'),
             rig=SimpleNamespace(filter_hz=3000, power_clamp_w=25, cat='yaesu')),
         sessions=SimpleNamespace(start=register,
             running=lambda id: events.append('running'),

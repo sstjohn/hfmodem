@@ -150,8 +150,7 @@ or changing the adapter requires setup again.
 
 The channel is clean: 48 kHz in 480-sample blocks with 50 ms delay each way, as in
 the opennmsmodem kit. The kit does not exercise impaired channels, FM, KISS,
-SPEEDBIRD's own protocol, real-time CPU deadlines, audio devices or RF. Running it
-does not qualify a release, operate a station or publish anything.
+SPEEDBIRD's own protocol, real-time CPU deadlines, audio devices or RF.
 
 ## Any modem pair
 

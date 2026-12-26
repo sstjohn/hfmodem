@@ -75,8 +75,7 @@ def align_audio(reference, other, events):
     if len(agreeing)<3 or len(agreeing)<.8*len(votes):
         return None, 'Unaligned: audio matches disagree; inspect on its own clock.'
     return shift, (f'Audio-aligned by {len(agreeing)} receive windows; offset {shift:+.2f}s; '
-                   f'10 ms envelope grid, maximum residual {max(abs(v[0]-shift) for v in agreeing):.2f}s. '
-                   'A local TX monitor shows our audio, not reception at the peer.')
+                   f'10 ms envelope grid, maximum residual {max(abs(v[0]-shift) for v in agreeing):.2f}s.')
 
 
 def align_packets(reference, other):

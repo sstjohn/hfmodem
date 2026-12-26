@@ -27,12 +27,13 @@ import threading
 import numpy as np
 
 from creance.monitor.switches import Switches
-from hfmodem.core.childproc import lower_priority as _lower_priority, start_single_threaded as _start_single_threaded
+from hfmodem.core.childproc import end_with_owner, lower_priority as _lower_priority, start_single_threaded as _start_single_threaded
 from hfmodem.core import gil
 from hfmodem.core.rates import CARD_RATE_HZ as FS
 from hfmodem.shrike import p1rx, p3rx, pchat_lead, rup, rxfront, pchat_unproto, unproto
 from hfmodem.shrike.pchat_connected import Parser
 from pchat_watch.connected import P3Stream
+from pchat_watch.p4stream import Reader as P4Reader
 from pchat_watch.pactor import p2_fields, p4_fields
 
 #: How often the packet readers run, which is most of the display latency.
@@ -54,9 +55,7 @@ POLL_S = .25
 GATE_DB = .6
 #: Recent windows whose quietest median is the floor.
 FLOOR_WINDOWS = 20
-#: A PACTOR-4 normal at an unknown carrier costs a search of the whole span,
-#: 1.5-3 s on the Air, which shares the station's cores with the capture.
-#: Reads at the carrier last found are about a sixth of that and always run.
+#: Between full scans the pane reads the dial centre and recent P4 carriers.
 SEARCH_EVERY_S = 30
 _CELL = FS // 2
 #: Queued in place of a dial: air the card lost inside a stream that runs on.
@@ -139,13 +138,13 @@ class Reader:
         self.shown = set()
         self.medians = deque(maxlen=FLOOR_WINDOWS)
         self.skipped = 0
-        self.searched = -SEARCH_EVERY_S
         self.modes = frozenset(MODES)
         self._fresh()
 
     def _fresh(self):
         self.base = self.next = None
-        self.carrier = None
+        self.searched = -SEARCH_EVERY_S
+        self.carriers = {}
         self.buf = np.zeros(0, np.float32)
         self.p1 = unproto.Collector(source='calling', fs=FS)
         self.rup = rup.Collector(source='calling', fs=FS)
@@ -234,10 +233,18 @@ class Reader:
         searches = int(lo / FS - self.searched >= SEARCH_EVERY_S)
         if searches:
             self.searched = lo / FS
-        for row in p4_fields(audio, FS, carrier=self.carrier, searches=searches):
-            self.carrier = row.get('cfo_hz', self.carrier)
+        self.carriers = {hz: at for hz, at in self.carriers.items() if lo / FS - at <= P4Reader.LINK_S}
+        for row in p4_fields(audio, FS, carriers=tuple(self.carriers), searches=searches):
+            at = start / FS + row['offset_s']
+            if (hz := row.get('cfo_hz')) is not None:
+                near = min(self.carriers, key=lambda old: abs(old - hz), default=None)
+                if near is None or abs(near - hz) > P4Reader.LINK_HZ:
+                    self.carriers[hz] = at
+                elif at > self.carriers[near]:
+                    del self.carriers[near]
+                    self.carriers[hz] = at
             if owned(row['offset_s']):
-                out += self._field('P4', start / FS + row['offset_s'], row)
+                out += self._field('P4', at, row)
         return out
 
     def _occupied(self, audio):
@@ -316,6 +323,7 @@ def _label(variant):
 
 def _read(inbox, outbox, mycall):
     """The child: one Reader over what the parent sends, below the station's priority."""
+    end_with_owner()
     _lower_priority(10)
     reader = Reader(mycall)
     try:

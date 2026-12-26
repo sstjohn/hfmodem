@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 import io
 import json
+import subprocess
+import sys
 
 from hfmodem.bbs.config import BBSConfig
 from hfmodem.bbs.core import BBSCore
@@ -289,3 +291,14 @@ def test_real_core_connection_clock_expires_during_partial_pipe(tmp_path):
         thread.join(2)
         incoming.close()
         store.close()
+
+
+def test_the_command_serves_a_caller_over_pipes(tmp_path):
+    board = tmp_path / 'board.toml'
+    board.write_text(f'[bbs]\ntitle = "Café board"\nstate_root = "{(tmp_path / "state").as_posix()}"\n',
+                     encoding='utf-8')
+    called = subprocess.run([sys.executable, '-m', 'hfmodem', 'bbs', 'local', '--config', str(board),
+                             '--peer', 'K1ABC'], input=b'\r\nG\r\n', capture_output=True, timeout=60)
+    assert called.returncode == 0, called.stderr.decode()
+    said = called.stdout.decode('utf-8')
+    assert 'Café board' in said and 'No more pages.' in said

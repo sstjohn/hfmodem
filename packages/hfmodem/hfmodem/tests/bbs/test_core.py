@@ -358,7 +358,7 @@ def test_stale_numbered_door_and_catalog_snapshot(board, tmp_path):
         assert 'news.txt' in drain(core, sid)
         note.write_text('Changed bulletin')
         core.input(sid, 'read', 'READ 1')
-        assert 'operation failed' in drain(core, sid)
+        assert 'That did not work.' in drain(core, sid)
     finally:
         catalog.close()
 
@@ -467,3 +467,22 @@ def test_managed_restore_has_fresh_response_timer_and_backend_generation(board):
     clock.now = 101
     core.tick()
     assert core.session.state == 'playing' and not game.closed
+
+
+def test_response_timeout_returns_control_to_the_same_game(board):
+    core, clock, _, games = board
+    sid = enter(board)
+    launch(board, sid)
+    game = games[0]
+    game.recover_prompt = lambda: game.events.append(GameEvent('prompt', 'Your answer?', 'line'))
+    assert core.input(sid, 'ask', 'look')
+    game.events.clear()
+    for clock.now in range(1, 30):
+        settle(core)
+        assert not core.session.ready
+    clock.now = 30
+    core.tick()
+    assert 'Your answer?' in drain(core, sid)
+    assert not game.closed
+    assert core.input(sid, 'answer', 'north')
+    assert 'You moved.' in drain(core, sid)

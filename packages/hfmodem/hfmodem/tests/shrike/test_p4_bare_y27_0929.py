@@ -350,7 +350,8 @@ def test_unanswered_request_after_long_keeps_peer_long_raster():
 def test_terminal_receive_failure_uses_selected_breakin_policy():
     m, _ = queued()
     m.adapter.terminal = True
-    m.observe(body(0, b'bad', 0x04))
+    m.observe(body(0, b'bad', 0x80))
+    assert m.adapter.failure.startswith('unsupported P4 extended status')
     # Class B / row 34 and standing rule (27e2193dd), N5TW 12-16 21:17Z:
     # the terminal failure no longer starts a close request. Each packet
     # still draws its answer, and V27 takes neither.

@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""The identification reminder's clock and profile selection.
-
-`Rig._id_last` once started at the Unix epoch, making the second key immediately
-appear overdue and repeating the reminder on every later key. These tests check
-elapsed time and that the selected `unregulated` profile disables the reminder.
-"""
+"""Application reminders and silent keying across station profiles."""
 from __future__ import annotations
 
 import sys
@@ -16,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from hfmodem.core import config
+from hfmodem.winlink import B2FSession, MailClient, client
 from hfmodem.tests.kestrel.fake_line_keyer import FakeLineKeyer
 
 _REPO = Path(__file__).resolve().parents[5]
@@ -24,8 +20,7 @@ _EXAMPLES = _REPO / "examples"
 sys.path.insert(0, str(_TOOLS))
 
 # `rig_client` and the example station files ship from the repo rather than
-# the wheel, so an installed-wheel run reaches neither. Named rather than skipped
-# silently: this is the scheduler that sends the station's identification.
+# the wheel, so an installed-wheel run reaches neither.
 if not (_TOOLS / "rig_client.py").exists():
     pytest.skip(f"{_TOOLS}/rig_client.py is not in this tree",
                 allow_module_level=True)
@@ -35,9 +30,6 @@ import rig_client as bridge     # noqa: E402
 
 @pytest.fixture
 def clock(monkeypatch):
-    """The bridge's `time`, with the hands under the test — a ten-minute session
-    in no seconds at all."""
-
     class _Clock:
         now = 1_700_000_000.0
 
@@ -48,6 +40,8 @@ def clock(monkeypatch):
             return getattr(time, name)
 
     held = _Clock()
+    monkeypatch.setattr(client, "time", held)
+    held.monotonic = held.time
     monkeypatch.setattr(bridge, "time", held)
     return held
 
@@ -56,7 +50,7 @@ def clock(monkeypatch):
 def rig(monkeypatch):
     """An armed `Rig` with a fake line, under a named station file or
     none, keeping its log."""
-    monkeypatch.setattr(bridge, "LineKeyer", FakeLineKeyer)
+    monkeypatch.setattr("hfmodem.core.ptt.LineKeyer", FakeLineKeyer)
     made = []
 
     def make(station: Path | None = None):
@@ -80,58 +74,58 @@ def _reminders(r) -> list[str]:
     return [m for m in r.logged if "station identification reminder is due" in m]
 
 
+def key(r):
+    assert r.key(True)
+    assert r.key(False)
+
+
 def test_the_reminder_waits_for_the_full_interval(rig, clock):
-    """Five seconds into a session is not ten minutes into one."""
     r = rig()
-    r._note_identification_due()
-    clock.now += 5.0
-    r._note_identification_due()
-    assert _reminders(r) == []
+    mail = MailClient(B2FSession("W9SSJ", role="calling", target="K7ABC"), lambda data: None,
+                      reminder_s=600, say=r.logged.append)
+    mail.link_up()
+    for elapsed in (5, 594, 1):
+        clock.now += elapsed
+        key(r)
+        mail.poll()
+        assert sum("Identification is due" in m for m in r.logged) == int(elapsed == 1)
+    assert not _reminders(r)
 
-    clock.now += bridge._ID_INTERVAL_S - 5.0
-    r._note_identification_due()
-    assert len(_reminders(r)) == 1
-    assert "10 min" in _reminders(r)[0]
 
-
-def test_the_reminder_does_not_repeat_until_the_next_interval(rig, clock):
+def test_the_mail_reminder_does_not_repeat_on_the_next_interval(rig, clock):
     r = rig()
-    r._note_identification_due()
-    clock.now += bridge._ID_INTERVAL_S
-    r._note_identification_due()
-    clock.now += 30.0
-    r._note_identification_due()
-    assert len(_reminders(r)) == 1
+    mail = MailClient(B2FSession("W9SSJ", role="calling", target="K7ABC"), lambda data: None,
+                      reminder_s=600, say=r.logged.append)
+    mail.link_up()
+    for elapsed in (600, 30, 600):
+        clock.now += elapsed
+        key(r)
+        mail.poll()
+        assert sum("Identification is due" in m for m in r.logged) == 1
+    assert not _reminders(r)
 
-    clock.now += bridge._ID_INTERVAL_S
-    r._note_identification_due()
-    assert len(_reminders(r)) == 2
 
-
-def test_a_station_that_declared_unregulated_is_not_quoted_part_97(rig, clock):
-    """The selected unregulated profile disables the identification reminder."""
+def test_an_unregulated_station_keys_without_a_reminder(rig, clock):
     r = rig(_EXAMPLES / "replay.toml")
-    r._note_identification_due()
-    for _ in range(4):
-        clock.now += bridge._ID_INTERVAL_S
-        r._note_identification_due()
-    assert _reminders(r) == []
+    for _ in range(5):
+        key(r)
+        clock.now += 600
+    assert not _reminders(r)
 
 
-def test_a_part_97_station_is_reminded(rig, clock):
+def test_a_part_97_station_needs_to_opt_in_to_reminders(rig, clock):
     r = rig(_EXAMPLES / "station.toml")
-    r._note_identification_due()
-    clock.now += bridge._ID_INTERVAL_S
-    r._note_identification_due()
-    assert len(_reminders(r)) == 1
+    key(r)
+    clock.now += 600
+    key(r)
+    assert not _reminders(r) and config.mail_reminder_s() == 0
 
 
-def test_an_unreadable_station_file_says_so_and_keeps_the_reminder(rig, clock,
-                                                                  tmp_path):
-    """Not knowing the selected profile is not a reason to go quiet about the clock."""
+def test_an_unreadable_station_file_is_reported_by_the_application(rig, clock, tmp_path):
     r = rig(tmp_path / "nothing.toml")
-    r._note_identification_due()
-    clock.now += bridge._ID_INTERVAL_S
-    r._note_identification_due()
-    assert len(_reminders(r)) == 1
-    assert any(config.STATION_ENV in m for m in r.logged)
+    with pytest.raises(FileNotFoundError, match="nothing.toml"):
+        config.mail_reminder_s()
+    key(r)
+    clock.now += 600
+    key(r)
+    assert not _reminders(r)

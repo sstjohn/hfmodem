@@ -173,3 +173,51 @@ def test_session_data_led_by_a_ui_kind_byte_is_still_delivered(body):
     station = _station('initiator')
     station._resend_decoded = rx.DecodeResult([f], [f])
     assert station._peer_data_over_500(np.empty(0), 2.0) == [body]
+
+
+#: KC4AP's two-packet broadcast, 20 m BW500, 2026-12-25; the second failed its CRC.
+KC4AP = ((21163406, True, 'd050a970626491c0048de8246f41237a09b97972f282012193'),
+         (21404807, False, '5012cc5a7b865b9f6c36a518001042802006ccc000020c73e3'))
+
+
+def _packet(start, crc_ok, body, *, level=2):
+    return rx.FrameResult(0, (0,), 0, 1., crc_ok, bytes.fromhex(body), level=level,
+                          origin=SimpleNamespace(training_origin=start))
+
+
+def test_the_unread_packet_a_broadcast_announced_is_no_over():
+    station = _station('initiator')
+    first, second = (_packet(*p) for p in KC4AP)
+    assert not station._announced_packet_500([first])
+    assert station._announced_packet_500([second])
+
+
+@pytest.mark.parametrize('change', ['unannounced', 'last packet', 'off the grid', 'other level', 'read'])
+def test_only_the_announced_packet_is_excused(change):
+    station = _station('initiator')
+    first, second = (_packet(*p) for p in KC4AP)
+    if change == 'last packet':
+        first.frame_bytes = bytes([0x50]) + first.frame_bytes[1:]
+    elif change == 'off the grid':
+        second.origin.training_origin += 48000
+    elif change == 'other level':
+        second.level = 1
+    elif change == 'read':
+        second.crc_ok = True
+    if change != 'unannounced':
+        station._announced_packet_500([first])
+    assert not station._announced_packet_500([second])
+
+
+def test_the_locator_drops_the_announced_packet_before_the_window_hears_of_it():
+    station = _station('initiator')
+    overs = [SimpleNamespace(generation=station._front_generation, frames=[_packet(*p)],
+                             end=100, decision=100, pair=False) for p in KC4AP]
+    station._front_heard = 100
+    station._base_ready = [overs[1]]
+    station._base_rx = SimpleNamespace(history=list(overs))
+    station._announced_packet_500(overs[0].frames)
+    before = _snapshot(station)
+    assert not station._take_located_500()
+    assert station._base_rx.history == [overs[0]] and _snapshot(station) == before
+    assert all(event[0] == 'log' for event in station.io.events)

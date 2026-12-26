@@ -35,6 +35,7 @@ class SocketPairAcceptor:
         self._pending = {}
         self._deadline = None
         self._active = None
+        self._lent = False
         self._worker = None
         self._thread = None
 
@@ -57,6 +58,19 @@ class SocketPairAcceptor:
                 if not join(th, deadline):
                     raise RuntimeError('legacy socket pair worker did not retire')
         return True
+
+    def lend(self):
+        """Whether the modem was free. If it was, connections are closed at once until `take_back`."""
+        with self._lock:
+            self._retire_closed_pending()
+            if self._active is not None or self._pending or self._lent or self._stop.is_set():
+                return False
+            self._lent = True
+            return True
+
+    def take_back(self):
+        with self._lock:
+            self._lent = False
 
     def _clear_pending(self):
         for conn, _ in self._pending.values():
@@ -92,7 +106,7 @@ class SocketPairAcceptor:
                     except OSError:
                         continue
                     index = self.listeners.index(listener)
-                    if self._active is not None or self._stop.is_set():
+                    if self._active is not None or self._lent or self._stop.is_set():
                         hang_up(conn)
                         continue
                     if index in self._pending:

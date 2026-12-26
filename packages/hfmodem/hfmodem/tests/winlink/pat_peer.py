@@ -19,10 +19,10 @@ from hfmodem.winlink.session import B2FSession
 from hfmodem.winlink.store import InboxStore
 from hfmodem.winlink.telnet import TelnetP2P, listen
 
-PAT_VERSION = 'v1.1.0'
-WL2K_VERSION = 'v1.0.2'
+PAT_VERSION = os.environ.get('HFMODEM_PAT_VERSION', 'v1.1.0')
 CACHE = Path.home() / '.cache/hfmodem/pat-interop'
-PAT = Path(os.environ.get('HFMODEM_PAT', CACHE / 'bin/pat'))
+DEFAULT_PAT = CACHE / ('bin/v1.0.0/pat' if PAT_VERSION == 'v1.0.0' else 'bin/pat')
+PAT = Path(os.environ.get('HFMODEM_PAT', DEFAULT_PAT))
 SANDBOX = '''(version 1)
 (allow default)
 (deny network*)
@@ -107,9 +107,9 @@ class Wire:
 
 
 class PatPeer:
-    def __init__(self, root):
-        self.root = root
-        self.mailbox = root / 'mailbox/N0CALL'
+    def __init__(self, root, call='N0CALL'):
+        self.root, self.call = root, call
+        self.mailbox = root / 'mailbox' / call
         self.inbox = root / 'ours/mail'
         self.seq = 0
         self.env = {k: v for k, v in os.environ.items()
@@ -126,14 +126,14 @@ class PatPeer:
         state.mkdir()
         # Suppress Pat's unconditional account API check even for P2P URLs.
         # This is a private test cache entry, not a real Winlink account.
-        (state / '.account-confirmed_N0CALL.json').write_text(
+        (state / f'.account-confirmed_{call}.json').write_text(
             json.dumps(datetime.now(timezone.utc).isoformat()))
         self.config = root / 'config.json'
-        self.settings = dict(mycall='N0CALL', locator='AA00aa',
+        self.settings = dict(mycall=call, locator='AA00aa',
                              secure_login_password='', auxiliary_addresses=[],
                              version_reporting_disabled=True, auto_download_size_limit=-1,
                              listen=[], hamlib_rigs={}, schedule={},
-                             connect_aliases={'telnet': 'telnet://N0CALL@127.0.0.1:1/N1CALL'},
+                             connect_aliases={'telnet': f'telnet://{call}@127.0.0.1:1/N1CALL'},
                              gpsd={'enable_http': False, 'update_locator': False},
                              prediction={'engine': ''})
         self.configure()
@@ -141,7 +141,8 @@ class PatPeer:
             (self.mailbox / box).mkdir(parents=True)
         self.inbox.mkdir(parents=True)
         version = self.run('version').stdout
-        assert 'v1.1.0' in version, version
+        assert PAT_VERSION in ('v1.0.0', 'v1.1.0')
+        assert PAT_VERSION in version.split(), version
         (root / 'version.txt').write_text(version)
 
     def configure(self, **changes):
@@ -187,10 +188,8 @@ class PatPeer:
 
     def compose(self, subject='Plain from Pat', body='Hello N1CALL\n', *, to=('N1CALL',),
                 cc=(), attachment=None):
-        # Seed valid B2 files; Pat itself parses, selects by callsign, compresses,
-        # transmits and moves them to sent. Its v1.1.0 CLI composer has an
-        # unrelated shutdown race (ComposeMessage drops the cancellation handle).
-        msg = compose('N0CALL', list(to), subject, body, cc=list(cc),
+        # Pat selects, compresses and sends these messages from its outbox.
+        msg = compose(self.call, list(to), subject, body, cc=list(cc),
                       attachments=[] if attachment is None else [Attachment('payload.bin', attachment)])
         (self.mailbox / 'out' / f'{msg.mid}.b2f').write_bytes(msg.render())
         return msg

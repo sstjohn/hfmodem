@@ -60,7 +60,9 @@ from pathlib import Path
 import sys
 import time
 
-from . import arm, claim, modes, report, roster, station
+from hfmodem.winlink import MAIL_CAP_S
+
+from . import arm, claim, mail, modes, report, roster, station
 
 RETUNE_S = 2.0          # what a within-band hop costs before the dwell starts
 DWELL_S = 8.0           # a stop's default read; pactor's instrument reads this
@@ -94,7 +96,10 @@ class Call:
 
 def step_args(args, peer):
     """The namespace `fly` builds one arm from, so a campaign step is one arm."""
-    return argparse.Namespace(**dict(vars(args), peer=peer['id'], band=peer['band_m']))
+    step = argparse.Namespace(**dict(vars(args), peer=peer['id'], band=peer['band_m']))
+    if roster.geography(args):
+        step.path_km = roster.distance_km(peer)
+    return step
 
 
 def fly_mode(args):
@@ -122,8 +127,7 @@ def assessment(mode, args, peer):
 def classify(mode, record, code):
     if mode.outcome is None:
         raise ValueError(f'{mode.name} has no outcome test, so a campaign cannot tell a '
-                         'channel that said nothing from one it never keyed on. See '
-                         'consolelib/modes.py for what a profile owes a campaign.')
+                         'silent channel from one it never keyed on. See consolelib/modes.py.')
     return mode.outcome(mode, record, code)
 
 
@@ -138,6 +142,11 @@ def disposition(mode, code, record):
 
 
 def fly_one(call):
+    if getattr(call.args, 'send', None) == mail.AGAIN:
+        call.args.retry = mail.unfinished(getattr(call.args, 'retry', None))
+        if not call.args.retry:
+            raise ValueError('No unfinished mail to send.')
+        mail.retry_paths(call.args.retry, call.peer['call'])
     try:
         with claim.lease(call.mode):
             return _fly_one(call)
@@ -209,7 +218,7 @@ def _fly_one(call):
     if fault := station.cat_fault(entry['directory']):
         entry.update(interrupted=fault, outcome=modes.NOT_ATTEMPTED,
                      note='the radio stopped answering CAT before anything was keyed, so '
-                          'this channel was never read: a rig fault, not a band result')
+                          'this channel was never read')
         return entry, f'The radio stopped answering CAT at {peer["id"]}.'
     moves, why = disposition(mode, entry['returncode'], record)
     return entry, why if moves == 'stop' else None
@@ -258,10 +267,8 @@ class Rescue:
               flush=True)
         if peer['centre_hz'] in self.reset:
             return (f'{peer["id"]} has now asked for a second CAT reset at '
-                    f'{peer["centre_hz"]} Hz in this campaign, having already had one. A '
-                    'frequency that needs the mains twice is not holding a match at the '
-                    'tuner, or the rig has a fault -- and neither is repaired by cycling '
-                    'it again. The campaign stops here.')
+                    f'{peer["centre_hz"]} Hz in this campaign. The tuner is not holding a '
+                    'match there, or the rig has a fault. The campaign stops here.')
         try:
             back = station.recover_cat(say=lambda line: print(line, flush=True))
         except (OSError, RuntimeError) as trouble:
@@ -280,8 +287,7 @@ class Rescue:
                        'came back'), flush=True)
         if not back['recovered']:
             return (f'The radio did not answer CAT after a mains cycle at {peer["id"]}. '
-                    'Cycling it again will not fix what a cycle did not fix, so the '
-                    'campaign stops rather than switching the mains all night.')
+                    'The campaign stops here.')
         return None
 
 
@@ -292,6 +298,12 @@ def execute(calls, campaign, records, now):
     `campaign` is the record's header, which whoever planned the pass wrote; this
     adds the cycles to it and saves it after every arm.
     """
+    retries = [call for call in calls if getattr(call.args, 'send', None) == mail.AGAIN]
+    if retries:
+        batch = mail.unfinished()
+        for call in retries:
+            mail.retry_paths(batch, call.peer['call'])
+            call.args.retry = batch
     records.mkdir(parents=True, exist_ok=True)
     path = records / f'{now:%Y%m%dT%H%M%SZ}.json'
     cycles_asked = campaign['cycles_asked']
@@ -305,7 +317,10 @@ def execute(calls, campaign, records, now):
     print(f'Campaign record: {path}', flush=True)
     for note in campaign.get('hours_notes', ()):
         print(f'  NOTE: {note}', flush=True)
+    from .rfgain import RfGain
+    gain = RfGain()
     remaining, stop = list(calls), None
+    finished_mail = False
     try:
         for number in range(1, cycles_asked + 1):
             if not remaining:
@@ -332,6 +347,7 @@ def execute(calls, campaign, records, now):
                 # read nothing, so there is nothing to score; the mains go off and
                 # on under it and the same channel gets its turn back.
                 while True:
+                    call.args.rf_gain_owner = gain
                     entry, stop = fly_one(call)
                     cycle['arms'].append(entry)
                     print(f'  {call.peer["id"]}{" " + call.asks if call.asks else ""}: '
@@ -341,6 +357,9 @@ def execute(calls, campaign, records, now):
                              if entry['outcome'] == modes.ANSWERED else ' -- stays in the list')
                           + (f' ({entry["note"]})' if entry.get('note') else ''), flush=True)
                     save()
+                    if getattr(call.args, 'send', None) == mail.AGAIN and not mail.unfinished(call.args.retry):
+                        finished_mail = True
+                        break
                     if not entry.get('interrupted'):
                         break
                     stop = rescue.run(call, entry)
@@ -351,13 +370,15 @@ def execute(calls, campaign, records, now):
                     campaign['answered_on'][call.key] = number
                     remaining = [left for left in remaining if left.key != call.key]
                     save()
-                if stop:
+                if stop or finished_mail:
                     break
-            if stop:
+            if stop or finished_mail:
                 break
     finally:
+        gain.restore()
         campaign['stopped_because'] = (
-            stop if stop else 'Every channel answered and the list emptied.'
+            stop if stop else 'No unfinished mail remains from this call.' if finished_mail else
+            'Every channel answered and the list emptied.'
             if not remaining else f'{len(campaign["cycles"])} cycle(s) run.')
         campaign['ended_utc'] = datetime.now(timezone.utc).isoformat()
         save()
@@ -403,6 +424,7 @@ def preview(calls, heading, notes, now):
               + (f'  {call.asks}' if call.asks else ''))
         if call.why:
             print(f'      {call.mode.name} -- {call.why}')
+        arm.said_first(call.mode, plan, '      ')
         print(f'      {arm.spelled(plan)}')
         arm.warn_after_robust_p3(call.mode, plan)
     bands = list(dict.fromkeys(call.peer['band_m'] for call in calls))
@@ -419,15 +441,14 @@ def preview(calls, heading, notes, now):
           + ' the first channel it finds clear. A station that answers is dropped '
             'from the list.')
     if calls[0].args.order == 'random':
-        print('The numbering above is one draw, not the running order: a random pass '
-              'draws again at every cycle, so this list is the shape of the pass and '
-              'not the sequence. Each cycle records the order it actually flew.')
+        print('The numbering above is one draw: a random pass draws again at every cycle, '
+              'and each cycle records the order it flew.')
     if len(asked(calls)) > 1:
         print(f'Each channel is called at every one of {", ".join(asked(calls))} it may '
               'take, in the order the line named them, before the pass moves on to the '
               'next -- and an answer at any of them settles the station, so the rest are '
               'never flown.')
-    for line in spell_cost(calls):
+    for line in (*spell_cost(calls), *longest(calls)):
         print(line)
     manifests = {call.args.qualify for call in calls if getattr(call.args, 'qualify', None)}
     if manifests:
@@ -442,6 +463,14 @@ def preview(calls, heading, notes, now):
 def asked(calls):
     """What the arms of this pass ask for beyond the channel, each phrase once."""
     return list(dict.fromkeys(call.asks for call in calls if call.asks))
+
+
+def longest(calls):
+    """How long one arm of this pass may last, in the modes that bound it."""
+    named = dict.fromkeys(call.mode.name for call in calls if hasattr(call.args, 'mail_timeout'))
+    if named:
+        yield (f'A {" or ".join(named)} mail call goes on while the other station answers, for up to '
+               f'{MAIL_CAP_S // 60} min.')
 
 
 def spell_cost(calls):
@@ -482,8 +511,7 @@ def spell_cost(calls):
 
 def run(mode, args, now):
     if not args.band:
-        raise ValueError('--band is required: name the band(s) this campaign may call. '
-                         'A campaign never calls a band by omission.')
+        raise ValueError('--band is required: name the band(s) this campaign may call.')
     if args.cycles < 1:
         raise ValueError('--cycles takes a whole number of passes, at least one.')
     channels, notes = roster.channels(mode, args.band, now, skip=args.skip,

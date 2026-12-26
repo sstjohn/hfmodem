@@ -16,7 +16,8 @@ WAVEFORMS = {
     'tone16': ('16', '1200'), 'fsk': ('FSK', '75W'),
 }
 NAMES = ('pchat', 'pactor', 'pactor4', 'vara', 'ardop', 'rtty', 'sitor-b', 'navtex',
-         'sabir', 'rpr', 'ale', 'selcall', 'dsc', *WAVEFORMS, 'mod110', 'cw', 'rsid', 'wwv', 'stanag')
+         'sabir', 'rpr', 'ale', 'selcall', 'dsc', 'hfdl', 'air-selcal', *WAVEFORMS, 'mod110', 'cw', 'rsid', 'wwv',
+         'ft8', 'wspr', 'stanag')
 CENTRES = {'cw': 700.0, 'dsc': 1700.0}
 ALIASES = {
     'shrike': 'pactor', 'p4': 'pactor4', 'kestrel': 'vara', 'besra': 'ardop',
@@ -24,15 +25,18 @@ ALIASES = {
     '110': 'mil110', 'mil-std-188-110': 'mil110', '4285': 'stanag4285',
     '4529': 'stanag4529', '4539': 'stanag4539', '39': 'tone39', '16': 'tone16',
     'bateleur': 'stanag', 'stang': 'stanag', 'wwvh': 'wwv', 'melierax': 'wwv',
+    'harrier': 'ft8', 'peregrine': 'hfdl',
 }
 
 
+def known(name):
+    return current(ALIASES.get(name.lower(), name.lower())) in NAMES
+
+
 def canonical(name):
-    name = name.lower()
-    name = current(ALIASES.get(name, name))
-    if name not in NAMES:
+    if not known(name):
         raise ValueError(f'Unknown monitor {name!r}; choose {", ".join(NAMES)}.')
-    return name
+    return current(ALIASES.get(name.lower(), name.lower()))
 
 
 def selected(args, defaults):
@@ -102,6 +106,18 @@ def selected(args, defaults):
     return [MonitorSpec(name, _interpreter(), str(RUNNERS / 'single_runner.py'),
                         defaults[0].cwd if defaults else str(MODEM_ROOT), tuple(options),
                         modes=(name,))]
+
+
+def timed(specs, live, origin):
+    """Set the replay clock for a recording.
+
+    One that does not say is taken to begin with a slot, as saved slots do.
+    """
+    if live:
+        return specs
+
+    return [replace(s, args=(*s.args, '--origin', str(origin or 0.0)))
+            if s.name in ('ft8', 'wspr') else s.for_recording() for s in specs]
 
 
 def peer_frequency(args):

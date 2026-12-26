@@ -1,20 +1,26 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Opt-in PSKReporter exporter of what we receive, and `SpotWatch`: who receives us.
+"""PSKReporter: what we receive goes to it by the process's one `reporter`, on when the
+station file's [pskreporter] or the launch says so; who receives us comes from
+`SpotWatch` for the chat modes and `HeardUs` for a sounding in any mode.
 
 The exporter takes no replay or text-name ingestion.
-Wire reference: https://beta.pskreporter.info/pskdev (2026-10-24).
+Wire reference: https://pskreporter.info/pskdev.html (2026-12-22).
 Frequency is the received RF centre, not a CQ's advertised destination, except
 where a mode's own software reports its dial, as VARA chat and PACTOR chat stations do.
-SNR is deliberately omitted: our current decoder estimates have not been
-validated against PSKReporter's required 2500 Hz reference bandwidth.
+PSKReporter's SNR is in a 2500 Hz reference bandwidth. FT8, WSPR and JS8 measure in
+it, and their reports carry the SNR and the sender's locator too; the chat modes send
+none.
 """
 from __future__ import annotations
 
+from argparse import BooleanOptionalAction
 from collections import OrderedDict, deque
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import re
 import math
+import os
 import secrets
 import socket
 import struct
@@ -26,6 +32,7 @@ from xml.etree import ElementTree
 
 from hfhost.waits import join
 from hfmodem import __version__
+from hfmodem.core import claim
 from hfmodem.core.band import AMATEUR_HF_BANDS, DIAL_OFFSET_HZ
 
 
@@ -62,10 +69,19 @@ def _field(number, size):
 # Exact layouts of the public three-field receiver and five-field sender examples.
 RECEIVER_TEMPLATE = _set(3, struct.pack('!HHH', RECEIVER, 3, 1)
                          + b''.join(_field(n, 65535) for n in (2, 4, 8)))
+#: The same with the antenna, under a number of its own as the reference asks.
+WITH_ANTENNA = 0x9995
+ANTENNA_TEMPLATE = _set(3, struct.pack('!HHH', WITH_ANTENNA, 4, 1)
+                        + b''.join(_field(n, 65535) for n in (2, 4, 8, 9)))
 SENDER_TEMPLATE = _set(2, struct.pack('!HH', SENDER, 5)
                        + _field(1, 65535) + _field(5, 4)
                        + _field(10, 65535) + _field(11, 1)
                        + struct.pack('!HH', 150, 4))
+MEASURED = 0x9994
+MEASURED_TEMPLATE = _set(2, struct.pack('!HH', MEASURED, 7)
+                         + _field(1, 65535) + _field(5, 4) + _field(6, 1)
+                         + _field(10, 65535) + _field(11, 1) + _field(3, 65535)
+                         + struct.pack('!HH', 150, 4))
 
 
 @dataclass(frozen=True)
@@ -75,6 +91,8 @@ class Spot:
     received_at: int
     source: str
     mode: str = 'VARAC'
+    grid: str = ''
+    snr_db: float | None = None
 
     def __post_init__(self):
         if not _CALL.fullmatch(self.call):
@@ -82,8 +100,10 @@ class Spot:
         if (type(self.frequency_hz) is not int or not 1 <= self.reported_hz <= self.frequency_hz <= 0xffffffff
                 or type(self.received_at) is not int or not 0 <= self.received_at <= 0xffffffff):
             raise ValueError('invalid received frequency/time')
-        if self.source not in ('cq', 'beacon'):
-            raise ValueError('only validated direct CQ/beacon decodes may be reported')
+        if self.source not in ('cq', 'beacon', 'decode'):
+            raise ValueError('only validated direct decodes may be reported')
+        if self.grid and not _GRID.fullmatch(self.grid):
+            raise ValueError('invalid transmitting locator')
         _string(self.mode)
 
     @property
@@ -97,29 +117,40 @@ class Config:
     locator: str
     enabled: bool = False
     capacity: int = 256
+    antenna: str = ''
+    software: str = ''
 
     def __post_init__(self):
         if not _CALL.fullmatch(self.call) or not _GRID.fullmatch(self.locator):
-            raise ValueError('PSKReporter requires a callsign and Maidenhead locator')
+            raise ValueError('PSKReporter needs a plain callsign and a Maidenhead locator')
         if type(self.capacity) is not int or not 1 <= self.capacity <= 4096:
             raise ValueError('invalid PSKReporter queue capacity')
 
 
 class Encoder:
-    def __init__(self, call, locator, *, software=None, domain=None):
-        self.receiver = _set(RECEIVER, _string(call) + _string(locator)
-                             + _string(software or SOFTWARE))
+    def __init__(self, call, locator, *, software=None, domain=None, antenna=''):
+        antenna = antenna if antenna.strip() else ''
+        about = _string(call) + _string(locator) + _string(software if software and software.strip() else SOFTWARE)
+        self.receiver = _set(WITH_ANTENNA, about + _string(antenna)) if antenna else _set(RECEIVER, about)
+        self.templates = (ANTENNA_TEMPLATE if antenna else RECEIVER_TEMPLATE) + SENDER_TEMPLATE + MEASURED_TEMPLATE
         self.domain = secrets.randbits(32) if domain is None else domain
         self.sequence = 0
 
     def packet(self, spots, *, now, templates=True):
-        body = (RECEIVER_TEMPLATE + SENDER_TEMPLATE if templates else b'') + self.receiver
-        records = b''.join(_string(s.call) + struct.pack('!I', s.reported_hz)
-                           + _string(s.mode) + b'\x01' + struct.pack('!I', s.received_at)
-                           for s in spots)
-        body += _set(SENDER, records)
+        body = (self.templates if templates else b'') + self.receiver
+        for kind, measured in ((SENDER, False), (MEASURED, True)):
+            records = b''.join(
+                _string(s.call) + struct.pack('!I', s.reported_hz)
+                + (struct.pack('!b', max(-128, min(127, round(s.snr_db)))) if measured else b'')
+                + _string(s.mode) + b'\x01' + (_string(s.grid) if measured else b'')
+                + struct.pack('!I', s.received_at) for s in spots if (s.snr_db is not None) == measured)
+            body += _set(kind, records) if records else b''
         return struct.pack('!HHIII', 10, len(body) + 16, int(now),
                            self.sequence, self.domain) + body
+
+
+def _heard(spot):
+    return spot.call, spot.mode, _band(spot.frequency_hz)
 
 
 class Reporter:
@@ -145,7 +176,7 @@ class Reporter:
         self._active_count = 0
         self._closing = False
         self.unsent_at_shutdown = self.inflight_at_shutdown = 0
-        self._encoder = Encoder(config.call, config.locator)
+        self._encoder = Encoder(config.call, config.locator, software=config.software, antenna=config.antenna)
         self._socket = None
         self._address = None
         self._next = clock() + INTERVAL
@@ -170,14 +201,15 @@ class Reporter:
         return self.offer(spot)
 
     def offer(self, spot):
+        """Queue a report, unless one of the same station, mode and band is recent."""
         with self._condition:
             if not self.config.enabled or self._stop or self._closing or spot.call == self.config.call:
                 return False
             now = self.clock()
             while self._recent and next(iter(self._recent.values())) <= now - INTERVAL:
                 self._recent.popitem(last=False)
-            key = spot.call, spot.mode
-            if key in self._recent or any((item.call, item.mode) == key for item in self._queue):
+            key = _heard(spot)
+            if key in self._recent or any(_heard(item) == key for item in self._queue):
                 self.duplicates += 1
                 return False
             if len(self._queue) >= self.config.capacity:
@@ -233,6 +265,7 @@ class Reporter:
                     break
                 spots.append(spot)
             packet = self._encoder.packet(spots, now=self.wall(), templates=templates)
+            waiting = len(self._queue)
             self._attempting = True
             self._active_count = len(spots)
         try:
@@ -260,6 +293,8 @@ class Reporter:
                     if templates:
                         self._last_template = now
                     self.error = None
+                    if self._queue and len(spots) < waiting:
+                        self._next = now    # a full packet need not wait
                     self._inflight = self._attempting = False
                     return True
         except OSError as exc:
@@ -328,6 +363,70 @@ class Reporter:
             self._socket.close()
 
 
+def wanted(cfg, choice=None):
+    """Whether to report: the launch's own yes or no, else the station file's."""
+    return (cfg is not None and cfg.pskreporter.report) if choice is None else choice
+
+
+def reporter(cfg, choice=None, *, locator=None, say=print, make=None, stop=''):
+    """This process's one reporter, or None; why a wanted one is missing is said.
+
+    `locator` stands in for the station's own while it is away from it, and `stop`
+    tells the reader how to end the reports.
+    """
+    if not wanted(cfg, choice):
+        return None
+    call, grid = (cfg.station.mycall.upper(), locator or cfg.station.grid) if cfg is not None else ('', '')
+    if missing := ' and '.join(name for name, value in (('mycall', call), ('grid', grid)) if not value):
+        say(f'PSKReporter off: it needs [station] {missing} in the station file')
+        return None
+    if cfg.audio.input.startswith('replay'):
+        say('PSKReporter off: this station hears a recording')
+        return None
+    try:
+        settings = Config(call, grid, enabled=True, antenna=cfg.pskreporter.antenna,
+                          software=cfg.pskreporter.software)
+    except ValueError as error:
+        say(f'PSKReporter off: {error}')
+        return None
+    say(f'PSKReporter on: publishing who is heard, as {call} in {grid}' + (f'; {stop}' if stop else ''))
+    return (make or Reporter)(settings)
+
+
+def add_choice(parser):
+    parser.add_argument('--pskreporter', action=BooleanOptionalAction, default=None,
+                        help='publish who is heard on PSKReporter, under your callsign and locator, or not, '
+                             'for this run (default: [pskreporter] report in the station file)')
+
+
+class Dialled:
+    """Reports from a radio whose dial may be turned at any moment: each waits for a reading
+    after its signal, and carries the dial if that was the same all through, else None.
+    A reading within `SOON_S` of the signal needs none from before it."""
+    SOON_S = 0
+
+    def __init__(self, tell, dial_hz=None, *, clock=time.time):
+        self.tell = tell
+        self.readings = deque([(clock(), dial_hz)], maxlen=64)
+        self.held = deque(maxlen=256)
+
+    def hold(self, item, began, ended):
+        self.held.append((item, began, ended))
+
+    def read(self, at, hz):
+        """The dial, as a reading that began at `at` found it."""
+        self.readings.append((at, hz))
+        while self.held and self.held[0][2] <= at:
+            item, began, ended = self.held.popleft()
+            before = max((t for t, _ in self.readings if t <= began), default=None)
+            if at - ended < self.SOON_S:
+                before = began
+            if before is None:
+                continue
+            seen = {found for t, found in self.readings if t >= before}
+            self.tell(item, seen.pop() if len(seen) == 1 else None)
+
+
 QUERY_URL = 'https://retrieve.pskreporter.info/query'
 #: PSKReporter asks clients to query no more often than this.
 QUERY_INTERVAL = 300.0
@@ -350,6 +449,25 @@ class Sighting:
     band: int
     kind: str
     peer: str = ''
+
+
+def strength(text) -> float | None:
+    """A signal strength as a service gave it, or None where it gave no number."""
+    value = float(text) if text else math.nan
+    return value if math.isfinite(value) else None
+
+
+@dataclass(frozen=True)
+class Reception:
+    """One station hearing another, as a reporting network told it."""
+    call: str
+    at: datetime
+    band_m: int
+    mode: str = ''
+    grid: str = ''
+    snr_db: float | None = None
+    #: Who told us, in words for the operator.
+    source: str = ''
 
 
 def _band(hz):
@@ -377,33 +495,88 @@ def _parse(reply):
     return elements
 
 
+class QueryGate:
+    """One turn to query PSKReporter per `QUERY_INTERVAL`, for every program this computer runs.
+
+    The last query's time is kept in a file beside the rig claim, on the monotonic
+    clock, which every process here shares and which setting the date does not move.
+    A time later than now was written before the computer last started. A file that
+    cannot be used leaves nobody's turn known, so nothing is asked.
+    """
+
+    def __init__(self, path=None):
+        self._path, self.error = path, None
+
+    def _held(self, now, take):
+        try:
+            self.error, wait = None, self._waited(now, take)
+        except (OSError, claim.ClaimError) as exc:
+            self.error, wait = f'the query limit could not be kept ({exc})', QUERY_INTERVAL
+        return wait
+
+    def _waited(self, now, take):
+        path = self._path or claim.state_dir() / 'pskreporter.query'
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with open(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), 'r+', encoding='ascii') as kept:
+            if os.name == 'nt':
+                import msvcrt
+                msvcrt.locking(kept.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(kept, fcntl.LOCK_EX)
+            try:
+                asked = float(kept.read())
+            except ValueError:
+                asked = None
+            wait = max(0.0, asked + QUERY_INTERVAL - now) if asked is not None and asked <= now else 0.0
+            if take and not wait:
+                kept.seek(0)
+                kept.truncate()
+                kept.write(repr(now))
+                kept.flush()
+            if os.name == 'nt':
+                kept.seek(0)
+                msvcrt.locking(kept.fileno(), msvcrt.LK_UNLCK, 1)
+        return wait
+
+    def wait_s(self, now):
+        """Seconds until anybody here may ask again."""
+        return self._held(now, False)
+
+    def take(self, now):
+        """Whether the turn is ours. It is then used, whatever becomes of the query."""
+        return not self._held(now, True)
+
+
 class SpotWatch:
-    """Who reports our own callsign in each chat mode, asked of PSKReporter at most
-    once per `QUERY_INTERVAL` per mode. A query names only our callsign and the mode.
+    """Who reports our own callsign in each chat mode, asked of PSKReporter one mode
+    at a turn of the `QueryGate`. A query names only our callsign and the mode.
 
     The first query covers `QUERY_WINDOW_S`; later ones ask only for what is new and
     the day's spots accumulate here.
     """
 
-    def __init__(self, call, *, fetch=_fetch, clock=time.monotonic, wall=time.time):
+    def __init__(self, call, *, fetch=_fetch, clock=time.monotonic, wall=time.time, gate=None):
         if not _CALL.fullmatch(call):
             raise ValueError('SpotWatch needs our own callsign')
         self.call = call
         self._fetch, self.clock, self.wall = fetch, clock, wall
-        self._asked = {}
+        self.gate = gate or QueryGate()
         #: mode -> (last sequence number or None, wall time) of its last answered query.
         self._answered = {}
         self._seen = {}
         self.error = None
 
+    def wait_s(self):
+        return self.gate.wait_s(self.clock())
+
     def poll(self, mode):
-        """New sightings in `mode`; none when it was asked about under `QUERY_INTERVAL` ago."""
+        """New sightings in `mode`; none when it is not yet our turn to ask."""
         if mode not in MODES:
             raise ValueError(f'no chat mode {mode!r} on PSKReporter')
-        now = self.clock()
-        if mode in self._asked and now - self._asked[mode] < QUERY_INTERVAL:
+        if not self.gate.take(self.clock()):
+            self.error = self.gate.error or self.error
             return []
-        self._asked[mode] = now
         wall = int(self.wall())
         query = dict(senderCallsign=self.call, mode=mode, flowStartSeconds=-QUERY_WINDOW_S)
         if mode in self._answered:
@@ -451,3 +624,62 @@ class SpotWatch:
         bands.update(_band(hz) for seen, _, _, hz in self._seen if seen == mode)
         bands.discard(None)
         return spots + [Sighting(wall, mode, band, 'receivers') for band in sorted(bands)]
+
+
+class HeardUs:
+    """Everybody who reports hearing us, in every mode at once.
+
+    One query serves every band and mode a sounding used, because PSKReporter counts
+    queries and not what they ask for. Receivers upload up to five minutes after a
+    reception, so a sounding is worth asking about again before calling it unheard.
+    """
+
+    def __init__(self, call, *, fetch=_fetch, clock=time.monotonic, wall=time.time, gate=None):
+        if not _CALL.fullmatch(call):
+            raise ValueError('HeardUs needs our own callsign')
+        self.call = call
+        self._fetch, self.clock, self.wall = fetch, clock, wall
+        self.gate = gate or QueryGate()
+        #: (mode, band) pairs some receiver was reporting on at the last answer.
+        self.listening = frozenset()
+        self.error = None
+
+    def wait_s(self):
+        """Seconds until PSKReporter may be asked again."""
+        return self.gate.wait_s(self.clock())
+
+    def since(self, when):
+        """Receptions of us at or after `when`, or None if it is too soon to ask or the query failed."""
+        if not self.gate.take(self.clock()):
+            self.error = self.gate.error or self.error
+            return None
+        wall = self.wall()
+        back = min(QUERY_WINDOW_S, max(1, math.ceil(wall - when.timestamp())))
+        try:
+            reply = self._fetch(f'{QUERY_URL}?{urlencode(dict(senderCallsign=self.call, flowStartSeconds=-back))}')
+            if len(reply) > REPLY_LIMIT:
+                raise ValueError('PSKReporter reply too large')
+            elements = _parse(reply)
+        except (OSError, ValueError, ElementTree.ParseError) as exc:
+            self.error = str(exc) or type(exc).__name__
+            return None
+        self.error = None
+        found, listening = [], set()
+        for tag, attrs in elements:
+            try:
+                band = _band(int(attrs['frequency']))
+                if tag == 'activeReceiver':
+                    listening.add((attrs['mode'], band))
+                if (tag != 'receptionReport' or attrs['senderCallsign'].upper() != self.call or band is None
+                        or attrs['receiverCallsign'].upper() == self.call):
+                    continue
+                began = int(attrs['flowStartSeconds'])
+                if when.timestamp() <= began <= wall + QUERY_INTERVAL:
+                    at = datetime.fromtimestamp(began, timezone.utc)
+                    found.append(Reception(attrs['receiverCallsign'].upper(), at, band, attrs['mode'],
+                                           attrs.get('receiverLocator', ''),
+                                           strength(attrs.get('sNR'))))
+            except (KeyError, ValueError):
+                continue
+        self.listening = frozenset(listening)
+        return sorted(set(found), key=lambda heard: heard.at)

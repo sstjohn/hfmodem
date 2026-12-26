@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 import subprocess
+import zlib
 
 import numpy as np
 import pytest
@@ -81,9 +82,22 @@ def test_optional_all_original_reference_entries():
             assert a.astype('<u2').tobytes()==b.astype('<u2').tobytes()
 
 
-def test_unresolved_proof_is_not_reported_as_verified_recipe():
+def test_n1160_is_the_walk_with_two_cycles():
+    table = p4c2.permutation(1160)
+    walk = np.concatenate([np.arange(row, 1160, 34) for row in range(34)])
+    moved = np.flatnonzero(table != walk)
+    assert sorted(moved) == sorted(i for cycle in p4c2.CYCLES_1160 for i in cycle)
+    swapped = walk.copy()
+    for a, b in np.frombuffer(zlib.decompress(p4c2._swap_bytes(1160)), '<u2').reshape(-1, 2):
+        swapped[[a, b]] = swapped[[b, a]]
+    assert np.array_equal(table, swapped)
+    assert table[:8].tolist() == [68, 1120, 34, 102, 136, 170, 204, 238]
+    assert table[-8:].tolist() == [917, 951, 985, 1019, 32, 1087, 1154, 1051]
+
+
+def test_n1160_reports_no_cml_recipe():
     result = subprocess.run([sys.executable,'-m','hfmodem.shrike.c2proof','--cc','compiler-that-does-not-exist',
                              'verify','1160'],capture_output=True,text=True)
     assert result.returncode == 3
     assert '"cml_proof": false' in result.stdout
-    assert 'unresolved_recipe' in result.stdout
+    assert 'no_cml_recipe' in result.stdout

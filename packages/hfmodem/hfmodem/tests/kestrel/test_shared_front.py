@@ -347,7 +347,7 @@ def test_response_stream_falls_back_without_changing_coordinates(monkeypatch, re
 
 def test_response_scan_keeps_original_raw_batching_boundary():
     station = _awaiting_station()
-    threshold = arq.MK.NFFT + arq._STREAM_BLOCK
+    threshold = arq.MK.NFFT + arq._TURNAROUND_STEP
     station.on_rx_stream(np.zeros(threshold - 1))
     assert len(station._st_track) == 0
     station.on_rx_stream(np.zeros(1))

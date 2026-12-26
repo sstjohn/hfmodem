@@ -68,11 +68,11 @@ def _session(monkeypatch, tmp_path, console=None, made=None):
     deliveries = []
     on_rx_event = ptc.PtcHost.on_rx_event
 
-    def heard(self, ev):
+    def heard(self, ev, **reading):
         live = getattr(self.peer, "live", None)
         if live is not None:
             deliveries.append((live.now, ev))
-        return on_rx_event(self, ev)
+        return on_rx_event(self, ev, **reading)
 
     monkeypatch.setattr(ptc.PtcHost, "on_rx_event", heard)
     monkeypatch.setattr(loopback, "ASKED", ASKED)

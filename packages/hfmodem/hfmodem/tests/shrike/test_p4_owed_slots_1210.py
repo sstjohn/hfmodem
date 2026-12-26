@@ -306,6 +306,9 @@ def test_a_word_confirmed_behind_the_key_takes_the_idle_packet_from_the_next_slo
         if machine.last.value == 13 and at < 1892910:
             machine._next = replace(machine.last, stream_sample=at, header='B', repeat=True)
             return True
+        if machine.last.value == 13 and at == 1892910:
+            machine._handback_exit(at)
+            return True
         return walk(machine, at, heard)
 
     def recorded_hold(machine, now):
@@ -320,10 +323,17 @@ def test_a_word_confirmed_behind_the_key_takes_the_idle_packet_from_the_next_slo
             patch.object(P4Turn, '_idle', recorded_idle), \
             patch.object(P4Turn, '_walk_down', recorded_ladder):
         probe = replay('ws8eoc-80-1210-2222', Jitter(1210, .040))
+    # Row 46: the V27 run of 26.611 and 27.861 gives us the turn, and row 26
+    # keys v13/A in the slot of its second word. The flight keyed one more
+    # request there and v13/A a slot later. Row 2 repeats it, header B.
+    second = 1337320
+    assert [(e['at'], e['word']) for e in probe.link_events
+            if e['event'] == 'turn' and e['at'] < 1892910] == [(second, 'V27')]
     prefix = [e for e in probe.link_events if e['event'] == 'Keyed'
-              and 1412910 <= e['at'] < 1892910]
+              and second <= e['at'] < 1892910]
     assert [(e['at'], e['value'], e['header']) for e in prefix] == [
-        (1412910 + i * CYCLE, 13, 'A' if i == 0 else 'B') for i in range(8)]
+        (1352910 + i * CYCLE, 13, 'A' if i == 0 else 'B') for i in range(9)]
+    assert .317 <= (prefix[0]['at'] - second) / FS <= .331
     held = [(e['at'] / FS, e['status']) for e in probe.link_events
             if e['event'] == 'Keyed' and e['state'] == State.ISS_HOLD]
     counters = [next(status for at, status in held if abs(at - slot) < .003)
@@ -337,20 +347,72 @@ def course(probe):
     return [e['word'] for e in probe.link_events if e['event'] == 'turn'], probe.reason
 
 
+def packets_in(probe, slots):
+    return {round(h['onset_sample'] / FS, 2) for h in probe.heard
+            if h.get('crc_ok') and any(0 < h['onset_sample'] / FS - at < 1.25 for at in slots)}
+
+
 @pytest.mark.parametrize('through', (.35, .5, .65, .8))
+@pytest.mark.parametrize('stretch', ('flight', 'link'))
 @pytest.mark.parametrize('name', flights_marked())
-def test_one_slow_read_costs_no_slot_but_its_own(name, through):
+def test_one_slow_read_costs_no_slot_but_its_own(name, stretch, through):
     # K4MSU 40 m 12-10 17:28Z with one such read held V27 in every slot after
     # it: the read was never made before a key again, so its cost never left
     # the history, and the V27s read behind the key asked for nothing. In an
     # opening the words read behind each key answered no copy the machine
     # still held, and the repeats ran out.
-    spike = Spike(through * FLIGHTS[name])
+    # The replay keys what the flight keyed only up to its first different key
+    # (K4MSU-80 12-10 09:12Z: 39.435 s of a link that ends at 90.4 s), so the
+    # read is slow once in that stretch and once in the whole link.
+    base = replay(name, BASE)
+    if stretch == 'flight':
+        end = air_key(base.emissions[divergence(base)[0]]) / FS
+    else:
+        end = max(e['at'] for e in base.link_events if e['event'] == 'Decision') / FS
+    spike = Spike(through * end)
     probe = replay(name, spike)
-    assert spike.at is not None
-    assert all(abs(at - spike.at) < .5 for at in unkeyed(probe))
+    assert spike.at is not None and spike.at < end
+    empty = unkeyed(probe)
+    assert all(abs(at - spike.at) < .5 for at in empty)
     assert_no_overlap(probe)
-    assert course(probe) == course(replay(name, BASE))
+    uncovered = packets_in(probe, empty) - packets_in(base, empty)
+    if stretch == 'flight' or not uncovered:
+        assert course(probe) == course(base)
+        return
+    # Past the flight, the base's key covers a packet that reads in the slot
+    # left empty: 09:12Z's 73.511 behind 73.187. V27 at 74.437 asks again
+    # (row 34), chosen before that packet, read behind the key, is known.
+    # Reading it restarts the count of silent cycles that ends the base link,
+    # so the link lasts to the V27 the tape holds behind that end.
+    def keys(link, start, stop):
+        return [(round(e['at'] / FS, 2), e['kind'], e.get('word'), e.get('status'))
+                for e in link.link_events
+                if e['event'] == 'Keyed' and start * FS < e['at'] < stop * FS]
+
+    def turns(link):
+        return [(e['at'], e['word']) for e in link.link_events if e['event'] == 'turn']
+
+    def last_decision(link):
+        return max(e['at'] for e in link.link_events if e['event'] == 'Decision') / FS
+
+    (onset,), (slot,) = uncovered, empty
+    assert keys(probe, 0, slot - .01) == keys(base, 0, slot - .01)
+    asked = [slot + 1.25, slot + 2.5]
+    answers = keys(probe, onset, asked[-1] + .1)
+    assert [(kind, word) for _, kind, word, _ in answers] == [(Kind.WORD, 'V27')] * 2
+    assert [at for at, *_ in answers] == pytest.approx(asked, abs=.01)
+    # Nothing registers at 76.011, so 76.937 owes no answer; from 78.187 the
+    # break-in goes on in the base's own slots, as the base keys it.
+    after = keys(probe, asked[-1] + 1.35, end)
+    expected = keys(base, asked[-1] + 1.35, end)
+    assert [key[1:] for key in after] == [key[1:] for key in expected]
+    assert [at for at, *_ in after] == pytest.approx([at for at, *_ in expected], abs=.01)
+    assert last_decision(probe) >= end - .01
+    before = turns(base)
+    later = turns(probe)[len(before):]
+    assert turns(probe)[:len(before)] == before
+    assert all(at / FS > end and word == 'V27' for at, word in later)
+    assert probe.reason == ('session ceiling' if later else base.reason)
 
 
 def test_rule1_late_reads_before_and_after_short_and_long_keys_leave_no_overlap():

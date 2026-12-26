@@ -1,0 +1,756 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+from random import Random
+import threading
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from hfmodem.goshawk.messages import Call, read_control
+from hfmodem.goshawk.modes import MODES
+from hfmodem.goshawk.receive import receive
+from hfmodem.goshawk.session import Session
+from hfmodem.goshawk.station_runtime import Receiver, StationModem, modulate
+from .test_receive import channel
+from .test_transfer import CALLER, PEER, INVITE, KEY
+
+
+def pair(limit=2, *, reverse=False):
+    events = [[], []]
+    a,b = [Session(notify=lambda *event, log=log: log.append(event)) for log in events]
+    a.limit = b.limit = limit
+    source, target = (PEER, CALLER) if reverse else (CALLER, PEER)
+    b.calls, b.listen = [target], True
+    a.connect(source, target, 0., INVITE.nonce)
+    return a,b,events
+
+
+def send(a,b,db=24,drop=False):
+    now = a.due
+    bursts = a.tick(now)
+    assert bursts
+    for burst in bursts:
+        wave = burst.render()
+        now += len(wave)/8000
+        if not drop:
+            rx = receive(channel(wave,db,int(now*100),hz=-103 if a.listen else 101))
+            assert rx and rx.header == burst.header
+            assert b.hear(rx, now)
+    return bursts[-1]
+
+
+@pytest.mark.parametrize('final', [False, True])
+def test_interrupted_send_releases_contact_and_takes_next_call(final):
+    from hfmodem.core.audio import BurstInvalidated
+
+    events = []
+    down, sent = threading.Event(), threading.Event()
+
+    def transmit(*args, **kwargs):
+        if not down.is_set():
+            raise BurstInvalidated('output dropped')
+        sent.set()
+        return 48000
+
+    def disconnected():
+        events.append('down')
+        down.set()
+
+    contact = SimpleNamespace(receive_boundary=(0, 0), admit=lambda **kw: True,
+                              release_if=lambda idle: idle() and events.append('released'))
+    air = SimpleNamespace(position=0, longest=30, contact=contact, send=transmit)
+    modem = StationModem(air)
+    if final:
+        caller = Session()
+        modem.set_mycall([PEER])
+        modem.set_listen(True)
+        caller.connect(CALLER, PEER, 0.)
+        send(caller, modem.session)
+        send(modem.session, caller)
+        caller.disconnect(caller.last_rx)
+        send(caller, modem.session)
+        air.position = round(modem.session.due*48000)+1
+    else:
+        modem.connect(CALLER, PEER)
+    modem.start(SimpleNamespace(modem_warning=events.append, modem_disconnected=disconnected,
+                                modem_over=lambda *args: events.append(args)))
+    try:
+        assert down.wait(5)
+        assert events[:4] == ['output dropped', 'released', (False, 0), 'down']
+        modem.connect(CALLER, PEER)
+        assert sent.wait(5)
+    finally:
+        modem.stop()
+
+
+def test_compressed_contact():
+    a, b, events = pair()
+    assert not any(events)
+    a.compress = b.compress = True
+    send(a, b)
+    send(b, a)
+    out = b'Hello from W1AW. ' * 30
+    back = b'Good morning, thanks for the call. ' * 15
+    a.write(out, a.due)
+    b.write(back, a.due)
+    for sender, peer in ((a, b), (b, a)):
+        data = send(sender, peer)
+        ctl, _ = read_control(receive(data.render()), KEY, sender.link.direction)
+        assert ctl.ext[15][0] & 0x80
+    send(a, b)
+    assert not a.waiting and not b.waiting
+    for log, text in zip(events, (back, out)):
+        assert b''.join(e[1] for e in log if e[0] == 'data_received') == text
+        assert not any(e[0] == 'warning' for e in log)
+    b.disconnect(b.last_rx)
+    send(b, a)
+    send(a, b)
+    assert all(('over', True, 0) in log for log in events)
+
+
+def test_two_stations():
+    a,b,events = pair()
+    send(a,b)
+    send(b,a,drop=True)
+    send(a,b)
+    send(b,a)
+    assert a.link and b.link
+    out, back = bytes(range(256))*4, bytes(range(239))*2
+    a.write(out,a.due)
+    b.write(back,a.due)
+    first = send(a,b)
+    send(b,a,drop=True)
+    assert a.waiting and b.waiting
+    modes = set()
+    for _ in range(15):
+        modes.add(send(a,b).mode.rec)
+        modes.add(send(b,a).mode.rec)
+        if not a.waiting and not b.waiting:
+            break
+    assert not a.waiting and not b.waiting
+    assert any(m > first.mode.rec and 12 <= m <= 26 for m in modes)
+    for log, expected in zip(events,(back,out)):
+        assert b''.join(e[1] for e in log if e[0] == 'data_received') == expected
+    a.disconnect(a.last_rx)
+    send(a,b)
+    send(b,a)
+    assert not b.active and not a.link
+    assert a.tick(a.due)[0].blocks[0].payload[4] == 16
+    assert all(('over',True,0) in log for log in events)
+
+
+@pytest.fixture
+def sending_modem():
+    a, b, events = pair()
+    send(a, b)
+    send(b, a)
+    modem = StationModem(SimpleNamespace(longest=30, contact=SimpleNamespace(receive_boundary=(0, 0))))
+    modem.session = a
+    data = bytes(range(256))*64
+    a.write(data, a.due)
+    return modem, b, events, data
+
+
+def texts(log):
+    return b''.join(e[1] for e in log if e[0] == 'data_received')
+
+
+def finish(a, b):
+    for _ in range(20):
+        send(a, b)
+        send(b, a)
+        if not a.link:
+            break
+    assert not a.link and not b.link
+
+
+@pytest.mark.parametrize('lost', [False, True])
+def test_withdraw_then_disconnect(sending_modem, lost):
+    modem, b, events, data = sending_modem
+    a = modem.session
+    reports = []
+    modem.observer = SimpleNamespace(modem_buffer=reports.append, modem_clean_tx_buffer=reports.append)
+    send(a, b)
+    sent = len(texts(events[1]))
+    modem.clean_tx_buffer()
+    assert reports == ['FAILED'] and a.waiting == len(data)
+    modem.withdraw_tx_buffer()
+    assert reports == ['FAILED', a.waiting] and sent <= a.waiting < sent+255
+    kept = a.waiting
+    a.disconnect(a.last_tx)
+    send(b, a, drop=lost)
+    finish(a, b)
+    assert all(('over', True, 0) in log for log in events)
+    assert texts(events[1]) == data[:kept]
+    reports.clear()
+    modem.withdraw_tx_buffer()
+    assert not reports
+
+
+def test_a_text_after_a_withdrawal_arrives_whole(sending_modem):
+    modem, b, events, data = sending_modem
+    a = modem.session
+    send(a, b)
+    modem.withdraw_tx_buffer()
+    kept = a.waiting
+    assert a.link.pending_payload()[1] and a.link.queue
+    a.write(b'goodbye\r', a.last_tx)
+    a.disconnect(a.last_tx)
+    send(b, a)
+    finish(a, b)
+    assert texts(events[1]) == data[:kept]+b'goodbye\r'
+
+
+def test_restart_after_withdrawal(sending_modem):
+    modem, b, events, data = sending_modem
+    a = modem.session
+    tx, = a.tick(a.due)
+    rx = receive(tx.render())
+    _, first = read_control(rx, KEY, 0)
+    rx.soft[first].fill(0)
+    assert b.hear(rx, a.last_tx) and b.link.held
+    b.link.wanted = 13
+    modem.withdraw_tx_buffer()
+    kept = a.waiting
+    assert 0 < kept < len(data)
+    a.disconnect(a.last_tx)
+    send(b, a)
+    link = a.link
+    finish(a, b)
+    assert link.epoch and texts(events[1]) == data[:kept]
+
+
+@pytest.mark.parametrize('arbiter, expected', [
+    (SimpleNamespace(contact_attended=True), True),
+    (SimpleNamespace(), False),
+])
+def test_runtime_attended(arbiter, expected):
+    contact = SimpleNamespace(receive_boundary=(0, 0), admit=lambda **kw: True, arbiter=arbiter)
+    modem = StationModem(SimpleNamespace(longest=30, contact=contact))
+    modem.attended = not expected
+    seen = []
+    modem.observer = SimpleNamespace(modem_connected=lambda *args: seen.append(modem.attended))
+    modem.set_mycall([PEER])
+    modem.set_listen(True)
+    caller, _, _ = pair()
+    send(caller, modem.session)
+    assert seen == [expected]
+    assert modem.session.attended is expected
+    modem.attended = not expected
+    assert modem.session.attended is not expected
+
+
+@pytest.mark.parametrize('attended', [False, True])
+def test_busy_contact_ids(attended):
+    a, b, events = pair()
+    send(a, b)
+    send(b, a)
+    if attended:
+        a.attended = b.attended = True
+    else:
+        assert a.attended is b.attended is False
+    ids = {s: s._id() for s in (a, b)}
+    previous = {s: s.last_rx for s in (a, b)}
+    start = a.last_rx
+    while a.last_rx-start <= 1200:
+        now = a.last_rx+40
+        a.write(b'x', now)
+        for sender, peer in ((a, b), (b, a)):
+            now = max(now, sender.due)
+            *prefix, ordinary = sender.tick(now)
+            assert ordinary != ids[sender]
+            if not attended:
+                assert now-previous[sender] < 600
+            if not attended and now-previous[sender] >= 510:
+                assert prefix == [ids[sender]]
+                previous[sender] = now
+            else:
+                assert not prefix
+            for burst in (*prefix, ordinary):
+                now += burst.header.samples/8000
+                assert peer.hear(receive(burst.render()), now)
+        assert not a.waiting
+    assert texts(events[1])
+    a.disconnect(a.last_rx)
+    send(a, b)
+    ack, identification = b.tick(b.due)
+    assert identification == ids[b]
+    end = b.last_tx-identification.header.samples/8000
+    assert a.hear(receive(ack.render()), end)
+    assert not a.link and not b.link
+    assert not a.tick(end+2.49)
+    assert a.tick(end+2.5) == (ids[a],)
+
+
+@pytest.mark.parametrize('action', ['timeout', 'wake'])
+def test_overdue_id_waits_for_room_on_repeat(action):
+    a, b, _ = pair()
+    a.longest = b.longest = 8
+    send(a, b)
+    send(b, a)
+    if action == 'wake':
+        send(a, b)
+        send(b, a)
+        a, b = b, a
+    else:
+        # Fill the send window so the first timeout poll repeats the long burst.
+        for _ in range(6):
+            a.link.burst()
+    a.link.speed = 9
+    a.link.duration = 3
+    a.write(bytes(1500), max(a.last_tx, a.last_rx))
+    original, = a.tick(a.due)
+    assert a.action == action
+    assert original.header.samples <= 8*8000 < original.header.samples+a._id().header.samples
+    due = a.next_id = a.due
+    bursts = a.tick(due)
+    assert sum(tx.header.samples for tx in bursts) <= 8*8000
+    assert len(bursts) == 1 and bursts[0] is original
+    assert a.next_id == due
+
+    assert b.hear(receive(original.render()), a.last_tx)
+    send(b, a)
+    now = a.due
+    identification, ordinary = a.tick(now)
+    assert identification == a._id()
+    assert identification.header.samples+ordinary.header.samples <= 8*8000
+    assert a.next_id == now+510
+
+
+@pytest.mark.parametrize('action', ['wake', 'send'])
+@pytest.mark.parametrize('delay', [.3, 1., 1.8, 2.05])
+def test_write_during_peer_id(action, delay):
+    a, b, events = pair()
+    send(a, b)
+    send(b, a)
+    send(a, b)
+    send(b, a)
+    assert a.action == 'idle' and not b.action
+    sender, peer, log = (a, b, events[0]) if action == 'wake' else (b, a, events[1])
+    start = b.last_tx+8
+    sender.write(b'first', start)
+    sender.next_id = start
+    identification, burst = sender.tick(start)
+    assert identification == sender._id()
+    wave = np.concatenate([modulate(identification), modulate(burst), np.zeros(800)])
+    receiver = Receiver()
+    heard = []
+    for end in range(400, len(wave), 400):
+        now = start+end/8000
+        for rx in receiver.feed(wave[end-400:end]):
+            assert peer.hear(rx, now)
+            heard.append(rx.header)
+            if len(heard) == 1:
+                hold_until = now+3.5
+        if end == round(delay*8000):
+            peer.write(b'held', now)
+            assert peer.action == action
+            if not heard:
+                assert peer.due == now
+        # The 0.3 s deadline is already overdue when the receiver acquires sync.
+        if receiver.start is not None or heard:
+            assert not peer.tick(now, arriving=receiver.start is not None)
+        if len(heard) == 1:
+            assert peer.due >= hold_until
+    assert heard == [identification.header, burst.header]
+    send(peer, sender)
+    assert texts(log) == b'held'
+
+
+def test_overdue_id():
+    a, b, _ = pair()
+    send(a, b)
+    send(b, a)
+    a.attended = True
+    a.next_id = a.due
+    ordinary, = a.tick(a.due)
+    assert b.hear(receive(ordinary.render()), a.last_tx)
+    a.attended = False
+    assert not a.tick(a.last_tx)
+    send(b, a)
+    identification, ordinary = a.tick(a.due)
+    assert identification == a._id() != ordinary
+
+
+def test_ids_and_lost_disc_ack():
+    a,b,events = pair(0)
+    send(a,b)
+    send(b,a)
+    a.next_id = 0
+    bursts = a.tick(a.due)
+    assert len(bursts) == 2
+    assert bursts[0].blocks[0].payload[4] == 16
+    for tx in bursts:
+        assert b.hear(receive(tx.render()), a.last_tx)
+    send(b,a)
+    a.disconnect(a.last_rx)
+    assert send(a,b).mode.rec == 31
+    assert send(b,a,drop=True).mode.rec == 31
+    assert send(a,b).mode.rec == 3
+    assert send(b,a).mode.rec == 3
+    assert not a.link and not b.link
+
+
+@pytest.mark.parametrize('longest,retry', [(30, 3), (5, 9)])
+def test_lost_disc(longest, retry):
+    a,b,events = pair()
+    a.longest = longest
+    send(a,b)
+    send(b,a)
+    a.disconnect(a.last_rx)
+    assert send(a,b,drop=True).mode.rec == 9
+    assert send(a,b,drop=True).mode.rec == retry
+    assert send(a,b).mode.rec == retry
+    assert b.pending[0].mode.rec == retry
+    send(b,a)
+    assert all(('over', True, 0) in log for log in events)
+
+
+@pytest.mark.parametrize('rec', [1,3,9,31])
+def test_stream(rec):
+    tx = INVITE.burst(MODES[rec])
+    raw = channel(modulate(tx),12,4)
+    receiver = Receiver()
+    got = [r for i in range(0,len(raw),80) for r in receiver.feed(raw[i:i+80])]
+    assert len(got) == 1
+    assert got[0].header == tx.header
+    assert Call.parse(got[0].read(0)[0]).key == KEY
+
+
+def test_weak_call_and_answer():
+    a,b,_ = pair()
+    for sender, peer in ((a,b), (b,a)):
+        burst, = sender.tick(sender.due)
+        assert burst.mode.rec == 9
+        rx = receive(channel(modulate(burst), -8, 1, fade=False))
+        assert peer.hear(rx, sender.last_tx)
+    assert a.link.key == b.link.key == KEY
+    assert a.link.wanted == b.link.wanted == 9
+
+
+def test_tone_fallback_and_wake():
+    a,b,events = pair()
+    send(a,b,drop=True)
+    assert send(a,b).mode.rec == 3
+    send(b,a)
+    send(a,b)
+    send(b,a)
+    assert a.action == 'idle'
+    b.write(b'Wake up',b.last_tx+1)
+    assert b.action == 'wake' and b.due < a.due
+    send(b,a)
+    assert ('data_received',b'Wake up') in events[0]
+    send(a,b)
+    assert b.waiting == 0
+
+
+def test_fixed_contact(monkeypatch):
+    monkeypatch.setattr('hfmodem.goshawk.session.recommend', lambda *args: 11)
+    a,b,events = pair()
+    monkeypatch.setattr(a.random, 'uniform', lambda lo,hi: 17 if lo == 15 else 4)
+    data = bytes((37*i*i + 11*i + 91*(i//8)) % 256 for i in range(220))
+    steps = [
+        (9,'1584b0523700000dab3e9b3c8b0012348a'),
+        (9,'400000010a08021234020a'),
+        (11,'01c0002d0101000b011f'),
+        (31,'0000802d0401c00b011f'),
+        (11,'0200012d0101040301401100'),
+        (31,'0242802d'),
+        (31,'0440002d'),
+        (31,'0482802d'),
+        (9,'400000010a0104'),
+        (9,'400000010a0105')]
+    for i,(rec, expected) in enumerate(steps):
+        sender, peer = (a,b) if i % 2 == 0 else (b,a)
+        if i == 2:
+            a.link.size = b.link.size = 1
+            a.write(data, a.last_rx)
+        if i == 6:
+            assert a.due == a.last_rx+17
+        if i == 8:
+            a.disconnect(a.last_rx)
+        tx = sender.tick(sender.due)[0]
+        assert tx.mode.rec == rec
+        assert tx.blocks[0].payload.rstrip(b'\0') == bytes.fromhex(expected).rstrip(b'\0')
+        rx = receive(tx.render())
+        if i == 2:
+            rx.soft[2].fill(0)
+        assert peer.hear(rx,sender.last_tx)
+    assert b''.join(e[1] for e in events[1] if e[0]=='data_received') == data
+    assert not a.link and not b.link
+
+
+@pytest.mark.parametrize('limit,snr,rec', [(1, -8, 9), (2, -5, 10), (0, -8, 30)])
+def test_bulk_wish_and_reply(limit, snr, rec):
+    a,b,_ = pair(limit)
+    send(a,b)
+    send(b,a)
+    a.level = snr
+    a._recommend(snr)
+    b.write(bytes(1500), b.last_tx)
+    request = send(a,b)
+    ctl, _ = read_control(receive(request.render()), KEY, 0)
+    assert (ctl.wanted, ctl.size) == (rec, 3)
+    assert (14 in ctl.ext) == (limit > 0)
+    timeout = a.due
+    reply = send(b,a)
+    assert reply.mode.rec == rec
+    assert len(reply.blocks) == (11 if limit else 8)
+    assert b.last_tx < timeout
+
+
+def test_chat_wishes_stay_short():
+    a,b,_ = pair()
+    a.chat = True
+    send(a,b)
+    send(b,a)
+    send(a,b)
+    assert b.link.duration == b.link.request_size == 1
+    send(b,a)
+    assert a.link.duration == 1
+
+
+def test_bad_control_does_not_earn_a_reply():
+    a,b,_ = pair()
+    send(a,b)
+    send(b,a)
+    a.write(b'hello', a.last_rx)
+    rx = receive(a.tick(a.due)[0].render())
+    rx.soft[0].fill(0)
+    assert not b.hear(rx, a.last_tx)
+    assert not b.tick(a.last_tx+3)
+
+
+def test_mode_backs_off_and_recovers_after_clean_data():
+    a,b,_ = pair()
+    send(a,b)
+    send(b,a)
+    a.link.speed = b.link.wanted = 20
+    b.level = 10
+    a.write(bytes(8000), a.last_rx)
+    wishes = []
+    for i in range(5):
+        tx, = a.tick(a.due)
+        rx = receive(tx.render())
+        rx.snr = 10
+        if i == 0:
+            rx.soft[1].fill(0)
+        assert b.hear(rx, a.last_tx)
+        wishes.append(b.link.wanted)
+        if i < 4:
+            send(b,a)
+    assert wishes == [15, 15, 15, 20, 20]
+
+
+@pytest.mark.parametrize('version,demand,reason,detail', [(2,0,1,17),(1,4,5,4)])
+def test_refuse_unrecognised_calls(version, demand, reason, detail):
+    _,b,_ = pair()
+    call = Call(CALLER, PEER, 0x1234, version=version, demands=demand)
+    assert b.hear(receive(call.burst(MODES[9]).render()), 2)
+    nak, = b.tick(2.5)
+    ctl, _ = read_control(receive(nak.render()), 0, 1)
+    assert ctl.ext[10] == bytes([3, 0x12, 0x34, reason, detail])
+    assert not b.link
+
+
+def test_key_budget_and_gap_reset():
+    a,b,_ = pair(0)
+    a.longest = b.longest = 6
+    tx = send(a,b)
+    send(b,a)
+    a.write(bytes(800), a.last_rx)
+    a.link.duration = 3
+    assert send(a,b).header.samples <= 6*8000
+    receiver = Receiver()
+    wave = modulate(tx)
+    assert not list(receiver.feed(wave[:6000]))
+    assert receiver.start is not None
+    assert not list(Receiver().feed(wave[6000:]))
+
+
+@pytest.mark.parametrize('limit, expected', [(2, [48, 50, 3]), (0, [50, 51, 3])])
+def test_silent_poll_deadlines_and_margin(limit, expected):
+    a, b, _ = pair(limit)
+    send(a, b)
+    send(b, a)
+    a.level = -12
+    a._recommend(a.level)
+    a.write(bytes(900), a.last_rx)
+    send(a, b, drop=True)
+    assert a.link.wanted == 2
+    modes = []
+    for _ in range(3):
+        modes.append(send(a, b, drop=True).mode.rec)
+        assert a.due-a.last_tx == pytest.approx(a.peer_turn+2.5)
+    assert modes == expected
+    assert a.due-a.last_rx < 60
+    assert a.margin == 0 and a.link.wanted == 2
+
+
+def test_resume_at_answered_poll():
+    a, b, _ = pair()
+    send(a, b)
+    send(b, a)
+    a.write(bytes(900), a.last_rx)
+    send(a, b, drop=True)
+    send(a, b, drop=True)
+    assert send(a, b).mode.rec == 50
+    send(b, a)
+    send(a, b, drop=True)
+    assert send(a, b, drop=True).mode.rec == 50
+    assert send(a, b, drop=True).mode.rec == 3
+
+
+def test_slow_answer_after_poll():
+    a, b, _ = pair()
+    send(a, b)
+    send(b, a)
+    a.link.wanted = 2
+    a.write(bytes(900), a.last_rx)
+    send(a, b, drop=True)
+    b.write(bytes(100), a.last_tx)
+    send(a, b)
+    early = a.due
+    reply, = b.tick(b.due)
+    assert reply.mode.rec == 2 and b.last_tx > early
+    receiver = Receiver()
+    wave = modulate(reply)
+    assert not list(receiver.feed(wave[:16000]))
+    assert receiver.start.header == reply.header
+    assert not a.tick(early, arriving=True)
+    assert a.due > b.last_tx
+    assert not a.tick(early+.1)
+    rx, = receiver.feed(np.pad(wave[16000:], (0, 800)))
+    assert a.hear(rx, b.last_tx)
+    assert a.silence == 0 and a.action == 'send'
+
+
+def test_caller_backs_off_for_damaged_answer_only():
+    a, b, _ = pair()
+    send(a, b)
+    send(b, a)
+    a.link.wanted = 9
+    b.write(bytes(200), b.last_tx)
+    send(a, b)
+    reply, = b.tick(b.due)
+    rx = receive(reply.render())
+    assert rx.header.mode.rec == 9
+    rx.soft[0].fill(0)
+    assert not a.hear(rx, b.last_tx)
+    assert a.margin == 4
+    assert a.action == 'timeout'
+    send(a, b, drop=True)
+    assert a.margin == 4
+
+
+@pytest.mark.parametrize('reason', ['lost', 'restart', 'wake'])
+def test_caller_answers_control_without_idling(reason):
+    a, b, events = pair()
+    send(a, b)
+    send(b, a)
+    send(a, b)
+    if reason == 'wake':
+        send(b, a)
+        assert a.action == 'idle'
+        b._schedule('wake', b.last_tx+5)
+    elif reason == 'lost':
+        b.link.repeat = True
+    else:
+        b.link.restart = (0, bytes([0, 1]))
+    events[0].clear()
+    send(b, a)
+    assert ('peer_idle',) not in events[0]
+    assert a.action == 'send' and a.due-a.last_rx == pytest.approx(.12)
+    send(a, b)
+    send(b, a)
+    assert a.action == 'idle'
+
+
+def test_out_of_order_data_restarts_idle_clock():
+    a, b, events = pair()
+    send(a, b)
+    send(b, a)
+    a.write(bytes(600), a.due)
+    tx, = a.tick(a.due)
+    rx = receive(tx.render())
+    _, first = read_control(rx, KEY, 0)
+    rx.soft[first].fill(0)
+    now = b.activity+299
+    assert b.hear(rx, now)
+    assert b.link.held and b.link.expect == 0
+    assert not any(e[0] == 'data_received' for e in events[1])
+    assert b.activity == now
+    b.tick(now+2)
+    assert not b.closing
+    # A selective acknowledgement confirms progress without freeing bytes.
+    assert a.hear(receive(b.link.last.render()), now+5)
+    assert a.waiting == 600 and a.activity == now+5
+    assert b.hear(rx, now+10)
+    assert b.activity == now
+
+
+def test_waiting_data_prevents_idle_close():
+    a, b, _ = pair()
+    send(a, b)
+    send(b, a)
+    a.write(b'pending', a.due)
+    now = a.activity+301
+    a.last_rx = now-1
+    a.tick(now)
+    assert a.waiting and not a.closing
+
+
+def test_control_only_does_not_extend_idle_limit():
+    a, b, _ = pair()
+    send(a, b)
+    send(b, a)
+    send(a, b)
+    now = a.activity+300
+    reply, = b.tick(b.due)
+    assert a.hear(receive(reply.render()), now)
+    assert a.tick(now)
+    assert a.closing and a.discs == 1
+
+
+@pytest.mark.parametrize('hz', [0, 3, -6])
+@pytest.mark.parametrize('db', [20, -8])
+@pytest.mark.parametrize('caller', [0, 1])
+def test_offset_contact(hz, db, caller):
+    rng = np.random.default_rng(2026)
+    data = [rng.bytes(n) for n in (1500, 2500)]
+    a, b, events = pair(reverse=caller)
+    stations = (b, a) if caller else (a, b)
+    if caller:
+        events.reverse()
+    for i, station in enumerate(stations):
+        station.random = Random(100+i)
+    queued = False
+    now = 0.
+    for _ in range(200):
+        i = min(range(2), key=lambda j: stations[j].due)
+        sender, peer = stations[i], stations[1-i]
+        assert np.isfinite(sender.due)
+        now = max(now, sender.due)
+        bursts = sender.tick(now)
+        assert bursts
+        receiver = Receiver()
+        for tx in bursts:
+            wave = modulate(tx)
+            samples = channel(wave, db, rng.integers(2**32), hz=hz if i == 0 else -hz, ppm=0, fade=False)
+            now += len(wave)/8000
+            for pos in range(0, len(samples), 800):
+                for rx in receiver.feed(samples[pos:pos+800]):
+                    peer.hear(rx, now)
+        if not queued and a.link and b.link:
+            for station, message in zip(stations, data):
+                station.write(message, now)
+            queued = True
+        if queued and not a.waiting and not b.waiting and a.link and b.link and not a.closing:
+            a.disconnect(now)
+        if not a.active and not b.active:
+            break
+    assert queued and not a.active and not b.active
+    for log, message in zip(events, reversed(data)):
+        assert b''.join(e[1] for e in log if e[0] == 'data_received') == message
+        assert ('over', True, 0) in log

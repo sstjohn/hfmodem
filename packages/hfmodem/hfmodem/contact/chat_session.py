@@ -14,6 +14,8 @@ from . import chat_help
 from . import chat_state as s
 from .chat_controller import Disposition, TERMINAL
 from . import vchat as v
+from .quiet_session import refuses_action
+from ..core import quiet
 
 SERVICE_FAMILIES = {
     'bbs.list': 'directory', 'bbs.get': 'file', 'bbs.request': 'file',
@@ -627,7 +629,7 @@ class SessionAdapter:
         setup = tuple((str(k), str(val)) for k, val in (se.band_setup or {}).items())
         p = s.initial_snapshot()
         identity = s.Identity(c.mycall, se.idcall, f.band, f.dial, se.calling_hz, slot,
-                              c.bandwidth, se._band_fault, setup, se.link.profile.protocol, se.link.profile.name,
+                              c.width, se._band_fault, setup, se.link.profile.protocol, se.link.profile.name,
                               f.channel_plan.id, f.channel_plan.revision, se.link.attachment)
         link = s.Link(c.link_generation,
             'host-lost' if c.closed else 'closing' if se._closing else 'established' if c.connected else
@@ -637,7 +639,9 @@ class SessionAdapter:
             contact.get('started_utc'), c.connected, c.pending, c.closed, self._link_transition)
         operation = s.Operation(s.Phase(phase), subphase, description, next_action, se.intent,
             se.steps is not None, f.qsy_slot, f.qsy_receiving, None, se._closing, se._quitting,
-            str(se._close_failed) if se._close_failed else None)
+            str(se._close_failed) if se._close_failed else None,
+            s.OnAir(**dict(status, text=tuple(status['text']))) if se.air is not None and (status := se.air.status)
+            else None)
         unreported = c._sent_after is not None and c.buffer_sequence <= c._sent_after
         tx = s.Tx(c.ptt, self._line, self._line_at, c.buffer, c.buffer_sequence, c.sequence,
                   c._sent_after, bool(c.data_writer and c.data_writer.pending), unreported,
@@ -692,7 +696,7 @@ class SessionAdapter:
             rows, table_at = se.slots.table() if se.slots is not None else ((), None)
             slots = tuple(s.SlotRow(e.slot, e.audio_hz, e.state, e.heard, tuple(e.calls), e.level,
                                   tuple(e.tags), e.home, e.caller, e.called, e.stage, e.since,
-                                  e.at, e.sn, e.one_side) for e in rows)
+                                  e.at, e.sn, e.one_side, e.mode, e.form) for e in rows)
         while self._coverage and self._coverage[0][0] <= now - 60:
             self._coverage.popleft()
         coverage = []
@@ -714,11 +718,13 @@ class SessionAdapter:
                        beacon=beacon, broadcast=broadcast, application=application,
                        receive=self._receive, ownership=self._ownership, capabilities=capabilities)
 
-    def _capability(self, kind, *, code=None, reason=None):
+    def _capability(self, kind, action=None, *, code=None, reason=None):
         if (s.ACTIONS[kind][1] is s.Effect.X and kind not in
                 ('chat.close', 'chat.exit', 'chat.cancel_wait', 'buffer.clear')
                 and not self.session.link.capabilities.connected_tx):
             code, reason = 'attachment-fenced', self.session.link.capabilities.unavailable_reason
+        if refuses_action(kind, action):
+            code, reason = 'quiet', quiet.REFUSED
         family = SERVICE_FAMILIES.get(kind)
         reservation = self._reservations.get(family, s.ServiceReservation(family, 'available', None)) if family else None
         if reservation and reservation.state != 'available' and family == 'beacon':
@@ -734,7 +740,7 @@ class SessionAdapter:
         if isinstance(action, s.ChatTag) and action.name in ('BLR', 'LHR') and action.value is None:
             delegated = s.BBSList() if action.name == 'BLR' else s.InquireHeard()
             return replace(self.preflight(delegated), kind=action.kind)
-        cap = self._capability(action.kind)
+        cap = self._capability(action.kind, action)
         if cap.availability == 'blocked':
             return cap
         previous_capture = getattr(se, '_policy_warning_capture', None)
@@ -744,7 +750,7 @@ class SessionAdapter:
             reservation = self._reservations.get(family)
             if family != 'beacon' and reservation and reservation.state != 'available':
                 from .chat_services import warn
-                warn(se, f'{family} request already sent or pending; late replies may be ambiguous')
+                warn(se, f'{family} request already sent; a late answer could be for either')
             if s.effect(action) is s.Effect.X and not isinstance(action, (s.ChatClose, s.ChatExit, s.ChatCancelWait, s.BufferClear)):
                 c._admit()
             if se.broadcast.possibly_outstanding and isinstance(action, (
@@ -775,7 +781,7 @@ class SessionAdapter:
                     raise ValueError('text exceeds 64 KiB')
             if isinstance(action, (s.ChatCall, s.ChatAnswer, s.ChatCQ, s.VMailCollect)):
                 if se._band_fault:
-                    raise ValueError('band setup unverified')
+                    raise ValueError('the rig is not confirmed on this band')
                 if se._closing_dial is not None:
                     raise ValueError('closing identification pending')
                 collecting_here = (isinstance(action, s.VMailCollect) and c.connected
@@ -949,8 +955,12 @@ class SessionAdapter:
                 else:
                     se.email.line('.')
                 disposition = Disposition('running', stage='waiting', bound_generation=c.link_generation)
+            elif isinstance(a, s.ChatSend) and se.waits(
+                    line := f'/exact {a.text}' if a.exact or a.text.startswith('/') else a.text):
+                se.hold(line)
+                disposition = Disposition('done', s.Applied(0))
             elif isinstance(a, s.ChatSend):
-                wid = c.send_text(a.text + '\n')
+                wid = c.send_exact(a.text) if a.exact else c.send_text(a.text + '\n')
                 disposition = Disposition('done', s.WriteAccepted(wid, self._last_write))
             elif isinstance(a, s.ChatTag):
                 c.send_tag(a.name, a.value)
@@ -969,6 +979,8 @@ class SessionAdapter:
                     se.mail_collection.command(['collect', a.peer])
                 disposition = Disposition('running', stage='waiting')
             elif isinstance(a, s.ChatQSY):
+                if se.moving:
+                    raise v.HostError(f'QSY already in progress: {se.flow.qsy_phase}')
                 se._run(se.flow.request_qsy_steps(a.slot))
                 disposition = Disposition('running', stage='waiting', bound_generation=c.link_generation)
             elif isinstance(a, s.ChatCancelWait):
@@ -1029,10 +1041,19 @@ class SessionAdapter:
                 header = s.MailHeader(a.number, row['id'], row['direction'], row['from'], row['to'], row['subject'], row['utc'])
                 disposition = Disposition('done', s.MailBody(header, row['body']))
             elif isinstance(a, s.ChessCommand):
-                from .chess_service import command
-                text = command(se.mailbox.root / 'chess', a.command)
-                se.say(text)
-                disposition = Disposition('done', s.HelpText('chess', text))
+                from .chess_service import chat
+                if (text := chat(se.games, a.command)) is not None:
+                    se.say(text)
+                disposition = Disposition('done', s.HelpText('chess', text or ''))
+            elif isinstance(a, s.GameCommand):
+                if a.game:
+                    se.games.play(a.game, a.line.split())
+                else:
+                    se.games.command(a.line.split())
+                disposition = Disposition('done', s.Applied(0))
+            elif isinstance(a, s.ReportCommand):
+                se.report_talk.line(a.line)
+                disposition = Disposition('done', s.Applied(0))
             elif isinstance(a, s.ChatHelp):
                 disposition = Disposition('done', s.HelpText(a.topic, '\n'.join(
                     chat_help.lines((a.topic or '').split(), screen=True))))

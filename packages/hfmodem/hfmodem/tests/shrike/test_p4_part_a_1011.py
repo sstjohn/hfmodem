@@ -439,12 +439,22 @@ def test_checked_body_only_releases_actual_long_request(reason):
     m.decide(KEY-m.lead)
     m.keyed()
     watch = m.peer_watch
+    # 'wrong' is synthetic. The newest Y27 matches first and the previous
+    # request's window ends at +0.970 s, well before the next 3.75 s cycle.
     r = packet(8236750, Kind.BODY, 0x40,
                responds_to=None if reason == 'unassociated' else KEY-180000 if reason == 'wrong' else KEY)
     if reason in ('weak', 'provisional'):
         r = replace(r, observation=replace(r.observation, **{reason: True}))
     if reason == 'crc': r = replace(r, observation=replace(r.observation, frame=None))
     m.observe(r, now=8236750+38640)
+    if reason in ('unassociated', 'wrong'):
+        due = 8236750+round(m.t[Kind.BODY]*FS)
+        p = m.decide(due-m.lead)
+        assert (p.kind, p.status, p.stream_sample, p.payload) == (Kind.BODY, 0, due, b'TEST\r')
+        assert m.peer_watch is None and a.tx_acked_bytes == 0
+        m.keyed()
+        assert a.tx_acked_bytes == 0
+        return
     p = m.decide(8280910-m.lead)
     assert m.peer_watch is watch and not m.outbox.inflight and a.tx_acked_bytes == 0
     assert p is None or p.kind == Kind.WORD and p.word == 'Y27' and p.stream_sample == KEY+CYCLE

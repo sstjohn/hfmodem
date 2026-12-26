@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from scipy.io import wavfile
 
-from hfmodem.contact.slots import Mixer
+from hfmodem.tests.slot_audio import slot_audio
 from hfmodem.contact.vchat import frame_message
 from hfmodem.kestrel.tx import varahf2300_tx as TX
 from hfmodem.kestrel.vara import vara_arq as A, vara_frames as F, vara_mfsk as M
@@ -32,7 +32,7 @@ def reply(native=True):
     if native:
         fs, x = wavfile.read(Path(__file__).with_name('fixtures') / 'w0trm-1025-query-idle.wav')
         assert fs == M.FS
-        return Mixer(1500)(x)
+        return slot_audio(x)
     return np.r_[np.zeros(4800), M.synth_burst('W9SSJ', F.for_bw(
         F.SESSION_TURN_IDLE_RESPONDER, '500')), np.zeros(14400)]
 

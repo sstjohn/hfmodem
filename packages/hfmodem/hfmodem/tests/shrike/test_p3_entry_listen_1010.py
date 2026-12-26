@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from hfmodem.shrike import arq, onair, p1rx, pactor1, rxfront, spec
+from hfmodem.shrike.p4observation import P4Timing
 from hfmodem.tests import evidence
 from hfmodem.tests.shrike.test_granted_entry_retry import granted
 from hfmodem.tests.shrike.test_grid import _Bench
@@ -339,8 +340,8 @@ def test_a_sweep_too_slow_for_the_key_runs_behind_it(monkeypatch, tmp_path):
     # answer search is admitted on its 12 ms reserve and run in front of the
     # key, where 50 ms gives the slot up (onair `_p3_cs`). The entry turn is
     # this test's; the ISS turn is held below at a cost it can carry.
-    turn, faildown, _ = got['log'].partition('P3 entry FAILDOWN')
-    assert faildown  # The three-entry scene exhausts its form here.
+    turn, changed, _ = got['log'].partition('changeover -> ISS')
+    assert changed
     assert not re.search(rf'SLOT \d+ {onair.SLOT_GONE}', turn), turn
     assert onair.LATE_KEY not in turn, turn
 
@@ -565,7 +566,7 @@ def test_post_fallback_scan_and_remaining_work_keep_admission_guards(
         assert tx.slot == 2 and tx.boundary == boundary
 
 
-def test_bounded_entry_fallback_emits_data(tmp_path):
+def test_a_peer_back_in_pactor1_gets_data_in_the_next_slot(tmp_path):
     from hfmodem.tests.shrike.test_grid import _Rig
 
     host, _, g, _, _, _ = setup_entry()
@@ -576,7 +577,7 @@ def test_bounded_entry_fallback_emits_data(tmp_path):
     # through every unconfirmed attempt.
     ack = rxfront.Event(.1, 'cs', 'CS1', protocol=spec.Protocol.PACTOR1,
                         cs=pactor1.CS_ACK_A, sense=0)
-    for silence in range(1, 3):
+    for silence in range(1, 4):
         host.on_rx_event(ack)
         host.tick()
         assert host.arq.entry_pending and host.arq.upgrade_unanswered
@@ -598,11 +599,11 @@ def test_bounded_entry_fallback_emits_data(tmp_path):
         return result
 
     with patch.object(tx, '_tx', emission), \
-            patch.object(host, 'fail_down_entry', wraps=host.fail_down_entry) as fallback:
+            patch.object(host, 'fall_back', wraps=host.fall_back) as fallback:
         host.on_rx_event(ack)
         host.tick()
     fallback.assert_called_once()
-    assert any('P3 entry FAILDOWN' in line for line in host.log_lines)
+    assert any('link falls back to PACTOR-1' in line for line in host.log_lines)
     assert host.protocol == spec.Protocol.PACTOR1 and host.arq.role == arq.ISS
     assert not host.arq.entry_pending
     assert not host.arq.upgrade_unanswered and host.arq._upgrade_requests == 0
@@ -712,7 +713,7 @@ def test_cached_complete_grant_keeps_p4_admission_preemption(admitted, expected)
     host.arq.p4_admitted = admitted
     host.peer.p4_probe = SimpleNamespace(requested=False) if admitted else None
     requests = host.arq._upgrade_requests
-    with patch.object(rx, 'p4', SimpleNamespace(expected=expected, consumed=True)), \
+    with patch.object(rx, 'p4', SimpleNamespace(expected=expected, consumed=True, timing=P4Timing())), \
             patch.object(rx, '_p4_read') as read, patch.object(rx, '_on') as deliver:
         rx.control_signal_in(audio, origin, g)
     read.assert_called_once()

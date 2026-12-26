@@ -16,9 +16,12 @@ class ZorkFactory:
     title: str = "Zork I"
     available: bool = True
 
-    def __call__(self):
+    def __call__(self, width: int = 80):
         return ZMachineAdapter(self.executable, self.story,
-            runtime_sha256=self.runtime_sha256, story_sha256=self.story_sha256)
+            runtime_sha256=self.runtime_sha256, story_sha256=self.story_sha256, width=width)
+
+    def for_session(self, context):
+        return self(context.presentation.width)
 
     def saved_game(self, directory: Path) -> bool:
         """Read-only probe, called on the core's filesystem worker.
@@ -26,8 +29,7 @@ class ZorkFactory:
         Missing manifest means no save; selected-but-missing, corrupt or
         incompatible checkpoint files are errors, never a silent new game.
         """
-        checkpoints = Checkpoints(directory, {"profile": PROFILE,
-            "runtime_sha256": self.runtime_sha256, "story_sha256": self.story_sha256})
+        checkpoints = Checkpoints(directory, {"story_sha256": self.story_sha256})
         if checkpoints.root.is_symlink():
             raise ValueError("unsafe checkpoint root")
         try:

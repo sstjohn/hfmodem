@@ -133,7 +133,9 @@ def replay_prefix():
                           word=row['word'], provisional=row['provisional'])
         else:
             continue
-        events.append((row['received_at_sample'], 'rx', row, obs))
+        # A turn begins on a request read before the slot it is answered in.
+        at = BODY - turn.lead - 1 if obs is request else row['received_at_sample']
+        events.append((at, 'rx', row, obs))
     events += [(e['audio_start'] - turn.lead, 'tx', e, None) for e in probe['emissions']
                if BODY <= e['audio_start'] <= 7107968]
     keys, heads = {}, {}
@@ -161,8 +163,7 @@ def replay_prefix():
                 assert (turn.outbox.inflight or b'')+bytes(queue._outbuf) == message
                 turn._begin_data_turn(BODY)
                 turn._train_initial_data = False
-                turn._next = replace(turn._next, purpose='peer-counter',
-                                     current_slot=request.stream_sample)
+                turn._next = replace(turn._next, current_slot=request.stream_sample)
                 proposal = turn._next
                 assert proposal.payload == fields[0] == PREFIX
             if proposal is None and turn._own_slot() == row['audio_start']:
@@ -187,7 +188,7 @@ def replay():
     # The old 129.333 SL2 restart and its fixed peer answers no longer
     # describe our emissions. Keep the complete source/settlement reference.
     turn, queue, keys, message = replay_prefix()
-    assert keys[BODY].purpose == 'peer-counter' and keys[BODY].payload == PREFIX
+    assert keys[BODY].purpose is None and keys[BODY].payload == PREFIX
     following = keys[BODY + n(1.25)]
     assert (following.kind, following.status, following.payload) == (
         Kind.NORMAL, 1, message[31:71])

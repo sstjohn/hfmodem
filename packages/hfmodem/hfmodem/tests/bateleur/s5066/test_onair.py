@@ -13,6 +13,7 @@ import pytest
 
 from hfmodem.tests.core.test_host_teardown import loopback_bind as loopback_bind
 
+from hfmodem.bateleur import mil110
 from hfmodem.bateleur.modem import Mode
 from hfmodem.bateleur.s5066 import primitives as P
 from hfmodem.tests.bateleur.s5066.ether import AudioEther, Client
@@ -61,6 +62,31 @@ def test_arq_over_the_waveform():
     assert cb.received() == msg
     assert a.node.dts.counts["resent"] == 0
     assert len(et.log) == 4            # request, accept, the data, its ACK
+
+
+@pytest.mark.parametrize("mode", ["600S", "1200L"])
+def test_a_missed_end_mark_is_still_answered_in_time(mode, monkeypatch):
+    """The modem goes on waiting for the signal; the node takes its turn."""
+    et = AudioEther(snr_db=20, seed=3)
+    a = et.station("0.0.0.1", f"110 {mode}")
+    b = et.station("0.0.0.2", f"110 {mode}")
+    ca, cb = Client(a.node), Client(b.node)
+    ca.bind(6, confirm=P.CONFIRM_NODE)
+    cb.bind(6)
+    transmit = a.modem.transmit
+
+    def spoiled(data):
+        with monkeypatch.context() as m:
+            m.setattr(mil110, "EOM110_BITS", 1 - np.asarray(mil110.EOM110_BITS))
+            transmit(data)
+
+    a.modem.transmit = spoiled
+    msg = _data(200)
+    ca.unidata(2, 6, msg)
+    et.run(80, until=lambda: ca.of(P.UNIDATA_REQUEST_CONFIRM))
+    assert cb.received() == msg
+    assert a.node.dts.counts["resent"] == 0
+    assert [i for _, i, _ in et.log] == [0, 1, 0, 1]
 
 
 def test_a_rate_change_retunes_both_modems():

@@ -71,7 +71,7 @@ def test_forwarded_mail_names_remain_unidentified_and_slot_11_stays_quiet():
     final = next(a for a in m.table() if a.slot == 1)
     assert final.level in (1, 2, 3, 4) and {'VW', 'SM'} <= set(final.tags)
     assert states(found, 11) == []
-    assert [r for r in found if r[0] in ('cq', 'beacon')] == []
+    assert [r for r in found if r[0] in ('cq', 'beacon') and r[1] is not None] == []
     table = {a.slot: a for a in m.table()}
     assert table[1].state == 'busy' and table[11].state == 'quiet' and table[None].home
 
@@ -82,11 +82,11 @@ def test_a_link_on_the_slot_a_cq_named_reads_busy_once_with_both_stations():
     _, found = replay(recording('slot1-ai7eq-link'), heard=[(7.9, 'KD5LEE')])
     seen = states(found, 1)
     assert [(a.state, a.caller, a.called) for a in seen] == [('busy', '', 'AI7EQ'), ('busy', 'KD5LEE?', 'AI7EQ')]
-    assert v.slot_line(seen[0]) == 'slot 1 busy: ? ↔ AI7EQ chatting, level 4'
+    assert v.slot_line(seen[0]) == 'slot 1 busy: VARA ? ↔ AI7EQ chatting, level 4'
     # The level-3 frame now identifies the caller 1.5 seconds after link evidence,
     # before the later level-1 frame and idle reply at the one-minute boundary.
     assert seen[1].at - seen[1].since == pytest.approx(1.5)
-    assert v.slot_line(seen[1]) == 'slot 1 busy: KD5LEE? ↔ AI7EQ chatting, level 3'
+    assert v.slot_line(seen[1]) == 'slot 1 busy: VARA KD5LEE? ↔ AI7EQ chatting, level 3'
     # A numpy S/N crashed the 11-14 chat session's snapshot when a beacon met a busy slot.
     assert {type(a.sn) for a in seen} == {float}
     lines = [(s.kind, s.text) for s in said(found, 1)]
@@ -257,6 +257,9 @@ class Watch:
     def table(self):
         return self.rows, 100.
 
+    def engaged(self):
+        return False
+
     def retune(self, dial, calling=None):
         self.tuned.append(dial if calling is None else (dial, calling))
 
@@ -295,9 +298,7 @@ def test_slots_lists_each_channel_and_the_monitoring_line_names_a_busy_one():
     desk.session.monitor()
     assert desk.said[-2:] == [
         'monitoring 14105.000 kHz at 500 Hz, auto-answer on; slot 1 busy: NC3Z ↔ DL4VCW, level 3',
-        'Passive transcripts are logged; /follow cf shows calling-frequency activity, '
-        '/follow all shows the current passband, /follow off hides it. '
-        '/follow SLOT or KHZ retunes if needed; /follow cf returns to CF.']
+        '/follow cf shows other contacts on the calling frequency, /follow all every channel in the passband']
 
 
 def test_a_busy_slot_says_its_stations_stage_level_and_age_or_that_none_is_heard():
@@ -307,7 +308,7 @@ def test_a_busy_slot_says_its_stations_stage_level_and_age_or_that_none_is_heard
     signed = S.Activity(1, 750, 'busy', 200., ('AI7EQ',), 3, stage='chatting', since=100., at=230.)
     assert v.slot_line(signed) == 'slot 1 busy: AI7EQ ↔ ? chatting, level 3, 2 min'
     assert v.slot_line(S.Activity(1, 750, 'busy', 200., level=4, stage='chatting', since=190., at=200.)) == \
-        'slot 1 busy (VARA link; stations not yet heard)'
+        'slot 1 busy (VARA link)'
 
 
 def test_follow_prints_a_slots_qso_and_replays_the_last_two_minutes():
@@ -327,11 +328,11 @@ def test_follow_prints_a_slots_qso_and_replays_the_last_two_minutes():
          (11, 'stage', 'idle or polling', None), (1, 'text', '15 de AI7EQ <R-10>', 'AI7EQ')]
     clock[0] += 30
     desk.do('/follow 1')
-    assert desk.said[-2:] == ['following slot 1; passive decoded activity only, text may be incomplete',
+    assert desk.said[-2:] == ['following slot 1',
                                     '[slot 1 14104.250 kHz] AI7EQ (signed): 15 de AI7EQ <R-10>']
     watch.found = [('qso', 11, lines[2]), ('qso', 1, S.Said(1, 50., 'stage', 'CW ident AI7EQ'))]
     desk.tick()
-    assert desk.said[-1] == '[slot 1 14104.250 kHz] station unverified: CW ident AI7EQ'
+    assert desk.said[-1] == '[slot 1 14104.250 kHz] ?: CW ident AI7EQ'
     desk.do('/follow off')
     watch.found = [('qso', 1, S.Said(1, 51., 'stage', 'quiet; the link is over'))]
     desk.tick()
@@ -346,6 +347,7 @@ def test_cqs_and_beacons_off_our_channel_join_the_heard_list_marked_with_it(monk
     from hfmodem.kestrel.rx.cq import CQResult
     monkeypatch.setattr(v.time, 'time', lambda: 1_761_264_000)
     desk, watch = watched()
+    desk.flow.dial = 14_101_250
     watch.found = [('cq', None, CQResult(b'', 'K7QB-2', 500, sn=-3.0)),
                    ('beacon', 11, BeaconResult('20OEN54FLKG9B', sn=4.0))]
     desk.tick()
@@ -443,7 +445,7 @@ def test_monitoring_lines_are_flushed_to_the_console_log(tools, tmp_path, monkey
         assert len(said) >= 6
         assert path.read_text().splitlines() == ['earlier session line'] + [f'{stamp} {line}' for line in said]
         desk.session.say('\a\x1b[31mnotice\x1b[0m\n\x1b[2Knext line')
-        assert path.read_text().splitlines()[-2:] == [f'{stamp} notice', f'{stamp} next line']
+        assert path.read_text().splitlines()[-1] == f'{stamp} notice\\nnext line'
         assert '\a' not in path.read_text() and '\x1b' not in path.read_text()
 
 

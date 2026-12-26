@@ -24,6 +24,10 @@ def waiting():
     h._expect_level = 5
     h._irs_nak(phy.LevelRead(5, (), None, 1))
     assert h._expect_level == 4
+    # The located over already drew its NAK in this idle interval.
+    h.idle_keepalive()
+    assert len(io.sent) == h._peer_replies == 1
+    assert h._reacks == h._since_progress == 0
     return h, io
 
 

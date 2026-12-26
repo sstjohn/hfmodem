@@ -446,3 +446,21 @@ def test_owned_validation_retries_when_storage_replaces_the_wav(tmp_path, monkey
     monkeypatch.setattr(Path, 'open', open_replaced)
     binding = ci.validate_artifact(owner.audio.path)
     assert replaced and binding['artifact_id'] == owner.container.record['artifact_id']
+
+
+@pytest.mark.skipif(wav._flac_exe() is None, reason='flac is not installed')
+def test_flac_opens_the_absolute_path_a_recording_is_named_by(tmp_path):
+    source, stored = (ci._absolute(tmp_path / name) for name in ('a.wav', 'a.flac'))
+    with wave.open(str(source), 'wb') as out:
+        out.setparams((1, 2, 48000, 0, 'NONE', None))
+        out.writeframes(bytes(9600))
+    wav._flac('-o', stored, source)
+    assert stored.stat().st_size
+
+
+@pytest.mark.parametrize('named, plain', [
+    (r'\\?\C:\data\a.wav', r'C:\data\a.wav'),
+    (r'\\?\UNC\server\data\a.wav', r'\\server\data\a.wav'),
+    ('/data/a.wav', '/data/a.wav'), ('-o', '-o')])
+def test_flac_is_given_plain_paths(named, plain):
+    assert wav._plain(named) == plain

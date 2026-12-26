@@ -15,7 +15,7 @@ from hfmodem.shrike.p4host import source_payload
 from hfmodem.shrike.p4observation import Kind, Registered, RegisteredObservation
 from hfmodem.shrike.p4receiver import Clock, Expect, P4Receiver
 from hfmodem.shrike.p4turn import announcing, short_counter
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike.test_p4_firstbody_1215 import complete_pending
 from hfmodem.tests.shrike.test_p4_body_t27_1215 import decode
@@ -28,15 +28,12 @@ from hfmodem.winlink.session import B2FSession, _Outbound
 
 RECORD = 'onair-20261216T151506232152Z-a118467b-c7aa-4739-a86b-3d005e5237df'
 ARM = 'pactor-p4-bench-ws8eoc-40-force-20261216T151505Z-p4-mail-replica--a118467b-c7aa-4739-a86b-3d005e5237df'
-COPIED = FLIGHT_RECORDS / 'flights-1456'
 POLICIES = ('up', 'same', 'announce', 'long')
 
 
 @cache
 def flight():
     capture = OPERATOR_DATA / 'captures' / RECORD
-    if not capture.exists():
-        capture = COPIED / RECORD
     probe = json.loads(require_input(capture / 'p4-probe.json').read_text())
     with patch.object(arms, '_lane_tape', complete_pending):
         audio, sent = arms.tape(capture), arms.tape(capture, 'submitted-tx.json')
@@ -55,11 +52,9 @@ def row17():
     assert (following.frame.status.byte, following.frame.data) == (0x60, bytes.fromhex(long['payload']))
     obs = read_word(audio, n(54.060875), 0.)
     assert obs.word == 'T27' and not obs.weak and not obs.provisional
-    message = OPERATOR_DATA / 'working' / RECORD / 'delivery.b2f'
-    if not message.exists():
-        message = COPIED / ARM / 'delivery.b2f'
+    message = OPERATOR_DATA / 'working/pactor/arms' / ARM / 'delivery.b2f'
     body = bytearray()
-    B2FSession._send_body(None, _Outbound(Message.parse(require_input(message).read_bytes())), 0, body)
+    B2FSession('W9SSJ')._send_body(_Outbound(Message.parse(require_input(message).read_bytes())), 0, body)
     wire = compress.transparent(bytes(body))
     offset = wire.index(field.frame.data)
     wire = wire[offset:]
@@ -155,21 +150,38 @@ def test_ws8eoc_1515_row17_first_key_and_neighbours(policy, partial):
 
 @pytest.mark.parametrize('name', ['Z27', 'W27'])
 @pytest.mark.parametrize('partial', [False, True])
-def test_sl6_refusal_recuts_at_sl5_without_taking_bytes(name, partial):
-    # Rows 11/12 retain refused bytes. Same-counter SL6 -> SL5 for
-    # Z27/W27 is our untaped row-17 refusal policy.
+def test_sl6_refusal_announces_sl4_without_taking_bytes(name, partial):
+    # S1 92.100-95.849: two short counters precede the long.
+    # VE3KPG-80 12-19 05:19Z refused the unannounced SL4 cut.
     turn, queue = sender()
     raised = heard(turn, row17()[2], partial)
     before = queue.tx_acked_bytes
+    wire = row17()[3]
+    assert before == 40 and (raised.status, raised.payload) == (0, wire[40:124])
+    for i, (reply, value) in enumerate(((name, 9), ('X27', 56)), 1):
+        keys = p4waveforms.reachable_keys(turn)
+        short = answer(turn, reply, partial)
+        assert (short.kind, short.value, short.header, short.payload) == (Kind.SHORT, value, 'A', b'')
+        assert short_counter(value) == i and short.stream_sample == raised.stream_sample+i*n(1.25)
+        assert p4waveforms.cache_key(Kind.SHORT, value=value) in keys
+        assert not turn.outbox.inflight and bytes(queue._outbuf) == wire[40:]
+        assert queue.tx_acked_bytes == before
+        if i == 1:
+            # A provisional refusal keys the short before the whole word arrives.
+            if partial:
+                step, = [e for e in turn.link_events if e['event'] == 'step-down']
+                assert (step['at'], step['below'], step['refused'], turn._heard) == (
+                    short.stream_sample, 4, name == 'Z27', name)
+            else:
+                decisions = [e for e in turn.link_events if e['event'] == 'IssAck' and e['word'] == name]
+                assert decisions[-1]['verdict'] == 'refused'
     keys = p4waveforms.reachable_keys(turn)
-    lowered = answer(turn, name, partial)
-    assert (lowered.kind, lowered.level, lowered.status & 3, lowered.header,
-            lowered.payload) == (Kind.NORMAL, None, 0, 'A', raised.payload[:40])
-    assert lowered.stream_sample == raised.stream_sample+n(1.25)
-    assert queue.tx_acked_bytes == before
-    decisions = [e for e in turn.link_events if e['event'] == 'IssAck' and e['word'] == name]
-    assert decisions[-1]['verdict'] == 'refused'
-    assert p4waveforms.cache_key(lowered.kind, header=lowered.header,
+    lowered = answer(turn, 'U27', partial)
+    assert (lowered.kind, lowered.level, lowered.status, lowered.header, lowered.payload) == (
+        Kind.LONG, 4, 2, 'A', wire[40:181])
+    assert lowered.stream_sample == raised.stream_sample+n(3.75)
+    assert lowered.payload.startswith(raised.payload) and queue.tx_acked_bytes == before
+    assert p4waveforms.cache_key(lowered.kind, header=lowered.header, level=4,
                                  payload=lowered.payload, status=lowered.status) in keys
 
 

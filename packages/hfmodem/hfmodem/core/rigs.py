@@ -374,7 +374,8 @@ def resolve_profile(name=None, *, environ=None, legacy_model=None, profiles=None
             valid = (not isinstance(value, bool) and isinstance(value, (int, float))
                      and math.isfinite(value) and value >= 0
                      and (key not in ("settle", "tr_switch_s") or value > 0)
-                     and (key != "tx_latency_ms" or value <= 60))
+                     and (key != "tx_latency_ms" or value <= 60)
+                     and (selected != "generic" or key == "tx_latency_ms" or value <= 1))
         elif key in ("model", "baud"):
             valid = type(value) is int and value > 0
         elif key in ("cat_rts", "cat_dtr", "tune_carrier"):
@@ -384,7 +385,9 @@ def resolve_profile(name=None, *, environ=None, legacy_model=None, profiles=None
         else:
             valid = isinstance(value, str)
         if not valid:
-            warn_config(f"[rig.profiles.{selected}] invalid {key}; using rig-profile default")
+            unit = " (seconds, at most 1)" if selected == "generic" and key in (
+                "settle", "tr_switch_s", "tr_recovery_slack_s") else ""
+            warn_config(f"[rig.profiles.{selected}] invalid {key}{unit}; using rig-profile default")
             configured.pop(key)
     if (configured.get("calibration_status") == "MEASURED"
             and not configured.get("calibration_evidence")):
@@ -526,6 +529,9 @@ def launcher_defaults(args, *, rig_attr="rig", audio_fields=None,
     for field, endpoint in (endpoint_fields or {}).items():
         if name != "ft891" and getattr(args, field, None) is None:
             value = os.environ.get("CAT_PORT" if endpoint == "cat_port" else "PTT_PORT")
+            if endpoint == "ptt_port" and cfg and name == "generic" and cfg.rig.ptt.backend != "rts":
+                setattr(args, field, cfg.rig.ptt.backend)
+                continue
             setattr(args, field, value or profile.get(endpoint))
             refuse_device_in_test(getattr(args, field))
     for field in drive_fields:
@@ -566,6 +572,8 @@ def flight_defaults(args):
     if not args.serial:
         args.serial = os.environ.get("CAT_PORT") or profile.get("cat_port")
         refuse_device_in_test(args.serial)
+    if hasattr(args, "ptt_port") and station_cfg and station_cfg.rig.ptt.backend == "vox":
+        args.ptt_port = "vox"
     if hasattr(args, "ptt_port") and not args.ptt_port:
         args.ptt_port = os.environ.get("PTT_PORT") or profile.get("ptt_port")
         refuse_device_in_test(args.ptt_port)
@@ -592,4 +600,5 @@ if __name__ == "__main__":
     print(station_cfg.audio.input if path else profile.get("audio_device", ""))
     print(*ports, sep="\n")
     print(station_cfg.audio.output if path else profile.get("audio_device", ""))
+    print(*config.cat_line_argv(profile))
     print(hamlib.rigctld_port(rig=station_cfg.rig if path else None))

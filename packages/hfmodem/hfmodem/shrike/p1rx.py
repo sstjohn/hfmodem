@@ -12,8 +12,8 @@ the connect parser any receiver runs on the same burst. Two layers:
     and as whom". The Normal path is anchored to ground truth: byte-exact on the
     real off-air DL6MAA capture, and agreeing with what an independent decoder
     makes of the same audio (###CONNECT: [Normal Call: DL6MAA]). The Longpath
-    discrimination is validated against shrike's own encoder round-trip only --
-    no off-air Longpath capture yet -- so trust it less.
+    marker reads off the air too: calls to VY2XU, WB2YZX and OK2ZAW at zero bit
+    errors on two receivers each (14120 kHz, 2026-12-03).
 
   * `decode_call_b(audio)` -- the other connect frame, SCS's Robust Call and the
     two Free Signals. 11 bytes at 100 Bd with a CRC-16 and a 6-bit packed address,
@@ -1387,6 +1387,7 @@ ROBUST_CS_HEARD: dict[int, tuple[int, str]] = {
     0: (spec.CONTROL_SIGNALS[0], "FSK: KB5LZK 0923, VE3KPG 0923; P2: AI4Y Kiwi 0925"),
     3: (spec.CONTROL_SIGNALS[3], "FSK: KB5LZK onair-0926-1430, +190 Hz"),
     6: (spec.ROBUST_CONTROL_SIGNALS[6], "P2: AI4Y Kiwi 0925 after K4MCK call packet"),
+    7: (spec.ROBUST_CONTROL_SIGNALS[7], "P2: NC3Z 2026-12-11 after KJ5XF call packet at counter 2"),
 }
 """Robust Connect answer words heard on the air, by their index in the modem's
 sixteen-entry 20-bit CS-burst table, each with where it was heard. LSB first on
@@ -1406,7 +1407,7 @@ CS1 in all twelve arms on file (K4MSU, VE3KPG, WS8EOC, WM4RB, KB5LZK, K4SHP,
 N5TRS; 12-05 to 12-19); behind entry 0 the same packet drew entry 6."""
 
 ROBUST_CS_FORMS = {0: frozenset(("FSK", "P2")), 3: frozenset(("FSK",)),
-                   6: frozenset(("P2",))}
+                   6: frozenset(("P2",)), 7: frozenset(("P2",))}
 ROBUST_CS_WORDS = {entry: word for entry, (word, _) in ROBUST_CS_HEARD.items()
                    if "FSK" in ROBUST_CS_FORMS[entry]}
 ROBUST_P2_ENTRIES = tuple(e for e in ROBUST_CS_HEARD if "P2" in ROBUST_CS_FORMS[e])
@@ -1799,6 +1800,7 @@ CALL_OFFSETS = np.arange(-250.0, 251.0, 50.0)
 # the air the exact compare's error-free run is 54-130 samples wide, and a
 # third of a bit, 160 samples, stepped over it in ten recordings out of ten.
 CALL_PHASES = 8
+CALL_HOP_N = FS // 4
 CALL_ERRORS = 15
 CALL_ERRORS_STRICT = 6
 CALL_N = ADDR_LEN * 8 * (FS // 100) + RED_LEN * 8 * (FS // 200)
@@ -1849,8 +1851,33 @@ def _line_offset(frame: np.ndarray, near: float) -> float:
     return float(shifts[np.argmax(pair)]) / per_hz
 
 
+class CallActivity:
+    """The latest standby search, read by the dial thread."""
+
+    snapshot = None
+
+    def __bool__(self):
+        snapshot = self.snapshot
+        if snapshot is None:
+            return False
+        hit, audio, pairs = snapshot
+        if hit:
+            return True
+        # At a symbol boundary a full-strength tone puts N² RMS² / 2
+        # in its DFT bin. Require both tones to take turns dominating.
+        sps = FS // 100
+        power = .5 * sps**2 * np.mean(audio**2)
+        if power <= 0:
+            return False
+        mark, space = np.square(pairs).transpose(1, 0, 2)
+        difference = (mark - space).reshape(len(pairs), -1, CALL_PHASES)
+        up = np.maximum(difference, 0).mean(axis=1)
+        down = np.maximum(-difference, 0).mean(axis=1)
+        return bool(np.any((np.minimum(up, down) > .04 * power) & (up + down > .18 * power)))
+
+
 def search_calls(audio: np.ndarray, mycall: str | tuple[str, ...], fs: int = FS,
-                 strict: bool = False) -> list[tuple[float, Connect]]:
+                 strict: bool = False, *, activity: CallActivity | None = None) -> list[tuple[float, Connect]]:
     """Calls to one or more `mycall` values, as (seconds at the frame's end, connect).
 
     SCS's standby search, which a called station runs instead of
@@ -1876,8 +1903,13 @@ def search_calls(audio: np.ndarray, mycall: str | tuple[str, ...], fs: int = FS,
                   ("Robust", _bits(pactor1.call_b_bytes(call)), CALL_B_N),
                   ("Normal", _bits(pactor1.address_image(call)[:len(call) + 2]), CALL_N))]
     envs, hits = [], []
+    recent = [] if activity is not None and audio.size >= CALL_HOP_N else None
     pairs = ((MARK + off, SPACE + off) for off in CALL_OFFSETS)
     for o, tones in enumerate(_tone_pairs(audio, sps, pairs)):
+        if recent is not None:
+            # Keep only one hop of the search grid, detached from the full DFT arrays.
+            tail = slice(sps - CALL_HOP_N, None, hop)
+            recent.append((tones.mark[tail].copy(), tones.space[tail].copy()))
         g = (tones.mark > tones.space)[::hop]
         envs.append(tones.env[::hop])
         for call, variant, image, frame_n in images:
@@ -1895,6 +1927,8 @@ def search_calls(audio: np.ndarray, mycall: str | tuple[str, ...], fs: int = FS,
                 found = ((k, o, "Longpath" if lp else variant, bool(fl), 0, frame_n, call)
                          for k, lp, fl in zip(rows, longpath, flipped))
             hits.extend(found)
+    if activity is not None:
+        activity.snapshot = (bool(hits), audio[-CALL_HOP_N:], recent) if recent else None
     if not hits:
         return []
 
@@ -1941,6 +1975,8 @@ class Packet:
     seconds. None from `PacketMemory`, which decodes a sum of copies and has no
     one buffer to point into.
     """
+    field: bytes | None = None
+    """The data field as sent: `payload` before its fill was taken out."""
 
     @property
     def packet_count(self) -> int:
@@ -2344,7 +2380,7 @@ def _packets_from_reads(prepared, breakin, *, occurrences=False):
                         continue
                     seen.add(key)
                     args = (pactor1.packet_payload(field, status), status,
-                            header, baud, invert, breakin, int(starts[i]))
+                            header, baud, invert, breakin, int(starts[i]), field)
                     out.append(_WirePacket(*args, pkt) if occurrences else Packet(*args))
     return out
 
@@ -2637,7 +2673,7 @@ class PacketMemory:
                     continue
                 pkt = row.tobytes()
                 return Packet(pactor1.packet_payload(pkt[1:-3], pkt[-3]),
-                              pkt[-3], pkt[0], baud, invert ^ flipped)
+                              pkt[-3], pkt[0], baud, invert ^ flipped, field=pkt[1:-3])
         return None
 
 

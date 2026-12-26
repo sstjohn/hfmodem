@@ -269,8 +269,8 @@ def test_host_selected_buffering_takes_the_negotiated_host_buffer_maximum(backen
     try:
         assert made[0].options['blocksize'] == 0 and sa.blocksize == 960
         assert sa.holdback == 960 + 480
-        assert sa.arm_burst(np.ones(8), sa.samples) == sa.samples + sa.lat + 3 * 960
+        assert sa.arm_burst(np.ones(8), sa.samples) == sa.samples + sa.lat + 2 * 960
         sa.cancel_burst()
-        assert sa.arm_stream(sa.samples, 2048).at == sa.samples + sa.loop_lat + 3 * 960
+        assert sa.arm_stream(sa.samples, 2048).at == sa.samples + sa.loop_lat + 2 * 960
     finally:
         sa.close()

@@ -103,8 +103,12 @@ def station_settings():
     enabled = configured.get('station', {}).get('transmit', False)
     if not isinstance(enabled, bool):
         raise ValueError('[station] transmit must be true or false')
+    if 'schema' in configured:
+        drive = config.parse(configured).contact_drive()
+    else:
+        drive = configured.get('audio', {}).get('tx_drive', levels.TX_DRIVE)
     return dict(source=str(path), sha256=hashlib.sha256(content).hexdigest(), transmit=enabled,
-                tx_drive=configured.get('audio', {}).get('tx_drive', levels.TX_DRIVE))
+                tx_drive=drive)
 
 
 def parser():
@@ -266,7 +270,7 @@ def show_decode(report):
     else:
         say('Payload verification passed.' if report.get('ok') else 'Payload verification failed.')
     if report.get('capture_is_reference'):
-        say('This is the local reference waveform; it does not prove radio reception.')
+        say('This is the local reference waveform.')
 
 
 def show_result(evidence):

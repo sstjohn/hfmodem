@@ -78,23 +78,25 @@ def test_flight_holes_keep_entry_on_the_measured_1250_025_ms_raster(monkeypatch,
                    and CASE['gaps'][gap_index]['at'] < entry['grant_sample']):
                 gap = CASE['gaps'][gap_index]
                 at, step = gap['at'], gap['step']
-                # Skip steady blocks between holes; keep previously lost time
-                # in ADC coordinates. These transitions are reconstructed.
-                live.samples, live._ahead = at - BLOCK, None
-                adc = (at - BLOCK + total) / FS
-                wall = adc + 1
-                callback(live, now, at - BLOCK, adc, wall)
+                # Adjacent gaps can share a confirmation window.
+                if not live.pending_loss:
+                    live.samples, live._ahead = at - BLOCK, None
+                    callback(live, now, at - BLOCK, (at - BLOCK + total) / FS, 1 + at / FS)
                 callback(live, now, at, (at + total + step) / FS,
-                         wall + gap['silence_ms'] / 1000, overflow=flags == 'at_gap')
+                         now['now'] + gap['silence_ms'] / 1000, overflow=flags == 'at_gap')
                 total += step
-                # A contiguous recovery block, flagged or not, adds no loss.
-                callback(live, now, at + BLOCK, (at + BLOCK + total) / FS,
-                         now['now'] + BLOCK / FS, overflow=flags == 'after_gap')
-                assert ev.input_loss('flight-entry')
-                moved.append(CASE['initial_anchor'] - g.anchor)
-                # The flown grid took every hole for a clock step and stayed put.
                 old.note_capture_step(step, at=at)
                 gap_index += 1
+                next_at = (CASE['gaps'][gap_index]['at'] if gap_index < len(CASE['gaps'])
+                           else entry['grant_sample'])
+                while True:
+                    if ev.input_loss('flight-entry'):
+                        moved.append(CASE['initial_anchor'] - g.anchor)
+                    if live.samples >= next_at or live.samples >= at + 188 * BLOCK:
+                        break
+                    callback(live, now, live.samples, (live.samples + total) / FS,
+                             now['now'] + BLOCK / FS,
+                             overflow=flags == 'after_gap' and live.samples == at + BLOCK)
 
             # Preserve flown +4.875 ms and TX18's observed admission slip.
             delay = CASE['entry_delay_n'] + entry['admission_late_n']
@@ -151,6 +153,10 @@ def test_first_hole_uses_the_flights_logged_adc_and_delivered_counts(monkeypatch
         for at, frames, wall_ms, adc_ms in rows:
             assert frames == BLOCK
             callback(live, now, at, adc_ms / 1000, 1 + wall_ms / 1000)
+        assert live.pending_loss == 863 and not live.lost
+        for _ in range(187):
+            adc_ms += BLOCK / FS * 1000
+            callback(live, now, live.samples, adc_ms / 1000, now['now'] + BLOCK / FS)
         g = grid()
         assert onair._CycleEvidence(live, None, g, None).input_loss('logged-stamps')
         assert g.anchor == -863

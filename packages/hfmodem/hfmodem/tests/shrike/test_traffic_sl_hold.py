@@ -118,9 +118,9 @@ def test_the_peer_still_climbs_the_held_link():
         packet = host.arq._inflight
         fields.append((packet.sl, packet.status, packet.payload))
     assert [sl for kind, sl in tx.p3 if kind == "packet"] == [1, 2, 2, 2]
-    assert fields == [(2, 0x20, pending[credited:credited + 5])] * 3
+    assert fields == [(2, 0x20, pending[credited:credited + 23])] * 3
     assert host.arq.tx_seq == 0 and host.arq._inflight.cs4_repeats == 2
-    assert host.arq._inflight.trial_from == 1 and len(host.arq._inflight.payload) == 5
+    assert host.arq._inflight.trial_from == 1 and len(host.arq._inflight.payload) == 23
     assert host.arq.tx_acked_bytes == 12 and host.arq._buffer_raw == 373
     assert host.arq._inflight.payload + bytes(host.arq._outbuf) == pending[credited:]
 

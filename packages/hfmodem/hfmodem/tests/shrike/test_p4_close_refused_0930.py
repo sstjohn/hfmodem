@@ -52,9 +52,9 @@ def refused_in_every_form(m):
     assert answered(m, "Z27").value == 8
     assert answered(m, "X27").value == 59
     assert answered(m, "U27").level == 4
-    # S3 1.850-4.350: the first Z27 to each form keys it again.
-    assert [(p.level, p.repeat) for p in (answered(m, "Z27") for _ in range(5))] == [
-        (4, True), (3, False), (3, True), (2, False), (2, True)]
+    # The first Z27 lowers the announced long, and each lower form goes twice.
+    assert [(p.level, p.repeat) for p in (answered(m, "Z27") for _ in range(4))] == [
+        (3, False), (3, True), (2, False), (2, True)]
     # Class B, row 11 / rule 4, S2 78.712->82.470, for WS8EOC-80 12-16
     # 00:48Z. No stock refused-SL2 tape supports v55:
     # the lower-form copy keeps the counter, source and long raster.
@@ -114,9 +114,11 @@ def test_v27_change_to_closing_body_allows_v27_to_v37():
     m._requeue()
     m._body(m._own_slot(), 0x20, State.ISS_CLOSE)
     close = m.keyed()
-    assert close.status == 0x20
+    # Z27 took none of the forms numbered 1.
+    assert close.status == 0x21
     assert answered(m, 'V27').value == 37
-    assert answered(m, 'V27') is None
+    # V27 took the body, so X27 is the word that takes v37.
+    assert answered(m, 'X27') is None
     assert m.reason == 'close acknowledged'
 
 
@@ -124,7 +126,7 @@ def test_v27_change_to_closing_body_allows_v27_to_v37():
 def test_odd_counter_ack_does_not_hold_v27_through_close(body_answer):
     """k0003: 0x20 at 1539.207, X27, v37 at 1540.455, V27 at 1541.383.
 
-    Precede that close with an acknowledged odd-counter packet. Rows 48/49:
+    That close opened its sender's turn; behind two packets it is c2. Rows 48/49:
     a close body left unanswered, or answered V27, goes again before v37.
     """
     m, a = machine(data='body', app_done=True)
@@ -134,7 +136,7 @@ def test_odd_counter_ack_does_not_hold_v27_through_close(body_answer):
     c1 = answered(m, 'X27')
     assert c1.kind == Kind.NORMAL and c1.status == 1
     close = answered(m, 'V27')
-    assert close.status == 0x20 and close.stream_sample == round(1539.207*FS)
+    assert close.status == 0x22 and close.stream_sample == round(1539.207*FS)
     assert not m.outbox.queued and not m.outbox.inflight
     if body_answer:
         m.observe(word(body_answer, close.stream_sample+round(.928*FS),
@@ -142,7 +144,7 @@ def test_odd_counter_ack_does_not_hold_v27_through_close(body_answer):
     m.silence(round(1540.455*FS)-m.lead)
     if body_answer != 'X27':
         again = m.keyed(at=round(1540.455*FS))
-        assert (again.kind, again.status) == (Kind.BODY, 0x20)
+        assert (again.kind, again.status) == (Kind.BODY, 0x22)
         return
     short = m.keyed(at=round(1540.455*FS))
     assert short.kind == Kind.SHORT and short.value == 37
@@ -234,7 +236,7 @@ def test_word_yield_repeats_until_an_explicit_close_after_the_peer_changes_word(
     m._requeue()
     m._body(m._own_slot(), 0x20, State.ISS_CLOSE)
     close = m.keyed()
-    assert (close.kind, close.status, m.state) == (Kind.BODY, 0x20, State.ISS_CLOSE)
+    assert (close.kind, close.status, m.state) == (Kind.BODY, 0x22, State.ISS_CLOSE)
     short = answered(m, "X27")
     assert short.kind == Kind.SHORT and short.value == 37
     assert answered(m, "V27") is None
@@ -291,7 +293,8 @@ def held_close_2028():
             assert (p.stream_sample,p.status,p.payload) == (
                 rows[index]['audio_start'],rows[index]['status'],payload)
         else:
-            assert (p.stream_sample,p.status) == (close['audio_start'],0x20)
+            # The capture's c0 body repeated the number of the BODY before it.
+            assert (p.stream_sample,p.status) == (close['audio_start'],0x21)
     h = heard[3]
     assert m.last.stream_sample == h['responds_to']
     at = h['onset_sample']

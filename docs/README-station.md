@@ -112,8 +112,8 @@ A keying line that cannot be confirmed low at release leaves the service
 not stop, the service unkeys and exits instead.
 
 `service.ready` is true only when all requested lanes and hosts are ready.
-Station lanes cover PACTOR, VARA, ARDOP, bateleur, ALE, selcall, maritime DSC
-and Robust Packet. Sabir runs from its own host server; enabled here, it is listed as failed.
+Station lanes cover PACTOR, VARA, ARDOP, Mercury, Data2G, Aether HF, bateleur, ALE, selcall, maritime DSC,
+HFDL, aviation SELCAL, SITOR-A and Robust Packet. Sabir runs from its own host server; enabled here, it is listed as failed.
 Failed lanes or hosts appear in `service.failed` and leave readiness false. Host
 choices and limits are in the [compatibility guide](HOST-COMPATIBILITY.md).
 
@@ -121,6 +121,138 @@ choices and limits are in the [compatibility guide](HOST-COMPATIBILITY.md).
 radio and audio, and releases the claim last. A held keying line must be
 read low before the service returns to `observing`. The listener stays available
 through a successful release, so another tool can then take the radio.
+
+## Other sessions beside the console
+
+Chat, mail and the other console commands run while the service is up. An
+observing service holds no device and no claim, so they start as if it were not
+there, whichever station file it serves and whether or not it answers in time.
+
+When the service has the radio, a console command asks it for the radio first.
+The service lets go, reports `service.lent`, and takes the radio back within a
+few seconds of that command's process ending, in the ownership it had before
+and without keying to measure again. `hfmodem console release`, STOP and a
+new `own()` end that arrangement. If the service has a session of its own, the
+command asks before ending it and changes nothing without a yes. `hfmodem pat`
+does not ask: it stops with an error. The launchers under `tools/onair.*`
+borrow the radio the same way, and ask only at a terminal. `onair down` is a
+release for good.
+
+`radio` in the state names the process that has the radio, or is null. The
+logbook page shows it, and loads the log again when a session ends.
+
+## Chat in the browser
+
+**Chat** on the logbook page is the chat that `hfmodem console chat` runs, with
+the same commands, conversations and records. Start it at a terminal or with
+**Start chat** on the page; one started from the page has no terminal, runs on
+if the page or the service closes, and ends with **End chat** or `/quit`.
+
+A line goes only to the contact it was written in. The chat checks that when it
+takes the line, and one that no longer fits comes back to the message box with
+the reason. A later contact with the same station is a different contact. Each
+browser tab keeps its own text until the chat takes it, so a reload or a lost
+connection neither loses nor repeats it. A command is never repeated: if the
+connection is lost first, the page says so and drops it. **Stop** goes ahead of
+every line still waiting, and those come back unsent, as does any line written
+before the Stop that arrives after it. *Delivered* means the
+other station's modem acknowledged everything sent so far. *Not confirmed* means
+the link ended first.
+
+The chat keeps its own process and never waits for a browser. The service
+follows it over loopback and answers every page itself; a reader that falls
+behind is dropped and catches up from the service.
+
+Any user account or program on the station computer can open the page, read the
+conversations and send commands, transmitting ones included. The address is
+closed to other computers and other sites' pages, but there is no password on
+this one. Do not run the service on a computer shared with people who may not
+operate the station.
+
+The page works only on the station computer unless the station file names that
+computer's address on the home network:
+
+```toml
+[desk]
+lan_address = "192.168.1.20"
+```
+
+Every request to that address then needs the console's key. The Chat page on
+the station computer shows a link that carries it, for a phone to open once.
+Anyone with the key can operate the station, and plain HTTP on the network can
+be overheard, so use it only on a network you trust. Delete `web.key` in the
+state directory and restart the service to change the key.
+
+## Mail in the browser
+
+**Mail** on the station page is the mail that `hfmodem winlink` and `console wl mail`
+use: the same received messages and read marks, the same outbox and the same calls.
+Received text is shown as plain text, and an attachment is only offered as a file to save.
+
+A draft is saved on the station as you type, and shows how much it will take to send once
+compressed. Two pages can open one draft; the second to save is told, and can keep its
+text as a new draft. A message in the outbox shows how its last call went. If the gateway
+did not confirm it, or the call was ended by force, **Send it again** sends the same
+message, which can't arrive twice. Text the station has not saved yet stays on the page,
+under Drafts, and is saved when the station answers.
+
+**Call a gateway** lists the gateways that fit your licence, the band and the hour, the
+likeliest to answer first, and shows the plan that the terminal shows. Nothing is
+transmitted until you press **Call**. If a chat or another program has the radio, the page
+names it and the call does not start. A call goes on if the page is closed or the service
+restarts, and the page finds it again.
+
+If the station has no Winlink password (`WINLINK_PASSWORD`, `WINLINK_PASSWORD_FILE`
+or `~/.winlink-pw`), the page asks for it, gives it to that one call and
+does not keep it.
+
+`links` in the state lists each contact: `peer`, `mode`, `service` and
+`dial_hz`.
+
+### Live text
+
+**Live text**, beside the linked chat, shows everything heard on one frequency
+as it arrives. It runs RTTY as `hfmodem console rtty qso` does, with the same
+log, recordings and contest serials. Open it with a dial frequency, or leave
+the radio where it is. *Sent* means transmitted; the other station's answer
+tells you that it was received.
+
+Opening it listens. Text can be typed at any time and stays in the box
+until **Start sending**; Enter types a new line and never transmits. During an
+over, what is typed goes out as the transmitter reaches it, and can be changed
+until then: letters already taken are past editing. **End over** finishes what was typed. **Stop** turns the
+transmitter off at once and returns what was not sent. An over belongs to the
+page that started it; any page can stop it. If that page closes, reloads,
+sleeps or cannot reach the station, the over stops 5 seconds after the station
+last heard from it. After 60 seconds with nothing left to send, the over ends
+without adding your call sign. The page counts down the last 15 seconds and
+shows how long ago you last sent your call sign.
+
+Click a signal in the waterfall to receive it, or a call sign in the text to
+take it as the other station. The page says whether the next over follows the
+receive tones. The exchange buttons fill in the box and send nothing; edits to
+them are kept on the station. **Log contact** writes to the log that the
+terminal uses.
+
+## Listen and waterfall
+
+**Listen** and **Waterfall** at the top of the page play and show what the
+receiver hears, from whichever program has the radio. If none has, the page
+offers to start the monitor. Listen needs a press after each reload, because
+browsers play no sound without one.
+
+The two together take about 0.7 MB a minute for each page, and nothing while both
+are off. Sound is about a third of a second behind the receiver, plus the
+network. Four pages can listen at once. One that falls behind misses some sound;
+the modems never wait for it.
+
+The scale is in kHz where the dial is known. The bar on it is where signals of
+the mode in use are, and dotted lines are the channel's slots. Rows from while the
+station transmitted are grey, and the sound is muted then unless the receiver
+carries the station's own signal.
+
+The rules above for who may open the page hold for the sound too. It goes one
+way: the page has no microphone.
 
 ## Control and records
 
@@ -146,6 +278,35 @@ was requested, not that the line has already been confirmed low. STOP does
 not release normal ownership or exit the service; use `release()` for a
 checked handoff.
 
+STOP also cancels any handover of the radio in progress, and the service then
+stays off the radio until told to own it. What else it does depends on who has
+the radio:
+
+| Who has the radio | What STOP does |
+| --- | --- |
+| This service | Ends the transmission; the service keeps the radio |
+| The chat | Passed to it; done once the chat has taken it. It finishes the frame it is sending |
+| The chat, not answering for 2 s | Ends it, then unkeys and reads the transmitter back. The console it ran under cleans up after that. If that console keeps the radio, the answer names its pid and the command that ends it. Fails with `stop-unconfirmed` and the command to run if nothing proved the transmitter off |
+| A chat that has crashed | Unkeys and reads back. The session it ran in is given 12 s to let go of the radio, and is not ended |
+| A chat the page is starting | Turned away when it claims the radio; once it has claimed, ended |
+| A call or other command the page started | Interrupted at once, as by Ctrl-C, so that it unkeys, proves the line low and saves what it did. One that has not proved it in 12 s, or is stopped a second time, is ended with everything under it, and the transmitter is then read back |
+| A session the radio was just lent to | Turned away when it claims the radio; that attempt ends with an error |
+| Any other session | Fails and names the session, which must be stopped where it runs |
+| It cannot be told | Fails with `radio-unknown` |
+| Nobody | Done |
+
+A program that does not use hfmodem's rig claim cannot be seen or stopped from
+here. **Stop** on the chat page does all of this, says so while it works, and is
+there whether or not the page knows of a chat. A process is ended only while its
+pid and start time, and the claim that holds the radio, are the chat's own. The command is acknowledged at
+once; its result can take up to 90 s when a chat has to be ended.
+
+With `cat = "x6100_pc"` the radio's helper unkeys when the chat ends, but nothing here
+can read it back, so ending a chat answers `stop-unconfirmed` there.
+
+`hfmodem down --prove-only` is the last step by itself: it stops no process,
+takes the free rig claim, unkeys and reads the transmitter back.
+
 To release and end the service:
 
 ```sh
@@ -167,7 +328,8 @@ HFMODEM_STATION=station.toml tools/onair.sh down
 An installed copy runs the same cleanup with `hfmodem down station.toml`.
 
 `down` asks a responding station to release and leaves its listener running.
-It never signals the station. An unresponsive station, an unidentified device
+It never signals the station, and a station that holds neither a device nor the
+claim does not concern it. An unresponsive station that does, an unidentified device
 holder or incomplete process information blocks cleanup and is reported.
 A live cooperating claim holder is left alone: interrupt that holder, then
 run `down` again. Legacy launchers also run cleanup under their inherited

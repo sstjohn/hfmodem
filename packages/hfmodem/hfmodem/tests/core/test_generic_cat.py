@@ -58,7 +58,7 @@ def test_station_generic_cat_driver_needs_no_local_model():
     assert isinstance(cat, GenericCat)
     assert cat.profile["max_watts"] == 200
     assert cat._helper_config() == dict(external=True, host='fixture', port=45678,
-        endpoint='fixture:45678', maximum=180.)
+        endpoint='fixture:45678', maximum=180., label='CAT', recoverable=False)
 
 
 @pytest.mark.parametrize('site', ['cli', 'voice', 'preflight'])

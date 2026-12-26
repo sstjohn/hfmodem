@@ -163,20 +163,15 @@ def main():
         f" {off['ok_ab'] and on['ok_ab']}",
         ""]
 
-    # 3. station ID cadence over a long session (virtual clock)
+    # 3. station identification over a long session (virtual clock)
     from hfmodem.sabir.sim.m3 import run_pair
     payload = np.random.default_rng(3).integers(
         0, 256, 60_000, dtype=np.uint8).tobytes()
     s = run_pair(payload, "moderate", 12.0, seed=4, max_exchanges=2000)
-    ids = s.stats_a["ids"]
-    marks = sorted([0.0] + ids + [s.wall_s])   # connect + IDs + disconnect
-    gaps = np.diff(marks)
     lines += [
         "Station-ID gate: 60 kB over Moderate at 12 dB,"
         f" wall {s.wall_s:.0f} s (virtual)",
-        f"  callsign-bearing transmissions at t = connect,"
-        f" {[f'{t:.0f}s' for t in ids]}, disconnect;"
-        f" max gap {gaps.max():.0f} s (600 s comparison interval)",
+        f"  in-link IDs: {len(s.stats_a['ids']) + len(s.stats_b['ids'])}",
         f"  byte-exact: {s.ok}",
         ""]
 

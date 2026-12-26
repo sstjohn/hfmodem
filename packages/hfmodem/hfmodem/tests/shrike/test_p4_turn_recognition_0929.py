@@ -13,7 +13,7 @@ import pytest
 from hfmodem.tests.float_reference import fingerprint, assert_fingerprint
 from hfmodem.shrike import onair, p4oracle, p4breakintx, p4frame, p4shorttx, p4turn
 from hfmodem.shrike.p4receiver import Clock, Emission, Expect, Kind, Observation, P4Receiver, Role
-from hfmodem.shrike.p4turn import State
+from hfmodem.shrike.p4turn import State, short_counter
 from hfmodem.tests.shrike.test_p4_link_0927 import FS, Stream, Tx
 from hfmodem.tests.shrike.test_p4turn import body, machine, word
 from hfmodem.tests.evidence import CAPTURES
@@ -121,7 +121,7 @@ def test_peer_empty_grant_after_our_v60_answers_with_data_when_bytes_wait(queued
     proposal = m.decide(grant + round(.92 * FS) - m.lead)
     assert proposal.stream_sample == grant + round(.92 * FS)
     if queued:
-        assert proposal.kind == Kind.BODY and proposal.payload == SID[:31] and proposal.status == 0
+        assert proposal.kind == Kind.BODY and proposal.payload == SID[:31] and proposal.status == 2
         assert proposal.state == State.ISS_DATA_ACK
     else:
         assert proposal.status == 0x40 and not proposal.payload
@@ -384,10 +384,11 @@ def test_partial_grant_answer_waits_for_full_confirmation_in_driver(monkeypatch,
     assert full and full[0]['responds_to'] == 0
     sent = tx.p4_probe.emissions
     assert sent
+    # The turn counts on from our keyed 0x40 request, so c1 follows, or v13 ahead of it.
     if ladder == 'none':
-        assert sent[0]['payload'] == SID[:31].hex()
+        assert (sent[0]['payload'], sent[0]['status'] & 3) == (SID[:40].hex(), 1)
     else:
-        assert sent[0]['payload'] == SID[:31].hex() and sent[0]['status'] == 0
+        assert (sent[0]['kind'], short_counter(sent[0]['value'])) == ('short', 1)
         assert tx.p4_link_host.arq._buffer_raw == len(SID)
     assert sent[0]['audio_start'] == 120000
     assert not [e for e in tx.p4_probe.link_events if e['event'] == 'Refused']

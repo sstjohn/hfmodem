@@ -12,6 +12,8 @@ import math
 import select
 import time
 
+from ..core.session_transcript import one_line
+
 # B2F has no negotiated inactivity limit. Our shortest application-progress
 # watchdog defaults to 120 s (shrike.p3progress); reserve at least half of it.
 # A smaller local session budget further reduces the operator's allowance.
@@ -70,8 +72,8 @@ class TerminalChoice:
         self.terminal = None
         print('No.\tMID\tFrom\tSize\tSubject', flush=True)
         for i, row in enumerate(rows, 1):
-            print(f'{i}\t{row["mid"]}\t{row.get("sender", "?")}\t'
-                  f'{row["size"]}\t{row.get("subject", "?")}', flush=True)
+            print(f'{i}\t{one_line(row["mid"])}\t{one_line(row.get("sender", "?"))}\t'
+                  f'{row["size"]}\t{one_line(row.get("subject", "?"))}', flush=True)
         print(f'Pull numbers (e.g. 1,3), all or none [{timeout:g}s; timeout = none]:', flush=True)
         try:
             self.terminal = open(terminal or '/dev/tty', 'r', encoding='utf-8')

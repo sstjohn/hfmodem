@@ -50,7 +50,8 @@ def ffmpeg() -> str:
     exe = executables.executable_path("ffmpeg")
     if not exe:
         raise AudioError("ffmpeg not found (macOS: brew install ffmpeg; "
-                         "Debian/Ubuntu: apt install ffmpeg)")
+                         "Debian/Ubuntu: apt install ffmpeg; "
+                         "Windows: winget install Gyan.FFmpeg)")
     return exe
 
 

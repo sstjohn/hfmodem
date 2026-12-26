@@ -53,6 +53,7 @@ class Recorder:
     def pending(self, cancel=False): pass
     def target(self, call): pass
     def status(self, t): self.statuses.append(t)
+    def rejected(self, remote, busy): pass
 
 
 class Relay:

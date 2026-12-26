@@ -18,6 +18,8 @@ import socket
 import threading
 from typing import Optional
 
+from hfmodem.core.hostio import one_listener
+
 from . import messages as M
 from .messages import PROTO
 from .modem_core import ModemCore, ModemObserver
@@ -319,7 +321,7 @@ class HostLinkServer:
         self._factory = modem_factory
         self._log = log or (lambda *a: None)
         self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        one_listener(self._srv)
         self._srv.bind((host, port))
         self._srv.listen(1)
         self.port = self._srv.getsockname()[1]

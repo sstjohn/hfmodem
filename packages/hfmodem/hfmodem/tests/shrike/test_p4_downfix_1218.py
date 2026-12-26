@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from hfmodem.shrike.p4observation import Kind, Observation, Registered, RegisteredObservation
 from hfmodem.shrike.p4receiver import P4Receiver
 from hfmodem.shrike.p4turn import State
-from hfmodem.tests.evidence import FLIGHT_RECORDS, require_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_reference_twins_1208 as stock
 from hfmodem.tests.shrike.test_p4turn import FS, ack_frame, machine
 
@@ -155,7 +155,7 @@ def test_k4msu_unreadable_step_up_is_refused_on_its_second_copy():
 
 @pytest.mark.parametrize('header,word', [('A', 'X27'), ('B', 'Z27')])
 def test_unread_normal_on_header_a_is_a_new_packet_not_a_copy(header, word):
-    # WS8EOC-80 04:48Z 26.013 A -> 27.263 B: a repeat goes on the other header.
+    # WS8EOC-80 04:48Z 26.013 A -> 27.263 B: a repeat goes on B.
     turn, _ = irs()
     answer(turn, replace(packet(26.013, kind=Kind.NORMAL), header='A'))
     assert answer(turn, replace(packet(27.263, kind=Kind.NORMAL), header=header)).word == word
@@ -219,7 +219,7 @@ def test_s1_refused_normal_bytes_reappear_after_two_control_counters():
 
 def test_primary_ws8eoc_diagnostics_cannot_become_repeat_proof():
     from hfmodem.shrike import p4frame
-    root = FLIGHT_RECORDS / 'flights-1217b'
+    root = OPERATOR_DATA / 'captures'
     capture = root/'onair-20261218T020112382990Z-14b8a2b8-9e3b-4557-b656-2c5e6087d8cf'
     probe = json.loads(require_input(capture/'p4-probe.json').read_text())
     # The CRC-valid tail at 71.010 separates 67.260 and 78.510. They
@@ -235,9 +235,12 @@ def test_primary_ws8eoc_diagnostics_cannot_become_repeat_proof():
     turn, queue = irs('V27', data='long')
     for at, expected in ((37.259875, 'X27'), (41.009813, 'T27')):
         assert answer(turn, packet(at, sf8=False, frame=recorded(at))).word == expected
-    for i in range(7):
+    # S2 70.882-74.632: the second trial copy draws the opposite of
+    # the saved plain word (here X27). The next unread pair draws Z27.
+    for i, expected in enumerate(['T27', 'V27', 'V27'] + ['Z27']*4):
         held = answer(turn, packet(44.759813+3.75*i))
-        assert held.word == 'T27' and held.ack_identity is None
+        assert held.word == expected and held.ack_identity is None
+        assert not held.current_slot_accepted
     queue.on_host_data(b'our queued application reply')
     frame = recorded(71.009813)
     assert frame.status.byte == 0 and b'CMS via WS8EOC >\r' in frame.data
@@ -249,7 +252,7 @@ def test_primary_ws8eoc_diagnostics_cannot_become_repeat_proof():
     # The grant/watch raster is outside this decision twin. Its unread
     # packet cannot replace the outstanding turn request with a down word.
     assert selected is None or selected.word == 'Y27'
-    assert turn.state == State.IRS_BREAKIN and turn._register == 'T27'
+    assert turn.state == State.IRS_BREAKIN and turn._register == 'Z27'
 
 
 def test_primary_failure_slots_refuse_second_copy_when_identity_is_verified():

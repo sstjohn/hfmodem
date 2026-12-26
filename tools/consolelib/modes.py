@@ -30,7 +30,7 @@ from pathlib import Path
 import re
 from typing import Callable, Mapping, Sequence
 
-KNOWN = ('pactor', 'vara', 'ardop', 'rpr')
+KNOWN = ('pactor', 'vara', 'ardop', 'rpr', 'mercury', 'data2g')
 #: Everything that holds the rig's card under a lock of its own. The RTTY
 #: terminal is one and is not a campaign mode, which `multimode` takes every
 #: KNOWN mode to be.
@@ -241,9 +241,10 @@ def highest(mode, reached):
 
 def resolve(name):
     """The profile for a mode name. An unknown one is refused with the ones that fly."""
-    if name not in KNOWN:
+    if name in KNOWN:
+        profile = import_module(f'{__package__}.{name}').PROFILE
+    else:
         raise ValueError(f'Unknown mode {name!r}; this console flies {", ".join(KNOWN)}.')
-    profile = import_module(f'{__package__}.{name}').PROFILE
     if profile is None:
         raise ValueError(f'{name} has no console profile. Its session tools '
                          f'are in working/{name}-level-air-0915/; consolelib/{name}.py '

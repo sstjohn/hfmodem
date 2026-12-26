@@ -146,9 +146,8 @@ carrier offset is +23 Hz unless shown otherwise. Two-path channels have
 independent equal-power taps. Spread is twice the Gaussian spectral standard
 deviation. Every missing bit counts as an error.
 
-Bounds below are one-sided 95% binomial upper bounds assuming independent
-bit errors. Fading errors are correlated, so these are conditional bounds.
-The short trials do not establish a standards performance target.
+Bounds below are one-sided 95% binomial upper bounds assuming independent bit
+errors. Fading errors are correlated, so these are conditional bounds.
 
 In the short run, 1200L at 15 dB has 2 errors in 1,200 bits: BER 0.00166667.
 Both are in delivered data; no bits are missing. The other six rows have zero

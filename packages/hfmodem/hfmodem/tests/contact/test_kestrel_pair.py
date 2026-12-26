@@ -3,11 +3,9 @@
 """Two current chat stacks through rendered audio, without radio hardware.
 
 The host sockets are deterministic in-memory byte streams; neither application
-messages nor modem replies are invented. Each endpoint has a monotonic virtual
-clock, including blocking TX time. Audio is serialized with a quiet lead/tail,
-fed in 1024-sample blocks, then bracketed as in the live receive path. Production
-AudioHostRuntime supplies the retry cadence. This checks protocol interoperability,
-not RF collisions, the live audio segmenter, hardware timing, or TCP threads.
+messages nor modem replies are invented. The stations share a sample clock.
+Each hears the peer only outside its own keyed intervals, in 1024-sample
+blocks and as bracketed audio. AudioHostRuntime supplies the retry cadence.
 """
 from collections import deque
 from types import SimpleNamespace
@@ -52,6 +50,8 @@ class Stream:
 class Channel:
     def __init__(self, snr, chunk, lose_request=False):
         self.times = [1000., 1000.]
+        self.through = 0
+        self.listening = False
         self.active = 0
         self.snr, self.chunk = snr, chunk
         self.rng = np.random.default_rng(1025)
@@ -62,11 +62,64 @@ class Channel:
         self.dropped = 0
 
     def clock(self):
+        if self.listening:
+            return self.epoch + self.through / 48000
         return self.times[self.active]
 
     @property
     def now(self):
         return max(self.times)
+
+    # Both inputs use the same sample numbers, including time spent keyed.
+    epoch = 999.5
+
+    def sample(self, at):
+        return round((at - self.epoch) * 48000)
+
+    def advance(self, end):
+        self.through = end
+        for i, clock in enumerate(self.times):
+            self.times[i] = max(clock, self.epoch + end / 48000)
+
+    def receive(self, start, samples):
+        receiver = self.peers[self.active]
+        transport = receiver.runtime.transport
+        station = receiver.modem.station
+        transport.receiving = False
+        end = start + len(samples)
+        at = max(self.through, start - 24000)
+        # A queued burst can end inside this one. Resume at its actual end.
+        while at < end:
+            stop = end + 12000
+            if self.air:
+                _, on, keyed = self.air[0]
+                on = self.sample(on)
+                if on <= at:
+                    if on + len(keyed) > end:
+                        break
+                    at = max(at, on + len(keyed))
+                    self.air.popleft()
+                    continue
+                stop = min(stop, on)
+            part = samples[max(0, at - start):stop - start]
+            block = np.pad(part, (max(0, start - at), max(0, stop - end)))
+            if self.snr is not None:
+                power = np.mean(samples ** 2) / 10 ** (self.snr / 10)
+                block += self.rng.normal(0, np.sqrt(power), len(block))
+            first = at
+            for offset in range(0, len(block), 1024):
+                chunk = block[offset:offset + 1024]
+                self.advance(at + len(chunk))
+                transport.input_clock = self.through
+                self.listening = True
+                station.on_rx_stream(chunk, sample_start=at)
+                at = self.through
+                if self.air and self.sample(self.air[0][1]) <= at:
+                    break
+            station.on_rx_audio(block[:at - first], sample_start=first)
+            station.on_rx_stream(np.empty(0), flush=True)
+            self.listening = False
+        self.advance(max(self.through, end))
 
     def step(self):
         for index, peer in enumerate(self.peers):
@@ -81,32 +134,16 @@ class Channel:
             if self.lose_request and sender == 0 and not self.dropped:
                 assert self.peers[sender].modem.station.connect_request_pending
                 self.dropped += 1
+                self.advance(self.sample(start) + len(samples))
                 return
             self.active = 1 - sender
-            self.times[self.active] = max(self.clock(), start)
-            receiver = self.peers[1 - sender]
-            receiver.runtime.transport.receiving = False
-            power = np.mean(samples ** 2)
-            samples = np.pad(samples, (24000, 12000))
-            if self.snr is not None:
-                noise_power = power / 10 ** (self.snr / 10)
-                samples += self.rng.normal(0, np.sqrt(noise_power), len(samples))
-            transport = receiver.runtime.transport
-            start = transport.input_clock
-            for at in range(0, len(samples), 1024):
-                block = samples[at:at + 1024]
-                self.times[self.active] += len(block) / 48000
-                transport.input_clock = start + at + len(block)
-                receiver.modem.station.on_rx_stream(block, sample_start=start + at)
-            receiver.modem.station.on_rx_audio(samples, sample_start=start)
-            receiver.modem.station.on_rx_stream(np.empty(0), flush=True)
+            self.receive(self.sample(start), samples)
         else:
-            now = self.now + .1
+            start = self.sample(self.now)
+            self.advance(start + 4800)
             for index, peer in enumerate(self.peers):
                 self.active = index
-                self.times[index] = now
-                transport = peer.runtime.transport
-                start, transport.input_clock = transport.input_clock, transport.input_clock + 4800
+                peer.runtime.transport.input_clock = self.through
                 peer.modem.station.on_rx_stream(np.zeros(4800), sample_start=start)
 
     def until(self, predicate, label, seconds=240):
@@ -133,7 +170,11 @@ class Transport(arq.VaraIO):
         self.channel, self.index = channel, index
 
     def tx(self, samples):
-        self.channel.air.append((self.index, self.channel.clock(), np.asarray(samples, float).copy()))
+        self.channel.listening = False
+        start = self.channel.times[self.index]
+        air = self.channel.air
+        pos = next((i for i, (_, on, _) in enumerate(air) if on > start), len(air))
+        air.insert(pos, (self.index, start, np.asarray(samples, float).copy()))
         self.channel.times[self.index] += len(samples) / 48000
 
     def log(self, text):
@@ -191,6 +232,66 @@ class Peer:
     def command(self, text):
         self.channel.active = self.index
         return self.session.command(text)
+
+
+@pytest.mark.parametrize('snr', [None, 12.])
+def test_one_station_answers_callers_of_three_widths_one_after_the_other(tmp_path, monkeypatch, snr):
+    channel = Channel(snr, 65536)
+    monkeypatch.setattr(arq, 'time', SimpleNamespace(monotonic=channel.clock))
+    callers, identified = [], []
+
+    def station(call, bw):
+        peer = Peer(channel, call, bw, tmp_path / call, HostCatalog())
+
+        def keyer(bandwidth, after_peer):
+            identified.append((call, bandwidth))
+            return v.Identification(True, peer.client.transmission_count)
+
+        peer.session.keyer = keyer
+        return peer
+
+    def caller(call, bw):
+        channel.peers.clear()
+        callers.append(station(call, bw))
+        channel.peers.append(b)
+        callers[-1].command('/call N1CALL')
+        return callers[-1]
+
+    channel.peers.append(None)
+    b = station('N1CALL', 2750)
+    try:
+        for call, bw in (('N0CALL', 500), ('N2CALL', 2750), ('N3CALL', 2300), ('N4CALL', 500)):
+            a = caller(call, bw)
+            channel.until(lambda: all(p.client.connected and p.session.steps is None for p in (a, b)),
+                          f'{bw} Hz connect')
+            assert [p.modem.station.bw for p in (a, b)] == [str(bw)] * 2
+            assert [p.session.contact['bandwidth_hz'] for p in (a, b)] == [bw] * 2
+            assert b.client.bandwidth == 2750 and b.client.width == bw
+            assert any(line.strip('\a') == f'connected {call}' + (f' at {bw} Hz' if bw != 2750 else '')
+                       + '; Enter sends, /bye ends' for line in b.said), b.said
+            for sender, receiver, text in ((a, b, f'Hello at {bw}'), (b, a, f'Hearing you at {bw}')):
+                sender.command(text)
+                channel.until(lambda: any(text in line for line in receiver.said), f'text at {bw} Hz')
+            a.command('/bye')
+            channel.until(lambda: all(not p.client.connected and p.session.contact is None
+                                      and p.session.steps is None for p in (a, b)), 'disconnect')
+            assert b.modem.station.state == arq.VaraState.LISTENING and b.modem.station.bw == '2750'
+            assert set(identified) == {(call, bw), ('N1CALL', bw)}
+            identified.clear()
+            b.said.clear()
+        channel.active = 1
+        b.session.bandwidth = 500
+        b.client.answer_max = 500
+        b.session.monitor()
+        assert b.modem.bandwidth == '500' and b.modem.station.any_width
+        caller('N5CALL', 2300)
+        channel.until(lambda: any('not answered' in line for line in b.said), 'the notice')
+        assert [line for line in b.said if 'not answered' in line] == [
+            'a station called N1CALL at 2300 Hz; not answered: the limit here is 500 Hz']
+        assert b.modem.station.state == arq.VaraState.LISTENING and not b.client.connected
+    finally:
+        for peer in (*callers, b):
+            peer.session.parking.store.close()
 
 
 @pytest.mark.parametrize('bw', [500, 2300, 2750])
@@ -281,3 +382,44 @@ def test_a_prefix_set_off_by_a_mark_is_refused_before_any_call(tmp_path, call):
     """The connect frame packs letters, digits and an SSID."""
     with pytest.raises(v.Unsupported, match=f'MYCALL {call}'):
         Peer(Channel(None, 65536), call, 500, tmp_path, HostCatalog())
+
+
+@pytest.mark.parametrize('offset,length', [(4800, 9600), (0, 9600), (1200, 2000), (9600, 1000)])
+def test_overlap_is_muted_on_both_receive_paths(offset, length):
+    channel = Channel(None, 65536)
+    streams, brackets = [{}, {}], [{}, {}]
+
+    def peer(index):
+        transport = Transport(channel, index)
+
+        def record(dest, samples, sample_start):
+            if len(samples):
+                dest[index].update((sample_start + j, value) for j, value in enumerate(samples) if value)
+
+        def stream(samples, sample_start=None, flush=False):
+            if len(samples):
+                assert channel.sample(channel.clock()) == sample_start + len(samples)
+            record(streams, samples, sample_start)
+
+        def bracket(samples, sample_start):
+            record(brackets, samples, sample_start)
+
+        station = SimpleNamespace(on_rx_stream=stream, on_rx_audio=bracket)
+        return SimpleNamespace(runtime=SimpleNamespace(transport=transport, step=lambda _: None),
+                               modem=SimpleNamespace(station=station),
+                               session=SimpleNamespace(tick=lambda _: None),
+                               client=SimpleNamespace(command_socket=Stream(), data_socket=Stream()))
+
+    channel.peers = [peer(0), peer(1)]
+    channel.peers[0].runtime.transport.tx(np.ones(9600))
+    channel.active = 1
+    channel.times[1] += offset / 48000
+    channel.peers[1].runtime.transport.tx(np.full(length, 2.))
+    while channel.air:
+        channel.step()
+    assert brackets == streams
+    first = channel.sample(1000.)
+    a = set(range(first, first + 9600))
+    b = set(range(first + offset, first + offset + length))
+    assert streams[1] == dict.fromkeys(a - b, 1.)
+    assert streams[0] == dict.fromkeys(b - a, 2.)

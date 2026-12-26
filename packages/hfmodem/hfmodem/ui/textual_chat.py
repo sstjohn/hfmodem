@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 import os
 import signal
 import sys
@@ -24,6 +24,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Label, RichLog, Static, TabbedContent, TabPane, TextArea
 
 from ..contact import chat_state as s
+from ..contact.air import status_line
 from ..contact.beacon_hop import DEFAULT_DWELL_MINUTES, USAGE, hop_words
 from ..contact.chat_controller import Controller, TERMINAL
 from ..contact.vchat import BEACON_MIN, CALLING_HZ, DEFAULT_AWAY, auto_text
@@ -145,6 +146,14 @@ def parse_action(line):
         return fixed[command]
     if command == '/chess':
         return s.ChessCommand(' '.join(args))
+    if command == '/game':
+        return s.GameCommand(' '.join(args))
+    if command == '/battleship':
+        return s.GameCommand(' '.join(args), game='battleship')
+    if command == '/exact' and args:
+        return s.ChatSend(line.partition(' ')[2], exact=True)
+    if command == '/report':
+        return s.ReportCommand(' '.join(args))
     if command == '/help':
         return s.ChatHelp(' '.join(args))
     if command == '/call' and 1 <= len(args) <= 2:
@@ -891,16 +900,16 @@ class ChatApp(App):
         if not self._visible():
             return
         live = self.view.live
-        age = max(0, self.clock() - live.sampled_at)
         channel = '?' if live.identity.channel_hz is None else f'{live.identity.channel_hz / 1000:.3f} kHz'
         text = (f'{live.identity.mycall} · {live.identity.protocol.upper()} · {live.identity.band_m} m · {channel} · '
-                f'{live.link.peer or "no peer"} · {live.link.state} · {age:.1f}s old\n'
-                f'{live.operation.phase.value}: {live.operation.description}\n'
-                f'{live.tx.description}\n{live.operation.next_action}')
+                f'{live.link.peer or "no peer"} · {live.link.state}\n'
+                + (status_line(asdict(on_air), time.time()) if (on_air := live.operation.on_air) is not None
+                   else f'{live.operation.description}\n{live.tx.description}')
+                + f'\n{live.operation.next_action}')
         b = live.broadcast
         if b.selected_hz is not None or b.possibly_outstanding:
             text += (f'\nBroadcast: {b.phase or b.result or "idle"}; '
-                     f'{b.possibly_outstanding} possibly outstanding; reception unconfirmed')
+                     f'{b.possibly_outstanding} may still go out')
         self._widget('#status', Static).update(plain(text))
 
     def render_state(self):
@@ -922,7 +931,7 @@ class ChatApp(App):
         self._widget('#mode', Static).update(plain(
             f'{mode} · {self.view.live.link.peer or "no peer"} · generation {generation} · '
             f'{"Ctrl+S submits reviewed body" if composer.buffering else "Enter submits one line"}'
-            f' · Cancel wait: {self.view.live.operation.next_action}'))
+            + (f' · {action}' if (action := self.view.live.operation.next_action) else '')))
         p = self.view.live
         available = any(r.bbs_context == p.bbs_context for r in self.records.values())
         stale = self._dependent_stale()
@@ -968,7 +977,7 @@ class ChatApp(App):
                 if isinstance(payload, s.TextRecord):
                     text = f'{payload.direction} {payload.peer or ""}: {text}'
                 if record.tx is not None:
-                    text += f' [{record.tx.status}; not proof of human receipt]'
+                    text += f' [{record.tx.status}]'
                 contact.write(Text(plain(text)), scroll_end=autoscroll)
         if not autoscroll:
             contact.scroll_to(y=position, animate=False)
@@ -1085,7 +1094,7 @@ class ChatApp(App):
                     if isinstance(action, (s.VMailCompose, s.EmailCompose)):
                         self._orphan = False
                         self._editor_generation = self.view.live.link.generation
-                    self.notice('Operation complete' if s.effect(action) is s.Effect.R else 'Action accepted; delivery evidence is separate')
+                    self.notice('Operation complete' if s.effect(action) is s.Effect.R else 'Accepted')
                     if isinstance(action, s.ChatExit):
                         self.action_ordered_exit()
                     return outcome

@@ -262,7 +262,7 @@ def test_iss_hold_counted_idle_and_handback_seed(heard, answer):
         turn.keyed()
         turn.observe(word('X27', offer.stream_sample+round(.935*FS),
                           responds_to=offer.stream_sample))
-        assert turn.counter == 1
+        assert offer.status == 0x41 and turn.counter == 2
     else:
         assert turn._acked_idle == idle.stream_sample
         assert turn._heard == answer and turn.counter == 1

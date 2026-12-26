@@ -49,7 +49,7 @@ December 5; the [logbook](https://hfmodem.ssj.lol/examples/logbook/) records
 each contact and how it closed. A peer's changeover burst is graded and answered
 with CS5 (SL5) or CS4 (SL3), our changeover burst uses the narrow stock pulse so a
 peer can grade it for SL5, each packet is decoded in time for its own
-acknowledgement, a P3 answer to our entry holds the link in P3, and `--p3-mail`
+acknowledgement, a P3 answer to our entry holds the link in P3, and PACTOR-3 mail
 calls robust through the P2 bridge.
 [P3 operation](pactor3-operation.md) · [Robust connect](pactor-robust.md).
 
@@ -132,10 +132,14 @@ gateway sessions.
 | Message fetched | WW2MI gateway session | Station log |
 | Outbound message delivered | WW2MI gateway session with delivery confirmation | Message `2KX2HWM919HR` |
 | Three messages fetched in one session | W6IDS gateway session | Station log |
+| Burst mail delivered at 500 Hz | W7OWO on 20 m, December 23, 2026; data both ways and a confirmed close | Logbook |
+| Burst mail sent and received at 2000 Hz | N5TW on 20 m, December 24 and 25, 2026: messages of up to 42,166 bytes sent and 41,945 bytes received | Logbook |
+| Burst mail sent at 2000 Hz through other gateways and bands | W6IDS on 40 m, NS0A on 40 m and 80 m, N5TW on 80 m | Logbook |
+| 9,035 bytes sent in 36 seconds, 2.0 kbit/s | Burst at 2000 Hz, NS0A on 40 m, 163 miles, December 24, 2026 | Logbook |
 | Bidirectional cross-decode across all 59 frame types | ardopcf reference codec | Bench record |
 
-[Burst](protocols/ardop/22-BURST.md), the OFDM mode of ARDOP 2, completes contacts between two
-besra stations over simulated audio. It is experimental and on by default.
+[Burst](protocols/ardop/22-BURST.md), the OFDM mode of ARDOP 2, is experimental and on by
+default. Contacts at 1000 and 2400 Hz are tested over simulated audio.
 
 [Mode guide](viz/ardop-explained.html)
 
@@ -168,6 +172,11 @@ acknowledgements and retries. The `mail` host runs hfmodem's own Winlink client 
 such a session. Pat mail exchange is exercised over virtual audio; Windows Express
 component checks cover binary RPR contacts.
 
+`console chat` answers and makes Robust Packet calls beside the other modes
+on one dial, for plain chat and the BBS, and lists the packet beacons it hears. This
+is **experimental**: two stations have played Zork over simulated audio, with frames
+lost and with fading.
+
 The tests decode four published frames from three stations with valid FCS.
 Regeneration agrees on 1327/1328 differentials for RPR_Frame with limiting enabled,
 and 1328/1328 for Robust-packet.mp3 and the first radioscanner frame without it.
@@ -176,7 +185,30 @@ differentials. Containers and level 1 are covered by synthetic tests.
 
 [Waveform and evidence](protocols/robust-packet/waveform.md) ·
 [Framing](protocols/robust-packet/framing.md) ·
-[Station attachment](implementation/robust-packet/station.md)
+[Station attachment](implementation/robust-packet/station.md) ·
+[Packet chat and BBS](CONSOLE.md#robust-packet-chat-and-bbs)
+
+## Mercury, Data2G, Aether HF and JS8
+
+These four modes are **experimental**. `console chat` and the answering station carry
+them beside VARA, PACTOR and ARDOP: calls both ways, chat and the BBS, and mail in all
+but JS8, which carries typed characters only. `console mercury fly` and `console data2g fly`
+call Winlink gateways. In software tests a caller in each mode
+reaches the board and plays Zork over simulated audio.
+
+[Mercury](implementation/mercury/MODEM.md) ·
+[Data2G](implementation/data2g/MODEM.md) ·
+[Aether HF](console-radiopost.md#aether-hf) ·
+[JS8](protocols/harrier/JS8.md)
+
+## FT8 and WSPR (harrier)
+
+Both are **experimental**: monitors, sending in the right slot, and FT8 contacts typed at
+the terminal. On public recordings harrier read 764 of the 815 FT8 messages listed for 36
+slots, and 775 of the 881 WSPR spots for 88 slots. In simulated white noise it reads 88% of
+FT8 messages at -20 dB and 80% of WSPR messages at -29 dB, in 2500 Hz.
+
+[Use, measurements and sources](protocols/harrier/FT8-WSPR.md)
 
 ## bateleur
 
@@ -201,7 +233,7 @@ local simulations from published recordings and external decodes.
 | STANAG 4529, 75–1800 bit/s | Every coded rate and both interleavers, uncoded 600–1800, any sub-carrier 800–2400 Hz; the conformance test procedures' sync pattern, flush counts and 99% power in 1240 Hz met; 75 bit/s at 3 dB 30 Hz off and 150 bit/s on CCIR poor at 12 dB decoded whole; on the station and its host port (`MODE 4529 <mode>`) | Loopback, channel simulations, station tests on replayed audio; written from the JITC conformance test procedures, not the STANAG's text |
 | Binary FSK (STANAG 4481 annex C, 110B 5.1), 50–1200 Bd | 850, 170 and 85 Hz shifts and the 16 multi-channel sub-carriers, with diversity; no character errors on white noise to 6 dB with 25 Hz off; 2–11% character errors uncoded on CCIR poor at 10 dB, under 1% with diversity at 6 dB; on the station and its host port (`MODE FSK <mode>`), keyed only inside the declared span | Loopback, channel simulations, station tests on replayed audio |
 | STANAG 5066 ed. 1.2, annexes A-C | D_PDUs against the annex's worked CRC example; selective-repeat ARQ through bit errors to 1e-3; expedited and non-ARQ delivery, groups, errored delivery; soft and hard links, crossing requests, full reset, data rate change; nodes on the modem through rendered audio and a channel, and on the station with clients on TCP 5066 | Nodes against each other in simulated channels (bytes and audio), station tests on replayed audio with a fake rig |
-| 2G ALE | Calls, scanning, AMD, directory lookup, DTM/DBM and linking-protected reception and transmission; the operator enables scanning and supplies its channels | Local coding and channel tests. [Evidence](implementation/bateleur/ALE.md#interoperability-evidence) |
+| 2G ALE | Calls, scanning, AMD, directory lookup, DTM/DBM and linking-protected reception and transmission; the operator enables scanning and supplies its channels | Frames read both ways with openALE and by LinuxALE; other amateur stations' soundings read live over HF. [Evidence](implementation/bateleur/ALE.md#interoperability-evidence) |
 | HF selcall (CCIR 493-4 4-digit, UN open 6-digit) | Local coding and channel tests; three published recordings decode; a station lane and host dialect | Tests and published recordings; [limits](protocols/bateleur/SELCALL.md#measured) |
 | Maritime DSC, MF and HF | Five calls from a coast station in a published recording read whole; simulated noise and fading measured; a station lane, host dialect and console monitor | Tests and a published recording; [limits](protocols/bateleur/DSC.md#not-verified-and-not-implemented) |
 | Occupied bandwidth | Declared rows 350–2995 Hz trimmed and 350–3140 Hz untrimmed, including parallel modes; 39-tone short bursts filtered | Welch PSD at 30 Hz equivalent noise bandwidth, −26 dB, short and 30-second payloads in `tests/bateleur/test_phy.py` |
@@ -216,7 +248,40 @@ local simulations from published recordings and external decodes.
 [Appendix D](protocols/bateleur/WBHF.md) ·
 [188-110A mod](protocols/bateleur/MOD110.md)
 
-## Lanner: RTTY, SITOR-B and NAVTEX
+
+## HFDL (peregrine)
+
+peregrine is experimental. It is an aircraft or a ground station on an HFDL
+channel, through a station lane, a host port and a console monitor.
+
+| Item | Result | Evidence |
+|---|---|---|
+| Transmitter | dumphfdl 1.7.0 reads every rate in single and double slots, and a simulated contact between a ground station and three aircraft | Rendered audio |
+| Receiver | 73 bursts of recorded traffic with every check good, of which dumphfdl reads 59; none that only dumphfdl reads | About five minutes of published recordings |
+| Units | 812 received bursts encode back bit for bit; the system table is checked against dumphfdl alone | Published recordings and tests |
+| Aircraft and ground station | Logon, slots, messages both ways and logoff, through lost bursts, collisions and midnight | Simulation, in octets and in audio |
+
+The transmit results are from simulation.
+
+[Waveform, commands and limits](protocols/hfdl/HFDL.md)
+
+## Aviation SELCAL (peregrine)
+
+peregrine calls aircraft on HF voice channels and hears them called, through a
+station lane, a host port and a console monitor named `air-selcal`. It is
+experimental.
+
+| Item | Result | Evidence |
+|---|---|---|
+| Receiver | 84 of 85 recordings read; simulated calls read 100 Hz off frequency, at −10 dB and through 1 Hz fading | Published recordings and simulation |
+| False calls | None in 5.8 hours of speech or 10 of noise; 5 in 2.8 hours of household sounds | Public sound sets |
+| Transmitter | Tones, levels and timing measured against the standard's limits | Rendered audio |
+
+The transmit results are from simulation.
+
+[Codes, commands and limits](protocols/selcal/SELCAL.md)
+
+## Lanner: RTTY, SITOR and NAVTEX
 
 Lanner supplies ITA2 RTTY and collective SITOR-B waveform encoding and
 receive decoding, plus NAVTEX bulletin extraction. The console provides
@@ -228,7 +293,14 @@ time-diversity behavior, chunked reception and bulletin parsing. `console rtty q
 is a two-way RTTY terminal in which the operator keys every over. It can send and
 follow [RSID](rsid.md) mode announcements.
 
+SITOR-A is a two-way station with a lane, a host port and `console sitor-a station`. In
+simulation it completes contacts with hf, an independent AMTOR program, with either
+calling, and with itself through the station's card and PTT code. In `console chat` a
+simulated caller reaches the BBS, plays Zork and signs off. It is
+experimental.
+
 [Implementation](implementation/sitor/README.md) ·
+[SITOR-A, its timing and tests](protocols/sitor/SITOR-A.md) ·
 [Passive monitoring](console-monitor.md)
 
 ## WWV and WWVH
@@ -266,14 +338,14 @@ Computer-only tests and recording playback are available through
   are unverified.
 - **VARA:** the named contacts do not cover every speed level on the air. The BBS
   directory sender is tested in software.
-- **Tested in simulation and on recordings:** ARDOP Burst, Sabir sessions, Robust
+- **Tested in simulation and on recordings:** ARDOP Burst at 1000 and 2400 Hz, Sabir sessions, Robust
   Packet mail, ALE and selcall contacts, STANAG 5066, maritime DSC, the WWV
   reader and sender, and Lanner.
 - **bateleur:** Annex E framing, DTM and DBM, linking protection and STANAG 5066
   are checked between hfmodem stations. The channel coding of 188-110A "mod" is
   unknown.
 - **Sabir** keeps carrier groups masked for the rest of a session, and the station
-  service does not serve it. **Lanner** has no SITOR-A ARQ.
+  service does not serve it.
 - **Clock:** the X6100's audio delay is unmeasured; see [Accuracy](clock.md#accuracy).
 
 ## Source records
@@ -287,17 +359,15 @@ Simulation results use two instances of hfmodem.
 
 ## Release qualification
 
-Python 3.13 is the supported minimum. Release 0.9.2 is qualified on macOS, with
-a complete software pass on the released files. Physical station validation is optional
-and is recorded separately; no radio, serial adapter or oscilloscope is needed
-for software release qualification. A software pass establishes no physical PTT,
-pulse, termination or on-air result.
-Run `publish/qualify.py --leg darwin` on macOS.
-Optional attended evidence supplied with `--hardware-receipt` must pass its
-validation; omitting it records station validation as `not_requested`.
-A successful run writes `leg.json`, which binds its results to the released files.
-Changed release files require fresh qualification. See `publish/README.md`
-for commands and evidence requirements.
+Python 3.13 is the supported minimum. Qualification requires macOS and Linux software
+passes for the same candidate. Physical station validation is optional and is
+recorded separately; no radio, serial adapter or oscilloscope is needed for software
+release qualification. Use `publish/qualify.py` from macOS; it runs Linux in
+`hfmodem-ci`. Optional attended evidence supplied with `--hardware-receipt` must pass
+its validation; omitting it records station validation as `not_requested`. Verify the
+successful receipt with `--verify` before preparing a release tag. Changed release
+files require fresh qualification. See `publish/README.md` for commands and evidence
+requirements.
 
 GitHub Actions runs the filtered package regression suite on Ubuntu 24.04 with
 Python 3.13, then checks the built distributions. It excludes `slow`,
@@ -308,9 +378,8 @@ package tests run with xdist; coexist tests run separately and serially at nice
 qualification. GitHub installs `strace` and `lsof` for Linux observer tests
 and caps all six numerical thread pools at one.
 
-GitHub does not provision the tty0tty kernel module or claim modem-line
-validation. By default, coexist line-fixture cases are marked not requested
-without probing for the pair, even if it is installed. On Linux,
-`publish/qualify.py --line-proof` uses the validated software pair for strict
-line proof; in that mode a missing or invalid pair fails validation. Neither CI
-nor software qualification is physical station validation.
+GitHub does not provision the tty0tty kernel module. By default, coexist line-fixture
+cases are marked not requested without probing for the pair, even if it is installed.
+Linux release qualification in `hfmodem-ci` uses the validated software pair for
+strict line proof when invoked with `publish/qualify.py --line-proof`; in that mode a
+missing or invalid pair fails validation.

@@ -14,6 +14,7 @@ from hfmodem.contact.terminal import Terminal
 from hfmodem.contact.audio import Segment
 from hfmodem.merlin.modem import CwIO, CwWaveform, render
 from hfmodem.tests.macagua.test_voice import cfg
+from hfmodem.core import levels
 
 QUESTION = 'What do you enjoy about trying different antenna ideas and how do you find time for the radio hobby?'
 
@@ -144,7 +145,7 @@ def test_every_draft_kind_uses_llm_sampler_before_synthesis(tmp_path, codec, wav
         else:
             copied = session.speech.request('transcribe', audio=draft['audio'], rate=draft['rate'])
             assert LLMMark.split(copied['text'], 'cw')[1] == original
-            assert np.allclose(draft['audio'], session.waveform.condition(render(draft['text']), 48000, session.cfg.voice.drive), atol=4e-5)
+            assert np.allclose(draft['audio'], session.waveform.condition(render(draft['text']), 48000, levels.TX_DRIVE), atol=4e-5)
     finally:
         session.close()
 

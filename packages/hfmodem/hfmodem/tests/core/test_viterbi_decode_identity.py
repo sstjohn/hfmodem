@@ -52,6 +52,12 @@ def _reference_viterbi_decode(soft: np.ndarray, code: ConvCode, terminated: bool
     return bits
 
 
+@pytest.fixture(params=['native', 'numpy'])
+def backend(request, monkeypatch):
+    if request.param == 'numpy':
+        monkeypatch.setenv('HFMODEM_NATIVE', '0')
+
+
 CODES = [ConvCode(7, placement.CONV_GENERATORS), frame.CODE, pactor2.CODE,
          coding.CODE_K9]
 
@@ -60,7 +66,7 @@ CODES = [ConvCode(7, placement.CONV_GENERATORS), frame.CODE, pactor2.CODE,
 @pytest.mark.parametrize('pinned', [False, True])
 @pytest.mark.parametrize('terminated', [False, True])
 @pytest.mark.parametrize('size', [0, 2, 10, 12, 14, 162, 4096])
-def test_viterbi_outputs_are_identical(code, pinned, terminated, size):
+def test_viterbi_outputs_are_identical(code, pinned, terminated, size, backend):
     rng = np.random.default_rng(20261030)
     random = rng.normal(size=size)
     bits = rng.integers(0, 2, size=size // 2, dtype=np.uint8)
@@ -80,7 +86,7 @@ def test_viterbi_outputs_are_identical(code, pinned, terminated, size):
 @pytest.mark.parametrize('code', CODES)
 @pytest.mark.parametrize('pinned', [False, True])
 @pytest.mark.parametrize('terminated', [False, True])
-def test_odd_soft_length_raises_identically(code, pinned, terminated):
+def test_odd_soft_length_raises_identically(code, pinned, terminated, backend):
     for function in (viterbi_decode, _reference_viterbi_decode):
         with pytest.raises(ValueError, match='expected an even number of coded soft values'):
             function(np.ones(17), code, terminated, pinned)
@@ -88,7 +94,7 @@ def test_odd_soft_length_raises_identically(code, pinned, terminated):
 
 @pytest.mark.parametrize('pinned', [False, True])
 @pytest.mark.parametrize('terminated', [False, True])
-def test_strided_and_extreme_softs_agree(pinned, terminated):
+def test_strided_and_extreme_softs_agree(pinned, terminated, backend):
     rng = np.random.default_rng(54)
     for scale in [1e-200, 1e200]:
         soft = (rng.normal(size=2056) * scale)[::2]
@@ -129,7 +135,7 @@ def _random_soft(rng, code, size):
 
 
 @pytest.mark.parametrize('code', RANDOM_CODES, ids=lambda code: f'K{code.constraint_length}-{code.generators[0]:o}')
-def test_randomised_viterbi_matches_the_reference(code):
+def test_randomised_viterbi_matches_the_reference(code, backend):
     rng = np.random.default_rng(code.constraint_length * 1000 + code.generators[0])
     for case in range(400):
         size = 2 * int(rng.choice([rng.integers(0, 12), rng.integers(12, 200), rng.integers(200, 1200)]))

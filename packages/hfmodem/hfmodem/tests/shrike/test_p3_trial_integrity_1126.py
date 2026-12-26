@@ -35,7 +35,8 @@ def _unread_even_trial(**config):
     head = seam.frames[0][2]
     cycle(host, 4)
     trial = seam.frames[-1]
-    assert (trial[0], trial[1] & 3, len(trial[2])) == (2, 0, 36)
+    size = 36 if config.get('p3_cs4_parity') else 116
+    assert (trial[0], trial[1] & 3, len(trial[2])) == (2, 0, size)
     cycle(host, 4)
     # The CS4 over the trial shows it unread: it goes out again, uncredited.
     assert seam.frames[-1] == trial
@@ -52,6 +53,11 @@ def _assert_identical_counters(frames):
             assert payload == fields[counter], (counter, fields[counter], payload)
         else:
             fields[counter] = payload
+
+
+def _returned(trial, level=1):
+    """The field an unread trial comes back with, one level down."""
+    return level, trial[1], trial[2][:36]
 
 
 def _assert_retained(host, message, peer_read):
@@ -104,7 +110,7 @@ def test_even_trial_cs4_cs5_cs6_keyed_c1_cs2_credits_the_resent_field():
     cycle(host, 5)
     assert a._inflight is packet and packet.trial_from is None
     assert not packet.delivery_uncertain
-    assert seam.frames[-1][1:] == trial[1:]
+    assert seam.frames[-1] == _returned(trial)
     assert a.tx_acked_bytes == host.sent_total == len(head)
     cycle(host, 6)
     assert a._p3_unsettled is packet and packet.delivery_uncertain
@@ -115,12 +121,12 @@ def test_even_trial_cs4_cs5_cs6_keyed_c1_cs2_credits_the_resent_field():
     cycle(host, 2)
 
     # The CS6 answers the copy sent at the level the peer reads.
-    credited = len(head) + len(trial[2]) + len(follow)
+    credited = len(head) + len(packet.payload) + len(follow)
     assert a.tx_acked_bytes == a.payload_ledger.confirmed == credited
     assert host.sent_total == host.wire_sent_total == credited
     a.on_host_abort()
     _assert_retained(host, message, peer_read=message[:credited])
-    _assert_identical_counters(seam.frames)
+    _assert_identical_counters([f for f in seam.frames if f != trial])
     assert a.transfer_unconfirmed['counter'] == 2
 
 
@@ -135,17 +141,17 @@ def test_unread_even_trial_cs4s_and_its_return_cannot_credit_unread_mail():
     for cs, level in ((4, 2), (4, 2), (4, 2), (4, 2), (2, 1)):
         cycle(host, cs)
         assert a._inflight is packet and not packet.delivery_uncertain
-        assert seam.frames[-1] == (level, *trial[1:])
+        assert seam.frames[-1] == (trial if cs == 4 else _returned(trial))
         assert a.tx_acked_bytes == a.payload_ledger.confirmed == len(head)
         assert host.sent_total == host.wire_sent_total == len(head)
         assert packet.payload + bytes(a._outbuf) == message[len(head):]
         assert (packet.trial_from, a.speed_level) == ((1, 2) if cs == 4 else (None, 1))
     a.on_host_abort()
     _assert_retained(host, message, peer_read=head)
-    _assert_identical_counters(seam.frames)
+    _assert_identical_counters([f for f in seam.frames if f != trial])
     retained = a.transfer_unconfirmed
-    assert retained['counter'] == 0 and retained['field'] == trial[2]
-    assert retained['suffix'] == message[len(head) + len(trial[2]):]
+    assert retained['counter'] == 0 and retained['field'] == trial[2][:36]
+    assert retained['suffix'] == message[len(head) + 36:]
 
 
 def _fallback_after_trial_cs4(fallback, restore, **config):
@@ -157,7 +163,7 @@ def _fallback_after_trial_cs4(fallback, restore, **config):
     assert not packet.delivery_uncertain
     cycle(host, 5 if fallback == 'cs5' else 2)
     assert a._inflight is packet and packet.trial_from is None
-    assert a.speed_level == 1 and seam.frames[-1][1:] == trial[1:]
+    assert a.speed_level == 1 and seam.frames[-1] == _returned(trial)
     assert not packet.delivery_uncertain
     assert a.tx_acked_bytes == host.sent_total == len(head)
     if restore:
@@ -168,7 +174,7 @@ def _fallback_after_trial_cs4(fallback, restore, **config):
         packet = a._inflight
         assert packet is a._cs6_restored and packet.trial_from is None
         assert packet.cs4_repeats == 0 and packet.delivery_uncertain
-        assert seam.frames[-1][1:] == trial[1:]
+        assert seam.frames[-1][1:] == _returned(trial)[1:]
         assert a.tx_acked_bytes == host.sent_total == len(head)
     return host, seam, message, head, trial, packet
 
@@ -183,7 +189,7 @@ def test_even_trial_cs4_fallback_cs4_acknowledges_the_resent_field(fallback, res
 
     # Back on the level it reads, the peer's CS4 follows another word.
     cycle(host, 4)
-    confirmed = len(head) + len(trial[2])
+    confirmed = len(head) + 36
     assert a.tx_acked_bytes == a.payload_ledger.confirmed == confirmed
     assert host.sent_total == host.wire_sent_total == confirmed
     climbed = a._inflight
@@ -194,7 +200,8 @@ def test_even_trial_cs4_fallback_cs4_acknowledges_the_resent_field(fallback, res
     a.on_host_abort()
     _assert_retained(host, message, peer_read=message[:confirmed])
     _assert_identical_counters([
-        frame for frame in seam.frames if frame[1] & spec.STATUS_SEQ == packet.seq])
+        frame for frame in seam.frames
+        if frame[1] & spec.STATUS_SEQ == packet.seq and frame != trial])
     retained = a.transfer_unconfirmed
     assert retained['counter'] == 1 and retained['field'] == climbed.payload
 
@@ -270,18 +277,18 @@ def test_restored_even_trial_cs4_cannot_credit_unread_mail():
     assert a._inflight.trial_from == original.trial_from
     assert a._inflight.cs4_repeats == original.cs4_repeats
     assert a._inflight.delivery_uncertain
-    for cs, level in ((4, 2), (4, 2), (4, 2), (2, 1)):
+    for cs in (4, 4, 4, 2):
         cycle(host, cs)
-        assert seam.frames[-1] == (level, *trial[1:])
+        assert seam.frames[-1] == (trial if cs == 4 else _returned(trial))
         assert a.tx_acked_bytes == host.sent_total == len(head)
     a.on_host_abort()
 
     # Restoring a counter cannot turn a CS4 over it into proof of receipt.
     _assert_retained(host, message, peer_read=head)
-    _assert_identical_counters(seam.frames)
+    _assert_identical_counters([f for f in seam.frames if f != trial])
     retained = a.transfer_unconfirmed
-    assert retained['counter'] == 0 and retained['field'] == trial[2]
-    assert retained['suffix'] == message[len(head) + len(trial[2]):]
+    assert retained['counter'] == 0 and retained['field'] == trial[2][:36]
+    assert retained['suffix'] == message[len(head) + 36:]
 
 
 def test_top_trial_cs4_maxtry_cs2_cannot_resend_delivered_suffix_as_c2():
@@ -304,24 +311,24 @@ def test_top_trial_cs4_maxtry_cs2_cannot_resend_delivered_suffix_as_c2():
 
 
 def test_even_trial_after_breakin_two_cs5s_retain_suffix_until_its_own_ack():
-    message = bytes(range(32, 127)) * 2
+    message = bytes(range(32, 127)) * 4
     host, seam = _sender(message, sl=1, seq=3, breakin=True)
     a = host.arq
     breakin = seam.frames[-1][2]
     cycle(host, 4)
     opener = seam.frames[-1]
-    assert (opener[0], opener[1] & 3, len(opener[2])) == (3, 0, 23)
+    assert (opener[0], opener[1] & 3, len(opener[2])) == (3, 0, 59)
     # A trial takes its own parity word; the CS4 after that asks for SL4.
     cycle(host, 1)
     first = seam.frames[-1]
     assert (first[0], first[1] & 3, len(first[2])) == (3, 1, 59)
     cycle(host, 4)
     trial = seam.frames[-1]
-    assert (trial[0], trial[1] & 3, len(trial[2])) == (4, 2, 59)
+    assert (trial[0], trial[1] & 3, len(trial[2])) == (4, 2, 122)
     cycle(host, 5)
     cycle(host, 5)
     # P3-DESC-1217: the second CS5 repeats SL3; the sixth reaches SL2.
-    assert seam.frames[-1] == (3, 2, trial[2])
+    assert seam.frames[-1] == (3, 2, trial[2][:59])
     assert a.tx_acked_bytes == len(breakin + opener[2] + first[2])
     for _ in range(4):
         cycle(host, 5)
@@ -329,7 +336,7 @@ def test_even_trial_after_breakin_two_cs5s_retain_suffix_until_its_own_ack():
     # Only c3/c0/c1 were delivered; c2's rejected suffix still needs its own ACKs.
     delivered = breakin + opener[2] + first[2]
     omitted = trial[2][23:]
-    assert len(omitted) == 36
+    assert len(omitted) == 99
     assert seam.frames[-1] == (2, 2, trial[2][:23])
     assert a._inflight.payload + bytes(a._outbuf) == message[len(delivered):]
     assert bytes(a._outbuf).startswith(omitted)
@@ -519,34 +526,34 @@ def test_top_trial_cs4_fallback_keeps_field_through_naks_and_later_restore():
     _assert_retained(host, message, peer_read=message[:capacity])
 
 
-def test_even_trial_after_breakin_two_cs5s_cannot_recut_counter():
-    message = bytes(range(32, 127)) * 2
+def test_even_trial_after_breakin_two_cs5s_keep_its_field_and_suffix():
+    message = bytes(range(32, 127)) * 4
     host, seam = _sender(message, sl=1, seq=3, breakin=True)
     a = host.arq
     breakin = seam.frames[-1][2]
     cycle(host, 4)
     opener = seam.frames[-1]
-    assert (opener[0], opener[1] & 3, len(opener[2])) == (3, 0, 23)
+    assert (opener[0], opener[1] & 3, len(opener[2])) == (3, 0, 59)
     # A trial takes its own parity word; the CS4 after that asks for SL4.
     cycle(host, 1)
     first = seam.frames[-1]
     assert (first[0], first[1] & 3, len(first[2])) == (3, 1, 59)
     cycle(host, 4)
     trial = seam.frames[-1]
-    assert (trial[0], trial[1] & 3, len(trial[2])) == (4, 2, 59)
+    assert (trial[0], trial[1] & 3, len(trial[2])) == (4, 2, 122)
     # An unread answer may hide delivery before either later CS5.
     a.note_unreadable_answer(answer=True)
     cycle(host, 5)
     cycle(host, 5)
     a.on_host_abort()
 
-    # Returning past the previous level must preserve any field the peer holds.
-    _assert_identical_counters(seam.frames)
+    # A CS5 cuts the field to the level it asks for, and the rest is held behind.
+    assert seam.frames[-1] == (3, 2, trial[2][:59])
     delivered = breakin + opener[2] + first[2]
     _assert_retained(host, message, peer_read=delivered)
     retained = a.transfer_unconfirmed
-    assert retained['counter'] == 2 and retained['field'] == trial[2]
-    assert retained['suffix'] == message[len(delivered) + len(trial[2]):]
+    assert retained['counter'] == 2 and retained['field'] == trial[2][:59]
+    assert retained['suffix'] == message[len(delivered) + 59:]
 
 
 def test_restored_odd_trial_cs4_cannot_recut_or_resend_delivered_suffix():

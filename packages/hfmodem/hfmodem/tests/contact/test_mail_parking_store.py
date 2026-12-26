@@ -218,9 +218,9 @@ def test_content_limit_counts_crlf_and_unicode_without_truncation(tmp_path):
     assert row['body'] == 'é' * 497 + '\n'
     with pytest.raises(ValueError, match='500-character'):
         deposit(store, subject='s', body='é' * 498 + '\n')
-    with pytest.raises(ValueError, match='escaping'):
+    with pytest.raises(ValueError, match='no < or >'):
         deposit(store, body='<SMR>')
-    with pytest.raises(ValueError, match='escaping'):
+    with pytest.raises(ValueError, match='no < or >'):
         deposit(store, subject='line\nline')
     store.close()
 

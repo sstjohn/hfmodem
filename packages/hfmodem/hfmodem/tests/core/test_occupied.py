@@ -315,3 +315,78 @@ def test_the_rpr_row_covers_converted_station_output(level, limiter):
             burst, = transmit(frames_for(capacity, seed), level, limiter=limiter)
             actual = _minus_26db_span(burst.card_audio())
             assert lo <= actual[0] and actual[1] <= hi, (level, limiter, capacity, seed, actual)
+
+
+def _mean_density_span(bursts, fs=48000, resolution=30.):
+    """Where the bursts' power density stands within 26 dB of its mean inside that band.
+
+    Whole bursts, with silence round each so that its edges count, at a Hann window's
+    noise bandwidth of `resolution` Hz.
+    """
+    from scipy.signal import welch
+    n = round(1.5 * fs / resolution)
+    power = sum(welch(np.pad(x, n), fs, nperseg=n, noverlap=3 * n // 4, nfft=8 * n, detrend=False)[1]
+                * (len(x) + 2 * n) for x in bursts)
+    f = np.fft.rfftfreq(8 * n, 1 / fs)
+    level = power.max()
+    for _ in range(20):
+        inside = np.flatnonzero(power >= level * 10 ** -2.6)
+        level = power[inside[0]:inside[-1] + 1].mean()
+    return f[inside[0]], f[inside[-1]]
+
+
+def _below_full_scale(bursts):
+    peak = max(float(np.abs(x).max()) for x in bursts)
+    assert peak < .97, peak
+    return bursts
+
+
+def _mercury_waveforms():
+    from hfmodem.osprey import profile
+    return [(str(width), name) for width, ladder in profile.LADDERS.items()
+            for name in dict.fromkeys((*ladder, profile.CONTROL, *(profile.FAST_CONTROL,) * (width > 500)))]
+
+
+@pytest.mark.parametrize("width, name", _mercury_waveforms())
+def test_the_mercury_rows_cover_every_waveform_of_each_width(width, name):
+    from hfmodem.core.resample import for_card
+    from hfmodem.osprey import profile
+    from hfmodem.osprey.modem import WAVEFORMS
+    wave, rng = WAVEFORMS[name], np.random.default_rng(5)
+    lo, hi = keyed_hz("mercury", width)
+    low, high = _mean_density_span(_below_full_scale([
+        for_card(wave.modulate(rng.bytes(wave.payload)), profile.RATE)
+        for _ in range(2 if name.startswith("MFSK") else 6)]))
+    assert lo <= low and high <= hi, (low, high)
+    if width == "2750":
+        assert high - low < 2795
+
+
+@pytest.mark.parametrize("width", ["500", "1200", "2300"])
+def test_the_data2g_rows_cover_every_mode_of_each_width(width):
+    from hfmodem.core.resample import for_card
+    from hfmodem.goshawk.modes import CONTROL, MODES
+    from hfmodem.goshawk.station_runtime import modulate
+    from hfmodem.goshawk.wave import Block, Burst
+    rng = np.random.default_rng(5)
+    lo, hi = keyed_hz("data2g", width)
+    for rec, mode in MODES.items():
+        if mode.width != int(width):
+            continue
+        first = mode if mode.frames else CONTROL
+        low, high = _mean_density_span(_below_full_scale([for_card(modulate(Burst(mode, (
+            Block(rng.bytes(first.size), 1234), Block(rng.bytes(mode.size), 6543)))), 8000) for _ in range(2)]))
+        assert lo <= low and high <= hi, (rec, low, high)
+
+
+@pytest.mark.parametrize("width", [500, 2300])
+def test_the_aether_rows_cover_every_frame_kind_of_each_width(width):
+    from hfmodem.kite import draft, transmit
+    air, rng = draft.AIRS[width], np.random.default_rng(5)
+    lo, hi = keyed_hz("aether", str(width))
+    kinds = [(kind, None) for kind in (draft.TONE_KINDS[0], *(kind for kind, _ in draft.LADDERS[width]
+                                                            if kind in draft.TONE_KINDS))]
+    for kind, on in kinds + [(kind, air) for kind in (air.control, *air.modes) if transmit.sendable(kind, air)]:
+        low, high = _mean_density_span(_below_full_scale([
+            transmit.audio([transmit.Frame(kind, rng.bytes(kind.payload), 0, on)], 48000) for _ in range(4)]))
+        assert lo <= low and high <= hi, (kind.name, low, high)

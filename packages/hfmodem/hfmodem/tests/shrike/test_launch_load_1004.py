@@ -23,7 +23,7 @@ def test_each_field_is_sampled_once_and_returns_no_admission(loads):
     assert calls == ["load", "cpu"]
     expected = "/".join(f"{value:.2f}" for value in loads)
     assert sink.getvalue() == (f"LOAD ADVISORY: load average (1/5/15 min)={expected}; "
-                               "logical CPUs=8; advisory only, no timing guarantee.\n")
+                               "logical CPUs=8.\n")
 
 
 @pytest.mark.parametrize("value", [None, (), (1, 2), (1, 2, 3, 4), (True, 0, 0),
@@ -32,23 +32,23 @@ def test_each_field_is_sampled_once_and_returns_no_admission(loads):
 def test_invalid_load_retains_independent_cpu_context(value):
     line = launch_load.advisory_line(load_sampler=lambda: value, cpu_sampler=lambda: 4)
     assert line == ("LOAD ADVISORY: load average (1/5/15 min)=unavailable; "
-                    "logical CPUs=4; advisory only, no timing guarantee.")
+                    "logical CPUs=4.")
 
 
 @pytest.mark.parametrize("value", [None, True, 0, -1, 1.5, "4", object()])
 def test_invalid_cpu_retains_load(value):
     line = launch_load.advisory_line(load_sampler=lambda: (0, 0, 0), cpu_sampler=lambda: value)
-    assert "=0.00/0.00/0.00; logical CPUs=unknown;" in line
+    assert "=0.00/0.00/0.00; logical CPUs=unknown." in line
 
 
 def test_missing_and_failing_queries_are_closed_independently(monkeypatch):
     monkeypatch.delattr(launch_load.os, "getloadavg", raising=False)
-    assert "=unavailable; logical CPUs=3;" in launch_load.advisory_line(cpu_sampler=lambda: 3)
+    assert "=unavailable; logical CPUs=3." in launch_load.advisory_line(cpu_sampler=lambda: 3)
     def failed():
         raise OSError("private diagnostic material")
-    assert "=0.00/0.00/0.00; logical CPUs=unknown;" in launch_load.advisory_line(
+    assert "=0.00/0.00/0.00; logical CPUs=unknown." in launch_load.advisory_line(
         load_sampler=lambda: (0, 0, 0), cpu_sampler=failed)
-    assert "=unavailable; logical CPUs=3;" in launch_load.advisory_line(
+    assert "=unavailable; logical CPUs=3." in launch_load.advisory_line(
         load_sampler=failed, cpu_sampler=lambda: 3)
 
 
@@ -93,7 +93,7 @@ def test_numeric_subclass_cannot_inject_output():
     class Cpu(int):
         def __str__(self):
             raise AssertionError("should format closed primitive")
-    assert "=1.00/2.00/3.00; logical CPUs=4;" in launch_load.advisory_line(
+    assert "=1.00/2.00/3.00; logical CPUs=4." in launch_load.advisory_line(
         load_sampler=lambda: (Load(1), Load(2), Load(3)), cpu_sampler=lambda: Cpu(4))
 
 
@@ -182,14 +182,12 @@ def test_ineligible_modes_do_not_sample(monkeypatch, tmp_path, mode):
     assert timeline == ["boundary"]
 
 
-@pytest.mark.parametrize("refusal", ["argument", "budget", "missing-peer"])
+@pytest.mark.parametrize("refusal", ["argument", "missing-peer"])
 def test_existing_pre_anchor_refusals_sample_nothing(monkeypatch, tmp_path, refusal):
     onair, args = _arguments(monkeypatch, tmp_path)
-    args.rig = "ft891"  # The line path retains its hard timing refusal.
+    args.rig = "ft891"
     if refusal == "argument":
         args.p1_drive = 0
-    elif refusal == "budget":
-        monkeypatch.setattr(onair, "_budget", lambda *args: (False, "closed budget refusal"))
     else:
         args.dxcall = None
     def unexpected():

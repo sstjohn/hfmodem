@@ -106,8 +106,10 @@ def test_recorded_v27_without_energy_extent_grants_turn_and_data(recording, inde
     m.observe(full, now=row['received_at_sample'])
     assert [e['event'] for e in m.link_events if e['event'] == 'turn'] == ['turn']
     assert m.peer_phase is None and m.peer_watch is None
-    assert m._next.kind == Kind.BODY and m._next.payload == PAYLOAD
-    assert m._next.state == State.ISS_DATA and m._next.status == 0x40
+    # Our own grant body is c0 of our turn, and the text behind it c1.
+    kind, status = (Kind.NORMAL, 1) if state == State.ISS_GRANT else (Kind.BODY, 0x40)
+    assert m._next.kind == kind and m._next.payload == PAYLOAD
+    assert m._next.state == State.ISS_DATA and m._next.status == status
     assert a.tx_acked_bytes == 0
 
 

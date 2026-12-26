@@ -17,12 +17,13 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from hfmodem.core import band, posix, rigs
+from hfmodem.core import audio_copy, band, posix, rigs
 from hfmodem.core.operations import LeaseTimeout, OperationGate, leased
-from hfmodem.core.ptt import Ptt, PttError
+from hfmodem.core.ptt import KEY_BACKSTOP_S, VOX_DEVICE, Ptt, PttError
 from hfmodem.core.regulatory import Control, Emission, NotPermitted, Profile
 from hfhost.waits import Timer, sleep_until, wait_until
 
@@ -220,6 +221,7 @@ class CatAttempt:
     failure: str = ""
     accounted: bool = False
     off_count: int = 0
+    lease: Callable[[], None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -308,15 +310,21 @@ class Rig:
         #: once an unkey lands in that window and leaves the key state to it.
         self._drive: str | None = None
         self._timer: threading.Timer | None = None
+        #: When the watchdog brings the key down, by `time.monotonic`.
+        self._key_ends: float | None = None
         self._dial_hz = 0
         self._dial_at: float | None = None
         self._dial_pins = 0
+        #: The reading `dial_aside` has under way.
+        self._aside: Future | None = None
         self._idle_refresh_at = self.clock() + 10.0
         self._dial_protection = None
         self.configured_dial_hz = configured_dial_hz
         self.dial_provenance = None
         self.attempts = {}
         self._protection = None
+        #: Gives back the Windows deadman's deadline for the key in hand.
+        self._key_lease: Callable[[], None] | None = None
         self.line_state = "unconfirmed" if ptt is not None else "none"
         self.released_low: bool | None = None
         self._lock = threading.RLock() if self.asynchronous else threading.Lock()
@@ -339,6 +347,15 @@ class Rig:
         return self._keyed.is_set()
 
     @property
+    def receiver_free(self) -> bool:
+        """No dial pin, key or outstanding CAT release."""
+        with self._lock:
+            last = self.attempts.get(self._seq)
+            return (not self.keyed and not self.retired and not self._dial_pins
+                    and (last is None or last.accounted and last.off is not None
+                         and last.off.state == "accepted"))
+
+    @property
     def retired(self) -> bool:
         """A transmitter nobody has confirmed is down is not one we may key."""
         return bool(self._retired_why)
@@ -358,11 +375,36 @@ class Rig:
             return
         try:
             posix.require_native_deadman(armed=armed)
-            from . import serialline
-            serialline.require_roles(getattr(self.cat, 'serial_port', None),
-                                     getattr(self.ptt, 'port', None))
         except OSError as exc:
             raise RigError(str(exc)) from exc
+
+    def _check_windows_ports(self):
+        """Checked at arm and not at each key: listing the ports takes milliseconds
+        that a scheduled answer does not have, and the ports are held open from there."""
+        if os.name != 'nt' or not self.transmit:
+            return
+        from . import serialline
+        port = getattr(self.ptt, 'port', None)
+        try:
+            serialline.require_roles(getattr(self.cat, 'serial_port', None),
+                                     None if port == VOX_DEVICE else port)
+        except OSError as exc:
+            raise RigError(str(exc)) from exc
+
+    def _borrow_key(self, bound_s: float):
+        """The native deadman behind this key's own watchdog: it acts only once
+        that has had its time to unkey, and it ends the process."""
+        if os.name != 'nt':
+            return None
+        try:
+            return posix.borrow_key(bound_s + KEY_BACKSTOP_S)
+        except OSError as exc:
+            raise RigError(str(exc)) from exc
+
+    def _return_key(self) -> None:
+        lease, self._key_lease = self._key_lease, None
+        if lease is not None:
+            lease()
 
     @leased
     def arm(self, *, prove_ptt: bool = True) -> ArmReport:
@@ -370,6 +412,7 @@ class Rig:
         if self.asynchronous:
             prove_ptt = False
         self._armed = False
+        self._check_windows_ports()
         if prove_ptt:
             if not self.transmit:
                 raise RigError("proving the PTT line keys the radio, and transmit = false")
@@ -382,7 +425,7 @@ class Rig:
         if not self.cat.cache_free:
             notes.append("rigctld would not disable its cache, so `t` reports "
                          "hamlib's memory of its own last command rather than the "
-                         "radio. PTT readback is not evidence on this daemon.")
+                         "radio.")
 
         want = rigs.RIGS.get(self.model, {}).get("note", self.model)
         try:
@@ -396,12 +439,11 @@ class Rig:
             notes.append("warning: rig model via rigctld is unreadable; identity unverified.")
         elif self.identity and unreadable:
             raise RigError(
-                "rigctld would not say what radio it is driving. Keying an "
-                "unidentified rig is the expensive mistake this check exists for.")
+                "rigctld would not say what radio it is driving; not keying.")
         elif self.identity and not rigs.model_identity_matches(self.identity, got):
             raise RigError(
-                f"CAT reports {got!r}, configured for {self.identity!r}. Keying "
-                f"the wrong radio is the expensive mistake. ({want})")
+                f"CAT reports {got!r}, configured for {self.identity!r}; "
+                f"not keying. ({want})")
 
         if not self.identity:
             notes.append("Rig identity is unchecked; no identity configured.")
@@ -414,12 +456,12 @@ class Rig:
             f = self.cat.freq()
         if not 1_000_000 <= f <= 60_000_000:
             raise RigError(
-                f"CAT reports {f} Hz, which is not an HF dial. A wrong serial "
-                "port answers plausibly enough to be worth checking.")
+                f"CAT reports {f} Hz, which is not an HF dial. Check the "
+                "serial port.")
         if not self.asynchronous:
             self._cache_dial(f)
         elif self.dial_provenance != "read":
-            notes.append(f"warning: dial frequency is {self.dial_provenance}; RF frequency unverified")
+            notes.append(f"warning: dial frequency is {self.dial_provenance}, not read from the radio")
 
         if not self.asynchronous and self.cat.ptt_state(_arming=True) is True:
             raise RigError("the radio is already transmitting. Someone else has it.")
@@ -516,16 +558,13 @@ class Rig:
                 notes.append(
                     "our line is up and the radio reports PTT down. Either the PTT "
                     "cable is on the wrong interface, or rigctld cannot see this "
-                    "line — check which before believing either." if self.cat.cache_free
+                    "line — check which." if self.cat.cache_free
                     else "the radio reports PTT down, but this daemon serves `t` "
-                         "from its own cache, so that is not evidence.")
+                         "from its own cache.")
             elif not self.cat.reads_ptt:
                 notes.append(
-                    "this daemon has no PTT of its own to report — the "
-                    "configuration this station requires, so that the keying line "
-                    "has one owner — and it answers `t` with ENAVAIL. The line was "
-                    "asserted and CAT cannot say whether it arrived. Watching the "
-                    "receiver mute is the measurement that can.")
+                    "the line was asserted; this daemon answers `t` with ENAVAIL, "
+                    "so watch for the receiver to mute.")
             else:
                 notes.append("the radio will not report PTT; the line was asserted "
                              "and nothing confirms it arrived.")
@@ -557,8 +596,7 @@ class Rig:
             self._cache_dial(self.cat.freq())
             if abs(self._dial_hz - dial) > band.QSY_TOLERANCE_HZ:
                 raise RigError(
-                    f"asked for dial {dial} Hz, the radio reports {self._dial_hz}. "
-                    "Believe the readback.")
+                    f"asked for dial {dial} Hz, the radio reports {self._dial_hz}.")
 
     def _tune_cat(self, centre_hz):
         dial = band.dial_hz(centre_hz)
@@ -575,10 +613,10 @@ class Rig:
             self.cat.set_freq(dial)
             actual = self._read_dial()
             if self.dial_provenance == "read" and abs(actual - dial) > band.QSY_TOLERANCE_HZ:
-                raise RigError(f"asked for dial {dial} Hz, the radio reports {actual}. Believe the readback.")
+                raise RigError(f"asked for dial {dial} Hz, the radio reports {actual}.")
 
     def _cache_dial(self, hz: int) -> None:
-        self._dial_hz = hz
+        self._dial_hz = audio_copy.dial_hz = hz
         self._dial_at = self.clock()
         self.dial_provenance = "read"
 
@@ -601,7 +639,7 @@ class Rig:
         except RigError as exc:
             with self._lock:
                 hz = self._fallback_dial()
-                self.advisories.append(f"CAT dial unavailable ({exc}); using {self.dial_provenance} {hz} Hz; RF frequency unverified")
+                self.advisories.append(f"CAT dial unavailable ({exc}); using {self.dial_provenance} {hz} Hz")
                 return hz
         with self._lock:
             if self._dial_pins or self.keyed or generation != self._seq:
@@ -612,6 +650,11 @@ class Rig:
     @property
     def dial_age_s(self) -> float:
         return math.inf if self._dial_at is None else self.clock() - self._dial_at
+
+    @property
+    def dial_read(self) -> tuple[float, int] | None:
+        """How many seconds ago the radio last gave its dial, and what it was."""
+        return None if self._dial_at is None else (self.dial_age_s, self._dial_hz)
 
     @property
     def panic_confirmed(self) -> bool | None:
@@ -640,6 +683,11 @@ class Rig:
     def dial(self) -> int:
         if self.cat is None:
             raise RigError("no CAT configured")
+        aside = self._aside
+        if aside is not None and not self.keyed and not self._dial_pins:
+            # Its answer, if it gets one, comes sooner than one asked for now.
+            if aside.result():
+                return self._dial_hz
         if self.asynchronous:
             with self._lock:
                 if self._dial_pins or self.keyed:
@@ -656,6 +704,33 @@ class Rig:
             if not self.keyed and not self._dial_pins:
                 self._cache_dial(self.cat.freq())
             return self._dial_hz
+
+    def dial_aside(self) -> None:
+        """Read the dial with neither the key lock nor the CAT held, so that a key goes ahead at once.
+
+        The reading is let go where a key, a pin, a tune or another reading came
+        meanwhile. A receiver whose CAT cannot be read so is asked in the ordinary
+        way; a transmitter's is left alone."""
+        read = getattr(self.cat, "freq_aside", None)
+        if read is None:
+            if not self.transmit:
+                self.dial()
+            return
+        with self._lock:
+            if self.keyed or self._dial_pins or self._aside is not None:
+                return
+            before = self._seq, self._dial_at
+            aside = self._aside = Future()
+        kept = False
+        try:
+            hz = read()
+            with self._lock:
+                kept = not self.keyed and not self._dial_pins and before == (self._seq, self._dial_at)
+                if kept:
+                    self._cache_dial(hz)
+        finally:
+            self._aside = None
+            aside.set_result(kept)
 
     def hold(self, deadline_index=None):
         if self.cat is None:
@@ -719,7 +794,7 @@ class Rig:
             raise TypeError("finite key requires duration_s")
         if not self.transmit:
             raise RigError("transmit is disabled for this station")
-        self._windows_tx_admission(armed=True)
+        self._windows_tx_admission()
         if self.asynchronous:
             return self._key_cat(emission, why=why, duration_s=duration_s, settle_s=settle_s,
                 responding=responding, sample_now=sample_now, deadline_index=deadline_index,
@@ -747,13 +822,19 @@ class Rig:
                 else:
                     deadline = self._deadline(duration_s, settle_s,
                         limit_s=cap + _WATCHDOG_SLACK_S if attended else None)
-                self._seq += 1
-                now = time.monotonic()
-                index = int(self.cat.clock())
-                end = None if deadline is None else index + int(deadline * 48000)
-                self._protection = self.cat.protect(index, end)
-                if deadline is not None:
-                    self._arm_watchdog(deadline, why)
+                self._key_lease = self._borrow_key(cap + _WATCHDOG_SLACK_S if deadline is None else deadline)
+                try:
+                    self._windows_tx_admission(armed=True)
+                    self._seq += 1
+                    now = time.monotonic()
+                    index = int(self.cat.clock())
+                    end = None if deadline is None else index + int(deadline * 48000)
+                    self._protection = self.cat.protect(index, end)
+                    if deadline is not None:
+                        self._arm_watchdog(deadline, why)
+                except BaseException:
+                    self._return_key()
+                    raise
                 self._keyed.set()
                 self._keyed_since = now
                 self._drive = "pending"
@@ -811,13 +892,20 @@ class Rig:
                 self.advisories.append("cached dial is stale; using assumed frequency for this CAT transmission")
             self.permit(emission, responding=responding)
             deadline = cap if open else self._deadline(duration_s, settle_s, limit_s=cap)
-            self._seq += 1
-            now = self.clock()
-            index = int(self.cat.clock())
-            card = int(sample_now()) if sample_now is not None else None
+            lease = self._borrow_key(deadline)
+            try:
+                self._windows_tx_admission(armed=True)
+                self._seq += 1
+                now = self.clock()
+                index = int(self.cat.clock())
+                card = int(sample_now()) if sample_now is not None else None
+            except BaseException:
+                if lease is not None:
+                    lease()
+                raise
             token = KeyToken(self._seq, now, deadline, why, card,
                              None if card is None else card + int(deadline * 48000))
-            attempt = CatAttempt(token, None)
+            attempt = CatAttempt(token, None, lease=lease)
             self.attempts[token.seq] = attempt
             try:
                 attempt.protection = self.cat.protect(index, None)
@@ -910,6 +998,8 @@ class Rig:
                 self.advisories[-1] += " Failed after retries; no further OFF writes for this generation."
             self.cat.unprotect(attempt.protection)
             attempt.accounted = True
+            if state == "accepted" and attempt.lease is not None:
+                attempt.lease()
             self._prune_cat_attempts()
 
     def _prune_cat_attempts(self):
@@ -992,7 +1082,7 @@ class Rig:
                       self._cat_watchdog_fired, args=(token,))
         timer.finished = ReentrantEvent()
         timer.daemon = True
-        self._timer = timer
+        self._timer, self._key_ends = timer, time.monotonic() + timer.interval
         timer.start()
 
     def _cat_watchdog_fired(self, token):
@@ -1069,6 +1159,8 @@ class Rig:
                 if self._keyed.is_set() and state is False:
                     self.advisories.append("PTT OFF -> line (reads low)")
                 self._clear_key()
+                if state is False:
+                    self._return_key()
 
     # -- panic -------------------------------------------------------------
 
@@ -1142,6 +1234,8 @@ class Rig:
             except (OSError, RigError):
                 pass
         self._clear_key()
+        if confirmed:
+            self._return_key()
         self._panic_confirmed = confirmed
         if not confirmed:
             fatal_write(b"!! UNKEY NOT CONFIRMED. CHECK THE RADIO AND REMOVE POWER.\n")
@@ -1240,15 +1334,21 @@ class Rig:
 
     # -- watchdog ----------------------------------------------------------
 
+    @property
+    def key_left_s(self) -> float | None:
+        """Seconds until the watchdog ends the transmission on the air, negative past it; None without one."""
+        ends = self._key_ends
+        return None if ends is None else ends - time.monotonic()
+
     def _arm_watchdog(self, deadline_s: float, why: str) -> None:
         self._cancel_watchdog()
         t = Timer(deadline_s, self._watchdog_fired, args=(why, deadline_s))
         t.daemon = True
-        self._timer = t
+        self._timer, self._key_ends = t, time.monotonic() + deadline_s
         t.start()
 
     def _cancel_watchdog(self) -> None:
-        t, self._timer = self._timer, None
+        t, self._timer, self._key_ends = self._timer, None, None
         if t is not None:
             t.cancel()
 
@@ -1309,6 +1409,8 @@ class Rig:
         if drain_error is not None:
             raise drain_error
         self._clear_key()
+        if self.released_low is True:
+            self._return_key()
         if self.cat is not None:
             self.cat.close()
         return self.released_low

@@ -15,6 +15,7 @@ import json
 import os
 import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -244,6 +245,18 @@ def test_the_watchdog_unkeys_a_stream_nobody_feeds(bench, monkeypatch):
     assert 'WATCHDOG' in said(session, out)
     session.step()
     assert session.state == 'rx'
+
+
+def test_the_watchdog_ends_an_over_at_its_limit(bench):
+    loop, keyer, session, out = bench()
+    session.max_over_s = 2.0
+    session.key()
+    run(loop, session, 0.5)
+    keyed = session._keying_since
+    assert keyer.up
+    run(loop, session, 5, until=lambda: (session.watchdog(), not keyer.up)[1])
+    assert not keyer.up and 2.0 <= loop.t - keyed < 2.2
+    assert 'WATCHDOG -- the over reached its 2 s limit' in said(session, out)
 
 
 def test_the_watchdog_drops_ptt_when_the_card_stops_calling_back(bench):
@@ -556,7 +569,7 @@ def test_a_stalled_log_disk_holds_neither_the_over_nor_ctrl_c(bench, monkeypatch
         gate.set()
         logging.join()
     session.flush()
-    assert 'logged N0TEST serial 001' in text(session, 'note')
+    assert 'logged N0TEST, serial 001' in text(session, 'note')
 
 
 def test_a_transcript_that_cannot_be_written_warns_and_the_session_goes_on(bench):
@@ -861,7 +874,7 @@ def test_a_contact_that_cannot_be_written_is_held_set_aside_and_keeps_its_serial
     session.set_call()
     assert session.commit().serial == 1
     session.flush(5)
-    assert 'NOT LOGGED N0TEST serial 001 yet' in text(session, 'note')
+    assert 'NOT LOGGED N0TEST, serial 001 yet' in text(session, 'note')
     session.close()
     said = session.finish()
     assert any('NOT LOGGED' in line and '<CALL:6>N0TEST' in line for line in said)
@@ -1295,6 +1308,201 @@ def test_a_launcher_lost_while_the_card_opens_is_caught_before_any_key(whole):
 
     code, order = whole(keying, '--launcher', str(os.getppid() + 7))
     assert tried == ['rx'] and 'key up' not in order
+
+
+@pytest.mark.parametrize('identification', ['none', 'recent', 'old'])
+def test_an_over_of_a_page_with_nothing_left_to_send_ends_by_itself(bench, monkeypatch, identification):
+    from hfmodem.lanner import page
+    monkeypatch.setattr(page, 'HOLD_S', 1000)
+    loop, keyer, session, _ = bench(100)
+    served = page.Page(session)
+    if identification == 'old':
+        session.id_at = loop.sa.samples - 601 * FS
+    typed = 'CQ DE W9SSJ' if identification == 'recent' else 'CQ'
+
+    def on(seconds, until=None):
+        for _ in range(round(seconds)):
+            if run(loop, session, 1, until=lambda: served.tick() or until is not None and until()):
+                return True
+    say = lambda n, keys: served.answer(dict(do='say', over='overnumber1', version=n, text='', ids=[],
+                                             clock=loop.t, typed=keys))
+    left = lambda: served.state()['over']['idle_left']
+    served.answer(dict(do='start', over='overnumber1', text=typed, stops=0, clock=loop.t))
+    assert on(10, lambda: left() is not None) and left() == 60
+    on(20)
+    assert left() in (39, 40, 41)
+    say(1, 0)
+    on(1)
+    assert left() < 41, 'the page saying it is there is not somebody typing'
+    say(2, 1)
+    on(1)
+    assert left() >= 59
+    on(57)
+    assert keyer.up and session.state == 'tx' and left() <= 3
+    assert on(8, lambda: session.state == 'rx' and served.over is None) and not keyer.up
+    ended = served.records[-1]
+    assert ended['why'] == 'nothing was typed for 60 s' and ended['unsent'] == ''
+    sent = ''.join(r['text'] for r in served.records if r['kind'] == 'tx')
+    assert sent == typed + '\n'
+    if identification == 'none':
+        assert served.state()['identified'] is None
+    else:
+        assert served.state()['identified'] == round((loop.sa.samples - session.id_at) / FS)
+        assert (served.state()['identified'] > 600) == (identification == 'old')
+
+
+@pytest.fixture
+def served(bench, monkeypatch):
+    from hfmodem.lanner import page
+    monkeypatch.setattr(page, 'HOLD_S', 5)
+    loop, keyer, session, _ = bench(40)
+    return SimpleNamespace(loop=loop, keyer=keyer, session=session, page=page.Page(session))
+
+
+def pressed(served, text='HELLO', name='overnumber1', **said):
+    return served.page.answer(dict(dict(do='start', over=name, text=text, stops=served.page.stops,
+                                        clock=served.loop.t), **said))
+
+
+def typed(served, version, text, ids=None, **said):
+    return served.page.answer(dict(do='say', over='overnumber1', version=version, text=text, clock=served.loop.t,
+                                   ids=list(range(len(text))) if ids is None else ids, **said))
+
+
+def heard_of(served):
+    served.page.tick()
+    return ''.join(r['text'] for r in served.page.records if r['kind'] == 'tx')
+
+
+@pytest.mark.parametrize('ending', ['end over', 'nothing typed'])
+def test_a_stop_that_overtakes_the_end_of_an_over_is_the_last_word(served, monkeypatch, ending):
+    from hfmodem.lanner import page
+    session, keyer = served.session, served.keyer
+    pressed(served, 'CQ CQ CQ' if ending == 'end over' else 'E')
+    run(served.loop, session, .5 if ending == 'end over' else 3)
+    stopping, answers = [], []
+
+    def stop():
+        stopping.append(threading.Thread(target=lambda: answers.append(served.page.stop())))
+        stopping[0].start()
+        end = time.perf_counter() + .5
+        while session.state != 'rx' and time.perf_counter() < end:
+            time.sleep(.01)
+        assert not keyer.up
+    if ending == 'end over':
+        retype = session.retype
+        monkeypatch.setattr(session, 'retype', lambda *args: (retype(*args), stop()))
+        typed(served, 1, 'CQ CQ CQ CQ', end=True)
+    else:
+        class Queue(list):
+            def append(self, letter):
+                super().append(letter)
+                stop()
+        session.typeahead = Queue()
+        monkeypatch.setattr(page, 'IDLE_S', 0)
+        served.page.tick()
+        served.page.tick()
+    stopping[0].join(5)
+    run(served.loop, session, 1)
+    assert [on for on, _ in keyer.events if on] == [True] and not keyer.up and session.state == 'rx'
+    assert answers[0]['done']
+
+
+def test_a_start_that_was_held_up_counts_from_when_its_page_was_last_heard(served):
+    pressed(served, 'RYRYRYRYRYRYRYRYRYRYRYRYRYRYRYRYRYRYRYRYRYRYRYRY', clock=served.loop.t - 4.5)
+    assert served.session.lapse() is None
+    run(served.loop, served.session, 1)
+    assert served.session.lapse()
+
+
+def test_a_press_of_start_counts_once(served):
+    asked = served.loop.t
+    pressed(served, 'E', clock=asked)
+    assert pressed(served, 'E', clock=asked) == {}, 'the same press again, while its over runs'
+    served.session.turn_over()
+    assert run(served.loop, served.session, 3, until=lambda: served.session.state == 'rx')
+    served.page.tick()
+    with pytest.raises(ValueError, match='already'):
+        pressed(served, 'E', clock=asked)
+    assert not served.keyer.up
+
+
+@pytest.mark.parametrize('said, sent', [
+    ([('HEXLLO', [0, 1, 5, 2, 3, 4])], 'HELLO'), ([('HELLXO', [0, 1, 2, 3, 5, 4])], 'HELLXO'),
+    ([('HXLLO', [0, 5, 2, 3, 4]), ('HXLLO THERE', [0, 5, 2, 3, 4, *range(6, 12)])], 'HELLO THERE'),
+    ([('O', [4])], 'HELLO'), ([('BYE', [5, 6, 7])], 'HELLBYE'), ([('', [])], 'HELL'),
+    ([('HELLO', range(5)), ('HELLO K', range(7)), ('HELLO', range(5))], 'HELLO')])
+def test_letters_the_transmitter_has_taken_are_past_editing(served, said, sent):
+    pressed(served, 'HELLO')
+    assert run(served.loop, served.session, 3, until=lambda: served.session.pulled == 4)
+    for version, (text, ids) in enumerate(said, 1):
+        typed(served, version, text, list(ids))
+    served.session.turn_over()
+    assert run(served.loop, served.session, 6, until=lambda: served.session.state == 'rx')
+    assert heard_of(served) == sent + '\n'
+
+
+def test_a_new_over_never_shows_what_the_last_one_sent(served, monkeypatch):
+    pressed(served, 'HELLO')
+    served.session.turn_over()
+    assert run(served.loop, served.session, 6, until=lambda: served.session.state == 'rx')
+    served.page.tick()
+    key, seen = served.session.key, []
+
+    def looked_at():
+        looking = threading.Thread(target=lambda: seen.append(served.page.state()['over']))
+        looking.start()
+        looking.join(.3)
+        looks.append(looking)
+        return key()
+    looks = []
+    monkeypatch.setattr(served.session, 'key', looked_at)
+    pressed(served, 'WORLD', 'overnumber2')
+    looks[0].join(5)
+    assert seen[0]['id'] == 'overnumber2' and seen[0]['sent'] == 0
+
+
+def test_both_tones_stay_in_the_passband_when_the_shift_grows(served):
+    session = served.session
+    served.page.answer(dict(do='tune', hz=290))
+    served.page.answer(dict(do='set', name='shift', value=850))
+    state = served.page.state()
+    assert state['centre_hz'] == state['next_hz'] == 625
+    pressed(served, 'E')
+    assert session.tx_space == 200 and session.tx_mark == 1050
+    session.abort()
+    served.page.answer(dict(do='set', name='net', value='off'))
+    served.page.answer(dict(do='set', name='shift', value=170))
+    served.page.answer(dict(do='tune', hz=3100))
+    served.page.answer(dict(do='set', name='net', value='on'))
+    served.page.answer(dict(do='set', name='shift', value=850))
+    assert served.page.state()['next_hz'] + 425 <= 3200
+
+
+def test_the_page_runs_the_same_session_with_no_terminal(whole):
+    import socket
+    from hfmodem.lanner import page
+    answers = []
+
+    def ask(**said):
+        found = json.loads(page.announcement().read_text())
+        with socket.create_connection(('127.0.0.1', found['port']), timeout=5) as asked:
+            asked.sendall(json.dumps(dict(said, token=found['token'])).encode() + b'\n')
+            return json.loads(asked.makefile('rb').readline())
+
+    def operator():
+        while not page.announcement().exists():
+            time.sleep(.02)
+        seen = ask(do='look')
+        answers.append(ask(do='start', over='overnumber1', text='CQ', stops=0, clock=seen['clock']))
+        answers.append(ask(do='leave'))
+    thread = threading.Thread(target=operator, daemon=True)
+    thread.start()
+    code, order = whole(lambda session: pytest.fail('the terminal was opened'), '--page')
+    thread.join(5)
+    assert code == 0 and answers == [{}, {}]
+    assert order.index('key up') < order.index('key down') < order.index('hand back')
+    assert not page.announcement().exists()
 
 
 @pytest.mark.parametrize('keyed', [False, True])

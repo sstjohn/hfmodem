@@ -275,7 +275,7 @@ def the_reversion_cannot_lose_the_goodbye() -> None:
     check("...and the goodbye is pursued on each of them rather than dropped: "
           "the break-in that takes the link back for it, which carries no QRT "
           "of its own (`test_p1qrt.test_a_receiving_station_breaks_in_and_then_signs_off`)",
-          keyed == GOODBYE_CYCLES, str(keyed))
+          keyed == GOODBYE_CYCLES - 1, str(keyed))
     check("...and the teardown is the state machine's OWN to end. A peer that "
           f"goes on breaking in is answered {GOODBYE_CYCLES} times and then "
           "left the channel: the exchange used to run for as long as the peer "

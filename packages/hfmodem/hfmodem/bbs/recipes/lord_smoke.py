@@ -121,7 +121,7 @@ class Realm:
         if self.adapter is not None and self.adapter.alive:
             raise InstallError('previous LORD writer still alive')
         self.player_id = player_id
-        context = LordContext(player_id,'local',60,time.monotonic()+900,False,Presentation(),True)
+        context = LordContext(player_id,'local',time.monotonic()+900,False,Presentation(),True)
         self.adapter = LordAdapter(self.installation,self.world,context,node=self.node)
         if deadline is not None:
             prepare = self.adapter._prepare
@@ -146,7 +146,7 @@ class Realm:
                 text = self.send('K')
             elif '(C)ontinue' in text:
                 text = self.send('C')
-            elif 'The Town Square' in text and self.mode=='key':
+            elif 'The Town Square' in text:
                 return text
             else:
                 raise InstallError('unexpected LORD entry request: '+repr(text[-500:])+'; mode='+str(self.mode)+'; '+self.adapter.diagnostics)

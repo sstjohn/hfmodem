@@ -3,6 +3,7 @@
 """Capture ownership proofs use only replay audio and injected consumers."""
 import json
 import threading
+from types import SimpleNamespace
 import wave
 
 import numpy as np
@@ -52,6 +53,24 @@ class Monitor:
 
     def close(self):
         self.closed = True
+
+
+def test_a_meter_that_fails_is_dropped_and_the_recording_goes_on():
+    pushed, reports = [], []
+
+    class Meter:
+        bursts = SimpleNamespace(put=lambda kind, **fields: reports.append((kind, fields)))
+
+        def push(self, at, samples, keyed):
+            pushed.append(at)
+            raise ValueError('bad block')
+    audio, recorder = ReplayAudio(np.ones(16), blocksize=4), Recorder()
+    capture = ChatCapture(audio, recorder, meter=Meter())
+    audio.pump(4)
+    assert capture.flush_through(16) == 16
+    capture.close()
+    assert pushed == [0] and reports == [('failed', {'error': 'ValueError: bad block'})]
+    assert len(recorder.samples) == 16 and not recorder.facts['chat_capture_incomplete']
 
 
 def test_recording_keeps_keyed_audio_monitor_masks_and_callback_copies():
@@ -198,8 +217,9 @@ def test_active_disk_drain_counts_against_queue_bound_and_close_can_retry():
         future = capture.drain()
         assert started.wait(20)
         assert capture.drain() is future
-        with pytest.raises(RuntimeError, match='flush still pending'):
+        with pytest.raises(RuntimeError, match='retirement still pending'):
             capture.close(timeout=0)
+        assert capture.saving
         assert not recorder.closed
         assert not future.done()
         assert capture._detached
@@ -210,6 +230,39 @@ def test_active_disk_drain_counts_against_queue_bound_and_close_can_retry():
         capture.close()
     assert recorder.closed
     assert all(not worker.is_alive() for worker in capture._worker._threads)
+
+
+def test_a_disk_stalled_at_close_still_gets_every_sample_and_a_true_sidecar(tmp_path, monkeypatch):
+    from hfmodem.core import wav
+    started, release = threading.Event(), threading.Event()
+    recorder = wav.CaptureRecorder(tmp_path / 'receive.wav', rate=CARD_RATE_HZ)
+    monkeypatch.setattr(wav, 'store', lambda path, **_: {'wav': path.name})
+    write = recorder._wav.write_converted
+
+    def stalled(*args):
+        started.set()
+        assert release.wait(20)
+        return write(*args)
+    monkeypatch.setattr(recorder._wav, 'write_converted', stalled)
+    capture = ChatCapture(ReplayAudio(np.zeros(1)), recorder)
+    try:
+        capture.push(Block(0, 0, np.full(4800, .25, np.float32)))
+        capture.drain()
+        assert started.wait(20)
+        capture.push(Block(0, 4800, np.full(9600, .5, np.float32)))
+        with pytest.raises(RuntimeError, match='still pending'):
+            capture.close(timeout=.05)
+    finally:
+        release.set()
+    # Nobody has to ask again: the worker finishes on its own.
+    for worker in capture._worker._threads:
+        worker.join(20)
+        assert not worker.is_alive()
+    side = json.loads((tmp_path / 'receive.json').read_text())
+    assert side['samples'] == 14400 and not side['chat_capture_incomplete']
+    np.testing.assert_allclose(wav.read(tmp_path / 'receive.wav'), [.25] * 4800 + [.5] * 9600, atol=1e-4)
+    capture.close()
+    assert not capture.saving
 
 
 def test_finalizer_timeout_retains_worker_and_retries():

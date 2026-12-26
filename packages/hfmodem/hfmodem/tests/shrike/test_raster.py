@@ -32,6 +32,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from hfmodem.tests.evidence import own_code
 from hfmodem.tests.shrike import archive
 
 # The tool under test lives in the working record, which never crosses the
@@ -39,7 +40,7 @@ from hfmodem.tests.shrike import archive
 # distribution it aborted collection of the WHOLE suite rather than skipping one
 # file. The module still has to import cleanly either way: `test_static.py` walks
 # every test module here and imports it.
-_ANALYSIS = archive.ARCHIVE / "analysis"
+_ANALYSIS = own_code(archive.ARCHIVE / "analysis")
 sys.path.insert(0, str(_ANALYSIS))
 try:
     import raster  # noqa: E402

@@ -35,7 +35,7 @@ def test_notice_from_kiss_is_addressed_persistent_and_never_transmits(tmp_path):
     assert not restarted.mailbox.entries()
     restarted.do('/vmail dismiss N0BBS')
     restarted.do('/vmail pending')
-    assert restarted.said[-1] == 'No parked-mail notices saved for this callsign'
+    assert restarted.said[-1] == 'no mail notices'
 
 
 @pytest.mark.parametrize('args', [
@@ -76,7 +76,7 @@ def test_notification_to_qsy_to_captured_forwarded_mail_and_read(tmp_path):
     assert d.texts.count('5 <SMR>') == 1
     d.do('/vmail 1')
     assert 'relayed by N0BBS' in d.said
-    assert 'composed: 2026-01-04 23:02:35 UTC (sender-declared)' in d.said
+    assert 'composed: 2026-01-04 23:02:35 UTC' in d.said
     d.do('/vmail pending')
     assert any('1 received since notice' in line for line in d.said)
     assert len(d.session.mail_collection._load()) == 1
@@ -231,7 +231,7 @@ def test_slot_notice_uses_saved_channel_and_heard_bandwidth():
     d.hear('CQFRAME N0BBS-12 2300')
     notice(d, dial=14106500)
     d.do('/vmail collect N0BBS')
-    assert d.flow.dial == 14106500 and 'BW2300' in d.sent
+    assert d.flow.dial == 14106500 and 'BW2300MAX2750' in d.sent
     assert d.texts == ['15 de W9SSJ <R-05>']
     assert d.host.client.connected and not d.kinds('error')
 
@@ -242,7 +242,7 @@ def test_collection_without_notice_warns_and_uses_current_dial():
     d.session.command('/vmail collect N0BBS')
     d.drive(until=lambda: d.host.client.connected)
     assert d.flow.dial == 14105750
-    assert 'no saved notice from N0BBS; asking anyway' in d.said
+    assert 'no saved notice from N0BBS; asking' in d.said
     assert 'CONNECT W9SSJ N0BBS' in d.sent
     assert not d.mailbox.entries()
 
@@ -252,7 +252,7 @@ def test_shared_mailbox_notices_are_scoped_to_local_callsign(tmp_path):
     notice(d)
     d.host.client.mycall = 'N0TEST'
     d.do('/vmail pending')
-    assert d.said[-1] == 'No parked-mail notices saved for this callsign'
+    assert d.said[-1] == 'no mail notices'
     d.do('/vmail dismiss N0BBS')
     assert len(d.session.mail_collection._load()) == 1
 
@@ -317,7 +317,7 @@ def test_collect_on_current_link_waits_without_reopening_or_reconnecting(saved):
     assert (d.sent, d.texts) == before
     assert d.host.client.connected and not d.kinds('error')
     if not saved:
-        assert 'no saved notice from N0TEST; asking anyway' in d.said
+        assert 'no saved notice from N0TEST; asking' in d.said
 
 
 @pytest.mark.parametrize('failure', [OSError('notice file unavailable'), ValueError('bad notices')])
@@ -330,7 +330,7 @@ def test_linked_collect_defaults_to_peer_when_notices_are_unreadable(monkeypatch
 
     monkeypatch.setattr(d.session.mail_collection, '_load', unavailable)
     d.session.command('/vmail collect')
-    assert any('Collecting mail from N0TEST on the current link' in line for line in d.said)
+    assert any('Collecting mail from N0TEST on this link' in line for line in d.said)
     assert any('Warning:' in line and 'notices are unavailable' in line for line in d.said)
     assert (d.sent, d.texts) == before and not d.kinds('error')
 
@@ -339,7 +339,7 @@ def test_collect_without_a_call_asks_the_linked_station_else_the_latest_notice()
     d = answered()
     before = d.sent[:], d.texts[:]
     d.session.command('/vmail collect')
-    assert 'no saved notice from N0TEST; asking anyway' in d.said
+    assert 'no saved notice from N0TEST; asking' in d.said
     assert (d.sent, d.texts) == before and not d.kinds('error')
     idle = Desk()
     idle.session.command('/vmail collect')
@@ -414,7 +414,7 @@ def test_collection_with_unavailable_notice_store_warns_and_calls(tmp_path, monk
         monkeypatch.setattr(d.session.mail_collection, '_load', fail)
     d.session.command('/vmail collect N0BBS')
     assert 'CONNECT W9SSJ N0BBS' in d.sent
-    assert 'no saved notice from N0BBS; asking anyway' in d.said
+    assert 'no saved notice from N0BBS; asking' in d.said
     assert any('Warning:' in line and 'notices are unavailable' in line for line in d.said)
     assert path.read_text(encoding='utf-8') == '{bad'
 

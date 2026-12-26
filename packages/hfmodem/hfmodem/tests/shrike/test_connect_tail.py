@@ -4,6 +4,7 @@
 """The last connect gets a decoded receive interval before identification."""
 import json
 import os
+import re
 from pathlib import Path
 
 import numpy as np
@@ -19,7 +20,7 @@ LATE_CS1 = Path(__file__).with_name('fixtures') / 'ws8eoc-0913-late-cs1.wav'
 
 
 def session(tmp_path, monkeypatch, *, replies=0, retries=20, cycles=2,
-            interrupt_tail=None, reply_delay=0, reply_audio=None, cwid_optional=False):
+            interrupt_tail=None, turnaround=.095, reply_delay=0, reply_audio=None, cwid_optional=False):
     clock, rig, keys = Clock(), _Rig(), []
     # Class B / stock reference facts (12-12) §7 and standing rule (27e2193dd), N5TW
     # 12-16 21:17Z: a connected P1 link now ends only at the stock MAXErr of
@@ -52,7 +53,10 @@ def session(tmp_path, monkeypatch, *, replies=0, retries=20, cycles=2,
                         pactor1.CS_SPEED, invert=k % 2)).astype(np.float32)
                     if reply_audio is not None:
                         cs = reply_audio
-                    at = tx.tx_end + round((.095 + (k + reply_delay) * 1.25) * onair.FS)
+                    at = tx.tx_end + round((turnaround + (k + reply_delay) * 1.25) * onair.FS)
+                    # Once linked, our PTT cuts what runs past 250 ms.
+                    if k + reply_delay > 3:
+                        cs = cs[:round((.250 - turnaround) * onair.FS)]
                     clock.audio[at:at + len(cs)] = cs
 
     monkeypatch.setattr(onair.RadioTx, '_tx', transmit)
@@ -87,7 +91,10 @@ def test_unanswered_budget_waits_two_full_cycles_without_more_calls(
     ids = [k for k in keys if k[0].startswith('ID ')]
     assert len(calls) == 3 and len(ids) == 1
     gap = (ids[0][1] - calls[-1][2]) / onair.FS
-    assert 2.5 <= gap < 5
+    cycle = 1.25
+    # Two receive-only cycles after the final call, then one listen before ID.
+    assert 2.5 + cycle <= gap < 5 + cycle
+    assert ids[0][1] - calls[-1][1] == 5 * round(cycle * onair.FS)
     assert keys == calls + ids
     assert 'FINAL CALL LISTEN' in capsys.readouterr().out
 
@@ -115,6 +122,44 @@ def test_late_peer_connects_and_gets_data_instead_of_cw(
     assert '** CONNECTED to' in out
     # The QRT follows the stock 70 undecoded cycles, not the end of the bench.
     assert '-> QRT' in out and 'the replay ran out of audio' not in out
+
+
+@pytest.mark.parametrize('turnaround', [.106, .135, .161])
+def test_a_long_path_answer_connects_with_data_on_the_call_raster(
+        tmp_path, monkeypatch, capsys, turnaround):
+    """KL7AA answered 135 ms after our data (12-16 23:14), AI4Y 161 (11-17)."""
+    keys = session(tmp_path, monkeypatch, replies=12, reply_delay=1, turnaround=turnaround)
+    first_data = next(k for k in keys if k[0].startswith('P1 pkt#1'))
+    slots, off = divmod(first_data[1] - keys[0][1], round(1.25 * onair.FS))
+    assert off == 0
+    out = capsys.readouterr().out
+    connected = int(re.search(r'cycle (\d+): state CONNECTED', out)[1])
+    assert slots == connected + 1
+    assert '** CONNECTED to' in out and 'GRID PLACED' not in out
+    # An answer that runs past our PTT is not read once we key every slot.
+    linked = [line for line in out.split('** CONNECTED to')[1].splitlines()
+              if 'HOLD RX' in line and ' cs ' in line]
+    assert bool(linked) == (turnaround <= .130)
+
+
+@pytest.mark.parametrize('turnaround', [.120, .126, .127, .128, .129, .130])
+def test_an_answer_at_the_edge_of_our_ptt_costs_no_slot(
+        tmp_path, monkeypatch, capsys, turnaround):
+    keys = session(tmp_path, monkeypatch, replies=12, reply_delay=1, turnaround=turnaround)
+    slots = [round((k[1] - keys[0][1]) / (1.25 * onair.FS))
+             for k in keys if k[0].startswith('P1 pkt')][:20]
+    assert slots == list(range(slots[0], slots[0] + 20))
+    assert 'QRM GUARD --' not in capsys.readouterr().out
+
+
+def test_the_final_listen_reads_at_our_ptt_where_the_search_finds_nothing(
+        tmp_path, monkeypatch, capsys):
+    """N7LOB 20 m 2026-12-16 answered at 130 ms: the search to 170 ms found no
+    word in the whole listen, and the read at 130 ms did."""
+    monkeypatch.setattr(onair.p1rx, 'acquire_control_signal', lambda *args, **kwargs: None)
+    keys = session(tmp_path, monkeypatch, replies=12, reply_delay=1, turnaround=.130)
+    assert any(k[0].startswith('P1 pkt#1') for k in keys)
+    assert '** CONNECTED to' in capsys.readouterr().out
 
 
 def test_one_unconfirmed_late_codeword_does_not_connect(tmp_path, monkeypatch, capsys):

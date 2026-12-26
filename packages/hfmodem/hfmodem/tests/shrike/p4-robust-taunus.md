@@ -9,10 +9,13 @@
 `c4e191d4888f0d15ebd2cfecdb5f6503c99a34b29c40fd8285c04eb58d0f47a7`, 11025 Hz mono,
 at 0.257 s, 1.507 s, 2.757 s and 4.007 s. The file is kept under the ignored
 the local-audio recording with the rest of that
-page's provenance. The three packets of a second station are in
-`fixtures/sigidwiki/p4-robust`.
+page's provenance.
 
-Reproduce as `sigidwiki-p4-robust.md` says. Every row is unchanged across four
+Reproduce: decode to mono float, take each burst with 0.12–0.23 s of lead, mix to
+complex baseband at 28800 Hz, lock chip phase and carrier on the SF-16 despread
+energy fraction over all 85 symbols, refine the carrier on the fourth-power tone
+of the despread symbols, then hard-decide the 84 differentials with the residual
+common rotation removed. Every row is unchanged across four
 analysis windows, and the locks land at 0.905–0.912 despread fraction.
 
 These are symbol decisions, not audio: they validate the datablock reading, the

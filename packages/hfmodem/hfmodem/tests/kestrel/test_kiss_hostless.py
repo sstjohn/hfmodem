@@ -26,6 +26,28 @@ class Clock:
         return self.now
 
 
+class BroadcastLink:
+    def __init__(self):
+        self.reserved, self.released = [], []
+        arbiter = SimpleNamespace(receive_boundary=(0, 0), disabled=set(),
+            claim_contact=lambda protocol, token, **kw: token or object(),
+            release_contact=self.release_contact)
+        self.station = SimpleNamespace(arbiter=arbiter, audio=SimpleNamespace(samples=0))
+
+    def release_contact(self, protocol, token, *, ardop_pending=False, peer_closed=None):
+        self.released.append((protocol, token, ardop_pending, peer_closed))
+
+    def emit(self, samples, bandwidth, *, on_ptt, responding, marks, authority, fence, about):
+        assert about['packet_kind'] == 'BROADCAST'
+        assert str(about['bandwidth_hz']) == bandwidth
+        self.reserved.append(bandwidth)
+        on_ptt(True)
+        for k in range(len(marks[0])):
+            marks[1](k)
+        on_ptt(False)
+        return True
+
+
 class Transport(VaraIO):
     def __init__(self):
         self.hs = None
@@ -477,19 +499,8 @@ def test_station_runtime_wires_server_queue_and_releases_retired_claimant(monkey
     from hfmodem.kestrel.host.station_runtime import StationVaraRuntime
     from hfmodem.kestrel.tx import broadcast
     monkeypatch.setattr(broadcast, 'synth_broadcast', lambda message: message)
-    reserved, released = [], []
-    arbiter = SimpleNamespace(receive_boundary=(0, 0),
-        claim_contact=lambda protocol, token, **kw: token or object(),
-        release_contact=lambda protocol, token: released.append(token))
-    station = SimpleNamespace(arbiter=arbiter, audio=SimpleNamespace(samples=0))
-    def emit(samples, bandwidth, *, on_ptt, responding, marks, authority, fence):
-        reserved.append(bandwidth)
-        on_ptt(True)
-        for k in range(len(marks[0])):
-            marks[1](k)
-        on_ptt(False)
-        return True
-    runtime = StationVaraRuntime(SimpleNamespace(station=station, emit=emit))
+    link = BroadcastLink()
+    runtime = StationVaraRuntime(link)
     clock = Clock()
     runtime.owner.clock = clock
     server = VaraServer(cmd_port=0, data_port=0, modem_factory=runtime.modem_factory)
@@ -499,14 +510,16 @@ def test_station_runtime_wires_server_queue_and_releases_retired_claimant(monkey
         old = runtime.owner.modem
         assert runtime.owner.kiss_tx_queue is server.kiss_tx_queue
         assert runtime.transport.admit_kiss(old) is None
+        token = runtime.transport.contact.token
         attached = runtime.modem_factory()
         attached.start(KissObserver(SimpleNamespace(_kiss=None)))
         runtime.owner.step(0)
-        assert released and runtime.transport._claimant is None
+        assert link.released == [('vara', token, False, None)]
+        assert runtime.transport._claimant is None
         attached.stop()
         clock.now = 2
         runtime.owner.step(0)
-        assert reserved == ['500'] and not server.kiss_tx_queue
+        assert link.reserved == ['500'] and not server.kiss_tx_queue
     finally:
         server.stop()
         runtime.stop()

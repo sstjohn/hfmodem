@@ -154,6 +154,25 @@ class PayloadLedger:
         self.wire_pending = 0
         self.sequence += 1
 
+    def withdraw(self, keep):
+        """Discard the originals behind the first `keep` wire units, which are
+        in an over the peer still has to answer."""
+        kept = deque()
+        while self.spans and keep > 0:
+            span = self.spans.popleft()
+            if keep < span.remaining and not span.atomic:
+                rest = span.original[keep:]
+                self.spans.appendleft(_Span(len(rest), rest, False, start=span.start + keep))
+                span.original, span.remaining = span.original[:keep], keep
+            keep -= span.remaining
+            kept.append(span)
+        for span in self.spans:
+            self._record(self._discarded, span.start, span.start + len(span.original))
+            self.discarded += len(span.original)
+        self.spans = kept
+        self.wire_pending = sum(span.remaining for span in kept)
+        self.sequence += 1
+
     def retire(self):
         original = self.unconfirmed
         if original:

@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from scipy.io import wavfile
 from hfmodem.tests.evidence import CORPUS, require_input
-from hfmodem.contact.slots import Mixer
+from hfmodem.tests.slot_audio import slot_audio
 from hfmodem.kestrel.vara import vara_arq as A, vara_frames as F, vara_mfsk as M
 from .test_responder_control_stream import station, feed
 from .test_idle_poll import clock as clock
@@ -38,7 +38,7 @@ def recorded():
     p=require_input(CORPUS/prov['corpus_path'])
     assert hashlib.sha256(p.read_bytes()).hexdigest()==prov['sha256']
     fs,x=wavfile.read(p);assert fs==48000
-    return prov['caller'],Mixer(1500)(x.astype(float)/32768)
+    return prov['caller'],slot_audio(x.astype(float)/32768)
 
 
 @pytest.mark.parametrize('block',[960,4096,24000])

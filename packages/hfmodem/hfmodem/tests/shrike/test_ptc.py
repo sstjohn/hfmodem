@@ -834,8 +834,8 @@ def main() -> int:
 
     for seq in (1, 2, 3):
         accepted(seq)
-    check("an acknowledgement per packet accepted alternates",
-          len(set(w.sent)) == 2 and w.sent[0] != w.sent[1] != w.sent[2],
+    check("acknowledgements alternate, and CS4 on the third asks for 200 baud",
+          w.sent == [pactor1.CS_ACK_B, pactor1.CS_ACK_A, pactor1.CS_SPEED],
           f"sent {w.sent}")
     w.sent.clear()
     # ...and a second acknowledgement of the SAME packet is the first one again.
@@ -849,8 +849,8 @@ def main() -> int:
     w.sent.clear()
     h1.send_cs(CS_NAK)
     h1.send_cs(CS_NAK)
-    check("a repeat request re-sends the SAME codeword",
-          w.sent[0] == w.sent[1], f"sent {w.sent}")
+    check("an unread cycle repeats the CS4 once, then takes the request back",
+          w.sent == [pactor1.CS_SPEED, pactor1.CS_ACK_B], f"sent {w.sent}")
     w.sent.clear()
     h1.send_cs(CS_BREAKIN)
     check("changeover has its own codeword (CS3)",

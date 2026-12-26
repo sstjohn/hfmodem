@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from scipy.io import wavfile
-from hfmodem.contact.slots import Mixer
+from hfmodem.tests.slot_audio import slot_audio
 from hfmodem.contact.vchat import frame_message
 from hfmodem.tests.evidence import CORPUS,require_input
 from hfmodem.kestrel.vara import vara_arq as A,vara_frames as F,vara_mfsk as M
@@ -27,7 +27,7 @@ def native():
     meta=json.loads(p.read_text());path=require_input(CORPUS/meta['corpus_path'])
     assert hashlib.sha256(path.read_bytes()).hexdigest()==meta['sha256']
     fs,x=wavfile.read(path);assert fs==M.FS
-    return Mixer(1500)(x.astype(float)/32768)
+    return slot_audio(x.astype(float)/32768)
 
 def reply(frame=5,call='W9SSJ',seed=60):
     kind=F.BurstKind('test-query-answer',(74,),31,seed,1+62*frame,1)
@@ -99,7 +99,7 @@ def test_recorded_peer_positive_and_missing_data_answer(frame):
     hs.send(original);assert hs._query_answerer_over()
     meta=json.loads((Path(__file__).parent/'fixtures/ve6scl-query-1024/provenance.json').read_text())['peer'][str(frame)]
     path=require_input(CORPUS/meta['corpus_path']);assert hashlib.sha256(path.read_bytes()).hexdigest()==meta['sha256']
-    fs,x=wavfile.read(path);assert fs==M.FS;feed(hs,Mixer(1500)(x.astype(float)))
+    fs,x=wavfile.read(path);assert fs==M.FS;feed(hs,slot_audio(x.astype(float)))
     assert hs.payload_ledger.confirmed==(90 if frame==8 else 0),io.msgs
     assert hs.payload_ledger.pending==len(original)-hs.payload_ledger.confirmed
     if frame==8:assert hs._tx_pending[2]==A._phy.level_key('500',9)

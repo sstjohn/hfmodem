@@ -203,3 +203,28 @@ def test_late_field_refused_by_cs5_is_placed_by_its_lower_recut():
     a.on_rx_packet(1, b'EEEEEF', 2, True, protocol=P3)
     assert bytes(io.delivered) == b'AAAAABBBBBCCCCCDDDDDEEEEEF'
     assert a._rx_ahead == 0
+
+
+def test_late_opening_refused_by_cs1_is_placed_by_its_lower_recut():
+    a, io = linked(repeat_gear=0)
+    a.on_rx_packet(1, b'AAA', 0, True, breakin=True, protocol=P3)
+    io._p3_answering_changeover = True
+    io.pending = arq.CS_SPEED_UP
+    io.emit()
+    io._p3_answering_changeover = False
+    for phase, word in ((1., arq.CS_SPEED_UP), (2., arq.CS_ACK)):     # both SL3 copies unread
+        token = a.begin_receive_opportunity()
+        a._receive_opportunity.packet_phase = phase
+        assert a._p3_error_reply(count=True) == word
+        io.pending = word
+        io.emit()
+        a.finish_receive_opportunity(token)
+    token = a.begin_receive_opportunity()
+    a._receive_opportunity.packet_phase = 3.
+    a.on_rx_packet(3, b'BBBBBCCCCC', 1, True, protocol=P3, packet_phase=2.)
+    assert io.pending is None
+    a.on_rx_packet(2, b'BBBBB', 1, True, protocol=P3, packet_phase=3.)
+    a.finish_receive_opportunity(token)
+    a.on_rx_packet(2, b'CCCCCD', 2, True, protocol=P3)
+    assert bytes(io.delivered) == b'AAABBBBBCCCCCD'
+    assert a._rx_ahead == 0

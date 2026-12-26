@@ -323,7 +323,7 @@ def test_ineligible_wait_keeps_acknowledging(guard):
     elif guard == 'proposals':
         session._in_props.append(object())
     elif guard == 'body':
-        session._rxq.append(object())
+        session._rxq.append(SimpleNamespace(mid='AAAAAAAAAAAA', csize=100))
     elif guard == 'after_ff':
         session._waiting_after_ff = True
     elif guard == 'unacked':

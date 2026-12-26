@@ -376,6 +376,9 @@ def _live(hs, io, x, poll=960):
 
 def test_k5fit_crc_clean_overs_are_delivered_and_answered_on_time():
     hs, io = _station('K5FIT')
+    # The clip begins mid-delivery. The second clean over draws 683.
+    hs._start_compression('OFF')
+    hs._rx_window.alt = 1
     keyed = _live(hs, io, clip('k5fit-0530-over-unread-over-idle'))
     end = int((84.46 - 79.6) * FS)
     assert keyed and 0 <= keyed[0] - end <= FS // 2, keyed

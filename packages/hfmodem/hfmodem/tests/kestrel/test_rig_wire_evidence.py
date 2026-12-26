@@ -9,7 +9,7 @@ bridge = corpora.harness("rig_client")
 
 
 def test_a_clean_unkey_writes_no_forensics(monkeypatch):
-    monkeypatch.setattr(bridge, "LineKeyer", FakeLineKeyer)
+    monkeypatch.setattr("hfmodem.core.ptt.LineKeyer", FakeLineKeyer)
 
     def no_cat(*args, **kwargs):
         raise AssertionError("line PTT reached CAT")

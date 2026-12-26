@@ -27,10 +27,21 @@ from typing import Callable
 
 from ..ax25 import kiss
 from .beacon_hop import LEAST_INTERVAL_MINUTES, BeaconHop, band_number
-from . import chat_help, mail_storage
+from . import chat_help, games, longpath, mail_storage
+from .chat_channels import MODES, widths
+from .game_desk import GameDesk
+from .peer import BANNER, DIALECTS, PROMPT, Peer, counted, readable
+from .report_talk import ReportTalk
 from .chat_heard import Observation, MonitorHeard, form_of, listening_dial, mark, validate as validate_heard
+from .quiet_session import refuses
+from ..core import quiet
+from ..core.locator import GRID, grid_miles
 from ..core.beacon_services import SERVICE_BITS, SERVICE_LETTERS, services, status_letter
 from ..core.config import clamp_power
+from ..core.occupied import occupied_hz
+from ..core.regulatory import Emission, NotPermitted
+from ..core.contact_end import REPORT_HINT
+from ..core.session_transcript import Said
 
 
 @dataclass(frozen=True)
@@ -65,7 +76,9 @@ TAGS['LHR'] = Tag('<LHR>', True)
 TAGS['BLR'] = Tag('<BLR>', True)
 TAGS['VRPJ'] = Tag('<VRPJ>', True)
 #: Value tags read and shown, never sent: a PACTOR level request and a cluster broadcast.
-READ_VALUE_TAGS = ('SP', 'CB')
+#: The last three are the games' invitation, move and resume (`games`).
+READ_VALUE_TAGS = ('SP', 'CB', 'P', 'PM', 'PU')
+TAGS.update({name: Tag(f'<{name}>') for name in ('PR', 'PJ', 'PA', 'PE')})
 
 
 @dataclass(frozen=True)
@@ -131,7 +144,7 @@ def emit_tag(name: str, value: str | int | None = None) -> str:
     if name in VALUE_TAGS and value is not None:
         value = str(value)
         if not value or any(c in value for c in '<>\r\n'):
-            raise ValueError('No evidenced escaping for tag values')
+            raise ValueError('a tag value cannot contain < or >')
         if name == 'Q' and not re.fullmatch(r'-?[0-9]+', value):
             raise ValueError('Q requires a decimal offset in tens of Hz')
         if name == 'QF' and (not re.fullmatch(r'[0-9]+', value) or int(value) <= 0):
@@ -188,8 +201,14 @@ def profile_text(profile):
 #: A profile record opens with a valued tag, as <NAME:...> or <GPS:...>.
 PROFILE_RECORD = re.compile(r'<[A-Z]+:')
 
+#: How long text without a line end waits for the rest of its line; a VARA frame is about 5 s.
+PROMPT_QUIET_S = 6
+#: How long a count may wait for the rest of the chat record it seems to open.
+RECORD_QUIET_S = 20
+
 #: Where a delivery can start a new framed message after rejected bytes.
 FRAME_START = re.compile(rb'[0-9]{1,9} ')
+COUNT_PREFIX = re.compile(rb'[0-9]+(?: |$)')
 
 
 class MessageParser:
@@ -202,11 +221,13 @@ class MessageParser:
         decoder = codecs.getincrementaldecoder('utf-8')('strict')
         return utf16_units(decoder.decode(bytes(self.pending[start:]), final=False))
 
-    def feed(self, chunk: bytes, *, final=False) -> list[bytes]:
+    def feed(self, chunk: bytes, *, final=False, allow_text=False) -> list[bytes]:
         """Whole messages; a feed that raises consumes nothing."""
         self.pending.extend(chunk)
         result, at = [], 0
         while at < len(self.pending):
+            if allow_text and result and not COUNT_PREFIX.match(self.pending, at):
+                break
             space = self.pending.find(b' ', at)
             header = self.pending[at:] if space < 0 else self.pending[at:space]
             if not header.isdigit() or len(header) > 9:
@@ -251,19 +272,14 @@ CQ_FRAMES = 2
 CQ_PERIOD_S = 10.0
 #: Default session ID interval and spacing of retries after a failed CW ID.
 ID_INTERVAL_S = 600.0
-#: An ID the station refused to key is tried again this often on the dial it is owed on,
-#: for ID_STAY_S, and then from the calling frequency every ID_REFUSED_S.
+CLOSING_ID_S = 30.
+#: Retry a refused ID on its transmit dial, less often after ID_STAY_S.
 ID_RETRY_S, ID_STAY_S, ID_REFUSED_S = 1.0, 5.0, 10.0
-#: How far ahead of the interval the in-link ID is queued: it goes out in our turn,
-#: behind text still queued, and must still be on the air inside the interval.
-#: A short interval leads by half of itself, so its own text cannot fall due at once.
-ID_TEXT_LEAD_S = 120.0
 # The CW ID holds the modem lock, so a frame still in the host queue cannot key
 # over it; this only lets a frame about to key go first, as long as any keyed frame.
 KISS_SUBMISSION_TIMEOUT_S = 20.0
-#: The three VARA HF chat widths, carried as CQ codes 1/2/3. The
-#: VARA chat keeps the calling frequency and its slots at 500, so 500 is the default.
-BANDWIDTHS = (500, 2300, 2750)
+#: VARA HF widths in CQ code order.
+BANDWIDTHS = widths('vara')
 DEFAULT_BW = 500
 #: How long a farewell may go without progress before the close is forced. A
 #: farewell written behind an empty hand-back takes four bursts to its ACK at
@@ -302,6 +318,8 @@ CLEAR_S = 5
 #: request keyed before the deadline is heard out that long; a key that never drops
 #: still ends the attempt CONNECT_GRACE_S past the deadline.
 CONNECT_REPLY_S = 8
+#: A caller this station does not answer repeats its request for a minute or so.
+TOO_WIDE_S = 60
 #: The in-process station modem's command-port line before the DISCONNECTED of a link
 #: it aborted on an audio capture fault (kestrel/host/station_runtime.py).
 CAPTURE_FAULT = 'VARA link ended by a capture fault ('
@@ -309,6 +327,8 @@ CAPTURE_FAULT = 'VARA link ended by a capture fault ('
 #: (or CW ID) it started before the abort; the readback drops when that key ends.
 #: Longer than any single key the runtime starts; a line still HIGH after it is stuck.
 UNKEY_SETTLE_S = 5.0
+#: And past the end that the rig gives the transmission on the air.
+UNKEY_MARGIN_S = 1.0
 #: The countdown between accepting a QSY and moving, so the acceptance reaches
 #: the inviter before either side leaves (vendor, PACTOR forum 2026-07-13).
 QSY_COUNTDOWN_S = 10
@@ -319,6 +339,10 @@ RETUNE_WAIT_S = 10     # a linked retune waits this long for a gap between keyin
 #: How long a caller that follows QSY waits on the calling dial for an
 #: invitation before it opens there instead.
 QSY_INVITE_S = 20
+QSY_READINESS = 'waiting for peer auto-QSY readiness (<AWQ> or <Q>)'
+QSY_DRAINING = 'waiting for local delivery'
+QSY_INVITED = 'waiting for a peer QSY invitation'
+QSY_INVITING = 'waiting for invitation delivery'
 #: How long a record may be arriving before its progress shows, and how often it updates.
 RECEIVING_S = 5
 #: How many slots either side of the calling dial a follower goes; past that, <QJO>.
@@ -336,10 +360,16 @@ BEACON_KISS = 2
 BEACON_CHARS = 20
 #: An AWAY link on the calling frequency is limited to 5 min.
 AWAY_LINK_S = 5 * 60
+#: What ends a message typed to a BBS.
+MESSAGE_END = '/ex'
 #: Seconds before the calling-frequency limit at which the operator is warned.
 CALLING_WARNINGS_S = (60, 30)
 #: What /follow replays of a channel's QSO when it starts.
 REPLAY_S = 120
+#: How soon after a link its lines may come again on the next, and what it did not deliver still goes out.
+AGAIN_S = 5 * 60
+#: A report of the bytes the modem holds counts what was added this long before it, or stands this long.
+REPORT_S = 2
 REPLAY_LINES = 200
 #: The VMail cap: 500 characters; peers before V8.0.6 stop at 350 at 500 Hz.
 VMAIL_MAX = 500
@@ -484,10 +514,48 @@ class Occupied(Unsupported):
     """The channel was busy before the frame keyed; nothing went out."""
 
 
+def vara_answer_limit(cfg, dial):
+    """A refusal at every width gives no width limit."""
+    if dial is not None and (profile := getattr(cfg, 'profile', None)) is not None:
+        for width in reversed(BANDWIDTHS):
+            try:
+                profile.check(Emission(dial, *occupied_hz('vara', str(width)), technique='vara',
+                                       power_w=cfg.declared_power_w), control=cfg.control, responding=True)
+            except NotPermitted:
+                continue
+            return width
+    return max(BANDWIDTHS)
+
+
+def vara_width(request, call, limit, warn):
+    """Set the host widths and return the width it will call at."""
+    try:
+        separate = request(f'BW{call}MAX{limit}') != 'WRONG'
+    except Unsupported:
+        separate = False
+    if separate:
+        if limit < max(BANDWIDTHS):
+            warn(f'VARA answers up to {limit} Hz here under the band rules. Calls stay at {call} Hz.')
+        return call
+    width = min(call, limit)
+    if request(f'BW{width}') == 'WRONG':
+        raise Unsupported(f'VARA rejected BW{width}')
+    if limit < max(BANDWIDTHS):
+        warn(f'VARA calls and answers at {width} Hz here under the band rules.')
+    return width
+
+
 class Client:
     """Single-owner command/data pump. Sockets and readiness are injectable."""
+    #: A counted opening can cross our plain greeting.
+    greeted = False
+    answer_max = max(BANDWIDTHS)
     #: Whether the host sends `SN` lines; the opening report waits for one only then.
     reports_snr = True
+    #: How long a call is given before it counts as unanswered.
+    connect_timeout_s = 90
+    #: When the call being placed ends unanswered, on `clock`.
+    call_until = None
 
     def __init__(self, command, data, kiss_socket=None, *, clock=time.monotonic,
                  ready=None, event: Callable[[Event], None] = lambda event: None, kiss_connect=None,
@@ -530,6 +598,8 @@ class Client:
         self.busy = None
         self.busy_events = 0
         self.busy_observed_at = None
+        #: When the linked station was last heard, on our clock.
+        self.heard_at = None
         self.calling = False
         self.listening = False
         self.ptt = False
@@ -538,7 +608,32 @@ class Client:
         self._resyncing = False
         self.raw_transfer = None
         self.peer_grammar = self.peer_counted = self.terminal_seen = False
+        #: The linked station as `peer.Peer`, or None where every link is taken for a chat program.
+        self.peer = None
+        self.introduce = lambda call: None
+        #: Who a station taken for a chat program is instead, once what it sends shows none.
+        self.fallback = None
+        #: Records in a row that fill their count and show nothing more.
+        self._counts = 0
+        #: (the operator's own line or None, its bytes) the modem has not reported delivered,
+        #: the lines the last link ended without, and those of them worth sending on the next.
+        self._outbox = []
+        #: The modem's last report of the bytes it holds and when; when we last added some; and how many
+        #: of the first line's have gone.
+        self._report, self._added_at, self._gone = (0, 0.0), 0.0, 0
+        self.undelivered, self.resend = [], []
+        #: Whether the station that `resend` was for reads its text bare, without counts.
+        self.resend_bare = False
+        #: Whether the last link ended by a goodbye that ran its course.
+        self.close_answered = False
+        #: When the linked station last sent text or took some of ours.
+        self.active_at = self.delivered_at = 0.0
         self._terminal_pending = bytearray()
+        self._heard_at = 0.0
+        #: `_terminal_pending` is the start of a line of text, not of a possible record.
+        self._mid_line = False
+        #: A typed line's CR ended the last delivery; an LF opening the next belongs to it.
+        self._line_cut = False
         self.decoded_sequence = 0
         self.snr = None
         self.bitrate = None
@@ -547,7 +642,10 @@ class Client:
         self.received = 0
         self._discard_sequence = 0
         self.version = None
-        self.bandwidth = None
+        self.bandwidth = self.link_width = None
+        self.requested_bandwidth = None  # Kept across a dial with a narrower single-width setting.
+        self._width_deferred = False
+        self._station_config, self._warn = None, print
         self.data_writer = None
         self._wire_sends = SimpleQueue()
         self._writes = {}
@@ -637,6 +735,8 @@ class Client:
         self.close()
 
     def _text(self, chunk=b'', *, final=False):
+        if chunk:
+            self.active_at = self.clock()
         if (self.chat_link is not None and
                 len(self._held_text) + len(self._messages.pending) + len(chunk) > self.wire_profile.max_receive_bytes):
             self.chat_link.connected_loss('receive assembly exceeds wire profile limit')
@@ -649,11 +749,20 @@ class Client:
                 self._held_text.extend(chunk)
                 return
         generation = self.link_generation
+        if self.unmarked and self.peer.dialect == 'packet':
+            self._typed_lines(chunk, generation)
+            return
+        if self.unmarked or self.connected and self.fallback is not None:
+            self._unmarked_text(chunk, final=final)
+            return
         pending = bytes(self._messages.pending) + chunk
-        terminal = (self.connected and not self.peer_counted
-                    and (not self._resyncing or self.terminal_seen)
-                    and (bool(self._terminal_pending) or pending
-                         and not re.match(rb'[0-9]+(?: |$)', pending)))
+        greeted = self.connected and self.greeted
+        if self.peer_counted:
+            may_type = greeted and not self._messages.pending and not self._resyncing
+        else:
+            may_type = not self._resyncing or self.terminal_seen
+        terminal = (self.connected and may_type
+                    and (bool(self._terminal_pending) or pending and not COUNT_PREFIX.match(pending)))
         if terminal and self._messages.pending:
             chunk = pending
             self._messages.pending.clear()
@@ -663,8 +772,12 @@ class Client:
                 return
             self._resyncing = False
         try:
-            messages = (self._terminal_records(chunk, final=final) if terminal else
-                        self._messages.feed(chunk, final=final))
+            if terminal:
+                messages = self._terminal_records(chunk, final=final)
+            elif greeted and isinstance(self._messages, MessageParser):
+                messages = self._messages.feed(chunk, final=final, allow_text=True)
+            else:
+                messages = self._messages.feed(chunk, final=final)
         except ValueError as error:
             # Nothing in a feed that broke is trusted: a length that framed a
             # message ahead of the break may be what caused it. A lost modem
@@ -682,7 +795,7 @@ class Client:
         for content in messages:
             if generation != self.link_generation:
                 break
-            if self.wire_profile.name == 'pchat' and b'<SM>' in content:
+            if not isinstance(self._messages, MessageParser) and b'<SM>' in content:
                 self._event(Event('rx_record', repr(content), generation=generation))
                 try:
                     content.decode('utf-8')
@@ -690,6 +803,8 @@ class Client:
                     self._reject('Invalid UTF-8 VMail', content, generation)
                     continue
             text = content.decode('utf-8', errors='replace')
+            if greeted and terminal:
+                self.peer_counted = self.peer_grammar = False
             # WHY: a complete counted record or a parsed chat tag proves grammar
             # support on this link; ordinary terminal text supplies no such evidence.
             self.peer_counted |= not terminal
@@ -706,6 +821,14 @@ class Client:
                 self._event(Event('tag' if part.tag else 'text', part.raw,
                                  sequence, generation,
                                  diagnostic='<SM>' in text))
+        # One read can also hold the line after the last complete record.
+        tail = self._messages.pending
+        if (greeted and not terminal and messages and generation == self.link_generation
+                and tail and not COUNT_PREFIX.match(tail)
+                and not getattr(self._messages, 'terminator', b'').startswith(tail)):
+            line = bytes(tail)
+            tail.clear()
+            return self._text(line, final=final)
         # Keep the exact wire fragment in the log before publishing semantic
         # progress, so the latest observation still says the frame is receiving.
         if chunk and self._messages.pending:
@@ -719,6 +842,83 @@ class Client:
             self._event(Event('incomplete', bytes(self._messages.pending).decode('utf-8', errors='replace')))
             self._messages.pending.clear()
 
+    @property
+    def unmarked(self):
+        """Whether the linked station gets text alone: no counts and no tags."""
+        return self.connected and self.peer is not None and not self.peer.speaks.records
+
+    def _typed_lines(self, chunk, generation):
+        """Each line a packet caller has finished, an empty one included: it asks a board for the next page."""
+        if self._line_cut and chunk.startswith(b'\n'):
+            chunk = chunk[1:]
+        self._line_cut = chunk.endswith(b'\r')
+        *lines, tail = re.split(rb'\r\n|\r|\n', bytes(self._terminal_pending) + chunk)
+        self._terminal_pending[:] = tail[-4096:]
+        for line in lines:
+            if generation != self.link_generation:
+                break
+            text = ''.join(c for c in line.decode('utf-8', errors='replace').expandtabs() if c.isprintable())
+            self.decoded_sequence += 1
+            self.message_sequence += 1
+            self.messages.append((self.message_sequence, text))
+            self._event(Event('message', text, self.message_sequence, generation))
+
+    def _unmarked_text(self, chunk, *, final=False):
+        """Text from a station that has shown no chat program: whole lines and prompts as
+        they are, unless what it sends opens as a chat record."""
+        data = bytes(self._terminal_pending) + chunk
+        self._terminal_pending.clear()
+        if chunk:
+            self._heard_at = self.clock()
+        if not data:
+            return
+        if not self._mid_line:
+            known = self.peer or self.fallback
+            shown = counted(data, self.wire_profile.parser(), self.wire_profile.line_end.encode(),
+                            ours=known.probes or known.marked)
+            self._counts = self._counts + shown if shown else 0 if shown == 0 else self._counts
+            if shown and self._counts > 1:
+                if self.fallback is not None:
+                    self.fallback = None
+                else:
+                    self.peer.dialect = 'chat'
+                    self._event(Event('dialect', 'chat', generation=self.link_generation))
+                self._text(data.lstrip(b'\r\n '))
+                return
+            if shown is None and not final:
+                self._terminal_pending.extend(data)
+                return
+        if self.fallback is not None:
+            self.peer, self.fallback = self.fallback, None
+        peer = self.peer
+        *lines, tail = re.split(rb'\r\n|\r|\n', data)
+        prompt = PROMPT.fullmatch(readable(tail)[0]) is not None and tail.strip() != b''
+        if final or prompt or len(tail) > 4096 or tail.rstrip().endswith((b':', b'?')):
+            lines.append(tail)
+            tail = b''
+        self._terminal_pending.extend(tail)
+        self._mid_line = bool(tail)
+        self.terminal_seen = True
+        self.decoded_sequence += 1
+        for line in lines:
+            text, utf8 = readable(line)
+            if utf8:
+                peer.charset = 'utf-8'
+            shown = 'terminal' if prompt or BANNER.search(text) else 'plain'
+            if text and peer.dialect not in ('terminal', shown):
+                peer.dialect = shown
+                self._event(Event('dialect', shown, generation=self.link_generation))
+            if text:
+                self.message_sequence += 1
+                self.messages.append((self.message_sequence, text))
+                self._event(Event('message', text, self.message_sequence, self.link_generation))
+
+    def _quiet_text(self):
+        """Show a prompt or a count that nothing has followed."""
+        if self._terminal_pending and (self.unmarked or self.fallback is not None):
+            if self.clock() - self._heard_at >= (PROMPT_QUIET_S if self._mid_line else RECORD_QUIET_S):
+                self._unmarked_text(b'', final=True)
+
     def _terminal_records(self, chunk, *, final):
         pending = bytes(self._terminal_pending) + chunk
         self._terminal_pending.clear()
@@ -728,13 +928,15 @@ class Client:
             if error.reason == 'unexpected end of data' and not final:
                 self._terminal_pending.extend(pending)
                 return []
+            if self.greeted and self.peer_counted:
+                self._resyncing = True
             self._reject('Invalid terminal text', pending, self.link_generation)
             return []
         if text.startswith('<') and '>' not in text and len(pending) <= 4096 and not final:
             self._terminal_pending.extend(pending)
             return []
         if (len(pending) > 4096 or any(ord(c) < 32 and c not in '\r\n\t' for c in text)
-                or '<' in text and not any(p.tag for p in decode_application(text).parts)):
+                or '<' in text and re.search(r'<[^<>]+>', text) is None):
             self._resyncing = True
             self._reject('Invalid VARA chat message length', pending, self.link_generation)
             return []
@@ -743,7 +945,7 @@ class Client:
         records = re.split(r'\r\n|\r|\n', text)
         tail = records.pop()
         if tail:
-            if any(p.tag for p in decode_application(tail).parts):
+            if not (self.greeted and self.peer_counted) and any(p.tag for p in decode_application(tail).parts):
                 records.append(tail)
             else:
                 self._terminal_pending.extend(tail.encode('utf-8'))
@@ -756,7 +958,14 @@ class Client:
             'reason': reason, 'generation': generation, 'bytes': len(rejected),
             'hex': rejected[:4096].hex(), 'truncated': len(rejected) > 4096})))
 
-    def wait_message_steps(self, predicate, *, after, timeout=30):
+    def quiet_s(self, *, sent=False):
+        """Seconds since the link last carried a byte, or with `sent` one of ours; 0 while ours still wait."""
+        if self.buffer or self.data_writer is not None and self.data_writer.pending:
+            return 0
+        return self.clock() - max(self._added_at, self.delivered_at if sent else self.active_at)
+
+    def wait_message_steps(self, predicate, *, after, timeout=30, moving=False):
+        """With `moving` the time runs from the last byte the link carried, not from now."""
         end = self.clock() + timeout
         while True:
             for seq, text in self.messages:
@@ -764,6 +973,8 @@ class Client:
                     return text
             if not self.connected or self.closed:
                 raise HostError('Link ended during application exchange')
+            if moving:
+                end = max(end, self.clock() - self.quiet_s() + timeout)
             remaining = end - self.clock()
             if remaining <= 0:
                 raise TimeoutError('peer application response timed out')
@@ -833,6 +1044,9 @@ class Client:
         self.messages.clear()
         self.peer_grammar = self.peer_counted = self.terminal_seen = False
         self._terminal_pending.clear()
+        self._outbox, self._report, self._gone = [], (0, self.clock()), 0
+        self.peer, self.fallback, self._counts = None, None, 0
+        self._mid_line = False
         self.link_message_start = self.message_sequence
         self.link_generation += 1
         self._id_text = None
@@ -840,6 +1054,14 @@ class Client:
             # Old framed writes cannot be allowed onto a replacement link.
             self._stream_poisoned = True
             self.data_writer.close()
+
+    def _keep_undelivered(self):
+        """What the link that just ended leaves for the next. A pending call that fails after it changes none of it."""
+        self._settle_queue()
+        self.undelivered = [line for line, _ in self._outbox if line]
+        # A BBS would take the middle of a message for commands.
+        self.resend = [] if self.peer is not None and self.peer.speaks.prompts else self.undelivered
+        self.resend_bare = self.unmarked or self.terminal_seen and not self.peer_counted
 
     def disconnect_reason(self):
         return self._link_fault
@@ -903,14 +1125,22 @@ class Client:
             self.connected, self.pending = True, False
             self._outbound_connect_pending = False
             self._link_fault = None
+            self.active_at = self.clock()
+            self.link_width = int(words[3]) if len(words) == 4 and words[3].isdigit() else None
+            self.peer = self.introduce(next((w for w in words[1:3] if w != getattr(self, 'mycall', None)), ''))
         elif ((self.connected or self._outbound_connect_pending)
               and raw.startswith(CAPTURE_FAULT) and raw.endswith(')')):
             # The station modem ended the link itself and the peer heard nothing:
             # without this the DISCONNECTED that follows reads as the peer's.
             self._link_fault = raw[len(CAPTURE_FAULT):-1]
         elif raw == 'DISCONNECTED':
+            if self.unmarked or self.fallback is not None:
+                self._unmarked_text(b'', final=True)
+            if self.connected:
+                self._keep_undelivered()
             bracket = self._pending_bracket
             self.connected, self.pending = False, False
+            self.link_width = None
             self._end_pending()
             if bracket is None or bracket['kind'] == 'call':
                 self._retire_link_messages()
@@ -952,12 +1182,17 @@ class Client:
         elif words[:1] == ['SN'] and len(words) == 2:
             try:
                 self.snr = None if words[1] == '--' else float(words[1])
+                if self.snr is not None:
+                    self.heard_at = self.clock()
             except ValueError:
                 pass
         elif words[:1] == ['BUFFER'] and len(words) == 2:
             try:
-                self.buffer = int(words[1])
+                waiting, self.buffer = self.buffer, int(words[1])
+                if self.connected and self.buffer < (waiting or 0):
+                    self.heard_at = self.clock()        # The peer's modem took it.
                 self.buffer_sequence = self.sequence
+                self._note_queue(self.buffer)
             except ValueError:
                 pass
         elif words[:1] == ['BITRATE']:
@@ -970,6 +1205,8 @@ class Client:
                 held, self._held_text = self._held_text, bytearray()
                 self._text(held)
         self._event(Event('host', raw, self.sequence))
+        if raw == 'PTT OFF' and self.wire_profile.terminal:
+            self._identified_frame(self.mycall, 'AX.25 source address', self.sequence)
         self.semantic('host_after', raw=raw)
         if raw.startswith('CONNECTED '):
             # Session must establish its peer/contact before application callbacks
@@ -979,6 +1216,7 @@ class Client:
     def poll(self, timeout=0.1):
         self._expire_kiss_submissions()
         self._read_pending_caller()
+        self._quiet_text()
         if self.closed:
             raise HostError('Host connection is closed')
         self._poll_writer()
@@ -997,6 +1235,7 @@ class Client:
                     self.receive_frame(port, command, payload)
             elif stream is self.data_socket:
                 self.received += len(chunk)
+                self.heard_at = self.clock()
                 if self.chat_link is not None and not self.chat_link.received(chunk):
                     continue
                 if self.raw_transfer is None or not self.raw_transfer.raw("rx", chunk):
@@ -1069,9 +1308,9 @@ class Client:
             raise Unsupported(f'VARA rejected {command}')
         return reply
 
-    def initialize(self, mycall, bandwidth=DEFAULT_BW):
-        """One width for the whole session: a station answers a connect only at
-        its own BW (docs/protocols/vara/04 §4.2.2), so the CQ's width is also the slot's."""
+    def initialize(self, mycall, bandwidth=DEFAULT_BW, *, cfg=None, dial=None, warn=print):
+        self._station_config, self._warn = cfg, warn
+        self.answer_max = vara_answer_limit(cfg, dial)
         if bandwidth not in BANDWIDTHS:
             raise ValueError('VARA chat runs VARA HF at 500, 2300 or 2750 Hz')
         self.mycall = callsign(mycall)
@@ -1088,8 +1327,34 @@ class Client:
             raise ValueError('VARA chat runs VARA HF at 500, 2300 or 2750 Hz')
         if self.connected or self.pending or self.ptt:
             raise HostError('Bandwidth changes need an idle host')
-        self.request(f'BW{bandwidth}')
-        self.bandwidth = bandwidth
+        self._apply_width(bandwidth, self.answer_max)
+
+    def _apply_width(self, call, limit):
+        self.bandwidth = vara_width(self.request, call, limit, self._warn)
+        self.requested_bandwidth = call if self.bandwidth != call else None
+        self._width_deferred = False
+
+    def answer_on(self, dial):
+        if self._station_config is None or dial is None:
+            return
+        limit = vara_answer_limit(self._station_config, dial)
+        if self._width_deferred and not self.connected:
+            # A return to the calling dial can change the limit before the session retries.
+            self.answer_max = limit
+            return
+        if limit != self.answer_max:
+            try:
+                self._apply_width(self.requested_bandwidth or self.bandwidth, limit)
+            except Unsupported:
+                if not self.connected:
+                    raise
+                self._width_deferred = True
+            self.answer_max = limit
+
+    @property
+    def width(self):
+        """The bandwidth of the link that is up, else the one set."""
+        return self.link_width or self.bandwidth
 
     def listen(self):
         try:
@@ -1097,10 +1362,50 @@ class Client:
         except Unsupported:
             self.request('LISTEN ON')
 
-    def send_text(self, text):
-        payload = (text.rstrip('\r\n').encode('utf-8') + b'\r\n' if self.terminal_seen and not self.peer_counted
+    @property
+    def lines_heard(self):
+        """Lines the other station has sent on this link."""
+        return sum(seq > self.link_message_start for seq, _ in self.messages)
+
+    @property
+    def waiting(self):
+        """Bytes of ours the modem still holds."""
+        self._settle_queue()
+        return sum(size for _, size in self._outbox) or len(self._writes)
+
+    def _note_queue(self, waiting):
+        """The modem holds `waiting` bytes. What it held more before has gone, first lines first."""
+        gone, self._report = self._report[0] - waiting, (waiting, self.clock())
+        if gone > 0:
+            self.active_at = self.delivered_at = self.clock()
+            self._gone += gone
+            while self._outbox and self._outbox[0][1] <= self._gone:
+                self._gone -= self._outbox.pop(0)[1]
+        self._settle_queue()
+
+    def _settle_queue(self):
+        """Drop what the last report leaves out. A line the modem holds in part stays, and so does everything while
+        that report may be older than what was added since: another one then follows it."""
+        waiting, at = self._report
+        if self._writes or at < self._added_at or max(at - self._added_at, self.clock() - at) < REPORT_S:
+            return
+        keep = len(self._outbox)
+        while keep and waiting > 0:
+            keep -= 1
+            waiting -= self._outbox[keep][1]
+        del self._outbox[:keep]
+        self._gone = max(0, -waiting) if self._outbox else 0
+
+    def send_text(self, text, *, typed=False):
+        payload = (self.peer.frame(text.rstrip('\r\n')) if self.unmarked else
+                   text.rstrip('\r\n').encode('utf-8') + b'\r\n' if self.terminal_seen and not self.peer_counted
                    else self.wire_profile.frame(text))
-        return self._send(payload, text)
+        return self._send(payload, text, typed=typed)
+
+    def send_exact(self, text):
+        """Send `text` as it is, with no line end: in a counted record where the link has them."""
+        plain = self.unmarked or self.terminal_seen and not self.peer_counted
+        return self._send(text.encode('utf-8') if plain else self.wire_profile.frame(text), text, typed=True)
 
     def send_vmail(self, vmail):
         """Send one counted VARA chat VMail."""
@@ -1114,7 +1419,7 @@ class Client:
         except WriterUnavailable as error:
             raise HostError(str(error)) from error
 
-    def _send(self, payload, text):
+    def _send(self, payload, text, *, typed=False):
         self._admit()
         if self.closed or not self.connected:
             raise HostError('Text requires a connected session')
@@ -1141,6 +1446,9 @@ class Client:
                 self._publish_wire_sends()
             if self.raw_transfer is not None:
                 self.raw_transfer.raw("tx", payload)
+        self._settle_queue()
+        self._added_at = self.clock()
+        self._outbox.append((text.rstrip('\r\n') if typed else None, len(payload)))
         self._event(Event('sent', text))
         self.semantic('write_admitted', write_id=write_id, payload=payload, text=text)
         if self._names_station(text):
@@ -1151,6 +1459,8 @@ class Client:
         return write_id
 
     def send_tag(self, name, value=None):
+        if self.unmarked:
+            raise HostError(f'{self.peer.call} has shown no chat program; <{name}> not sent')
         self.send_text(self.wire_profile.tag(name, value))
 
     def clean_buffer(self):
@@ -1406,23 +1716,24 @@ class Client:
                                   'WRONG' in self.since(after) and 'PENDING' not in self.since(after)))
                 self.calling = False
 
-    def connect_steps(self, peer, *, timeout=90, cancelled=lambda: False):
+    def connect_steps(self, peer, *, timeout=90, cancelled=lambda: False, via=()):
         """CONNECTED, or a HostError; `cancelled` is read each step and aborts the attempt."""
         if self.connected or self.pending or self.ptt:
             raise HostError('Connect requires an idle host')
         after = self.sequence
-        deadline = self.clock() + timeout
+        deadline = self.clock() + timeout * (len(via) + 1)      # each digipeater sends every frame again
         old_generation = self.link_generation
         self._retire_link_messages()
         self.semantic('outbound_bound', old=old_generation, new=self.link_generation, peer=peer)
         self._resyncing = False
-        self._connect_deadline = deadline
+        self._connect_deadline = self.call_until = deadline
         self._connect_keyed = False
         self._connect_listen_end = 0.0
         self._link_fault = None
         self._outbound_connect_pending = True
         try:
-            self.request(f'CONNECT {self.mycall} {callsign(peer)}')
+            self.request(f'CONNECT {self.mycall} {callsign(peer)}'
+                         + (f' VIA {",".join(map(callsign, via))}' if via else ''))
         except BaseException:
             self._outbound_connect_pending = False
             self._retire_link_messages()
@@ -1506,12 +1817,15 @@ class Flow:
         self.services = services
         self._handled = 0
         self.qsy_slot = self.qsy_phase = None
+        #: When the present phase gives up, on the client's clock; None where it has no fixed end.
+        self.qsy_until = None
         self.qsy_receiving = False
         self.qsy_generation = None
         self._qsy_last_dial = None
         self.received_retune_steps = received_retune_steps
         self.mail_ready = mail_ready
         self._opening_generation = None
+        self.contact_elsewhere = lambda: None
         self.retune = lambda operation, **policy: operation()
         self.retune_steps = self._retune_steps
 
@@ -1526,10 +1840,10 @@ class Flow:
 
     @property
     def qsy_step_hz(self):
-        if self.wire_profile.protocol != 'ardop':
+        if self.wire_profile.protocol not in ('ardop', 'mercury', 'data2g'):
             # WHY: a mode on another calling channel must clear that channel's CF span.
             return max(self.wire_profile.slot_hz, self.channel_plan.spacing_hz)
-        # WHY: 500 Hz ARDOP fits 750 Hz slots; wider ARQ needs its bandwidth
+        # WHY: 500 Hz ARDOP, Mercury and Data2G fit 750 Hz slots; wider ARQ needs its bandwidth
         # plus 500 Hz separation, or the channel's larger spacing around its CF.
         width = self.client.bandwidth or 500
         return max(self.channel_plan.spacing_hz, 750 if width <= 500 else width + 500)
@@ -1540,15 +1854,21 @@ class Flow:
         if self.codec is None:
             raise EvidenceMissing('slot evidence unavailable')
         try:
-            return dict(self.channel_plan.slots)[slot]
+            return dict(self._plan_slots)[slot]
         except KeyError:
             raise ValueError('slot is not in the active channel plan') from None
+
+    @property
+    def _plan_slots(self):
+        """The slots the plan gives this mode: its own, or those saved for modes it carries."""
+        plan = self.channel_plan
+        return plan.slots or (plan.saved_slots if self.wire_profile.protocol in plan.slot_modes else ())
 
     def assumed_slot(self, slot):
         """Slot `slot`'s dial on a saved plan that keeps no slots: the VARA chat numbering at this
         profile's slot step from the calling dial, which no station there has confirmed; None
         where the plan's own slots hold."""
-        if self._channel is None or self.channel_plan.slots or self.codec is None:
+        if self._channel is None or self._plan_slots or self.codec is None:
             return None
         return self.calling_hz + self.codec.offset_hz(slot, self.qsy_step_hz)
 
@@ -1564,12 +1884,18 @@ class Flow:
     def tune_steps(self, dial):
         yield from self.retune_steps(lambda: self._tune(dial), moving=dial != self.dial)
 
+    def tuned(self, dial):
+        self.dial = dial
+        self.client.answer_on(dial)
+
     def _tune(self, dial):
         if self.client.ptt or self.client.pending or self.client.connected:
             raise HostError('Cannot QSY while keyed, pending or connected')
+        if (other := self.contact_elsewhere()) is not None:
+            raise Unlent(f'{other} has the contact')
         self.tuner(dial)
         self.client.busy = None
-        self.dial = dial
+        self.tuned(dial)
         self.client.event(Event('tune', str(dial)))
 
     def _state(self, state):
@@ -1671,18 +1997,22 @@ class Flow:
             self._state(State.FAILED)
             raise
 
-    def call_steps(self, peer, *, slot=None, timeout=90):
+    def call_steps(self, peer, *, slot=None, dial=None, timeout=None, via=(), return_on_cancel=True):
+        """`dial` is where the station was heard; without it the plan places `slot`."""
         peer = callsign(peer)
-        dial = None if slot is None else self.assumed_slot(slot) or self.slot_frequency(slot)
+        dial = dial if dial is not None or slot is None else self.assumed_slot(slot) or self.slot_frequency(slot)
         self.cancelled = False
         self.client.request('LISTEN OFF')
-        if dial is not None:
+        if dial is not None and (slot is not None or dial != self.dial):
             yield from self.tune_steps(dial)
         self._state(State.CONNECTING)
         try:
-            if not (yield from self.client.connect_steps(peer, timeout=timeout,
+            if not (yield from self.client.connect_steps(peer, timeout=timeout or self.client.connect_timeout_s, via=via,
                                                         cancelled=lambda: self.cancelled)):
-                yield from self.return_to_calling_steps()
+                if return_on_cancel:
+                    yield from self.return_to_calling_steps()
+                else:
+                    self._state(State.FAILED)
                 return False
         except BaseException:
             self._state(State.FAILED)
@@ -1746,13 +2076,33 @@ class Flow:
                     if self.client.clock() >= end:
                         raise
                 yield .1
-            self.dial = dial
+            self.tuned(dial)
             self.client.busy = None
             self.client.event(Event('tune', str(self.dial)))
         yield from self.retune_steps(move)
 
     def _qsy(self, offset, *, timeout):
         return self.client.finish(self._qsy_steps(offset, timeout=timeout))
+
+    def _phase(self, phase, seconds=None):
+        self.qsy_phase = phase
+        self.qsy_until = None if seconds is None else self.client.clock() + seconds
+
+    def _arrival_steps(self, after, limit, longest):
+        """Wait for the invited peer's <QSYR> on the new dial: `limit` seconds from the move
+        and from each time the peer is heard there, `longest` in all."""
+        moved = self.client.clock()
+        while not any(seq > after and any(part.raw == '<QSYR>' for part in decode_application(text).parts)
+                      for seq, text in self.client.messages):
+            if not self.client.connected or self.client.closed:
+                raise HostError('Link ended during application exchange')
+            self.qsy_until = min(max(moved, self.client.heard_at or moved) + limit, moved + longest)
+            left = self.qsy_until - self.client.clock()
+            if left <= 0:
+                heard = (self.client.heard_at or moved) > moved
+                raise HostError((f'heard on {khz(self.dial)} but no contact' if heard else
+                                 f'nothing heard on {khz(self.dial)}') + f'; back on {khz(self.calling_hz)}')
+            yield min(left, .1)
 
     def request_qsy_steps(self, slot, *, timeout=90, ready=False, dial=None):
         """Invite the linked peer from the calling frequency to `slot`, or to `dial` where one is given."""
@@ -1775,7 +2125,8 @@ class Flow:
                 raise HostError('Link changed during QSY readiness wait; no invitation sent')
             if self.dial != self.calling_hz:
                 raise HostError('Frequency changed during QSY readiness wait; no invitation sent')
-        self.qsy_slot, self.qsy_phase = slot, 'waiting for peer auto-QSY readiness (<AWQ> or <Q>)'
+        self.qsy_slot = slot
+        self._phase(QSY_READINESS, timeout)
         returned = False
         try:
             # An invitation before the peer's <AWQ> is not prompted; a bare <Q>
@@ -1799,7 +2150,7 @@ class Flow:
                 # A manual QSY can start with local chat still in the modem.
                 # Drain it before queuing the invitation, including after NAK
                 # repacketization; modem delivery is not application acceptance.
-                self.qsy_phase = 'waiting for local delivery'
+                self._phase(QSY_DRAINING, timeout)
                 drain = self.client.drain_steps(timeout=timeout)
                 try:
                     for hint in drain:
@@ -1809,36 +2160,35 @@ class Flow:
                     drain.close()
                 current_link()
                 after = self.client.message_sequence
-                self.qsy_phase = 'waiting for invitation delivery'
+                self._phase(QSY_INVITING, timeout)
                 # Relative Q assumes both ends know the current rig frequency
                 # and support offset invitations. AWQ/Q promises neither.
                 # A connected <QSYF> carries exactly 12 digits.
                 # <QF> is a broadcast notification, not a QSY.
                 self.client.send_tag('QSYF', self.calling_hz + offset)
                 yield from self._qsy_steps(offset, timeout=timeout, exact=dial is not None)
-                self.qsy_phase = 'waiting for peer acceptance (<QSYR>)'
+                self._phase('waiting for peer acceptance (<QSYR>)')
                 self.client.send_tag('TL')
                 self.mail_ready()
                 try:
-                    yield from self.client.wait_message_steps(
-                        lambda text: any(part.raw == '<QSYR>' for part in decode_application(text).parts),
-                        after=after, timeout=min(timeout, QSY_BACK_S))
-                except TimeoutError:
+                    yield from self._arrival_steps(after, min(timeout, QSY_BACK_S), timeout)
+                except HostError as why:
+                    if self.client.link_generation != generation or not self.client.connected:
+                        raise
                     def same_link():
                         if self.client.link_generation != generation or not self.client.connected:
                             raise HostError('Link changed during QSY')
                     yield from self._connected_tune_steps(self.calling_hz, same_link)
                     returned = True
-                    raise HostError(f'QSY to {place}: the peer did not arrive within {QSY_BACK_S} s; '
-                                    f'back on calling dial {khz(self.calling_hz)} kHz with the link kept') from None
-                self.qsy_phase = 'waiting for opening signal report'
+                    raise HostError(str(why)) from None
+                self._phase('waiting for opening signal report', timeout)
                 yield from self.opening_steps(timeout=timeout)
                 self._state(State.CONNECTED)
             except BaseException:
                 self._state(State.CONNECTED if returned else State.FAILED)
                 raise
         finally:
-            self.qsy_slot = self.qsy_phase = None
+            self.qsy_slot = self.qsy_phase = self.qsy_until = None
 
     def request_qsy(self, slot, *, timeout=90):
         return self.client.finish(self.request_qsy_steps(slot, timeout=timeout))
@@ -1892,12 +2242,12 @@ class Flow:
             finally:
                 steps.close()
         try:
-            self.qsy_phase = 'waiting for peer auto-QSY readiness (<AWQ> or <Q>)'
+            self._phase(QSY_READINESS, timeout)
             if not ready:
                 yield from wait(self.client.wait_message_steps(
                     lambda text: any(p.raw in ('<Q>', '<AWQ>') for p in decode_application(text).parts),
                     after=self.client.link_message_start, timeout=timeout))
-            self.qsy_phase = 'waiting for local delivery'
+            self._phase(QSY_DRAINING)
             yield from wait(self.client.drain_steps(timeout=timeout))
             after = self.client.message_sequence
             # WHY: D is recorded on PACTOR; other slots use the inherited 10 Hz offset form.
@@ -1905,9 +2255,9 @@ class Flow:
                 self.client.send_tag('QSYD')
             else:
                 self.client.send_tag('Q', offset // 10)
-            self.qsy_phase = 'waiting for invitation delivery'
+            self._phase(QSY_INVITING)
             yield from wait(self.client.drain_steps(timeout=timeout))
-            self.qsy_phase = 'waiting for peer acceptance (<QSYR>)'
+            self._phase('waiting for peer acceptance (<QSYR>)')
             answer = lambda text: any(p.raw in ('<QSYR>', '<QSYJ>') for p in decode_application(text).parts)
             try:
                 outcome = yield from wait(self.client.wait_message_steps(
@@ -1924,13 +2274,13 @@ class Flow:
                     outcome = yield from wait(self.client.wait_message_steps(
                         answer, after=after, timeout=timeout))
             if outcome is None:
-                self.qsy_phase = 'no answer on the calling dial; following the peer'
+                self._phase('no answer on the calling dial; following the peer')
             else:
                 if any(p.raw == '<QSYJ>' for p in decode_application(outcome).parts):
                     raise HostError('Peer refused QSY (<QSYJ>)')
                 # WHY: acceptance on the old dial and this countdown are compatible local policy.
                 moving = self.client.clock() + QSY_COUNTDOWN_S
-                self.qsy_phase = 'waiting for QSY countdown'
+                self._phase('waiting for QSY countdown', QSY_COUNTDOWN_S)
                 while self.client.clock() < moving:
                     if generation != self.client.link_generation or not self.client.connected:
                         raise HostError('Link changed during QSY countdown')
@@ -1938,7 +2288,7 @@ class Flow:
             yield from wait(self._linked_move_steps(self.calling_hz + offset, generation),
                             self.client.clock() + timeout)
             deadline = self.client.clock() + min(timeout, self.wire_profile.qsy_recovery_s)
-            self.qsy_phase = 'waiting for peer arrival (<TL>)'
+            self._phase('waiting for peer arrival (<TL>)', min(timeout, self.wire_profile.qsy_recovery_s))
             after = self.client.message_sequence
             self.client.send_tag('TL')
             yield from wait(self.client.wait_message_steps(
@@ -1953,13 +2303,14 @@ class Flow:
                         else State.FAILED)
             raise HostError(f'QSY failed: {error}; {recovery}') from None
         finally:
-            self.qsy_slot = self.qsy_phase = None
+            self.qsy_slot = self.qsy_phase = self.qsy_until = None
 
     def plain_qsy_steps(self, slot, *, bbs=False, timeout=90, acceptance_s=60, dial=None):
         if self.dial != self.calling_hz or not self.client.connected:
             raise HostError('QSY requires a linked station on the calling frequency')
         if self.received_retune_steps is None:
             raise HostError('This station cannot retune')
+        timeout, acceptance_s = timeout * self.wire_profile.pace, acceptance_s * self.wire_profile.pace
         generation = self.client.link_generation
         target = self.calling_hz + self.codec.offset_hz(slot, self.qsy_step_hz) if dial is None else dial
         destination = f'{khz(target)} kHz USB dial'
@@ -1993,12 +2344,13 @@ class Flow:
             after = self.client.message_sequence
             self.client.send_text(
                 f"The BBS runs off the calling frequency. Let's QSY to {destination}. "
-                f"Type OK and I'll count down {QSY_COUNTDOWN_S} s; we both retune and keep this link."
+                f"Type OK and I'll count down {QSY_COUNTDOWN_S} s; we both retune and keep this link. "
+                "Then type anything, or I go back."
                 if bbs else f"Let's QSY to {destination}. Type OK and I'll count down {QSY_COUNTDOWN_S} s; "
-                            "we both retune and keep this link.")
-            self.qsy_phase = 'waiting for plain invitation delivery'
+                            "we both retune and keep this link. Then type anything, or I go back.")
+            self._phase('waiting for plain invitation delivery')
             yield from wait(self.client.drain_steps(timeout=timeout))
-            self.qsy_phase = 'waiting for plain QSY acceptance'
+            self._phase('waiting for plain QSY acceptance', acceptance_s)
             try:
                 yield from wait(self.client.wait_message_steps(accepted, after=after, timeout=acceptance_s))
             except TimeoutError:
@@ -2006,7 +2358,7 @@ class Flow:
                 return False
             self.client.send_text(f'QSY in {QSY_COUNTDOWN_S} s to {destination}.')
             yield from wait(self.client.drain_steps(timeout=timeout))
-            self.qsy_phase = 'waiting for QSY countdown'
+            self._phase('waiting for QSY countdown', QSY_COUNTDOWN_S)
             moving = self.client.clock() + QSY_COUNTDOWN_S
             while self.client.clock() < moving:
                 current()
@@ -2014,7 +2366,7 @@ class Flow:
             yield from wait(self._linked_move_steps(target, generation), self.client.clock() + timeout)
             after = self.client.decoded_sequence
             deadline = self.client.clock() + min(timeout, self.wire_profile.qsy_recovery_s)
-            self.qsy_phase = 'waiting for plain peer arrival'
+            self._phase('waiting for plain peer arrival', min(timeout, self.wire_profile.qsy_recovery_s))
             while True:
                 current()
                 if self.client.decoded_sequence > after:
@@ -2033,13 +2385,13 @@ class Flow:
             self._state(State.CONNECTED if self.client.connected and self.dial == self.calling_hz else State.FAILED)
             raise HostError(f'QSY failed: {error}; {recovery}') from None
         finally:
-            self.qsy_slot = self.qsy_phase = None
+            self.qsy_slot = self.qsy_phase = self.qsy_until = None
 
     def received_tuned(self, target):
         """Publish a completed owner move, including completion racing cancellation."""
         self._qsy_last_dial = target
         if self.dial != target:
-            self.dial = target
+            self.tuned(target)
             if self.wire_profile.accept_before_move:
                 self.qsy_generation = self.client.link_generation if target != self.calling_hz else None
             self.client.busy = None
@@ -2117,7 +2469,7 @@ class Flow:
                 self.client.send_tag('QSYR')
                 yield from wait(self.client.drain_steps(timeout=timeout))
                 if not stay:
-                    self.qsy_phase = f'moving to {khz(target)} kHz in {QSY_COUNTDOWN_S} s'
+                    self._phase(f'moving to {khz(target)} kHz in {QSY_COUNTDOWN_S} s', QSY_COUNTDOWN_S)
                     moving = self.client.clock() + QSY_COUNTDOWN_S
                     deadline = self.client.clock() + timeout
                     while self.client.clock() < moving:
@@ -2125,7 +2477,7 @@ class Flow:
                         if self.client.clock() >= deadline:
                             raise TimeoutError('QSY countdown timed out')
                         yield min(moving, deadline) - self.client.clock()
-                    self.qsy_phase = 'waiting for received DATA acknowledgement and physical unkey'
+                    self._phase('waiting for received DATA acknowledgement and physical unkey')
             if not stay:
                 end = self.client.clock() + timeout
                 transaction = (wait(self._linked_move_steps(target, generation)) if first else
@@ -2144,7 +2496,7 @@ class Flow:
                     after = self.client.message_sequence
                     self.client.send_tag('TL')
                 if not first:
-                    self.qsy_phase = 'waiting for peer arrival (<TL>)'
+                    self._phase('waiting for peer arrival (<TL>)', timeout)
                     yield from wait(self.client.wait_message_steps(
                         lambda text: any(part.raw == '<TL>' for part in decode_application(text).parts),
                         after=after, timeout=timeout))
@@ -2153,14 +2505,14 @@ class Flow:
             if not first:
                 self.client.send_tag('QSYR')
             else:
-                self.qsy_phase = 'waiting for peer arrival (<TL>)'
                 if stay:
                     deadline = self.client.clock() + min(timeout, self.wire_profile.qsy_recovery_s)
+                self._phase('waiting for peer arrival (<TL>)', max(0, deadline - self.client.clock()))
                 yield from wait(self.client.wait_message_steps(
                     lambda text: True, after=after,
                     timeout=max(0, deadline - self.client.clock())), deadline)
             self.mail_ready()
-            self.qsy_phase = 'waiting for peer opening signal report'
+            self._phase('waiting for peer opening signal report', None if first else timeout)
             # A peer's opening report may be absent after accepting on the old dial.
             if not first:
                 yield from wait(self.client.wait_message_steps(
@@ -2188,6 +2540,8 @@ class Flow:
 
     def receive(self):
         """Return one current-link invitation; never run a nested poll loop."""
+        if self.client.unmarked:
+            return None
         for seq, text in list(self.client.messages):
             if seq <= max(self._handled, self.client.link_message_start):
                 continue
@@ -2199,9 +2553,11 @@ class Flow:
                     return line, seq, self.client.link_generation, self.dial
         return None
 
-    def close_steps(self, *, timeout=10, cancelled=lambda: False, abort_only=False):
+    def close_steps(self, *, timeout=None, cancelled=lambda: False, abort_only=False):
         """Bound the close and confirm unkey; abort_only cannot transmit a disconnect."""
         client = self.client
+        if timeout is None:
+            timeout = self.wire_profile.close_s
         end = client.clock() + timeout
         # Do not wait for CLEANTXBUFFER's answer: FAILED is normal for an over
         # in flight, and a missing answer must never prevent DISCONNECT.
@@ -2219,33 +2575,43 @@ class Flow:
                 failed = True
         while abort_only or failed or cancelled() or client.connected or client.ptt or client.pending:
             if abort_only or failed or cancelled() or client.clock() >= end:
-                after = client.sequence
-                try:
-                    client.send_command('VERSION')
-                finally:
-                    client.send_command('ABORT')
-                end = client.clock() + timeout
-                # Host commands/replies are ordered. VERSION fences off an
-                # outstanding DISCONNECT OK; only an OK after this tagged
-                # response can acknowledge ABORT. Both writes happen now, so
-                # the fence never delays issuing the stop command.
-                while True:
-                    barrier = next((seq for seq, line in client._lines
-                                    if seq > after and line.startswith('VERSION ')), None)
-                    answers = client.since(barrier) if barrier is not None else []
-                    if any(line.startswith('WRONG') for line in answers):
-                        raise HostError('Host rejected ABORT')
-                    if 'OK' in answers and not client.ptt:
-                        client.connected = client.pending = False
-                        client._retire_link_messages()
-                        client._outbound_connect_pending = False
-                        client.buffer = 0
-                        client.buffer_sequence = client.sequence
-                        client._sent_after = None
-                        return
-                    if client.clock() >= end:
-                        raise TimeoutError('Host did not confirm ABORT and become unkeyed')
-                    yield .1
+                yield from self.drop_steps(timeout)
+                return
+            yield .1
+
+    def drop_steps(self, timeout=None):
+        """End the link here without a word to the other station, and confirm unkey. LISTEN stays as it is."""
+        client = self.client
+        if timeout is None:
+            timeout = self.wire_profile.close_s
+        after = client.sequence
+        try:
+            client.send_command('VERSION')
+        finally:
+            client.send_command('ABORT')
+        end = client.clock() + timeout
+        # Host commands/replies are ordered. VERSION fences off an
+        # outstanding DISCONNECT OK; only an OK after this tagged
+        # response can acknowledge ABORT. Both writes happen now, so
+        # the fence never delays issuing the stop command.
+        while True:
+            barrier = next((seq for seq, line in client._lines
+                            if seq > after and line.startswith('VERSION ')), None)
+            answers = client.since(barrier) if barrier is not None else []
+            if any(line.startswith('WRONG') for line in answers):
+                raise HostError('Host rejected ABORT')
+            if 'OK' in answers and not client.ptt:
+                if client.connected:
+                    client._keep_undelivered()
+                client.connected = client.pending = False
+                client._retire_link_messages()
+                client._outbound_connect_pending = False
+                client.buffer = 0
+                client.buffer_sequence = client.sequence
+                client._sent_after = None
+                return
+            if client.clock() >= end:
+                raise TimeoutError('Host did not confirm ABORT and become unkeyed')
             yield .1
 
     def farewell_steps(self, text='73', *, timeout=None, cancelled=lambda: False):
@@ -2254,7 +2620,9 @@ class Flow:
             timeout = FAREWELL_IDLE_S
         start = client.clock()
         end, hard_end = start + timeout, start + 60
-        cursor, messages = client.sequence, client.message_sequence
+        before = cursor = client.sequence
+        messages = client.message_sequence
+        client.close_answered = False
         buffered, received = client.buffer, client.received
         drained = peer_close = disconnected = False
 
@@ -2299,7 +2667,16 @@ class Flow:
         asked = False
         try:
             if not cancelled():
-                client.send_text(text + emit_tag('DISC'))
+                if text is None:
+                    words = ''
+                elif not client.unmarked:
+                    words = text + emit_tag('DISC')
+                elif goodbye := client.peer.speaks.goodbye:
+                    words = goodbye.format(text=text, call=client.idcall or client.mycall)
+                else:
+                    words = text if text != '73' else ''
+                if words:
+                    client.send_text(words)
                 yield from client.drain_steps(timeout=60, cancelled=expired)
                 if not expired():
                     client.send_command('LISTEN OFF')
@@ -2310,6 +2687,7 @@ class Flow:
                         if expired():
                             break
                         if not (client.connected or client.ptt or client.pending):
+                            client.close_answered = not any('END NOT RECEIVED' in line for line in client.since(before))
                             return
                         yield .1
         except (HostError, TimeoutError, ValueError, OSError):
@@ -2342,9 +2720,25 @@ def age(seconds):
 COVERAGE_WINDOW_S = 60
 COVERAGE_NOTICE_S = 300
 COVERAGE_LOSS_SHARE = 0.02
+#: What each step of a QSY looks like to the operator.
+QSY_SAID = {
+    'waiting for peer auto-QSY readiness (<AWQ> or <Q>)': 'waiting until {peer} is ready to move',
+    'waiting for local delivery': 'our text goes out first',
+    'waiting for invitation delivery': 'sending the invitation',
+    'waiting for peer acceptance (<QSYR>)': 'waiting for {peer} to accept',
+    'waiting for opening signal report': 'waiting for the signal report from {peer}',
+    'waiting for peer opening signal report': 'waiting for the signal report from {peer}',
+    'waiting for QSY countdown': 'moving in a few seconds',
+    'waiting for peer arrival (<TL>)': 'moved; waiting for {peer}',
+    'waiting for plain peer arrival': 'moved; waiting for {peer}',
+    'waiting for plain invitation delivery': 'sending the invitation',
+    'waiting for plain QSY acceptance': 'waiting for {peer} to accept',
+    'waiting for received DATA acknowledgement and physical unkey': 'acknowledging the invitation',
+    'waiting for a peer QSY invitation': 'waiting for {peer} to choose a slot',
+    'no answer on the calling dial; following the peer': 'no answer here; following {peer}'}
 #: The passive watch dropping a channel to keep up with the audio, and taking it back.
-SHED = 'passive follower behind the audio: not reading this channel'
-RESUMED = 'passive follower caught up: reading this channel again'
+SHED = 'not read for now: the computer is behind the audio'
+RESUMED = 'read again: the computer has caught up'
 
 
 def channel_frequency(band, slot, codec=DEFAULT_CODEC):
@@ -2359,29 +2753,35 @@ def label(slot):
     return 'CF' if slot is None else f'slot {slot}'
 
 
+def mode_name(mode):
+    return MODES[mode].name if mode else ''
+
+
 def slot_line(activity):
-    """`slot 1 busy: KD5LEE? ↔ AI7EQ chatting, level 3, 2 min (one side heard)`,
-    `slot 1 busy (VARA link; stations not yet heard)`, `slot 11 signal`, `CF quiet`."""
+    """`slot 1 busy: VARA KD5LEE? ↔ AI7EQ chatting, level 3, 2 min (one side heard)`,
+    `slot 1 busy (ARDOP link)`, `slot 11 signal`, `CF quiet`."""
     a, name = activity, label(activity.slot)
     if a.state != 'busy':
         return f'{name} {a.state}'
     if not a.calls:
-        return f'{name} busy (VARA link; stations not yet heard)'
+        return f'{name} busy ({mode_name(a.mode) or "VARA"} link)'
     lasted = a.at - a.since if a.since is not None else 0
-    said = ', '.join(filter(None, (f'{a.who()} {a.stage}'.rstrip(), a.level and f'level {a.level}',
+    said = ', '.join(filter(None, (f'{mode_name(a.mode)} {a.who()} {a.stage}'.strip(), a.level and f'level {a.level}', a.form,
                                    lasted >= 60 and age(lasted))))
     return f'{name} busy: {said}' + (' (one side heard)' if a.one_side else '')
 
 
 def follow_line(said, *, frequency=None):
-    """`[slot 1] AI7EQ: de AI7EQ <R-10>`, `[slot 1] idle or polling`."""
+    """`[slot 1 ARDOP] AI7EQ: de AI7EQ <R-10>`, `[slot 1 VARA] idle or polling`."""
     channel = label(said.slot)
     if frequency is not None and not isinstance(said.slot, str):
         channel += f' {khz(frequency)} kHz'
+    if said.mode:
+        channel += f' {mode_name(said.mode)}'
     if said.kind in ('coverage', 'warning'):
         return f'[{channel}] {said.kind}: {said.text}'
-    station = f'{said.station} ({said.identity or "signed"}): ' if said.station else 'station unverified: '
-    return f'[{channel}] ' + station + said.text
+    station = f'{said.station} ({said.identity or "signed"}): ' if said.station else '?: '
+    return Said(f'[{channel}] {station}', said.text)
 
 
 def utc():
@@ -2510,7 +2910,7 @@ class VMail:
                 text += f'<{name}:{value}>'
         text += f'<SBJ:{self.subject}><MSG:{self.body}>'
         if self.parse(text) != self:
-            raise ValueError('Invalid VMail fields; no evidenced escaping for protocol brackets')
+            raise ValueError('a VMail cannot contain < or >')
         return text
 
 
@@ -2528,14 +2928,14 @@ def bbs_files(text):
     Empty-list wire semantics and filename escaping are not yet established.
     """
     if len(text.encode('utf-8')) > 65536:
-        raise ValueError('BBS directory exceeds 64 KiB limit; raw reply retained in session log')
+        raise ValueError('BBS directory is over 64 KiB; the session log has it')
     if not (text.startswith('<BL:') and text.endswith('>')):
-        raise ValueError('Unrecognized BBS directory envelope; raw reply retained in session log')
+        raise ValueError('BBS directory not understood; the session log has it')
     rows = text[4:-1].splitlines()
     if rows and not rows[-1]:
         rows.pop()  # The closing bracket sits on its own line.
     if not rows or len(rows) > 500:
-        raise ValueError('Empty or oversized BBS directory; raw reply retained in session log')
+        raise ValueError('BBS directory is empty or too long; the session log has it')
     files = []
     for row in rows:
         parts = row.split('|')
@@ -2543,7 +2943,7 @@ def bbs_files(text):
                 or any(c in parts[0] for c in '<>')
                 or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', parts[1])
                 or not re.fullmatch(r'[0-9]{1,12}', parts[2])):
-            raise ValueError('Unrecognized BBS directory row; raw reply retained in session log')
+            raise ValueError('BBS directory not understood; the session log has it')
         files.append(BBSFile(parts[0], parts[1], int(parts[2])))
     return files
 
@@ -2708,6 +3108,11 @@ class Operator:
     offered: str | None = None
     #: Every caller enters the board once its link settles off a calling frequency.
     bbs_answer: bool = False
+    #: The display shows every burst itself, and a status line all the time.
+    bursts: bool = False
+    steady: bool = False
+    #: The `monitoring` line shown last, until another protocol says something else of its state.
+    monitoring: str | None = None
 
 
 class _Shared:
@@ -2738,8 +3143,7 @@ class Session:
     `power` sets the rig's RF power in watts when given them and returns what it reads
     back, through the session's own CAT; `power_clamp_w` is the station's ceiling on it.
     `slots` is the receive-only channel watch (`contact.slots.SlotWatch`), if any.
-    `id_interval_s` is how long a transmission may go unidentified before the
-    periodic ID, whatever the regulatory profile; 0 schedules none. `closing_cwid`
+    `id_interval_s` times idle CW and optional in-chat reminders. Zero disables both. `closing_cwid`
     enables the end-of-QSO CW ID, always retained for a distinct CW callsign.
     `band_tuner` takes the rig to another band's calling frequency and reads its setup
     back; the flow's own tuner, which moves the dial alone, by default."""
@@ -2750,6 +3154,9 @@ class Session:
     call_variants = ()
     #: The level cap, variant and entry-coding knob of the call being placed.
     call_options = (None, None, False)
+    distance_known = False
+    #: The mode as `/call CALL MODE` names it, where one chat runs several.
+    call_mode = None
     #: The send under way was the operator's own command: a listener warns, then keys it.
     operator_send = False
     #: Parked by Roam: the rig is on another channel, so nothing decoded here is booked.
@@ -2763,8 +3170,17 @@ class Session:
     #: Told when nothing this session keyed is left unidentified, so a station that
     #: keeps its own ID schedule owes none for a frame that named us.
     station_identified = None
+    #: True if sent, False if unsent, None while the modem still has the frame.
+    modem_id_sent = staticmethod(lambda: False)
+    #: The shared listener can lend the dial for a closing ID between calls.
+    id_free = None
+    id_readback = None
     #: Names the other mode whose contact has the station, on a listener that shares it.
     contact_elsewhere = staticmethod(lambda: None)
+    #: The station whose call is due any moment, which an ID now would hold up, or None.
+    awaited = staticmethod(lambda: None)
+    #: The modes whose own hosts report what they hear on our dial; without it, this session's.
+    receiving = None
     away = _Shared()
     new_vmails = _Shared()
     auto = _Shared()
@@ -2781,7 +3197,7 @@ class Session:
                  bandwidth=DEFAULT_BW, wait_seconds=SLOT_WAIT_S, slots=None, band_tuner=None, reporter=None, bbs_catalog=None,
                  wall_clock=time.time, bbs_core=None, bbs_say=None, bbs_reload=None,
                  identify=lambda bandwidth, after_peer: False, idcall=None, ident_report=None,
-                 id_interval_s=ID_INTERVAL_S, closing_cwid=True,
+                 id_interval_s=ID_INTERVAL_S, id_reminder=False, closing_cwid=True,
                  power=None, power_clamp_w=None, delivery_evidence=None, delivery_boundary=None,
                  beacon_min=BEACON_MIN, capture_health=lambda: None):
         self.client, self.flow, self.mailbox = client, flow, mailbox
@@ -2793,6 +3209,10 @@ class Session:
         self._power_owed = None
         self.delivery_evidence, self.delivery_boundary = delivery_evidence, delivery_boundary
         self.semantic = lambda kind, **details: None
+        self.report_talk = ReportTalk(say)
+        from . import battleship_play, chess_service  # noqa: F401 -- makes their games known
+        self.games = GameDesk(self, mailbox.root / 'games')
+        self._recovery_failed = False
         self.band_tuner = band_tuner or flow.tuner
         self._rig_awaited = False      # a return waits for the rig to be lent
         self._band_fault = False
@@ -2805,13 +3225,22 @@ class Session:
         self._follow_tuned = False
         self._follow_hint_shown = False
         self.say, self.emit, self.arm, self.line_state = say, emit, arm, line_state
+        #: Seconds the transmission on the air may still last, or None where the rig does not say.
+        self.key_left = lambda: None
         self.log = getattr(say, 'log_only', lambda text: None)
+        #: Whether this is `talk.Talk`'s conversation: progress goes to the log alone, and a
+        #: station that has shown nothing gets plain text rather than a chat opening.
+        self.talking = False
+        #: A chat opening is under way.
+        self._chat_opening = False
+        self._id_asked = None
         self.ident_report = ident_report or say
         self.idcall = idcall or client.mycall
         if not isinstance(closing_cwid, bool):
             raise ValueError('closing_cwid must be a bool')
-        self.id_interval_s = id_interval_s
+        self.id_interval_s, self.id_reminder = id_interval_s, id_reminder
         client.idcall = self.idcall
+        self.id_enabled = True
         self.closing_cwid = closing_cwid or self.idcall.strip().upper() != client.mycall.strip().upper()
         self.keyer = identify
         self.owed = False
@@ -2819,8 +3248,11 @@ class Session:
         self._identified_transmission = 0
         self._first_unidentified_tx = None
         self._tx_dial = None
-        self._closing_dial = None
-        self._after_peer = False
+        self._awaiting_modem_id = False
+        self._closing_dial = self._closing_width = None
+        self._id_deadline = self._id_return = self._manual_since = None
+        self.id_now = False
+        self._after_peer = self._dropped = False
         self._identifying = False
         self._id_retry_at = self._closing_id_retry_at = 0.0
         #: Why an ID due now has not keyed, and when the station first refused it.
@@ -2830,15 +3262,38 @@ class Session:
         self._identification_messages = []
         # Text naming us restarts the ten-minute clock from here, nothing more.
         self._text_through = -1
-        self._id_text_queued = None
+        self._text_delivered = -1
         self.caller = caller
         client.pending_caller = lambda: self.caller()
+        #: What is known of each station, as `peer.Book`; None takes every link for a chat program.
+        self.peers = None
+        self.roster_miles = {}
+        #: The station, the lines that a link we did not end left undelivered, for the console to send again, and
+        #: whether the station reads them bare.
+        self.unsent = None
+        #: The last line of the link before this one with the same station, which it may send once more.
+        self._before = None
+        #: Told each link as it begins: our call, the other station's, and whether we called.
+        self.opened = lambda mycall, call, calling: None
+        #: Whether this end called on the link that is up, whatever it was doing when the link came.
+        self.outgoing = False
+        #: The dialect the operator named for the call being placed.
+        self._dialect = None
+        #: The link whose chat opening waits for the link to settle.
+        self._opening_owed = None
+        client.introduce = self._introduce
         self.bandwidth, self.wait_seconds = bandwidth, wait_seconds
+        self._width_refusal = None
         self.heard: list[Heard] = []
         self.monitor_heard = MonitorHeard()
         self._messages = []
         self.monitor_log = None
+        #: The bursts and the status line of a chat that runs one protocol (air.follow).
+        self.air = self.air_protocol = None
         self.operator = Operator(offered=flow.services)
+        #: The link generation and dial last shown as connected.
+        self._shown_link = None
+        self._too_wide = {}
         self._audio_lost = {}
         self._coverage_noticed = float('-inf')
         self._bbs_waiting = False
@@ -2846,10 +3301,13 @@ class Session:
         self._opening = False
         self._notice_phase = None
         self._notice_data = None
+        self._notice_action = ''
         #: The record arriving, (link generation, length), and when its progress last showed.
         self._receiving = None
         self._away_owed = None
         self._bbs_list_queued = None
+        #: Operator lines waiting for the QSY to end, each (link generation, line).
+        self._held = deque()
         self._bbs_entry_queued = None
         self._peer_kind = None
         self.compose = None
@@ -2864,6 +3322,7 @@ class Session:
         from .broadcast_client import BroadcastClient
         self.broadcast = BroadcastClient(self)
         self.flow.retune, self.flow.retune_steps = self._retune, self._retune_steps
+        self.flow.contact_elsewhere = lambda: self.contact_elsewhere()
         from .mail_collection import MailCollection
         self.mail_collection = MailCollection(self)
         self._linked_at = None
@@ -2895,6 +3354,7 @@ class Session:
         self._close_failed = None
         from ..bbs.frontends.vchat import VchatEntrance
         self.bbs = VchatEntrance(self, bbs_core, say=bbs_say, reload=bbs_reload)
+        self.bbs_host.advertise()
         from .mail_ack import MailAckOwner
         from .mail_parking import MailParking
         self.mail_ack = MailAckOwner(self)
@@ -2911,8 +3371,12 @@ class Session:
         return self.mail_ack.busy and self.mail_ack.kind in ('direct', 'parking')
 
     @property
+    def _answer_enabled(self):
+        return self.auto and not quiet.on() and self.transmit_refusal is None
+
+    @property
     def _auto_answer(self):
-        return self.auto and not self._closing and not self._quitting and self.transmit_refusal is None
+        return self._answer_enabled and not self._closing and not self._quitting
 
     @property
     def takes_calls(self):
@@ -2960,7 +3424,7 @@ class Session:
                  f'{safe_text(envelope.sender)} → {recipient}: '
                  + (repr(body.decode('utf-8', 'replace')) if body is not None else 'invalid Base64')
                  + f' ({"VMail waiting; " if body == b"<SMP>" else ""}'
-                 f'{envelope.check_mark}; RF-declared identity; no connected session)')
+                 f'{envelope.check_mark}; broadcast)')
         if (body in (b'<SMP>', b'<SMU>') and dial_hz is not None
                 and envelope.check_status == 'valid'):
             from ..kestrel.broadcast import Broadcast
@@ -2987,9 +3451,9 @@ class Session:
         from .chat_services import require
         require(self, service, **policy)
 
-    def check_answer(self, n, observation_id=None, revision=None, *, revisit=False):
-        """The heard row to answer. With `revisit` it may come from an earlier stay on
-        this channel: freshness, peer and dial still hold, the stay need not."""
+    def check_answer(self, n, observation_id=None, revision=None):
+        """The heard row to answer. It may come from an earlier stay on this channel:
+        freshness, peer and dial still hold, the stay need not."""
         entry = next((e for e in self.heard if e.n == n), None)
         if entry is None:
             raise ValueError('nothing heard yet' if not self.heard else f'/answer N: N is 1 to {len(self.heard)}')
@@ -2999,40 +3463,54 @@ class Session:
                               band=self.flow.band, now=self.client.clock(), max_age=HEARD_STALE_S)
         if entry.observation is not None:
             obs = entry.observation
-            if (not hasattr(self.client, 'bridge') and (obs.attachment_epoch != self.link.attachment
-                    or not revisit and obs.channel_revision != self.flow.channel_plan.revision)):
-                raise ValueError('heard attachment/channel revision is stale')
-            target = self.flow.slot_frequency(entry.slot) if entry.slot is not None else self.calling_hz
+            if not hasattr(self.client, 'bridge') and obs.attachment_epoch != self.link.attachment:
+                raise ValueError('heard attachment is stale')
+            target = self._slot_dial(entry.slot)
             if target != entry.observation.dial_hz:
                 raise ValueError('heard destination changed; select a fresh observation')
         return entry
 
+    def _slot_dial(self, slot):
+        """The dial of a slot as the slot watch names it."""
+        if slot is None:
+            return self.calling_hz
+        if isinstance(slot, str):
+            return int(slot.removeprefix('hz:'))
+        try:
+            return dict(self.flow.channel_plan.slot_dials)[slot]
+        except KeyError:
+            raise ValueError('slot is not in the active channel plan') from None
+
     def where(self, entry):
+        """The dial `entry` listens on, or None where it named a slot this plan lacks."""
         if entry.observation is not None:
             return entry.observation.dial_hz
         band = entry.band or self.flow.band
         if band == self.flow.band:
-            return self.flow.slot_frequency(entry.slot) if entry.slot is not None else self.calling_hz
+            return self._slot_dial(entry.slot)
         return channel_frequency(band, entry.slot, self.flow.codec) if entry.slot else CALLING_HZ[band]
 
     def listing(self, entry, *, received_unix=None):
         if entry.observation and entry.observation.protocol != 'vara':
             obs = entry.observation
             dial = (f'{obs.dial_hz / 1000:.3f} kHz USB' if obs.dial_hz is not None else
-                    f'{obs.centre_hz / 1000:.3f} kHz RF centre' if obs.centre_hz is not None else 'dial unknown')
+                    f'{obs.centre_hz / 1000:.3f} kHz RF centre' if obs.centre_hz is not None else
+                    f'slot {entry.slot} not in this plan' if entry.slot is not None else 'dial unknown')
             return (f'{entry.n:>3}  {entry.call}  {obs.protocol.upper()} {obs.frame_kind} {dial}  '
                     f'{entry.grid or "grid unknown"}  {obs.form or obs.source}'
                     + (f' ({obs.source} epoch {obs.epoch})' if self.verbose else '')
                     + f'  {mark(obs.validation)}'
                     + (f'  services: {entry.offers}' if entry.offers else '')
                     + ('' if obs.actionable else '; receive-only')
-                    + (f'; slot {obs.tentative_slot}, dial unverified' if obs.tentative_slot is not None else '')
+                    + (f'; slot {obs.tentative_slot}, dial not known' if obs.tentative_slot is not None else '')
                     + ('; coverage incomplete' if not obs.coverage_complete else ''))
-        place = 'beacon  ' if entry.beacon else f'slot {entry.slot:<3}' if entry.slot else 'no slot '
+        place = 'beacon  ' if entry.beacon else f'slot {entry.slot:<3}' if isinstance(entry.slot, int) else 'no slot '
         sn = f'SN {entry.sn:+5.1f}' if entry.sn is not None else 'SN   -- '
         when = (age(self.client.clock() - entry.at) if received_unix is None else
                 datetime.fromtimestamp(received_unix, timezone.utc).strftime('%Y-%m-%d %H:%M:%SZ'))
-        return (f'{entry.n:>3}  {entry.call:<8} {place} {khz(self.where(entry))} kHz  '
+        dial = self.where(entry)
+        where = 'not in this plan' if dial is None else f'{khz(dial)} kHz'
+        return (f'{entry.n:>3}  {entry.call:<8} {place} {where}  '
                 f'{entry.bw:>4} Hz  {sn}  {when}'
                 + (f'  {entry.grid} {services(entry.status)}' if entry.grid else '')
                 + (f'  {entry.keyed}' if entry.keyed else f'  via {entry.via}' if entry.via else '')
@@ -3069,27 +3547,22 @@ class Session:
             self.emit('pending_unknown', detail=raw)
         elif kind == 'pending_attempt':
             detail = json.loads(raw)
-            self.say(f'\a{detail["caller"]} called you; link setup not read')
+            self.say(f'\a{detail["caller"]} called you, but the call was only partly read')
             self.emit('attempt', called=self.client.mycall, dial_hz=self.flow.dial,
                       bandwidth_hz=self.client.bandwidth, **detail)
         elif kind == 'station_identified':
             if raw == 'application text':
-                # Queued text goes in order or the link fails, but no host report
-                # says when it went: it restarts the ten-minute clock and leaves
-                # the QSO's transmissions to the closing ID.
-                self._id_text_watch()  # an older watch the queue already emptied ends first
-                if self._id_text_queued is None:
-                    # The earliest text still unreported keeps its deadline. Only an
-                    # empty queue reported after the host had it ends the watch.
-                    self._id_text_queued = (self.client.link_generation, self.client.clock(),
-                                            self.client.sequence, self._text_through)
+                # Text restarts the clock but never settles a closing ID.
+                self._remind_from = self.client.clock()
                 self._text_through = max(self._text_through, event.sequence)
             else:
                 self._identified(event.sequence)
         elif kind == 'host':
             words = raw.split()
+            if raw == 'BUFFER 0':
+                self._text_delivered = self._text_through
             if raw == 'PTT ON':
-                if self.client.transmission_count > self._identified_transmission:
+                if self.id_enabled and self.client.transmission_count > self._identified_transmission:
                     self.owed = True
                     self._unidentified_transmissions.append((
                         self.client.sequence, self.client.clock(), self.client.transmission_count))
@@ -3097,19 +3570,24 @@ class Session:
                         self._first_unidentified_tx = self.client.clock()
                 self._tx_dial = self.flow.dial
             if (self._closing or self._quitting) and words[:1] in (['PENDING'], ['CONNECTED']):
-                self._force_close = True
-                try:
-                    self.client.send_command('LISTEN OFF')
-                finally:
-                    self.client.send_command('ABORT')
-                return
+                if not self._callback(words):
+                    self._force_close = True
+                    try:
+                        self.client.send_command('LISTEN OFF')
+                    finally:
+                        self.client.send_command('ABORT')
+                    return
             if words[:1] == ['CQFRAME'] and len(words) == 3:
                 self._heard(raw)
+            elif words[:1] == ['UNANSWERED'] and len(words) == 3:
+                self._unanswered(words[1], int(words[2]))
             elif words[:1] == ['CONNECTED']:
                 self.parking.invalidate_notices()
                 self.broadcast.selected = None
                 mine = callsign(self.client.mycall)
                 previous = self.peer if self.contact is not None else None
+                self.outgoing = callsign(words[1]) == mine
+                self._called_as = words[1] if self.outgoing else words[2] if len(words) > 2 else self.client.mycall
                 self.peer = next((call for call in words[1:3] if callsign(call) != mine), previous)
                 self._begin(recording_id=event.recording_id)
             elif raw == 'DISCONNECTED':
@@ -3117,10 +3595,7 @@ class Session:
                     self.client.send_command('LISTEN OFF')
                 self.bbs.ended()
         elif kind == 'command' and raw == 'CLEANTXBUFFER':
-            if self._id_text_queued is not None:
-                # Text naming us may be among what was discarded: its clock restart goes.
-                self._text_through = self._id_text_queued[3]
-                self._id_text_queued = None
+            self._text_through = self._text_delivered
         elif kind == 'command' and raw.startswith('LISTEN '):
             self._listening = raw != 'LISTEN OFF'
         elif kind == 'kiss':
@@ -3141,18 +3616,32 @@ class Session:
                 self._receiving[1] = now
                 unit = 'characters' if isinstance(self.client._messages, MessageParser) else 'bytes'
                 self.say(f'receiving{f" from {self.peer}" if self.peer else ""}: {got} of {total} {unit}')
-        elif kind == 'peer_kind':
+        elif kind == 'dialect':
+            self._learned(raw)
+        elif kind == 'peer_kind' and self.client.peer is None:
             if event.generation == self.client.link_generation and raw != self._peer_kind:
                 self._peer_kind = raw
                 self.say(f'{self.peer}: {raw}')
+                if raw == 'chat client' and self.peers is not None:
+                    self._note_peer(dialect='chat')
         elif kind == 'message':
             if self._closing or self._quitting:
-                self.emit('rx', text=raw)
+                # The other operator may have typed this before the link closed.
+                words = raw if self.client.unmarked else ''.join(
+                    part.raw for part in TextParser().feed(raw, final=True) if part.tag is None)
+                if words.strip():
+                    self.say(Said(f'{self._from(words)}: ', words.strip()))
+                self._received(raw)
                 return
             if self._identifying:
                 generation = (event.generation if event.generation is not None
                               else self.client.link_generation)
                 self._identification_messages.append((generation, event))
+                return
+            if self.client.unmarked:
+                if not self.bbs.message(raw):
+                    self.say(raw if self.client.peer.speaks.prompts else f'{self._from(raw)}: {raw}')
+                    self._received(raw)
                 return
             application = decode_application(raw)
             acknowledged = self.mail_ack.message(
@@ -3172,12 +3661,12 @@ class Session:
                     else:
                         self._take(vmail, reply=reply)
                     if application.opening is not None:
-                        self.say(f'{self.peer}: {application.opening}')
+                        self.say(Said(f'{self.peer}: ', application.opening))
                         for part in TextParser().feed(application.opening, final=True):
                             if part.tag:
                                 self._service_hint(part.raw)
                 else:
-                    self.say('Unrecognized VMail envelope retained in session log; not acknowledged')
+                    self.say('VMail not understood and not acknowledged; the session log has it')
                 return
             if any(part.tag == 'VRP' for part in application.parts):
                 if self.client.connected:
@@ -3189,29 +3678,30 @@ class Session:
                 return
             if self.files.message(raw):
                 return
-            self.emit('rx', text=raw)
             text = raw.replace('\r\n', '\n')
             if PROFILE_RECORD.match(text):
                 # Older peers send profile line breaks as literal backslash-n.
                 text = text.replace('\\n', '\n')
-            lines = text.rstrip('\n').split('\n')
-            self.say(f'{"RX " if self.verbose else ""}{self.peer}: {lines[0]}')
-            for line in lines[1:]:
-                self.say(' ' * (len(self.peer) + 2) + line)
+            self.say(Said(f'{"RX " if self.verbose and not self.operator.bursts else ""}{self._from(text)}: ',
+                          text.rstrip('\n')))
+            self._received(raw)
             if acknowledged and self.mail_ack.kind == 'direct' and self.mail_ack.result == 'SMR':
                 self.semantic('vmail_received')
                 self.say(f'{self.peer} acknowledged the VMail')
         elif kind == 'incomplete' and self._bbs_waiting:
             self.emit('bbs_incomplete', peer=self.peer, dial_hz=self.flow.dial, text=raw)
-            self.say('Incomplete BBS reply retained in session log')
+            self.say('BBS reply incomplete; the session log has it')
         elif kind == 'tag':
             self.emit('tag', text=raw)
+            if raw.startswith('<LOC:'):
+                self._note_peer(grid=raw[5:-1][:8])
             if not event.diagnostic:
                 self._service_hint(raw)
                 if self.flow.wire_profile.tag_notes:
                     self._tag_note(raw)
         elif kind == 'sent':
             self.emit('tx', text=raw, status='queued')
+            self.games.typed(raw)
         elif kind == 'write_complete':
             if json.loads(raw)['disposition'] != 'complete':
                 self.mail_ack.interrupt('writer did not confirm complete admission')
@@ -3230,38 +3720,42 @@ class Session:
             if self.slots is not None:
                 self.slots.retune(int(raw))
 
+    def _received(self, text):
+        self.emit('rx', text=text)
+        self.games.heard(text)
+
     def _verbose_event(self, event):
         kind, raw = event.kind, event.raw
         if kind == 'sent':
             preview = raw.replace('\r\n', '\n').replace('\n', ' ↵ ')
             if len(preview) > 160:
                 preview = preview[:157] + '…'
-            self.say(f'TX queued (not yet acknowledged): {preview}')
-        elif kind == 'host':
+            self.say(Said('queued: ', preview))
+        elif kind == 'host' and not self.operator.bursts:
             if raw == 'BUSY ON':
-                self.say('RX: channel busy; no frame identified by BUSY alone')
+                self.say('channel busy')
             elif raw == 'BUSY OFF':
-                self.say('RX: busy detector clear')
+                self.say('channel clear')
             elif raw == 'PTT OFF':
-                self.say('TX ended: PTT OFF')
+                self.say('transmission ended')
             elif raw.startswith('BUFFER '):
-                self.say('TX buffer empty' if raw == 'BUFFER 0' else
-                         f'TX buffer: {raw[7:]} bytes pending')
+                self.say('nothing waiting to send' if raw == 'BUFFER 0' else
+                         f'{raw[7:]} bytes waiting')
             elif raw.startswith('BITRATE '):
                 self.say(f'Modem: {raw}')
             elif raw.startswith('SN '):
                 self.say(f'RX signal report: {raw[3:]} dB')
             elif raw == 'PENDING':
-                self.say('Modem: pending bracket; awaiting transmission or link evidence')
+                self.say('modem: a call or a transmission is starting')
             elif raw == 'CANCELPENDING':
-                self.say('Modem: pending operation ended')
+                self.say('modem: it ended')
         elif kind == 'command':
             if raw.startswith('CONNECT '):
-                self.say(f'Link requested: {raw[8:]}')
+                self.say(f'calling: {raw[8:]}')
             elif raw in ('CLEANTXBUFFER', 'DISCONNECT', 'ABORT'):
-                self.say({'CLEANTXBUFFER': 'Close: asking modem to discard queued text',
-                          'DISCONNECT': 'Close: requesting disconnect exchange',
-                          'ABORT': 'Close: aborting; waiting for confirmation and unkey'}[raw])
+                self.say({'CLEANTXBUFFER': 'closing: dropping unsent text',
+                          'DISCONNECT': 'closing: disconnecting',
+                          'ABORT': 'closing: aborting'}[raw])
 
     def diagnostic(self, kind, **details):
         """Actual runtime observations, delivered on the terminal thread."""
@@ -3269,7 +3763,8 @@ class Session:
             self.emit(kind, **details)
             if kind == 'arbiter':
                 protocol, outcome = details.get('protocol', 'unknown'), details.get('outcome', 'unknown')
-                self.say(f'Station TX {protocol}: {outcome}')
+                if not (self.operator.bursts and outcome == 'released'):
+                    self.say(f'Station TX {protocol}: {outcome}')
             elif kind == 'tx_meters':
                 watts, alc = details.get('peak_watts'), details.get('peak_alc')
                 self.say('Station TX meters: peak power ' + ('unavailable' if watts is None else f'{watts:g} W')
@@ -3278,12 +3773,20 @@ class Session:
                 self.say('Station runtime failed: ' + str(details.get('text', 'unknown failure'))[:4096])
             return
         if kind in ('link_recovery', 'capture_rate'):
+            if details.get('state') == 'closing':
+                self._recovery_failed = True
             self.say(details['text'])
             self.emit(kind, **details)
             return
+        if kind in ('answer_late', 'peer_heard'):
+            self.client.heard_at = self.client.clock()
+            if kind == 'answer_late':
+                self.emit(kind, **details)
+            return
         if kind in ('acknowledged', 'discarded'):
             self.emit('tx', status=kind, bytes=details['bytes'])
-        if not self.verbose:
+        if (not self.verbose or kind == 'tx_protocol'
+                or self.operator.bursts and kind in ('rx_protocol', 'tx_start', 'tx_end')):
             return
         if kind == 'rx_protocol':
             # These are the decoder's own accepted-frame logs, not names inferred
@@ -3304,16 +3807,16 @@ class Session:
                 verb = 'sending' if details.get('keyed') else 'playing audio; key not confirmed'
             else:
                 verb = {'sent': 'sent', 'refused': 'refused; not sent',
-                        'error': 'failed; transmission may be incomplete',
-                        'dry_run': 'audio finished; no armed transmitter',
+                        'error': 'failed; it may be incomplete',
+                        'dry_run': 'played; the transmitter is not armed',
                         'unconfirmed': 'finished; key not confirmed'}[details['outcome']]
             self.say(f'TX {verb}: {frame}{suffix}')
         elif kind == 'acknowledged':
-            self.say(f'TX acknowledged by peer modem: {details["bytes"]} original bytes')
+            self.say(f'{details["bytes"]} bytes acknowledged')
         elif kind == 'discarded':
-            self.say(f'TX discarded without acknowledgement: {details["bytes"]} original bytes')
+            self.say(f'{details["bytes"]} bytes dropped, not acknowledged')
         elif kind == 'dropped':
-            self.say(f'Verbose: {details["count"]} runtime observations omitted while the terminal was busy')
+            self.say(f'{details["count"]} verbose lines skipped: the terminal was busy')
 
     def _heard(self, report, advanced=False, *, sn=None, via='', slot=None, frame=None):
         """`via` names the monitored channel a frame was heard on off our own; a
@@ -3336,11 +3839,11 @@ class Session:
                 partners = [call for call in calls if call != entry.call]
                 entry.keyed += ' in a link' + (' with ' + ' ↔ '.join(partners) if partners else '')
             entry.keyed += f', {advertised}'
-        if via and (entry.beacon or entry.slot is None):
-            entry.slot = slot
+        rx_dial = self._slot_dial(slot) if via else self.flow.dial or self.calling_hz
+        entry.slot, dial = self.flow.channel_plan.listens(entry.slot, rx_dial)
         entry.observation = Observation(entry.observation_id, entry.revision, 'vara',
-            self.flow.channel_plan.id, self.link.profile.name, self.where(entry), 'USB dial',
-            via or 'VARA host', self.client.link_generation, now, now,
+            self.flow.channel_plan.id, MODES['vara'].profile if via else self.link.profile.name,
+            dial, 'USB dial', via or 'VARA host', self.client.link_generation, now, now,
             'beacon' if entry.beacon else 'cq', frame.hex() if frame is not None else report,
             'host decoded', True, peer=entry.call, bandwidth_hz=entry.bw,
             channel_revision=self.flow.channel_plan.revision, attachment_epoch=self.link.attachment)
@@ -3350,17 +3853,48 @@ class Session:
         received_unix = int(time.time())
         self.hopping.observe(entry.band, entry.call, 'beacon' if entry.beacon else 'cq')
         self.say(self.listing(entry, received_unix=received_unix))
-        rx_dial = (CALLING_HZ[self.flow.band] if slot is None
-                   else channel_frequency(self.flow.band, slot, self.flow.codec)) if via else self.flow.dial
         self.emit('heard', rf_source='beacon' if entry.beacon else 'cq',
                   rx_frequency_hz=rx_dial + 1500, received_unix=received_unix, n=entry.n, call=entry.call, slot=entry.slot, beacon=entry.beacon,
-                  band_m=entry.band, dial_hz=self.where(entry), bandwidth_hz=entry.bw, sn=entry.sn,
+                  band_m=entry.band, dial_hz=dial, bandwidth_hz=entry.bw, sn=entry.sn,
                   report=report, **(dict(via=via) if via else {}),
+                  **(dict(mode='VARAC') if via and self.link.profile.protocol != 'vara' else {}),
                   **(dict(frame=frame.hex()) if frame is not None else {}),
                   **(dict(link_partners=partners) if partners is not None else {}),
                   **(dict(grid=entry.grid, status=entry.status) if entry.grid else {}))
-        if entry.beacon:
+        if entry.beacon and self.link.profile.protocol == 'vara':
             self.parking.heard(entry.call, rx_dial)
+
+    def _unanswered(self, called, width):
+        """A caller asked for more bandwidth than this station answers; its repeats are said once."""
+        now = self.client.clock()
+        if now - self._too_wide.get((called, width), -TOO_WIDE_S) >= TOO_WIDE_S:
+            self.say(f'a station called {called} at {width} Hz; not answered: '
+                     f'the limit here is {self.client.answer_max} Hz')
+        self._too_wide[called, width] = now
+
+    def _heard_slot(self, slot, found):
+        """A beacon, CQ, ID or broadcast in a mode other than VARA. A CQ's own slot is where it is answered."""
+        dial, via = self._slot_dial(slot), label(slot)
+        if found.message is not None:
+            self.broadcast.received(found.message, dial=dial, via=f'{via} {mode_name(found.mode)}')
+            return
+        if self.parked:
+            return
+        now, plan = self.client.clock(), self.flow.channel_plan
+        slot, dial = plan.listens(found.entry.slot, dial)
+        entry = replace(found.entry, n=len(self.heard) + 1, at=now, via=via, band=self.flow.band, slot=slot)
+        entry.observation = Observation(entry.observation_id, entry.revision, found.mode, plan.id,
+            MODES[found.mode].profile, dial, 'USB dial', via, self.client.link_generation, now, now, found.frame,
+            found.evidence, found.check, True, peer=entry.call, bandwidth_hz=entry.bw,
+            channel_revision=plan.revision, attachment_epoch=self.link.attachment)
+        self.heard.append(entry)
+        if found.frame != 'id':
+            self.hopping.observe(entry.band, entry.call, found.frame)
+        self.say(self.listing(entry))
+        self.emit('heard', mode=found.mode.upper(), n=entry.n, call=entry.call, slot=slot, via=via,
+                  band_m=entry.band, dial_hz=dial, channel=plan.id, beacon=entry.beacon, grid=entry.grid,
+                  status=entry.status, frame_kind=found.frame, validation=found.check,
+                  bandwidth_hz=entry.bw, received_unix=int(time.time()))
 
     def _state(self, state):
         self.emit('state', state=state.value, dial_hz=self.flow.dial)
@@ -3369,15 +3903,36 @@ class Session:
             State.SNIFFING: f'sniffing slot {self.slot} ({khz(self.flow.dial)} kHz) for {SNIFF_S} s',
             State.WAITING: f'waiting on {self._place()}{at} for {self.wait_seconds} s',
             State.CONNECTING: f'connecting {self.peer} on {khz(self.flow.dial)} kHz{at}',
-            State.CONNECTED: f'connected {self.peer}; Enter sends, /bye ends',
-            State.MONITORING: f'monitoring {khz(self.calling_hz)} kHz{at}, {self._answering()}'
+            State.MONITORING: f'monitoring {khz(self.flow.dial)} kHz{self._modes() or at}, {self._answering()}'
                               + (f', beacon every {self.beacon} min' if self.beacon else '')
                               + ''.join(f'; {slot_line(a)}' for a in self._watched() if a.state == 'busy'),
-        }.get(state)
-        if state is State.CONNECTED and self.intent not in ('answer', 'call') and not self.away:
+        }.get(state) if state is not State.CONNECTED else self._connected_line()
+        if self.receiving is not None:
+            # Every protocol of one console monitors the same dial.
+            if state is State.MONITORING and said == self.operator.monitoring:
+                return
+            self.operator.monitoring = said if state is State.MONITORING else None
+        if state is State.CONNECTED and said and self.intent not in ('answer', 'call') and not self.away:
             said = '\a' + said
         if said:
             self.say(said)
+
+    def _connected_line(self):
+        """The new link, or where the link is now; nothing when neither changed."""
+        link, dial = self._shown_link, self.flow.dial
+        self._shown_link = self.client.link_generation, dial
+        if link is None or link[0] != self.client.link_generation:
+            width = f' at {self.client.width} Hz' if self.client.width != self.client.bandwidth else ''
+            return f'connected {self.peer}{width}; Enter sends, /bye ends'
+        if link[1] == dial:
+            return None
+        slot = next((n for n, hz in self.flow.channel_plan.slots if hz == dial), None)
+        place = 'the calling frequency' if dial == self.calling_hz else f'slot {slot}' if slot is not None else None
+        return f'moved with {self.peer} to ' + (f'{place} ({khz(dial)} kHz)' if place else f'{khz(dial)} kHz')
+
+    def _modes(self):
+        modes = [MODES[mode].name for mode in self.receiving()] if self.receiving is not None else []
+        return f' for {", ".join(modes)}' if len(modes) > 1 else ''
 
     def _width(self, bw):
         """VARA's bandwidth is the operator's choice; a PACTOR link runs at whatever level both ends reach."""
@@ -3387,10 +3942,45 @@ class Session:
         return (f'slot {self.slot} ({khz(self.flow.dial)} kHz)' if self.slot is not None
                 else f'the calling frequency ({khz(self.flow.dial)} kHz)')
 
+    def accepts_callback(self, caller=None):
+        peer = self.awaited()
+        if (peer is None or self._quitting or self.link.fenced or quiet.on()
+                or self.transmit_refusal is not None or self.contact_elsewhere() is not None):
+            return False
+        return caller is None or base_call(caller) == peer
+
+    def _callback(self, words):
+        """Admit a caller while the previous contact's ID waits."""
+        if (self._quitting or self._closing_dial is None or self._close_failed is not None
+                or self.link.fenced or self.steps is not None and not self._identifying):
+            return False
+        pending = words[0] == 'PENDING'
+        if not pending and len(words) < 2:
+            return False
+        if self.awaited() is not None:
+            if not self.accepts_callback(None if pending else words[1]):
+                return False
+        elif not self._answer_enabled or self.id_free is None:
+            return False
+        if pending:
+            return True
+        self._cancel_id_wait()
+        if self.flow.dial != self._closing_dial:
+            self._missed_id()
+        self._id_deadline = self._id_return = self._manual_since = None
+        self._closing = self._force_close = False
+        self._closing_dial = self._id_held = self._id_refused_at = None
+        self._closing_id_retry_at = 0.0
+        self.intent = self.slot = None
+        self._called = False
+        return True
+
     def _begin(self, *, recording_id=None):
         if self.contact is not None or self._closing or self._quitting:
             return
-        if not self._auto_answer and self.intent is None:
+        if (not self._auto_answer and self.intent is None
+                and (self.outgoing or not self.peer or not self.accepts_callback(self.peer))):
+            self.say(f'{self.peer} was calling; not answered')
             self._force_close = True
             self._run(self._farewell())
             return
@@ -3398,28 +3988,51 @@ class Session:
         self._bbs_entry_queued = None
         self.bbs_host.reset()
         self.bbs_host.advertise()
+        # The new contact inherits any identification still owed on this dial.
+        self._awaiting_modem_id = False
         self.contacts += 1
         self._service_hints.clear()
         self.contact = dict(n=self.contacts, peer=self.peer, how=self.intent or 'incoming',
-                            dial_hz=self.flow.dial, bandwidth_hz=self.client.bandwidth,
+                            dial_hz=self.flow.dial, bandwidth_hz=self.client.width,
                             started_utc=utc())
         if recording_id is not None:
             self.contact['recording_id'] = recording_id
         self.emit('link', event='connected', peer=self.peer, how=self.contact['how'])
+        if self.compose is not None and not self.outgoing and self.awaited() == base_call(self.peer):
+            # A pending call can retire a generation without opening a contact.
+            _, peer, composed, contact = self._compose_link
+            if peer == self.peer and contact + 1 == self.contacts:
+                self._compose_link = self.client.link_generation, peer, composed, self.contacts
+        self.games.linked()
         self.emit('contact', **self.contact, ended_utc=None, line=None)
-        self._linked_at = self.client.clock()
+        self.opened(self._called_as, self.peer, self.outgoing)
+        self._before = (self.peers.last_line(base_call(self.peer), within_s=AGAIN_S)
+                        if self.peers is not None and self.peer else None)
+        self._linked_at = self._remind_from = self.client.clock()
+        self._text_delivered = self._text_through
+        self._id_asked = None
         self.mail_ack.linked()
         if getattr(self, '_mail_collection_peer', None) == self.peer:
             self._mail_collection_generation = self.client.link_generation
         self._mail_collection_peer = None
         self.bbs.linked()
+        self.bbs.entry = self.board_entry() if self.bbs.core is not None and self.intent is None else None
         for seq, text in self.client.messages:
             if seq > self.client.link_message_start:
                 for part in decode_application(text).parts:
                     if part.tag:
                         self._service_hint(part.raw)
+        if self.peers is not None:
+            self.peers.met(self._kept_peer(), mode=self.link.profile.protocol, bandwidth_hz=self.client.width,
+                           dial_hz=self.flow.dial, utc=self.contact['started_utc'])
         if self.intent is None:
             self.flow._state(State.CONNECTED)
+            if self.client.unmarked:
+                if self.away:
+                    self._greet_away()
+                elif self.bbs.entry == 'settled':
+                    self._bbs_entry_queued = self.client.link_generation, 'BBS'
+                return
             if self.away and self.on_calling_channel() and self._follows_qsy:
                 # With auto-QSY only <AWQ> or <Q> crosses the
                 # calling frequency, as the measured `<AWQ>\r\n<VW>` does. The
@@ -3432,19 +4045,82 @@ class Session:
             elif self.on_calling_channel() and self._follows_qsy:
                 self.client.send_tag('Q')
             if self.on_calling_channel():
-                if self.parking.pending():
+                if self.parking.pending() and not self.flow.wire_profile.terminal:
                     self.client.send_tag('VW')
             else:
                 self.parking.start_delivery()
-                if self.bbs_answer and self.bbs.core is not None:
-                    self._bbs_entry_queued = self.client.link_generation, 'BBS'
+            if self.bbs.entry == 'settled':
+                self._bbs_entry_queued = self.client.link_generation, 'BBS'
+
+    def board_entry(self):
+        """When a caller enters the BBS: 'settled', once the link settles; 'line', with
+        the first line they type; None, when they ask."""
+        return 'settled' if self.bbs_answer and not self.on_calling_channel() else None
+
+    def _introduce(self, call):
+        """What is known of a station as its link comes up, or None to take it for a chat program.
+
+        Outside a talk that is every station not known to be something else. In one it is
+        a station heard sending chat beacons or CQs, and anyone on a chat calling frequency,
+        until it types something plain."""
+        if (peer := self.flow.wire_profile.peer(call, self.intent == 'call')) is not None:
+            peer.probes = self.peers is not None and self.peers.get(call).probes
+            return peer
+        named = self._dialect is not None and self.intent == 'call'
+        if self.peers is None:
+            return Peer(call, self._dialect) if named else None
+        peer = self.peers.get(call)
+        if named:
+            peer.dialect = self._dialect
+        elif not self.talking:
+            return peer if peer.dialect not in ('', 'chat') else None
+        elif not peer.dialect and (self.on_calling_channel() or self.intent in ('answer', 'cq') or any(
+                one.call == base_call(call) for one in self.heard)):
+            self.client.fallback = peer
+            return None
+        return peer
+
+    def _dialect_is_the_modes(self):
+        return self.flow.wire_profile.peer(self.peer, True) is not None
+
+    def _kept_peer(self):
+        """The linked station as the book keeps it. How it reads this mode says nothing of the others."""
+        if self.client.peer is not None and not self._dialect_is_the_modes():
+            return self.client.peer
+        return self.peers.get(self.peer) if self.peers is not None and self.peer else None
+
+    def _note_peer(self, **traits):
+        """Keep what the linked station has shown of itself."""
+        peer = self._kept_peer()
+        if peer is None or all(getattr(peer, name) == value for name, value in traits.items()):
+            return
+        for name, value in traits.items():
+            setattr(peer, name, value)
+        if self.peers is not None:
+            self.peers.keep(peer)
+
+    def _learned(self, dialect):
+        self.say(f'{self.peer}: {self.client.peer.speaks.spoken}')
+        if self.peers is not None and not self._dialect_is_the_modes():
+            self.peers.keep(self.client.peer)
+        if dialect == 'chat' and self.intent is not None:
+            self._opening_owed = self.client.link_generation
+
+    def speak(self, dialect):
+        """Talk to the linked station in the dialect the operator names."""
+        if not self.client.connected:
+            raise HostError('not linked')
+        if self.client.peer is None:
+            self.client.peer, self.client.fallback = self.client.fallback or Peer(self.peer), None
+        self.client.peer.dialect = dialect
+        self._learned(dialect)
 
     def _greet_away(self):
         self._away_owed = None
         text = self.away
         if text == DEFAULT_AWAY and not self.service_ready('mail', reply=True):
             text = AWAY_WITHOUT_VMAIL
-        self.client.send_text(emit_tag('AWAY') + '\r\n' + text)
+        self.client.send_text(text if self.client.unmarked else emit_tag('AWAY') + '\r\n' + text)
         self.say(f'away greeting sent to {self.peer}')
 
     def _opened_here(self):
@@ -3464,7 +4140,7 @@ class Session:
                 yield from self.flow.plain_qsy_steps(slot, bbs=bbs, dial=dial)
         finally:
             if bbs and self.on_calling_channel():
-                self._bbs_entry_queued = None
+                self._bbs_entry_queued = self.bbs.entry = None
 
     def request_bbs_qsy(self, text):
         if self.steps is not None:
@@ -3486,7 +4162,67 @@ class Session:
         self._run(self._peer_qsy_steps(None if dial is not None else self.free_slot(),
                                        bbs=board, ready=True, dial=dial))
 
+    @property
+    def moving(self):
+        """The peer has our invitation, or we have taken its: it moves on its own clock, so the
+        QSY runs to its end or its limit unless the operator ends the link."""
+        return (self.steps is not None and self.flow.qsy_phase is not None
+                and self.flow.qsy_phase not in (QSY_READINESS, QSY_DRAINING, QSY_INVITED))
+
+    @property
+    def drafting(self):
+        return self.compose is not None or self.parking.draft is not None or self.email.draft is not None
+
+    @property
+    def can_change_modem(self):
+        """Whether the link can be given up for an automatic change of modem."""
+        return not (self.steps is not None or (self._closing and self.client.connected)
+                    or self._held or self._opening or self.drafting
+                    or self.files.active or self.bbs_host.active or self.bbs.owned or self._bbs_waiting
+                    or self._bbs_entry_queued is not None or self._bbs_list_queued is not None
+                    or self.parking.active or self.email.waiting or self.mail_collection.waiting
+                    or self._mail_replies or self.client._messages.pending or self._receiving)
+
+    def waits(self, line):
+        """Whether an operator line is kept until the QSY has ended, or until the lines kept before it have run."""
+        words = line.split()
+        if self._closing or words[:1] in (['/stop'], ['/bye'], ['/quit'], ['/qsy']):
+            return False
+        drafts = ['/email', 'send'], ['/vmail', 'send']
+        if words[:2] in drafts:
+            # A VMail draft is local until its closing `.`; behind kept lines it would take them as its text.
+            return bool(self._held) or self.moving and words[0] == '/email'
+        if words[:1] == ['/exact']:
+            return self.moving or bool(self._held)
+        if line.startswith('/'):
+            # These two queue themselves.
+            return self.moving and words[:2] not in (['/bbs', 'list'], ['/vmail', 'collect'])
+        drafting = self.email.draft is not None or self.compose is not None
+        draft_kept = any(kept.split()[:2] in drafts for _, kept in self._held)
+        if not words and not (drafting or draft_kept):
+            return False
+        if drafting:
+            return (self.moving and words == ['.']
+                    or draft_kept or any(not kept.startswith('/') for _, kept in self._held))
+        # Text behind the invitation would keep us on the old dial past the peer's move.
+        return bool(self._held) or self.moving and self.flow.qsy_phase == QSY_INVITING
+
+    def hold(self, line, said=None):
+        """Keep an operator line; it runs in its turn as if typed."""
+        held = self.client.link_generation, line
+        turn = 'the QSY to end' if self.moving else 'the lines before it'
+        if held in self._held and line.startswith('/'):
+            self.say(f'{line} already waits for {turn}')
+            return
+        self._held.append(held)
+        self.say(said or f'{line if line.startswith("/") else "Text"} waits for {turn}')
+
+    def _held_tick(self):
+        while self._held and (not self.client.connected or self._held[0][0] != self.client.link_generation):
+            self.say(f'Link ended; not sent: {self._held.popleft()[1]}')
+
     def _settled_tick(self):
+        self._held_tick()
         if (self.contact is None or not self.client.connected or self.steps is not None or self._closing
                 or self.files.active or self.bbs_host.active or self.bbs.active):
             return
@@ -3496,13 +4232,21 @@ class Session:
                 self._away_owed = None
             elif self.flow.dial != self.calling_hz or self._opened_here():
                 self._greet_away()
+        if self._opening_owed is not None:
+            owed, self._opening_owed = self._opening_owed, None
+            if owed == generation:
+                self._run(self._open_chat(self.peer, self.slot, auto_qsy=True))
+                return
         if self._bbs_entry_queued is not None:
             queued, text = self._bbs_entry_queued
             if queued != generation:
                 self._bbs_entry_queued = None
             elif self.bbs.settled():
                 self._bbs_entry_queued = None
-                self.bbs.message(text)
+                self.bbs.enter(text)
+            elif self.bbs.entry is not None and self.on_calling_channel():
+                self.request_bbs_qsy(text)
+                return
         if self._bbs_list_queued is not None:
             if self._bbs_list_queued != generation:
                 self._bbs_list_queued = None
@@ -3510,6 +4254,12 @@ class Session:
                   and not self.mail_ack.busy and not self.parking.active):
                 self._bbs_list_queued = None
                 self.list_bbs()
+                return
+        if (self._held and not self.mail_ack.busy and not self.parking.active
+                and self.parking.draft is None and self.broadcast._retune_command is None):
+            self.command(self._held.popleft()[1], kept=True)
+            return
+        self.mail_collection.tick()
 
     def _calling_limit(self):
         """A PACTOR chat station drops a link left on the calling frequency at its limit; we warn a
@@ -3593,7 +4343,8 @@ class Session:
                                                across_relays=True)
             if duplicate is not None:
                 reply('SMR')
-                self.say(f'VMail {duplicate} repeated by {self.peer}; already saved, acknowledged; /vmail {duplicate} reads it')
+                self.mail_collection.arrived()
+                self.say(f'VMail {duplicate} repeated by {self.peer}; already saved; /vmail {duplicate} reads it')
                 return
             record = self.mailbox.store('in', self.client.mycall, self.peer, vmail,
                                         dial_hz=self.flow.dial, snr=self.client.snr, **detail)
@@ -3604,13 +4355,22 @@ class Session:
                 reply('SMF')
             return
         via = f' via {self.peer}' if vmail.sender else ''
-        self.say(f'VMail {n} from {record["from"]}{via}: {vmail.subject or "(no subject)"} '
-                 f'({len(vmail.body)} characters); /vmail {n} reads it')
+        self.say(Said(f'VMail {n} from {record["from"]}{via}: ', vmail.subject or '(no subject)',
+                      f' ({len(vmail.body)} characters); /vmail {n} reads it'))
         self.emit('vmail', direction='in', peer=self.peer, id=record['id'], subject=vmail.subject)
         reply('SMR')
         self.mail_collection.received()
         if self.away:
             self.new_vmails += 1
+
+    def _from(self, text):
+        """The station's name for a line of its own. One that reached us on the last link but whose receipt was
+        lost comes once more on this one, and is shown as that."""
+        text = text.strip()
+        again, self._before = self._before == text, None if self._before == text else self._before
+        if self.peers is not None:
+            self.peers.heard_line(base_call(self.peer), text)
+        return f'{self.peer} (again)' if again else self.peer
 
     def _leaving(self):
         """The acknowledgement is delivered, then the link closes as the recorded farewells
@@ -3638,7 +4398,10 @@ class Session:
             if steps is not None:
                 steps.close()
         # Cancelling a received QSY publishes any owner move already completed.
-        self._closing_dial = self.flow.dial if self.owed and self.closing_cwid else None
+        closing = self.closing_cwid or self.id_free is not None and (
+            self.talking or self.flow.dial != self.calling_hz or self.flow.dial != self._tx_dial)
+        self._closing_dial = self._tx_dial if self.owed and closing else None
+        self._closing_width = contact['bandwidth_hz'] if contact else None
         # QSO end gets an attempt even after an unconfirmed periodic ID.
         self._closing_id_retry_at = 0.0
         self._id_held = self._id_refused_at = None
@@ -3649,6 +4412,7 @@ class Session:
             self.flow._state(State.FAILED)
         verdict = {True: 'keying line reads HIGH; check the transmitter',
                    False: 'keying line reads LOW'}.get(self.line_state())
+        reason = None
         if self.client.closed:
             self.say(f'Host connection lost; local contact with {contact["peer"]} ended; '
                      'peer disconnect and final unkey are unconfirmed')
@@ -3656,7 +4420,9 @@ class Session:
             verdict = (verdict + ' (observed before runtime shutdown)') if verdict else None
         else:
             reason = getattr(self.client, 'disconnect_reason', lambda: None)()
-            if reason:
+            if self._dropped:
+                pass
+            elif reason:
                 self.say(f'Local link with {contact["peer"]} ended on a capture fault: {reason}'
                          + (f'; {verdict}' if verdict else ''))
             else:
@@ -3664,6 +4430,16 @@ class Session:
             self.emit('link', event='disconnected', peer=contact['peer'],
                       **({'reason': 'capture fault', 'detail': reason} if reason else {}))
         self.emit('contact', **contact, ended_utc=utc(), line=verdict)
+        resend = self.client.resend if self._after_peer and not self.talking else None
+        for line in self.client.undelivered:
+            if not (self._dropped and resend and line in resend):
+                self.say(f'did not get through: {line}')
+        self._dropped = False
+        if not self.talking:
+            self.unsent = base_call(contact['peer']), resend, self.client.resend_bare
+        if self.client.closed or reason or self._recovery_failed:
+            self.say(REPORT_HINT.replace('hfmodem report', '/report'))
+        self._recovery_failed = False
 
     # -- the loop ------------------------------------------------------------------
 
@@ -3671,12 +4447,27 @@ class Session:
     def idle(self):
         return not (self.client.connected or self.client.pending or self.client.ptt)
 
+    def _on_air(self):
+        return self.air.describe(self, self.air_protocol, self.flow.channel_plan.slots, self.calling_hz)
+
+    def status_line(self):
+        return self.air.line() if self.air is not None else ''
+
     def tick(self, timeout=.1):
+        self.report_talk.tick()
+        if self.air is not None:
+            self.air.tick(self._on_air)
+        self._tick(timeout)
+        if self.air is not None:
+            self.air.refresh(self._on_air)
+
+    def _tick(self, timeout):
         if self.monitor_log is not None:
             self.monitor_log.poll(self)
         for event in self.link.poll(min(timeout, self._hint) if self.steps and self._hint else timeout):
             if event.kind in ('gap', 'connected-gap'):
                 self.say(str(event.payload))
+        self._check_modem_id()
         if self.link.fenced:
             # Keep teardown moving without resuming application traffic or monitoring.
             if self._closing and self.steps is not None:
@@ -3693,12 +4484,28 @@ class Session:
         self.files.tick()
         self.bbs_host.tick()
         self.mail_ack.tick()
+        if (self.id_free is not None and self.owed and self._closing_dial is None
+                and self.contact is None and self.steps is None and self.idle
+                and self.flow.dial != self._tx_dial):
+            self._closing_dial, self._closing = self._tx_dial, True
+            self._closing_width, self._after_peer = None, False
+        if self._id_deadline is not None and self.client.clock() >= self._id_deadline:
+            self._cancel_id_wait()
+            self._missed_id()
+            if not self.idle or self.line_state() is not False:
+                self._id_return = None
+                self._closing = self._force_close = False
+            elif self.contact_elsewhere() is None and self.id_free():
+                self._return()
+            else:
+                self._resume_here()
+            return
         if self._closing_dial is not None and not self._identifying:
             if self.steps is not None:
                 self._step()
             if (self.steps is None and self._closing_dial is not None
                     and self.idle and self.line_state() is False
-                    and self.client.clock() >= self._closing_id_retry_at and not self._id_waits()):
+                    and self._id_due()):
                 self._return()
             self._operator_notice()
             return
@@ -3720,6 +4527,10 @@ class Session:
             self._error(error)
         # After the invitation, so a QSY that arrives at the limit holds the clock.
         self._calling_limit()
+        if self._chat_opening and self.client.unmarked and self.steps is not None:
+            # The station answered the opening as a person or a BBS would.
+            self.steps.close()
+            self.steps = None
         if self.steps is not None:
             self._step()
         try:
@@ -3728,12 +4539,11 @@ class Session:
             self._error(error)
         if self.contact is not None and not self.client.connected:
             self._end()
-        self._id_text_watch()
-        if self.steps is None and self._periodic_due():
-            if self.client.connected:
-                self._identify_in_link()
-            else:
-                self._run(self._identify_steps())
+        if self.client.connected:
+            if self.id_reminder and self.id_interval_s > 0 and self.contact is not None:
+                self._ask_for_id()
+        elif self.steps is None and self._periodic_due():
+            self._run(self._identify_steps())
         # A link that drops with the key down returns once the frame in the air ends.
         if (self.steps is None and self.contact is None and self.idle
                 and self.line_state() is False
@@ -3771,8 +4581,7 @@ class Session:
         self.mail_ack.interrupt('QSY interrupted the mail exchange')
         if self.steps is not None:
             readiness = self.flow.qsy_phase in (
-                'waiting for peer auto-QSY readiness (<AWQ> or <Q>)',
-                'waiting for local delivery', 'waiting for a peer QSY invitation')
+                QSY_READINESS, QSY_DRAINING, QSY_INVITED)
             acceptance = self.flow.qsy_phase == 'waiting for peer acceptance (<QSYR>)'
             sent_after = self.client._sent_after
             drained = (not self.client.ptt and not self.client.pending
@@ -3840,12 +4649,16 @@ class Session:
                        for c in data.decode('utf-8', errors='backslashreplace'))
         more = f' (first {len(data)} of {detail["bytes"]} bytes)' if detail['truncated'] else ''
         self.emit('rx_unframed', text=text, reason=detail['reason'])
-        self.say(f'{self.peer} [framing warning: {detail["reason"]}; raw]{more}: {text}')
+        self.say(Said(f'{self.peer} [framing warning: {detail["reason"]}; raw]{more}: ', text))
 
     def _slots_tick(self):
         if self.slots is None:
             return
+        receiving = (self.link.profile.protocol,) if self.receiving is None else self.receiving()
         for kind, slot, item in self.slots.poll():
+            if (kind in ('cq', 'beacon', 'broadcast', 'heard') and self._slot_dial(slot) == self.flow.dial
+                    and (item.mode if kind == 'heard' else 'vara') in receiving):
+                continue
             if kind == 'error':
                 self.semantic('monitor_failed', error=item)
                 self.slots = None
@@ -3861,13 +4674,38 @@ class Session:
                           slots=list(item.slots), wide_offset=float(item.wide))
                 self.say(item.line())
             elif kind == 'broadcast':
-                dial = self.calling_hz if slot is None else channel_frequency(self.flow.band, slot, self.flow.codec)
-                self.broadcast.received(item, dial=dial, via=label(slot))
+                self.broadcast.received(item, dial=self._slot_dial(slot), via=label(slot))
+            elif kind == 'heard':
+                self._heard_slot(slot, item)
+            elif kind == 'game':
+                self._game_overheard(item)
             elif kind == 'cq':
                 self._heard(f'CQFRAME {item.call} {item.bandwidth}', sn=item.sn, via=label(slot), slot=slot,
                             frame=item.frame)
             else:
                 self._heard(item.text, advanced=True, sn=item.sn, via=label(slot), slot=slot)
+
+    def _game_overheard(self, heard):
+        """Keep, whole, what two other stations send while they play a game."""
+        dial = self._slot_dial(heard.slot)
+        if self.client.connected and dial == self.flow.dial:
+            return
+        at = time.time() - heard.at
+        self.emit('game_overheard', slot=heard.slot, dial_hz=dial, caller=heard.caller, called=heard.called,
+                  first=heard.first, frames=[
+                      dict(utc=datetime.fromtimestamp(at + f.at, timezone.utc).isoformat(timespec='milliseconds'),
+                           hex=f.body.hex(), text=f.text, level=f.level, snr_db=f.sn, sender=f.station or None,
+                           repeat=f.repeat) for f in heard.frames])
+        if heard.first:
+            found = games.read(''.join(f.text for f in heard.frames))
+            who = ' and '.join(call for call in (heard.caller, heard.called) if call) or 'two stations'
+            self.say(f'{who} are playing a game on {label(heard.slot)}: {games.describe(found)}. '
+                     'The contact is being kept; hfmodem console games prints it')
+
+    def take_follow(self, other):
+        """Go on showing the slot watch as OTHER did."""
+        self.following, self._follow_hint_shown = other.following, other._follow_hint_shown
+        self._shown, self._transcripts = other._shown, other._transcripts
 
     def _slot_changed(self, activity):
         """Said only when what the operator sees changes: busy, a signal off our own
@@ -3876,7 +4714,8 @@ class Session:
         before = self._shown.get(activity.slot)
         self._shown[activity.slot] = (shown, activity.calls)
         self.emit('slot', slot=activity.slot, state=activity.state, audio_hz=activity.audio_hz,
-                  calls=list(activity.calls), level=activity.level)
+                  calls=list(activity.calls), level=activity.level,
+                  **(dict(mode=activity.mode) if activity.mode else {}))
         if before is None and shown == 'quiet' or before == (shown, activity.calls):
             return
         if before and before[0] == shown and not set(activity.calls) - set(before[1]):
@@ -3886,14 +4725,11 @@ class Session:
     def _show_follow_hint(self):
         if self.slots is not None and not self._follow_hint_shown:
             self._follow_hint_shown = True
-            self.say('Passive transcripts are logged; /follow cf shows calling-frequency activity, '
-                     '/follow all shows the current passband, /follow off hides it. '
-                     '/follow SLOT or KHZ retunes if needed; /follow cf returns to CF.')
+            self.say('/follow cf shows other contacts on the calling frequency, '
+                     '/follow all every channel in the passband')
 
     def _follow_line(self, said):
-        frequency = (self.calling_hz if said.slot is None else
-                     channel_frequency(self.flow.band, said.slot, self.flow.codec))
-        return follow_line(said, frequency=frequency)
+        return follow_line(said, frequency=self._slot_dial(said.slot))
 
     def _follow_selected(self, slot):
         watched = {a.slot for a in self._watched()}
@@ -3903,7 +4739,8 @@ class Session:
     def _slot_said(self, said):
         """Retain bounded current-band evidence; display only currently watched channels."""
         self.semantic('slot_observed', said=said)
-        self.emit('slot', slot=said.slot, qso=said.kind, text=said.text, station=said.station or None)
+        self.emit('slot', slot=said.slot, qso=said.kind, text=said.text, station=said.station or None,
+                  **(dict(mode=said.mode) if said.mode else {}))
         if said.kind == 'coverage':
             self._coverage_said(said)
             return
@@ -3936,8 +4773,7 @@ class Session:
         if ((self.verbose or share > COVERAGE_LOSS_SHARE)
                 and now - self._coverage_noticed >= COVERAGE_NOTICE_S):
             self._coverage_noticed = now
-            self.say(f'passive follower is dropping audio ({share:.0%} over the last minute); '
-                     'decodes may be missed')
+            self.say(f'the computer is behind: {share:.0%} of the last minute was not read on the watched channels')
 
     def _check_follow_retune(self):
         if other := self.contact_elsewhere():
@@ -3946,7 +4782,7 @@ class Session:
                 or not self.idle or self.line_state() is True):
             raise HostError('cannot retune to follow during a link or transmission; /stop or /bye first')
         if self._band_fault:
-            raise HostError('band setup unverified; /band N must succeed first')
+            raise HostError('the rig is not confirmed on this band; /band N first')
 
     def follow(self, slot):
         command = f'/follow {"off" if slot is None else slot}'
@@ -3971,12 +4807,11 @@ class Session:
                     dial = round(value * 1000)
                 except ValueError:
                     raise ValueError('/follow: use a slot number or dial frequency in kHz') from None
-                channel = next((n for n in self.flow.codec.slots
-                                if slot_frequency(self.flow.band, n, self.flow.codec) == dial),
+                channel = next((n for n, hz in self.flow.channel_plan.slot_dials if hz == dial),
                                None if dial == self.calling_hz else f'hz:{dial}')
                 slot = 'cf' if channel is None else channel
             else:
-                dial = channel_frequency(self.flow.band, channel, self.flow.codec)
+                dial = self._slot_dial(channel)
             watched = {a.slot for a in self._watched()}
             if channel not in watched or (slot == 'cf' and self._follow_tuned):
                 self._check_follow_retune()
@@ -3992,17 +4827,22 @@ class Session:
                 if slot == 'cf':
                     self.monitor()
                 else:
-                    self.say(f'Monitor tuned to {khz(dial)} kHz; auto-answer and beacons suspended. '
-                             'CF activity outside the passband will be missed; /follow cf or /follow off returns.')
-        elif not self._watched():
-            raise ValueError('no channels inside the passband')
+                    self.say(f'Monitor tuned to {khz(dial)} kHz; auto-answer and beacons are off until '
+                             '/follow cf or /follow off returns.')
         self.following, now = slot, self.client.clock()
         recent = sorted(((at, said) for lines in self._transcripts.values() for at, said in lines
                          if now - at <= REPLAY_S and self._follow_selected(said.slot)),
                         key=lambda item: item[0])[-REPLAY_LINES:]
         selection = 'all current passband channels' if slot == 'all' else label(channel)
-        self.say(f'following {selection}; passive decoded activity only, text may be incomplete'
-                 + ('' if recent else f'; nothing read in {REPLAY_S // 60} min'))
+        only = self._watched() if slot == 'all' else ()
+        if len(only) == 1:
+            tuned = only[0].slot
+            place = f'{khz(self._slot_dial(tuned))} kHz'
+            self.say("only the tuned slot fits the receiver's passband; following "
+                     + (place if isinstance(tuned, str) else f'{label(tuned)}, {place}'))
+        else:
+            self.say(f'following {selection}'
+                     + ('' if recent else f'; nothing read in {REPLAY_S // 60} min'))
         for _, said in recent:
             self.say(self._follow_line(said))
 
@@ -4076,6 +4916,8 @@ class Session:
             try:
                 self._leave('beacon', None, self.bandwidth)
             except (ValueError, HostError, TimeoutError) as error:
+                if not self._beacon_now and self.beacon:
+                    self._beacon_due = self.client.clock() + self.beacon * 60
                 self._beacon_now = False
                 self.semantic('beacon_failed', error=error)
                 self._error(error)
@@ -4084,6 +4926,11 @@ class Session:
             self._beacon_now = False
             self.semantic('beacon_started', once=once)
             self._run(self._beaconing(once=once, busy_before=busy_before))
+
+    def _unsent(self, line):
+        """Give the operator back text that goes nowhere. A lone period ends a draft."""
+        if line.strip() not in ('', '.') and not line.startswith('/'):
+            self.say(f'not sent: {line}')
 
     def _error(self, error):
         if self._identification_failed:
@@ -4144,7 +4991,7 @@ class Session:
         if self.flow.qsy_receiving and self.steps is not None:
             self.steps.close()
             self.steps = None
-            self.say('Received QSY wait cancelled; remaining on the current frequency')
+            self.say('QSY cancelled; staying here')
             return
         if self.broadcast.cancel():
             return
@@ -4155,27 +5002,27 @@ class Session:
         if self.steps is not None and self.flow.qsy_phase == 'waiting for plain QSY acceptance':
             self.steps.close()
             self.steps = None
-            self.say('QSY wait cancelled; remaining on the calling frequency')
+            self.say('QSY cancelled; staying on the calling frequency')
             return
         if (self.steps is not None and self.flow.qsy_phase is not None
                 and self.flow.qsy_phase.startswith('waiting for peer auto-QSY readiness')):
             self.steps.close()
             self.steps = None
-            self.say('QSY readiness wait cancelled; remaining on the calling frequency')
+            self.say('QSY cancelled; staying on the calling frequency')
             return
         if self.cancel_beacon() and self.steps is None and not self.client.connected:
             return
         if self._bbs_waiting and self.steps is not None:
             self.steps.close()
             self.steps = None
-            self.say('BBS wait cancelled; the queued request may still be delivered')
+            self.say('BBS wait cancelled; the request may still go out')
             return
         if self.client.connected:
             if self.steps is not None:
                 self.steps.close()
             self._operator_return_pending = True
             self._force_close = True
-            self.say('Stopping link; discarding unconfirmed text and waiting for unkey')
+            self.say('dropping the link and any unsent text')
             self._run(self._farewell())
             return
         if self.steps is None:
@@ -4184,6 +5031,11 @@ class Session:
             return
         self.flow.cancel()
         self.say('stopping after this frame' if self.client.ptt or self.client.pending else 'stopping')
+
+    def drop(self):
+        """End a link that the other station has left already. The next one carries what this one did not."""
+        self._dropped = True
+        self._run(self.flow.drop_steps())
 
     def cancel_beacon(self):
         """Drop a one-shot beacon still waiting for a clear channel; True when there was one."""
@@ -4247,12 +5099,81 @@ class Session:
         self.owed = bool(self._unidentified_transmissions)
         self._first_unidentified_tx = self._unidentified_transmissions[0][1] if self.owed else None
         if not self.owed:
-            self._closing_dial = None
-            self._id_retry_at = self._closing_id_retry_at = 0.0
-            self._id_held = self._id_refused_at = None
-            self._quit_id_noticed = False
+            self._clear_id()
             if self.station_identified is not None:
                 self.station_identified()
+
+    def _clear_id(self):
+        self._awaiting_modem_id = False
+        self._closing_dial = self._id_deadline = self._manual_since = None
+        self._id_retry_at = self._closing_id_retry_at = 0.0
+        self._id_held = self._id_refused_at = None
+        self._quit_id_noticed = False
+
+    def _missed_id(self):
+        self.say(f'The closing ID for {khz(self._tx_dial)} kHz was not sent. Send {self.idcall} there by hand.')
+        self._unidentified_transmissions.clear()
+        self._first_unidentified_tx = None
+        self.owed = False
+        self._clear_id()
+
+    def _cancel_id_wait(self):
+        if self._identifying and self.steps is not None:
+            self.steps.close()
+            self.steps = None
+
+    def _check_modem_id(self, *, finishing=False):
+        if not (finishing or self._awaiting_modem_id):
+            return
+        sent = self.modem_id_sent()
+        if sent:
+            self._identified(transmissions=self.client.transmission_count)
+        elif sent is False or self.flow.dial != self._tx_dial:
+            self._missed_id()
+        elif finishing:
+            # Release the dial for the command but keep the transmissions the modem will identify.
+            self._clear_id()
+            self._awaiting_modem_id = True
+
+    def finish_id_now(self):
+        """Give an operator command the dial as soon as a clear-channel ID is out."""
+        if self.client.connected or self.client.calling or self.client.pending:
+            return
+        self._cancel_id_wait()
+        closing = self._closing_dial is not None
+        if self.owed:
+            self.id_now = True
+            try:
+                if (self.flow.dial == self._tx_dial and self.line_state() is False
+                        and self.contact_elsewhere() is None and self.id_free()):
+                    self.client.finish(self._identify_steps())
+            finally:
+                self.id_now = False
+            if self.owed:
+                self._check_modem_id(finishing=True)
+        if closing and not self._quitting:
+            if self.idle and self.line_state() is False and self.contact_elsewhere() is None and self.id_free():
+                self._return()
+            else:
+                self._resume_here()
+
+    def _resume_here(self):
+        self._id_return = None
+        self._closing = self._force_close = self._operator_return_pending = False
+        self.intent = self.slot = None
+        self._called = self.repeat = False
+        self._listen_here()
+
+    def _id_due(self):
+        now = self.client.clock()
+        if self.id_free is not None:
+            if self.contact_elsewhere() is not None or not self.id_free():
+                if now >= self._closing_id_retry_at:
+                    self._id_waits()
+                return False
+            if self._id_deadline is None:
+                self._id_deadline = now + CLOSING_ID_S
+        return now >= self._closing_id_retry_at and not self._id_waits()
 
     def _periodic_from(self):
         """When the ten-minute clock started: our first transmission since the
@@ -4262,17 +5183,17 @@ class Session:
 
     def _periodic_due(self, *, broadcast_wait=False):
         start = self._periodic_from()
-        linked = self.client.connected
         interval = self.id_interval_s
-        held = self._id_held is not None and self.owed and not linked
-        return ((held or interval > 0 and start is not None and self.flow.dial == self._tx_dial
-                 and self.client.clock() - start >= interval - (self._id_text_lead() if linked else 0))
+        held = self._id_held is not None and self.owed
+        return (not self.client.connected and not self._awaiting_modem_id and self.link.profile.protocol != 'pactor'
+                and self.flow.dial == self._tx_dial
+                and (held or interval > 0 and start is not None
+                     and self.client.clock() - start >= interval)
                 and self.client.clock() >= self._id_retry_at
                 and not self.client.closed
                 and self.transmit_refusal is None
-                # Text queues behind text; only CW must wait for the modem's queue.
                 and not (self.client.ptt or self.client.pending or self.client.calling
-                         or (self._data_status()[0] and not linked) or self.client._writes
+                         or self._data_status()[0] or self.client._writes
                          or self.flow.qsy_phase is not None or self.flow.qsy_receiving
                          or self.files.active or self.bbs_host.active or self.bbs.inflight
                          or self.email.waiting or self._bbs_waiting or self._opening
@@ -4282,52 +5203,44 @@ class Session:
                          or self._closing or self._quitting or self._identifying
                          or self._closing_dial is not None or self._close_failed is not None)
                 and self.line_state() is False
-                and (linked or not self._id_waits()))
+                and not self._id_waits())
 
-    def _id_text_lead(self):
+    def _ask_for_id(self):
+        # PTC hostmode reports no linked PTT edges.
+        start = self._periodic_from()
+        if start is None:
+            start = self._remind_from
         interval = self.id_interval_s
-        return min(ID_TEXT_LEAD_S, interval / 2) if interval > 0 else ID_TEXT_LEAD_S
-
-    def _identify_in_link(self):
-        """The ten-minute ID inside a link, in VARA: our opening report again.
-        N2KBE sent `15 de N2KBE <R+06>` twice, 601 s apart,
-        in P1 session 6, and the peer shows it as chat. It goes out in our turn, as
-        all queued text does. CW keyed inside a link lands on the peer's over:
-        VA2OPS lost its first block to one, 2026-11-08 20:07:28Z."""
-        report = self.flow.report()
-        if not report:
-            # Without its report the line is plain input to a VARA chat BBS, which
-            # sets aside only a message carrying <R…>; the modem measures one soon.
+        elapsed = self.client.clock() - start
+        lead = min(120., interval / 2)
+        left = interval - elapsed
+        if left > lead:
             return
-        self.client.send_text(opening_text(self.idcall, report))
-
-    def _id_text_watch(self):
-        """Queued text can stay unsent while the link stays up, our turn requests
-        unanswered: by the end of the lead the text that restarted the clock should
-        have left, and the operator hears if the modem has not reported its queue
-        empty since."""
-        queued = self._id_text_queued
-        if queued is None:
+        period = int((elapsed + lead) // interval)
+        if self._id_asked == (start, period):
             return
-        generation, at, sequence, _ = queued
-        if (generation != self.client.link_generation or not self.client.connected
-                or not self.client.buffer and self.client.buffer_sequence > sequence):
-            self._id_text_queued = None
-        elif self.client.clock() - at >= (lead := self._id_text_lead()):
-            self._id_text_queued = None
-            self.say(f'!! text naming {self.idcall} is still queued after {lead:.0f} s; '
-                     f'if it has not gone out, send {self.idcall} by hand')
+        self._id_asked = start, period
+        self.say((f'identification is due in {left:.0f} s' if left > 0 else 'identification is due now' if -left < 30
+                  else f'identification is {-left / 60:.0f} minutes overdue')
+                 + f': type {self.idcall} in your text')
 
     def identify(self):
         """Return Identification or False, directly or through an iterator."""
+        if self.client.connected or self.client.calling or self.client.pending:
+            return False
         owed, after_peer = self.owed, self._closing_dial is not None and self._after_peer
+        if owed and self.flow.dial != self._tx_dial:
+            return False
         if owed and self.line_state() is not False:
             raise HostError('identification requires a verified LOW keying line')
         if owed:
-            return self.keyer(self.client.bandwidth, after_peer)
+            closing = self._closing_dial is not None and self._closing_width
+            return self.keyer(closing or self.client.width, after_peer)
         return Identification(True, self.client.transmission_count)
 
     def _identify_steps(self):
+        if self.client.connected or self.client.calling or self.client.pending:
+            return False
         closing = self._closing
         self._identifying = True
         completed = False
@@ -4383,14 +5296,15 @@ class Session:
                         self.handle(event)
 
     def _id_waits(self):
-        other = self.contact_elsewhere()
-        if other is not None:
+        if (other := self.contact_elsewhere()) is not None:
             self._hold_id(f'{other} has the contact')
+        elif (other := self.awaited()) is not None:
+            self._hold_id(f'{other} is about to call')
         return other is not None
 
     def _hold_id(self, why):
         self._id_refused_at = None
-        self._retry_id(ID_RETRY_S, why, 'it goes out once that contact is over')
+        self._retry_id(ID_RETRY_S, why, 'waiting for a clear chance to identify')
 
     def _refuse_id(self, why):
         now = self.client.clock()
@@ -4403,7 +5317,7 @@ class Session:
         self._id_retry_at = self.client.clock() + wait
         if self._closing_dial is not None:
             self._closing_id_retry_at = self._id_retry_at
-        if why != self._id_held:
+        if why != self._id_held and not self.id_now:
             self._id_held = why
             self.say(f'ID not sent yet: {why}; {then}')
 
@@ -4459,6 +5373,11 @@ class Session:
         return self._retune(lambda: None, command=command, deferred=resume)
 
     def monitor(self):
+        if (self.id_free is not None and self.owed and self._closing_dial is None
+                and not self._awaiting_modem_id and self.flow.state is State.FAILED
+                and self.intent in ('call', 'answer')):
+            self._closing_dial, self._closing = self._tx_dial, True
+            self._closing_width, self._after_peer = None, False
         leaving = self.flow.dial != self.calling_hz or self.broadcast.selected is not None
         if self._closing_dial is not None and self.owed:
             self._run(self._closing_identification_steps(leaving))
@@ -4476,43 +5395,105 @@ class Session:
     def _closing_id_steps(self):
         if self.client.clock() < self._closing_id_retry_at:
             return False
-        if self._id_held is not None:
-            # The rig is shared, and can have moved while the ID waited.
-            self._closing_dial = self.flow.dial
-        if self.flow.dial != self._closing_dial or self.client.closed:
-            raise HostError('QSO frequency unavailable for closing identification')
-        while not self.idle or self.line_state() is not False:
+        while True:
             if self.client.closed:
                 raise HostError('Host closed before closing identification')
+            if self.idle and self.line_state() is False:
+                break
             yield .1
-        if (yield from self._identify_steps()):
-            return True
-        if self._id_refused_at is None or self.client.clock() - self._id_refused_at < ID_STAY_S:
-            return False
-        # A transmitter that stays refused does not keep the rig off the calling frequency.
-        self._closing_dial = None
-        return True
+        if self.id_free is not None:
+            if not self._id_due():
+                return False
+            now = self.client.clock()
+            try:
+                dial = self.id_readback()
+            except (HostError, OSError) as error:
+                self._hold_id(str(error))
+                return False
+            if dial != self.flow.dial:
+                if self._manual_since is None:
+                    self._manual_since = now
+                if now - self._manual_since < ID_STAY_S:
+                    self._hold_id('the dial was turned')
+                    return False
+                self._id_return = self.calling_hz
+                self._missed_id()
+                return True
+            self._manual_since = None
+        if self.flow.dial != self._closing_dial:
+            previous = self.flow.dial
+            if self.id_free is None and self._id_held != 'the station moved':
+                # Let a received QSY finish publishing its dial before taking it back.
+                self._hold_id('the station moved')
+                return False
+            if self.id_free is not None:
+                self._id_return = previous
+            try:
+                self.flow._tune(self._closing_dial)
+            except (HostError, OSError, TimeoutError) as error:
+                self._hold_id(str(error))
+                return False
+        return (yield from self._identify_steps())
+
+    def _set_width(self, width, *, monitoring=False):
+        previous, self._width_refusal = self._width_refusal, None
+        deferred = getattr(self.client, '_width_deferred', False)
+        selected = getattr(self.client, 'requested_bandwidth', None) or self.client.bandwidth
+        change = deferred or width != selected
+        if monitoring and not change:
+            return
+        self.client.request('LISTEN OFF')
+        if not self.idle:
+            if monitoring:
+                return
+            self._resume_listening()
+            raise HostError('the modem became active before the transmission could start')
+        if not change:
+            return
+        try:
+            self.client.set_bandwidth(width)
+        except Unsupported as error:
+            if not monitoring:
+                self.flow.state = State.FAILED
+                self._width_refusal = str(error)
+                raise
+            if str(error) != previous:
+                self.say(f'{error}. Keeping {self.client.bandwidth} Hz. Will retry before calling or resuming monitoring.')
 
     def _monitor(self):
         if self._band_fault:
-            raise HostError('band setup unverified; /band N must succeed before transmitting')
+            raise HostError('the rig is not confirmed on this band; /band N first')
         self._closing = False
         self._force_close = False
         self.broadcast.selected = None
         self.intent = self.slot = None
         self._called = self.repeat = False
-        if self.flow.dial != self.calling_hz:
+        if self._id_return is not None:
+            if self.flow.dial != self._id_return or self.id_readback() != self._id_return:
+                self.flow._tune(self._id_return)
+            self._id_return = None
+        elif self.flow.dial != self.calling_hz:
             self.flow._return_to_calling()
-        if self.client.bandwidth != self.bandwidth:
-            self.client.request('LISTEN OFF')
-            self.client.set_bandwidth(self.bandwidth)
+        self._listen_here()
+
+    def _listen_here(self):
+        self._set_width(self.bandwidth, monitoring=True)
         self._follow_tuned = False
+        self._resume_listening()
+
+    def _resume_listening(self):
         listening = self._auto_answer
         self.arm(listening)
         if listening:
             self.client.listen()
         else:
             self.client.request('LISTEN OFF')
+        # LISTEN OFF can cross an incoming call. Keep its CONNECTED state, or
+        # let the idle tick finish the return when PENDING clears.
+        if not self.idle:
+            if not self.client.connected:
+                self.flow.state = State.RETURNED
+            return
         self.flow._state(State.MONITORING)
         self._show_follow_hint()
 
@@ -4528,6 +5509,13 @@ class Session:
         self.say('the modem held a link it never reported; disconnected it')
         return True
 
+    def bye(self, text):
+        """Drain and disconnect. A modem change has no farewell text."""
+        if self.steps is not None:
+            self.steps.close()
+        self._operator_return_pending = not self.idle or self.line_state() is True
+        self._run(self._farewell(text))
+
     def _farewell(self, text='73'):
         if self.idle and self.line_state() is not True:
             if not self._end_unreported_link():
@@ -4535,7 +5523,7 @@ class Session:
             return
         self._closing = True
         self.repeat = False
-        if lost := self.bbs.hard_stop('operator ended link'):
+        if (lost := self.bbs.hard_stop('operator ended link')) and text is not None:
             text = f'{lost}\n{text}'
         if ((self.contact is not None or self.client.connected)
                 and (self.beacon or self._beacon_now or self.hopping.active)):
@@ -4552,7 +5540,7 @@ class Session:
                 text, cancelled=lambda: self._quitting or self._force_close)
         else:
             if self.client.connected:
-                self.say('Close: link setup unconfirmed; disconnecting without a farewell')
+                self.say('closing: the link was not up yet; disconnecting')
             yield from self.flow.close_steps(
                 cancelled=lambda: self._quitting or self._force_close)
         if not (yield from self._unkey_steps()):
@@ -4563,23 +5551,29 @@ class Session:
         return getattr(self.client, 'link_unconfirmed', lambda: False)()
 
     def _unkey_steps(self):
-        """True once the keying line no longer reads HIGH, False if it is still HIGH after UNKEY_SETTLE_S."""
-        end = self.client.clock() + UNKEY_SETTLE_S
+        """True once the keying line no longer reads HIGH, False if it is still HIGH past the end of what is on
+        the air: the ID that closes a contact may take longer than UNKEY_SETTLE_S."""
+        left = self.key_left()
+        end = self.client.clock() + (UNKEY_SETTLE_S if left is None else left + UNKEY_MARGIN_S)
         while self.line_state() is True:
             if self.client.clock() >= end:
-                return False
+                # Another transmission may have begun meanwhile.
+                left = self.key_left()
+                if left is None or left <= 0:
+                    return False
+                end = self.client.clock() + left + UNKEY_MARGIN_S
             yield .1
         return True
 
     def _await_unkey(self):
         if not self.client.closed:
             return self.client.finish(self._unkey_steps())
-        end = time.monotonic() + UNKEY_SETTLE_S
-        while self.line_state() is True:
-            if time.monotonic() >= end:
-                return False
-            time.sleep(.1)
-        return True
+        steps = self._unkey_steps()
+        while True:
+            try:
+                time.sleep(next(steps))
+            except StopIteration as done:
+                return done.value
 
     def quit(self, *, unwinding=None):
         if self.link.retired:
@@ -4617,10 +5611,18 @@ class Session:
                 raise HostError('keying line remains HIGH after close; stopping runtime')
             if self.contact is not None:
                 self._end()
-            dial = self._closing_dial if self._closing_dial is not None else self._tx_dial
-            if (self.owed and not self.client.closed and self.line_state() is False
-                    and self.flow.dial == dial and not unwinding and not cancelled_closing_id):
-                self.client.finish(self._identify_steps())
+            if self.owed and not self.client.closed and self.line_state() is False and not unwinding:
+                if self.id_free is not None and cancelled_closing_id:
+                    self.finish_id_now()
+                elif self.id_free is not None and self.flow.dial != self._tx_dial and self.idle:
+                    self._closing_dial = self._tx_dial
+                    self.client.finish(self._closing_id_steps())
+                elif self.flow.dial == self._tx_dial and not cancelled_closing_id:
+                    self.client.finish(self._identify_steps())
+                if (self._id_return is not None and self.flow.dial != self._id_return
+                        and self.idle and self.line_state() is False and self.id_free()):
+                    self.flow._tune(self._id_return)
+                    self._id_return = None
         finally:
             self.files.end("session ended")
             self.bbs_host.reset()
@@ -4637,9 +5639,11 @@ class Session:
             return True
         if words[:1] == ['/pskreporter']:
             if words[1:] not in ([], ['status'], ['off']):
-                self.say('usage: /pskreporter [status|off]; enable at launch with --pskreporter --loc GRID')
+                self.say('usage: /pskreporter [status|off]; enable at launch with --pskreporter, or always with '
+                         '[pskreporter] report in the station file')
             elif self.reporter is None:
-                self.say('PSKReporter off; enable at launch with --pskreporter --loc GRID')
+                self.say('PSKReporter off; enable at launch with --pskreporter, or always with '
+                         '[pskreporter] report in the station file')
             else:
                 if words[1:] == ['off']:
                     self.reporter.stop()
@@ -4666,17 +5670,20 @@ class Session:
             self.broadcast.command(words[1])
         elif words == ['/email', 'status']:
             self.email.command(['status'])
+        elif words[:1] == ['/report']:
+            self.report_talk.line(line.strip()[7:].strip())
         elif words[:1] == ['/verbose']:
             if words[1:] not in ([], ['on'], ['off']):
                 self.say('usage: /verbose [on|off]')
             else:
                 self.verbose = not self.verbose if len(words) == 1 else words[1] == 'on'
-                self.say('verbose on: queued text, transmitted frames and decoded replies'
+                self.say('verbose on: every transmission sent and heard'
                          if self.verbose else 'verbose off')
         elif words[:1] == ['/chess']:
-            from .chess_service import command
+            from .chess_service import chat
             try:
-                self.say(command(self.mailbox.root / 'chess', ' '.join(words[1:])))
+                if (answer := chat(self.games, ' '.join(words[1:]))) is not None:
+                    self.say(answer)
             except (ValueError, OSError) as error:
                 self._error(error)
         elif words == ['/heard']:
@@ -4719,20 +5726,23 @@ class Session:
     def check_application_input(self):
         if self.bbs.owned:
             from .chat_services import warn
-            warn(self, 'remote BBS owns this conversation; returning control to the operator')
+            warn(self, 'this takes the link back from the BBS')
         if self.broadcast.active:
             raise HostError('Broadcast operation pending')
         if self._closing:
-            raise HostError('closing; /stop aborts without waiting for delivery')
+            raise HostError('closing; /stop or /bye again drops the link now')
         if self.files.opaque or self.files.receiving or self.bbs_host.active:
-            raise HostError('File evidence operation active; /stop or /bye ends this contact')
+            raise HostError('a file is being received; /stop ends it and drops the link')
         if self.files.waiting:
             from .chat_services import warn
             warn(self, 'a file offer request is pending')
 
-    def command(self, line):
-        """One operator line; False ends the session."""
+    def command(self, line, *, kept=False):
+        """One operator line; False ends the session. `kept` marks one that has waited its turn."""
         line = line.rstrip('\r\n')
+        if refuses(line):
+            self.say(quiet.REFUSED)
+            return True
         words = line.split()
         # Resolve the pending retune before another operation can replace it or
         # report an unrelated refusal. /stop leaves this decision pending too.
@@ -4743,10 +5753,9 @@ class Session:
                                   ['/vmail'], ['/vmail', 'pending'], ['/quit'])
                 and words[:1] not in (['/status'], ['/help'], ['/heard'], ['/slots'],
                                       ['/verbose'], ['/pskreporter'], ['/away'], ['/back'],
-                                      ['/power'], ['/monitor'], ['/chess'])
+                                      ['/power'], ['/monitor'], ['/chess'], ['/report'])
                 and not (words[:1] == ['/vmail'] and len(words) == 2 and words[1].isdigit())):
-            self.say('Broadcast retune confirmation pending; /all yes acknowledges and proceeds; '
-                     '/all no cancels the retune and stays here')
+            self.say('Frames may still go out after the move: /all yes moves, /all no stays here')
             return True
         try:
             if self._local(line, words):
@@ -4765,6 +5774,13 @@ class Session:
         except (ValueError, HostError, TimeoutError, OSError) as error:
             self._error(error)
             return True
+        if not kept and self.waits(line):
+            if self.bbs.active and not self.moving:
+                self.bbs.command(line)      # The board gives the link back, and the kept lines can run.
+            self.hold(line)
+            return True
+        if self.moving and not words and self.email.draft is None and self.compose is None:
+            return True
         if self.bbs.command(line):
             return True
         if line == '/quit':
@@ -4776,17 +5792,18 @@ class Session:
                 self.say('Broadcast operation pending; /status or /all status shows progress; /stop cancels')
             return True
         if self._closing:
-            if words == ['/stop']:
+            if words in (['/stop'], ['/bye']):
                 self._operator_return_pending = True
                 self._force_close = True
                 self._closing_id_retry_at = 0.0
-                self.say('Stopping link now; waiting for abort confirmation and unkey')
+                self.say('dropping the link now')
             else:
-                self.say('closing; /stop aborts without waiting for delivery')
+                self._unsent(line)
+                self.say('closing; /stop or /bye again drops the link now')
             return True
         try:
             if (self.files.opaque or self.files.receiving or self.bbs_host.active) and words[:1] not in (['/stop'], ['/bye']):
-                raise HostError('File evidence operation active; /stop or /bye ends this contact')
+                raise HostError('a file is being received; /stop ends it and drops the link')
             if self.files.waiting and words[:1] not in (['/stop'], ['/bye']):
                 from .chat_services import warn
                 warn(self, 'a file offer request is pending')
@@ -4808,11 +5825,19 @@ class Session:
             if not line.strip():
                 if self.steps is not None:
                     self.stop()
+                elif self.client.unmarked and self.client.peer.speaks.prompts:
+                    self.client.send_text('')
+            elif self.client.unmarked and (not line.startswith('/') or words == [MESSAGE_END]):
+                self.client.send_text(line, typed=True)
+                if lost := self.client.peer.fit(line)[1]:
+                    self.say(lost)
+            elif words[:1] == ['/as'] and len(words) == 2 and words[1] in DIALECTS:
+                self.speak(words[1])
             elif not line.startswith('/'):
-                self.client.send_text(line + self.flow.wire_profile.line_end)
+                self.client.send_text(line + self.flow.wire_profile.line_end, typed=True)
             elif words == ['/stop'] and self.client.connected and self._link_unconfirmed():
                 self.mail_ack.interrupt('operator stopped exchange')
-                self.say('Link setup unconfirmed; /stop closes the link now')
+                self.say('the link is not up yet; /stop drops it now')
                 self._operator_return_pending = True
                 self._run(self._farewell())
             elif words == ['/stop']:
@@ -4828,9 +5853,17 @@ class Session:
                     self.inquire_heard()
                 else:
                     self.say('usage: /inquire heard (remote list; /heard is local)')
+            elif words[0] == '/exact' and len(words) >= 2:
+                self.client.send_exact(line.partition(' ')[2])
+            elif words[0] == '/game':
+                self.games.command(words[1:])
+            elif words[0] == '/battleship':
+                self.games.play('battleship', words[1:])
             elif words[0] == '/tag' and len(words) >= 2:
                 name, sep, value = line[5:].partition(' ')
-                if name == 'LHR':
+                if self.client.unmarked:
+                    self.client.send_text(self.flow.wire_profile.tag(name, value if sep else None))
+                elif name == 'LHR':
                     if sep:
                         raise ValueError('LHR takes no value; use /inquire heard')
                     self.inquire_heard()
@@ -4850,16 +5883,13 @@ class Session:
                 if self.steps is not None:
                     if self.flow.qsy_phase:
                         raise HostError(f'QSY to slot {self.flow.qsy_slot} already in progress: '
-                                        f'{self.flow.qsy_phase}; /bye closes the link')
+                                        f'{self._qsy_said()}; /bye closes the link')
                     raise HostError('connection/opening or another application exchange is in progress')
                 if not self.broadcast.confirm_retune(line):
                     return True
                 self._run(self._peer_qsy_steps(int(words[1])))
             elif words[0] == '/bye':
-                if self.steps is not None:
-                    self.steps.close()
-                self._operator_return_pending = not self.idle or self.line_state() is True
-                self._run(self._farewell(line[5:] or '73'))
+                self.bye(line[5:] or '73')
             elif words == ['/clear']:
                 self.say(f'transmit buffer: {self.client.clean_buffer()}')
             elif words[:2] == ['/beacon', 'hop']:
@@ -4897,10 +5927,15 @@ class Session:
             else:
                 self.say(chat_help.unknown(line))
         except (ValueError, HostError, TimeoutError) as error:
+            self._unsent(line)
             self._error(error)
             if self.intent is not None and self.contact is None and self.steps is None:
                 self.flow.state = State.FAILED
         return True
+
+    def _qsy_said(self):
+        phase = self.flow.qsy_phase
+        return QSY_SAID.get(phase, phase).format(peer=self.peer or 'the station')
 
     def _operator_phase(self):
         """Local operation state, independent of the peer's advertised services."""
@@ -4909,90 +5944,91 @@ class Session:
                 and self.flow.state in (State.CONNECTED, State.RETURNED, State.FAILED)
                 and (not (self._closing or self._quitting)
                      or self._closing_dial is not None and self.steps is None)):
-            return ('settling', 'link ended; waiting for the keying line to settle before monitoring/beacons',
-                    'No input needed; monitoring remains paused until host and physical unkey settle.')
+            return ('settling', 'link ended; waiting for the transmitter to unkey',
+                    '')
         if self._closing_dial is not None and self._id_held is not None:
             return (('closing', 'identification held'), f'closing: the ID waits: {self._id_held}',
-                    'No input needed; it goes out by itself.')
+                    '')
         if (self._closing_dial is not None and self.steps is None
                 and self.client.clock() < self._closing_id_retry_at):
-            return (('closing', 'identification'), 'closing: the closing identification was not confirmed; '
-                    'it is retried ten minutes after the last attempt', '/stop retries it now.')
+            return (('closing', 'identification'), 'closing: the closing ID did not go out; '
+                    'next try ten minutes after the last', '/stop tries now')
         if self._closing or self._quitting:
-            return ('closing', 'closing: waiting for farewell/drain/disconnect',
-                    'No input needed; waiting for the close to settle.')
+            return ('closing', 'closing the link',
+                    '/stop drops it now')
         if self.client.closed:
-            return ('host-closed', 'host connection closed', 'Restart the session to continue.')
+            return ('host-closed', 'host connection closed', 'restart the session')
         if self.broadcast.active:
             return ('broadcast', self.broadcast.phase,
-                    'No input needed; /stop stops waiting; the host may still key this frame.')
+                    '/stop stops waiting; the frame may still go out')
         if self.broadcast.selected == self.flow.dial and self.broadcast.selected is not None:
-            return ('broadcast-slot', 'unlinked broadcast slot selected; auto-answer and beacons paused',
-                    'Operator action: /all TEXT sends once here; /all off returns to normal monitoring.')
+            return ('broadcast-slot', 'broadcast slot selected; auto-answer and beacons paused',
+                    '/all TEXT sends once here, /all off goes back to monitoring')
         if self._band_fault:
-            return ('band-fault', 'band setup unverified', 'Operator action: /band N must succeed.')
+            return ('band-fault', 'the rig is not confirmed on this band', '/band N sets it')
         if self.email.draft is not None:
-            return ('email-compose', 'composing email; waiting for your input',
-                    'Enter body lines; . sends. /stop drops draft; /status and /help preserve it.')
+            return ('email-compose', 'composing email',
+                    'a line with only . sends it, /stop drops it')
         if self.email.waiting:
             return (('email', self.email.phase), self.email.phase,
-                    'No input needed; awaiting gateway response. /stop cancels only the wait; /bye closes.')
+                    '/stop stops waiting')
         if self.compose is not None:
-            return ('composing', 'composing VMail; waiting for your input',
-                    'Operator action: enter body lines; a line containing . sends the VMail. '
-                    '/status and /help preserve the draft.')
+            return ('composing', 'composing VMail',
+                    'a line with only . sends it')
         if self.flow.qsy_phase is not None:
             return (('qsy', self.flow.qsy_phase),
                     (f'QSY to {khz(self.flow.qsy_slot)} kHz' if (self.flow.qsy_slot or 0) > 100
                      else f'QSY to slot {self.flow.qsy_slot}' if self.flow.qsy_slot is not None
-                     else 'QSY') + f': {self.flow.qsy_phase}',
-                    'No input needed; waiting for the peer/protocol. '
-                    '/stop cancels a readiness wait; /bye closes the link.')
+                     else 'QSY') + f': {self._qsy_said()}',
+                    '/stop cancels')
         if self.bbs_host.active:
             return ('bbs-send', f'BBS sending {self.bbs_host.name}',
-                    '/stop or /bye cancels and closes this contact')
+                    '/stop cancels and drops the link')
         if self.files.active and self.files.downloading:
-            return ('file-download', 'receiving and validating BBS file',
-                    '/stop or /bye cancels and closes this contact')
+            return ('file-download', 'receiving a BBS file',
+                    '/stop cancels and drops the link')
         if self.files.active or self.bbs_host.active:
             return ('file-capture', 'recording the BBS file as received',
-                    '/stop or /bye ends capture and closes this contact')
+                    '/stop ends it and drops the link')
         if self._bbs_waiting:
-            return ('bbs', 'waiting for the peer BBS directory response',
-                    'No input needed; /stop cancels the wait, /bye closes the link.')
+            return ('bbs', 'waiting for the BBS list',
+                    '/stop cancels')
         if self._opening:
-            return ('opening', 'link established; opening signal report exchange pending',
-                    'No input needed; waiting for the peer/protocol. /bye closes the link.')
+            return ('opening', 'linked; exchanging signal reports',
+                    '')
         if self._vmail_sent and self.client.connected:
-            return ('vmail-ack', 'waiting for the peer VMail acknowledgement (<SMR>)',
-                    'No input needed; an empty modem buffer does not acknowledge the VMail application.')
+            return ('vmail-ack', 'waiting for the VMail to be acknowledged (<SMR>)',
+                    '')
         if self.steps is not None and self.intent in ('cq', 'beacon'):
             return (self.intent, f'{self.intent} operation in progress ({self.flow.state.value})',
-                    'No input needed; /stop cancels after any current frame.')
+                    '/stop cancels')
         if not self.client.connected and (self.client.pending or self.flow.state is State.CONNECTING):
-            return ('connecting', 'connecting: waiting for modem link establishment',
-                    'No input needed; /stop cancels the attempt.')
+            return ('connecting', 'calling',
+                    '/stop cancels')
         if self.client.connected:
             if self.steps is not None:
-                return ('exchange', 'link established; application exchange in progress',
-                        'No input needed; waiting for the protocol. /bye closes the link.')
+                return ('exchange', 'linked; an exchange is under way',
+                        '')
             if self.on_calling_channel():
-                return ('ready-cf', 'link established on the calling frequency; no exchange in progress',
-                        'Ready for optional chat, /bbs list, or /bye.'
-                        if 'directory' in self.link.profile.operator_services else
-                        'Ready for optional chat or /bye. BBS listing needs an agreed move off CF.')
-            return ('ready-slot', 'link established; no exchange in progress',
-                    'Ready for optional chat, /bbs list, or /bye. No automatic BBS request.')
+                return ('ready-cf', 'linked on the calling frequency, idling',
+                        '' if 'directory' in self.link.profile.operator_services else
+                        '/qsy SLOT moves off it')
+            return ('ready-slot', 'linked, idling',
+                    '')
         if self._follow_tuned and self.steps is None:
-            return ('monitoring', 'passive follow; auto-answer and beacons suspended',
-                    '/follow cf or /follow off returns to the calling frequency.')
+            return ('monitoring', 'following; auto-answer and beacons are off',
+                    '/follow off goes back to the calling frequency')
         return ('monitoring', f'not linked; {self.flow.state.value}; {self._answering()}',
-                'Ready for an operator command; no outgoing contact starts automatically.')
+                '')
 
     def auto_status(self):
+        if quiet.on():
+            return f'{quiet.LABEL}; no call is answered'
         return auto_text(self.auto)
 
     def _answering(self):
+        if quiet.on():
+            return quiet.LABEL
         if self._auto_answer:
             return 'auto-answer on' + (' into the BBS' if self.bbs_answer and self.bbs.core is not None else '')
         return 'auto-answer off (/auto on to answer)' if not self.auto else 'auto-answer suspended'
@@ -5004,13 +6040,13 @@ class Session:
         after = self.client._sent_after
         unreported = after is not None and self.client.buffer_sequence <= after
         if pending:
-            text = f'{self.client.buffer} bytes queued or awaiting modem acknowledgement'
+            text = f'{self.client.buffer} bytes waiting'
         elif unreported:
-            text = 'text queued locally; waiting for a fresh modem buffer report'
+            text = 'text queued'
         else:
-            text = 'no pending text reported (not proof the peer read it)'
+            text = 'nothing waiting to send'
         if self.client.ptt:
-            text = 'transmitting a modem frame; ' + text
+            text = 'transmitting; ' + text
         return pending or unreported, text
 
     def status(self):
@@ -5023,35 +6059,49 @@ class Session:
                          if slot_frequency(self.flow.band, n, self.flow.codec) == dial), None)
             if slot is not None:
                 place += f' (slot {slot})'
-        link = 'established' if self.client.connected else 'not established'
+        link = 'linked' if self.client.connected else 'not linked'
         self.say(f'Status: peer {self.peer if self.client.connected or self.steps else "none"}; '
-                 f'{place}; {self.client.bandwidth} Hz; modem link {link}. {self.parking.summary()}')
+                 f'{place}; {self.client.width} Hz; {link}. {self.parking.summary()}')
         _, phase, action = self._operator_phase()
         self.say('Operation: ' + phase)
         self.say('Data: ' + self._data_status()[1])
         self.say(self.auto_status())
+        if (watching := self.watch_status()) is not None:
+            self.say(watching)
         if (health := self.capture_health()) is not None:
             self.say(health['text'])
         if (progress := self.files.progress_text()) is not None:
             self.say(progress)
         if self.hopping.active:
             self.hop_status()
-        self.say(action)
+        if action:
+            self.say(action)
         self._notice_phase = self._operator_phase()[0]
 
+    def snapshot(self):
+        """The contact as a display shows it; `pending` is text the peer's modem has not acknowledged."""
+        client = self.client
+        pending, data = self._data_status()
+        return dict(peer=self.peer if client.connected or self.steps else None, linked=client.connected,
+                    transmitting=bool(client.ptt), pending=bool(pending), data=data,
+                    phase=self._operator_phase()[1], snr=client.snr,
+                    speed=(client.bitrate or '').removeprefix('BITRATE ') or None)
+
     def _operator_notice(self):
+        tell = self.log if self.talking or self.operator.steady else self.say
         key, phase, action = self._operator_phase()
         old = self._notice_phase
         self._notice_phase = key
         active = key not in ('monitoring', 'ready-cf', 'ready-slot')
         was_active = old is not None and old not in ('monitoring', 'ready-cf', 'ready-slot')
         if key != old and (active or was_active):
-            self.say('Operation: ' + phase + '. ' + action)
+            tell('Operation: ' + '; '.join(filter(None, (phase, action != self._notice_action and action))))
+            self._notice_action = action
         pending, text = self._data_status()
         data_key = ('transmitting' if self.client.ptt else 'pending') if pending else 'empty'
         if data_key != self._notice_data:
             if pending or self._notice_data not in (None, 'empty'):
-                self.say('Data: ' + text)
+                tell('Data: ' + text)
             self._notice_data = data_key
 
     def _service_hint(self, raw):
@@ -5067,7 +6117,7 @@ class Session:
                  [name for bit, name in SERVICE_BITS
                   if any(SERVICE_LETTERS.get(letter) == bit for letter in offered)])
         if names:
-            self.say(f'{self.peer} advertises: {", ".join(names)} (availability not yet checked).')
+            self.say(f'{self.peer} advertises: {", ".join(names)}')
         if 'B' in offered:
             self.bbs_hint()
 
@@ -5077,13 +6127,12 @@ class Session:
         if self.on_calling_channel():
             return (f'BBS answer on; {khz(self.flow.dial)} kHz is a calling frequency, so callers type BBS '
                     'and move off it first')
-        return 'BBS answer on: each caller enters the board once the link settles; typing here takes the link back'
+        return 'BBS answer on: callers who type enter the board; typing here takes the link back'
 
     def bbs_hint(self):
         self.say('/bbs list shows its files, /bbs enter opens its board; /help bbs says more.')
         if self.client.connected and self.on_calling_channel():
-            self.say('Still on the calling frequency: BBS listing normally waits for an agreed QSY off it. '
-                     'A service advertisement does not announce auto-QSY readiness.')
+            self.say('the BBS list is asked for once this link moves off the calling frequency')
 
     def check_inquire_heard(self):
         self.require_service('heard', operator=True, settled=True)
@@ -5097,9 +6146,7 @@ class Session:
         self.emit('inquiry', kind_requested='heard', peer=self.peer,
                   link_generation=self.client.link_generation, dial_hz=self.flow.dial,
                   outcome='queued')
-        self.say(f'Last-heard request queued for {self.peer}; the remote reply appears in contact. '
-                 '<LHE> means empty; <LHJ> means rejected. A modem ACK is not a list response. '
-                 '/heard remains your local observations; no automatic retry.')
+        self.say(f'asked {self.peer} what it has heard; <LHE> means nothing, <LHJ> means it refused')
 
     def qsy_hint(self):
         return ('/qsy SLOT moves this link' if self.intent is not None else
@@ -5112,7 +6159,7 @@ class Session:
         return False
 
     def list_bbs(self):
-        if self.check_list_bbs():
+        if self.moving or self.check_list_bbs():
             self._bbs_list_queued = self.client.link_generation
             self.say('BBS list queued: it is requested once this link settles off the calling frequency'
                      + ('' if self.steps is not None else '; ' + self.qsy_hint()) + '. /stop cancels it')
@@ -5122,6 +6169,7 @@ class Session:
         self._run(self._bbs_list_steps(), operation='bbs.list')
 
     def _bbs_list_steps(self):
+        from .filetransfer import ANSWER_SECONDS
         self._bbs_waiting = True
         try:
             after = self.client.message_sequence
@@ -5129,7 +6177,7 @@ class Session:
             self.say(f'BBS directory requested from {self.peer}; /stop cancels the wait')
             text = yield from self.client.wait_message_steps(
                 lambda text: text.strip() == '<BLJ>' or text.startswith('<BL:'),
-                after=after, timeout=60)
+                after=after, timeout=ANSWER_SECONDS, moving=True)
             self.emit('bbs_directory', peer=self.peer, dial_hz=self.flow.dial, text=text)
             if text.strip() == '<BLJ>':
                 self.say(f'{self.peer} rejected the BBS directory request')
@@ -5141,7 +6189,7 @@ class Session:
             self.say(f'BBS directory from {self.peer}: {len(entries)} files (sizes in bytes)')
             for n, entry in enumerate(entries, 1):
                 self.say(f'  {n:3d}  {entry.name}  {entry.created}  {entry.size} bytes')
-            self.say('File downloads are not available yet')
+            self.say('/bbs get N downloads one')
         finally:
             self._bbs_waiting = False
 
@@ -5165,61 +6213,108 @@ class Session:
         elif variant is not None and variant not in self.call_variants:
             raise HostError(f'{variant} connect unavailable on this station; not calling')
 
-    def answer(self, n, observation_id=None, revision=None, *, revisit=False, level=None, variant=None,
+    def answer(self, n, observation_id=None, revision=None, *, level=None, variant=None,
                type4=False):
         self.check_call_options(level, variant, type4)
-        entry = self.check_answer(n, observation_id, revision, revisit=revisit)
+        entry = self.check_answer(n, observation_id, revision)
         if not self.broadcast.confirm_retune(f'/answer {n}' + spoken_options(level, variant, type4)):
             return
         since = self.client.clock() - entry.at
         if since > HEARD_STALE_S:
             self.say(f'{entry.call} called {age(since)} ago and has likely returned to the calling frequency')
-        call, slot = entry.call, entry.slot
+        call, slot, dial = entry.call, entry.slot, None
         if entry.observation is not None and entry.observation.tentative_slot is not None:
             # A PACTOR chat CQ names its slot in the sender's suffix; the station answers as itself.
             call, slot = base_call(call), entry.observation.tentative_slot
             place = f'slot {slot}'
         else:
-            place = f'slot {slot} ({khz(self.where(entry))} kHz)' if slot else 'the calling frequency'
+            dial = self.where(entry)
+            place = ('the calling frequency' if slot is None else label(slot) if isinstance(slot, str)
+                     else f'slot {slot} ({khz(dial)} kHz)')
         self.say(f'answering {call} on {place}{self._width(entry.bw)}')
-        self._connect('answer', call, slot, entry.bw, options=(level, variant, type4))
+        self._connect('answer', call, slot, entry.bw, dial=dial, grid=entry.grid, options=(level, variant, type4))
 
-    def call(self, call, slot=None, *, auto_qsy=True, level=None, variant=None, type4=False):
+    def call(self, call, slot=None, *, auto_qsy=True, level=None, variant=None, type4=False, dialect=None,
+             via=(), bandwidth=None):
+        """`bandwidth` is this call's own width in Hz, in place of the channel's.
+        `via` names the digipeaters a packet call goes through, or the letters or number a SITOR call sends."""
+        protocol = self.flow.wire_profile.protocol
+        if via and protocol not in ('rpr', 'sitor'):
+            raise ValueError('only a Robust Packet call goes via digipeaters')
         call = callsign(call)
+        self._dialect = dialect
         self.check_call_options(level, variant, type4)
         command = (f'/call {call}' + (f' {slot}' if slot is not None else '' if auto_qsy else ' cf')
-                   + spoken_options(level, variant, type4))
+                   + spoken_options(level, variant, type4)
+                   + (f' {"as" if protocol == "sitor" else "via"} {",".join(via)}' if via else ''))
         if not self.broadcast.confirm_retune(command):
             return
         if base_call(call) == base_call(self.client.mycall):
             self.say(f'warning: {call} is this station\'s own callsign; calling it anyway')
-        known = next((entry for entry in reversed(self.heard)
-                      if (entry.observation is None or entry.observation.protocol == 'vara')
-                      and entry.call == base_call(call) and entry.band in (None, self.flow.band)), None)
-        self._connect('call', call, slot, known.bw if known else self.bandwidth, auto_qsy=auto_qsy,
-                      options=(level, variant, type4))
+        self._connect('call', call, slot, bandwidth or self.bandwidth, auto_qsy=auto_qsy,
+                      options=(level, variant, type4), via=via)
 
-    def _connect(self, how, call, slot, bw, *, auto_qsy=True, options=(None, None, False)):
+    def _miles(self, call, grid):
+        home = self.flow.profile.get('LOC')
+        base = base_call(call)
+        if not GRID.fullmatch(grid or ''):
+            sender = re.compile(re.escape(base) + r'(?:-[0-9]{1,2})?', re.I)
+            grid = next((e.grid for e in reversed(self.heard)
+                         if sender.fullmatch(e.call or '') and GRID.fullmatch(e.grid or '')), '')
+        if not grid and self.peers is not None:
+            grid = self.peers.get(call).grid or self.peers.get(base).grid
+        miles = grid_miles(home, grid)
+        if miles == float('inf'):
+            return self.roster_miles.get(call, self.roster_miles.get(base, miles))
+        return miles
+
+    def _connect(self, how, call, slot, bw, *, dial=None, auto_qsy=True, options=(None, None, False), via=(), grid=''):
         self.semantic('attempt_started', peer=call)
-        assumed = self.flow.assumed_slot(slot) if slot is not None else None
+        assumed = self.flow.assumed_slot(slot) if slot is not None and dial is None else None
         self._leave(how, slot, bw)
         if assumed is not None:
             self.say(f'warning: slot {slot} = {assumed / 1000:.1f} kHz by the VARA chat convention '
                      '(unverified for PACTOR chat)')
             self.emit('slot_assumed', how=how, peer=call, slot=slot, dial_hz=assumed, convention='vchat')
+        if how != 'call':
+            self._dialect = None
         self.peer = call
-        self._run(self._connecting(call, slot, auto_qsy=auto_qsy, options=options))
+        self._run(self._connecting(call, slot, dial=dial, auto_qsy=auto_qsy, options=options, via=via, grid=grid))
 
-    def _connecting(self, call, slot, *, auto_qsy=True, options=(None, None, False)):
+    def _connecting(self, call, slot, *, dial=None, auto_qsy=True, options=(None, None, False), via=(), grid=''):
+        if self.flow.wire_profile.protocol == 'pactor':
+            level, variant, _ = options
+            miles = self._miles(call, grid)
+            # A chat of several modes takes a slot or a mode after the call, not both.
+            place = slot if isinstance(slot, int) else self.call_mode
+            command = f'/call {call}' + (f' {place}' if place else '') + spoken_options(level, 'longpath')
+            if advice := longpath.suggestion(call, miles, variant, option=command):
+                self.say(advice)
+            self.distance_known = miles < float('inf')
         # They hold for this call alone, and no other CONNECT finds them.
         self.call_options = options
         try:
-            placed = yield from self.flow.call_steps(call, slot=slot)
+            placed = yield from self.flow.call_steps(call, slot=slot, dial=dial, via=via,
+                                                     return_on_cancel=self.id_free is None)
         finally:
             self.call_options = (None, None, False)
+            self.distance_known = False
         if not placed:
             self.say(f'call to {call} stopped')
             return False
+        if self.client.unmarked:
+            self.say(f'linked with {call}. Type and press Enter; /bye ends')
+            return True
+        return (yield from self._open_chat(call, slot, auto_qsy=auto_qsy))
+
+    def _open_chat(self, call, slot, *, auto_qsy):
+        self._chat_opening = True
+        try:
+            return (yield from self._opening_steps(call, slot, auto_qsy=auto_qsy))
+        finally:
+            self._chat_opening = False
+
+    def _opening_steps(self, call, slot, *, auto_qsy):
         if slot is None and self.on_calling_channel() and self.flow.wire_profile.auto_qsy:
             # Q/AWQ invites the receiving application to open its outgoing-QSY
             # selector. VarAC blocks its DATA listener in that modal UI.
@@ -5229,8 +6324,7 @@ class Session:
                 # P1 R08: peer Q on CF, then TL/QSYR and opening on the slot.
                 # The report and profile stay off the calling frequency.
                 selected = self.free_slot()
-                self.say(f'Waiting for {call} to announce auto-QSY readiness; no slot invitation sent yet. '
-                         '/stop cancels the wait and keeps the link for chat; /bye ends it.')
+                self.say(f'moving off the calling frequency once {call} is ready; /stop stays here')
                 yield from self.flow.request_qsy_steps(selected)
                 self.slot = selected
             return True
@@ -5259,13 +6353,13 @@ class Session:
         and call ID and report follow the move. A peer that
         invites none within QSY_INVITE_S gets them here, as with auto-QSY off."""
         self.client.send_tag('Q')
-        self.flow.qsy_phase = 'waiting for a peer QSY invitation'
+        self.flow._phase(QSY_INVITED, QSY_INVITE_S)
         try:
             end = self.client.clock() + QSY_INVITE_S
             while self.client.clock() < end:
                 yield end - self.client.clock()
         finally:
-            self.flow.qsy_phase = None
+            self.flow.qsy_phase = self.flow.qsy_until = None
 
     def cq(self, slot=None, repeat=False):
         command = '/cq' + (f' {slot}' if slot is not None else '') + (' repeat' if repeat else '')
@@ -5345,10 +6439,12 @@ class Session:
         searching onward from `after`; a slot the monitor hears is preferred."""
         now = self.client.clock()
         taken = {entry.slot for entry in self.heard
-                 if (entry.observation is None or entry.observation.protocol == 'vara')
+                 if (entry.observation is None or entry.observation.protocol == 'vara' or entry.via)
                  and entry.slot and entry.band in (None, self.flow.band) and now - entry.at < HEARD_STALE_S}
         watched = {a.slot: a.state for a in self._watched()}
         slots = self.flow.codec.slots
+        if self.flow.wire_profile.protocol == 'js8':
+            slots = tuple(slot for slot in slots if slot > 10)      # up, away from the FT8 stations
         if after in slots:
             cut = slots.index(after) + 1
             slots = slots[cut:] + slots[:cut]
@@ -5358,6 +6454,16 @@ class Session:
     def _watched(self):
         return self.slots.table()[0] if self.slots is not None else []
 
+    def watch_status(self):
+        if self.slots is None or not (table := self._watched()):
+            return None
+        if self.slots.engaged():
+            return 'Slot monitor: resting during the contact'
+        read, waiting = ([a.name for a in table if a.read is on] for on in (True, False))
+        modes = ' and '.join(mode_name(mode) for mode in self.flow.channel_plan.slot_modes)
+        return (f'Slot monitor: reading {", ".join(read)} for {modes}'
+                + (f'; {", ".join(waiting)} when the computer has room' if waiting else ''))
+
     def list_slots(self):
         if self.slots is None:
             self.say('slot monitor off')
@@ -5366,12 +6472,14 @@ class Session:
         for a in table:
             heard = f'heard {age(now - a.heard)} ago' if a.heard is not None else 'nothing heard'
             self.say(f'{a.name:<8} {a.audio_hz:>4} Hz  {a.state:<6}  {heard}'
+                     + (f'  {mode_name(a.mode)}' if a.mode else '')
                      + (f'  {a.who()}' if a.calls else '')
+                     + (f'  {a.form}' if a.form and a.state == 'busy' else '')
                      + (f'  level {a.level}' if a.level and a.state == 'busy' else '')
                      + (f'  <{"> <".join(a.tags)}>' if a.tags and a.state == 'busy' else '')
                      + ('  (ours)' if a.home else ''))
         if not table:
-            self.say('no VARA chat channel inside the passband')
+            self.say('no slot watched yet')
 
     def end_broadcast_hold(self, purpose):
         if self.broadcast.selected is not None:
@@ -5402,13 +6510,13 @@ class Session:
     def beacon_now(self, *, force=False):
         self.check_beacon_now()
         if (health := self.capture_health()) is not None and health['sustained_loss']:
-            self.say('operator beacon requested despite sustained capture delivery loss')
+            self.say('the computer is losing received audio; the beacon goes out anyway')
         self.semantic('beacon_scheduled', force=force)
         self._beacon_now = 'force' if force else 'now'
         if force:
-            self.say('one forced beacon pending; detected channel occupancy overridden')
+            self.say('beacon going out now, busy or not')
             return
-        self.say(f'one beacon pending; waiting for {BEACON_CLEAR_S} s clear on the calling frequency')
+        self.say(f'beacon goes out once the calling frequency has been clear for {BEACON_CLEAR_S} s')
 
     @property
     def beacon_pending(self):
@@ -5454,7 +6562,8 @@ class Session:
             self._beacon_expires = now + BEACON_LIFETIME_S
         self.beacon = minutes
         self._beacon_due = now if self._beacon_last is None else self._beacon_last + minutes * 60
-        self.say(f'beacon every {minutes} min on {khz(self.calling_hz)} kHz, each once it has been '
+        dial = self.flow.dial if self.flow.state is State.MONITORING and not self._follow_tuned else self.calling_hz
+        self.say(f'beacon every {minutes} min on {khz(dial)} kHz, each once it has been '
                  f'clear {BEACON_CLEAR_S} s while monitoring')
         if was_hopping and self._hop_idle():
             self.monitor()
@@ -5613,7 +6722,9 @@ class Session:
     def _arrive(self, band, dial, target):
         """Take up `band` on `dial`, where the rig was just confirmed, and listen there afresh."""
         before = self.flow.band
-        self.flow.band, self.flow.dial, self.client.busy = band, dial, None
+        self.flow.band, self.client.busy = band, None
+        self.flow.tuned(dial)
+        self._check_modem_id()
         if target is not None:
             self.flow._channel = replace(target, revision=self.flow.channel_plan.revision + 1)
         self.flow._channel_revision += 1
@@ -5624,13 +6735,17 @@ class Session:
         self.client.event(Event('band', f'{band} {dial}'))
         self.following, self._shown, self._transcripts, self._clear_since = None, {}, {}, None
         if self.slots is not None:
-            self.slots.retune(dial, dial)
+            self.slots.retune(dial, self.flow.channel_plan)
         self.emit('band', band_m=band, dial_hz=dial, from_band_m=before)
         if self.hopping.active:
             self.hopping.arrived(band)
             self._beacon_due = self.client.clock() + self.hopping.cooldown(band)
         self._band_fault = False
-        self.monitor()
+        if dial == self.calling_hz:
+            self.monitor()
+        else:
+            # A late modem joins the shared dial. Only the session leaving a slot returns it.
+            self._listen_here()
 
     def vacate(self):
         """Leave this channel for another stack as `/band` would: hang up where the
@@ -5721,7 +6836,7 @@ class Session:
                 reason = ('link or operation became active' if not self.idle or self.contact is not None else
                           'transmitter became keyed' if self.line_state() is True else
                           'session is closing' if self._closing or self._quitting else
-                          'band setup is unverified' if self._band_fault else
+                          'the rig is not confirmed on this band' if self._band_fault else
                           'band cooldown is active' if self.hopping.cooldown(band) else None)
                 if reason:
                     held = True
@@ -5805,7 +6920,7 @@ class Session:
         if self.transmit_refusal is not None:
             raise HostError(self.transmit_refusal)
         if self._band_fault:
-            raise HostError('band setup unverified; /band N must succeed before transmitting')
+            raise HostError('the rig is not confirmed on this band; /band N first')
         if self._closing_dial is not None:
             raise HostError('closing identification pending; wait for verified unkey')
         if self.steps is not None and (self.repeat or self.intent == 'beacon'):
@@ -5814,13 +6929,11 @@ class Session:
         if self.hopping.active and how != 'beacon':
             self.hopping.defer()
         self.broadcast.selected = None
-        self.intent, self.slot, self._called, self.repeat = how, slot, False, False
         if self.away and how != 'beacon':
             self.set_back()
         self.arm(True)
-        self.client.request('LISTEN OFF')
-        if bw != self.client.bandwidth:
-            self.client.set_bandwidth(bw)
+        self._set_width(bw)
+        self.intent, self.slot, self._called, self.repeat = how, slot, False, False
 
     # -- away and VMail ------------------------------------------------------------
 
@@ -5831,7 +6944,7 @@ class Session:
         self.emit('away', on=True, text=text)
         where = self.vmail_on
         vmail = (f'callers on {where} may leave VMails' if where
-                 else 'may leave VMails' if 'mail' in self.link.profile.verified_services else 'no VMail is offered')
+                 else 'may leave VMails' if self.link.profile.takes_mail else 'no VMail is offered')
         self.say(f'away: a caller gets <AWAY> and "{text}", {vmail}, and is closed at '
                  f'{AWAY_LINK_S // 60} min from connection; /away turns auto-answer on; /back returns')
         if not self.auto:
@@ -5848,7 +6961,7 @@ class Session:
             self.say('no VMails')
         for n, entry in enumerate(entries, 1):
             who = f"from {entry['from']}" if entry['direction'] == 'in' else f"to {entry['to']}"
-            self.say(f"{n:>3}  {entry['utc'][:16]}Z  {who:<14} {entry['subject']}")
+            self.say(Said(f"{n:>3}  {entry['utc'][:16]}Z  {who:<14} ", entry['subject']))
 
     def read_vmail(self, n):
         record = self.mailbox.read(n)
@@ -5857,10 +6970,9 @@ class Session:
         if record['direction'] == 'in' and record['via'] != record['from']:
             self.say(f"relayed by {record['via']}")
         if record.get('composed_utc'):
-            self.say(f"composed: {record['composed_utc']} UTC (sender-declared)")
-        self.say(f"subject: {record['subject']}")
-        for line in record['body'].replace('\r\n', '\n').split('\n'):
-            self.say('  ' + line)
+            self.say(f"composed: {record['composed_utc']} UTC")
+        self.say(Said('subject: ', record['subject']))
+        self.say(Said('  ', record['body']))
 
     def check_compose_vmail(self, subject):
         self.require_service('mail', operator=True, settled=True)
@@ -5875,14 +6987,14 @@ class Session:
         self.compose = (subject, [])
         self._compose_link = (self.client.link_generation, self.peer,
                               datetime.fromtimestamp(self.parking.store.clock(), timezone.utc)
-                              .strftime('%Y-%m-%d %H:%M:%S'))
+                              .strftime('%Y-%m-%d %H:%M:%S'), self.contacts)
         self.say(f'VMail to {self.peer}, subject "{subject}": type the body; a line of only . sends it, '
                  '/status and /help preserve it; other /commands drop it')
 
     def check_send_vmail(self, *, preflight=True):
         from .mail_parking import validate_content
         subject, lines = self.compose
-        generation, peer, composed = self._compose_link
+        generation, peer, composed, _ = self._compose_link
         if generation != self.client.link_generation or peer != self.peer:
             raise HostError('VMail draft belongs to an earlier contact; drop it and compose again')
         vmail = VMail(subject, '\r\n'.join(lines))
@@ -5902,9 +7014,9 @@ class Session:
             record = self.mailbox.store('out', self.client.mycall, self.peer, vmail,
                                         dial_hz=self.flow.dial, snr=self.client.snr)
         except OSError as error:
-            raise HostError(f'VMail retained in parked queue; sent index could not be saved: {error}') from error
+            raise HostError(f'VMail is queued, but the list of sent mail could not be saved: {error}') from error
         self.emit('vmail', direction='out', peer=self.peer, id=record['id'], subject=vmail.subject)
-        self.say(f'VMail queued for {self.peer}; waiting for peer acknowledgement <SMR>')
+        self.say(f'VMail queued for {self.peer}')
 
     @property
     def _clamp_said(self):

@@ -4,13 +4,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
 <title>Station Logbook</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="leaflet.css">
 <script src="summary.js"></script>
 <script src="recording_audio.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="leaflet.js"></script>
 <style>
 :root {
   color-scheme:light;
@@ -39,6 +39,9 @@ h1 span { color:var(--muted); font-weight:normal; font-family:var(--mono); font-
 .counts { display:flex; flex-wrap:wrap; gap:4px 22px; font-family:var(--mono); font-size:12px; color:var(--muted); }
 .counts b { color:var(--ink); font-weight:normal; font-size:14px; }
 .counts .hot b { color:var(--accent); }
+.radio { font-family:var(--mono); font-size:12px; color:var(--muted); }
+.radio.busy { color:var(--accent); }
+.radio[hidden] { display:none; }
 .skipped { font-family:var(--mono); font-size:12px; color:var(--muted); }
 .skipped:empty { display:none; }
 .skipped summary { cursor:pointer; }
@@ -52,33 +55,80 @@ label.toggle { display:flex; gap:6px; align-items:center; cursor:pointer; }
 label.toggle input { accent-color:var(--accent); }
 .chip { font:12px var(--mono); border:1px solid var(--accent); color:var(--accent); background:transparent; border-radius:12px; padding:3px 10px; cursor:pointer; }
 .export[hidden] { display:none; }
+.run { border:1px solid var(--line); background:var(--panel); padding:12px 16px; display:grid; gap:8px; }
+.run[hidden], .run [hidden] { display:none; }
+.run .row { display:flex; gap:10px; align-items:center; justify-content:space-between; }
+.run .said:empty { display:none; }
+.run pre { margin:0; max-height:45vh; min-height:6em; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.5 var(--mono); }
+.run small { color:var(--muted); }
+.run .stop { font:bold 14px var(--sans); color:var(--accent); background:var(--bg); border:1px solid var(--accent); border-radius:3px; padding:8px 16px; cursor:pointer; }
 .export { margin-left:auto; font-size:13px; text-decoration:none; border:1px solid var(--line); border-radius:3px; padding:5px 10px; }
 .export:hover { border-color:var(--accent); }
 .chip::after { content:" \00d7"; }
 main[hidden], section[hidden] { display:none; }
-#chatViewPanel { padding:16px; overflow:auto; }
-#chatViewPanel .chat-content { height:45vh; overflow:auto; white-space:pre-wrap; }
-#chatViewPanel textarea { width:100%; background:var(--bg); color:var(--ink); }
-#chatViewPanel pre { white-space:pre-wrap; overflow-wrap:anywhere; }
-#chatViewPanel button { margin:3px; }
-#chatViewPanel .error { color:var(--accent); }
-#chatViewPanel .bold { font-weight:bold; }
-#chatViewPanel .fg-0 { color:#000; } #chatViewPanel .bg-0 { background:#000; }
-#chatViewPanel .fg-1 { color:#800000; } #chatViewPanel .bg-1 { background:#800000; }
-#chatViewPanel .fg-2 { color:#008000; } #chatViewPanel .bg-2 { background:#008000; }
-#chatViewPanel .fg-3 { color:#808000; } #chatViewPanel .bg-3 { background:#808000; }
-#chatViewPanel .fg-4 { color:#000080; } #chatViewPanel .bg-4 { background:#000080; }
-#chatViewPanel .fg-5 { color:#800080; } #chatViewPanel .bg-5 { background:#800080; }
-#chatViewPanel .fg-6 { color:#008080; } #chatViewPanel .bg-6 { background:#008080; }
-#chatViewPanel .fg-7 { color:#c0c0c0; } #chatViewPanel .bg-7 { background:#c0c0c0; }
-#chatViewPanel .fg-8 { color:#808080; } #chatViewPanel .bg-8 { background:#808080; }
-#chatViewPanel .fg-9 { color:#f00; } #chatViewPanel .bg-9 { background:#f00; }
-#chatViewPanel .fg-10 { color:#0f0; } #chatViewPanel .bg-10 { background:#0f0; }
-#chatViewPanel .fg-11 { color:#ff0; } #chatViewPanel .bg-11 { background:#ff0; }
-#chatViewPanel .fg-12 { color:#00f; } #chatViewPanel .bg-12 { background:#00f; }
-#chatViewPanel .fg-13 { color:#f0f; } #chatViewPanel .bg-13 { background:#f0f; }
-#chatViewPanel .fg-14 { color:#0ff; } #chatViewPanel .bg-14 { background:#0ff; }
-#chatViewPanel .fg-15 { color:#fff; } #chatViewPanel .bg-15 { background:#fff; }
+#views { display:flex; border-bottom:1px solid var(--line); padding:0 12px; overflow-x:auto; scrollbar-width:none; }
+#views[hidden], #views [hidden] { display:none; }
+#views button { font:13px var(--sans); color:var(--muted); background:none; border:0; border-bottom:2px solid transparent; padding:8px; cursor:pointer; white-space:nowrap; }
+#views button:hover { color:var(--accent); }
+#views button:focus-visible { outline-offset:-2px; }
+#views [aria-current] { color:var(--ink); font-weight:bold; border-bottom-color:var(--accent); }
+#logbook { flex:1; min-height:0; display:flex; flex-direction:column; }
+#logbook[hidden] { display:none; }
+#chatViewPanel { flex:1; min-height:0; display:grid; grid-template-columns:minmax(0,1fr) 330px; grid-template-rows:auto minmax(0,1fr) auto auto; }
+#chatViewPanel[hidden], #chatViewPanel [hidden] { display:none!important; }
+#chatViewPanel button { font:13px var(--sans); color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:3px; padding:5px 10px; cursor:pointer; }
+#chatViewPanel button:hover { border-color:var(--accent); }
+#chatViewPanel input, #chatViewPanel textarea { font:14px var(--sans); color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:3px; padding:5px 8px; }
+#chatViewPanel form, #chatViewPanel .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0; }
+#chatViewPanel .state { grid-column:1 / -1; padding:10px 20px; border-bottom:1px solid var(--line); display:flex; flex-wrap:wrap; gap:4px 20px; }
+#chatViewPanel .state b { font-size:15px; }
+#chatViewPanel .state .linked { color:var(--accent); }
+#chatViewPanel .state span { color:var(--muted); font:12px/1.9 var(--mono); }
+#chatViewPanel .talk { overflow:auto; padding:12px 20px; font:13px/1.5 var(--mono); overflow-wrap:anywhere; }
+#chatViewPanel .talk div { white-space:pre-wrap; padding:1px 0; }
+#chatViewPanel .talk time { color:var(--muted); margin-right:8px; }
+#chatViewPanel .talk .notice { color:var(--muted); }
+#chatViewPanel .talk .error { color:var(--accent); }
+#chatViewPanel .talk .them, #chatViewPanel .talk .me { font:15px/1.5 var(--sans); padding:5px 10px; margin:4px 0; border-left:3px solid var(--attempt); background:var(--panel); }
+#chatViewPanel .talk .me { border-color:var(--accent); background:var(--accent-bg); }
+#chatViewPanel .talk small { color:var(--muted); margin-left:10px; font:11px var(--mono); }
+#chatViewPanel .tools { padding:0 20px 14px; display:grid; gap:8px; }
+#chatViewPanel .say { padding:10px 20px 8px; border-top:1px solid var(--line); display:grid; gap:8px; }
+#chatViewPanel .say textarea { flex:1; min-width:0; height:40px; resize:none; font-size:16px; padding:8px; }
+#chatViewPanel .say .stop { border-color:var(--accent); color:var(--accent); }
+#chatViewPanel aside { grid-row:2 / 5; grid-column:2; overflow:auto; border-left:1px solid var(--line); padding:12px 16px; }
+#chatViewPanel aside h2 { font-size:13px; margin:0 0 6px; }
+#chatViewPanel aside section { margin-bottom:20px; }
+#chatViewPanel .heard, #chatViewPanel .past { list-style:none; margin:0; padding:0; font:12px var(--mono); }
+#chatViewPanel .heard li { display:flex; align-items:center; gap:8px; padding:4px 0; border-bottom:1px solid var(--line); }
+#chatViewPanel .heard span { flex:1; color:var(--muted); }
+#chatViewPanel .past button { width:100%; text-align:left; border-width:0 0 1px; border-radius:0; padding:6px 0; font:12px var(--mono); }
+#chatViewPanel .start { padding:20px; display:grid; gap:14px; align-content:start; }
+#chatViewPanel .heard .station { font:bold 12px var(--mono); border-color:transparent; padding:5px 4px; margin-left:-5px; text-decoration:underline; }
+#chatViewPanel .heard .station:disabled { color:inherit; text-decoration:none; cursor:default; }
+#chatViewPanel .fold { display:none; }
+#chatViewPanel .more { display:contents; }
+@media (max-width:760px) {
+  html:has(.app) { height:auto; }
+  body.app { display:flex; height:100dvh; }
+  body.app :is(.counts, .skipped) { display:none; }
+  body.app header { padding:6px 16px; }
+  #views { padding:0 8px; }
+  #views button { flex:1; min-height:40px; }
+  #chatViewPanel { display:flex; flex-direction:column; }
+  #chatViewPanel .state { padding:6px 16px; gap:0 14px; }
+  #chatViewPanel .talk { flex:1; min-height:0; padding:8px 16px; }
+  #chatViewPanel .say { padding:8px 16px; }
+  #chatViewPanel .say form { flex-wrap:nowrap; }
+  #chatViewPanel .start { padding:16px; }
+  #chatViewPanel .fold { display:block; margin:0 16px 8px; }
+  #chatViewPanel .more { display:none; }
+  #chatViewPanel .more:is(.open, .only) { display:block; overflow:auto; }
+  #chatViewPanel .more.open { max-height:45dvh; border-top:1px solid var(--line); }
+  #chatViewPanel .tools { padding:10px 16px; }
+  #chatViewPanel aside { border-left:0; padding:10px 16px; }
+  #chatViewPanel :is(button, select) { min-height:36px; }
+}
 
 main { flex:1; min-height:0; display:grid; grid-template-columns:minmax(320px,5fr) 7fr; }
 #map { min-height:320px; border-right:1px solid var(--line); background:var(--panel); }
@@ -155,13 +205,23 @@ td.audio { font-size:11px; color:var(--muted); }
 </head>
 <body>
 <header>
-  <h1>Logbook <span id="me"></span></h1>
+  <h1>Station <span id="me"></span></h1>
   <div class="counts" id="counts"></div>
+  <div class="radio" id="radio" role="status" hidden></div>
   <div class="skipped" id="skipped"></div>
 </header>
+<nav id="views" aria-label="Station" hidden>
+  <button data-view="logbook" aria-current="page">Logbook</button>
+  <button data-view="chat" hidden>Chat</button>
+  <button data-view="mail" hidden>Mail</button>
+  <button data-view="sounding" hidden>Sounding</button>
+  <button data-view="campaigns" hidden>Campaigns</button>
+</nav>
+<section id="receive" aria-label="Receiver" hidden></section>
+<script type="module" src="listen.mjs"></script>
+<section id="logbook" aria-label="Logbook">
 <div class="controls">
   <button class="view-button" id="bookView" aria-pressed="true">Map &amp; log</button>
-  <button class="view-button" id="chatView" aria-pressed="false" hidden>Chat</button>
   <button class="view-button" id="summaryView" aria-pressed="false">Summary</button>
   <select id="protocol" aria-label="Protocol"><option value="">All protocols</option></select>
   <select id="band" aria-label="Band"><option value="">All bands</option></select>
@@ -210,24 +270,27 @@ td.audio { font-size:11px; color:var(--muted); }
   <div id="reportHours"></div>
   <div id="reportTables" class="report-grid"></div>
 </section>
-<section id="chatViewPanel" aria-label="Station chat" hidden></section>
+</section>
+<section id="chatViewPanel" aria-label="Chat" hidden></section>
+<section id="mailViewPanel" aria-label="Mail" hidden></section>
+<script type="module" src="sounding.mjs"></script>
 <script type="module">
-import {mountDeskChat, browserStationIO} from './hfdesk_chat.mjs';
-const panel = document.getElementById('chatViewPanel');
-document.getElementById('chatView').hidden = false;
-const desk = mountDeskChat(document, panel, browserStationIO());
-document.getElementById('chatView').addEventListener('click', async () => {
-  panel.hidden = false;
-  document.getElementById('bookViewPanel').hidden = true;
-  document.getElementById('summary').hidden = true;
-  for (const name of ['bookView', 'summaryView', 'chatView'])
-    document.getElementById(name).setAttribute('aria-pressed', String(name === 'chatView'));
-  try {await desk.open();} catch (error) {desk.error = String(error); desk.changed(desk);}
+import {addView} from './views.mjs';
+import {mountChat} from './chat.mjs';
+import {beside} from './live.mjs';
+import {mountMail} from './mail.mjs';
+addView('logbook', document.getElementById('logbook'), () => dispatchEvent(new Event('resize')));
+fetch('messages/setup').then(r => r.ok ? r.json() : null).catch(() => null).then(setup => {
+  if (!setup) return;
+  const panel = document.getElementById('chatViewPanel');
+  const both = beside(panel, mountChat(panel, setup).open);
+  addView('chat', both.root, both.open);
 });
-for (const name of ['bookView', 'summaryView']) document.getElementById(name).addEventListener('click', () => {
-  panel.hidden = true; document.getElementById('chatView').setAttribute('aria-pressed', 'false');
+fetch('mail/setup').then(r => r.ok ? r.json() : null).catch(() => null).then(setup => {
+  if (!setup) return;
+  const panel = document.getElementById('mailViewPanel');
+  addView('mail', panel, mountMail(panel, setup).open);
 });
-window.addEventListener('beforeunload', () => desk.close());
 </script>
 <script>
 const $ = id => document.getElementById(id);
@@ -432,15 +495,48 @@ function renderSummary(rows) {
     <details style="margin:12px 0 24px"><summary>Hourly counts and success rates</summary>${table(report.hours, 'Hour')}</details>`;
 }
 
+const opts = (id, vals, fmt) => {
+  const have = new Set([...$(id).options].map(o => o.value));
+  $(id).insertAdjacentHTML('beforeend', vals.filter(v => !have.has(String(v))).map(v => `<option value="${esc(v)}">${fmt(v)}</option>`).join(''));
+};
+
+function filters() {
+  opts('protocol', [...new Set(log.entries.map(e => e.protocol))].sort(), v => v.toUpperCase());
+  opts('band', [...new Set(log.entries.map(e => e.band_m).filter(Boolean))].sort((a, b) => b - a), v => `${v} m`);
+  opts('bw', [...new Set(log.entries.map(e => e.bw_hz).filter(Boolean))].sort((a, b) => a - b), v => `${v} Hz`);
+}
+
+function showRadio(radio, lent) {
+  $('radio').hidden = false;
+  $('radio').classList.toggle('busy', !!radio && !radio.here && radio.kind !== 'console');
+  $('radio').textContent = !radio ? 'Radio free' : radio.here ? 'This console has the radio' :
+    `${{station: 'Another console', shell: 'A launcher session'}[radio.kind] ?? `A ${radio.operation} session`} has the radio (pid ${radio.pid})`
+    + (lent ? '; it comes back here afterwards' : '');
+}
+
+async function reloadLog() {
+  if (!log) return;
+  if ([...document.querySelectorAll('audio')].some(a => !a.paused)) return setTimeout(reloadLog, 5000);
+  log = await fetch('log.json').then(LogSummary.load);
+  filters();
+  render();
+}
+
+function followStation() {
+  const look = () => fetch('state').then(r => r.json()).then(s => showRadio(s.radio, s.service.lent));
+  const events = new EventSource('events');
+  events.onopen = look;
+  events.onerror = () => { $('radio').textContent = 'Station console not answering'; };  // Stays hidden in a static export.
+  events.addEventListener('rig', look);
+  events.addEventListener('logbook', () => reloadLog().catch(() => {}));
+}
+
 function setup() {
   homes = new Map(log.station.homes.map(h => [h.grid, h]));
   $('me').textContent = [log.station.call, ...homes.keys()].filter(Boolean).join(' ');
   $('export').hidden = !log.lotw;
   $('skipped').innerHTML = LogSummary.skipped(log.skipped, esc);
-  const opts = (id, vals, fmt) => $(id).insertAdjacentHTML('beforeend', vals.map(v => `<option value="${esc(v)}">${fmt(v)}</option>`).join(''));
-  opts('protocol', [...new Set(log.entries.map(e => e.protocol))].sort(), v => v.toUpperCase());
-  opts('band', [...new Set(log.entries.map(e => e.band_m).filter(Boolean))].sort((a, b) => b - a), v => `${v} m`);
-  opts('bw', [...new Set(log.entries.map(e => e.bw_hz).filter(Boolean))].sort((a, b) => a - b), v => `${v} Hz`);
+  filters();
   for (const id of ['hourFrom', 'hourThrough']) opts(id, Array.from({length: 24}, (_, h) => h), h => `${String(h).padStart(2, '0')}:00`);
   for (const id of ['protocol', 'band', 'bw', 'since', 'until', 'hourFrom', 'hourThrough']) $(id).onchange = () => { state[id] = $(id).value; render(); };
   try { state.scaleDots = localStorage.getItem('logbook.scaleDots') === 'true'; } catch {}
@@ -495,10 +591,15 @@ function setup() {
     `<div><i style="background:${cssVar('--accent')}"></i>answered</div><div><i style="border:2px solid ${cssVar('--attempt')}"></i>attempts only</div>`});
   legend.addTo(map);
   const pts = log.entries.filter(e => e.lat != null).map(e => [e.lat, e.lon]);
-  map.fitBounds(L.latLngBounds([...pts, ...[...homes.values()].map(h => [h.lat, h.lon])]).pad(.1));
+  const known = L.latLngBounds([...pts, ...[...homes.values()].map(h => [h.lat, h.lon])]);
+  const around = known.isValid() ? known.pad(.1) : L.latLngBounds([-55, -160], [70, 160]);
+  map.fitBounds(around);
+  // Fitted while another panel was open, the map had no size to fit.
+  if (!map.getSize().x) map.once('resize', () => map.fitBounds(around));
   render();
 }
 
+followStation();
 fetch('log.json').then(LogSummary.load).then(d => { log = d; setup(); })
   .catch(err => { $('counts').textContent = `Could not load log.json: ${err}`; });
 </script>

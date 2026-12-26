@@ -92,6 +92,9 @@ PEAK_LIMIT_DBFS = -3.0
 #: capture side and both figures have to be measured again.
 RX_FLOOR_DBFS = -34.9
 
+#: Leave another 6 dB above the empty channel for a caller.
+RX_IDLE_PEAK_DBFS = PEAK_AIM_DBFS - 6.0
+
 #: The broadband RMS at which this chain starts putting samples on the rail. A
 #: VARA session on 2026-08-23 climbed 0.055 to 0.169 to 0.283 and stayed clean;
 #: 0.327 on 2026-08-22 railed 16% of its samples. The session taps fill in
@@ -136,6 +139,10 @@ QUIET_CONTROLS = (
     "that read right. Then the rig's DATA OUT level, or the gain on "
     f"{_CAPTURE_GAIN}. RF gain already wide open and still this quiet: the "
     "antenna, or a band that is simply closed, and no control fixes either.")
+
+
+def drive_for_target(target_dbfs: float, volume_db: float) -> float:
+    return 10 ** (min(0., target_dbfs - volume_db) / 20)
 
 
 def at_drive(audio: np.ndarray, drive: float = TX_DRIVE) -> np.ndarray:

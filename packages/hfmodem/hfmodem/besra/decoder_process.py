@@ -2,9 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
 import multiprocessing
-from multiprocessing.connection import wait
 import logging
-import os
 import queue
 import threading
 import time
@@ -22,6 +20,7 @@ class Decoded:
     channel_epoch: int
     end: int
     frames: list
+    hearing: bool = False
 
 
 class _Lag:
@@ -36,16 +35,10 @@ class _Lag:
         return delay - self._least
 
 
-def _parent_watch():
-    wait([multiprocessing.parent_process().sentinel])
-    # Pipe EOF cannot interrupt a decode or a blocked result write.
-    os._exit(0)
-
-
-def _decode(inbox, results):
-    threading.Thread(target=_parent_watch, daemon=True).start()
+def _decode(inbox, results, watch=False):
+    from hfmodem.core.childproc import end_with_owner, lower_priority
+    end_with_owner()
     try:
-        from hfmodem.core.childproc import lower_priority
         from .phy.demodulator import Demodulator
         from .radio import RollingDecoder
 
@@ -62,6 +55,8 @@ def _decode(inbox, results):
             frames = []
             if current != serial:
                 decoder = RollingDecoder(demod, lambda pos, frame: frames.append((pos, frame)))
+                if watch:
+                    demod.leader = False
                 decoder._n = decoder._pushed = decoder._decoded_to = at
                 serial = current
             decoder.push(samples)
@@ -71,7 +66,8 @@ def _decode(inbox, results):
             # then joins the next pass, so the backlog stays near one pass's cost.
             if not (lag(end) > MAX_LAG_S and inbox.poll()):
                 decoder.pump()
-            results.send(Decoded(serial, generation, channel_epoch, end, frames))
+            hearing = watch and (demod.leader or decoder.response_pending or bool(frames))
+            results.send(Decoded(serial, generation, channel_epoch, end, frames, hearing))
     except EOFError:
         pass
     except Exception as exc:
@@ -82,7 +78,7 @@ def _decode(inbox, results):
 
 
 class DecoderProcess:
-    def __init__(self):
+    def __init__(self, *, watch=False):
         from hfmodem.core.childproc import start_single_threaded
 
         spawn = multiprocessing.get_context('spawn')
@@ -94,7 +90,7 @@ class DecoderProcess:
         self.ready = False
         self._closed = False
         self._pending = 0
-        self._child = spawn.Process(target=_decode, args=(incoming, output),
+        self._child = spawn.Process(target=_decode, args=(incoming, output, watch),
                                     name='ardop-decoder', daemon=True)
         try:
             start_single_threaded(self._child)
@@ -191,6 +187,9 @@ class DecoderProcess:
                 self._child.join(timeout=.2)
         self._sender.join(timeout=1)
         self._reader.join(timeout=1)
+        # Windows: a child ended before it took its pipe leaves the write end open
+        # in this process, so the reader sees no end of file until this closes.
         self._results.close()
+        self._reader.join(timeout=1)
         if self._child.is_alive() or self._reader.is_alive() or self._sender.is_alive():
             raise RuntimeError('ARDOP decoder did not stop')

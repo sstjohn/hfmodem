@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+"""The Mercury profile: one Winlink exchange on the station's own Mercury modem.
+
+`consolelib.data2g` is the same profile over Data2G. The launcher starts a private
+station with the one mode in it, which owns the radio and the mail session together.
+A call goes out as wide as the station's entry says; both modems then use the
+narrower of the two ends' widths.
+"""
+from pathlib import Path
+
+from hfmodem.winlink import limit
+from logbook_view import link
+
+from . import ardop, vara
+from .gateways import BANDS
+from .mail import send_flags
+from .modes import Mode
+from .operator import WIDTHS, mode_root
+from .roster import retrieved_utc
+from .station import ONAIR
+
+MAIL_TIMEOUT_S = limit.MAIL_LIMIT_S
+
+
+def profile(name):
+    def timed(air):
+        air.add_argument('--mail-timeout', type=limit.seconds, default=MAIL_TIMEOUT_S, metavar='S', help=limit.HELP)
+        air.add_argument('--mail-password-file', metavar='PATH',
+                         help='file holding the Winlink password; default WINLINK_PASSWORD, WINLINK_PASSWORD_FILE '
+                              'or ~/.winlink-pw, else asks')
+
+    def arguments(air):
+        air.add_argument('--bw', type=int, choices=WIDTHS[name],
+                         help="the width to call at, in Hz; default the station's listed width")
+        timed(air)
+
+    def campaign_arguments(many):
+        many.add_argument('--bw', type=int, nargs='+', choices=WIDTHS[name],
+                          help="the width(s) to call at, in Hz; default each station's listed width")
+        timed(many)
+
+    def flags(peer, level, args, directory, send):
+        words = ['--mail-fetch', '--mail-timeout', str(args.mail_timeout), '--mail-sid', args.client_sid,
+                 '--mail-out', str(mode_root(name) / 'mail')]
+        if send:
+            words += send_flags(send)
+        password = str(Path(args.mail_password_file).expanduser().resolve()) if args.mail_password_file else None
+        if password:
+            words += ['--mail-password-file', password]
+        return words, dict(bw_hz=ardop.width(args, peer), listed_bw_hz=peer['bw_hz'],
+                           called_centre_hz=ardop.called(peer), offset_hz=peer.get('offset_hz', 0),
+                           mail_timeout_s=args.mail_timeout, mail_password_file=password,
+                           advertised_hours_utc=peer.get('hours'), roster_retrieved_utc=retrieved_utc(name))
+
+    return Mode(name=name, launcher=f'{name}-mail',
+                entry=('hfmodem.station.process', 'hfmodem.station.mail_call', str(ONAIR.parent / 'rpr_mail.py')),
+                bands=tuple(BANDS), levels=ardop.LEVELS, phases=(), drives=(),
+                authorised_watts=ardop.AUTHORISED_WATTS, flags=flags, arguments=arguments,
+                campaign_arguments=campaign_arguments, milestones=link.MILESTONES[name], head=ardop.head, ready=ardop.ready,
+                channel_rank=ardop.channel_rank, channel_arms=ardop.channel_arms, verdict=ardop.verdict,
+                disposition=vara.disposition, assess=ardop.assess, dwell_floor_s=vara.WINDOW_S,
+                outcome=vara.outcome, readout=ardop.readout)
+
+
+PROFILE = profile('mercury')

@@ -14,7 +14,7 @@ const entry={t0:4,t1:4.8,kind:'P3 SL1 data',transmit_label:'SL1 ENTRY',level:1,s
 const noise={t0:5,t1:5,kind:'PACTOR-2 carrier pair',direction:'rx',status:'signal candidate'};
 const events=[call,answer,entry,noise];
 test('seeking does not leak future phase or completed decode',()=>{
- assert.equal(linkState(events,0,'PACTOR').phase,'No link evidence yet');
+ assert.equal(linkState(events,0,'PACTOR').phase,'Waiting for a call or data');
  assert.equal(linkState(events,2.1,'PACTOR').phase,'Calling');
  assert.equal(linkState(events,3.3,'PACTOR').phase,'Peer answered · negotiating');
  assert.equal(linkState(events,4.2,'PACTOR').phase,'PACTOR-3 entry attempts');
@@ -27,7 +27,7 @@ test('selection inspects whole frame, entry is never established data',()=>{
  const s=linkState(events,4,'PACTOR',entry);
  assert.equal(s.phase,'PACTOR-3 entry attempts');
  assert.match(s.mode,/SL1 · DBPSK · 2 carriers/);
- assert.equal(linkState(events,100,'PACTOR').activity,'Between observed transmissions');
+ assert.equal(linkState(events,100,'PACTOR').activity,'Between listed packets');
  assert.equal(linkState(events,100,'PACTOR').age,95.2);
 });
 test('unconfirmed levels stay unconfirmed and P2 alphabets are explicit',()=>{
@@ -58,7 +58,7 @@ test('open live burst has no progress denominator and delayed results stay pendi
  assert.equal(packetAt([burst],10),burst);
  assert.equal(packetProgress(burst,10),null);
  const late={...entry,transmit_label:'',direction:'rx',available_at_s:7};
- assert.equal(linkState([late],6,'PACTOR').phase,'No link evidence yet');
+ assert.equal(linkState([late],6,'PACTOR').phase,'Waiting for a call or data');
  assert.equal(linkState([late],7,'PACTOR').phase,'Data frames observed');
 });
 
@@ -157,7 +157,7 @@ test('anatomy follows section boundaries and supports open live intervals',async
  assert.equal(packetAnatomy(e,3).current,null);
  assert.equal(packetAnatomy({t0:2,t1:null},10).progress,null);
  assert.equal(packetAnatomy({t0:2,t1:null},10).current.label,'Packet interval');
- assert.match(packetAnatomy({t0:0,t1:1},0).parts[0].basis,/not retained/);
+ assert.match(packetAnatomy({t0:0,t1:1},0).parts[0].basis,/^Whole packet/);
 });
 
 import {frequencyView} from './link_state.mjs';

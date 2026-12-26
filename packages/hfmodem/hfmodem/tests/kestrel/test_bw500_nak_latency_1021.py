@@ -40,7 +40,7 @@ def _hear(hs, io, answered, y, block=2400):
 def _unreadable(level):
     row = varatone.ROWS[(500, level)]
     frame = varatone_tx.build_frame(bytes(range(40)), 0x95, row, caller="W9SSJ")
-    return varatone_tx.synth_frame(frame[:-1] + bytes([frame[-1] ^ 1]), 500, level,
+    return varatone_tx.synth_frames([frame[:-1] + bytes([frame[-1] ^ 1])], 500, level,
                                    TX.VB6Rnd(4107106))
 
 

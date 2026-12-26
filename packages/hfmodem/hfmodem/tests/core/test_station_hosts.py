@@ -4,6 +4,7 @@
 """Host openings over socket pairs, without a listening TCP port."""
 import queue
 import socket
+import ssl  # noqa: F401 -- its SSLSocket must subclass the real socket, not a stand-in
 import threading
 import time
 from types import SimpleNamespace
@@ -78,6 +79,15 @@ def _server(kind):
     if kind == "dsc":
         from hfmodem.bateleur.dsc.host import DscHost
         return DscHost(SimpleNamespace(), port=0)
+    if kind == "hfdl":
+        from hfmodem.peregrine.host import HfdlHost
+        return HfdlHost(SimpleNamespace(ground=True), port=0)
+    if kind == "air-selcal":
+        from hfmodem.peregrine.selcal_station import SelcalHost
+        return SelcalHost(SimpleNamespace(), port=0)
+    if kind == "sitor":
+        from hfmodem.lanner.arqhost import SitorHost
+        return SitorHost(SimpleNamespace(), port=0)
     if kind == "sis":
         from hfmodem.bateleur.s5066.node import Node, Timing
         from hfmodem.bateleur.s5066.server import SisServer
@@ -94,7 +104,7 @@ def _closed(conn):
         conn.close()
 
 
-KINDS = ["bateleur", "ale", "selcall", "dsc", "sis"]
+KINDS = ["bateleur", "ale", "selcall", "dsc", "hfdl", "air-selcal", "sitor", "sis"]
 
 
 def socketpair_network(monkeypatch):
@@ -127,7 +137,16 @@ def socketpair_network(monkeypatch):
                 return listener.connect()
         return raw_connect(address, *args, **kwargs)
 
+    raw_pair = socket.socketpair
+
+    def pair(*args, **kwargs):
+        # Windows builds a pair out of a real loopback listener.
+        with monkeypatch.context() as patch:
+            patch.setattr(socket, "socket", raw_socket)
+            return raw_pair(*args, **kwargs)
+
     monkeypatch.setattr(socket, "socket", make_socket)
+    monkeypatch.setattr(socket, "socketpair", pair)
     monkeypatch.setattr(socket, "create_connection", connect)
     return listeners
 
@@ -155,7 +174,7 @@ def _read(conn, expected):
 def test_http_post_with_valid_command_is_refused_on_every_port(kind, fragmented, listeners):
     srv = _server(kind)
     executed = []
-    if kind in ("bateleur", "ale", "selcall", "dsc"):
+    if kind in ("bateleur", "ale", "selcall", "dsc", "hfdl", "air-selcal", "sitor"):
         srv.command = lambda line: executed.append(line) or "OK"
         body = b"VERSION\r\n"
     elif kind == "sis":
@@ -212,7 +231,10 @@ def test_normal_opening_without_prelude(kind, listeners):
             cmd.sendall(b"VERSION\r")
             expected = {"bateleur": b"OK bateleur 1\r\n",
                         "ale": b"OK bateleur-ale 1\r\n", "selcall": b"OK hfmodem-selcall",
-                        "dsc": b"OK hfmodem-dsc"}[kind]
+                        "dsc": b"OK hfmodem-dsc",
+                        "hfdl": b"OK hfmodem-hfdl",
+                        "air-selcal": b"OK hfmodem-air-selcal",
+                        "sitor": b"OK hfmodem-sitor"}[kind]
             _read(cmd, expected)
         if kind == "bateleur":
             conns[1].sendall(b"binary\x00\xff")
@@ -545,7 +567,7 @@ def test_closing_releases_a_waiting_producer(ending):
         reader.join(20)
 
 
-@pytest.mark.parametrize("kind", ["bateleur", "ale", "selcall", "dsc", "sis"])
+@pytest.mark.parametrize("kind", ["bateleur", "ale", "selcall", "dsc", "hfdl", "air-selcal", "sitor", "sis"])
 def test_stalled_host_delivery_does_not_block_modem_work(kind, listeners, monkeypatch):
     import threading
     from hfmodem.bateleur.worker import ModemWorker
@@ -601,7 +623,9 @@ def test_stalled_host_delivery_does_not_block_modem_work(kind, listeners, monkey
         else:
             conns[0].sendall(b"VERSION\r")
             version = {"bateleur": b"bateleur 1", "ale": b"bateleur-ale 1",
-                       "selcall": b"hfmodem-selcall 1", "dsc": b"hfmodem-dsc 1"}[kind]
+                       "selcall": b"hfmodem-selcall 1", "dsc": b"hfmodem-dsc 1",
+                       "hfdl": b"hfmodem-hfdl 1", "air-selcal": b"hfmodem-air-selcal 1",
+                       "sitor": b"hfmodem-sitor 1"}[kind]
             _read(conns[0], b"OK " + version + b"\r\n")
             if kind == "bateleur":
                 conns[1].sendall(b"ready")
@@ -617,6 +641,21 @@ def test_stalled_host_delivery_does_not_block_modem_work(kind, listeners, monkey
                 conn = server._conn
                 emit = lambda: server.event(AleEvent("SOUNDED", channel=0))
                 expected = b"SOUNDED CHANNEL A\r\n"
+            elif kind == "hfdl":
+                from hfmodem.peregrine.link import Event
+                conn = server._conn
+                emit = lambda: server.event(Event("SEND_FAILED", text="stalled"))
+                expected = b"SEND FAILED stalled\r\n"
+            elif kind == "air-selcal":
+                from hfmodem.peregrine.selcal_station import Event
+                conn = server._conn
+                emit = lambda: server.event(Event("SEND_FAILED", ("AB-CD",), "stalled"))
+                expected = b"SEND FAILED AB-CD stalled\r\n"
+            elif kind == "sitor":
+                from hfmodem.lanner.arq import Event
+                conn = server._conn
+                emit = lambda: server.event(Event("TX_REFUSED", "stalled"))
+                expected = b"TX REFUSED stalled\r\n"
             else:
                 conn = server._conn
                 emit = lambda: server.event(SelcallEvent("SEND_FAILED", None, "stalled"))

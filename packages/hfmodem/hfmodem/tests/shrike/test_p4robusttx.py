@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""The robust-mode renderer: read back by the despreader, then by two recordings."""
-import shutil
-import subprocess
+"""The robust-mode renderer: read back by the despreader, then by the recordings."""
 from pathlib import Path
 
 import numpy as np
@@ -10,26 +8,19 @@ import pytest
 from scipy.signal import get_window
 
 from hfmodem.shrike import p4oracle, p4rx, p4robusttx, p4sig, p4words
-from hfmodem.tests.evidence import CORPUS
+from hfmodem.tests.shrike import corpora
 
 SILENCE = 4800
 ORIGIN = SILENCE * p4rx.SAMPLE_RATE // 48000
 SPREAD_ENERGY = float(np.vdot(p4sig.SPREAD16, p4sig.SPREAD16).real)
 
-TAPE = CORPUS / "sigidwiki/PACTORIVaudio1.mp3"
-#: Where B4 was lifted from, and how much of the tape to load.
-BURST_ONSET_S = 4.863
-BURST_SPAN_S = 0.95
+TAUNUS = Path(__file__).parent / "fixtures/p4-robust-taunus/dibits.npz"
 
-FIXTURES = Path(__file__).parent / "fixtures"
-TAPE_DIBITS = FIXTURES / "sigidwiki/p4-robust/dibits.npz"
-DIBITS = (TAPE_DIBITS, FIXTURES / "p4-robust-taunus/dibits.npz")
-
-#: Every robust short packet on file, by the value and header it carries: the
-#: tape's three caller bursts and a second station's four. Provenance: each
-#: fixture's note beside these tests.
-KNOWN = (("B4", 6, "A"), ("B5", 9, "A"), ("B6", 8, "A"),
-         ("T0", 13, "A"), ("T1", 13, "B"), ("T2", 49, "A"), ("T3", 49, "B"))
+#: Every robust short packet read here, by the value and header it carries:
+#: KJ5XF's two caller bursts, one of N9VC's, and a third station's four.
+KNOWN = tuple((name, value, header) for name, (_, _, _, value, header)
+              in corpora.ROBUST_SHORTS.items()) + (
+    ("T0", 13, "A"), ("T1", 13, "B"), ("T2", 49, "A"), ("T3", 49, "B"))
 
 
 def load_dibits(path):
@@ -42,13 +33,19 @@ def load_dibits(path):
 @pytest.fixture(scope="module")
 def recorded_dibits():
     """The seven recorded packets, by name."""
-    return {name: row for path in DIBITS for name, row in load_dibits(path).items()}
+    return load_dibits(TAUNUS) | {name: dibits(read_burst(corpora.robust_short(name))[1])
+                                  for name in corpora.ROBUST_SHORTS}
 
 
 @pytest.fixture(scope="module")
-def tape_dibits():
-    """B4, the tape's first caller burst, despread and hard-decided."""
-    return load_dibits(TAPE_DIBITS)["B4"]
+def recorded_burst():
+    """KJ5XF's first caller burst: the share of its energy despread, and its symbols."""
+    return read_burst(corpora.robust_short("K6"))
+
+
+@pytest.fixture(scope="module")
+def burst_dibits(recorded_burst):
+    return dibits(recorded_burst[1])
 
 
 def despread(baseband, start, count, cfo_hz=0.0):
@@ -81,6 +78,20 @@ def read_back(audio, count):
     return despread(p4rx.audio_to_baseband(padded, 48000), ORIGIN, count)
 
 
+def read_burst(audio):
+    """The best despread lock near a recorded burst's start, as (quality, symbols).
+
+    The residual carrier is fitted, not read off the quarter-turn lattice: the
+    header is not on it, and a fourth-power estimate leans on its steps.
+    """
+    baseband = p4rx.audio_to_baseband(audio, 48000)
+    origin = round(.05 * p4rx.SAMPLE_RATE)
+    locks = [despread(baseband, start, p4robusttx.SHORT_SYMBOLS, cfo)
+             for cfo in np.arange(-3.0, 3.01, 1.0)
+             for start in range(origin - 40, origin + 41, 2)]
+    return max(((spread_fraction(*lock), lock[0]) for lock in locks), key=lambda x: x[0])
+
+
 def occupied_bw(audio, floor_db=-25.0, fs=48000):
     magnitude = abs(np.fft.rfft(audio * get_window("hann", audio.size)))
     f = np.fft.rfftfreq(audio.size, 1 / fs)
@@ -89,40 +100,18 @@ def occupied_bw(audio, floor_db=-25.0, fs=48000):
     return float(f[band][over].max() - f[band][over].min())
 
 
-@pytest.fixture(scope="module")
-def recorded_burst():
-    """B4 as 48 kHz mono, straight off the tape. The dibits never need this."""
-    if not TAPE.exists():
-        pytest.skip(f"{TAPE} is absent")
-    if shutil.which("ffmpeg") is None:
-        pytest.skip("ffmpeg is needed to decode the tape")
-    raw = subprocess.run(
-        ["ffmpeg", "-v", "error", "-i", str(TAPE), "-ac", "1", "-ar", "48000",
-         "-f", "s16le", "-"], capture_output=True, check=True).stdout
-    audio = np.frombuffer(raw, "<i2").astype(float) / 32768
-    lead = int(0.05 * 48000)
-    return audio[int(BURST_ONSET_S * 48000) - lead:
-                 int((BURST_ONSET_S + BURST_SPAN_S) * 48000)], lead
-
-
-def test_the_clone_is_one_robust_short_packet(tape_dibits):
+def test_the_clone_is_one_robust_short_packet(burst_dibits):
     assert p4robusttx.SHORT_SYMBOLS == p4robusttx.HEADER_SYMBOLS + 1 + 64
-    assert tape_dibits.size == p4robusttx.SHORT_SYMBOLS - 1
+    assert burst_dibits.size == p4robusttx.SHORT_SYMBOLS - 1
     audio = p4robusttx.robust_short(6, "A")
     assert audio.size / 48000 == pytest.approx(p4robusttx.EMISSION_S, abs=1e-4)
     assert audio.size / 48000 * 1e3 == pytest.approx(760.0, abs=1.0)
     assert occupied_bw(audio) == pytest.approx(2400.0, abs=100.0)
 
 
-def test_the_model_reads_as_the_tape_but_for_its_dropped_first_step(tape_dibits):
-    """B4 is a measurement; value 6 under header A is the model.
-
-    That identity is the whole claim the mask and the Walsh reading make about
-    this packet -- the other six close it independently.
-    """
-    model = p4robusttx.short_dibits(6, "A")
-    assert model[1:] == tuple(tape_dibits[1:].tolist())
-    assert (model[0], int(tape_dibits[0])) == (0, 2)
+def test_the_model_reads_as_the_recorded_burst(burst_dibits):
+    """The burst is a measurement; value 6 under header A is the model."""
+    assert p4robusttx.short_dibits(6, "A") == tuple(burst_dibits.tolist())
 
 
 def test_the_header_is_keyed_at_its_measured_phases():
@@ -136,10 +125,10 @@ def test_the_header_is_keyed_at_its_measured_phases():
         assert (keyed - measured + 180) % 360 - 180 == pytest.approx(0, abs=2)
 
 
-def test_the_datablock_is_differential_bpsk(tape_dibits):
+def test_the_datablock_is_differential_bpsk(burst_dibits):
     """§6.2 calls the robust payload DQPSK; this packet's 64 symbols are not."""
-    header = tape_dibits[:p4robusttx.HEADER_SYMBOLS - 1]
-    body = tape_dibits[p4robusttx.HEADER_SYMBOLS - 1:]
+    header = burst_dibits[:p4robusttx.HEADER_SYMBOLS - 1]
+    body = burst_dibits[p4robusttx.HEADER_SYMBOLS - 1:]
     assert set(header.tolist()) == {0, 1, 2, 3}
     assert body.size == 65 and not (body % 2).any()
 
@@ -179,25 +168,9 @@ def test_robust_cs_clone_rejects_an_index_it_has_no_burst_for(bad):
         p4robusttx.robust_cs_clone(bad)
 
 
-def test_the_clone_carries_the_recorded_burst_symbol_for_symbol(recorded_burst):
-    """The tape is faded; the agreement to look for is at the symbol layer.
-
-    The residual carrier is fitted, not read off the quarter-turn lattice: the
-    header is not on it, and a fourth-power estimate leans on its steps.
-    """
-    audio, lead = recorded_burst
-    baseband = p4rx.audio_to_baseband(audio, 48000)
-    origin = lead * p4rx.SAMPLE_RATE // 48000
-    best = None
-    for cfo in np.arange(-4.0, 4.01, 1.0):
-        for start in range(origin - 40 * p4rx.SAMPLES_PER_CHIP,
-                           origin + 8 * p4rx.SAMPLES_PER_CHIP):
-            symbols, chips = despread(baseband, start, p4robusttx.SHORT_SYMBOLS, cfo)
-            quality = spread_fraction(symbols, chips)
-            if best is None or quality > best[0]:
-                best = (quality, symbols)
-    quality, recorded = best
-    assert quality > 0.3, "no robust-mode lock on the recorded burst"
+def test_the_render_matches_the_recorded_burst_symbol_for_symbol(recorded_burst):
+    quality, recorded = recorded_burst
+    assert quality > 0.8, "no robust-mode lock on the recorded burst"
     rendered, _ = read_back(p4robusttx.robust_short(6, "A"),
                             p4robusttx.SHORT_SYMBOLS)
     turns = np.exp(-1j * np.radians(np.arange(-45, 45, 0.25))[:, None]
@@ -209,11 +182,10 @@ def test_the_clone_carries_the_recorded_burst_symbol_for_symbol(recorded_burst):
 
 
 def test_every_recorded_packet_is_a_codeword_under_one_mask(recorded_dibits):
-    """Seven packets, two stations, one mask: the whole claim, in one assertion.
+    """Seven packets, three stations, one mask: the whole claim, in one assertion.
 
-    Nothing was fitted to six of these. `BLOCK_MASK` is fixed by B4's coset
-    alone, and each of the other six leaves zero residual against it -- one in
-    2**58 apiece if the code were not there.
+    One packet fixes `BLOCK_MASK`; each of the other six leaves zero residual
+    against it -- one in 2**58 apiece if the code were not there.
     """
     read = []
     for name, value, header in KNOWN:
@@ -227,21 +199,17 @@ def test_every_recorded_packet_is_a_codeword_under_one_mask(recorded_dibits):
 
 
 def test_the_two_headers_are_the_only_ones_recorded(recorded_dibits):
-    """A is the tape's three and taunus's odd bursts, B is taunus's even ones.
+    """A is every caller burst's and taunus's odd ones', B is taunus's even ones'.
 
-    The five clean packets carry their word exactly. B5 and B6 are the tape's
-    weak second and third bursts and each miss a step -- which is what the
-    knee, and not equality, is for.
+    K9 and N53 miss a step or two under noise, which is what the knee, and not
+    equality, is for.
     """
     word = p4robusttx.HEADER_WORD
     missed = {}
     for name, _, header in KNOWN:
         want = np.array(p4robusttx.HEADER_DIBITS[header])[word]
         missed[name] = int(np.count_nonzero(recorded_dibits[name][word] != want))
-    assert missed == dict(B4=0, B5=2, B6=1, T0=0, T1=0, T2=0, T3=0)
-    # The one step the two recordings disagree on at the same header, which is
-    # why `HEADER_WORD` starts at one.
-    assert {int(recorded_dibits[n][0]) for n, _, h in KNOWN if h == "A"} == {0, 2}
+    assert missed == dict(K6=0, K9=2, N53=1, T0=0, T1=0, T2=0, T3=0)
 
 
 @pytest.mark.parametrize("header", sorted(p4robusttx.HEADER_DIBITS))

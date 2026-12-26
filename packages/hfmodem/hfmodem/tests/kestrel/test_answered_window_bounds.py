@@ -9,7 +9,7 @@ from hfmodem.kestrel.rx import varahf2300 as rx
 from hfmodem.kestrel.rx import varahf500 as rx500
 from hfmodem.kestrel.vara import vara_arq as A, vara_frames as F, vara_mfsk as M
 from .test_idle_poll import clock, _Clock, _feed  # noqa: F401
-from .receive_window_helpers import (station, window, replay_window, receive, feed,
+from .receive_window_helpers import (station, window, replay_window, fixed_rate_prefix, receive, feed,
                                      assert_missing_nak, assert_bracket_recovery_nak,
                                      burst, slot, top_window, query500,
                                      query, full_body, answered_metadata)
@@ -120,7 +120,7 @@ def test_held_answer_needs_first_idle_before_second_block(bw, release, first):
     assert b''.join(io.host) == a and len(io.sent) == 1
     if first == 6.4:
         before = len(io.sent)
-        query(h, delay=6.4)
+        query(h, delay=6.4, phase=0)
         assert_missing_nak(h, io, before)
         assert h._rx_window.T is not None
         feed(h, window(bw, a, a))
@@ -318,14 +318,16 @@ def test_seventh_unplaced_frame_requests_recovery_on_early_query(monkeypatch, bw
 def test_six_singles_below_peer_doubling_level_do_not_predict_double(bw, level):
     h, io = station(bw, 'initiator')
     size = phy.body_size(bw, phy.level_key(bw, level)) - 1
-    for i in range(1, 7):
+    for i in fixed_rate_prefix(h, range(1, 7)):
         feed(h, window(bw, bytes([i]) * size, level=level))
     prior = b''.join(bytes([i]) * size for i in range(1, 7))
     assert h._peer_doubles() and b''.join(io.host) == prior
     seventh = window(bw, bytes([7]) * size, level=level)
     feed(h, seventh)
     assert b''.join(io.host) == prior
-    feed(h, np.zeros(A._ANSWER_HOLD_MAX))
+    for _ in range(0, A._ANSWER_HOLD_MAX, M.FS):
+        if h._rx_window.A.kind != 'nak' or not h._rx_window.A.sent:
+            feed(h, np.zeros(M.FS // 2))
     if not h._rx_window.A.sent:
         query(h, delay=12.)
     assert h._rx_window.A.kind == 'nak' and h._rx_window.A.sent
@@ -615,7 +617,7 @@ def test_f5f_l2_query_at_6_35_seconds_stays_nak(bw, role):
     h, io = station(bw, role)
     feed(h, window(bw, b'A' * 22, level=2))
     before = len(io.sent)
-    query(h, delay=6.35)
+    query(h, delay=6.35, phase=0)
     assert_missing_nak(h, io, before)
     assert h._owed_block and io.host == [b'A' * 22]
 
@@ -760,7 +762,7 @@ def test_query_audio_onset_survives_processing_delay(monkeypatch, bw, route, sid
     else:
         assert len(queries) == 1
         if route == 'idle':
-            assert queries[0].get('phase') is None and not queries[0]['explicit']
+            assert queries[0]['phase'] == 0 and not queries[0]['explicit']
         else:
             assert abs(queries[0]['query_start'] - start) < .02
             assert queries[0]['phase'] == (1 if route == 'poll' else 0)
@@ -779,7 +781,7 @@ def test_query_audio_onset_survives_processing_delay(monkeypatch, bw, route, sid
 @pytest.mark.parametrize('bw', ['2300', '2750'])
 @pytest.mark.parametrize('side', [-.1, .1], ids=['before', 'after'])
 @pytest.mark.parametrize('processing', [0, .2, .6])
-def test_phaseless_idle_query_onset_survives_processing_delay(monkeypatch, bw, side, processing):
+def test_long_idle_query_onset_survives_processing_delay(monkeypatch, bw, side, processing):
     test_query_audio_onset_survives_processing_delay(monkeypatch, bw, 'idle', side, processing)
 
 

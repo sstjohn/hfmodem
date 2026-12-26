@@ -16,7 +16,7 @@ Responsibility split (see `modem_core.py` for the other half):
     connect/disconnect edges, reported back through `ModemObserver`.
 
 The command surface, reply grammar and the byte-exact quirks reproduced here
-(the misspelled ``not recoginized`` fault, the ``NEWSTATE`` trailing space, the
+(the ``NEWSTATE`` trailing space, the
 ``DISCONNECT NOW TRUE`` reply, ``CONSOLELOG`` echoing without ``now``, the
 ``FORCED`` suffix) are documented in `docs/protocols/ardop/10-HOST-API.md`. besra
 reproduces the incumbent's bytes for compatibility; it does not adopt the quirks
@@ -25,19 +25,29 @@ into any interface of its own.
 
 from __future__ import annotations
 
+import logging
+import math
+import queue
+import re
 import socket
 import struct
 import threading
+import time
 from typing import Callable
+from hfmodem.core import software
 from hfmodem.core.socketpair import SocketPairAcceptor
-from hfmodem.core.hostio import Connection
+from hfmodem.core.hostio import Connection, one_listener
 
-from .. import __version__
+from ..burst import cipher as payload_cipher
 from . import protocol as P
 from .modem_core import LoopbackModem, ModemCore, ModemObserver
 
-VERSION_STRING = f"besra-{__version__}"
+#: The word after it in VERSION is one feature each, as the 21 December 2026 ARDOP host
+#: document has them, so that a host asks for nothing it was not offered.
+VERSION_STRING = f"hfmodem-{software.VERSION}"
 MAX_AUX_CALLS = 10
+MAX_CALL_REPEATS = 30
+MAX_COMMAND = 65535
 
 # Value sets, verbatim from docs/protocols/ardop/10-HOST-API.md §3.3.
 _BW_SET = (
@@ -53,6 +63,24 @@ FECMODE_VALUES = (
     "16QAM.1000.100", "4PSK.2000.100", "8PSK.2000.100", "16QAM.2000.100",
     "4FSK.2000.600", "4FSK.2000.600S",
 )
+
+# Settings that ask for something besra does not do, and the values it honours, default first.
+FIXED = {
+    "BUSYBLOCK": (("FALSE",), "no busy detector"),
+    "BUSYDET": (("5", "0"), "no busy detector"),
+    "EXTRADELAY": (("0",), "no added turnaround delay"),
+    "FASTSTART": (("FALSE",), "ARQ data starts at the most robust mode"),
+    "INPUTNOISE": (("0",), "no noise source"),
+    "SQUELCH": (("5",), "the leader detector has one threshold"),
+    "TUNINGRANGE": (("100",), "the tuning range is fixed"),
+}
+#: Settings that take what an older host sends and keep the one value they have.
+SETTLED = {
+    "HIGHLATITUDE": (("TRUE", "FALSE"), "FALSE"),
+    "MONITORFEED": (("TRUE", "FALSE"), "FALSE"),
+    "SLOWCPU": (("TRUE", "FALSE"), "FALSE"),
+    "TUNERANGE": (("0", "50", "100", "150", "200"), "100"),
+}
 
 DATA_TAGS = ("ARQ", "FEC", "ERR", "IDF")
 
@@ -102,6 +130,16 @@ def _valid_grid(grid: str) -> bool:
     return ok
 
 
+class _Reports:
+    """What the modem reports, to whoever has it."""
+
+    def __init__(self, to):
+        self.to = to
+
+    def __getattr__(self, name):
+        return getattr(self.to, name)
+
+
 class HostServer(ModemObserver):
     """The two-port ARDOP host server over a pluggable `ModemCore`."""
 
@@ -133,19 +171,23 @@ class HostServer(ModemObserver):
             "ARQTIMEOUT": "90", "ARQBW": "500MAX", "CALLBW": "UNDEFINED",
             "PROTOCOLMODE": "ARQ", "LISTEN": "TRUE", "GRIDSQUARE": "",
             "LEADER": "240", "TRAILER": "20", "DRIVELEVEL": "100",
-            "SQUELCH": "5", "BUSYDET": "5", "AUTOBREAK": "TRUE",
-            "BUSYBLOCK": "FALSE", "ENABLEPINGACK": "TRUE", "CWID": "FALSE",
+            "AUTOBREAK": "TRUE", "ENABLEPINGACK": "TRUE", "CWID": "FALSE",
             "FECMODE": "4FSK.500.100", "FECREPEATS": "0", "FECID": "FALSE",
             "FSKONLY": "FALSE", "MONITOR": "TRUE", "USE600MODES": "FALSE",
-            "CONSOLELOG": "6", "LOGLEVEL": "6", "EXTRADELAY": "0",
-            "TUNINGRANGE": "100", "FASTSTART": "TRUE", "CMDTRACE": "FALSE",
-            "DEBUGLOG": "FALSE", "INPUTNOISE": "0", "RXLEVEL": "100",
+            "CONSOLELOG": "6", "LOGLEVEL": "6", "CMDTRACE": "FALSE",
+            "DEBUGLOG": "FALSE", "RXLEVEL": "100",
             "TXLEVEL": "100", "MYAUX": "",
             "CODEC": "TRUE", "RADIOCTRL": "FALSE",
             "BESRABURST": "TRUE" if self.modem.burst else "FALSE",
-        }
+            "SPEEDREPORT": "FALSE", "SNREPORT": "FALSE",
+        } | {name: values[0] for name, (values, _) in FIXED.items()}
         self._mycall = ""
         self._initializing = False
+        self._speed: str | None = None         # the last SPEED report
+        self._sn_after = 0.                    # when the next SN report may go out
+        self._reports = _Reports(self)
+        #: Where the station also serves this modem's WMHI interface, or 0.
+        self.wmhi_port = 0
 
         self._cmd_lock = threading.Lock()      # serialises writes to the command socket
         self._cmd_sock: socket.socket | None = None
@@ -191,7 +233,7 @@ class HostServer(ModemObserver):
         """
         if self._running:
             raise RuntimeError('ARDOP host already started')
-        self.modem.start(self)
+        self.modem.start(self._reports)
         self._managed_endpoints = managed
         self._running = True
 
@@ -231,10 +273,34 @@ class HostServer(ModemObserver):
 
     def _listen(self, port: int) -> socket.socket:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        one_listener(s)
         s.bind((self.host, port))
         s.listen(1)
         return s
+
+    def lend(self) -> bool:
+        """Leave the modem to the station's other host interface, if no host has it."""
+        return self._pairs is not None and self._pairs.lend()
+
+    def take_back(self) -> None:
+        """The modem as our own host left it."""
+        self.report_to(self)
+        cfg, modem = self._cfg, self.modem
+        try:
+            for put_back, *value in (
+                    *((self._on_set, name, cfg[name]) for name in ("ARQBW", "CALLBW", "CWID")),
+                    (modem.restore_mycall, self._mycall),
+                    (modem.set_myaux, [call for call in cfg["MYAUX"].split(",") if call]),
+                    (modem.set_protocolmode, cfg["PROTOCOLMODE"]), (self._on_set, "LISTEN", cfg["LISTEN"])):
+                try:
+                    put_back(*value)
+                except Exception as error:  # noqa: BLE001 -- one refused leaves the others to put back
+                    logging.getLogger(__name__).warning("ARDOP: %s not put back: %s", value, error)
+        finally:
+            self._pairs.take_back()
+
+    def report_to(self, observer) -> None:
+        self._reports.to = observer
 
     def _serve_pair(self, cmd, data):
         cmd = Connection(cmd, line=True)
@@ -255,30 +321,56 @@ class HostServer(ModemObserver):
     # -- command socket ----------------------------------------------------
 
     def _serve_command(self, conn: socket.socket) -> None:
-        buf = bytearray()
+        # A command holds its thread while the frame it sends is on the air, so
+        # another one reads on and a command that ends all sending is heard at once.
+        lines = queue.SimpleQueue()
+        worker = threading.Thread(target=self._dispatch_lines, args=(conn, lines), daemon=True)
+        worker.start()
+        buf, too_long = bytearray(), False
         try:
             while self._running:
                 chunk = conn.recv(4096)
                 if not chunk:
                     break
                 buf.extend(chunk)
-                if len(buf) > 65536:
-                    self._send_cmd("FAULT command buffer overflow")
-                    break
                 # Reassemble CR-terminated lines across segments; any number per
                 # segment (spec §7 "Server tolerance").
                 while b"\r" in buf:
                     line, _, rest = buf.partition(b"\r")
                     del buf[:]
                     buf.extend(rest)
-                    with self._attachment_lock:
-                        if conn is not self._cmd_sock:
-                            return
-                        self._dispatch(line.decode("latin-1", "replace"))
+                    if too_long or len(line) > MAX_COMMAND:
+                        too_long = False
+                        self._send_cmd("FAULT command too long")
+                        continue
+                    text = line.decode("latin-1", "replace")
+                    quiet = conn is self._cmd_sock and text.upper().split() in (
+                        ["CODEC", "FALSE"], ["PROTOCOLMODE", "RXO"])
+                    if quiet:
+                        self.modem.hold_transmit(True)
+                    lines.put((text, quiet))
+                if len(buf) > MAX_COMMAND:
+                    too_long = True
+                    del buf[:]
         except OSError:
             pass
         finally:
-            self._host_link_lost(conn)
+            lines.put(None)
+            worker.join()
+
+    def _dispatch_lines(self, conn, lines) -> None:
+        while (item := lines.get()) is not None:
+            line, quiet = item
+            try:
+                with self._attachment_lock:
+                    if self._running and conn is self._cmd_sock:
+                        self._dispatch(line)
+            finally:
+                if quiet:
+                    self.modem.hold_transmit(False)
+            if not self._running:
+                break
+        self._host_link_lost(conn)
 
     def _dispatch(self, raw: str) -> None:
         line = raw.strip("\n").rstrip()
@@ -289,7 +381,7 @@ class HostServer(ModemObserver):
         args = parts[1:]
         handler = self._table.get(cmd)
         if handler is None:
-            self._send_cmd(f"FAULT CMD {cmd} not recoginized")   # misspelled, verbatim
+            self._send_cmd(f"FAULT {cmd} not recognized")
             return
         try:
             reply = handler(args, line)
@@ -325,9 +417,13 @@ class HostServer(ModemObserver):
                 if sock is not None:
                     _hang_up(sock)
             self.modem.set_listen(False)
-            self._cfg["LISTEN"] = "FALSE"
-            self.modem.abort()
+            for name in ("LISTEN", "SPEEDREPORT", "SNREPORT"):
+                self._cfg[name] = "FALSE"
+            self.modem.abort(silent=True)
             self.modem.purge_buffer()
+            if self.modem.settles:
+                self.modem.when_settled(None)
+            self.modem.forget_purged()       # the next host is not offered this one's bytes
 
     def _serve_data(self, conn: socket.socket) -> None:
         try:
@@ -381,6 +477,7 @@ class HostServer(ModemObserver):
         self._send_cmd(f"CONNECTED {remote} {bw}")
 
     def modem_disconnected(self) -> None:
+        self._speed = None
         self._send_cmd("DISCONNECTED")
 
     def modem_ptt(self, on: bool) -> None:
@@ -406,6 +503,33 @@ class HostServer(ModemObserver):
 
     def modem_width(self, hz: int) -> None:
         self._send_cmd(f"BW {hz}")
+
+    def modem_encrypted(self) -> None:
+        self._send_cmd("ENCRYPTED LINK")
+
+    def modem_speed(self, text: str) -> None:
+        if self._cfg["SPEEDREPORT"] == "TRUE" and text != self._speed:
+            self._speed = text
+            self._send_cmd(f"SPEED {text}")
+
+    def modem_sn(self, db: float) -> None:
+        now = time.monotonic()
+        if self._cfg["SNREPORT"] != "TRUE" or now < self._sn_after:
+            return
+        self._sn_after = now + 1
+        self._send_cmd(f"SN {db:.1f}" if math.isfinite(db) else "SN UNAVAILABLE")
+
+    def modem_rejected(self, remote: str, busy: bool) -> None:
+        self._send_cmd(f"REJECTED{'BUSY' if busy else 'BW'} {remote}")
+
+    def modem_ping(self, caller: str, target: str, sn_db: int, quality: int) -> None:
+        self._send_cmd(f"PING {caller}>{target} {sn_db} {quality}")
+
+    def modem_pingack(self, sn_db: int, quality: int) -> None:
+        self._send_cmd(f"PINGACK {sn_db} {quality}")
+
+    def modem_pingreply(self) -> None:
+        self._send_cmd("PINGREPLY")
 
     def modem_fault(self, text: str) -> None:
         self._send_cmd(f"FAULT {text}")
@@ -469,7 +593,7 @@ class HostServer(ModemObserver):
         t["CWID"] = bool_knob("CWID", extra=("ONOFF",))
 
         # Integer knobs (range, optional rounding) from the §3.1 table.
-        t["ARQTIMEOUT"] = int_knob("ARQTIMEOUT", 30, 240)
+        t["ARQTIMEOUT"] = int_knob("ARQTIMEOUT", 30, 600)
         t["BUSYDET"] = int_knob("BUSYDET", 0, 10)
         t["DRIVELEVEL"] = int_knob("DRIVELEVEL", 0, 100)   # ardopcf accepts 0
         t["EXTRADELAY"] = int_knob("EXTRADELAY", 0, 100000)
@@ -482,6 +606,40 @@ class HostServer(ModemObserver):
         t["INPUTNOISE"] = int_knob("INPUTNOISE", 0, 100000)
         t["RXLEVEL"] = int_knob("RXLEVEL", 0, 100)
         t["TXLEVEL"] = int_knob("TXLEVEL", 0, 100)
+
+        for name in ("SPEEDREPORT", "SNREPORT"):         # set only: a bare one is no query
+            def report(args, line, knob=bool_knob(name)):
+                if not args:
+                    raise Fault(f"Syntax Err: {line}")
+                self._speed, self._sn_after = None, 0.
+                return knob(args, line)
+            t[name] = report
+
+        def encryption(name, off):
+            def h(args, _line):          # the line may hold a key, so no reply repeats it
+                if payload_cipher.provider() is not None:
+                    raise Fault(f"{name} is set by the installed payload cipher")
+                if not args:
+                    return f"{name} {off[0]}"
+                if args[0].upper() not in off[1:]:
+                    raise Fault(f"{name} needs a payload cipher, and none is installed")
+                self._send_cmd(f"{name} now {off[0]}")
+                return "ENCRYPTION DISABLED" if name == "ENCRYPTION" else None
+            return h
+        t["ENCRYPTION"] = encryption("ENCRYPTION", ("OFF", "OFF", "FALSE"))
+        t["ENCRYPTIONKEY"] = encryption("ENCRYPTIONKEY", ("NONE",))
+        t["ENCRYPTIONREQUIRED"] = encryption("ENCRYPTIONREQUIRED", ("FALSE", "FALSE"))
+
+        def settled_knob(name, values, kept):
+            def h(args, line):
+                if args and args[0].upper() not in values:
+                    raise Fault(f"{name} expected TRUE or FALSE" if "TRUE" in values
+                                else f"Syntax Err: {line}")
+                now = " now" if args and name in ("SLOWCPU", "TUNERANGE") else ""
+                return f"{name}{now} {kept}"
+            return h
+        for name, (values, kept) in SETTLED.items():
+            t[name] = settled_knob(name, values, kept)
 
         # CONSOLELOG echoes WITHOUT `now` (spec §7 quirk).
         def consolelog(args, _line):
@@ -498,7 +656,15 @@ class HostServer(ModemObserver):
 
         # Enums.
         t["BESRABURST"] = enum_knob("BESRABURST", ("TRUE", "FALSE"), in_session_fault=True)
-        t["ARQBW"] = enum_knob("ARQBW", ARQBW_VALUES, in_session_fault=True)
+        width = enum_knob("ARQBW", ARQBW_VALUES, in_session_fault=True)
+
+        def arqbw(args, line):
+            wide = "2400MAX"
+            if (args and self.modem.state not in (P.ArdopState.DISC, P.ArdopState.OFFLINE)
+                    and (args[0].upper() == wide) != (self._cfg["ARQBW"] == wide)):
+                raise Fault("bandwidth extension cannot change while connected")
+            return width(args, line)
+        t["ARQBW"] = arqbw
         t["CALLBW"] = enum_knob("CALLBW", CALLBW_VALUES)
         t["FECMODE"] = enum_knob("FECMODE", FECMODE_VALUES)
 
@@ -568,7 +734,7 @@ class HostServer(ModemObserver):
         t["PLAYBACKDEVICES"] = lambda a, l: f"PLAYBACKDEVICES {self._cfg.get('PLAYBACK', '')}"
 
         # Queries.
-        t["VERSION"] = lambda a, l: f"VERSION {VERSION_STRING}"
+        t["VERSION"] = lambda a, l: " ".join(["VERSION", VERSION_STRING, *self._features()])
         t["STATE"] = lambda a, l: f"STATE {self.modem.state}"
         t["BUFFER"] = lambda a, l: f"BUFFER {self.modem.queued}"
 
@@ -585,17 +751,30 @@ class HostServer(ModemObserver):
         t["FECSEND"] = self._cmd_fecsend
         t["PURGEBUFFER"] = self._cmd_purgebuffer
         t["CL"] = self._cmd_cl                            # PTC-emulator PURGEBUFFER alias
+        t["RESTOREBUFFER"] = t["RESTORBUFFER"] = self._cmd_restorebuffer
         t["DATATOSEND"] = self._cmd_datatosend
         t["TWOTONETEST"] = self._cmd_twotonetest
         t["CLOSE"] = self._cmd_close
         t["BREAK"] = self._cmd_break
+        if self.modem.settles:
+            t["CALLREADY"] = self._cmd_callready
+        t["FAULT"] = lambda a, l: self._log("host: " + l)    # a host's own complaint, to be noted
 
         # Radio-control stubs (no CAT layer on a desktop besra).
-        t["RADIOFREQ"] = lambda a, l: (None if a else self._raise("RADIOFREQ command string missing"))
+        t["RADIOFREQ"] = lambda a, l: self._raise(l if a else "RADIOFREQ command string missing")
         t["RADIOHEX"] = lambda a, l: None                # silently ignored, no CAT
         t["RADIOPTTON"] = lambda a, l: self._raise("RADIOPTTON CAT Port not defined")
         t["RADIOPTTOFF"] = lambda a, l: self._raise("RADIOPTTOFF CAT Port not defined")
         return t
+
+    def _features(self):
+        yield f"ARQCALLMAX={MAX_CALL_REPEATS}"
+        if self.modem.settles:
+            yield "CALLREADY=1"
+        if self.modem.burst:
+            yield from ("BURSTCALL=1", f"BURSTCALLMAX={MAX_CALL_REPEATS}")
+        if self.wmhi_port:
+            yield f"WMHI={self.wmhi_port}"
 
     # -- helpers used by handlers -----------------------------------------
 
@@ -605,6 +784,8 @@ class HostServer(ModemObserver):
 
     def _on_set(self, name: str, value: str) -> None:
         """Propagate the config knobs the modem cares about."""
+        if name in FIXED and value not in FIXED[name][0]:
+            raise Fault(f"{name} {value} unsupported: {FIXED[name][1]}")
         if name == "LISTEN":
             self.modem.set_listen(value == "TRUE")
         elif name == "BESRABURST":
@@ -614,6 +795,18 @@ class HostServer(ModemObserver):
                 raise Fault(f"Syntax Err: ARQBW {value}")
             forced = value.endswith("FORCED")
             self.modem.set_bandwidth(int(value[:-6] if forced else value[:-3]), forced)
+        elif name == "CALLBW":
+            if value == "UNDEFINED":
+                self.modem.set_call_bandwidth(None, False)
+            else:
+                forced = value.endswith("FORCED")
+                self.modem.set_call_bandwidth(int(value[:-6] if forced else value[:-3]), forced)
+        elif name == "FSKONLY":
+            self.modem.set_fskonly(value == "TRUE")
+        elif name == "MONITOR":
+            self.modem.set_monitor(value == "TRUE")
+        elif name == "ENABLEPINGACK":
+            self.modem.set_pingack(value == "TRUE")
         elif name == "CODEC":
             self.modem.set_codec(value == "TRUE")
         elif name == "RADIOCTRL":
@@ -638,6 +831,7 @@ class HostServer(ModemObserver):
         if args:
             raise Fault(f"Syntax Err: {line}")
         self.modem.break_link()
+        return "BREAK"
 
     # -- session-verb handlers --------------------------------------------
 
@@ -651,13 +845,20 @@ class HostServer(ModemObserver):
         return "INITIALIZE"
 
     def _cmd_arqcall(self, args, line):
-        self.modem.connect(*self._call_arguments(args, line, "10"))
+        target, repeats = self._call_arguments(args, line, "10")
+        if repeats > MAX_CALL_REPEATS:
+            raise Fault(f"Syntax Err: {line}")
+        self.modem.connect(target, repeats)
         return line                                       # echo original, case-preserved
 
     def _cmd_burstcall(self, args, line):
+        if any(word.upper() == "VIA" for word in args[1:]):
+            raise Fault("BURSTCALL VIA is for FM only")
         target, repeats = self._call_arguments(args, line, "5")
-        if repeats > 30:
-            raise Fault("BURSTCALL repeats must be 1 to 30")
+        if repeats > MAX_CALL_REPEATS:
+            raise Fault(f"BURSTCALL fast attempt count must be 1 to {MAX_CALL_REPEATS}")
+        if self.modem.state != P.ArdopState.DISC:
+            raise Fault("BURSTCALL modem is not idle")
         self.modem.burst_connect(target, repeats)
         return line
 
@@ -671,17 +872,18 @@ class HostServer(ModemObserver):
             raise Fault("MYCALL not set")
         if self._cfg["PROTOCOLMODE"] != "ARQ":
             raise Fault("Not from mode " + self._cfg["PROTOCOLMODE"])
-        try:
-            repeats = int(rep)
-            assert repeats >= 1
-        except (ValueError, AssertionError):
+        return target.upper(), self._repeats(rep, line)
+
+    @staticmethod
+    def _repeats(word, line):
+        if not (word.isascii() and word.isdigit() and int(word)):
             raise Fault(f"Syntax Err: {line}")
-        return target.upper(), repeats
+        return int(word)
 
     def _cmd_connect(self, args, line):
         """Trimode's call-only legacy verb, with the published 2015 reply.
 
-        This compatibility form uses the selected classic ARQBW and the modem's
+        This compatibility form calls at the width ARQCALL would, with the modem's
         ten-repeat default (Winlink setup advice, 2026-12-14); ARQCALL retains its
         explicit per-call budget and original-line echo. Neither reply is a claim
         that RF connected.
@@ -699,11 +901,17 @@ class HostServer(ModemObserver):
         return 'CONNECT IN PROCESS'
 
     def _cmd_ping(self, args, line):
-        if len(args) != 2 or not self._mycall:
-            raise Fault("MYCALL not set" if not self._mycall else f"Syntax Err: {line}")
+        if not self._mycall:
+            raise Fault("MYCALL not set")
+        if len(args) != 2 or not _valid_call(args[0].upper()):
+            raise Fault(f"Syntax Err: {line}")
+        repeats = self._repeats(args[1], line)
         if self.modem.state != P.ArdopState.DISC:
             raise Fault(f"No PING from state {self.modem.state}")
-        return line
+        if self._cfg["PROTOCOLMODE"] == "RXO":
+            raise Fault("Not from mode RXO")
+        self._send_cmd(line)
+        self.modem.ping(args[0].upper(), repeats)
 
     def _cmd_disconnect(self, args, line):
         if self.modem.connected:
@@ -739,6 +947,10 @@ class HostServer(ModemObserver):
         self.modem.purge_buffer()
         return "PURGEBUFFER"
 
+    def _cmd_restorebuffer(self, args, line):
+        self.modem.restore_buffer()                       # the new depth goes out as BUFFER
+        return "RESTOREBUFFER"
+
     def _cmd_cl(self, args, line):
         self.modem.purge_buffer()                         # async BUFFER only, no echo
         return None
@@ -751,6 +963,13 @@ class HostServer(ModemObserver):
             return "DATATOSEND now 0"
         raise Fault(f"Syntax Err: {line}")
 
+    def _cmd_callready(self, args, line):
+        if len(args) != 1 or not re.fullmatch("[0-9A-Fa-f]{32}", args[0]):
+            raise Fault(f"Syntax Err: {line}")
+        token = args[0].upper()
+        self._send_cmd(f"CALLREADY {token}")              # before the report it asks for
+        self.modem.when_settled(lambda: self._send_cmd(f"STATUS CALLREADY {token}"))
+
     def _cmd_twotonetest(self, args, line):
         if self.modem.state != P.ArdopState.DISC:
             raise Fault(f"Not from state {self.modem.state}")
@@ -758,6 +977,7 @@ class HostServer(ModemObserver):
         return "TWOTONETEST"
 
     def _cmd_close(self, args, line):
+        self._send_cmd("CLOSE")
         if self._managed_endpoints:
             # The compatibility child owns this attachment's lifetime. Losing
             # its sockets ends that child without stopping the station owner.

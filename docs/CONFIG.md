@@ -2,8 +2,8 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # The station file
 
-For initial FTDX10 or FT-891 setup, run `hfmodem winlink`; it starts the guided
-setup when no station is saved. Use `hfmodem console setup --replace` to change
+To set up a radio, run `hfmodem winlink`; it starts the guided setup when no
+station is saved, and finds your radio by maker and model. Use `hfmodem console setup --replace` to change
 the saved settings. The [operator quickstart](CONSOLE.md#install-and-receive-winlink-mail)
 covers installation and the first call. This page describes manual configuration.
 
@@ -25,7 +25,38 @@ COM names:
     [rig.profiles.ft891]
     cat_port = "COM8"
 
-For `[rig.ptt] line = "rts"` (default) or `"dtr"` (PACTOR-only), set the rig's own PTT menu to match the configured line.
+Set the rig's own PTT menu to match `[rig.ptt] line`: `"rts"` (default) or `"dtr"`.
+
+[Any other radio Hamlib knows](YOUR-RADIO.md) runs every mode as `[rig] model = "generic"`, and
+`[rig.ptt]` says what keys it:
+
+| Keying | Settings |
+|---|---|
+| CAT command | `backend = "cat"` (default) |
+| RTS or DTR on its own port | `line = "rts"` or `"dtr"`, `port = ` that port |
+| RTS or DTR on the CAT port | the same, with `port` equal to `cat_port` |
+| The radio's VOX | `backend = "vox"` |
+
+    [rig]
+    model = "generic"
+    identity = "IC-7300"   # the name Hamlib gives the radio
+    mode = "PKTUSB"        # its data mode, or "USB" where it has none
+    [rig.ptt]
+    backend = "cat"
+    settle_s = 0.035       # key-down to audio
+    [rig.profiles.generic]
+    model = 3073           # Hamlib's model number: rigctl -l
+    baud = 19200
+    cat_port = "/dev/ttyUSB0"
+
+hfmodem starts rigctld on `cat_port`, or uses one that already answers at `[rig]
+host` and `port`. It asks for the radio's data input where Hamlib has one. When
+hfmodem or its CAT helper stops, the other sends the unkey, and with the daemon gone
+too it opens the port once more to send it.
+
+With VOX the radio transmits while it hears audio, so silence is the only unkey and
+the radio's VOX delay follows it. Use a sound card that carries no other sound.
+`settle_s` is filled with a tone, so the radio has switched before the first symbol.
 
 The FTDX10 profile uses Hamlib model 1042 at 38400 baud and its built-in USB
 audio codec. The FT-891 profile uses model 1036 with an external audio interface.
@@ -58,13 +89,53 @@ listens for an hour, answers a call, and only then discovers it cannot key.
 See `examples/station.toml` for a station template requiring your PTT
 configuration and `examples/replay.toml` for one that cannot transmit.
 
-`[listener] answer_wait_s` is how long the station stays silent after an
-incoming connect to a callsign that more than one client answers. Caller bytes
-in that time go to the client that recognises them; silence hands the link to
-the client that speaks first. The default is zero seconds. Chat and mail answer
-separate callsigns by default, which needs no wait.
+Every caller can use the station's plain call. The station listens for a moment
+and connects them to what their first bytes ask for: a chat program to chat, a
+Winlink program to mail, a RadioPost program to its own mail, and a typed line to the BBS, which takes it as its first
+command. Where the BBS is not answering, typed lines go to chat. A caller who
+stays silent is greeted for all of these at once, and their reply decides. Until
+a mail exchange begins a caller can still change: a mail program's opening
+lines open mail from the BBS or chat, and typing `BBS` or `CHAT` moves between
+those two. On a chat calling frequency the chat tag goes first instead.
 
-`[listener] mail_ssid` is the P2P mail called callsign (default station base call plus `-10`); `console wl mail listen --mail-ssid CALL` overrides it, warning if shared with chat.
+`[listener.services]` gives an SSID to one service, which then answers at once:
+
+```toml
+[listener.services]
+10 = "mail"      # these two are the default when the table is absent
+5  = "radiopost"
+1  = "bbs"       # also "chat", and "sense" to work it out as the plain call does
+```
+
+An SSID that is not listed is not answered. VARA and Robust Packet listen for five calls, the
+plain one and the first four listed; PACTOR calls hold eight characters. The
+station warns about a call it cannot listen for, and those callers use the plain one.
+
+`[listener] answer_wait_s` sets how long a silent caller has before the greeting.
+Unset, it is 4 seconds on PACTOR and Robust Packet, 8 on Mercury, 10 on SITOR-A, 60 on JS8 and 6 on
+the others, and less when the modem reads that the caller holds the turn with nothing
+to send. JS8 and SITOR-A carry typed characters only and no SSID, so their callers get chat and the BBS and no mail.
+
+`[listener] idle_s` ends a link that has carried nothing either way for that long,
+whatever its service. It is 900 seconds, and four times as long on JS8, where an
+answer takes minutes; `0` leaves a quiet link up.
+
+`[listener] answer_before_id` settles the order when a call arrives after a
+contact ends and before its closing CW ID is sent. `false`, the default, sends
+the ID first and answers the caller's next repeat. `true` answers at once: the
+ID follows the new contact.
+
+`[station] id_reminder` is a boolean, off by default. Set it to `true` for a
+chat prompt once per `id_interval_s` (default 540 seconds) and a single notice
+in a long VARA or PACTOR mail run that the ID follows at link end. It sends
+nothing. See [Station identification](IDENTIFICATION.md).
+
+While one mode is in contact the station's other receivers rest. All but
+PACTOR keep their last three seconds of audio and read it as the contact ends, so a
+call that began before the end is answered; PACTOR answers the caller's next
+repeat.
+
+`[held_mail]` lets the mail service take messages for other stations and hand them over when those stations call. `calls` lists the callsigns, or `"anyone"`; without it the feature is off. The limits are `max_message_kb` (120, compressed), `max_age_days` (60, by the message's own date), `keep_days` (30), `space_mb` (20) and `max_messages` (200). `any_ssid` (`true`) also hands mail for a plain call to any of its SSIDs.
 
 ## Rig and audio selection
 
@@ -77,6 +148,19 @@ explicitly for an FTDX10. Profile defaults and station-file overlays
 resolve CAT/PTT endpoints, audio devices and timing; explicit tool options take
 precedence. Inspect resolved settings rather than copying another rig’s gains
 or timing values to a different audio chain.
+
+## The CAT port's RTS and DTR
+
+A line that `[rig.ptt]` keys on the CAT port itself is held low without being asked. A quiet
+session (`console chat --quiet`) holds both low. It does not run on a station
+whose CAT port also keys the radio by RTS or DTR.
+
+With their menu item CAT RTS on, its factory setting on the FT-891 (05-08), Yaesu radios watch
+RTS for the computer. If CAT is silent, set `cat_rts = "high"`; for quiet sessions, turn CAT RTS
+off at the radio. The G90 and X6100 use neither line.
+
+Opening the CAT port, which rigctld does again after a command fails, can raise RTS or DTR
+briefly: have the radio key from neither line, or set `[rig] cat = "none"`, to avoid it.
 
 ## Transmit power
 
@@ -121,7 +205,10 @@ protocol's normal opening directly. An HTTP request line closes the
 connection before its body can reach the modem. See
 [host connections](implementation/bateleur/HOST-API.md#host-connections).
 `tx_drive` must be between zero and one, inclusive; in `[audio.chains.*]` a
-value outside that is ignored with a warning and 0.6 is used.
+value outside that range is ignored with a warning. With no fixed drive, the FTDX10
+starts at a provisional −49 dBFS at 40 W. [Measure your own level](YOUR-RADIO.md#set-the-transmit-drive)
+for any radio. Automatic drive uses the selected output's dB reading on macOS
+or the ALSA PCM control on Linux. An unreadable volume leaves the drive unchanged.
 
 The station's VARA and ARDOP hosts use their real modem owners and the same
 receive stream and transmit arbiter as the other enabled protocols. A
@@ -133,11 +220,13 @@ PACTOR with `host = "ptc"` mounts the native session driver on a POSIX PTY.
 preserved and startup fails. Each sequential attachment gets a fresh PTY under
 that name. Without `pty`, the endpoint is reported under a private temporary
 directory. This initial station profile requires the transmit arbiter, CW
-identification, MYLevel 1, 2 or 3 and, on a line-keyed rig, PTT settle plus 10 ms
+identification and, on a line-keyed rig, PTT settle plus 10 ms
 fitting the native 90 ms call-answer turnaround; longer TXDelay is refused.
 Outgoing calls may be Normal, Robust (`C %CALL`, needs PACTOR-2) or longpath
 (`C !CALL`). MODE defaults to 2 and MAXError to 70, from the SCS
 manual.
+`options.mylevel` is the highest PACTOR level, 1 to 4 (default 3). The PTC starts with it as
+MYLevel, which a program may change, and a [WMHI](WMHI.md) host goes no higher.
 `options.drive_reference_mv` optionally sets the positive calibration reference
 (default 3000 mVpp). Unconfirmed wire bytes and exact original host bytes are
 retained separately under the reported runtime recovery root; sixteen retained
@@ -147,8 +236,8 @@ are implemented. Run it attended.
 See [host compatibility](HOST-COMPATIBILITY.md) for client checks and limits.
 
 ARDOP offers and answers [Burst](protocols/ardop/22-BURST.md) unless
-`options.burst = false`. Burst is experimental; its results
-are from simulated audio.
+`options.burst = false`. Burst is experimental, with one
+Winlink contact on the air at 500 Hz.
 
 Robust Packet also accepts `host = "mail"`, hfmodem's own Winlink client with no
 endpoint, `host = "tracker"` on a POSIX PTY and `host = "agwpe"` on a TCP `port`.
@@ -162,6 +251,8 @@ Legacy command/data pairs require an exclusively supervised endpoint; shared
 localhost ports cannot identify racing applications.
 
 The optional VARA `kiss_port` enables its KISS beacon and UI broadcast interface.
+`wmhi_port` opens the [Winlink Modem Host Interface](WMHI.md) for VARA, ARDOP, PACTOR,
+Mercury, Data2G or Aether HF on that port and the next. It is off by default.
 `high_speed` (default `true`) marks the link-setup high speed capable, so the
 link may climb the bandwidth's full speed ladder; `false` keys the speed limited
 link-setup and holds levels 1 to 4. The `--low-speed-only` option of the VARA
@@ -170,6 +261,19 @@ console and launchers makes the same choice for one run.
 station answers: `"obfuscated"` answers mode 1 only, `"all"` modes 1 and 2.
 Answering also needs an installed payload cipher; every other encrypted request
 is declined with a warning.
+For ARDOP, `answer_cipher_modes` is `"none"` (default) or `"all"`, and applies to
+[Burst](protocols/ardop/22-BURST.md) links. With `"none"`, or without an installed payload
+cipher, a request for encryption is answered in the clear and the station says so.
+For PACTOR, `[protocols.pactor] answer_cipher_modes = "all"` turns on an installed
+[payload cipher](protocols/pactor/pactor-payload-cipher.md) for calls made and
+answered; with `"none"` (default) every PACTOR link is in the clear.
+An installed payload cipher whose settings cannot be read refuses the call or ends the link,
+with the reason, and no text goes out in the clear; so does one that requires encryption
+where `"none"` rules it out. VARA still answers an unencrypted caller in the clear, and warns
+if its cipher could not be loaded.
+`[protocols.mercury]` and `[protocols.data2g]` start the built-in modem. With
+`program` set to the path of the [original program](ORIGINAL-MODEMS.md), they start
+that instead. The station names the one it is running when it starts.
 The VARA host defaults to TEXT compression; legacy `COMPRESSION ON`
 selects TEXT. OFF and FILES remain available.
 
@@ -182,28 +286,36 @@ group identities. `acknowledge` answers test calls only. `emergency` permits
 distress alerts and urgency calls. Both default to false. `part97` refuses the
 marine channels. See [DSC](protocols/bateleur/DSC.md).
 
-**`[protocols.ale]`** is refused without `addresses` (1 to 15 of A-Z and 0-9
-each, MIL-STD-188-141B A.5.2.4.4) or without `channels` (dial frequencies in
-Hz, 1.5 to 30 MHz), or with a `scan_rate` outside 0.5 to 10 channels a second.
-Each of `nets` is `{address, member, slot}`: the net's address, the one of
-`addresses` this station answers it with, and its response slot, 1 to 32.
-`lp_level` 1 or 2 turns on linking protection (AL-1 or AL-2), which encrypts
-ALE words using `lp_key`, 14 hex digits. It is off by default. Protected
-reception uses the configured key and clock (to the minute for AL-1, a
-second or so for AL-2). A clear individual call is then reported but not answered.
-Choosing `regulatory = "part97"` excludes linking protection: enabled ALE
-lanes with `lp_level` set are refused at configuration load and lane creation,
-and the choice is checked again before transmission. With `unregulated`, a
-protected lane warns at startup for configured amateur band-plan frequencies
-and at each transmit attempt on one of those frequencies. These are limits
-of the operator's chosen profile.
-Directory lookup, DTM/DBM reception and protected reception support
-monitoring as well as operation; see [ALE.md](implementation/bateleur/ALE.md).
-`sound_s` must be zero or at least 60 seconds; `activity_s` must be finite
-and nonnegative. The `hflink` preset supplies those intervals and rejects
-explicit `sound_s` or `activity_s` entries, including entries equal to defaults. `base` and `pilot_channels` require `hflink`.
-The channels are dial frequencies because ALE channel lists publish them that
-way; the lane converts to the centre that `[rig] centre_hz` is written in.
+**`[protocols.hfdl]`** takes its settings from `[protocols.hfdl.options]`: a `role`
+of `"aircraft"`, with `icao` and `registration`, or `"ground"`, with `gs`. An
+aircraft may also have `channels` to search. [HFDL.md](protocols/hfdl/HFDL.md#on-a-station)
+lists the rest.
+
+**`[protocols.air-selcal]`** is aviation SELCAL. `addresses` are codes such as
+`"AB-CD"` to report as the station's own, and may be empty.
+
+**`[protocols.sitor]`** takes one or more station numbers in `addresses`, and its settings
+from `[protocols.sitor.options]`. [SITOR-A.md](protocols/sitor/SITOR-A.md#on-a-station) lists them.
+
+**`[protocols.ale]`** is refused without `addresses` (1 to 15 of A-Z and 0-9 each,
+MIL-STD-188-141B A.5.2.4.4) or without `channels` (dial frequencies in Hz, 1.5 to 30 MHz), or
+with a `scan_rate` outside 0.5 to 10 channels a second. Each of `nets` is `{address, member,
+slot}`: the net's address, the one of `addresses` this station answers it with, and its response
+slot, 1 to 32. `lp_level` 1 or 2 turns on linking protection (AL-1 or AL-2), which encrypts ALE
+words using `lp_key`, 14 hex digits. It is off by default. Protected reception uses the
+configured key and clock (to the minute for AL-1, a second or so for AL-2). A clear individual
+call is then reported but not answered. Choosing `regulatory = "part97"` excludes linking
+protection: enabled ALE lanes with `lp_level` set are refused at configuration load and lane
+creation, and the choice is checked again before transmission. With `unregulated`, a protected
+lane warns at startup for configured amateur band-plan frequencies and at each transmit attempt
+on one of those frequencies. Directory lookup, DTM/DBM reception and protected reception support
+monitoring as well as operation; see [ALE.md](implementation/bateleur/ALE.md). `sound_invites`
+(true by default) ends sounds TIS and waits for a call; false ends them TWAS and scans on.
+`sound_s` must be zero or at least 60 seconds; `activity_s` must be finite and nonnegative. The
+`hflink` preset supplies those intervals and rejects explicit `sound_s` or `activity_s` entries,
+including entries equal to defaults. `base` and `pilot_channels` require `hflink`. The channels
+are dial frequencies because ALE channel lists publish them that way; the lane converts to the
+centre that `[rig] centre_hz` is written in.
 
 **`bandwidth` in `[protocols.bateleur]`** other than `"3000"` or `"3200"` is
 refused. It is the highest audio frequency the rig transmits: `"3000"`, the
@@ -211,8 +323,8 @@ default, trims the signal's top edge to fit under it; `"3200"` sends the
 untrimmed pulse. The station uses the selected bandwidth's declared audio
 span for its emission check; measured spans are in `core/occupied.py`.
 
-**`rig.ptt.backend`** is `"rts"` on the FT-891 and FTDX10, `"cat"` on the X6100 and
-`generic` profiles and `"i2c"` on `x6100_onboard`; a mismatch with `[rig] cat` is
+**`rig.ptt.backend`** is `"rts"` on the FT-891 and FTDX10, `"cat"` on the X6100,
+`"i2c"` on `x6100_onboard`, and `"cat"`, `"rts"` or `"vox"` on `generic`; a mismatch with `[rig] cat` is
 refused. `"rigctld"` is refused by name because it is the plausible wrong answer: it
 is not implemented, and this station would key RTS anyway — a transmitter keyed by a
 route other than the configured one.
@@ -221,6 +333,7 @@ route other than the configured one.
 `regulatory = "part97"` applies the limits the operator chose: a 2.8 kHz
 bandwidth ceiling, data segments and power ceilings selected by `licence`,
 and additional placement and response-width checks for automatic control.
+Without `licence` the station warns and applies no emission limits.
 `regulatory = "unregulated"` applies no emission limits and requires a stated
 `because` reason. Responsibility for the station is stated in the README.
 
@@ -234,22 +347,94 @@ measure antenna gain.
 
 | Key | Default | What it sets |
 |---|---|---|
+| `[station] recognize` | false | Know other hfmodem stations: mark connect bursts, look for the mark, send and answer channel probes (docs/protocols/sabir/UPGRADE.md); `--recognize` and `--no-recognize` win |
+| `[station] upgrade` | false | Change to a better modem with a station known to run hfmodem, by itself or when that station asks; `--upgrade` and `--no-upgrade` win |
+| `[station] mark` | `["ardop"]` | With `recognize` on, the modes, of `"vara"` and `"ardop"`, whose connect bursts carry the mark |
 | `[station] mail_dir` | `~/radio/outbox` | Outgoing Winlink mail |
+| `[station] id_in_mail` | false | Send `; TARGET DE CALL` with the next PACTOR or VARA mail offer after `id_interval_s` |
 | `[station] name`, `qth` | empty | VARA chat profile |
 | `[rig] cat` | the rig profile's | `yaesu`, `civ`, `rigctld`, `none`, `x6100_pc` or `x6100_base` |
+| `[rig] cat_rts`, `cat_dtr` | low on serial CAT, as the port opens on rigctld | `high` or `low` holds that line of the CAT port there, on serial CAT and on the rigctld the console starts |
+| `[rig] auto_rf_gain` | `false` | Adjust RF gain before calls and while listening. [Receiver gain](CONSOLE.md#receiver-gain) covers levels and manual control. |
 | `[rig] max_watts` | the rig profile's | Watts at full RF power |
 | `[rig] max_key_s`, `voice_max_key_s`, `tune_max_key_s` | 30, 180, 20 | Longest key-down |
 | `[rig.profiles.<rig>] settle`, `tr_switch_s`, `tx_latency_ms` | the rig profile's | Timing; ignored on the X6100 profiles |
+| `[audio.chains.<chain>] tx_drive` | automatic when calibrated, otherwise 0.6 | Fixed peak, 0 to 1. The FT-891 uses `[audio]` for these transmit settings |
+| `tx_level_dbfs`, `tx_level_power_w` | rig profile | Last peak below ALC and RF power in watts |
+| `tx_level_band_m`, `tx_level_volume_db`, `tx_level_date` | from `rig drive` | Band, computer output volume and measurement date |
 | `[audio.chains.<chain>] p3_drive`, `p4_drive` | `tx_drive` | Drive in PACTOR-3, PACTOR-4 |
 | `[audio.chains.<chain>] p1_drive` | 0.6 | PACTOR-1 drive as a share of the drive above |
+| `[audio] blocksize` | 128 | Frames the sound card hands over at a time. Above 512 the PTT lead in PACTOR can be shorter than `settle_s`, and SITOR-A can take two to three times as long |
 | `[audio] wasapi_mode`, `wasapi_auto_convert` | `exclusive`, false | Windows audio |
 | `[recording] policy` | `everything` | `off`, `contacts` or `everything` |
 | `[beacon] min_interval_min` | 15 | Least minutes between automatic beacons on a band |
+| `[pskreporter] report` | false | [Publish who is heard](#pskreporter) |
+| `[pskreporter] antenna` | empty | Your antenna in a few words, shown publicly |
+| `[pskreporter] software` | `hfmodem` and its version | The program name in the reports, shown publicly |
+| `[rbn] node` | `dxc.nc7j.com:7373` | [Where skimmer spots are read](#reverse-beacon-network) |
 | `[protocols.vara] table_bank` | built in | Table bank directory; `[protocols.vara.table_banks]` sets one per peer |
 
 ARDOP Burst sends its [format 42](protocols/ardop/22-BURST.md#format-42-at-2000-and-2400-hz)
 only when `max_key_s` is 42 or more. The format is one 29-second transmission. With less, Burst
 receives it and sends its other formats.
+
+### PSKReporter
+
+```toml
+[pskreporter]
+report = true
+antenna = "EFHW at 8 m"
+software = "hfmodem, portable"
+```
+
+[PSKReporter](https://pskreporter.info) is a public map of who hears whom. With `report = true`,
+these tell it which stations they hear on your radio:
+
+- `console chat`, `console vara chat` and `console pactor chat`;
+- `hfmodem station`, when VARA or PACTOR is enabled in it;
+- `console ft8 monitor`, `console wspr monitor` and `console pchat monitor`;
+- `console ft8` and `console wspr` when they send, and `console ft8 qso`;
+- `console plan`, while it sounds with FT8, WSPR or a chat beacon and in the chat it opens.
+
+The reports carry `[station] mycall` and
+`grid`; without both, the program says which is missing and carries on without reporting.
+
+`antenna` and `software` are optional, are sent as written in up to 254 bytes, and are shown publicly
+beside your callsign. An antenna is reported only when `antenna` is
+set. `software` stands in place of hfmodem and its version.
+
+A report gives the other station's callsign, frequency, mode and time, and for FT8, WSPR and JS8 its
+signal-to-noise ratio and locator. It covers VARA and PACTOR chat CQs and beacons and FT8, WSPR and
+JS8 messages received on your own radio. The same station in the same mode on the same band is
+reported at most every five minutes.
+
+`hfmodem station` reads the dial soon after it hears a chat station, at most every 10 seconds and
+only while it is idle, and reports the station on that dial. If you turn the knob between the signal
+and the reading, the report carries the new dial. A transmission never waits for the reading. A radio
+keyed through CAT is read about every 10 seconds while idle instead. What finds no dial within 15
+minutes is dropped. With `[rig] cat = "none"` the reports carry the dial that
+`centre_hz` sets, so keep the radio there.
+
+Each of these takes `--no-pskreporter` to turn reporting off for one run and `--pskreporter` to turn
+it on without the setting. `console plan new` keeps the choice in the plan. In a chat,
+`/pskreporter off` stops it.
+
+### Reverse Beacon Network
+
+```toml
+[rbn]
+node = "dxc.nc7j.com:7373"
+suffix = 9
+```
+
+Sounding in CW and RTTY reads the [Reverse Beacon Network](https://reversebeacon.net)'s spots from this
+DX cluster node, given as host and port. It must run [AR-Cluster](https://arcluster.org) 6 and carry
+skimmer spots; the [node directory](https://www.dxcluster.info/telnet/index.php) lists both.
+
+The login is your callsign with this suffix, such as `W1ABC-9`, one connection at a time and at least a
+minute apart. The node keeps settings for each suffix separately, so those of a logging program that logs
+in to it under your callsign, or another suffix, stay as they are. If one of your programs already uses
+`-9` there, set another number from 1 to 99.
 
 Identification keys are in [identification](IDENTIFICATION.md), `[voice]` and
 `[desk]` in the [operator guide](CONSOLE.md), `[bbs]` in [BBS](BBS.md), and
@@ -257,9 +442,8 @@ Identification keys are in [identification](IDENTIFICATION.md), `[voice]` and
 
 ## What the loader cannot check
 
-Use separate CAT and PTT endpoints. Configuration alone does not prove the
-wiring. `hfmodem rig station.toml --arm` checks the selected keying line;
-this briefly transmits. A rigctld backend must leave PTT disabled.
+Use separate CAT and PTT endpoints. `hfmodem rig station.toml --arm` checks the selected keying
+line; this briefly transmits. A rigctld backend must leave PTT disabled.
 
 ## A station on a recording
 
@@ -280,9 +464,10 @@ the lanes as the same thing a card would have delivered. `input_gain` is a prope
 codec chain and is not applied to a recording — a capture's level is the level it was
 recorded at, and dividing that out is how a corpus stops being gradable.
 
-**`output`** is never opened; `replay.toml` writes `replay` there to say so.
-A station on a recording plays nothing back, and the bursts it would have sent are
-kept rather than emitted. The run ends when the recording does.
+A station reads the recording at its original speed once all lanes are ready.
+It keeps the bursts it would have sent in memory and never opens **`output`**.
+The run ends with the recording, so include a few seconds of quiet after the
+last transmission.
 
 ## What this station calls itself to Winlink
 

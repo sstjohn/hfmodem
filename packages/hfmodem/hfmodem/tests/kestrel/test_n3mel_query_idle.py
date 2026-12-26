@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from scipy.io import wavfile
-from hfmodem.contact.slots import Mixer
+from hfmodem.tests.slot_audio import slot_audio
 from hfmodem.kestrel.tx import varahf2300_tx as TX
 from hfmodem.kestrel.vara import vara_arq as VA, vara_frames as VF, vara_mfsk as MK
 from hfmodem.tests.kestrel.test_bw500_query_recovery import _IO, clock as clock  # noqa: F401
@@ -29,7 +29,7 @@ def wave(native):
     if native:
         fs, x = wavfile.read(Path(__file__).parent / 'fixtures/n3mel-1024-query-idle.wav')
         assert fs == MK.FS
-        return Mixer(1500)(x)
+        return slot_audio(x)
     return np.r_[np.zeros(4800), MK.synth_burst('W9SSJ', VF.for_bw(
         VF.SESSION_TURN_IDLE_RESPONDER, '500')), np.zeros(14400)]
 

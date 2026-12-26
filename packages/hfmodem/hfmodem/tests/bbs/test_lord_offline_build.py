@@ -49,7 +49,6 @@ class OfflineTarballTests(unittest.TestCase):
                     return 'fixture offline build'
                 with patch.object(lord, 'toolchain', return_value='reviewed fixture'), \
                      patch.object(lord, 'LOCK_SHA256', hashlib.sha256(lock).hexdigest()), \
-                     patch.object(lord.lord_hook, 'apply'), \
                      patch.object(lord, 'run_offline', side_effect=run):
                     tools = lord.build(output, {'lord-source': archive}, node=node,
                                        node_version=version, dependencies=())
@@ -92,7 +91,6 @@ class OfflineTarballTests(unittest.TestCase):
                 raise InstallError('stop before dependency install')
 
             with patch.object(lord, 'toolchain', return_value='fixture'), \
-                 patch.object(lord.lord_hook, 'apply'), \
                  patch.object(lord, 'LOCK_SHA256', hashlib.sha256(lock).hexdigest()), \
                  patch.object(lord, 'TARBALLS', (('node_modules/fixture', url,
                      digest(dependency), integrity, 'MIT'),)), \

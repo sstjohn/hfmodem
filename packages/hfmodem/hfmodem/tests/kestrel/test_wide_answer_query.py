@@ -93,7 +93,7 @@ def test_wide_query_ladder_cadence_phases_and_budget(bw):
     first_credit = len(h._tx_pending[0]) - 1
     timed_transmit(io)
     for phase in (0, 1):
-        for rung in range(1, A._BW500_QUERY_MAX + 1):
+        for rung in range(1, A._QUERY_MAX + 1):
             deadline = (h._pending_answer_at + A._ANSWER_QUERY_S if rung == 1 else
                         h._answer_query_at + A._FINAL_QUERY_REPLY_S)
             assert h._answer_query_due_in() == pytest.approx(max(0, deadline - _Clock.t))
@@ -112,7 +112,7 @@ def test_wide_query_ladder_cadence_phases_and_budget(bw):
                     F.over_continue_frames(h.called, bw, (0,))[0][0])))
                 assert h._tx_pending[1] == 2
                 break
-    assert h._answer_queries == A._BW500_QUERY_MAX
+    assert h._answer_queries == A._QUERY_MAX
     assert h.payload_ledger.confirmed == first_credit
     _Clock.t = h._answer_query_at + A._FINAL_QUERY_REPLY_S
     assert not h.query_intermediate_answer()
@@ -259,13 +259,38 @@ def test_caller_turn_request_cannot_settle_pending_data(bw, case):
         assert len(io.sent) == sent
 
 
-@pytest.mark.parametrize('kind', [F.SESSION_TURN_REQUEST, F.SESSION_TURN_REQUEST_SHORT])
-def test_bw500_caller_turn_request_does_not_settle_fresh_final_query(kind):
+def test_bw500_long_caller_request_settles_fresh_final_query_once():
+    h, io = final_pending('500')
+    query(h, io)
+    sent, progress = len(io.sent), h.progress
+    old = h._tx_pending
+    reply = caller_turn_request(h, F.SESSION_TURN_REQUEST)
+    feed(h, reply)
+    assert h._tx_pending is old and h.payload_ledger.confirmed == 0
+    assert h.payload_ledger.pending == 9 and len(io.sent) == sent
+    feed(h, np.zeros(M.FS // 2))
+    assert h._tx_pending is None and h.payload_ledger.pending == 0, io.msgs
+    assert h.payload_ledger.confirmed == 9 and h._tx_retries == 0
+    assert h.turn == A._TURN_PEER and h.progress == progress + 1
+    assert len(io.sent) == sent + 1
+    np.testing.assert_allclose(io.sent[-1], M.synth_tone_pairs(F.turn_grant(h.called, '500')))
+
+    # The bracket reports the same request already heard on the stream.
+    h.on_rx_audio(reply)
+    assert h._tx_pending is None and h.payload_ledger.pending == 0
+    assert h.payload_ledger.confirmed == 9 and h._tx_retries == 0
+    assert h.progress == progress + 1 and len(io.sent) == sent + 1
+
+    feed(h, reply)
+    assert h.payload_ledger.confirmed == 9 and h.progress == progress + 1
+
+
+def test_bw500_short_caller_request_does_not_settle_fresh_final_query():
     h, io = final_pending('500')
     query(h, io)
     old, debt, sent, progress = h._tx_pending, h.payload_ledger.pending, len(io.sent), h.progress
     for _ in range(2):
-        feed(h, caller_turn_request(h, kind))
+        feed(h, caller_turn_request(h, F.SESSION_TURN_REQUEST_SHORT))
         assert h._tx_pending is old and h.payload_ledger.pending == debt, io.msgs
         assert h.payload_ledger.confirmed == 0 and h._tx_retries == 0
         assert h.turn == A._TURN_OURS and h.progress == progress

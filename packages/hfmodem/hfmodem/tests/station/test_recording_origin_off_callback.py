@@ -181,7 +181,7 @@ def test_besra_first_submitted_tx_block_does_no_disk_io(monkeypatch, tmp_path):
     link = radio.RadioLink(modem, rig=None, record=tmp_path / 'besra.wav',
                            resolved=NS(policy='everything', source='test'))
     submitted_blocks = []
-    def play(audio, rate, device, *, submitted):
+    def play(audio, rate, device, *, submitted, cancelled):
         assert link.muted
         assert link.tx_lane.origin is None
         submitted(0, audio)

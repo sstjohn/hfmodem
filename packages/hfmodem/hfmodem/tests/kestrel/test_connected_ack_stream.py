@@ -36,6 +36,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from hfmodem.core import wav
 from hfmodem.kestrel.rx import varahf2300 as RX
 from hfmodem.kestrel.vara import vara_frames as VF
 from hfmodem.kestrel.vara import vara_mfsk as MK
@@ -176,6 +177,90 @@ def test_the_real_off_air_ack_is_found_on_the_stream():
     assert hs.state is VaraState.CONNECTED, (
         "a real gateway's connected-ack no longer completes the connect")
     assert any("connected-ack on the receive stream" in m for m in io.log_lines)
+
+
+def _wide_awaiting_ack(called: str, bw: str, shift: int = 0, io=None) -> VaraStationHandshake:
+    hs = VaraStationHandshake(["W9SSJ"], io or _IO(), bw=bw)
+    hs.originate(called, "W9SSJ")
+    hs.step, hs._linksetup_tx, hs._peer_shift = _I_LINKSETUP_SENT, 1, shift
+    hs._ack_from = hs._heard
+    hs._reset_stream()
+    return hs
+
+
+def test_an_ack_that_lost_its_opening_is_read_whole():
+    """N5TRS's answer to our link-setup, 2026-12-23, one carrier low: its opening
+    holds for no alignment, and it went unread while the gateway asked for the
+    turn."""
+    x = wav.read(Path(__file__).with_name("fixtures") / "connected-ack-1223" / "n5trs-2750.flac", FS)
+    x = np.concatenate([x, _channel(1.5, seed=5) * np.std(x)])
+    assert _ack_plateau(x, -1) < _ACK_PLATEAU
+    io = _IO()
+    hs = _stream(_wide_awaiting_ack("N5TRS", "2750", -1, io), x)
+    assert hs.state is VaraState.CONNECTED
+    assert any("read whole" in m for m in io.log_lines)
+
+
+@pytest.mark.parametrize("bw", ["2300", "2750"])
+@pytest.mark.parametrize("ack_at,ours", [(0.171, True), (0.95, True), (1.2, False), (2.5, False)])
+def test_the_whole_reader_keeps_to_the_ack_window(bw, ack_at, ours):
+    burst = MK.synth_tone_pairs(VF.control_bursts("W9SSJ", bw)[1])
+    burst[:4 * MK.HOP] = 0          # nothing the opening test could take
+    x = _channel(4.0, seed=6)
+    at = int(ack_at * FS)
+    x[at:at + len(burst)] += burst
+    hs = _stream(_wide_awaiting_ack("NS0A", bw), x)
+    assert (hs.state is VaraState.CONNECTED) is ours
+
+
+@pytest.mark.parametrize("bw", ["500", "2300", "2750"])
+@pytest.mark.parametrize("opening", [True, False])
+@pytest.mark.parametrize("ack_at", [0.171, 0.6, 0.7, 0.8, 0.95])
+def test_an_ack_is_not_answered_before_it_ends(bw, opening, ack_at):
+    if bw == "500" and not opening:
+        pytest.skip("the whole-burst reader is a wide one")
+    burst = MK.synth_tone_pairs(VF.control_bursts("W9SSJ", bw)[1])
+    if not opening:
+        burst[:4 * MK.HOP] = 0
+    x = _channel(3.0, seed=8)
+    at = int(ack_at * FS)
+    x[at:at + len(burst)] += burst
+    hs = _wide_awaiting_ack("NS0A", bw)
+    fed = 0
+    while hs.state is not VaraState.CONNECTED and fed < len(x):
+        hs.on_rx_stream(x[fed:fed + 960])
+        fed += 960
+    assert hs.state is VaraState.CONNECTED
+    assert at + len(burst) <= fed <= at + len(burst) + FS // 10
+
+
+@pytest.mark.parametrize("bw", ["500", "2300", "2750"])
+@pytest.mark.parametrize("frame", [0, 1])
+@pytest.mark.parametrize("ack_at", [0.1, 0.171, 0.6, 0.95])
+def test_a_chat_ack_is_named_by_its_tail_as_it_ends(bw, frame, ack_at):
+    burst = MK.synth_tone_pairs(VF.control_bursts("W9SSJ", bw, frame)[1])
+    x = _channel(3.0, seed=8)
+    at = int(ack_at * FS)
+    x[at:at + len(burst)] += burst
+    hs = _wide_awaiting_ack("NS0A", bw)
+    hs.chat = True
+    named = []
+    hs._connected_by_ack = named.append
+    fed = 0
+    while not named and fed < len(x):
+        hs.on_rx_stream(x[fed:fed + 960])
+        fed += 960
+    assert named == [frame]
+    assert at + len(burst) <= fed <= at + len(burst) + FS // 10
+
+
+@pytest.mark.parametrize("bw", ["2300", "2750"])
+def test_the_whole_reader_takes_no_other_callers_ack(bw):
+    burst = MK.synth_tone_pairs(VF.control_bursts("K5FIT", bw)[1])
+    burst[:4 * MK.HOP] = 0
+    x = _channel(3.0, seed=7)
+    x[9600:9600 + len(burst)] += burst
+    assert _stream(_wide_awaiting_ack("NS0A", bw), x).state is not VaraState.CONNECTED
 
 
 def _off_frequency(x: np.ndarray, carriers: int) -> np.ndarray:

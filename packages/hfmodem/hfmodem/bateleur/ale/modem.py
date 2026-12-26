@@ -68,6 +68,7 @@ class AleModem(ModemWorker):
         self._valid_from = 0                     # card index: audio before is another channel's
         self._quiet_until = 0                    # card index: our own burst ends here
         self._now_index = 0
+        self._captured_index = 0
         self._traffic_at = 0
         self._recent: list[np.ndarray] = []      # card-rate audio for the busy judgment
         self._init_worker()
@@ -76,6 +77,7 @@ class AleModem(ModemWorker):
         self._epoch: float | None = None
         self.ctl = Controller(config, tune=self._tune, send=self._send, busy=self._busy,
                               expect=self._expect, utc=self._utc,
+                              captured_until=lambda: self._captured_index / self.card_rate,
                               recording_boundaries=recording_boundaries,
                               recording_positions=recording_positions)
         self.rx.set_lp(self.ctl.lp_view())
@@ -91,6 +93,7 @@ class AleModem(ModemWorker):
 
     def feed(self, at: int, audio: np.ndarray) -> None:
         """Card-rate samples starting at card index ``at``, every one once."""
+        self._captured_index = at + len(audio)
         self._feed((at, np.asarray(audio, dtype=np.float32)))
 
     # -- on the modem's thread ---------------------------------------------

@@ -40,10 +40,10 @@ def negative_control(monkeypatch):
     `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/` never ships, so a published tree skips naming the script; a
     development tree promises it, and there its absence fails.
     """
-    script = EVIDENCE / 'negctl.py'
+    script = evidence.own_code(EVIDENCE / 'negctl.py')
     if not script.is_file() and not evidence.private_source_tree(evidence.TREE, evidence.RECORD):
         pytest.skip(f'MISSING DISTRIBUTED EVIDENCE: {script} (working/ does not ship)')
-    monkeypatch.syspath_prepend(str(EVIDENCE))
+    monkeypatch.syspath_prepend(str(script.parent))
     module_spec = importlib.util.spec_from_file_location('combine_negctl', script)
     control = importlib.util.module_from_spec(module_spec)
     module_spec.loader.exec_module(control)

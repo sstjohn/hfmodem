@@ -198,7 +198,8 @@ def test_recorded_p1_phase_jump_recovers_at_production_final_drain(
         audio = take(live, until)
         tx = active[-1] if active else None
         if tx is not None and tx.p4_probe.emitting and not injections:
-            at = CASE['loss_sample']-CASE['anchor']
+            # The first short owns the slot immediately after the acceptance.
+            at = CASE['loss_sample'] - CASE['anchor'] - tx.raster.slot_n
             assert live.pos >= at
             live.lost, live.xruns = 344, 3
             live.air_at = [(at, 344)]
@@ -230,7 +231,8 @@ def test_recorded_p1_phase_jump_recovers_at_production_final_drain(
         onair.main()
     # Never put the raw arm transcript/arguments into assertion diagnostics.
     assert 'phase of the cycle before' in output.getvalue()
-    assert len(injections) == 1 and injections[0][0] == 479694
+    assert len(injections) == 1
+    assert injections[0][0] + round(1.25 * FS) == CASE['loss_sample'] - CASE['anchor']
     assert [sent for _, sent, _, _ in attempts] == [False, True, True]
     assert attempts[0][2] == 'input-loss'
     assert attempts[1][3] > attempts[0][3]

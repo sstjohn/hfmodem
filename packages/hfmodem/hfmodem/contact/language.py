@@ -13,6 +13,7 @@ import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, ProxyHandler, HTTPRedirectHandler, build_opener
+from ..core.childproc import end_program, start_program_with_owner
 from .simulation import asks_question
 
 FIELDS = ('to', 'de', 'report', 'name', 'qth', 'free', 'end')
@@ -64,7 +65,7 @@ class Language:
         self.log = (Path(directory) / 'language-host.log').open('w', encoding='utf-8')
         self.process = None
         try:
-            self.process = subprocess.Popen([exe, '-m', self.model, '--host', '127.0.0.1',
+            self.process = start_program_with_owner([exe, '-m', self.model, '--host', '127.0.0.1',
                 '--port', str(port), '-c', '4096', '-ngl', '99', '--parallel', '1',
                 '--jinja', '--no-webui'], stdout=self.log, stderr=self.log)
             deadline = time.monotonic() + 90
@@ -216,8 +217,11 @@ class Language:
         return self._reply(text, facts, history, may_close=may_close, conversation=True, mode=mode)
 
     def close(self):
-        stop_process(self.process)
-        self.log.close()
+        try:
+            if self.process is not None:
+                end_program(self.process)
+        finally:
+            self.log.close()
 
 
 class _NoRedirect(HTTPRedirectHandler):

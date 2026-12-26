@@ -69,16 +69,31 @@ class CodedFields:
         return self.systematic + self.c1 + self.c2
 
 
+def rsc_parity(bits: np.ndarray, *, initial_state: State = (0, 0, 0)) -> tuple[np.ndarray, State]:
+    """`rsc_encode` of a uint8 bit vector, a register's whole run at once.
+
+    The feedback 1+D**2+D**3 divides 1+D**7, so the recursive input is the source
+    through the quotient 1+D**2+D**3+D**4, then a running sum of every seventh bit.
+    """
+    s1, s2, s3 = initial_state
+    n = len(bits)
+    # The state is the recursion's last three outputs; the source that carries on
+    # from them is the recursion's own input there.
+    start = np.array([s3, s2, s1 ^ s3], np.uint8)
+    padded = np.zeros(-(-(n + 3) // 7) * 7 + 4, np.uint8)
+    source = padded[4:]
+    source[:3], source[3:n + 3] = start, bits
+    u = source ^ padded[2:-2] ^ padded[1:-3] ^ padded[:-4]
+    u = np.bitwise_xor.accumulate(u.reshape(-1, 7), axis=0).ravel()[:n + 3]
+    parity = u[3:] ^ u[2:-1] ^ u[:-3]
+    return parity, (int(u[-1]), int(u[-2]), int(u[-3]))
+
+
 def rsc_encode(bits: Iterable[int], *, initial_state: State) -> ComponentResult:
     """Encode exactly the supplied bits without implicit reset or tail bits."""
-    source = _bits(bits, "bits")
-    s1, s2, s3 = _state(initial_state)
-    parity = []
-    for x in source:
-        u = x ^ s2 ^ s3
-        parity.append(u ^ s1 ^ s3)
-        s1, s2, s3 = u, s1, s2
-    return ComponentResult(tuple(parity), (s1, s2, s3))
+    source = np.array(_bits(bits, "bits"), np.uint8)
+    parity, state = rsc_parity(source, initial_state=_state(initial_state))
+    return ComponentResult(tuple(parity.tolist()), state)
 
 
 def rsc_terminate(state: State) -> TerminationResult:

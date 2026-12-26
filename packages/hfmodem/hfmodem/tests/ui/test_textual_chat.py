@@ -835,6 +835,16 @@ def test_real_app_title_override_keeps_prototype_title_default():
     assert ChatApp(controller, title='Kestrel chat').title == 'Kestrel chat'
 
 
+def test_the_status_line_is_the_terminals():
+    on_air = s.OnAir(('N1TEST on 7104.250', 'our turn'), 'quiet', None, None, False, None, '', 7)
+    scenario = (ScenarioStep(0., 'poll', None, (('operation.on_air', on_air),), ()),)
+    async def check():
+        async with screen(scenario=scenario, connected=False) as (app, pilot, fake):
+            await settle(pilot, fake)
+            assert 'N1TEST on 7104.250 | our turn | quiet | 7 s behind' in str(app.query_one('#status').content)
+    run(check())
+
+
 def test_broadcast_status_displays_outstanding_frames_without_delivery_claim():
     scenario = (ScenarioStep(0., 'poll', None,
                             (('broadcast.possibly_outstanding', 2), ('broadcast.result', 'written')), ()),)
@@ -842,6 +852,6 @@ def test_broadcast_status_displays_outstanding_frames_without_delivery_claim():
         async with screen(scenario=scenario, connected=False) as (app, pilot, fake):
             await settle(pilot, fake)
             text = str(app.query_one('#status').render())
-            assert '2 possibly outstanding; reception unconfirmed' in text
+            assert '2 may still go out' in text
             assert fake.trace == []
     run(check())

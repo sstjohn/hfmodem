@@ -100,8 +100,9 @@ def run_reporting(read_partial, cleanup, tx, **scope):
         tx.keyed, tx.tx_end = [], None
     namespace = dict(receiver=SimpleNamespace(read_partial=read_partial),
                      audio=np.zeros(1), origin=0, end=1, cleanup=cleanup,
-                     tx=tx, linked=False, args=SimpleNamespace(mycall='W9SSJ', p4_link=True,
-                                                              cwid_optional=False),
+                     tx=tx, host=SimpleNamespace(arq=SimpleNamespace(close_watch=None)),
+                     linked=False, scs_closing=False,
+                     args=SimpleNamespace(mycall='W9SSJ', p4_link=True, cwid_optional=False),
                      sessrx=SimpleNamespace(cs_log=[]), captures='captures',
                      code=0, PttError=onair.PttError, _LocalStop=onair._LocalStop,
                      QrtStop=onair.QrtStop, QrtExpired=onair.QrtExpired)

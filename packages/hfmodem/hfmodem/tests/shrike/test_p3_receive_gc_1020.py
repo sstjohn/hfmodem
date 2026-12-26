@@ -274,7 +274,7 @@ def test_run_receive_first_ack_handoff(tmp_path, monkeypatch, loop_trace, word):
     def separate_runner(*args, **kwargs):
         assert not gc.isenabled() and trace.active is None
         assert not trace.last['collected']
-        assert kwargs == (dict(heard=words[-1]) if word else {})
+        assert kwargs == (dict(heard=words[-1]) if word else dict(in_slot=False))
         handed.append(True)
         return 'handoff complete'
     monkeypatch.setattr(onair, '_read_held_window', reading)

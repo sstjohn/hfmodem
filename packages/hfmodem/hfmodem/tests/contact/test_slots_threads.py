@@ -38,17 +38,20 @@ def test_the_follower_starts_single_threaded_and_niced_and_the_parent_keeps_its_
     monkeypatch.setenv('OPENBLAS_NUM_THREADS', '4')
     watch = S.SlotWatch(CF, CF, mycall='W9SSJ')
     try:
-        child = _environment(watch._process.pid)
-        assert {name: child.get(name) for name in SINGLE_THREADED} == SINGLE_THREADED
-        assert os.environ['OPENBLAS_NUM_THREADS'] == '4'
-        assert not {name for name in SINGLE_THREADED if name != 'OPENBLAS_NUM_THREADS'} & set(os.environ)
-
         watch.put(np.zeros(S.BLOCK, np.float32))
         end = time.monotonic() + 60
         while watch.table()[1] < .5 and time.monotonic() < end:
             time.sleep(.05)
         assert watch.table()[1] == .5
-        wanted = min(19, os.getpriority(os.PRIO_PROCESS, 0) + 10)
+
+        # Read once it decodes: a process that has yet to exec shows this one's environment.
+        child = _environment(watch._process.pid)
+        assert {name: child.get(name) for name in SINGLE_THREADED} == SINGLE_THREADED
+        assert os.environ['OPENBLAS_NUM_THREADS'] == '4'
+        assert not {name for name in SINGLE_THREADED if name != 'OPENBLAS_NUM_THREADS'} & set(os.environ)
+
+        own = os.getpriority(os.PRIO_PROCESS, 0)
+        wanted = max(own, min(19, own + S.WATCH_NICE))
         assert set(_thread_nices(watch._process.pid)) == {wanted}
     finally:
         watch.close()

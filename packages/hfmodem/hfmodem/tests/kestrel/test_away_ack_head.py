@@ -10,7 +10,7 @@ import pytest
 from scipy.io import wavfile
 from hfmodem.kestrel.vara import vara_arq as A, vara_frames as F, vara_mfsk as M
 from .test_responder_control_stream import station, feed
-from .test_idle_poll import clock  # noqa: F401
+from .test_idle_poll import _Clock, clock  # noqa: F401
 
 # The ACK's control bursts are keyed to the gateway's own callsign, so the
 # recording stays in the development tree with that callsign in its provenance.
@@ -41,6 +41,7 @@ def sending(long=False, caller='N0BBS'):
     h._start_compression('OFF')
     payload = bytes(range(256))*2 if long else b'<AWAY>\r\nhttps://hfmodem.ssj.lol'
     h.send(payload)
+    _Clock.t += len(io.sent[-1]) / M.FS
     return h, io, payload
 
 

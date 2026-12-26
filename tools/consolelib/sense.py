@@ -172,7 +172,7 @@ def _sense_channel(dial, modem, bandwidth, budget, device, root, opened, environ
             clear = 0
 
 
-def rx_level(*, device=None, opened=lambda: None):
+def rx_level(*, device=None, opened=lambda: None, descriptor=None):
     import sounddevice as sd
     try:
         dev = find_device(device or os.environ.get('AUDIO_IN', ''), 'in', required=True)
@@ -182,6 +182,9 @@ def rx_level(*, device=None, opened=lambda: None):
     with sd.InputStream(samplerate=48000, channels=1, device=dev) as stream:
         opened()
         audio, overflow = stream.read(int(2.0 * 48000))
+        if descriptor is not None and not overflow and os.environ.get('HFMODEM_RF_GAIN', 'off') != 'off':
+            from .rfgain import before_call
+            audio = before_call(audio, stream, descriptor)
     state, line = rx_verdict(audio, 48000)
     print('  ' + line, flush=True)
     return {'live': 0, 'silent': 2, 'quiet': 3}.get(state, 1)
@@ -193,7 +196,7 @@ def main(argv=None):
     admission = claim.received(launch=True)
     try:
         if args[0] == 'rx-level':
-            return rx_level(opened=admission.opened)
+            return rx_level(opened=admission.opened, descriptor=admission.claim)
         dial, modem, bandwidth, *wait = args
         return sense_channel(dial, modem, bandwidth, float(wait[0]) if wait else None,
                              opened=admission.opened)

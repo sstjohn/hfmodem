@@ -207,18 +207,32 @@ class ReplyClock:
         self._form_clocks.clear()
         self.long, self.long_offset = None, 0
 
-    def shift(self, samples):
-        """Move the whole clock `samples` on, each marker's tracking with it:
-        a capture hole leaves every phase read before it that far off the
-        same instant on the air, and the calibrated gaps are durations."""
+    def shift(self, samples, *, splice=None):
+        """Translate the clock, keeping markers read past a reported splice.
+
+        A form first read past the splice leaves the pulse where it was. The
+        caller nudges it onto the packet when it places the next answer.
+        """
+        pulse_shift = samples
+        for form, (last, origin) in self._form_clocks.items():
+            if splice is None or last < splice:
+                self._form_clocks[form] = (last + samples, origin + samples)
+                continue
+            # A new marker seated the clock entirely after the hole. An
+            # established marker has already contributed its quarter step.
+            before = self.smoothed(form, last)
+            if origin != last:
+                self._form_clocks[form] = (last, origin + .75 * samples)
+            pulse_shift = self.smoothed(form, last) - before
         if self.pulse_epoch is not None:
-            self.pulse_epoch += samples
+            self.pulse_epoch += pulse_shift
         if self.entry_phase is not None:
             self.entry_phase += samples
-        self._form_clocks = {form: (last + samples, origin + samples)
-                             for form, (last, origin) in self._form_clocks.items()}
         if self.long is not None:
-            self.long.shift(samples)
+            if splice is not None and self.long.phase >= splice:
+                self.long.pulse += pulse_shift
+            else:
+                self.long.shift(samples)
 
 
 @dataclass

@@ -139,6 +139,47 @@ def test_a_window_with_no_samples_is_a_receiver_that_cannot_be_believed():
         f"a device that delivered nothing was reported trustworthy: {fault}")
 
 
+def _window(floor_dbfs, *, signal_s=0.0, signal_dbfs=0.0, mute_s=0.0, mute_dbfs=-75.0):
+    """Eight seconds of steady noise, with one signal and one mute in it."""
+    level = np.full(8 * FS, 10 ** (floor_dbfs / 20))
+    level[FS:FS + int(signal_s * FS)] = 10 ** (signal_dbfs / 20)
+    if mute_s:
+        level[-int(mute_s * FS):] = 10 ** (mute_dbfs / 20)
+    return level * np.random.default_rng(1).standard_normal(level.size)
+
+
+@pytest.mark.parametrize("signal_s", [0.5, 2.0, 4.0, 6.0])
+def test_a_strong_signal_over_a_steady_floor_is_a_working_receiver(signal_s):
+    heard = CB.level_range(_window(-40, signal_s=signal_s, signal_dbfs=-8))
+    assert heard[0] - heard[1] > CB.MUTE_DROP_DB
+    assert CB.receiver_fault(*heard, seconds=8.0, device="") is None
+
+
+@pytest.mark.parametrize("mute_s", [0.3, 2.0, 4.0, 6.0])
+@pytest.mark.parametrize("signal", [{}, dict(signal_s=1.0, signal_dbfs=-20)], ids=["noise", "signal"])
+def test_a_receiver_that_drops_to_the_codec_floor_is_reported(mute_s, signal):
+    heard = CB.level_range(_window(-30, mute_s=mute_s, **signal))
+    fault = CB.receiver_fault(*heard, seconds=8.0, device="")
+    assert fault is not None and fault.kind == "intermittent"
+
+
+@pytest.mark.parametrize("band,signal,mute", [
+    (-30, -4, -78), (-40, -15, -75), (-35, -8, -75), (-30, -12, -75), (-30, -6, -75), (-40, -20, -78),
+    (-55, -20, -80)])
+@pytest.mark.parametrize("signal_s,mute_s", [(1.8, 1.0), (0.5, 0.3), (5.0, 1.0), (1.0, 5.0)])
+def test_a_strong_signal_does_not_hide_a_mute(band, signal, mute, signal_s, mute_s):
+    heard = CB.level_range(_window(band, signal_s=signal_s, signal_dbfs=signal, mute_s=mute_s, mute_dbfs=mute))
+    fault = CB.receiver_fault(*heard, seconds=8.0, device="")
+    assert fault is not None and fault.kind == "intermittent"
+
+
+@pytest.mark.parametrize("band,signal", [(-30, -4), (-55, -20), (-60, -10)])
+@pytest.mark.parametrize("signal_s", [0.5, 1.8, 3.5])
+def test_a_strong_signal_over_any_steady_band_is_a_working_receiver(band, signal, signal_s):
+    heard = CB.level_range(_window(band, signal_s=signal_s, signal_dbfs=signal))
+    assert CB.receiver_fault(*heard, seconds=8.0, device="") is None
+
+
 def test_the_bridge_reads_an_empty_capture_as_a_receiver_fault():
     """`tools/vara_rig_bridge.py` senses the channel through its rig->VARA leg, and
     that leg is empty when `--rig-device` names a device that opens and delivers

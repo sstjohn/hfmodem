@@ -3,12 +3,10 @@
 """WS8EOC 2026-09-20 23:25Z: repeated 0x6A9 is not silence.
 
 The first response at 7.36 s opened P2. Subsequent slots were 0x6A9,
-unread, 0x6A9, 0x6A9 (8.61/9.86/11.11/12.36 s). Previously that
-sequence exhausted four 'silent' cycles and abandoned the P2 waveform.
+unread, 0x6A9, 0x6A9 (8.61/9.86/11.11/12.36 s). The granting station reads
+PACTOR-2 only, so the entry stands for as long as it asks.
 This is a replay of decoded events, not an independent waveform decode.
 """
-import pytest
-
 from hfmodem.shrike import arq, onair, pactor1
 from hfmodem.shrike.spec import Protocol
 from hfmodem.tests.shrike.test_p2_policy import grant, linked
@@ -43,34 +41,46 @@ def test_ws8eoc_recorded_reply_sequence_keeps_the_p2_entry_alive():
     assert not seam.p3
 
 
-def test_p2_repeated_grants_exhaust_a_finite_entry_budget_without_acking_data():
+def test_p2_repeated_grants_keep_the_entry_without_acking_data():
     host, seam = granted()
     host.arq.on_host_data(b'pending mail')
     queued = bytes(host.arq._outbuf)
-    packet = host.arq._inflight
-    for _ in range(arq.ENTRY_GRANT_CYCLES - 1):
+    packet, entry = host.arq._inflight, seam.packets[-1]
+    for _ in range(3 * arq.ENTRY_GRANT_CYCLES):
+        keyed = len(seam.packets)
         repeat(host)
-        assert host.protocol is Protocol.PACTOR2
+        assert host.protocol is Protocol.PACTOR2 and host.arq.p2_entry_pending
+        assert seam.packets[keyed:] == [entry]
         assert host.arq._inflight is packet
         assert bytes(host.arq._outbuf) == queued
-    repeat(host)
-    assert host.protocol is Protocol.PACTOR1
-    assert not host.arq.upgrade_unanswered
-    assert any('entry retry budget exhausted' in line for line in host.log_lines)
-    assert not any('P3 entry confirmation' in line or 'silence rule' in line
-                   for line in host.log_lines)
-    assert not seam.p3
+    host.on_rx_event(cs_event(arq.CS_ACK, Protocol.PACTOR2))
+    assert not host.arq.upgrade_unanswered and host.arq.state is arq.State.CONNECTED
 
 
-@pytest.mark.parametrize('wrong_word', [False, True])
-def test_genuine_silence_and_unselected_grants_still_time_out(wrong_word):
+def test_p2_entry_ends_on_an_empty_channel_and_not_in_pactor1():
+    host, seam = granted()
+    for _ in range(arq.ENTRY_PEER_QUIET_CYCLES):
+        assert host.protocol is Protocol.PACTOR2 and host.arq.state is arq.State.CONNECTED
+        host.arq.note_entry_window_observed()
+        host.tick()
+    assert host.arq.state is arq.State.DISCONNECTED
+    assert not host.arq.said_goodbye
+
+
+def test_unmeasured_windows_never_end_the_p2_entry():
+    host, _ = granted()
+    for _ in range(2 * arq.P1_LINK_TIMEOUT_CYCLES):
+        host.tick()
+    assert host.protocol is Protocol.PACTOR2 and host.arq.state is arq.State.CONNECTED
+
+
+def test_a_peer_answering_the_p2_entry_in_pactor1_is_followed_there():
     host, _ = granted()
     for _ in range(arq.UPGRADE_SILENCE_CYCLES):
-        if wrong_word:
-            host.on_rx_event(grant(pactor1.CS_59A))
+        assert host.protocol is Protocol.PACTOR2
+        host.on_rx_event(cs_event(pactor1.CS_ACK_A, Protocol.PACTOR1))
         host.tick()
-    assert host.protocol is Protocol.PACTOR1
-    assert any('silence rule' in line for line in host.log_lines)
+    assert host.protocol is Protocol.PACTOR1 and host.arq.state is arq.State.CONNECTED
 
 
 def test_p2_ack_confirms_the_entry_and_ends_the_upgrade_budget():
@@ -102,4 +112,4 @@ def test_native_p2_keyings_are_reported_even_after_fallback():
     verdict = grid.entry_verdict()
     assert 'PACTOR-2 WAS KEYED: 4 burst(s), first in cycle 6' in verdict
     assert 'NO ENTRY PACKET' not in verdict
-    assert 'does not confirm' in verdict
+    assert 'entry-position diagnostic does not apply' in verdict

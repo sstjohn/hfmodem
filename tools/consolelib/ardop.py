@@ -5,7 +5,7 @@
 besra's `run_server` owns the radio and the B2F session together, and `onair.sh`
 gates the channel at the width the line names before it starts. The line is the
 one every ARDOP arm on record was pasted as -- `ardop-mail GW CENTRE BW
---mail-fetch --mail-timeout 420` -- so the console builds that and adds only what
+--mail-fetch --mail-timeout S` -- so the console builds that and adds only what
 the substrate adds to every mode.
 
 Every channel carries the width it is listed at. An arm
@@ -27,6 +27,8 @@ import argparse
 from pathlib import Path
 import re
 
+from hfmodem.winlink import limit
+
 from . import vara
 from .modes import CLEARED, Mode, Readout, highest, spoken
 from .operator import mode_root
@@ -35,7 +37,6 @@ from .station import launcher_command, winlink_password
 
 from .mail import send_flags
 BANDWIDTHS = (200, 500, 1000, 2000)
-MAIL_TIMEOUT_S = 420
 
 # The rig's own setting on every ARDOP arm on record. Nothing here asks the radio
 # for watts, so it stands as the ceiling a preset may name.
@@ -95,6 +96,10 @@ def channel_arms(args, peer):
 
 
 def arguments(air):
+    air.add_argument('--try-burst-more', action='store_true',
+                     help='offer Burst up to five times on this call')
+    air.add_argument('--burst-only', action='store_true',
+                     help='exchange mail only over Burst. Close the link if the gateway does not answer the offers.')
     air.add_argument('--bw', type=int, choices=BANDWIDTHS,
                      help='the width this arm calls at; default the width the channel '
                           'is listed at')
@@ -110,9 +115,7 @@ def campaign_arguments(many):
 
 
 def varied(air):
-    air.add_argument('--mail-timeout', type=int, default=MAIL_TIMEOUT_S, metavar='S',
-                     help=f'seconds for the whole exchange, connect included '
-                          f'(default {MAIL_TIMEOUT_S})')
+    air.add_argument('--mail-timeout', type=limit.seconds, default=limit.MAIL_LIMIT_S, metavar='S', help=limit.HELP)
     air.add_argument('--mail-password-file', metavar='PATH',
                      help='a credential to put on the line; otherwise it goes into the '
                           "arm's environment and never into the transcript")
@@ -127,6 +130,14 @@ def head(mode, peer, args, name):
 def flags(peer, level, args, directory, send):
     words = ['--mail-fetch', '--mail-timeout', str(args.mail_timeout),
              '--mail-sid', args.client_sid, '--mail-out', str(mode_root('ardop') / 'mail')]
+    if getattr(args, 'burst_only', False):
+        if width(args, peer) < 500:
+            raise ValueError('--burst-only needs a bandwidth of at least 500 Hz')
+        words.append('--burst-only')
+    if getattr(args, 'try_burst_more', False):
+        if width(args, peer) < 500:
+            raise ValueError('--try-burst-more needs a bandwidth of at least 500 Hz')
+        words.append('--try-burst-more')
     if send:
         words += send_flags(send)
     password = (str(Path(args.mail_password_file).expanduser().resolve())
@@ -141,11 +152,13 @@ def flags(peer, level, args, directory, send):
 
 
 def ready(mode, plan):
+    from .roster import burst_known
+    burst_known()
     return winlink_password(plan['adjustments']['mail_password_file'])
 
 
 def assess(mode, peer, dwell_s=vara.WINDOW_S):
-    return vara.sense('ardop', dict(peer, dial_hz=peer['dial_hz'] + peer.get('offset_hz', 0)),
+    return vara.sense(mode.name, dict(peer, dial_hz=peer['dial_hz'] + peer.get('offset_hz', 0)),
                       dwell_s)
 
 
@@ -160,7 +173,7 @@ def verdict(mode, directory):
     if not log.is_file():
         return dict(reached=[], line='no transcript', keyed=False, connected=False, stops=[])
     text = vara.ANSI.sub('', log.read_text(encoding='utf-8', errors='replace'))
-    reached = [name for name, pattern in MILESTONES if pattern.search(text)]
+    reached = [name for name, pattern in mode.milestones if pattern.search(text)]
     said = ENDED.findall(text) or REFUSED.findall(text)
     return dict(reached=reached, line=said[-1].strip() if said else 'no session line',
                 keyed='keyed' in reached, connected='connect' in reached,

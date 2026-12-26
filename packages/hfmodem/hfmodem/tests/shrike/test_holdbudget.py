@@ -26,8 +26,8 @@ channel and nothing was cut off mid-transfer; the exchange stopped because the
 deadline landed on it.
 
 So the deadline here is an IDLE timeout: it sits `--hold` cycles past the last
-cycle in which payload crossed the link, and `HOLD_MAX_CYCLES` is the ceiling it
-cannot be pushed past. Against a peer that has gone, the first cycle is the last
+cycle in which payload crossed the link, and `HOLD_MAX_CYCLES` is the ceiling on
+a link that moves none. Against a peer that has gone, the first cycle is the last
 one that moved anything and the hold ends at exactly `--hold` -- what the loop
 did before. What buys a cycle is BYTES: a codeword buys nothing, and neither does
 the idle fill an ISS with an empty buffer transmits, which decodes to nothing and
@@ -336,13 +336,37 @@ def a_peer_that_answers_every_cycle() -> None:
           f"{len(moving_acks)} acknowledgements")
 
 
-def a_peer_that_never_stops() -> None:
-    """The bound. A grant with no ceiling is a transmitter held on a channel."""
-    print("\nBytes every cycle, against the ceiling")
+def a_message_longer_than_the_ceiling() -> None:
+    """WS8EOC 80 m, 2026-12-24 01:34Z: 4 kB of PACTOR-3 mail took 482 slots, and
+    a ceiling on the whole contact closed the link with the FF still unread."""
+    print("\nBytes past the ceiling")
+    for ticks, name in ((1, "short"), (LONG_TICKS, "long")):
+        budget, link = onair._HoldBudget(HOLD, 40), _LINK
+        for h in range(1, 201):
+            now = link._replace(sent=link.sent + 5) if h % 3 == 0 else link
+            budget.spend(ticks)
+            budget.cycle(h, link, now)
+            link = now
+            if budget.expired(h, entry=False):
+                break
+        check(f"{name} cycles carrying bytes outlast it five times over",
+              h == 200 and budget.slots == 200 * ticks, f"stopped in cycle {h}")
+        while not budget.expired(h, entry=False):
+            h += 1
+            budget.spend(ticks)
+            budget.cycle(h, link, link)
+        check("...and once nothing crosses the hold still ends, on its idle count",
+              h == 198 + HOLD + 1 and "idle" in budget.ran_out,
+              f"cycle {h}: {budget.ran_out}")
+
+
+def a_peer_that_moves_nothing() -> None:
+    """The bound: a link that carries no byte does not keep the channel."""
+    print("\nNo bytes, against the ceiling")
     budget = onair._HoldBudget(HOLD, 40)
     for h in range(1, 200):
         budget.moved(h)
-    check("the deadline stops at the ceiling however long the peer talks",
+    check("changeovers alone stop at the ceiling",
           budget.deadline == 40, str(budget.deadline))
     check(f"and the shipped ceiling is {onair.HOLD_MAX_CYCLES} slots, "
           f"{onair.HOLD_MAX_CYCLES * 1.25 / 60:.0f} minutes of channel",
@@ -371,10 +395,8 @@ def a_hold_longer_than_the_ceiling() -> None:
     """`--hold` past the ceiling, where the ceiling used to run backwards.
 
     The clamp lived in `moved` alone, so `--hold 1000` started with a deadline of
-    1000 and the peer's first byte pulled it IN to 480: silence bought the full
-    grant and talking spent it. That is the inverse of the rule this class exists
-    for, and the inverse of what the ceiling means -- the furthest out a hold can
-    ever be pushed is not a place a hold can start beyond.
+    1000 and the first cycle that moved the deadline pulled it IN to 480: silence
+    bought the full grant and talking spent it.
 
     Latent when it was found: the longest `--hold` anywhere on disk is
     `rigtest.sh`'s 150, and every value under the ceiling behaves identically
@@ -386,8 +408,7 @@ def a_hold_longer_than_the_ceiling() -> None:
           "anything at all", over.deadline == 480, str(over.deadline))
     was = over.deadline
     over.moved(5)
-    check("...and a byte in cycle 5 does not pull it IN: bytes buy cycles, they "
-          "have never spent them", over.deadline == was == 480,
+    check("...and a changeover in cycle 5 does not pull it IN", over.deadline == was == 480,
           f"{was} -> {over.deadline}")
     check("the hold that ends names the bound that ended it -- the ceiling, and "
           "not an idle timeout that never came near expiring",
@@ -431,7 +452,8 @@ def what_the_gateway_actually_sent() -> None:
 
 STAGES = (the_cycle_the_greeting_arrived_in, the_channel_the_gateway_took,
           a_peer_that_has_gone, what_does_not_buy_a_cycle,
-          a_peer_that_answers_every_cycle, a_peer_that_never_stops,
+          a_peer_that_answers_every_cycle, a_message_longer_than_the_ceiling,
+          a_peer_that_moves_nothing,
           a_hold_longer_than_the_ceiling)
 RECORDED = (what_the_gateway_actually_sent,)
 

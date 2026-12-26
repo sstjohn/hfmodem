@@ -17,7 +17,7 @@ from hfmodem.shrike import onair, p4host
 from hfmodem.shrike.p4observation import Kind, Registered, RegisteredObservation
 from hfmodem.shrike.p4receiver import Emission, Expect, Role
 from hfmodem.shrike.p4turn import P4Turn, Proposal, State
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike import test_p4_roles_1215 as roles
 from hfmodem.tests.shrike.test_p4_body_t27_1215 import decode
@@ -26,7 +26,6 @@ from hfmodem.tests.shrike.test_p4_link_0927 import Stream, Tx
 from hfmodem.tests.shrike.test_p4_t27_flights_1213 import heard
 from hfmodem.tests.shrike.test_p4turn import FS, machine
 
-COPIED = FLIGHT_RECORDS / 'flights-1456'
 RECORDS = {
     'k4msu': 'onair-20261216T150747325965Z-5a363f32-c244-4341-8c58-1556430bb81b',
     'ws8eoc': 'onair-20261216T145638861942Z-3b2dd9a0-5ab0-4fb7-9496-4cdf30a0414f',
@@ -54,8 +53,6 @@ def retained_tape(capture, metadata):
 @cache
 def recording(name):
     capture = OPERATOR_DATA / 'captures' / RECORDS[name]
-    if not capture.exists():
-        capture = COPIED / RECORDS[name]
     probe = json.loads(require_input(capture / 'p4-probe.json').read_text())
     with patch.object(arms, '_lane_tape', retained_tape):
         return probe, arms.tape(capture), arms.tape(capture, 'submitted-tx.json')
@@ -169,17 +166,18 @@ def test_row26_grant_starts_v13_a_before_any_data(partial):
 
 
 def test_rows3_46_granted_k4msu_keeps_unread_bytes_and_walks_down():
-    # Rows 3/46: K4MSU's V27s after 132.210 read nothing. The later tape
-    # answers the flown normal; this suffix pins our owed A/B descent only.
+    # Rows 3/46. A whole word ends 5 ms past the slot's decision, so each V27
+    # decides on its head, readable at +0.215 s. The tape has normals in the
+    # slots where the granted ladder runs.
     turn, queue, source, row, obs = requested('k4msu', inherited=True)
-    turn.observe(RegisteredObservation(obs, Registered.NEW, responds_to=row['responds_to']),
-                 now=obs.stream_sample + n(.250))
-    p = turn.keyed()
+    assert turn.last.stream_sample == row['responds_to']
+    p = heard(turn, obs, True)
     assert (p.kind, p.value, p.header) == (Kind.SHORT, 13, 'A')
     keys = [p]
     for at in (133.458, 134.708, 135.958):
-        _, obs = answer('k4msu', at)
-        keys.append(heard(turn, obs, False))
+        row, obs = answer('k4msu', at)
+        assert turn.last.stream_sample == row['responds_to']
+        keys.append(heard(turn, obs, True))
     assert [(p.kind, p.value, p.header) for p in keys] == [
         (Kind.SHORT, 13, 'A'), (Kind.SHORT, 13, 'B'),
         (Kind.SHORT, 49, 'A'), (Kind.SHORT, 49, 'B')]

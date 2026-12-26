@@ -55,7 +55,7 @@ def test_console_to_wire_acceptance_then_gateway_confirmation(service):
     d.receive('notification <ER>')
     assert not d.session.email.waiting
     assert d.kinds('email')[-1]['event'] == 'gateway_reported_sent'
-    assert any('recipient inbox delivery not verified' in s for s in d.said)
+    assert any('the gateway sent the email' in s for s in d.said)
 
 
 @pytest.mark.parametrize('service', [None, '<S:VAB>', '<EM:a@example.org>'])
@@ -65,7 +65,7 @@ def test_missing_gateway_advertisement_warns_and_sends(service):
     assert d.session.email.draft is not None
     d.session.command('.')
     assert any('<EG>' in text for text in d.texts)
-    assert any('Warning:' in line and 'has not advertised' in line for line in d.said)
+    assert any('Warning:' in line and 'has not offered email' in line for line in d.said)
 
 
 def test_service_and_draft_cannot_cross_link_generation():
@@ -85,7 +85,7 @@ def test_old_service_is_not_current_but_operator_send_proceeds_with_warning():
     d.session.command('/email send a@example.org b@example.org Test')
     d.session.command('.')
     assert any('<EG>' in t for t in d.texts)
-    assert any('Warning:' in line and 'has not advertised' in line for line in d.said)
+    assert any('Warning:' in line and 'has not offered email' in line for line in d.said)
 
 
 @pytest.mark.parametrize('gate', ['calling', 'exchange'])
@@ -109,7 +109,7 @@ def test_rejection_never_claims_sent(response):
     compose(d)
     d.session.command('.')
     d.tick()
-    assert any('rejected' in e['text'] for e in d.kinds('error'))
+    assert any('refused' in e['text'] for e in d.kinds('error'))
     assert not any(e.get('event')=='gateway_reported_sent' for e in d.kinds('email'))
 
 
@@ -121,7 +121,7 @@ def test_modem_ack_and_smr_without_er_timeout_unknown():
     d.host.now+=121
     d.tick()
     assert not d.session.email.waiting
-    assert any('outcome unknown' in e['text'] for e in d.kinds('error'))
+    assert any('no answer from the gateway' in e['text'] for e in d.kinds('error'))
     assert not any(e.get('event')=='gateway_reported_sent' for e in d.kinds('email'))
 
 
@@ -133,7 +133,7 @@ def test_cancel_wait_never_retries_email(action):
     d.session.command(action)
     assert not d.session.email.waiting
     assert sum('<EG>' in text for text in d.texts)==1
-    assert any('may still be sent' in s for s in d.said)
+    assert any('may still go out' in s for s in d.said)
 
 
 def test_disconnect_and_reconnect_cannot_supply_late_confirmation():
@@ -177,11 +177,11 @@ def test_second_email_warns_and_sends_without_attributing_ambiguous_confirmation
     d.session.command('/email send other@example.org reply@example.org Second')
     d.session.command('.')
     assert sum('<EG>' in t for t in d.texts) == 2
-    assert any('Warning:' in line and 'one email per link' in line for line in d.said)
+    assert any('Warning:' in line and 'an email already went on this link' in line for line in d.said)
     before = len([e for e in d.kinds('email') if e.get('event') == 'gateway_reported_sent'])
     d.receive('<ER>')
     assert len([e for e in d.kinds('email') if e.get('event') == 'gateway_reported_sent']) == before
-    assert any('attribution is ambiguous' in line for line in d.said)
+    assert any('for one of the two messages sent' in line for line in d.said)
     d.session.command('/stop')
 
 
@@ -195,7 +195,7 @@ def test_normal_status_preserves_draft_and_explains_gateway_wait():
     d.session.command('.')
     d.session.command('/status')
     assert d.session._operator_phase()[0][0]=='email'
-    assert any('gateway outcome unknown' in line for line in d.said)
+    assert any('email queued' in line for line in d.said)
     d.session.command('/stop')
 
 
@@ -216,7 +216,7 @@ def test_disconnect_during_draft_never_queues_payload():
     d.session.command('.')
     assert not any('<EG>' in text for text in d.texts)
     assert d.session.email.draft is not None
-    assert any('established link' in e['text'] for e in d.kinds('error'))
+    assert any('needs a link' in e['text'] for e in d.kinds('error'))
 
 
 def test_email_frame_roundtrips_existing_vmail_message_framer():

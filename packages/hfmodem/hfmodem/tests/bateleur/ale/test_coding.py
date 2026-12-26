@@ -191,11 +191,24 @@ def test_protected_word_numbers_follow_b531():
     assert all(seen[i].pi == seen[i - 1].pi for i in range(1, 5) if seen[i].w == 1)
 
 
-def test_dtm_crc_records_the_unresolved_figure_a48_reading():
-    from hfmodem.bateleur.ale import words as W
-    message = "THE QUICK BROWN FOX!"
-    bits = [(ord(c) >> shift) & 1 for c in message for shift in range(6, -1, -1)]
-    assert W.crc16(bits + [1] * 7) == 0xDB2A
-    assert W.crc16(bits + [0] * 7) == 0x5452
-    assert W.dtm_blocks(message)[0][-1] == W.crc_word(0xDB2A)
-    assert W.crc16(bits + [1] * 7) != 0x2C5B
+def test_the_dtm_crc_covers_the_whole_words_from_cmd_dtm():
+    """A.5.6.1: every bit of the message words before the CMD CRC, preambles
+    included. The expected value is the standard library's CRC of those bytes."""
+    import binascii
+    (blk,) = W.dtm_blocks("THE QUICK BROWN FOX!", arq=True)
+    sent = b"".join(w.to_bytes(3, "big") for w in blk[:-1])
+    assert blk[-1] == W.crc_word(binascii.crc_hqx(sent, 0xFFFF) ^ 0xFFFF)
+    # Another CMD ahead of the block is part of what is checked.
+    lqa = W.lqa_word(5, 17)
+    first = [lqa, *blk[:-1]]
+    fcs = binascii.crc_hqx(b"".join(w.to_bytes(3, "big") for w in first), 0xFFFF) ^ 0xFFFF
+    d, = W.parse(W.call("JOE", "SAM", message=[*first, W.crc_word(fcs)])).dtm
+    assert d.ok and d.data == "THE QUICK BROWN FOX!"
+
+
+def test_a_group_sharing_one_first_word_is_scanned_for_in_thru_alone():
+    """Figure A-15; REP only alternates where the words differ."""
+    ws = W.scanning_call(["BOB", "BOB1"], 4)
+    assert ws == [W.word(W.THRU, "BOB")] * 4
+    assert W.scanning_call(["BOB", "SAM"], 2) == [W.word(W.THRU, "BOB"), W.word(W.REP, "SAM")]
+    assert W.parse(W.call(["BOB", "BOB1"], "JOE", scan_words=4)).to == ["BOB", "BOB1"]

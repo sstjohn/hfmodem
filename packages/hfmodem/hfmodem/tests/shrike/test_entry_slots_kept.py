@@ -238,7 +238,7 @@ def a_granted_station_keys_every_entry_slot() -> None:
         assert entries[0] is first_attempt
         assert got['log'].count(f'TX {hz:+g} Hz') >= len(entries)
         packets = got['entry_shifts']
-        assert len(packets) == (1 if hz else 0)
+        assert len(packets) == (2 if hz else 0)     # one for each request bit
 
 
 def the_grid_is_what_was_spending_those_slots() -> None:
@@ -278,7 +278,7 @@ def the_flag_ships_on_all_and_that_is_this_campaign() -> None:
     for run in (got, bare):
         assert_entry_policy(run, outlasted=True)
         assert 'keep-slots=all' in run['log']
-        assert len(run['entry_shifts']) == 1
+        assert len(run['entry_shifts']) == 2
     assert _entries(bare) == _entries(got)
 
 

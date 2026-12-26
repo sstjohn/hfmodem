@@ -84,7 +84,7 @@ def test_leading_ack_and_reply_mail_both_dispatched(prefix, outside):
         # 12-18 ruling: the count covers the closing '>'. The leading ack is
         # still dispatched; a reply counted one short is not mail and draws no SMR.
         assert not d.mailbox.entries() and '5 <SMR>' not in d.texts
-        assert any('Unrecognized VMail envelope' in line for line in d.said)
+        assert any('VMail not understood and not acknowledged' in line for line in d.said)
         return
     assert d.mailbox.read(1)['body'] == 'reply mail'
     assert d.texts.count('5 <SMR>') == 1

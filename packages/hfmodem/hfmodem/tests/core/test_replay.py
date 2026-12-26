@@ -15,8 +15,11 @@ for the duration.
 """
 from __future__ import annotations
 
+import re
+import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 from hfhost.config import ConfigError
 
@@ -90,7 +93,7 @@ def test_the_station_comes_up_on_the_recording_with_no_device(no_devices, monkey
 def test_a_recording_that_is_not_there_says_so(tmp_path):
     """Named, rather than an OSError from inside scipy four frames down."""
     missing = tmp_path / "nothing.wav"
-    with pytest.raises(ConfigError, match=str(missing)):
+    with pytest.raises(ConfigError, match=re.escape(str(missing))):
         recording(config.Audio(input=f"replay:{missing}"))
 
 
@@ -270,3 +273,97 @@ def test_replay_wait_releases_lock_between_blocks_for_pump_and_poll():
     assert progressed and not errors
     lane.poll.assert_called_once()
     assert audio.samples == 12
+
+
+def test_the_virtual_rig_says_how_long_its_transmission_may_last():
+    rig = VirtualRig(ReplayAudio(np.zeros(1, np.float32)), centre_hz=7_104_500)
+    rig.arm()
+    assert rig.key_left_s is None
+    token = rig.key(None, why='the closing ID', duration_s=6.0)
+    assert 6.0 < rig.key_left_s <= token.deadline
+    rig.unkey(token)
+    assert rig.key_left_s is None
+
+
+def test_a_realtime_replay_is_heard_no_faster_than_a_card():
+    audio = ReplayAudio(np.zeros(24000, np.float32), blocksize=128, realtime=True)
+    began = time.monotonic()
+    while not audio.exhausted():
+        audio.pump(16)
+    assert time.monotonic() - began >= .45
+    assert audio.samples == 24000
+
+
+def test_a_realtime_replay_keeps_time_through_a_burst():
+    audio = ReplayAudio(np.zeros(48000, np.float32), blocksize=128, realtime=True)
+    began = time.monotonic()
+    audio.wait_until(12000)
+    assert time.monotonic() - began >= .2
+
+
+def test_unpaced_station_samples_need_no_clock(monkeypatch):
+    from hfmodem.core import audio
+
+    station = Station(config.load(EXAMPLE), replay=np.zeros(8192, np.float32))
+    try:
+        tape = station.open_audio()
+        monkeypatch.setattr(audio, 'time', None)
+        station._tick()
+        assert tape.samples == 32 * tape.blocksize
+    finally:
+        station.shutdown()
+
+
+def test_replay_waits_for_all_lanes_before_starting_the_clock(no_devices, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+    from hfmodem.station.link import ProgramLane
+
+    monkeypatch.chdir(REPO)
+    station = Station(config.load(EXAMPLE))
+    try:
+        tape = station.open_audio()
+        class Lane:
+            ready = ProgramLane.ready
+            runtime = SimpleNamespace(ready=threading.Event(), failure=None)
+
+        station.lanes = {'first': SimpleNamespace(ready=True), 'second': Lane()}
+        station._tick()
+        assert tape.samples == 0 and tape._began is None
+        Lane.runtime.ready.set()
+        station._tick()
+        assert tape.samples == 16 * tape.blocksize
+    finally:
+        station.shutdown()
+
+
+def test_replay_pump_and_transmitter_can_wait_for_the_same_block(monkeypatch):
+    import threading
+    from types import SimpleNamespace
+    from hfmodem.core import audio
+
+    tape = ReplayAudio(np.zeros(960), blocksize=480, realtime=True)
+    sleeping, resume = threading.Event(), threading.Event()
+    now = 0.
+
+    def sleep(delay):
+        nonlocal now
+        if threading.current_thread() is pump:
+            sleeping.set()
+            resume.wait(5)
+        else:
+            now += delay
+
+    monkeypatch.setattr(audio, 'time', SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    pump = threading.Thread(target=tape.pump)
+    pump.start()
+    try:
+        assert sleeping.wait(5)
+        tape.wait_until_dac(480)
+        assert pump.is_alive()
+    finally:
+        resume.set()
+        pump.join(5)
+    assert not pump.is_alive()
+    assert tape.samples == 480
+    assert now == pytest.approx(.01)

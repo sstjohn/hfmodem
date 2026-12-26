@@ -61,7 +61,7 @@ class Stream:
 
 
 class Keyer:
-    def __init__(self, device, log, alarm=None):
+    def __init__(self, device, log, alarm=None, **kwargs):
         self.up = False
         self.must_retire = False
 

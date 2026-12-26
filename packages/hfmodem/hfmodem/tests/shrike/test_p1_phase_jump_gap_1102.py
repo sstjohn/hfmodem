@@ -24,6 +24,7 @@ N, I = 0, 1
 def _jumps(reads):
     host = object.__new__(PtcHost)
     host._p1_last_sense = None
+    host.arq = SimpleNamespace(slot_s=1.25)
     return [host._p1_phase_repeats(SimpleNamespace(protocol=Protocol.PACTOR1, t=t, sense=s))
             for t, s in reads]
 
@@ -93,6 +94,7 @@ def test_capture_loss_forgets_the_last_sense(tmp_path):
     from hfmodem.shrike import onair
     host = object.__new__(PtcHost)
     host._p1_last_sense = None
+    host.arq = SimpleNamespace(slot_s=1.25)
     ev = lambda t, s: SimpleNamespace(protocol=Protocol.PACTOR1, t=t, sense=s)
     assert not host._p1_phase_repeats(ev(2.0, N))
     live = SimpleNamespace(fs=48000, lost=60000, xruns=0, air_at=[(120000, 60000)])

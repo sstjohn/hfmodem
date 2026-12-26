@@ -2,9 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Call an ARDOP gateway through besra, driven by hfhost's ARDOP client.
 
-The client was written from the protocol document rather than from besra's
-server, which is the only reason its agreement means anything. `tools/onair.sh
-ardop` uses it, so an on-air call also exercises that independence.
+`tools/onair.sh ardop` uses it.
 
     python3 tools/ardop_call.py NS0A [seconds] [--bandwidth 200]
 
@@ -24,7 +22,7 @@ from pathlib import Path
 for package in ("hfhost", "hfmodem"):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / package))
 
-from hfmodem.core import config, cwid, identification   # noqa: E402
+from hfmodem.core import config, cwid, goodbye, identification   # noqa: E402
 from hfhost.ardop import ModemError      # noqa: E402
 from hfhost.config import ModemConfig      # noqa: E402
 from hfhost.link import open_link          # noqa: E402
@@ -88,13 +86,14 @@ def main(argv: list[str] | None = None) -> int:
     from hfmodem.core import claim
     admission = claim.received(launch=True) if a.launcher else None
     try:
-        return run(a, admission)
+        with goodbye.flight() as leaving:
+            return run(a, admission, leaving)
     finally:
         if admission is not None:
             admission.failed()
 
 
-def run(a, admission):
+def run(a, admission, leaving=goodbye.STAY):
     tr_path = os.path.join(tempfile.mkdtemp(), "ardop-call.jsonl")
     cfg = ModemConfig(name="besra", cmd_port=a.cmd_port, data_port=a.cmd_port + 1,
                       dialect="ardop", bandwidth=str(a.bandwidth))
@@ -131,8 +130,12 @@ def run(a, admission):
         try:
             link.connect(a.gateway)
             while time.time() - t0 < a.seconds:
+                if leaving.requested:
+                    link.abort()
+                    leaving.outcome = goodbye.NOT_LINKED
+                    break
                 try:
-                    ev = q.get(timeout=1.0)
+                    ev = q.get(timeout=.2)
                 except queue.Empty:
                     if link.connected:
                         break

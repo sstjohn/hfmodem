@@ -1,0 +1,154 @@
+{
+  "radiopost_vectors": "Test keys used by every other vector file",
+  "format": 1,
+  "specs": {
+    "RP-0": "§5",
+    "RP-1": "§2"
+  },
+  "made_by": "tools/vectors/make.py",
+  "warning": "TEST KEYS ONLY. Their private halves are published here; never use them for anything but checking an implementation against these vectors.",
+  "how_derived": "seed = SHA-256(\"RadioPost test vector key: \" + label)",
+  "keys": [
+    {
+      "label": "po:radiopost.org",
+      "what": "Post office key of radiopost.org",
+      "seed_hex": "3f3790587adae4c525690470b0080c684a3792bc8922ef8422a8992b8ccc8fc1",
+      "public_hex": "7660c2935993ad2ef49cd83fc90b9261ac6ad7f011ea6a0fce972440333e5c06",
+      "kid_hex": "fbbd5f5c",
+      "not_before": 1767225600,
+      "not_after": 1830297600
+    },
+    {
+      "label": "po:radiopost.org:2025",
+      "what": "radiopost.org's previous key",
+      "seed_hex": "4e843b6f471e9fe7c8b353c83a8be6d36ed09edb7fcbe8e4e82f781e3dcb7dbc",
+      "public_hex": "73ea95617a6ca0cc58d77bb3e08f1322f78eb2295e37e7586edece7b8fe175bc",
+      "kid_hex": "5534b9df",
+      "not_before": 1735689600,
+      "not_after": 1767225600
+    },
+    {
+      "label": "po:hampost.org",
+      "what": "Post office key of hampost.org",
+      "seed_hex": "9a44ca1bd0df049171972b12292d80740d7b68be0b7039162a1a55578bc287d3",
+      "public_hex": "bbf337a4acde6dac1125727f744e6728ebcf8602c49774f4be43a63cad75b7b4",
+      "kid_hex": "84219d00",
+      "not_before": 1767225600,
+      "not_after": 1830297600
+    },
+    {
+      "label": "device:facundo",
+      "what": "Facundo's laptop: facundo@radiopost.org, KK4ODA",
+      "seed_hex": "ac6283c18871a8da988239196775b67462047f1b3bab2cab789e258d10672a97",
+      "public_hex": "e347cd11cf869b305668e5ff8fc5378b6827f479a18c2a1998f6d4e84a19c641",
+      "kid_hex": "67f23e8f"
+    },
+    {
+      "label": "device:facundo-tablet",
+      "what": "Facundo's tablet, enrolled for receiving only",
+      "seed_hex": "5d8b81d61259ee479167c95d0ae6335ef5b7289ddf8191b5c633b4cfa49b5b68",
+      "public_hex": "abb3bc80099c4586dd2179167299d979c5321ff0c970f634337661f597b1b65f",
+      "kid_hex": "032bcfdb"
+    },
+    {
+      "label": "device:ana",
+      "what": "Ana's laptop: ana@hampost.org, N0CALL",
+      "seed_hex": "77f4d240fdfa7e5750441f4cb25cbbdc27bf288e87a08a123c9da5430930985e",
+      "public_hex": "d6581a6a7a13d846a88b2d203b1dfb87e35bc2c0b4503ac13f56bca2e80ace9c",
+      "kid_hex": "bb75cea1"
+    },
+    {
+      "label": "device:shelter3-n3call",
+      "what": "Shelter 3's laptop, operator N3CALL",
+      "seed_hex": "86b9c6458745fd1c15f80872fedfdc3b518efae8d3db1ebe44a136d9d8ee9f8c",
+      "public_hex": "5f1d8ed81c355abd1dc9ed9800825b61fa936a661556548fa924766e182e7b18",
+      "kid_hex": "537fac7b"
+    },
+    {
+      "label": "device:shelter3-n4call",
+      "what": "Shelter 3's laptop, operator N4CALL",
+      "seed_hex": "a6372e95fc437d4dd96baa024f5991ab348b5653ecb6e6eccc05b06d20ca0e07",
+      "public_hex": "6cf396595b38b999aaa95cd889225366c520b3753bec5941bc8c6c101c497433",
+      "kid_hex": "e7c8ba38"
+    },
+    {
+      "label": "device:gateway-n1call-10",
+      "what": "Gateway N1CALL-10 (credential from hampost.org)",
+      "seed_hex": "170998ac3459533f31a32b646d4de597b23c5854d2ef88e083f1667cd1617807",
+      "public_hex": "144be5fb969d95af9b608d09306458bb253565c8b0e3a7186eb31389d7244c53",
+      "kid_hex": "9125a136"
+    },
+    {
+      "label": "device:gateway-kk4oda-1",
+      "what": "Gateway KK4ODA-1, being registered at radiopost.org",
+      "seed_hex": "9db46af3b044dd1ba2d8cbb353c08b97f09016f1af7e574819bfb0b93cd661ab",
+      "public_hex": "2f6b3d90f90779da12f0ed7e049a3995d35cf27828432ada576354db61042c9b",
+      "kid_hex": "2a4243a5"
+    },
+    {
+      "label": "device:gateway-n2call-5",
+      "what": "Gateway N2CALL-5, the county EOC in Atlanta, credential from radiopost.org",
+      "seed_hex": "21bd72f5113372600d70c7eafb80dbc20b47035c997f77f7867d466b652ce96d",
+      "public_hex": "ba6f6d18ec82bd7507dc470faaf035013bf5737643ecd26b1b4b1be9a1762b08",
+      "kid_hex": "64d822b1"
+    },
+    {
+      "label": "po:radiopost.org:new",
+      "what": "radiopost.org's new key, in its info document before DNS has it",
+      "seed_hex": "6707162dabf15a0bd27a034bd56c2895d5cd7d8646bdf6b64a4f296b55d50e0c",
+      "public_hex": "71e0e901e91b652163b613b6b58875352bc8d99440c16e00bca8425f23f34580",
+      "kid_hex": "0112c4ee",
+      "not_before": 1794062400,
+      "not_after": 1861833600
+    },
+    {
+      "label": "device:jose",
+      "what": "José's laptop, applying for jose@radiopost.org as N5CALL",
+      "seed_hex": "88090bf977d098b7002be8b36fcee79ab3b6becf7789445e19690f1bfde83e49",
+      "public_hex": "3e003c255aff7e174d6aaf8a13d9e54d10fec988694d0f027ded79bfff78e9ad",
+      "kid_hex": "e191ef9d"
+    },
+    {
+      "label": "device:lena",
+      "what": "Lena's laptop, applying for lena@radiopost.org as N6CALL",
+      "seed_hex": "94f43726df9d209a06a89ced4376475882a2290db8016416b110122b1a62b860",
+      "public_hex": "5f10ce7c78a030d06f7de675d916222494ce38a7401f71bea627002445c9338d",
+      "kid_hex": "8cb3badd"
+    },
+    {
+      "label": "device:ruth",
+      "what": "Ruth's laptop, applying for ruth@radiopost.org as N7CALL",
+      "seed_hex": "194ab19183b96bacf594fcff1d7e60bed12e6a7d395b5a3a16949c00c6592dd3",
+      "public_hex": "2bf5b5112c8153fc3a15248202a61858f0040479654b99f09824340a2308a68e",
+      "kid_hex": "872af857"
+    },
+    {
+      "label": "device:gateway-n3call-1",
+      "what": "Gateway N3CALL-1, registered by Shelter 3 by mistake",
+      "seed_hex": "86340637964b1e94fd13470e1d016f6439497b6adbbb65e65499dbd151296eef",
+      "public_hex": "b70db1fe7bfb14bf6a887ec6c63f01c2dc2b9b6358e8ac3093e9dbfb5f7768b2",
+      "kid_hex": "cb641361"
+    },
+    {
+      "label": "device:facundo-phone",
+      "what": "Facundo's phone, added with a grant from his laptop",
+      "seed_hex": "545bea039dbc19ee616052ec278024e16c314600e44d3089010dae440b4ed639",
+      "public_hex": "3e727852367aa24a893b763901d06ae41e8076c11977225092267d65e7ef0c56",
+      "kid_hex": "8af68ef0"
+    },
+    {
+      "label": "device:simulator",
+      "what": "A simulator client, started for a test and added with a grant",
+      "seed_hex": "a7b1a43d4a8803faf6eeebf14355537d966d6c8325d6be2404356cf42b82180b",
+      "public_hex": "a301d75cf9fe41c6b86d68e5a1bf8a8f09e5f1260c835ee67a1048ed4b95f20e",
+      "kid_hex": "78d1f310"
+    },
+    {
+      "label": "device:simulator-2",
+      "what": "A second simulator client",
+      "seed_hex": "7c83b55b300d31247716e40b04a3be473d26a467ee7985f96802ebfa554b7016",
+      "public_hex": "28788b6c871028c1c0e0b8144a2a1c17b582a613e25aebf3e40cf7e1c3e8cbbe",
+      "kid_hex": "450498a3"
+    }
+  ]
+}

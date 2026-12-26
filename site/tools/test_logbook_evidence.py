@@ -21,8 +21,8 @@ import recorded_exchange as exchange
 import raster_codec
 
 
-def requires_private_tools(*names):
-    missing = [name for name in names if not (catalogue.ROOT/'tools/logbook_view'/f'{name}.py').is_file()]
+def requires_private_tools(*names, directory=catalogue.ROOT/'tools/logbook_view'):
+    missing = [name for name in names if not (directory/f'{name}.py').is_file()]
     return unittest.skipIf(missing, 'Private logbook tools are absent (' + ', '.join(missing) +
                            '); use the development tree to check live evidence')
 
@@ -125,7 +125,7 @@ class PublicEvidence(unittest.TestCase):
                 continue
             with self.subTest(entry=entry['id']), zipfile.ZipFile(evidence.ROOT/(entry['id']+'.zip')) as archive:
                 events = json.loads(archive.read('events.json'))
-                protocol = 'PACTOR' if entry['mode'].startswith('PACTOR') else entry['mode']
+                protocol = 'PACTOR' if entry['mode'].startswith('PACTOR') else catalogue.link_protocol(entry['mode'])
                 unresolved = [e for e in events if e['direction'] == 'observed' and decoded(e, protocol)]
                 self.assertEqual(len(unresolved), row['unresolved_decoded'])
                 if row['keyed']:
@@ -197,6 +197,72 @@ class PublicEvidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'evidence pin changed'):
                 recover(entry, dict(recording=dict(kind='rig rx'), duration_s=2), [], text, sha, root)
 
+    def test_station_capture_supplies_the_contact_schedule(self):
+        import struct
+        import wave
+        from recover_keyed_schedule import recover
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sent = [0]*48000 + [9]*4000 + [0]*2000 + [9]*4000 + [0]*20000 + [9]*4000 + [0]*14000
+            with wave.open(str(root/'sent.wav'), 'wb') as output:
+                output.setparams((1, 2, 48000, 0, 'NONE', ''))
+                output.writeframes(struct.pack(f'<{len(sent)}h', *sent))
+            (root/'contact.wav').write_bytes(b'contact fixture')
+            (root/'receive.json').write_text(json.dumps(dict(station_origin_sample=24000)))
+            (root/'recording.json').write_text(json.dumps(dict(lanes={'submitted-tx': dict(
+                rate=48000, source_anchor=dict(sample=0, position=0),
+                expected=[dict(source='sent.wav', actual=[0, 96000], state='finalized')])})))
+            (root/'provenance.json').write_text(json.dumps(dict(call='PEER',
+                source=dict(session='/original/SESSION/vara', contact_number=2),
+                recording=dict(source='/original/receive.wav', first_sample=0, last_sample=72000, sample_rate=48000))))
+            text = 'transcript without transmit records\n'
+            sha = hashlib.sha256(text.encode()).hexdigest()
+            entry = dict(id='fixture', mode='VARA', activity='VARA chat', peer='PEER',
+                session_id='varac-SESSION-2', transcript_sha256=sha,
+                evidence=['arm.log', 'provenance.json', 'receive.json', 'recording.json'],
+                source_recording=dict(path='contact.wav', sha256=hashlib.sha256(b'contact fixture').hexdigest()))
+            manifest = dict(recording=dict(kind='rig rx'), duration_s=1.5, local_role='caller')
+            recover(entry, manifest, [], text, sha, root)
+            self.assertEqual([(round(k['t0']*48000), round(k['t1']*48000)) for k in manifest['local_keyed_intervals']],
+                             [(24000, 34000), (54000, 58000)])
+            self.assertNotIn('/original', json.dumps(manifest))
+
+    @requires_private_tools('freeze_logbook_evidence', directory=Path(__file__).parent)
+    def test_a_chat_that_moved_mail_keeps_only_its_complete_messages(self):
+        from freeze_logbook_evidence import public_payloads
+        def frame(raw):
+            return dict(payloads=[dict(hex=raw.hex())], views=[dict(payloads=[dict(hex=raw.hex())])])
+        end = b'\x14\xf6\0\0'
+        controls = [b'5 <AWQ>' + end, b'5 <SMR>23 de N0CALL <R-09> <S:VB>' + end, '8 73 é ok\n'.encode() + end]
+        mail = [b'60 <SM><FRM:operator@example.net>', b'<SBJ:hello><MSG:' + end, b'\x15\xb7\xd8', b'12 <SM><MSG:a>' + end]
+        events = [frame(raw) for raw in controls + mail]
+        kept = json.loads(json.dumps(events[:3]))
+        public_payloads(events, {})
+        self.assertEqual(events, kept + [dict(views=[{}])] * 4)
+
+    @requires_private_tools('freeze_logbook_evidence', directory=Path(__file__).parent)
+    def test_a_chat_without_mail_keeps_every_byte(self):
+        from freeze_logbook_evidence import public_payloads
+        events = [dict(payloads=[dict(hex=raw.hex())]) for raw in
+                  (b'5 <AWQ>\x14\xf6', b'93 <SFB>H4sIAAAA', b'\x15\xb8\x77\xba\x58')]
+        frozen = json.loads(json.dumps(events))
+        public_payloads(events, dict(transcript_lines=[dict(text='PEER: <SFRD>')]))
+        self.assertEqual(events, frozen)
+        public_payloads(events, dict(completion_evidence=dict(source='vara-chat-email')))
+        self.assertEqual(events, [frozen[0], {}, {}])
+
+    @requires_private_tools('freeze_logbook_evidence', directory=Path(__file__).parent)
+    def test_every_frozen_chat_withholds_its_mail(self):
+        from freeze_logbook_evidence import public_payloads
+        chats = [e for e in catalogue.load()['entries'] if e['activity'] == 'VARA chat']
+        self.assertTrue(chats)
+        for entry in chats:
+            with self.subTest(entry=entry['id']), zipfile.ZipFile(evidence.ROOT/(entry['id']+'.zip')) as archive:
+                events = json.loads(archive.read('events.json'))
+                frozen = json.loads(json.dumps(events))
+                public_payloads(events, entry)
+                self.assertEqual(events, frozen)
+
     @requires_private_tools('vara_live', 'vara_senders')
     def test_witness_alignment_uses_assigned_replays_and_excludes_log_only_events(self):
         from recover_keyed_schedule import witness_clock
@@ -219,6 +285,7 @@ class PublicEvidence(unittest.TestCase):
             event['identity_provenance'] = 'live log'
         self.assertIsNone(witness_clock(events, text, 2300, 'N0CALL')[0])
 
+    @requires_private_tools('pactor_live')
     def test_capture_schedule_matches_uuid_and_segment_hash(self):
         from recover_keyed_schedule import capture_clock
         with tempfile.TemporaryDirectory() as tmp:
@@ -437,7 +504,7 @@ class PublicEvidence(unittest.TestCase):
         self.assertGreater(image['bytes'], 0)
         self.assertGreaterEqual(image['width'], 1440)
 
-    def test_december_19_evidence_retains_payloads_and_the_resumed_message(self):
+    def test_december_19_and_23_evidence_retains_payloads_and_received_messages(self):
         from hfmodem.shrike.compress import Decoder, Supervisor
         def stream(rx, first_line):
             decoder, supervisor = Decoder(), Supervisor()
@@ -494,6 +561,10 @@ class PublicEvidence(unittest.TestCase):
              {'rx': 86, 'tx': 71, 'rxlen': 13454, 'rxsha': '42bd0ebcd5b10343128bf848d7958bdd32d02c884a0d530c43784fcee8611dbe', 'txlen': 7378, 'txsha': '208917f874b0e55acd3b1776be805394bcc911b240c31a6b291cca32af899c37',
               'from': 4306, 'header': b'Re: W9SSJ PACTOR long test via WS8EOC 2026-12-19 0217z\x000\x00', 'blocks': 19, 'eot': 0x19,
               'compressed': (4658, 'a4b75a656ef4b4ab1585f9597d688cc73148f005fe9c731f28a31b4b3ad3ba35'), 'mid': ('UF8GU0GJ2Y72', 12488)}),
+            ('2026-12-23-171035-k4msu-pactor-3', 179, 27, '1 sent · 1 received · link closed', 9145704,
+             {'rx': 20, 'tx': 15, 'rxlen': 3282, 'rxsha': '3a17f3d99874f3fbeeb2955fccd084f1fb48799032b6646bae953bcfcfccf991', 'txlen': 331, 'txsha': '9602795477302562834dfc4c95407a553113b8d7fe6eda45ae50c4a41cc75afb',
+              'from': 2190, 'header': b'Winlink Wednesday Reminder (#537)\x000\x00', 'blocks': 9, 'eot': 0x05,
+              'compressed': (2080, '7d149edec6a5e8d7dca0f18af57891a748fda4cd353aad8f4993605bf29c7560'), 'mid': ('N92UNI31LYNG', 4609)}),
         ):
             with zipfile.ZipFile(evidence.ROOT/(entry_id+'.zip')) as archive:
                 self.assertEqual(set(archive.namelist()),
@@ -540,6 +611,151 @@ class PublicEvidence(unittest.TestCase):
                 self.assertEqual(manifest['p4_original_long_frames']['count'], extra['longs'])
             import logbook_spectra
             self.assertEqual(logbook_spectra.index()[entry_id]['clock'], logbook_spectra.clock(manifest))
+
+    def test_december_23_evening_evidence_shows_each_exchange(self):
+        def read(entry_id):
+            with zipfile.ZipFile(evidence.ROOT/(entry_id+'.zip')) as archive:
+                text = {name: archive.read(name).decode() for name in archive.namelist()}
+            for forbidden in ('/'+'Users/', '/'+'private/', 'operator-data', 'scratchpad'):
+                self.assertNotIn(forbidden, ''.join(text.values()))
+            return json.loads(text['events.json']), json.loads(text['manifest.json'])
+        def stream(events, direction):
+            return b''.join(bytes.fromhex(p['hex']) for e in events if e['direction'] == direction
+                            for p in e.get('payloads') or [])
+        import logbook_spectra
+        for entry_id, count, verified, summary, samples, proposal in (
+            ('2026-12-23-195320-n5tw-vara', 30, 8, '1 sent', 3751936, None),
+            ('2026-12-23-195641-n5tw-ardop', 144, 59, '2 sent · link closed', 18048000, None),
+            ('2026-12-23-200547-ve3kpg-pactor-4', 177, 35, '1 sent', 6477568, None),
+            ('2026-12-23-213421-w7owo-ardop-burst', 47, 32, '1 sent · link closed', 14784000, b'0XPXKRWXRROQ'),
+            ('2026-12-23-222717-k0si-ardop', 123, 51, '1 sent · link closed', 16732800, b'ZCJ46C44BVNJ'),
+            ('2026-12-23-223351-k4msu-pactor-3', 701, 174, '1 sent · link closed', 11249792, None),
+            ('2026-12-24-012243-ws8eoc-pactor-4', 568, 57, '1 sent · destination receipt confirmed', 30119424, None),
+            ('2026-12-24-013427-ws8eoc-pactor-3', 762, 201, '1 sent', 29998592, b'S1HXCX6D9J8V'),
+        ):
+            with self.subTest(entry=entry_id):
+                events, manifest = read(entry_id)
+                self.assertEqual((len(events), sum('CRC pass' in e.get('status', '') for e in events)), (count, verified))
+                self.assertAlmostEqual(manifest['duration_s'], samples/48000, places=4)
+                self.assertEqual(manifest['comparison']['original_summary'], summary)
+                self.assertEqual(logbook_spectra.index()[entry_id]['clock'], logbook_spectra.clock(manifest))
+                if proposal:
+                    self.assertIn(proposal, stream(events, 'tx'))
+
+    def test_december_24_evidence_shows_each_exchange(self):
+        import logbook_spectra
+        for entry_id, count, verified, summary, samples, proposal in (
+            ('2026-12-24-055613-k4msu-pactor-4', 280, 39, '1 sent', 13797120, None),
+            ('2026-12-24-060206-k4msu-pactor-3', 466, 127, '1 sent · link closed', 17633792, b'2FDLZ67LV2CV'),
+            ('2026-12-24-064947-k4msu-pactor-3', 225, 56, '1 sent', 7287296, b'9IQ92MFD1TV5'),
+            ('2026-12-24-065751-n5tw-ardop-burst', 61, 46, '1 sent · link closed', 21052800, b'LH1OBJOBL1DF'),
+            ('2026-12-24-141152-n5tw-ardop-burst', 43, 37, '1 sent · 1 received · link closed', 3902400, b'OHKAZ3JFKKOV'),
+            ('2026-12-24-141407-n5tw-ardop-burst', 39, 33, '1 sent · link closed', 7176000, b'UFC9Z1WZ4HOV'),
+            ('2026-12-24-141755-n5tw-ardop-burst', 51, 42, '1 sent · link closed', 17395200, b'8JIBH3WMFU7S'),
+            ('2026-12-24-142728-n5tw-ardop-burst', 62, 55, '1 sent · link closed', 17563200, b'8YA49FFXPSYW'),
+            ('2026-12-24-143552-n5tw-ardop-burst', 51, 44, '1 sent · link closed', 13944000, b'RQ84YOZWSBIE'),
+            ('2026-12-24-150819-n5tw-ardop-burst', 57, 48, '1 sent · link closed', 20361600, b'58Y1OSE9027C'),
+            ('2026-12-24-173131-n5tw-ardop-burst', 57, 53, '1 sent · 1 received · link closed', 16665600, b'I5RYTIN2DP5V'),
+            ('2026-12-24-174843-w6ids-ardop-burst', 27, 21, '1 sent · link closed', 2942400, b'R5TIDI0SBTXO'),
+            ('2026-12-24-175041-w6ids-ardop-burst', 43, 29, '1 sent · link closed', 8769600, b'FKXD8MXKOPKP'),
+            ('2026-12-24-175748-n0lcr-1-ardop', 99, 8, '1 sent · link closed', 12460800, None),
+            ('2026-12-24-180543-ns0a-ardop-burst', 37, 24, '1 sent · link closed', 3225600, b'BUZMLPS1CQUX'),
+            ('2026-12-24-180757-ns0a-ardop-burst', 30, 21, '1 sent · link closed', 3888000, b'L1J389ZCKHT1'),
+            ('2026-12-24-181014-ns0a-ardop-burst', 43, 36, '1 sent · link closed', 10080000, b'JFWLYMZ0972P'),
+            ('2026-12-24-203612-ns0a-ardop-burst', 32, 22, '1 sent · link closed', 7166400, b'U19XJCG9IS6T'),
+            ('2026-12-24-205606-ns0a-ardop-burst', 36, 29, '1 sent · link closed', 10195200, b'UUR3NOD2ZG1Q'),
+            ('2026-12-24-210035-ns0a-ardop-burst', 77, 61, '1 sent · link closed', 35500800, b'LKK94K3VOA02'),
+        ):
+            with self.subTest(entry=entry_id):
+                with zipfile.ZipFile(evidence.ROOT/(entry_id+'.zip')) as archive:
+                    raw = {n: archive.read(n).decode() for n in archive.namelist()}
+                events, manifest = json.loads(raw['events.json']), json.loads(raw['manifest.json'])
+                self.assertEqual((len(events), sum('CRC pass' in e.get('status', '') for e in events)), (count, verified))
+                self.assertAlmostEqual(manifest['duration_s'], samples/48000, places=4)
+                self.assertEqual(manifest['comparison']['original_summary'], summary)
+                self.assertEqual(logbook_spectra.index()[entry_id]['clock'], logbook_spectra.clock(manifest))
+                sent = [bytes.fromhex(p['hex']) for e in events if e['direction'] == 'tx' for p in e.get('payloads') or []]
+                if proposal:
+                    self.assertIn(proposal, b''.join(sent))
+                burst = [e for e in events if e.get('burst')]
+                self.assertEqual(any(e['burst']['step'] == 'accept' for e in burst), entry_id.endswith('burst'))
+                for e in burst:
+                    self.assertEqual(e['direction'], 'tx' if e['burst']['sender'] == 'W9SSJ' else 'rx')
+
+    def test_burst_contacts_with_mail_both_ways_keep_every_byte(self):
+        for entry_id, theirs, ours, proposal in (
+            ('2026-12-24-141152-n5tw-ardop-burst', 1374, 1830, b'FC EM PQEUAIESX1X9 1251 933 0\r'),
+            ('2026-12-24-173131-n5tw-ardop-burst', 1209, 17445, b'FC EM D24E73M4OWON 1791 874 0\r'),
+            ('2026-12-25-212308-n5tw-ardop-burst', 1438, 33967, b'FC EM R422WQPS8GSN 2022 970 0\r'),
+        ):
+            with zipfile.ZipFile(evidence.ROOT/(entry_id+'.zip')) as archive:
+                events = json.loads(archive.read('events.json'))
+            for direction, total in (('rx', theirs), ('tx', ours)):
+                stream = b''
+                words = {p['position']: bytes.fromhex(p['hex']) for e in events if e['direction'] == direction and e.get('burst')
+                         for p in e.get('payloads') or []}
+                for position in sorted(words):
+                    self.assertLessEqual(position, len(stream))
+                    stream = stream[:position]+words[position]+stream[position+len(words[position]):]
+                self.assertEqual(len(stream), total)
+                if direction == 'rx':
+                    self.assertIn(proposal, stream)
+
+    def test_december_25_evidence_shows_each_exchange(self):
+        import logbook_spectra
+        for entry_id, count, verified, summary, samples, theirs, ours, proposal in (
+            ('2026-12-25-212308-n5tw-ardop-burst', 69, 54, '1 sent · 1 received · link closed', 17961600, 1438, 33967, b'FC EM ZF2VJSL2M0WG 33507 33535 0\r'),
+            ('2026-12-25-214103-n5tw-ardop-burst', 183, 169, '1 sent · link closed', 82252800, 138, 42232, b'FC EM OE9LRTQ2O55A 41699 41741 0\r'),
+            ('2026-12-25-221108-n5tw-ardop-burst', 65, 53, '1 received', 10948800, 42600, 68, b'FC EM WUCPJMBQQRQI 42099 41945 0\r'),
+            ('2026-12-25-223610-n5tw-ardop-burst', 78, 56, '1 received · link closed', 27091200, 42603, 71, b'FC EM WUCPJMBQQRQI 42099 41945 0\r'),
+            ('2026-12-25-225958-ns0a-ardop-burst', 65, 53, '1 sent · link closed', 20644800, 201, 42233, b'FC EM 00R2ZJPVDK16 41712 41742 0\r'),
+        ):
+            with self.subTest(entry=entry_id):
+                with zipfile.ZipFile(evidence.ROOT/(entry_id+'.zip')) as archive:
+                    events, manifest = (json.loads(archive.read(n)) for n in ('events.json', 'manifest.json'))
+                self.assertEqual((len(events), sum('CRC pass' in e.get('status', '') for e in events)), (count, verified))
+                self.assertAlmostEqual(manifest['duration_s'], samples/48000, places=4)
+                self.assertEqual(manifest['comparison']['original_summary'], summary)
+                self.assertEqual(logbook_spectra.index()[entry_id]['clock'], logbook_spectra.clock(manifest))
+                exchange = b''
+                for direction, total in (('rx', theirs), ('tx', ours)):
+                    stream = b''
+                    words = {p['position']: bytes.fromhex(p['hex']) for e in events if e['direction'] == direction and e.get('burst')
+                             for p in e.get('payloads') or []}
+                    for position in sorted(words):
+                        self.assertLessEqual(position, len(stream))
+                        stream = stream[:position]+words[position]+stream[position+len(words[position]):]
+                    self.assertEqual(len(stream), total)
+                    exchange += stream
+                self.assertIn(proposal, exchange)
+
+    def test_burst_frames_are_named_and_carry_the_whole_exchange(self):
+        with zipfile.ZipFile(evidence.ROOT/'2026-12-23-213421-w7owo-ardop-burst.zip') as archive:
+            events, manifest = (json.loads(archive.read(n)) for n in ('events.json', 'manifest.json'))
+        self.assertEqual((manifest['protocol'], manifest['bw_hz']), ('ARDOP', 500))
+        burst = [e for e in events if e['kind'].startswith('Burst')]
+        self.assertEqual([burst[0]['kind'], burst[1]['kind'], burst[-2]['kind'], burst[-1]['kind']],
+                         ['Burst offer', 'Burst offer accepted', 'Burst closing link', 'Burst link closed'])
+        self.assertEqual([e['direction'] for e in burst[:2]+burst[-2:]], ['tx', 'rx', 'tx', 'rx'])
+        self.assertTrue(all(e['direction'] in ('tx', 'rx') for e in burst))
+        for direction, total, ending in (('tx', 598, b'FQ\r'), ('rx', 200, b'FF\r')):
+            words = {p['position']: bytes.fromhex(p['hex']) for e in burst if e['direction'] == direction
+                     for p in e.get('payloads') or []}
+            stream = b''
+            for position in sorted(words):
+                self.assertLessEqual(position, len(stream) if direction == 'tx' else total)
+                stream = stream[:position]+words[position]
+            self.assertTrue(stream.endswith(ending))
+            if direction == 'tx':
+                self.assertEqual(len(stream), total)
+                self.assertIn(b'FC EM 0XPXKRWXRROQ 602 445 0\r', stream)
+        self.assertTrue(all(e['summary'] and e['anatomy'] and e['burst']['sender'] for e in burst))
+        self.assertEqual([e['status'] for e in burst if e['burst']['step'] == 'data' and e['direction'] == 'rx'],
+                         ['session heading read; data read with the repeat at 76.1 s', 'CRC pass after combining two copies',
+                          'CRC pass', 'session heading read; data CRC failed', 'session heading read; data CRC failed', 'CRC pass'])
+        self.assertEqual([e['burst']['received'] for e in burst if e['kind'] in ('Burst closing link', 'Burst link closed')],
+                         [200, 598])
+        self.assertFalse([e for e in events if e['status'] == 'header candidate'])
 
     def test_december_18_afternoon_evidence_retains_uncensored_payloads(self):
         for entry_id, count, verified, summary, last_sample, extra in (
@@ -973,8 +1189,8 @@ class PublicEvidence(unittest.TestCase):
         for entry in entries:
             self.assertEqual(frozen[entry['id']]['binding'],evidence.binding(entry))
         self.assertEqual({archive.stem for archive in evidence.ROOT.glob('*.zip')}, set(frozen))
-        self.assertEqual(sum(e['events'] for e in frozen.values()),34109)
-        self.assertEqual(sum(e['verified'] for e in frozen.values()),10854)
+        self.assertEqual(sum(e['events'] for e in frozen.values()),39141)
+        self.assertEqual(sum(e['verified'] for e in frozen.values()),12718)
         sizes=[p.stat().st_size for p in evidence.ROOT.iterdir() if p.is_file()]
         self.assertLessEqual(sum(sizes),40_000_000)
         self.assertLessEqual(max(sizes),5_000_000)

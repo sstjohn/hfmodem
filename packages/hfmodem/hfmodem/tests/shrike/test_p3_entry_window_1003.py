@@ -82,7 +82,7 @@ def test_recorded_cutoff_and_selected_window(arm):
 @pytest.mark.parametrize('arm,known_grant,count,confirmed,level', [
     ('1003-0004', False, 9, False, 1), ('1003-0004', True, 9, False, 1),
     ('1003-0007', False, 8, False, 1), ('1003-0007', True, 8, False, 1),
-    ('1003-0008', False, 0, True, 2), ('1003-0008', True, 0, True, 2),
+    ('1003-0008', False, 0, True, 3), ('1003-0008', True, 0, True, 3),
     ('1003-0010', False, 0, True, 1), ('1003-0010', True, 7, True, 1),
     ('1003-0012', False, 3, True, 1), ('1003-0012', True, 7, True, 1),
 ])

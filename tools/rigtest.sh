@@ -215,7 +215,7 @@ ardop() {
   note "besra reads its dial back before it keys: a rig that does not report"
   note "$((centre - 1500)) refuses the run outright (QSY FAILED ... not keying)"
   air ardop-mail "$gw" "$centre" "$bw" \
-      --mycall "$(station_mycall)" --mail-fetch --mail-timeout 280 "$@" \
+      --mycall "$(station_mycall)" --mail-fetch "$@" \
       2>&1 | tee "$SESSION/session.log"
   record_power | tee -a "$SESSION/README.md"
   say "what the session decided"

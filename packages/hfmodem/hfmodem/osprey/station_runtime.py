@@ -1,0 +1,365 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+"""Station capture owner and Mercury host attachment."""
+from collections import deque
+import math
+import threading
+
+import numpy as np
+
+from hfmodem.core.rates import CARD_RATE_HZ as CARD
+from hfmodem.core.resample import FirDecimator
+
+from .coding import prepare_graphs
+from .frames import encode_call
+from .link import Session
+from .modem import WAVEFORMS
+from .profile import CONTROL, KEYDOWN, LADDERS, MODES, RATE
+from .receiver import detect_pattern
+from .sequences import patterns
+
+
+class MercuryRuntime:
+    name = "Mercury"
+    version = failure = attached = None
+    told = transmitting = False
+
+    def __init__(self, emit, *, contact, limit=KEYDOWN, advice=None, waves=WAVEFORMS):
+        self.emit, self.contact, self.advice = emit, contact, advice
+        self.state = Session(waves, limit=limit)
+        # A burst is recognized only once it is complete, and energy alone may be noise.
+        self.state.arriving = False
+        self.ready = threading.Event()
+        self._lock = threading.RLock()
+        self._wake = threading.Event()
+        self._stopping = threading.Event()
+        self._chunks = deque(maxlen=512)
+        self._thread = None
+        self._epoch = None
+        self._position = 0
+        self._reset()
+
+    @property
+    def active(self):
+        return self.state.active or self.transmitting
+
+    @property
+    def now(self):
+        return self._position/CARD
+
+    def start(self):
+        if self._thread and self._thread.is_alive():
+            return
+        self._stopping.clear()
+        self._thread = threading.Thread(target=self._run, name="Mercury", daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stopping.set()
+        self._wake.set()
+        if self._thread:
+            self._thread.join(KEYDOWN+5)
+            if self._thread.is_alive():
+                raise TimeoutError("Mercury is still transmitting")
+        with self._lock:
+            self.state.finish()
+            self._release()
+            self.contact.close()
+            self.ready.clear()
+
+    def attach(self, authority=None, fence=None):
+        with self._lock:
+            if self.attached:
+                raise RuntimeError("Mercury already has a host")
+            if self.failure:
+                raise ConnectionAbortedError(self.failure)
+            self.attached = Attachment(self, authority, fence)
+            return self.attached
+
+    def feed(self, at, samples):
+        self._chunks.append((at, np.asarray(samples).copy()))
+        self._wake.set()
+
+    def lost(self, at):
+        self._chunks.append((at, None))
+        self._wake.set()
+
+    def _reset(self):
+        self._decimator = FirDecimator(CARD, RATE)
+        self._samples = np.empty(0)
+        self._scan = 0
+
+    def _run(self):
+        try:
+            prepare_graphs(self.state.waves.values(), self._stopping)
+            self.state.prepare(self._stopping)
+            if self._stopping.is_set():
+                return
+            self.ready.set()
+            while not self._stopping.is_set():
+                self._wake.wait(.2)
+                self._wake.clear()
+                while self._chunks and not self._stopping.is_set():
+                    self.step(*self._chunks.popleft())
+        except Exception as exc:
+            self.failure = str(exc) or type(exc).__name__
+            with self._lock:
+                self.state.finish(self.failure)
+                self._release()
+                if self.attached:
+                    self.attached.fault(self.failure)
+
+    def _link(self, action, *args):
+        try:
+            return action(*args)
+        except ValueError as exc:
+            self.state.finish(str(exc) or type(exc).__name__)
+
+    def step(self, at, samples):
+        state = self.state
+        epoch, first = self.contact.receive_boundary
+        hole = at-self._position
+        if epoch != self._epoch or samples is None or not 0 <= hole <= CARD:
+            self._reset()
+            self._epoch = epoch
+            hole = 0
+        self._position = at
+        if samples is None:
+            return
+        self._position += len(samples)
+        cut = max(first, round(state.muted*CARD) if state.muted > 0 else 0)
+        if at < cut:
+            self._reset()
+            samples = samples[cut-at:]
+            hole = 0
+        if state.recent and self.now > state.recent[0]:
+            state.recent = None
+        if state.expired and self.now > state.expired:
+            state.expired = None
+        if samples.size and (state.listening or state.active or state.expired):
+            down = self._decimator.push(np.pad(samples, (hole, 0)) if hole else samples)
+            self._samples = np.concatenate((self._samples, down))[-28*RATE:]
+            if self.now >= self._scan:
+                self._scan = self.now+.23
+                self._receive(epoch)
+        with self._lock:
+            self._publish()
+            burst = self._link(state.due, self.now)
+            host = self.attached
+            if burst is None:
+                self._publish()
+                return
+            if not host or not self.contact.admit(**host.binding):
+                state.finish("Mercury contact refused")
+                self._publish()
+                return
+            self.transmitting = True
+        try:
+            audio = burst.render(state.waves)
+            latest = None if math.isinf(burst.latest) else round(burst.latest*CARD)
+            width = getattr(state, "bandwidth", state.width) if state.seed else state.width
+            if state.state == "cq":
+                width = state.cq_width
+            end, reason = self.emit(audio, width, latest, not state.caller, self._ptt,
+                                    **host.binding)
+        finally:
+            self.transmitting = False
+        with self._lock:
+            self._reset()
+            if end is not None:
+                if state.active and host is self.attached:
+                    self._link(state.sent, burst, end/CARD)
+                state.muted = end/CARD
+            else:
+                state.finish(reason or "Mercury transmission refused")
+            self._publish()
+
+    def _receive(self, epoch):
+        state = self.state
+        x = self._samples
+        if not np.any(x[-RATE:]):
+            return
+        if state.opened <= self.now <= state.closes+.4 and state.seed:
+            length = MODES[state.pattern_mode].carriers
+            pair = patterns(state.seed, state.waves[CONTROL].tables)
+            window = x[-20*length-2400:]
+            hit = detect_pattern(window, length, pair)
+            if hit:
+                with self._lock:
+                    self._link(state.pattern, self.now-(len(window)-hit[0])/RATE, hit[1])
+        for name in state.targets():
+            n = MODES[name].samples
+            if len(x) < n-60:
+                continue
+            window = x[-n-3200:]
+            seed = state.recent[1] if state.recent and not state.active else state.seed
+            result = state.waves[name].receive(window, seed)
+            if not result:
+                continue
+            end = self.now-(len(window)-result.end)/RATE
+            with self._lock:
+                host = self.attached
+                if not host or epoch != self.contact.receive_boundary[0]:
+                    return
+                if not state.active and result.payload[0] >> 5 == 6:
+                    if not self.contact.admit(receive_epoch=epoch, **host.binding):
+                        return
+                self._link(state.heard, name, result, end+.2, self.now)
+                self._samples = x[-max(1, len(window)-result.end):]
+            return
+
+    def _ptt(self, on):
+        host = self.attached
+        if host and host.observer:
+            host.observer.modem_ptt(on)
+
+    def _release(self):
+        if self.active:
+            return
+        self.contact.release_if(lambda: not self.active, peer_closed=self.state.peer_closed)
+        self.state.peer_closed = None
+
+    def _publish(self):
+        host = self.attached
+        self._release()
+        while self.state.events:
+            event, *args = self.state.events.popleft()
+            if not host or not host.observer:
+                continue
+            callback = getattr(host.observer, "modem_"+event, None)
+            if callback:
+                callback(*args)
+            if event == "peer_idle":
+                host.on_idle()
+
+
+class Attachment:
+    widths = tuple(map(str, LADDERS))
+    default_compression = "OFF"
+    supports_frame_force = True
+
+    def __init__(self, runtime, authority, fence):
+        self.runtime = runtime
+        self.binding = {} if authority is None and fence is None else dict(authority=authority, fence=fence)
+        self.observer = None
+        self.notice = self.fault = lambda text: None
+        self.on_idle = lambda: None
+
+    def start(self, observer):
+        self.observer = observer
+
+    def stop(self):
+        with self.runtime._lock:
+            if self.runtime.attached is self:
+                self.set_listen(False)
+                self.abort()
+                self.runtime.attached = self.observer = None
+
+    @property
+    def state(self):
+        if self.runtime.attached is not self or self.runtime.failure:
+            raise ConnectionAbortedError(self.runtime.failure or "Mercury host detached")
+        return self.runtime.state
+
+    @property
+    def connected(self):
+        return self.state.state == "linked"
+
+    @property
+    def bandwidth(self):
+        return self.state.width
+
+    def set_listen(self, enabled):
+        with self.runtime._lock:
+            self.state.listening = enabled
+
+    def set_mycall(self, calls):
+        for call in calls:
+            encode_call(call)
+        self.state.calls = tuple(call.upper() for call in calls)
+
+    def set_bandwidth(self, width):
+        if str(width) not in self.widths:
+            raise ValueError("unsupported Mercury width")
+        self.state.width = int(width)
+
+    def set_session_mode(self, mode):
+        pass
+
+    def set_chat(self, enabled):
+        pass
+
+    def set_compression(self, mode):
+        pass
+
+    def request_heartbeat(self, reply):
+        if self.runtime.failure is None:
+            reply()
+
+    def _begin(self, action, *args):
+        owner = self.runtime
+        if not owner.ready.wait(15):
+            raise ConnectionAbortedError(owner.failure or "Mercury startup timed out")
+        with owner._lock:
+            if owner.active or not owner.contact.admit(**self.binding):
+                raise ValueError("another contact has the station")
+            try:
+                action(*args, owner.now)
+            except Exception:
+                owner._release()
+                raise
+
+    def connect(self, src, dst, vias=None):
+        if vias:
+            raise ValueError("Mercury has no digipeaters")
+        self._begin(self.state.dial, src, dst)
+
+    def send_cq(self, call, bandwidth=0, *, force=False):
+        self._begin(self.state.send_cq, call, bandwidth or self.bandwidth)
+
+    def defer_cq_rejection(self, reject):
+        return False
+
+    def send_beacon(self, text, *, force=False):
+        raise NotImplementedError("Mercury supports CQ")
+
+    @property
+    def unacknowledged(self):
+        return self.state.pending
+
+    @property
+    def room(self):
+        return 65536-self.unacknowledged
+
+    def transmit(self, data):
+        with self.runtime._lock:
+            if not self.connected or self.state.closing:
+                raise ValueError("Mercury is disconnected")
+            if len(data) > self.room:
+                raise BufferError("Mercury transmit buffer full")
+            self.state.tx.queue.extend(data)
+            self.state.events.append(("buffer", self.state.pending))
+            self.runtime._publish()
+
+    def reply(self, data):
+        with self.runtime._lock:
+            if self.connected:
+                self.transmit(data)
+
+    def clean_tx_buffer(self):
+        with self.runtime._lock:
+            if self.state.tx:
+                self.state.tx.queue.clear()
+                self.state.events.append(("buffer", self.state.pending))
+            self.state.events.append(("clean_tx_buffer", "OK"))
+            self.runtime._publish()
+
+    def disconnect(self):
+        with self.runtime._lock:
+            self.state.close()
+            self.runtime._publish()
+
+    def abort(self):
+        with self.runtime._lock:
+            self.state.finish()
+            self.runtime._publish()

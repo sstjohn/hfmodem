@@ -27,8 +27,8 @@ def frames():
 def monitor():
     m = object.__new__(S.SlotMonitor)
     m.samples, m.mycall, m.calls, m._cqs = S.FS, 'W9SSJ', [], {}
-    m.heard = lambda *args: None
-    return m, SimpleNamespace(slot=1, home=False, excess=[]), S._Evidence()
+    m.heard, m._evidence = lambda *args: None, {}
+    return m, SimpleNamespace(slot=1, home=False, excess=[], readers=[]), S._Evidence()
 
 
 def test_logged_split_ui_is_one_broadcast_without_a_passive_qso():
@@ -102,13 +102,20 @@ def test_audio_gap_ends_an_unfinished_ui_group():
     assert ch.ui_group is None
 
 
-def test_assembled_ui_on_home_channel_is_not_forwarded():
+def test_assembled_ui_on_home_channel_is_left_to_the_modem_that_receives_there():
     first, last = frames()
     m, ch, ev = monitor()
     ch.home = True
     assert m._frame(ch, ev, first) == []
     m.samples += S.UI.PERIOD[1]
-    assert m._frame(ch, ev, last) == []
+    found = [(kind, None, item) for kind, _, item in m._frame(ch, ev, last)]
+    assert [kind for kind, _, _ in found] == ['broadcast']
+    for receiving, shown in ((('vara',), 0), ((), 1)):
+        desk, watch = watched()
+        desk.session.receiving = lambda: receiving
+        watch.found = list(found)
+        desk.tick()
+        assert len(desk.kinds('broadcast_rx')) == shown
 
 
 def test_cq_and_frame_readers_do_not_duplicate_one_ui_message():

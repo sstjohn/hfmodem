@@ -140,6 +140,42 @@ def test_final_tail_connect_keys_first_owed_slot(
     assert f'SLOT {slot} IS GONE' not in trace
 
 
+def test_the_first_packet_does_not_wait_for_a_p4_word_scan(tmp_path, monkeypatch, capsys):
+    """VE3KPG 12-23 22:45 (9b34e869): connected in cycle 24, slot 25 lost by 34.1 ms."""
+    scanned = []
+    read, word = onair._SessionRx._p4_read, onair._p4_hold_word_read
+
+    def packets(tx):
+        return tx.p1_packets if tx.host.arq.state in onair.LINKED else None
+
+    def overrun(live, tx, reader):
+        scanned.append((reader, packets(tx)))
+        if packets(tx) == 0:
+            until = tx.boundary - live.key_notice + round(.0341 * FS)
+            live.spend(max(0, until - live.now))
+
+    def scan(rx, *a, **kw):
+        overrun(rx.host.peer.live, rx.host.peer, 'scan')
+        return read(rx, *a, **kw)
+
+    def hold(tx, host, live, *a):
+        retained = getattr(tx, 'p4_hold_audio', None)
+        got = word(tx, host, live, *a)
+        if getattr(tx, 'p4_hold_audio', None) is not retained:
+            overrun(live, tx, 'word')
+        return got
+
+    monkeypatch.setattr(onair._SessionRx, '_p4_read', scan)
+    monkeypatch.setattr(onair, '_p4_hold_word_read', hold)
+    txs, *_ = _session(tmp_path, monkeypatch, last_call=22, delay=1, excess_ms=34.1,
+                       p4_link=True)
+    first = next(t for t in txs if t[0].startswith('P1 pkt#'))
+    assert first[1] == 25
+    assert 'SLOT 25 IS GONE' not in capsys.readouterr().out
+    assert not [reader for reader, n in scanned if n == 0]
+    assert any(n for _, n in scanned if n), 'the P4 reads resume once packet 1 has keyed'
+
+
 @pytest.mark.parametrize('last_call,slot,excess_ms', [(22, 25, 23.8), (21, 24, 38.4)])
 def test_full_window_rolling_work_reproduces_the_recorded_slot_loss(
         tmp_path, monkeypatch, capsys, last_call, slot, excess_ms):

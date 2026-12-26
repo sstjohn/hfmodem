@@ -14,8 +14,8 @@ default; it does not authorize an unsolicited jump to SL3. An uninvited entry
 retains its configured entry level after acknowledgment. The explicit
 `--p3-traffic-sl` override remains available for experiments after entry.
 If CS4 itself answers entry, the command takes precedence over that override:
-the next packet is one level above the entry actually sent, bounded by the
-configured maximum. Entry completion cannot reset the commanded level. A
+the next packet, counter 3, goes at SL3, or the configured maximum if lower;
+behind CS5 it goes at SL5. Entry completion cannot reset the commanded level. A
 payload packet sent at that higher level receives the same MAXTry protection
 as a speed trial later in the transfer.
 
@@ -24,11 +24,10 @@ Subsequent CS4s are interpreted using the ordinary policy;
 
 Packet length is separate from speed level. Status bit 5 requests long packets
 when application bytes remain queued; CS6 grants a cycle-length change. The
-console enables long cycles with `--p3-mail` or explicit `--long-cycle`;
-with `--no-long-cycle`, bit 5 is clear
-and we do not grant incoming requests to enter long cycles. Received CS6 is
-still followed to preserve the peer's clock. This is not a speed-up solicitation
-flag, and changing it is not evidence that a peer will issue CS4.
+console enables long cycles in PACTOR-3 mail, its default call, and with
+`--long-cycle`; with `--no-long-cycle`, bit 5 is clear and we do not grant
+incoming requests to enter long cycles. Received CS6 is still followed to
+preserve the peer's clock. The bit does not ask for a speed-up.
 
 ## Trial and receive-error limits
 
@@ -57,7 +56,9 @@ not.
 
 MAXTry includes the original transmission: the default is one initial attempt
 and one retransmission. After CS4 acknowledges the preceding packet and requests
-a higher speed, the next packet is a trial.
+a higher speed, the next packet is a trial. It fills the field of its level when
+the queue can: of 91 recorded trials padded to the level below, 53 had the peer
+take the turn one packet later with nothing to send, and of 1449 full ones none.
 
 The receiver says CS4 once per acknowledgment. CS4 takes the place of one
 CS1/CS2 and moves its receiver to the next level, where it listens for the next
@@ -89,9 +90,9 @@ and returns one level on that CS1. Every recorded changeover packet carries
 counter 0, so the turn opens on counter 1; an opening on any other counter is
 unobserved.
 
-The packet behind a granted entry is a separate case: no gateway acknowledged it
-across 207 recorded entries. Of the 132 answered CS1, the gateway broke in on its
-own in 72 and otherwise kept asking for the packet.
+The packet behind a granted entry opens the same way. After CS4 or CS5 it is
+read at the level the command names; only CS2 acknowledges it, and CS1 asks for
+it again one level lower. Kept at SL1 or SL2 it was acknowledged 4 times in 73.
 
 Any other acknowledgment, CS6 included, establishes the level of the packet it
 answers. If the trial remains
@@ -118,7 +119,7 @@ a new error run. SL1 cannot request a lower P3 speed.
 
 The driver accounting above is our mapping of observations to the documented
 packet counters. The manual does not specify the peer detector or scheduling
-implementation. These settings do not claim equivalence of those internals.
+implementation.
 
 `--link-retries` remains the independent link timeout. P3 CRC failures use that
 budget. A timeout shorter than MAXDown
@@ -223,7 +224,8 @@ could duplicate bytes already accepted by the peer.
 
 Recovery trims a shortened field to a safe stream-escape boundary. The peer
 can then take the turn and FF/FQ mail close
-can finish before goodbye. This does not confirm the unresolved tail. Break-in
+can finish before goodbye. The turn does not confirm the unresolved tail; a mail
+reply to the whole message does, when nothing was cut from the field. Break-in
 and teardown preserve the same byte accounting. Software checks include
 `test_p3_tail_ff_1205.py` and `test_p3_cs6_recovery_1203.py`.
 

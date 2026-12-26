@@ -61,7 +61,7 @@ def test_the_preset_takes_the_networks_conventions():
     c = sam.ctl.cfg
     assert set(c.nets) == {"HFN", "HFL", "QRZ", "GPR", "RPT"}
     assert all(v == ("W9SSJ", 1) for v in c.nets.values())
-    assert c.activity_s == 360 and c.tune_s == 3 and c.sound_terminator == W.TWAS
+    assert c.activity_s == 360 and c.tune_s == 3 and c.sound_terminator == W.TIS
     assert abs(sam.ctl._scan_words() * 0.392 - 15.0) < 0.4        # a 15 s call
     assert c.sound_s == 0                                          # not a base station
 

@@ -12,7 +12,7 @@ from hfmodem.shrike import onair, p1rx, p2rx, pactor1, ptc, spec
 from hfmodem.shrike.arq import ISS, IRS, State
 from hfmodem.tests.evidence import OPERATOR_DATA, require_one_input
 from hfmodem.tests.shrike.test_p4_arm_replay_1112 import tape
-from hfmodem.tests.shrike.test_p4_p1_opening_1215 import RecordedInput, SCRATCH
+from hfmodem.tests.shrike.test_p4_p1_opening_1215 import RecordedInput
 
 FS = onair.FS
 CAPTURE = 'onair-20261217T041845210692Z-f24cdf7b-9c66-448d-af9c-d78e0def4bcb'
@@ -21,10 +21,7 @@ CAPTURE = 'onair-20261217T041845210692Z-f24cdf7b-9c66-448d-af9c-d78e0def4bcb'
 @cache
 def recording():
     root = OPERATOR_DATA / 'captures' / CAPTURE
-    folder = SCRATCH / 'flights-1217a'
-    if not root.exists():
-        root = folder / CAPTURE
-    log = require_one_input(folder, 'pactor-p4-bench-n5tw-40*/arm.log')
+    log = require_one_input(OPERATOR_DATA / 'arms', f'pactor-*{CAPTURE}*/arm.log')
     rows = [json.loads(line[9:]) for line in log.read_text().splitlines()
             if line.startswith('tx_event ')]
     return tape(root), tape(root, 'submitted-tx.json'), [
@@ -163,4 +160,10 @@ def test_n5tw_0418_grant_retains_the_existing_admission_checks(tmp_path, guard):
     before = list(tx.slots_used)
     assert onair._grid_answer(rx, window, origin, 0) is not None
     assert host.protocol is spec.Protocol.PACTOR1 and not host._grant_taken
-    assert tx.slots_used == before and not tx.p4_probe.requested
+    assert not tx.p4_probe.requested
+    if guard == 'terminal':
+        # The grant acknowledges the opening packet, so the goodbye is next.
+        assert tx.slots_used == before + [28]
+        assert host.arq.terminal_pending and host.arq._inflight.status & spec.STATUS_QRT
+    else:
+        assert tx.slots_used == before

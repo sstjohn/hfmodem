@@ -32,7 +32,9 @@ def test_recorded_counter_branch_keeps_its_keys_and_our_empty_queue_choice(scena
         # Rows 18-20/26/29: the caller's V27 1482.737 grants the
         # recorded counter; v13..v10 and the c0 normal retain their slots.
         assert twins.on_tape('caller', 1482.737).word == 'V27'
-        for onset in (1483.06, 1484.31, 1485.56, 1486.81, 1488.061):
+        # Our late bytes are announced behind v11, where N9VC had none.
+        late = scenario == 'n9vc-late-bytes'
+        for onset in (1483.06, 1484.31, 1485.56) + (() if late else (1486.81, 1488.061)):
             got, want = twins.slot(keys, onset), twins.on_tape(scenario, onset)
             assert got is not None
             assert (got.kind, got.value, got.header, got.status, got.payload) == (

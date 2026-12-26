@@ -11,9 +11,9 @@ here unchanged.
 
 **Command port.** ASCII lines, one command each, answered with one line:
 ``OK ...`` or ``ERR <reason>``. Between answers the modem also writes
-unsolicited lines — ``RX START``, ``RX END``, ``TX START``, ``TX END`` — so a
-client reads the port as a stream of lines and matches answers to the
-commands it sent, in order.
+unsolicited lines — ``RX START``, ``RX FADE``, ``RX RETURN``, ``RX END``,
+``TX START``, ``TX END`` — so a client reads the port as a stream of lines
+and matches answers to the commands it sent, in order.
 
 **Data port.** Bytes written are queued for transmission, and go out on
 ``SEND`` (or on their own after ``AUTOSEND`` milliseconds of quiet). Bytes
@@ -313,6 +313,12 @@ class BateleurHost(Observer):
                 conn.send_later(data)
             except OSError:
                 pass
+
+    def rx_faded(self) -> None:
+        self._event("RX FADE")
+
+    def rx_returned(self) -> None:
+        self._event("RX RETURN")
 
     def rx_ended(self, complete, snr_db, why) -> None:
         state = "EOM" if complete else "LOST"

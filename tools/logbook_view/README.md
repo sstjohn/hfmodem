@@ -138,14 +138,14 @@ age and expiry. A future live producer can supply the same events and batches.
 
 ## Source and direction
 
-The page names the exact recording and whether it is rig RX, monitor tap, or
-remote SDR. The local station is assumed to be the caller. For rig RX files
-identified by the transcript, successful host PTT events are mapped to the
-recording using nearby capture-sample counters. Caller/TX and called/RX lanes
-use those intervals; handshake roles can also establish direction. Participating-QSO events outside local TX intervals belong to the peer;
-observations outside the session remain separate channel observations. These are software
-PTT estimates, not measured RF edges; the guard is not an accuracy guarantee.
-Original TX descriptions (including explicit retries) are attached to the logged intervals, separately from
+The page names the exact recording and whether it is rig RX, monitor tap, or remote
+SDR. The local station is assumed to be the caller. For rig RX files identified by
+the transcript, successful host PTT events are mapped to the recording using nearby
+capture-sample counters. Caller/TX and called/RX lanes use those intervals;
+handshake roles can also establish direction. Participating-QSO events outside local
+TX intervals belong to the peer; observations outside the session remain separate
+channel observations. These are software PTT estimates. Original TX descriptions
+(including explicit retries) are attached to the logged intervals, separately from
 audio-decoded observations.
 
 Short receive windows between logged TX intervals are decoded independently of

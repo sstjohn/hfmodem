@@ -267,11 +267,10 @@ def _refusals(args) -> str | None:
                 "tune")
     if args.channel is None and args.dial is None:
         return (f"NOT KEYING: --radio {args.radio} with no --channel or --dial "
-                f"-- the dial would be whatever the rig was last left on, and "
-                f"nothing here would know")
+                f"-- the dial would be whatever the rig was last left on")
     if not (args.serial or args.rigctld):
-        return ("NOT KEYING: --transmit needs --rigctld or --serial. A dial "
-                "nothing can read back is not a verified dial")
+        return ("NOT KEYING: --transmit needs --rigctld or --serial, to "
+                "read the dial back")
     if args.listen > MAX_LISTEN_S:
         return (f"NOT KEYING: --listen {args.listen:g} s does not fit the launch "
                 f"admission's {ADMISSION_TIMEOUT:g} s window for the device opens; "
@@ -331,7 +330,8 @@ def _keyed(args, burst: Burst, dial: int, rules: regulatory.Profile, admission, 
     rx_device = find_device(args.audio_in, "in", required=True)
 
     rig = radio.Rig(args.radio, args.ptt_device, profile=rules, control=CONTROL,
-                    serial=args.serial, rigctld=args.rigctld, descriptor=admission.claim)
+                    serial=args.serial, rigctld=args.rigctld, descriptor=admission.claim,
+                    max_key_s=args.max_key, longest_s=burst.seconds)
     try:
         model = rig.identify()
         # One transceiver, several programs, and no station-wide notion of who
@@ -349,8 +349,7 @@ def _keyed(args, burst: Burst, dial: int, rules: regulatory.Profile, admission, 
         print(exc)
         return 2
     print(f"rig: {args.radio}, hamlib reports {model!r}"
-          + (" (the daemon owns the radio, so this verifies nothing -- the dial "
-             "readback decides)" if model == "?" else ""))
+          + (" (the daemon owns the radio; the dial readback decides)" if model == "?" else ""))
 
     if got is None or abs(got - dial) > band.QSY_TOLERANCE_HZ:
         print(f"QSY FAILED: asked {dial} Hz, rig reports "
@@ -478,19 +477,16 @@ def build_parser() -> argparse.ArgumentParser:
                     help="why this station is unchecked, e.g. \"dummy load, no "
                          "antenna connected\" (--regulatory unregulated)")
     rl.add_argument("--power", type=float, metavar="WATTS",
-                    help="transmitter PEP. Optional except on a band that "
-                         "carries its own limit, where the gate refuses an "
-                         "emission that does not state its power rather than "
-                         "let an unknown amount into a capped band")
+                    help="transmitter PEP. Required on a band that carries "
+                         "its own power limit")
 
     tx = ap.add_argument_group("transmitting")
     tx.add_argument("--transmit", action="store_true",
                     help="ARM the rig (licensed operator on frequency). Without "
                          "it this renders and describes and keys nothing")
     tx.add_argument("--force", action="store_true",
-                    help="transmit over an occupied channel. Your own ears "
-                         "outrank the detector; a deaf receiver is not "
-                         "overridable")
+                    help="transmit over an occupied channel. It does not "
+                         "override a deaf receiver")
     tx.add_argument("--listen", type=float, default=LISTEN_S, metavar="SECONDS",
                     help=f"channel sense window (default {LISTEN_S:g})")
     tx.add_argument("--gain", type=float, default=None,

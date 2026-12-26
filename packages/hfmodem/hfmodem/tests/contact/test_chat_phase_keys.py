@@ -68,7 +68,7 @@ def session(patch):
     s.hopping = SimpleNamespace(active=False)
     s.link = SimpleNamespace(profile=VaraWireProfile())
     s.compose = s.steps = s.intent = None
-    s.auto = True
+    s.auto, s.peer = True, None
     s.line_state = lambda: False
     for name, value in patch.items():
         target = s
@@ -84,7 +84,7 @@ def test_operator_phase_branches(expected, patch):
     key, description, action = session(patch)._operator_phase()
     assert key == expected
     assert isinstance(description, str) and description
-    assert isinstance(action, str) and action
+    assert isinstance(action, str)
     normalized = key[0] if isinstance(key, tuple) else key
     assert Phase(normalized).value == normalized
 

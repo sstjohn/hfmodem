@@ -19,12 +19,12 @@ from hfmodem.tests.station.test_listener import listener as listener
 SAMPLES = {'MINUTES': '15', 'BANDS': '80 40', 'BAND': '40', 'SLOT': '3', 'KHZ': '14105', 'HZ': '14112000',
            'GAME': '1', 'COLOUR': 'white', 'MOVE': 'e4', 'WHITE': 'W1AW', 'BLACK': 'N0CALL', 'CALL': 'N0CALL',
            'TO_EMAIL': 'a@example.net', 'REPLY_EMAIL': 'b@example.net', 'N': '1', 'TAG': 'SNR', 'VALUE': '4', 'LETTERS': 'VB',
-           'COMMAND': 'beacon', 'MODE': 'vara', 'MODES': 'vara', 'ID': 'pchat20', 'SECONDS': '60'}
+           'TEXT': 'hello', 'SQUARE': 'B4', 'SPEED': 'fast', 'NUMBER': '12345', 'DIGI,DIGI': 'N0CALL-1', 'COMMAND': 'beacon', 'MODE': 'vara', 'MODES': 'vara', 'ID': 'pchat20', 'SECONDS': '60'}
 
 
 def taken(*functions):
     """The /words these functions compare a line against."""
-    return {word for f in functions for word in re.findall(r"'(/[a-z]+)'", inspect.getsource(f))}
+    return {word for f in functions for word in re.findall(r"'(/[a-z0-9]+)'", inspect.getsource(f))}
 
 
 def spelled(form):
@@ -96,6 +96,12 @@ def test_a_wrong_form_of_the_shared_session_is_refused(trip, form):
 def refused(roam, form):
     roam.runtimes = SimpleNamespace(restart=lambda mode: None, stop=lambda mode: None)
     passed_on = []
+    if form.startswith('/js8'):
+        js8 = SimpleNamespace(native=SimpleNamespace(
+            command=lambda line: None, speeds=lambda: ('slow', 'normal', 'fast'),
+            station=SimpleNamespace(inbox=SimpleNamespace(messages=()))))
+        roam.stacks['js8'] = SimpleNamespace(session=SimpleNamespace(
+            client=SimpleNamespace(bridge=js8, connected=False), owed=False, stoppable=False, beacon_pending=False))
     for stack in roam.stacks.values():
         stack.session.command = lambda line: passed_on.append(line) or True
     before = len(roam.listener.warnings)

@@ -78,7 +78,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
-from . import posix, serialline, windeadman
+from . import posix, quiet, serialline, windeadman
 
 fcntl = posix.module("fcntl")
 termios = posix.module("termios")
@@ -91,6 +91,13 @@ _RTS, _DTR = (termios.TIOCM_RTS, termios.TIOCM_DTR) if os.name == "posix" else (
 #: read RTS high straight after a clear, and the FT-891 reported TX0 some 10-20 ms
 #: after the unkey.
 _READBACK_SETTLE_S = 0.2
+
+#: How long after its longest key a transmitter still up ends a Windows process.
+#: The watchdog above it needs this long to unkey and read the line back.
+KEY_BACKSTOP_S = 5.0
+
+#: The longest key of a line keyer whose owner names none.
+LINE_KEY_S = 55.0
 
 
 def _settled_outputs(ser, mask: int, want: bool) -> int | None:
@@ -109,6 +116,10 @@ def _settled_outputs(ser, mask: int, want: bool) -> int | None:
         if late or time.monotonic() >= deadline:
             return seen
         time.sleep(0.002)
+
+
+#: Keying devices that are no serial port: the CAT connection, and the radio's own VOX.
+CAT_DEVICE, VOX_DEVICE = "cat", "vox"
 
 
 class PttError(Exception):
@@ -199,6 +210,8 @@ def arming_refusal(ptt_device: str | None) -> str | None:
     if not ptt_device:
         return ("--arm requires --ptt-device: without the keying line, nothing "
                 "can unkey a transmitter once rigctld stops answering")
+    if ptt_device in (CAT_DEVICE, VOX_DEVICE):
+        return None
     try:
         require_char_device(ptt_device)
     except PttError as exc:
@@ -219,10 +232,12 @@ class RtsPtt:
     so a wrong port dies naming itself instead of as a failed ioctl.
     """
 
-    def __init__(self, port: str, *, line: str = "rts") -> None:
+    def __init__(self, port: str, *, line: str = "rts", max_key_s: float | None = None) -> None:
         if line not in ("rts", "dtr"):
             raise ValueError(f"line must be rts or dtr, got {line!r}")
         self.port = port
+        #: The longest key its owner allows; None where the owner arms the Windows deadman itself.
+        self.max_key_s = max_key_s
         self._line = line
         self._serial = None
         self._deadman_token = None
@@ -235,6 +250,7 @@ class RtsPtt:
 
     def open(self) -> None:
         """Open with both lines down; POSIX also sets hangup-on-last-close."""
+        quiet.check(PttError)
         if os.name == "nt":
             self._open_windows()
             return
@@ -264,6 +280,7 @@ class RtsPtt:
         self._fd = fd
 
     def _open_windows(self, *, cleanup: bool = False) -> None:
+        quiet.check(PttError)
         if self._serial is not None:
             return
         require_char_device(self.port)
@@ -393,16 +410,23 @@ class RtsPtt:
     # -- the line ----------------------------------------------------------
 
     def assert_(self, on: bool) -> None:
+        if on:
+            quiet.check(PttError)
         if os.name == "nt":
             if self._serial is None:
                 raise PttError(f"{self.port} is not open")
             import serial
             try:
                 if on:
-                    posix.require_native_deadman(armed=True)
+                    posix.require_native_deadman()
                     if self._key_lease is None:
                         watchdog = posix._windows_deadman
-                        self._key_lease = (watchdog, watchdog.borrow(60, armed=True))
+                        if self.max_key_s is None and watchdog.armed:
+                            token = watchdog.borrow(0, armed=True)
+                        else:
+                            token = watchdog.borrow_key((self.max_key_s or LINE_KEY_S) + KEY_BACKSTOP_S)
+                        self._key_lease = (watchdog, token)
+                    posix.require_native_deadman(armed=True)
                     try:
                         posix.submit_native_key(serialline.drive, self._serial, self._line, True,
                                                 undo=self._lower_refused)
@@ -465,6 +489,7 @@ class RtsPtt:
 
     @staticmethod
     def _set(fd: int, bits: int) -> None:
+        quiet.check(PttError)
         try:
             fcntl.ioctl(fd, termios.TIOCMBIS, struct.pack("I", bits))
         except OSError as exc:
@@ -546,9 +571,9 @@ class LineTransport:
     paced = False
     reads_back = True
 
-    def __init__(self, device: str, *, line: str = "rts") -> None:
+    def __init__(self, device: str, *, line: str = "rts", max_key_s: float | None = None) -> None:
         self.device = device
-        self._ptt = RtsPtt(device, line=line)
+        self._ptt = RtsPtt(device, line=line, max_key_s=max_key_s)
 
     def arm(self) -> None:
         self._ptt.open()
@@ -583,6 +608,9 @@ def alarm_unconfirmed_unkey(alarm: Callable[[str], None], detail: str) -> None:
 
 
 class Keyer:
+    #: Whether `key` returns with the radio's switching time already given.
+    settled = False
+
     def __init__(self, transport, log: Callable[[str], None],
                  alarm: Callable[[str], None] | None = None, *,
                  abort: Callable[[], bool] | None = None,
@@ -697,10 +725,10 @@ class Keyer:
 class LineKeyer(Keyer):
     def __init__(self, device: str, log: Callable[[str], None],
                  alarm: Callable[[str], None] | None = None, *,
-                 line: str = "rts",
+                 line: str = "rts", max_key_s: float | None = None,
                  abort: Callable[[], bool] | None = None,
                  on_retire: Callable[[], None] | None = None) -> None:
-        super().__init__(LineTransport(device, line=line), log, alarm,
+        super().__init__(LineTransport(device, line=line, max_key_s=max_key_s or LINE_KEY_S), log, alarm,
                          abort=abort, on_retire=on_retire)
         self.device = device
 
@@ -728,8 +756,7 @@ def derive_ptt_port(cat_port: str) -> str:
         return f"{m['head']}{int(m['iface']) + 1}"
     raise ValueError(
         f"cannot derive a PTT port from {cat_port!r} — name the keying port "
-        "explicitly. Guessing which line keys a transmitter is not a default, "
-        "and a wrong guess can key a different radio.")
+        "explicitly. A wrong guess can key a different radio.")
 
 
 def drop_rts(device: str | None, log: Callable[[str], None]) -> bool:
@@ -787,7 +814,7 @@ def drop_unheld_line(device: str | None, log: Callable[[str], None]) -> bool:
     or handed back) may still be asked to make sure. No device named means no line
     this process could have raised, so there is nothing to take down.
     """
-    return drop_rts(device, log) if device else True
+    return drop_rts(device, log) if device not in (None, "", CAT_DEVICE, VOX_DEVICE) else True
 
 
 if os.environ.get("HFMODEM_COEXIST_HARNESS") == "1" and os.environ.get("HFMODEM_COEXIST_INSTRUMENT") == "1":

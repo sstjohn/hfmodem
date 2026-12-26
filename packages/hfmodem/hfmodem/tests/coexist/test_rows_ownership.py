@@ -132,7 +132,7 @@ def shell_setup(harness, *, rig='ft891'):
             from hfmodem.core.hamlib import rigctld_port
             print({rig!r} + '\\n1\\n38400\\nUSB\\nCoexist fake audio\\n'
                   + os.environ['CAT_PORT'] + '\\n' + os.environ['PTT_PORT']
-                  + '\\nCoexist fake audio')
+                  + '\\nCoexist fake audio\\n')
             print(rigctld_port())
         else:
             os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
@@ -359,9 +359,10 @@ claim.mutex_release(mutex)
 '''))
     event = harness.reached('assessment-blocked', quiescent=True)
     child = launch(harness, CONSOLE + f'''
+from types import SimpleNamespace
 from consolelib import {mode} as assessor
 try:
-    assessor.assess(None, dict(call='K1XYZ', dial_hz=7100000, bw_hz=500), 1)
+    assessor.assess(SimpleNamespace(name={mode!r}), dict(call='K1XYZ', dial_hz=7100000, bw_hz=500), 1)
 except claim.ClaimBusy as exc:
     assert {'station' if blocker == 'station' else 'cleanup in progress'!r} in str(exc), str(exc)
 else:
@@ -483,6 +484,10 @@ claim.close(9)
     source = ('import subprocess, sys\nfrom pathlib import Path\n'
               'os.environ["ROW_SHELL_PID"] = str(os.getpid())\n' + source)
     source = source.replace('console_claim.release = lambda *a, **kw: None', '''
+from consolelib import rfgain
+selection.RIG_NAME = 'coexist-fake'
+selection.CAT_PORT = str(root / 'absent-cat')
+assert rfgain.path(selection).parent == root / 'operator-data' / 'rf-gain'
 release = console_claim.release
 def releasing(*args, **kwargs):
     result = release(*args, **kwargs)
@@ -1250,8 +1255,8 @@ def test_rig_cli_claim_covers_teardown(harness, failed):
                       rig=replace(cfg.rig, ptt=config.Ptt(port=os.environ['PTT_PORT'])))
         cli._config = lambda path: cfg
         class Line:
-            def __init__(self, port):
-                assert port == os.environ['PTT_PORT']
+            def __init__(self, port, line):
+                assert (port, line) == (os.environ['PTT_PORT'], 'rts')
             def open(self):
                 self.stream = sounddevice.RawInputStream()
             def release(self):

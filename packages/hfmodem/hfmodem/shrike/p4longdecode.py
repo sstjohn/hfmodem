@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Exact MAP LONG search over a frozen domain of serialized LLRs."""
 from dataclasses import dataclass, field, replace
-from functools import lru_cache
+from functools import cached_property, lru_cache
 import logging
 from math import exp, log
 from numbers import Integral, Real
@@ -17,6 +17,8 @@ TIE = 1e-9
 
 
 def _integer(value, low, high, name):
+    if type(value) is int and low <= value and (high is None or value <= high):
+        return value
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Integral) or value < low or (high is not None and value > high):
         raise ValueError(f'{name} outside supported integer range')
     return int(value)
@@ -49,15 +51,15 @@ class LongGeometry:
     def c2_slice(self):
         return slice(self.c2_phase, None, self.c2_period)
 
-    @property
+    @cached_property
     def parity(self):
         return len(range(self.c1_phase, self.systematic, self.c1_period))
 
-    @property
+    @cached_property
     def serialized_size(self):
         return self.systematic + self.parity + len(range(self.c2_phase, self.systematic, self.c2_period))
 
-    @property
+    @cached_property
     def regions(self):
         return (('systematic', 0, self.systematic),
                 ('retained-c1', self.systematic, self.systematic + self.parity),
@@ -99,11 +101,11 @@ def codeword(frame, g):
     wire = p4frame.encode_field(frame.data, frame.status)
     prefix = np.r_[np.unpackbits(np.frombuffer(wire, np.uint8), bitorder='little'),
                    np.zeros(g.padding, np.uint8)]
-    state = p4coding.rsc_encode(prefix, initial_state=(0, 0, 0)).final_state
+    _, state = p4coding.rsc_parity(prefix)
     bits = np.r_[prefix, p4coding.rsc_terminate(state).systematic].astype(np.uint8)
-    c1 = p4coding.rsc_encode(bits, initial_state=(0, 0, 0)).parity
-    c2 = p4coding.rsc_encode(bits[g.order], initial_state=(0, 0, 0)).parity
-    return np.r_[bits, np.asarray(c1)[g.c1_slice], np.asarray(c2)[g.c2_slice]]
+    c1, _ = p4coding.rsc_parity(bits)
+    c2, _ = p4coding.rsc_parity(bits[g.order])
+    return np.r_[bits, c1[g.c1_slice], c2[g.c2_slice]]
 
 
 @dataclass(frozen=True)
@@ -116,11 +118,13 @@ class LongMember:
     label: str = ''
 
     def __post_init__(self):
-        if not isinstance(self.geometry, LongGeometry) or self.geometry != geometry(self.geometry.speedlevel):
+        g = self.geometry
+        if not isinstance(g, LongGeometry) or (g is not (known := geometry(g.speedlevel)) and g != known):
             raise ValueError('expected canonical LONG geometry')
         _integer(self.quarter_turn, 0, 3, 'quarter_turn')
-        if (isinstance(self.polarity, (bool, np.bool_)) or self.polarity not in (1, -1)
-                or not isinstance(self.polarity, Integral)
+        if ((type(self.polarity) is not int and (isinstance(self.polarity, (bool, np.bool_))
+                                                 or not isinstance(self.polarity, Integral)))
+                or self.polarity not in (1, -1)
                 or not isinstance(self.weighting, str) or not isinstance(self.label, str)):
             raise ValueError('expected immutable LONG provenance with polarity +1 or -1')
         a = np.asarray(self.fields)
@@ -183,10 +187,10 @@ def _check(bits, member, member_index, tier, found):
     agreements, index = (), None
     flush = False
     if frame is not None:
-        first = p4coding.rsc_encode(bits, initial_state=(0, 0, 0))
-        flush = first.final_state == (0, 0, 0)
-        second = p4coding.rsc_encode(bits[g.order], initial_state=(0, 0, 0))
-        coded = np.concatenate((bits, np.asarray(first.parity)[g.c1_slice], np.asarray(second.parity)[g.c2_slice]))
+        first, state = p4coding.rsc_parity(bits)
+        flush = state == (0, 0, 0)
+        second, _ = p4coding.rsc_parity(bits[g.order])
+        coded = np.concatenate((bits, first[g.c1_slice], second[g.c2_slice]))
         rows = []
         for name, lo, hi in g.regions:
             observed, expected = member.fields[lo:hi], coded[lo:hi]

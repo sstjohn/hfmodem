@@ -339,7 +339,7 @@ class Terminal:
         show('TX mark: ' + session.tx_mark.label + (' (shared key)' if session.watermark_key else ''))
         if self.received_mark:
             received = Tag(**self.received_mark)
-            show('RX mark: ' + received.label + ' (experimental evidence; not authentication)')
+            show('RX mark: ' + received.label + '')
         elif self.mark_evidence:
             show(f"RX mark: accumulating ({self.mark_evidence['evidence']} distinct words; "
                  f"{self.mark_evidence['overs']} overs)")

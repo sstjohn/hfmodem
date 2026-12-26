@@ -42,6 +42,18 @@ def unsettled(monkeypatch):
     monkeypatch.setattr(rig, "_settled", None)
 
 
+if os.name == "nt":
+    @pytest.fixture(autouse=True)
+    def no_key_outlives_its_test():
+        """An OFF that a test leaves unconfirmed keeps its deadline, which would end the worker."""
+        from hfmodem.core import posix
+        watchdog = posix._windows_deadman
+        yield
+        watchdog._leases = ()
+        watchdog._borrowed_deadline = watchdog._pending_cancel = 0
+        watchdog.cancel()
+
+
 # Tools resolve HFMODEM_DATA_DIR once, on import. One a test imports first under
 # a data directory of its own leaves with that test, or the next reader of it
 # finds the gone directory inside. A package that stays drops its attribute for
@@ -127,27 +139,12 @@ def _in_history(commit: str) -> bool:
     return subprocess.run(argv, cwd=TREE, capture_output=True).returncode == 0
 
 
-#: Pins in files that stay as written whose expectation the receiver design
-#: overrules; each fails, strictly, for the stated reason.
-_OVERRULED = {
-    "kestrel/test_vara_levels_arq.py::test_an_over_our_nak_draws_again_repacked_reaches_the_host_once"
-    "[resend2- has 1400 daily minutes remaini daily minutes]":
-        "DESIGN §5/§6: the resend b' daily mi' and its short terminal b'nutes' both "
-        "match inside the replayed bytes and are dropped, and the final answer ends "
-        "the replay check, so the host gets b' has 1400 daily minutes remaini' "
-        "without the expected second b' daily minutes'",
-}
-
-
 def pytest_collection_modifyitems(config, items):
     audio = os.environ.get("HFMODEM_AUDIO")
     rig = os.environ.get("HFMODEM_RIG")
     wanted = {f for item in items for f in getattr(item, "fixturenames", ()) if f in _ARCHIVED}
     absent = {f for f in wanted if not _in_history(_ARCHIVED[f])}
     for item in items:
-        for node, reason in _OVERRULED.items():
-            if item.nodeid.endswith("/" + node):
-                item.add_marker(pytest.mark.xfail(reason=reason, strict=True))
         for name in absent.intersection(getattr(item, "fixturenames", ())):
             item.add_marker(pytest.mark.skip(
                 reason=f"needs git history holding {_ARCHIVED[name]} (source checkout only)"))

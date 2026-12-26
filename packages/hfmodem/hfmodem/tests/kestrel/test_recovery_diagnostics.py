@@ -36,17 +36,17 @@ def test_reply_log_names_the_actual_native_match_and_pending_context(last_full, 
     msg = next(m for m in io.msgs if ' — acknowledged ' in m)
     assert f'{kind.name} ({kind.seed_off}/{kind.preadv})' in msg
     assert 'over #1, record 3, 89 pending bytes' in msg
-    assert 'intermediate queries 1/3' in msg and 'NAK retries 0/' in msg
+    assert 'intermediate queries 1/18' in msg and 'NAK retries 0/18' in msg
 
 
 def test_query_exhaustion_reports_unconfirmed_bytes_and_budgets():
     hs, io, _ = pending(n=94)
-    for _ in range(VA._FINAL_QUERY_MAX):
+    for _ in range(VA._QUERY_MAX):
         hs._intermediate_query_at -= 5
         hs._retry_data_over()
     msg = next(m for m in io.msgs if 'DATA recovery budget exhausted' in m)
     assert '89 pending bytes, 5 queued bytes' in msg
-    assert 'intermediate queries 3/3' in msg
+    assert 'intermediate queries 18/18' in msg
     assert hs._tx_pending is not None and hs.state == VA.VaraState.CONNECTED
     count, old = len(io.sent), hs._tx_pending
     hs._retry_data_over()
@@ -66,4 +66,4 @@ def test_refused_repacketization_reports_the_original_retained_record():
     hs._took_responder_nak()
     msg = next(m for m in io.msgs if 'NAK retry was not transmitted' in m)
     assert 'record 3, 89 pending bytes, 5 queued bytes' in msg
-    assert 'NAK retries 0/' in msg and hs._tx_pending == old
+    assert 'NAK retries 0/18' in msg and hs._tx_pending == old

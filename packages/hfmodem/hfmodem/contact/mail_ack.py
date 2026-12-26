@@ -33,14 +33,14 @@ class MailAckOwner:
         from .chat_services import warn
         if operator:
             if self.busy:
-                warn(self.session, 'a VMail acknowledgement owns this link; late confirmations may be ambiguous')
+                warn(self.session, 'an earlier VMail is not acknowledged yet; a late answer could be for either')
             if self.session.client._messages.pending:
-                warn(self.session, 'VMail normally waits for the incomplete incoming application frame')
+                warn(self.session, 'a message is still coming in')
             return
         if self.busy:
-            raise HostError('Another VMail acknowledgement owns this link; resolve it or reconnect')
+            raise HostError('an earlier VMail is not acknowledged yet; reconnect to send another')
         if self.session.client._messages.pending:
-            raise HostError('VMail waits for the incomplete incoming application frame')
+            raise HostError('a message is still coming in')
 
     def reserve(self, kind, attempt, callback, *, timeout=600, operator=False):
         self.linked()
@@ -85,8 +85,7 @@ class MailAckOwner:
         if self.ambiguous:
             # These tags carry no transaction ID to distinguish the operator's sends.
             self.last_sequence = sequence
-            self.session.say('Mail confirmation received; attribution is ambiguous after another operator send; '
-                             'outcome remains unknown')
+            self.session.say('an answer came, for one of the two messages sent')
             return True
         if self.kind == 'email' and set(tags) & {'EJ', 'SMF', 'SMFP'}:
             tags = [tag for tag in tags if tag in ('EJ', 'SMF', 'SMFP')]

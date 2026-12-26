@@ -32,10 +32,10 @@ from . import protocol as P
 from ...core.rigs import RIGS
 from .modem_core import LoopbackModem
 from .server import HostServer
-from ...core import band, config, cwid, identification, levels, posix, rates
+from ...core import band, config, console, cwid, goodbye, identification, levels, posix, rates
 from ...core.ptt import arming_refusal
 from ...core.paths import installed_data
-from ...winlink import CLIENT_SID
+from ...winlink import CLIENT_SID, MAIL_LIMIT_HELP, MAIL_LIMIT_S, mail_seconds
 
 log = logging.getLogger(__name__)
 
@@ -43,10 +43,11 @@ log = logging.getLogger(__name__)
 #: the offer is settled, which looks like a stall to someone watching.
 BURST_SELECTION = {
     "BURST-SELECTION PROBING": "Waiting to learn whether the gateway has Burst, the faster "
-                               "ARDOP mode. This can take about 20 seconds.",
+                               "ARDOP mode. The first two offers take about 20 seconds.",
     "BURST-SELECTION NOT ANSWERED": "Continuing with standard ARDOP.",
     "BURST-SELECTION BURST": "The gateway has Burst; mail will use it.",
 }
+KNOWN_BURST = "This gateway has used Burst with us before; offering it now."
 
 
 def record_dir() -> Path:
@@ -111,6 +112,10 @@ def parser() -> argparse.ArgumentParser:
     mg.add_argument("--call", metavar="CALLSIGN",
                     help="connect to this gateway and run the attached mail "
                          "exchange instead of serving the host ports")
+    mg.add_argument("--burst-only", action="store_true",
+                    help="exchange mail only over Burst. Close the link if Burst is unavailable.")
+    mg.add_argument("--try-burst-more", action="store_true",
+                    help="offer Burst up to five times on this call")
     mg.add_argument("--transmit", action="store_true",
                     help="ARM the rig for a --call mail run (licensed op only); "
                          "without it a --radio mail run refuses to start. The "
@@ -148,20 +153,28 @@ def parser() -> argparse.ArgumentParser:
                          f"else {CLIENT_SID}")
     mg.add_argument("--mail-out", default="logs/mail",
                     help="where received messages are written")
-    mg.add_argument("--mail-timeout", type=float, default=900.0,
-                    help="seconds for the whole exchange, connect included "
-                         "(default 900)")
+    mg.add_argument("--mail-timeout", type=mail_seconds, default=MAIL_LIMIT_S,
+                    help=MAIL_LIMIT_HELP)
 
     ap.add_argument("--quiet", action="store_true")
     return ap
 
 
+@console.off_thread
 def main() -> int:
     if os.name == 'nt':
         from ...core.winconsole import utf8_console
         utf8_console()
     ap = parser()
     args = ap.parse_args()
+    if args.try_burst_more and not (args.call and args.burst and args.bandwidth >= 500
+                               and (args.radio or args.modem == "besra")):
+        print("--try-burst-more needs --call, Burst enabled, 500 Hz or wider and --radio or --modem besra",
+              file=sys.stderr)
+        return 2
+    if args.burst_only and not (args.call and args.burst and args.bandwidth >= 500
+                                and (args.radio or args.modem == "besra")):
+        ap.error("--burst-only needs --call, Burst enabled, 500 Hz or wider and --radio or --modem besra")
     if args.bandwidth == 2400 and not (args.burst and (args.radio or args.modem == "besra")):
         ap.error("--bandwidth 2400 requires a besra modem with Burst on")
     from hfmodem.core.recording import resolve_recording
@@ -220,6 +233,15 @@ def main() -> int:
     if args.radio and (args.serial or args.rigctld) and not args.line_ptt:
         ap.error("--radio requires --line-ptt: hamlib may tune but may not key")
 
+    if not args.call:
+        return _serve(args)
+    # A Burst transmission can last 23 s, and the link closes behind it.
+    seconds = goodbye.LONGEST_S if args.burst else goodbye.SECONDS
+    with goodbye.flight(seconds, goodbye.CLEANUP_S + cwid.duration(identity.cw_call)) as args.leaving:
+        return _serve(args, identity)
+
+
+def _serve(args, identity=None) -> int:
     link = None
     if args.radio:
         from ...core.claim import ClaimError, received
@@ -253,7 +275,8 @@ def main() -> int:
                       "nothing keyed", flush=True)
             code = _run_mail(args, modem)
             identified = True
-            if id_owed:
+            named = getattr(modem, 'ended_calling', False) and not identity.separate
+            if id_owed and link.key_attempted and not named:
                 _identify(link, identity.cw_call, args.bandwidth)
             return code
         server = HostServer(
@@ -282,7 +305,7 @@ def main() -> int:
                 raise unwinding
             raise
         finally:
-            if not identified and id_owed:
+            if not identified and id_owed and link.key_attempted:
                 cwid.unsent(identity.cw_call, "the attempt ended before its closing ID"
                             if unwinding is None else repr(unwinding))
 
@@ -306,7 +329,7 @@ def _identify(link, mycall: str, bandwidth: int) -> None:
             raise RuntimeError("the transmitter refused identification")
 
 
-def _mail_observer():
+def _mail_observer(*, burst_only=False, known=False):
     """The live link's observer for a mail run: `station.mail.ArdopMail`'s
     routing — only ARQ payload feeds the session — with the link edges said out
     loud and remembered, because an unattended mail run is diagnosed from its
@@ -317,27 +340,41 @@ def _mail_observer():
     class _MailSession(ArdopMail):
         def __init__(self, client):
             super().__init__(client)
-            self.down = threading.Event()
             self.no_link = threading.Event()
+            self.no_burst = threading.Event()
 
         def modem_newstate(self, state: str) -> None:
             print(f"  [{state}]", flush=True)
 
         def modem_connected(self, remote: str, bw: int) -> None:
             print(f"  CONNECTED {remote} @ {bw} Hz", flush=True)
-            super().modem_connected(remote, bw)
+            if not burst_only:
+                super().modem_connected(remote, bw)
 
         def modem_disconnected(self) -> None:
-            self.down.set()
             print("  link down", flush=True)
 
         def modem_status(self, text: str) -> None:
             # The session's own connect verdict, relayed verbatim on the host
             # protocol; "FAILED!" is how it says the retry budget is spent.
             print(f"  {text}", flush=True)
+            if burst_only:
+                if text == "BURST-SELECTION NOT ANSWERED":
+                    return
+                if text == "BURST-SELECTION REQUIRED":
+                    print("  Burst unavailable. Closing the link without exchanging mail.", flush=True)
+                    self.no_burst.set()
+                if text.startswith("BURST-STREAM CONNECTED "):
+                    self.client.link_up()
+            if text.startswith(("BURST-SELECTION RETRY ", "BURST-SELECTION RETRY-UNLISTED ")):
+                _, retry, peer, attempt, total = text.split()
+                message = (f"{peer} has Burst; asking again" if retry == "RETRY"
+                           else f"Asking {peer} for Burst again")
+                print(f"  {message} ({attempt} of {total})", flush=True)
             for selection, meaning in BURST_SELECTION.items():
                 if text.startswith(selection):
-                    print(f"  {meaning}", flush=True)
+                    offered = known and selection == "BURST-SELECTION PROBING"
+                    print(f"  {KNOWN_BURST if offered else meaning}", flush=True)
             if "FAILED" in text:
                 self.no_link.set()
 
@@ -350,15 +387,15 @@ def _mail_observer():
 def _run_mail(args, modem) -> int:
     """One Winlink B2F exchange over the live ARQ link, then exit.
 
-    The modem's observer is the mail client's transport: `modem_connected` is
-    `link_up`, delivered ARQ payload feeds the session in arrival order, and
+    The observer starts mail on connection, or on Burst agreement when required.
+    Delivered ARQ payload feeds the session in arrival order, and
     everything the session answers goes out through `modem.transmit`, chunked
     and acknowledged by the link's own law. ARDOP's turn law needs no help from
     here — an IRS with data queued BREAKs — so this loop only watches the clock
     and tears the link down when the exchange is over.
     """
-    from ...winlink import (B2FSession, MailClient, load_outbound, summarize,
-                            write_inbox)
+    from ...winlink import (B2FSession, MailClient, MailLimit, MailMeter, MailScreen, load_outbound, say_written,
+                            summarize, write_inbox)
 
     from hfmodem.winlink.receive import session_options
     outbox = [load_outbound(p, args.mycall, to=args.mail_to,
@@ -369,24 +406,34 @@ def _run_mail(args, modem) -> int:
                          client_sid=config.client_sid(args.mail_sid),
                          **session_options(args))
     client = MailClient(session, modem.transmit, modem.purge_buffer)
-    obs = _mail_observer()(client)
+    screen = MailScreen(client, lambda: modem.confirmed, lambda: modem.in_flight).start()
+    burst_only = getattr(args, 'burst_only', False)
+    known = getattr(modem, 'burst_known', None)
+    obs = _mail_observer(burst_only=burst_only, known=known is not None and args.call in known)(client)
     modem.set_mycall(args.mycall.upper())
     modem.start(obs)
-    deadline = time.monotonic() + args.mail_timeout
+    limit = MailLimit(MailMeter(client, lambda: getattr(modem, "confirmed", 0)),
+                      args.mail_timeout, heard=lambda: getattr(modem, "heard", 0))
+    leaving = getattr(args, 'leaving', goodbye.STAY)
     # What became of the LINK, in the vocabulary shrike's session summary
     # already uses; `summarize` below says what became of the exchange.
     ended = "the run was cut short before the link was decided"
     try:
         print(f"mail: {args.mycall.upper()} -> {args.call.upper()} — connecting "
               f"as {session.sid}", flush=True)
-        modem.connect(args.call.upper())
-        while (time.monotonic() < deadline and not modem.connected
-               and not obs.no_link.is_set()):
+        if not leaving.requested:
+            options = {name: True for name in ('burst_only', 'try_burst_more') if getattr(args, name, False)}
+            modem.connect(args.call.upper(), **options)
+        while (limit.left() > 0 and not modem.connected
+               and not obs.no_link.is_set() and not obs.no_burst.is_set() and not leaving.requested):
             time.sleep(0.2)
-        if not modem.connected:
-            ended = ("no link — nothing answered the connect request"
+        if not modem.connected and not obs.no_burst.is_set():
+            if leaving.requested:
+                leaving.outcome = goodbye.NOT_LINKED
+            ended = ("no link — the operator stopped the call" if leaving.requested else
+                     "no link — nothing answered the connect request"
                      if obs.no_link.is_set() else
-                     "no link — out of time before anything answered")
+                     "no link — nothing answered before the mail limit")
             print("mail: NO LINK", flush=True)
             # The session may still be mid-attempt, keying connect-requests on
             # its own timers; abort ends that before the pump is torn down, so
@@ -394,43 +441,61 @@ def _run_mail(args, modem) -> int:
             # state the teardown caught it in.
             modem.abort()
             return 1
-        while time.monotonic() < deadline and not client.done and modem.connected:
+        limit.restart()
+        while (limit.left() > 0 and not client.done and modem.connected
+               and not obs.no_burst.is_set() and not leaving.requested):
             time.sleep(0.2)
-        # A failed session is finished too — `_fail` sets the same _DONE state a
-        # clean FQ does — so `done` alone cannot say which happened. On
-        # 2026-08-14 the KY4RY run printed "exchange complete — closing" for a
-        # session that had already failed on the gateway's banner, nine seconds
-        # ahead of the "stage failed" its teardown summary carried, and the two
-        # lines together read at the rig as a contradiction nobody could
-        # account for. The failure is the more specific answer, so it goes first.
-        if session.failure:
-            ended = "the exchange failed and the link was closed"
-            print("mail: exchange failed — closing the link", flush=True)
-        elif client.done:
-            ended = "the exchange finished and the link was closed"
+        complete = session.done and not session.failure
+        closed = " and the link was closed"
+        if obs.no_burst.is_set():
+            ended = "Burst unavailable, no mail exchanged"
+            closed = ""
+        elif session.failure:
+            ended = "the exchange failed"
+            print(limit.report("exchange failed — closing the link"), flush=True)
+        elif complete:
+            ended = "the exchange finished"
             print("mail: exchange complete — closing", flush=True)
+        elif leaving.requested and modem.connected:
+            ended = "the operator closed the link before the exchange finished"
+            print("mail: operator QRT — closing the link", flush=True)
+            # Only the frame on the air is waited for. What the gateway has not
+            # taken whole stays in the outbox.
+            client.leave()
+            modem.purge_buffer()
+            closed = ""
         elif modem.connected:
-            ended = (f"out of time after {args.mail_timeout:.0f} s and the link "
-                     f"was closed")
-            print("mail: out of time — closing the link", flush=True)
+            ended = limit.reason
+            print(limit.report(), flush=True)
         else:
             ended = "the link went down mid-exchange"
-        modem.disconnect()
-        end = time.monotonic() + 30.0
-        while time.monotonic() < end and modem.connected and not obs.down.is_set():
+        closing = modem.connected and not obs.no_burst.is_set()
+        if closing:
+            if complete:
+                modem.disconnect()
+            else:
+                modem.disconnect(discard=True)
+        # The protocol owns the repeat budget. An answer to a peer's close
+        # also leaves an ID due after the peer has had time to identify.
+        while ((modem.connected or getattr(modem, "identification_holds_channel", False))
+               and not leaving.overdue):
             time.sleep(0.2)
-        ok = session.done and not session.failure
-        if len(session.sent_mids) != len(outbox):
-            ok = False               # a message left behind is not a clean run
-        return 0 if ok else 1
+        if leaving.requested and not modem.connected and getattr(modem, 'ended', 'disconnect') == 'disconnect':
+            leaving.outcome = goodbye.CLOSED
+        if getattr(modem, "close_acknowledged", False):
+            ended += closed
+        elif closing:
+            ended += f" and {args.call.upper()} did not answer the disconnect"
+        clean = client.linked and complete and len(session.sent_mids) == len(outbox)
+        return 0 if clean else 1
     finally:
         unwinding = sys.exc_info()[1]
         try:
             modem.stop()
             print(f"session ended: {ended}", flush=True)
+            screen.finish()
             print(summarize(session), flush=True)
-            for p in write_inbox(session, args.mail_out):
-                print(f"mail: wrote {p}", flush=True)
+            say_written(write_inbox(session, args.mail_out))
         except BaseException:
             if unwinding is not None and not isinstance(unwinding, Exception):
                 raise unwinding
@@ -441,6 +506,7 @@ def _radio_modem(args, *, descriptor=None):
     """A threaded BesraModem bound to a real rig via RadioLink. Tunes the rig if a
     dial/channel is given and starts the receive stream."""
     from ..arq.modem import BesraModem
+    from ..burst.known import Known
     from ...core.occupied import FILTER_HZ
     from ...core.rigs import RIGS, mode_passband
     from ..radio import Rig, RadioLink, center_to_dial
@@ -453,6 +519,7 @@ def _radio_modem(args, *, descriptor=None):
 
     modem = BesraModem(bandwidth=args.bandwidth, threaded=True,
                        burst=args.burst)
+    modem.burst_known = Known.for_station()
     dial = center_to_dial(args.channel) if args.channel is not None else args.dial
     rig = (Rig.named(args.radio, args.serial, rigctl=args.rigctl,
                      rigctld=args.rigctld, ptt_device=args.ptt_device,
@@ -509,8 +576,7 @@ def _radio_modem(args, *, descriptor=None):
         if dial is None:
             raise SystemExit(
                 f"NOT KEYING: --radio {args.radio} with no --channel or --dial "
-                f"-- the dial would be whatever the rig was last left on, and "
-                f"nothing here would know")
+                f"-- the dial would be whatever the rig was last left on")
         # The QSY gate, in shrike's shape: set the dial, read it back, and
         # refuse to key when the rig does not report the frequency that was
         # asked for. On 2026-08-13 four attempts went out on whatever dial

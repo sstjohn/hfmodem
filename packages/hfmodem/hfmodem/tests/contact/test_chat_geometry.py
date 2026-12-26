@@ -39,9 +39,9 @@ def test_scl_cf_protects_the_p4_extent_at_plus_750():
     channel = builtin('scl20')
     form = FORMS['p1-unproto-200']
     warnings = placement(channel, form, channel.dial_hz + 750)
-    assert any(w.startswith('neighbours:') and 'CF P4' in w for w in warnings)
+    assert any('overlaps' in w and 'P4 wide on the calling frequency' in w for w in warnings)
     assert any(w.startswith('slot conventions:') for w in warnings)
-    assert not any(w.startswith('ceiling:') for w in warnings)
+    assert not any('allows' in w or 'this channel has' in w for w in warnings)
     assert placement(channel, form, channel.dial_hz) == []
     for _, dial in channel.slot_dials:
         assert placement(channel, form, dial) == []
@@ -52,35 +52,39 @@ def test_scl_cf_protects_the_p4_extent_at_plus_750():
 @pytest.mark.parametrize('form', [f for f in FORMS.values() if f.nominal_hz > 500])
 def test_wide_forms_warn_about_varac_ceiling(form):
     channel = builtin('varac40')
-    assert placement(channel, form, channel.slot_dials[0][1])[0].startswith('ceiling:')
+    assert placement(channel, form, channel.slot_dials[0][1])[0] == (
+        f'{form.name} is {form.nominal_hz} Hz wide; {channel.id} allows 500 Hz')
 
 
 def test_checks_run_in_order_and_warn_without_changing_channel():
     channel = builtin('varac40')
     before = asdict(channel)
     warnings = placement(channel, 'p4-wide', channel.dial_hz + 751)
-    kinds = [w.split(':')[0] for w in warnings]
-    assert kinds[0] == 'ceiling'
-    assert 'neighbours' in kinds
-    assert kinds[-1] == 'slot conventions'
+    assert warnings[0] == f'P4 wide is 2400 Hz wide; {channel.id} allows 500 Hz'
+    assert any('overlaps slot ' in w for w in warnings[1:-1])
+    assert warnings[-1].startswith('slot conventions:')
     assert asdict(channel) == before
 
 
 @pytest.mark.parametrize('band', bands())
 def test_caps_per_builtin_channel(band):
     if band in CALLING_HZ:
-        assert modem_caps(builtin(f'varac{band}')) == dict(vara='BW500', ardop='500MAX', pactor=1)
+        assert modem_caps(builtin(f'varac{band}')) == dict(
+            vara='BW500', ardop='500MAX', pactor=1, mercury='BW500', data2g='BW500', aether='BW500', js8=50, rpr='BW500', sitor=500)
     if band in PCHAT_HZ:
-        assert modem_caps(builtin(f'scl{band}')) == dict(vara='BW2300', ardop='2000MAX', pactor=4)
+        assert modem_caps(builtin(f'scl{band}')) == dict(
+            vara='BW2300', ardop='2000MAX', pactor=4, mercury='BW2300', data2g='BW1200', aether='BW500', js8=50, rpr='BW500', sitor=500)
 
 
 def test_caps_use_measured_edges_as_well_as_nominal_class():
     channel = replace(builtin('scl20'), slot_width_hz=2750, spacing_hz=3000)
     assert modem_caps(channel)['vara'] == 'BW2750'
+    assert modem_caps(channel)['mercury'] == 'BW2750'
     cramped = replace(channel, spacing_hz=2000)
-    assert modem_caps(cramped) == dict(vara='BW500', ardop='1000MAX', pactor=1)
+    assert modem_caps(cramped) == dict(
+        vara='BW500', ardop='1000MAX', pactor=1, mercury='BW500', data2g='BW500', aether='BW500', js8=50, rpr='BW500', sitor=500)
     assert modem_caps(replace(channel, slot_width_hz=100, spacing_hz=750)) == dict.fromkeys(
-        ('vara', 'ardop', 'pactor'))
+        ('vara', 'ardop', 'pactor', 'mercury', 'data2g', 'aether', 'rpr', 'sitor')) | {'js8': 50}
 
 
 def test_extent_bound_and_neighbour_windows_include_asymmetric_edges():
@@ -88,7 +92,8 @@ def test_extent_bound_and_neighbour_windows_include_asymmetric_edges():
     dial = channel.slot_dials[-1][1]
     edge = TransmitForm('edge', 'ardop', 500, (-110, 500))
     assert placement(channel, edge, dial) == []
-    assert placement(channel, replace(edge, extent_hz=(-110, 501)), dial)[0].startswith('ceiling:')
+    assert placement(channel, replace(edge, extent_hz=(-110, 501)), dial)[0] == (
+        'edge takes 1390-2001 Hz, outside the 1000-2000 Hz this channel has')
     # A changed slot may be closer than the regular raster.
     channel = replace(channel, slots=((11, channel.dial_hz + 750), (12, channel.dial_hz + 1200)))
     assert any('slot 12' in w for w in placement(channel, '4FSK.500.100', channel.slot_dials[0][1]))
@@ -142,7 +147,7 @@ def test_a_saved_channel_can_override_the_calling_and_slot_plan():
 
 def test_a_wider_cf_override_keeps_its_full_extent():
     channel = replace(builtin('varac20'), cf_widest='vara-2750')
-    assert any('CF VARA 2750' in w for w in placement(channel, 'p1-unproto-100', channel.slot_dials[0][1]))
+    assert any('overlaps VARA 2750 on the calling frequency' in w for w in placement(channel, 'p1-unproto-100', channel.slot_dials[0][1]))
 
 
 def test_an_old_custom_plan_without_slots_keeps_its_explicit_empty_plan(tmp_path):
@@ -161,7 +166,7 @@ def test_pactor_chat_keeps_an_empty_slot_plan_while_placement_sees_scl_slots():
     assert channel.slots == ()
     assert [hz - channel.calling_hz for _, hz in channel.slot_dials] == [
         -2500, -5000, -7500, -10000, -12500, 2500, 5000, 7500, 10000, 12500]
-    assert any('CF P4 wide' in w for w in placement(channel, '4FSK.500.100', channel.calling_hz + 750))
+    assert any('P4 wide on the calling frequency' in w for w in placement(channel, '4FSK.500.100', channel.calling_hz + 750))
 
 
 def test_generated_slots_warn_when_the_dial_or_emission_crosses_the_band_edge():

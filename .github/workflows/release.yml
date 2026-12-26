@@ -229,6 +229,93 @@ jobs:
           path: wheel-source/macos-dist/
           if-no-files-found: error
 
+  linux-wheel:
+    needs: [test, c2-tables]
+    if: ${{ !cancelled() && needs.c2-tables.result == 'success' && (needs.test.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            python: x64
+            image: quay.io/pypa/manylinux_2_28_x86_64:2026.12.19-1@sha256:70ef1f19865cfe172f19bc340a8937d119f29a00822803ae3f1880a6e5ae4de7
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            python: arm64
+            image: quay.io/pypa/manylinux_2_28_aarch64:2026.12.19-1@sha256:1f465d74b21124b939ef162897c89b92d97d287e3e82480618edd5a9ae5126a6
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTUP_TOOLCHAIN: '1.99.1-${{ matrix.arch }}-unknown-linux-gnu'
+      HFMODEM_NATIVE: '1'
+      HFMODEM_PURE: '0'
+      HFMODEM_WHEEL_PROFILE: native
+      HFMODEM_WHEEL_PLATFORM: manylinux_2_28_${{ matrix.arch }}
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMEXPR_NUM_THREADS: '1'
+      VECLIB_MAXIMUM_THREADS: '1'
+      BLIS_NUM_THREADS: '1'
+    steps:
+      - name: Require a tag for build-only dispatch
+        if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
+        env:
+          WHEEL_TAG: ${{ inputs.tag }}
+        run: |
+          test -n "$WHEEL_TAG" || { echo 'Build-only mode requires an existing tag' >&2; exit 1; }
+          git check-ref-format "refs/tags/$WHEEL_TAG"
+      # Use this workflow's checks even when the source tag predates them.
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+          path: wheel-ci
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          path: wheel-source
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          architecture: ${{ matrix.python }}
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustc --version --verbose
+          cargo --version
+          test "$(uname -m)" = ${{ matrix.arch }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: c2-tables
+          path: c2-tables/
+      - name: Build, audit, validate and exercise installed native wheels
+        run: |
+          mkdir -p wheel-source/publish/ci
+          cp wheel-ci/publish/ci/{release-check.sh,native_wheel_tests.py,constraints.txt} wheel-source/publish/ci/
+          cp wheel-ci/publish/wheel_matrix.py wheel-source/publish/
+          cd wheel-source
+          docker run --rm -v "$GITHUB_WORKSPACE:/work" -v "$(rustc --print sysroot):/rust:ro" \
+            -w /work/wheel-source -e HFMODEM_C2_TABLES=/work/c2-tables \
+            -e PYTHON=/opt/python/cp313-cp313/bin/python \
+            -e HFMODEM_NATIVE -e HFMODEM_PURE -e HFMODEM_WHEEL_PROFILE -e HFMODEM_WHEEL_PLATFORM \
+            -e OPENBLAS_NUM_THREADS -e OMP_NUM_THREADS -e MKL_NUM_THREADS \
+            -e NUMEXPR_NUM_THREADS -e VECLIB_MAXIMUM_THREADS -e BLIS_NUM_THREADS \
+            ${{ matrix.image }} \
+            bash -c 'PATH=/rust/bin:$PATH exec publish/ci/release-check.sh build linux-dist'
+      - name: Exercise the wheels outside the build image
+        run: wheel-source/publish/ci/release-check.sh smoke linux-dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux-${{ matrix.arch }}
+          path: wheel-source/linux-dist/
+          if-no-files-found: error
+
   test:
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.tag == '')
     runs-on: ubuntu-24.04
@@ -241,6 +328,9 @@ jobs:
     env:
       # Bound worker heaps on 16 GiB hosted runners; retain all selected tests.
       RELEASE_CHECK_WORKERS: '2'
+      # glibc otherwise keeps the audio buffers the tests free, and a worker passes 10 GiB.
+      MALLOC_TRIM_THRESHOLD_: '131072'
+      MALLOC_MMAP_THRESHOLD_: '131072'
       OPENBLAS_NUM_THREADS: '1'
       OMP_NUM_THREADS: '1'
       MKL_NUM_THREADS: '1'
@@ -272,7 +362,7 @@ jobs:
         # tagging; see docs/STATUS.md#release-qualification.
         run: publish/ci/release-check.sh test
   publish:
-    needs: [build, test, windows-wheel, macos-wheel]
+    needs: [build, test, windows-wheel, macos-wheel, linux-wheel]
     # Dispatches and their reruns only build artifacts, even when launched on a tag.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
@@ -309,6 +399,16 @@ jobs:
         run: |
           python publish/wheel_matrix.py macos-dist --profile native --platform macosx_11_0_arm64
           cp macos-dist/hfmodem/*.whl dist/hfmodem/
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-linux-*
+          path: linux-dist/
+      - name: Check and include the Linux native wheels
+        run: |
+          for arch in x86_64 aarch64; do
+            python publish/wheel_matrix.py "linux-dist/dist-linux-$arch" --profile native --platform "manylinux_2_28_$arch"
+            cp "linux-dist/dist-linux-$arch"/hfmodem/*.whl dist/hfmodem/
+          done
       - name: Publish hfhost
         uses: pypa/gh-action-pypi-publish@release/v1
         with:

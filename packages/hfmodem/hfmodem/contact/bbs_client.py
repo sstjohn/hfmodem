@@ -3,7 +3,7 @@
 """BBS downloads and explicit file-offer/opaque evidence capture."""
 import json
 
-from .filetransfer import RawTransferCapture, CaptureStopped, parse_offer
+from .filetransfer import ANSWER_SECONDS, RawTransferCapture, CaptureStopped, parse_offer
 
 
 class BBSClient:
@@ -42,7 +42,7 @@ class BBSClient:
         from .vchat import HostError
         s, c = self.session, self.session.client
         if c.closed or not c.connected or s._closing:
-            raise HostError('BBS file evidence requires an established link')
+            raise HostError('a BBS file needs a link')
 
     def _new_capture(self, seconds):
         s = self.session
@@ -87,20 +87,20 @@ class BBSClient:
         name = self.selection_name(selection)
         if self.waiting:
             from .chat_services import warn
-            warn(s, 'a file offer request is pending; replacing its wait')
+            warn(s, 'this replaces the file request under way')
             self.end('operator requested another file')
         self.requested, self.generation, self.dial = name, c.link_generation, s.flow.dial
         self.offer = None
         self.failure = None
-        self.recorder = self._new_capture(60)
+        self.recorder = self._new_capture(ANSWER_SECONDS)
         self.waiting = True
-        self.offer_deadline = c.clock() + 60
+        self.offer_deadline = self.recorder.deadline
         try:
             c.send_text(f'<BG:{name}>')
         except BaseException:
             self.finish('request failed')
             raise
-        s.say(f'File offer requested for {name}; no readiness sent. /stop ends this contact.')
+        s.say(f'asked for {name}; /stop cancels and drops the link')
 
     def message(self, text):
         if not self.session.service_ready('files', reply=True, operator=self.active):
@@ -136,7 +136,7 @@ class BBSClient:
             self.downloading = False
             self.finish('offer rejected')
             self.session.semantic('file_outcome', state='failed', result='failed')
-            self.session.say('Peer rejected the file request; no readiness sent')
+            self.session.say('the station refused the file request')
         elif text.startswith('<SF:'):
             try:
                 offer = parse_offer(text)
@@ -152,25 +152,24 @@ class BBSClient:
                 self.session.semantic('file_outcome', state='done', result='offer-recorded',
                                       evidence_id=str(self.offer_path))
             else:
-                from .bbs_download import validate_offer, DownloadCapture, DOWNLOAD_SECONDS
+                from .bbs_download import validate_offer, DownloadCapture, STALL_SECONDS
                 try:
                     validate_offer(offer)
                     self.recorder = DownloadCapture(
                         self.session.mailbox.root / 'file-captures', peer=self.session.peer,
                         filename=self.requested, link_generation=self.generation,
-                        clock=c.clock, time_limit=DOWNLOAD_SECONDS)
+                        clock=c.clock, time_limit=STALL_SECONDS)
                     self.receiving = True
                     self.received_bytes = 0
                     self._progress_at = c.clock()
                     self._reported_at = self._reported_bytes = None
                     self.session.client.send_text('<SFRD>')
-                    self.session.say('Receiving BBS file; validation and saving are automatic.')
+                    self.session.say('receiving the file')
                     self.report_progress()
                 except (ValueError, OSError) as error:
                     self.failure = str(error)
                 return
-            self.session.say('Offer recorded. /bbs capture explicitly sends readiness and records '
-                             'opaque bytes; this is not a completed download.')
+            self.session.say('file offered; /bbs capture takes it and saves it as received')
 
     def capture(self):
         from .vchat import HostError
@@ -196,8 +195,7 @@ class BBSClient:
         except BaseException:
             self.failure = 'readiness send failed'
             raise
-        self.session.say('Opaque file evidence capture active (64 KiB / 120 seconds). '
-                         '/stop ends capture and this contact; no file success is claimed.')
+        self.session.say('saving the file as received (64 KiB or 120 s at most); /stop ends it and drops the link')
 
     def raw(self, direction, data):
         c = self.session.client
@@ -213,6 +211,7 @@ class BBSClient:
             self.retired_opaque = was_opaque and not (c.connected or c.pending)
             return self.retired_opaque
         if self.recorder is not None:
+            self._keep_time()
             try:
                 self.recorder.append(direction, data)
             except (CaptureStopped, OSError) as error:
@@ -220,17 +219,24 @@ class BBSClient:
                 self.opaque = True  # Never feed capped/failed evidence to the text parser.
         return self.opaque
 
+    def _keep_time(self):
+        if not self.opaque:
+            c = self.session.client
+            self.recorder.moved(c.clock() - c.quiet_s())
+            if self.waiting:
+                self.offer_deadline = self.recorder.deadline
+
     def finish(self, reason):
         recorder, self.recorder = self.recorder, None
         self.waiting = False
         if recorder is not None:
             try:
                 result = recorder.finish(reason)
-                self.session.say(f'File evidence retained: {result.directory} ({result.reason}); '
-                                 f'{reason if reason == "file validated and saved" else "download not validated"}')
+                self.session.say(f'saved in {result.directory} ({result.reason}); '
+                                 f'{reason if reason == "file validated and saved" else "not checked"}')
             except OSError as error:
                 self.session.semantic('file_outcome', state='failed', result='failed')
-                self.session.say(f'File evidence write failed: {error}; partial bytes in {recorder.directory}')
+                self.session.say(f'the file could not be saved: {error}; part of it is in {recorder.directory}')
 
     def end(self, reason='link ended'):
         self.finish(reason)
@@ -267,6 +273,7 @@ class BBSClient:
             self.end('link ended or changed')
             return
         if self.recorder is not None:
+            self._keep_time()
             try:
                 self.recorder.check_deadline()
             except (CaptureStopped, OSError) as error:
@@ -290,7 +297,7 @@ class BBSClient:
         c = self.session.client
         total = self.offer.declared_integer
         header, sep, content = c._messages.pending.partition(b' ')
-        expected = 5 + 4 * ((total + 2) // 3)
+        expected = 5 + 4 * ((total + 2) // 3) + len(c.wire_profile.terminator)
         if (sep and header.isdigit() and int(header) == expected
                 and content.startswith(b'<SFB>')):
             received = min(total, max(0, len(content) - 5) // 4 * 3)

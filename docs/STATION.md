@@ -49,8 +49,8 @@ to a Winlink gateway, and the automatic-control setting derived from
 The station drives the supported Yaesu radios through native serial CAT
 (`[rig] cat = "yaesu"`); no Hamlib daemon is needed for that path. The
 `rigctld` backend remains available for other rigs. On the
-Yaesu radios PTT uses the separate keying line, not CAT commands; the generic
-Hamlib and X6100 profiles key by CAT. Legacy shell tools still use Hamlib.
+Yaesu radios PTT uses the separate keying line, not CAT commands; the X6100 keys by
+CAT, and a generic radio by CAT, RTS, DTR or VOX. Legacy shell tools still use Hamlib.
 
 ## The interlocks, and why each exists
 
@@ -66,7 +66,8 @@ limit set. `listen = true` enables delegated replies; the operator remains
 in control.
 
 **`regulatory`** selects the software's emission-checking profile and has no
-default. `part97` requires a licence-class setting; `unregulated` bypasses the
+default. `part97` takes its limits from the `licence` setting; without one the
+station warns and applies no emission limits. `unregulated` bypasses the
 profile checks and requires a stated reason. These are limits the operator
 chooses to apply.
 
@@ -97,7 +98,7 @@ configured CAT backend: the radio's own serial CAT for `cat = "yaesu"`, and
 rigctld for `rigctld` and `civ`, which needs that daemon running and checks its
 configuration as well, and hfmodem's own helper for `x6100_pc`.
 
-`PTT UNPROVEN` in the report means the line was not tested, not that it failed.
+`PTT UNPROVEN` in the report means the line was not tested.
 
 ## Key release when a process dies
 

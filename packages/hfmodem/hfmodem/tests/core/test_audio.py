@@ -1035,6 +1035,8 @@ def test_host_api_selects_timestamp_loss_detection(monkeypatch, host, input_only
             assert sa.lost == 0
             assert sa.estimated_lost == 4800
             assert faults == []
+        elif host == "ALSA":
+            assert sa.lost == sa.air_lost == sa.pending_loss == 0 and faults == []
         else:
             assert sa.lost == 225 * 576
             assert len(faults) == 225
@@ -1298,6 +1300,41 @@ def test_a_burst_too_short_to_start_an_alsa_device_still_returns(monkeypatch):
     _alsa_card(monkeypatch, stream)
     play_drained(np.zeros(100, np.float32), 48000, "fake-out")
     assert stream.dropped == 100
+
+
+def test_an_alsa_ring_emptied_by_an_underrun_ends_the_wait(monkeypatch):
+    """Asked for its room after an underrun, PortAudio prepares the device again
+    and reports the whole ring free."""
+    class Underrun(_AlsaRing):
+        @property
+        def write_available(self):
+            self.pending = 0
+            return self.ROOM
+
+    stream = Underrun()
+    _alsa_card(monkeypatch, stream)
+    play_drained(np.zeros(9600, np.float32), 48000, "fake-out")
+    assert stream.dropped == 0
+
+
+def test_an_alsa_ring_that_cannot_be_read_closes_the_stream_and_raises(monkeypatch):
+    class Lost(_AlsaRing):
+        closed = False
+
+        @property
+        def write_available(self):
+            if self.pending:
+                raise OSError("device unplugged")
+            return self.ROOM
+
+        def close(self):
+            self.closed = True
+
+    stream = Lost()
+    _alsa_card(monkeypatch, stream)
+    with pytest.raises(OSError, match="unplugged"):
+        play_drained(np.zeros(9600, np.float32), 48000, "fake-out")
+    assert stream.closed
 
 
 def test_a_held_stream_is_written_to_and_outlives_the_burst(monkeypatch):
@@ -1836,6 +1873,7 @@ def marked_output(monkeypatch):
     clock = SimpleNamespace(now=10.0)
     class Output:
         latency = .1
+        ring = 100
         def __init__(self):
             self.queued = 0
             self.started = clock.now
@@ -1852,16 +1890,20 @@ def marked_output(monkeypatch):
             return max(0, round((clock.now - self.started - self.latency) * 1000))
         @property
         def write_available(self):
-            return 4096 - max(0, self.queued - self.played)
+            return self.ring - max(0, self.queued - self.taken)
+        @property
+        def taken(self):
+            return round((clock.now - self.started) * 1000)
         def start(self):
             self.started = clock.now
         def write(self, block):
-            if self.played >= self.queued:
+            dry = bool(self.writes) and self.taken >= self.queued
+            if dry or not self.writes:
                 self.started = clock.now - self.queued / 1000
             self.writes.append(block.copy())
             self.queued += len(block)
-            clock.now = max(clock.now, self.started + self.queued / 1000)
-            underflow, self.underflow = self.underflow, False
+            clock.now = max(clock.now, self.started + (self.queued - self.ring) / 1000)
+            underflow, self.underflow = self.underflow or dry, False
             return underflow or len(self.writes) == self.underflow_at
         def stop(self):
             clock.now = max(clock.now, self.started + self.latency + self.queued / 1000)
@@ -1930,7 +1972,7 @@ def test_packet_marks_wait_for_dac_instead_of_enqueue(marked_output, held, laten
             assert offset + 50 <= played <= offset + 51
             assert queued > played
             assert at >= stream.started + stream.latency + (offset + 50) / 1000
-        assert stream.played >= 1050
+        assert stream.taken >= 1050
     finally:
         drop_output()
 
@@ -1951,18 +1993,39 @@ def test_playback_failure_before_buffered_mark_does_not_report_it(monkeypatch, m
     assert ('fake-out', 1) not in audio._HELD
 
 
-@pytest.mark.parametrize('held', [False, True])
-@pytest.mark.parametrize('write_number,reported', [(2, []), (3, [0])])
-def test_output_underrun_invalidates_buffered_packet_marks(marked_output, held, write_number, reported):
+@pytest.mark.parametrize('ring', [35, 43, 100])
+def test_marked_playback_keeps_a_short_ring_playing(marked_output, ring):
     stream, _ = marked_output
-    stream.underflow_at = write_number
-    seen = []
+    stream.ring, stream.latency = ring, ring / 1000
+    dry, seen = [], []
+    play_drained(np.ones(1000), 1000, 'fake-out', marks=([0, 400, 800], seen.append),
+                 uncertain=lambda first, length: dry.append(first))
+    assert seen == [0, 1, 2] and not dry
+
+
+@pytest.mark.parametrize('held', [False, True])
+def test_output_underrun_moves_the_marks_and_the_burst_goes_on(monkeypatch, marked_output, held):
+    stream, clock = marked_output
+    write, stalled = stream.write, []
+    def stall(block):
+        if stream.queued >= 200 and not stalled:
+            clock.now += .5
+            stalled.append(stream.queued)
+        return write(block)
+    monkeypatch.setattr(stream, 'write', stall)
+    dry, seen = [], []
     if held:
         audio.hold_output('fake-out', 1000)
-    with pytest.raises(BurstInvalidated, match='output underrun'):
-        play_drained(np.ones(1000), 1000, 'fake-out', marks=([0, 400], seen.append))
-    assert seen == reported and stream.closed
-    assert ('fake-out', 1) not in audio._HELD
+    try:
+        play_drained(np.ones(1000), 1000, 'fake-out', marks=([0, 400, 800],
+                     lambda k: seen.append((k, stream.played))),
+                     uncertain=lambda first, length: dry.append(first))
+        assert dry == stalled
+        assert [k for k, _ in seen] == [0, 1, 2]
+        for (_, played), offset in zip(seen[1:], [400, 800]):
+            assert offset + 50 <= played <= offset + 60
+    finally:
+        drop_output()
 
 
 def test_marked_burst_after_idle_held_output_clears_preburst_underrun(marked_output):
@@ -1981,7 +2044,7 @@ def test_marked_burst_after_idle_held_output_clears_preburst_underrun(marked_out
             assert 1050 + offset <= played <= 1051 + offset
         assert np.array_equal(stream.writes[first_write], np.zeros((50, 1)))
         assert np.array_equal(np.concatenate(stream.writes[first_write + 1:]), np.ones((1000, 1)))
-        assert stream.played >= 2050
+        assert stream.taken >= 2050
         assert audio._HELD['fake-out', 1] is stream and not stream.closed
     finally:
         drop_output()

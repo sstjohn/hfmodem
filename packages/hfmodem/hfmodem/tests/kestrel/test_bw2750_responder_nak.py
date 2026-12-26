@@ -102,6 +102,7 @@ def test_resend_is_bounded_by_the_retry_budget(monkeypatch):
     now = [1000.0]
     monkeypatch.setattr(VA.time, 'monotonic', lambda: now[0])
     hs, io = sending(allow_retries=False)
+    assert VA._OVER_RETRY_MAX == 18
     for n in range(1, VA._OVER_RETRY_MAX + 1):
         hs._reset_answer_search()
         assert hs._stream_answer(nak_burst())
@@ -109,7 +110,7 @@ def test_resend_is_bounded_by_the_retry_budget(monkeypatch):
     old = hs._tx_pending
     hs._reset_answer_search()
     assert hs._stream_answer(nak_burst())
-    assert hs._tx_retries == VA._OVER_RETRY_MAX      # no fourth over
+    assert hs._tx_retries == VA._OVER_RETRY_MAX
     assert len(io.sent) == VA._OVER_RETRY_MAX and hs._tx_pending == old
     assert hs.state == VA.VaraState.CONNECTED
     now[0] += 59.9
@@ -217,7 +218,7 @@ def test_a_nak_out_of_turn_re_acks_and_keys_no_data():
     rungs = 1
     while hs._reack(recognized=True, query_start=hs._unkeyed_at + .1):
         rungs += 1
-    assert rungs == VA._MAX_WITHOUT_PROGRESS
+    assert rungs == VA._QUERY_MAX
 
 
 def test_the_ladder_is_the_same_length_with_and_without_the_nak():
@@ -231,7 +232,7 @@ def test_the_ladder_is_the_same_length_with_and_without_the_nak():
     after = 1
     while hs._reack(recognized=True, query_start=hs._unkeyed_at + .1):
         after += 1
-    assert after == baseline == VA._MAX_WITHOUT_PROGRESS
+    assert after == baseline == VA._QUERY_MAX
 
 
 def test_a_stale_nak_is_reported_rather_than_read_as_silence():
@@ -286,19 +287,13 @@ def _asked_with_nothing_owed():
 
 
 def test_an_out_of_turn_nak_is_not_progress():
-    """A frame saying "I could not read you" has read nothing of ours.
-
-    `_progressed` zeroes the give-up budget and moves the pair
-    `kestrel_connect.mail_session` restarts its keepalive deadline on: measured,
-    one NAK took (progress, idle_keyed, _since_progress) from (0, 0, 5) to
-    (1, 1, 1). What a rung costs is `_reack`'s own charge, and that stands.
-    """
+    """A NAK can draw a reply without advancing DATA or the idle cadence."""
     hs, io = _stalled_station()
     hs._since_progress = 5
     assert hs._stream_answer(nak_burst())
     assert hs._positive_reacks == 1 and len(io.sent) == 1, "the rung stopped going out"
     assert hs.progress == 0, "the NAK was counted as progress"
-    assert hs._since_progress == 6, "the NAK zeroed the give-up budget"
+    assert hs._since_progress == 5 and hs._peer_replies == 1
     assert hs.idle_keyed == 0, "peer-driven recovery postponed the idle cadence"
 
 

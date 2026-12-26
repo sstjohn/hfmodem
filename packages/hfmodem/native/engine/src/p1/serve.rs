@@ -15,6 +15,7 @@ use crate::boundary::{
     RxRequest,
 };
 use crate::receive::coordinates::{Frequency, Span};
+use crate::receive::p1_packet::{Bytes, packet_payload};
 use crate::receive::p1_tones::{Arithmetic, MarkSpace, Readout, Series, StreamPair};
 use crate::receive::spectral::FftCache;
 use crate::receive::work::{Lease, lease};
@@ -310,15 +311,9 @@ pub(super) fn packet(p: &p1_decision::Proposal, base: u64) -> Result<RxOutputs, 
         })
     } else if let Some(c) = p.additions.last().and_then(|a| a.selected.as_ref()) {
         let status = c.row[c.row.len() - 3];
-        let mut payload = ArrayVec::new();
-        for &b in c.row[1..c.row.len() - 3]
-            .iter()
-            .filter(|&&b| matches!((status >> 2) & 3, 1 | 2) || b != 0x1e)
-        {
-            payload.try_push(b).map_err(|_| CAPACITY)?;
-        }
+        let field = Bytes::try_from(&c.row[1..c.row.len() - 3]).map_err(|_| CAPACITY)?;
         Some(Packet {
-            payload,
+            payload: packet_payload(field, status).into_iter().collect(),
             status,
             header: c.row[0],
             baud: c.baud as u16,

@@ -136,7 +136,7 @@ def test_consumed_opening_credit_does_not_rearm_on_later_body_or_counter_wrap():
     assert received[-1] == PREFIX+b'later'
 
 
-@pytest.mark.parametrize('status', [0x65, 0xe1, 0x81])
+@pytest.mark.parametrize('status', [0xe1, 0x81])
 def test_unsupported_first_long_is_validated_before_opening_credit(status):
     m, received, _ = opening()
     answer = receive(m, packet(Kind.LONG, 5*FS, PREFIX+b'tail', status))
@@ -213,7 +213,7 @@ def test_credited_suffix_is_not_reclassified_as_a_complete_idle_field():
 def test_nonterminal_unsupported_first_data_discards_opening_credit():
     m, received, _ = opening()
     m.adapter.terminal = False
-    receive(m, packet(Kind.LONG, 5*FS, PREFIX+b'tail', 0x65))
+    receive(m, packet(Kind.LONG, 5*FS, PREFIX+b'tail', 0xe1))
     receive(m, packet(Kind.LONG, 9*FS, PREFIX+b'again', 0x61))
     assert received == [PREFIX, PREFIX+b'again']
 

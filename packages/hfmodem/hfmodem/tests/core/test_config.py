@@ -8,6 +8,7 @@ wrong, or to a way the merge makes it newly possible to get wrong.
 """
 from __future__ import annotations
 
+import dataclasses
 import os
 import re
 import subprocess
@@ -27,6 +28,28 @@ EXAMPLE = REPO / "examples" / "station.toml"
 
 def base() -> dict:
     return tomllib.loads(EXAMPLE.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize('enabled', [True, False])
+def test_a_call_vara_cannot_carry_warns_where_vara_is_enabled(enabled, capsys):
+    raw = base()
+    raw['station'] |= {'mycall': 'X-W1AW', 'idcall': 'W1AW'}
+    raw['protocols']['vara'] = {**raw['protocols'].get('vara', {}), 'enabled': enabled}
+    assert config.parse(raw).station.mycall == 'X-W1AW'
+    assert ("not 'X-W1AW'; VARA will not start" in capsys.readouterr().err) == enabled
+
+
+def test_only_the_vara_host_refuses_a_call_vara_cannot_carry():
+    from hfmodem.station import hosts
+    raw = base()
+    raw['station'] |= {'mycall': 'X-W1AW', 'idcall': 'W1AW'}
+    raw['protocols']['vara'] = {**raw['protocols'].get('vara', {}), 'enabled': True}
+    cfg = config.parse(raw)
+    cfg = dataclasses.replace(cfg, protocols={'vara': cfg.protocols['vara']})
+    failed = []
+    assert not hosts.build(cfg, station=SimpleNamespace(cfg=cfg, enabled=['vara'], lanes={}),
+                           log=lambda _: None, failed=failed)
+    assert [f['name'] for f in failed] == ['vara'] and "not 'X-W1AW'" in failed[0]['why']
 
 
 @pytest.mark.parametrize('station_port,override,expected', [
@@ -241,24 +264,37 @@ def test_the_vara_host_keys_the_configured_link_setup():
     from hfmodem.station import hosts
 
     for high_speed in (True, False):
-        raw = base(); raw["protocols"]["vara"]["high_speed"] = high_speed
-        p = replace(config.parse(raw).protocols["vara"], cmd_port=0, data_port=0)
+        raw = base(); raw["protocols"]["vara"]["high_speed"] = high_speed; cfg = config.parse(raw)
+        p = replace(cfg.protocols["vara"], cmd_port=0, data_port=0)
         owner = AudioHostRuntime(SimpleNamespace())
         link = SimpleNamespace(runtime=SimpleNamespace(owner=owner,
                                                        modem_factory=owner.modem_factory))
-        station = SimpleNamespace(lanes={"vara": link}, rig=None, arbiter=None)
+        station = SimpleNamespace(cfg=cfg, lanes={"vara": link}, rig=None, arbiter=None)
         hosts.stop_all({"vara": hosts._build_one("vara", p, station)})
         assert owner.high_speed is high_speed
 
 
-def test_answer_cipher_modes_are_the_ones_kestrel_maps():
-    from hfmodem.kestrel.vara.cipher import ANSWER_MODES
-    assert set(config.ANSWER_CIPHER_MODES) == set(ANSWER_MODES)
+def test_answer_cipher_modes_are_the_ones_each_protocol_maps():
+    from hfmodem.besra.burst import cipher as ardop
+    from hfmodem.kestrel.vara import cipher as vara
+    for name, module in (("vara", vara), ("ardop", ardop)):
+        assert set(config.ANSWER_CIPHER_MODES[name]) == set(module.ANSWER_MODES)
+    assert set(config.ANSWER_CIPHER_MODES) == {"vara", "pactor", "ardop"}
 
 
-@pytest.mark.parametrize("value", ["yes", True])
-def test_answer_cipher_modes_takes_only_its_three_values(value):
-    raw = base(); raw["protocols"]["vara"]["answer_cipher_modes"] = value
+def test_pactor_answer_cipher_modes_is_none_or_all():
+    assert config.parse(base()).protocols["pactor"].answer_cipher_modes == "none"
+    raw = base(); raw["protocols"]["pactor"]["answer_cipher_modes"] = "all"
+    assert config.parse(raw).protocols["pactor"].answer_cipher_modes == "all"
+    raw["protocols"]["pactor"]["answer_cipher_modes"] = "obfuscated"
+    with pytest.raises(ConfigError, match="answer_cipher_modes"):
+        config.parse(raw)
+
+
+@pytest.mark.parametrize("protocol,value", [
+    ("vara", "yes"), ("vara", True), ("ardop", "obfuscated"), ("ardop", True), ("pactor", "obfuscated")])
+def test_answer_cipher_modes_takes_only_its_protocols_values(protocol, value):
+    raw = base(); raw["protocols"].setdefault(protocol, {})["answer_cipher_modes"] = value
     with pytest.raises(ConfigError, match="answer_cipher_modes"):
         config.parse(raw)
 
@@ -306,17 +342,34 @@ def test_the_unregulated_profile_is_selectable_and_costs_a_reason():
     raw = base()
     raw["station"]["regulatory"] = "unregulated"
     del raw["station"]["licence"]
-    with pytest.raises((ValueError, TypeError)):
+    with pytest.raises(ValueError, match="requires a stated reason"):
         config.parse(raw)
     raw["station"]["because"] = "dummy load, no antenna connected"
     p = config.parse(raw).profile
     assert p.name == "unregulated" and "dummy load" in p.because
 
 
-def test_part97_without_a_licence_class_is_refused():
-    raw = base(); del raw["station"]["licence"]
-    with pytest.raises((ConfigError, TypeError)):
-        config.parse(raw)
+@pytest.mark.parametrize("licence", (None, ""))
+def test_part97_without_a_licence_class_warns_once_and_goes_on(licence, capsys):
+    raw = base()
+    del raw["station"]["licence"]
+    if licence is not None:
+        raw["station"]["licence"] = licence
+    config.warn_unlimited.cache_clear()
+    cfg = config.parse(raw)
+    assert "licence" not in capsys.readouterr().err  # The run may still name a class.
+    assert cfg.profile.name == "unregulated" and "licence" in cfg.profile.because
+    (line,) = [line for line in capsys.readouterr().err.splitlines() if "licence" in line]
+    assert "[station] licence" in line and "no emission limits" in line
+    assert config.parse(raw).profile.name == "unregulated"
+    assert cfg.station.regulatory == "part97"
+    assert not capsys.readouterr().err
+
+
+def test_a_setting_of_the_profile_not_chosen_is_ignored():
+    raw = base()
+    raw["station"]["because"] = "left over"
+    assert config.parse(raw).profile.name == "part97"
 
 
 def test_listens_reports_whether_the_station_answers_unattended():
@@ -441,6 +494,7 @@ def test_generic_keeps_operator_mode_ptt_and_audio():
 
 @pytest.mark.parametrize("section,key,value", [
     ("station", "port", 0), ("station", "port", 65536), ("station", "port", True),
+    ("station", "recognize", 1), ("station", "upgrade", "yes"),
     ("station", "port", "8737"), ("station", "port", 8737.0),
     ("rig", "cat", "typo"), ("rig", "identity", 123), ("rig", "identity", "bad\nname"),
     ("rig", "dial_max_age_s", 0), ("rig", "dial_max_age_s", -1),
@@ -566,6 +620,21 @@ def test_station_port_cannot_collide_with_enabled_host():
 
 
 
+@pytest.mark.parametrize("name, table, why", [
+    ("vara", {"host": "vara", "cmd_port": 8300, "data_port": 8301, "wmhi_port": 8300}, "already used"),
+    ("vara", {"host": "vara", "cmd_port": 8300, "data_port": 8301, "wmhi_port": 8299}, "already used"),
+    ("vara", {"host": "vara", "cmd_port": 8300, "data_port": 8301, "wmhi_port": 65535}, "1 to 65534"),
+    ("vara", {"host": "vara-managed", "port": 8300, "auth_token_file": "x", "wmhi_port": 8500}, "not managed"),
+    ("pactor", {"host": "ptc-managed", "port": 8300, "auth_token_file": "x", "wmhi_port": 8500}, "not managed"),
+    ("sabir", {"host": "hostapi", "port": 8300, "wmhi_port": 8500}, "only supported for"),
+])
+def test_a_wmhi_port_that_cannot_be_served_is_refused(name, table, why):
+    raw = base()
+    raw["protocols"][name] = {"enabled": True, **table}
+    with pytest.raises(ConfigError, match=why):
+        config.parse(raw, environ={})
+
+
 def test_default_generic_mode_and_ft891_profile_override():
     raw = base()
     raw["rig"] = {"model": "generic", "profiles": {"generic": {"model": 3073}}}
@@ -577,6 +646,17 @@ def test_default_generic_mode_and_ft891_profile_override():
 def test_desk_adif_directory_is_optional_and_explicit():
     assert config.parse(base()).desk.adif_dir == ''
     assert config.parse(base() | {'desk': {'adif_dir': 'imports'}}).desk.adif_dir == 'imports'
+
+
+def test_the_console_opens_a_home_network_address_only_when_named():
+    assert config.parse(base()).desk.lan_address == ''
+    assert config.parse(base() | {'desk': {'lan_address': '192.168.77.7'}}).desk.lan_address == '192.168.77.7'
+
+
+@pytest.mark.parametrize('address', ['0.0.0.0', '127.0.0.1', '8.8.8.8', '::1', 'station.local', 3])
+def test_the_console_opens_no_other_kind_of_address(address):
+    with pytest.raises(ConfigError, match='lan_address'):
+        config.parse(base() | {'desk': {'lan_address': address}})
 
 
 @pytest.mark.parametrize('desk', [{'adif_dir': 3}, {'adif_dir': 'bad\x00path'}, {'adiff_dir': 'imports'}])
@@ -691,3 +771,37 @@ def test_a_beacon_minimum_under_five_minutes_is_refused(tmp_path, value):
                  encoding="utf-8")
     with pytest.raises(config.ConfigError, match=r'\[beacon\] min_interval_min'):
         config.load(f, environ={})
+
+
+@pytest.mark.parametrize('written, services', [
+    ('W9SSJ-7', {'7': 'mail'}), ('W9SSJ', {'10': 'mail', '5': 'radiopost'}), ('', {'10': 'mail', '5': 'radiopost'})])
+def test_an_earlier_mail_ssid_is_read_and_says_what_to_write(capsys, written, services):
+    assert config.parse({**base(), 'listener': {'mail_ssid': written}}).listener.services == services
+    assert f'[listener.services] {next(iter(services))} = "mail"' in capsys.readouterr().err
+
+
+def test_the_cluster_node_has_a_default_and_can_be_named():
+    assert config.RBN().address == ('dxc.nc7j.com', 7373) and config.RBN().suffix == 9
+    assert config.RBN('node.example:7300', 12).address == ('node.example', 7300)
+
+
+@pytest.mark.parametrize('wrong', [dict(node='node.example'), dict(node='node.example:0'), dict(node=7373),
+                                   dict(suffix=0), dict(suffix=100), dict(suffix='-9'), dict(suffix=True)])
+def test_a_cluster_node_or_suffix_that_cannot_be_used_is_refused(wrong):
+    with pytest.raises(ConfigError, match='rbn'):
+        config.RBN(**wrong)
+
+
+@pytest.mark.parametrize('stated, words, expected', [
+    ({}, [], (False, False)), ({}, ['--recognize'], (True, False)), ({}, ['--upgrade'], (False, True)),
+    (dict(recognize=True, upgrade=True), [], (True, True)),
+    (dict(recognize=True, upgrade=True), ['--no-recognize'], (False, True))])
+def test_a_flag_wins_over_the_station_file_on_knowing_hfmodem_stations(stated, words, expected):
+    import argparse
+    parser = argparse.ArgumentParser()
+    config.add_recognition(parser)
+    raw = base()
+    raw['station'].update(stated)
+    cfg = config.parse(raw, environ={})
+    mine = config.with_recognition(cfg, parser.parse_args(words)).station
+    assert (mine.recognize, mine.upgrade) == expected

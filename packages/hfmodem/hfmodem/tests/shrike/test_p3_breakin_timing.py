@@ -88,6 +88,18 @@ def test_independent_scs_reverse_changeover_matches_prior_control_phase(tmp_path
     assert tx.boundary - n(6.8200) > round(.940 * FS)
 
 
+def test_a_called_station_changes_over_on_its_answers_pulse(tmp_path):
+    """Its comb is the answer's audio start, 17.75 ms ahead of the pulse the
+    caller latched, and both the key and the window in front of it name the pulse."""
+    g = transitioned()
+    g.called = True
+    tx = tx_at(g, 44, tmp_path)
+    tx.reply_clock = ReplyClock()
+    tx.reply_clock.pulse_epoch = g.boundary(40) + 852
+    assert tx._place_breakin() and tx.placed
+    assert tx.boundary == tx._breakin_key(g, 44) == g.boundary(44) + 852
+
+
 @pytest.mark.parametrize("problem", ["no_tx", "only_one_frame", "wrong_phase",
                                      "wrong_cycle", "impossible_gap"])
 def test_unproven_p3_position_keys_on_the_held_grid(problem, tmp_path):

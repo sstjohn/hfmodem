@@ -30,7 +30,7 @@ def windows(monkeypatch):
     monkeypatch.setattr(winproc, 'record_port', lambda port: None)
     monkeypatch.setattr(ptt, 'os', platform)
     from hfmodem.tests.core.windows_serial_fixture import armed_watchdog
-    monkeypatch.setattr(ptt.posix, '_windows_deadman', armed_watchdog())
+    monkeypatch.setattr(ptt.posix, '_windows_deadman', armed_watchdog(0))
     monkeypatch.setattr(serialline, 'require_role', lambda port, role: None)
     monkeypatch.setattr(serialline, 'os', platform)
     # These ports are Python fakes. The COMMTIMEOUTS recorder in the key-window

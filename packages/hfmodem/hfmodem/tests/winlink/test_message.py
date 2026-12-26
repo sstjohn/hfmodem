@@ -135,6 +135,11 @@ def test_an_attachment_size_lie_goes_red():
         Message.parse(wrong)
 
 
+def test_a_nul_after_the_last_attachment_is_not_damage():
+    message = compose("W9SSJ", "W1AW", "file", b"body", attachments=[Attachment("a.bin", b"\0\1\0")])
+    assert Message.parse(message.render() + b"\0").attachments == message.attachments
+
+
 def test_trailing_garbage_goes_red():
     with pytest.raises(MessageError, match="after the last"):
         Message.parse(_wire(b"hi") + b"stray")

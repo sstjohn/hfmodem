@@ -23,7 +23,7 @@ import numpy as np
 from corpuslib import feed, inventory
 from corpuslib.detector import fsk_offset
 from corpuslib.policy import Hold
-from hfmodem.core import claim, config, hamlib
+from hfmodem.core import audio_copy, claim, config, hamlib
 from hfmodem.core.audio import timestamp_limitation
 from hfmodem.core.native import spawn_native
 from hfcapture import (Capture, RATE, portaudio, sound_input, device_claim,
@@ -129,9 +129,12 @@ def candidates(args):
                                          input=str(args.feed_file) if args.feed_file else 'live-feed')
 
 
+class NoPtt(RuntimeError):
+    pass
+
+
 def request(address, command):
-    # CAT PTT support is needed to *read* transmit state. Restrict this client's
-    # commands independently: it can query/tune, never issue a PTT write.
+    # This client can query and tune, never issue a PTT write.
     if command not in ('f', 'm', 't', 'M USB 3000') and not re.fullmatch(r'F [0-9]+', command):
         raise ValueError(f'command is not permitted by the receive-only collector: {command}')
     with socket.create_connection(address, timeout=3) as connection:
@@ -144,6 +147,8 @@ def request(address, command):
             rows.append(reader.readline().strip())
             if rows[-1].startswith('RPRT ') or not rows[-1]:
                 break
+    if command == 't' and rows[0] == 'RPRT -11':
+        raise NoPtt('rigctld has no PTT to read')
     if not rows[0] or any(r.startswith('RPRT ') and r != 'RPRT 0' for r in rows):
         raise RuntimeError(f'rigctld {command.split()[0]} failed: {rows}')
     return rows
@@ -171,7 +176,7 @@ def receiver(args, out):
                 log = (out / 'rigctld.log').open('w')
                 proc = spawn_native([exe, '-m', str(args.model), '-r', args.cat_port,
                     '-s', str(args.baud), '-t', str(address[1]), '-T', address[0],
-                    '--set-conf=ptt_type=None'], claim_fd=held.claim,
+                    '--set-conf=ptt_type=None', *config.cat_line_argv()], claim_fd=held.claim,
                     long_lived=True, device=args.cat_port)
                 readers = drain_native(proc, log)
             for _ in range(20):
@@ -198,9 +203,18 @@ def receiver(args, out):
                 log.close()
 
 
+def keyed(address):
+    # A daemon with ptt_type=None, as the collector starts it, has no PTT to
+    # report and answers RIG_ENAVAIL; the claim is what keeps transmitters off.
+    try:
+        return request(address, 't')[0] != '0'
+    except NoPtt:
+        return False
+
+
 def tune(address, center):
     # Only read PTT. No PTT command, audio output stream, or modem TX path.
-    if request(address, 't')[0] != '0':
+    if keyed(address):
         raise RuntimeError('rig reports PTT active; refusing to tune')
     request(address, 'M USB 3000')
     request(address, f'F {center - 1500}')
@@ -241,7 +255,7 @@ def visit(args, path, channel, stopped, readback):
         metadata['timestamp_limitation'] = limitation
     save(path / 'session.json', metadata)
     incoming, events = queue.Queue(maxsize=200), queue.Queue()
-    capture = Capture(path, timestamp_limitation=limitation)
+    capture = Capture(path, timestamp_limitation=limitation, alsa=host_name == 'ALSA')
     if limitation:
         print(f"  !! {limitation}; stamp excursions are uncertain loss estimates; "
               "continuity is unknown", flush=True)
@@ -257,9 +271,14 @@ def visit(args, path, channel, stopped, readback):
     analyzed_until = 0.
     pending_hop = None
 
+    audio_copy.dial_hz = channel.get('dial_hz', 0)
+    audio_copy.offer(capture)
+
     def callback(data, frames, stamp, status):
+        pcm = bytes(data)
+        audio_copy.captured(capture, np.frombuffer(pcm, np.int16))
         try:
-            incoming.put_nowait((bytes(data), float(stamp.inputBufferAdcTime), str(status), time.time()))
+            incoming.put_nowait((pcm, float(stamp.inputBufferAdcTime), str(status), time.time()))
         except queue.Full:
             fatal.append('recording queue overflow; capture incomplete')
 
@@ -311,7 +330,8 @@ def visit(args, path, channel, stopped, readback):
                                       timestamp_limitation=capture.timestamp_limitation))
                         if gap or status:
                             gaps += 1
-                            emit(dict(event='audio-discontinuity', sample=at, gap_s=gap, status=status))
+                            edge = round(capture.gaps[-1][0] * RATE) if gap else at
+                            emit(dict(event='audio-discontinuity', sample=edge, gap_s=gap, status=status))
                         mon.feed(at, pcm)
                         tail = np.concatenate((tail, np.frombuffer(pcm, '<i2').astype(float) / 32768))[-RATE:]
                         if capture.frames >= next_screen:
@@ -348,6 +368,7 @@ def visit(args, path, channel, stopped, readback):
             reason = f'error: {type(exc).__name__}: {exc}'
             raise
         finally:
+            audio_copy.withdraw(capture)
             capture.close()
             elapsed = time.monotonic() - started
             drained = mon.stop(grace=5)

@@ -56,8 +56,8 @@ def submitted_body(band, event):
     return bytes.fromhex(event['payload'])
 
 
-@pytest.mark.parametrize('key_retry', [False, True])
-def test_k4msu_30m_counter_unread_keeps_sender_slot(key_retry):
+@pytest.mark.parametrize('keyed', [False, True])
+def test_k4msu_30m_unread_first_body_is_followed_by_v13(keyed):
     _, audio, _ = recording('30')
     rx = P4Receiver(FS, admitted=True, breakin=True, cfo_hz=-3.)
     rx.enable_hold()
@@ -75,7 +75,7 @@ def test_k4msu_30m_counter_unread_keeps_sender_slot(key_retry):
     # grants V27 behind a ladder, so it cannot recreate this flown counter.
     m._begin_data_turn(event['audio_start'])
     m._train_initial_data = False
-    m._next = replace(m._next, purpose='peer-counter', current_slot=request.stream_sample)
+    m._next = replace(m._next, current_slot=request.stream_sample)
     counter = m.keyed()
     assert (counter.kind, counter.status, counter.payload) == (Kind.BODY, 0, payload)
     rx.note_emission(Emission(Kind.BODY, Role.ISS, counter.stream_sample, .797625,
@@ -85,43 +85,34 @@ def test_k4msu_30m_counter_unread_keeps_sender_slot(key_retry):
     assert not [r for r in first if r.observation.frame or r.observation.word]
     due = counter.stream_sample+n(1.25)
     m.silence(due-m.lead, answer_due=due)
-    retry = m.decide(due-m.lead)
-    # Audit 3 / row 7: a counted BODY repeat carries its keyed retry root.
-    assert retry == replace(counter, stream_sample=n(159.982250), repeat=True,
-                            retry_of=counter.stream_sample)
-    assert m._counter_answer is None and queue.tx_acked_bytes == 0
-    if key_retry:
-        retry = m.keyed()
-        rx.note_emission(Emission(Kind.BODY, Role.ISS, retry.stream_sample, .797625,
-                                 packet_reply=True))
-        assert m._counter_answer is None
-    else:
+    # A first BODY with nothing heard is followed by v13/A (o0802 1716.160,
+    # k0003 1524.911); its bytes stay owed to the announced packet.
+    short = m.decide(due-m.lead)
+    assert (short.kind, short.value, short.header, short.stream_sample) == (
+        Kind.SHORT, 13, 'A', n(159.982250))
+    assert queue.tx_acked_bytes == 0 and bytes(queue._outbuf) == payload
+    if not keyed:
         m._next = None
-    rows = read(rx, audio, n(160.907021), Expect.WORD)
-    word = next(r for r in rows if r.observation.word == 'V27' and not r.observation.provisional)
-    assert word.responds_to == (retry.stream_sample if key_retry else None)
-    m.observe(word, now=word.observation.stream_sample+n(.245))
-    assert queue.tx_acked_bytes == 0 and m.state != State.DOWN
-    if key_retry:
-        p = m.decide(retry.stream_sample+n(1.25)-m.lead)
-        assert (p.kind, p.value, p.header, p.stream_sample) == (
-            Kind.SHORT, 13, 'A', n(161.232250))
+        rows = read(rx, audio, n(160.907021), Expect.WORD)
+        word = next(r for r in rows if r.observation.word == 'V27' and not r.observation.provisional)
+        assert word.responds_to is None
+        m.observe(word, now=word.observation.stream_sample+n(.245))
+        assert queue.tx_acked_bytes == 0 and m.state != State.DOWN
         assert bytes(queue._outbuf) == payload
-        for value, header in ((13, 'B'), (49, 'A'), (49, 'B'), (53, 'A'), (53, 'B'), (None, 'A')):
-            sent = m.keyed()
-            rx.note_emission(Emission(Kind.SHORT, Role.ISS, sent.stream_sample, .330))
-            rows = read(rx, audio, sent.stream_sample+n(.925), Expect.WORD)
-            word = next(r for r in rows if r.observation.word == 'V27'
-                        and not r.observation.provisional)
-            assert word.responds_to == sent.stream_sample
-            m.observe(word, now=word.observation.stream_sample+n(.245))
-            p = m.decide(sent.stream_sample+n(1.25)-m.lead)
-            assert p is not None
-            assert (p.kind, p.value, p.header) == (
-                Kind.SHORT if value is not None else Kind.CHIRP, value, header)
-            assert queue.tx_acked_bytes == 0 and m.close_context is None
-    else:
-        assert m.outbox.inflight == payload
+        return
+    for value, header in ((13, 'B'), (49, 'A'), (49, 'B'), (53, 'A'), (53, 'B'), (None, 'A')):
+        sent = m.keyed()
+        rx.note_emission(Emission(Kind.SHORT, Role.ISS, sent.stream_sample, .330))
+        rows = read(rx, audio, sent.stream_sample+n(.925), Expect.WORD)
+        word = next(r for r in rows if r.observation.word == 'V27'
+                    and not r.observation.provisional)
+        assert word.responds_to == sent.stream_sample
+        m.observe(word, now=word.observation.stream_sample+n(.245))
+        p = m.decide(sent.stream_sample+n(1.25)-m.lead)
+        assert (p.kind, p.value, p.header) == (
+            Kind.SHORT if value is not None else Kind.CHIRP, value, header)
+        assert queue.tx_acked_bytes == 0 and m.close_context is None
+    assert p.payload and p.payload + bytes(queue._outbuf) == payload
 
 
 @pytest.mark.parametrize('fallback', [False, True])

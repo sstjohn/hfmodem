@@ -43,6 +43,11 @@ def answer_audio(name, weak, *, early_full=False):
 
 
 def check_settlement():
+    for reply in (None, 'Z27'):
+        check_body_settlement(reply)
+
+
+def check_body_settlement(reply):
     for sequence, commits in [
         (['weak', 'full'], [False, True]),
         (['weak', 'weak'], [False, True]),
@@ -99,8 +104,17 @@ def check_settlement():
             assert (short.kind, short.value, short.header) == (Kind.SHORT, 53, 'A')
             turn._repeat()
             assert turn.keyed().header == 'B'
-            turn._repeat()
+            # K4MSU-80 12-20 06:32Z: an unheard reply keeps the short.
+            due = turn._own_slot()
+            turn._repeat(heard=reply)
             chirp = turn.keyed()
+            assert chirp.stream_sample == due
+            if reply is None:
+                assert (chirp.kind, chirp.value, chirp.header) == (Kind.SHORT, 53, 'B')
+                assert not turn.outbox.inflight and bytes(queue._outbuf) == b'A'*31
+                assert queue.tx_acked_bytes == 0 and queue._buffer_raw == 31
+                assert turn.close_context is None
+                continue
             assert (chirp.kind, chirp.status & 3, chirp.payload) == (Kind.CHIRP, 1, b'A'*22)
             assert turn.outbox.inflight+bytes(queue._outbuf) == b'A'*31
             assert queue.tx_acked_bytes == 0 and queue._buffer_raw == 31

@@ -1,0 +1,10 @@
+{
+  "n5trs-2750.flac": {
+    "source": "20261223T175145Z-W9SSJ-N5TRS-6c11bf26b061465ba30974c30d4615b6, rx lane",
+    "start_sample": 1749600,
+    "samples": 43200,
+    "sample_rate": 48000,
+    "sha256": "81ac18c2b641adfece2687b3d3bc3975244cca9849424e09b69318275e259da3"
+  },
+  "classification": "BW2750 connected-ack from N5TRS to W9SSJ, one carrier low. Its opening holds for no alignment; the whole eleven-symbol frame scores 1.63."
+}

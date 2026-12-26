@@ -137,7 +137,7 @@ class SlotDecision:
         adapter.__class__ = _staged_host(type(adapter))
         adapter._slot_callbacks = []
         view = copy(turn)
-        memo, seen = {}, set()
+        memo, seen = {id(turn.timing): turn.timing}, set()
 
         def evidence(value):
             if id(value) in seen:
@@ -170,7 +170,6 @@ class SlotDecision:
         return view, journal
 
     def select(self, view, now, *, answer=None):
-        from .p4turn import CYCLE
         lead = view.lead
         # Rule 1: the physical slot survives the planning reserve;
         # admission owns this publication.
@@ -196,7 +195,7 @@ class SlotDecision:
                     if moved is not None:
                         # Rule 1: a retained opening cannot acquire another
                         # phase (WS8EOC 12-12 21:11Z's unread Y27 crossing).
-                        cycle = round(CYCLE[view.last.kind]*view.fs)
+                        cycle = round(view.timing.period(view.last.kind)*view.fs)
                         gap = self.slot-view.last.stream_sample
                         if abs(gap-round(gap/cycle)*cycle) > round(.035*view.fs):
                             return None

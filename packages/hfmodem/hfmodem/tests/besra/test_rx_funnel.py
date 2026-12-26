@@ -51,11 +51,8 @@ _BLOCK = int(0.1 * R.FS_RADIO)          # the sound card's own block
 _CORPUS = evidence.CORPUS / "7102k_065457.wav"
 
 #: LeaderDetects, Good/Failed Frame Type Decodes, Frames reported over that file,
-#: replayed through the live path 2026-08-27. Only the middle two moved when
-#: `detect._CFO_WINDOW` stopped reading past the leader: thirteen header scans that
-#: used to name a type on a shifted grid now fail to, and the five frames the file
-#: gives up are the same five.
-_MEASURED = (479, 46, 6263, 5)
+#: replayed through the live path.
+_MEASURED = (479, 91, 6347, 5)
 
 
 class _Sink:
@@ -79,6 +76,8 @@ class _Sink:
 
     def status(self, text: str) -> None:
         self.status_lines.append(text)
+
+    def rejected(self, remote: str, busy: bool) -> None: ...
 
 
 def _at_card_rate(au: np.ndarray) -> np.ndarray:
@@ -252,8 +251,7 @@ def test_the_funnel_over_a_named_recording():
     0.131/0.122/0.232 there against a 0.25 floor where the same leaders read
     0.927/0.450/0.958 at the estimated shift. The row searches the offsets now, so
     the mistuning is a number the operator can act on instead of a zero they have
-    to interpret, and the acquisition rows are untouched by the search: the walk
-    still triggers on the nominal bins.
+    to interpret, and the walk tries the same places.
     """
     with wave.open(str(_CORPUS)) as w:
         assert w.getframerate() == R.FS_RADIO

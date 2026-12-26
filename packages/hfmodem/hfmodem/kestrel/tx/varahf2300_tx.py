@@ -210,14 +210,24 @@ def synth_frame(frame_bytes: bytes, level: int = BASE_LEVEL,
     session's own lead stream, which the preamble draws from and advances;
     ``None`` emits the data columns alone (the preamble is training only), which
     is what a record carrying no preamble (``lead`` 0) emits either way."""
-    onair = frame_to_onair(frame_bytes, level)
-    r = RECORDS[level]
-    data = _synth_index(onair, level)
-    if over is None or not r.lead:
-        return data
-    bins = (preamble_bins(over, level) if isinstance(over, VB6Rnd)
-            else over_preamble_bins(over, level=level))
-    return np.concatenate([synth_preamble(bins, level), data])
+    return synth_frames([frame_bytes], level, over)
+
+
+def synth_frames(frames, level: int, over: int | VB6Rnd | None) -> np.ndarray:
+    """One over of one or two built frames: a preamble, then the frames without a gap.
+
+    Each frame takes a preamble from the session's stream and the last one taken
+    is keyed (VARA HF, BW2300 levels 2 to 4, 2026-10-31). ``over`` as for
+    :func:`synth_frame`."""
+    data = [_synth_index(frame_to_onair(f, level), level) for f in frames]
+    if over is not None and RECORDS[level].lead:
+        if isinstance(over, VB6Rnd):
+            for _ in frames:
+                bins = preamble_bins(over, level)
+        else:
+            bins = over_preamble_bins(over + len(frames) - 1, level=level)
+        data.insert(0, synth_preamble(bins, level))
+    return np.concatenate(data)
 
 
 def synth_burst(payload: bytes, level: int = BASE_LEVEL,

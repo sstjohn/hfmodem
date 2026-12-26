@@ -21,7 +21,7 @@ from .rig import IdentityMismatch, RigError
 from .rigs import RIGS
 from .rxreadiness import RadioMode
 from hfhost.waits import join, sleep_until, wait_until
-from . import posix, serialline
+from . import posix, quiet, serialline
 
 
 EXCHANGE_S = 1.0
@@ -29,6 +29,9 @@ OPEN_QUIET_S = 0.1
 OPEN_DRAIN_S = 0.5
 WRITE_S = 0.25
 EMERGENCY_S = 0.4
+#: How long the line must hold one answer to the emergency unkey and nothing else.
+STRAY_S = 0.05
+REPLY_LIMIT = 4096
 SAMPLE_RATE = 48000
 
 
@@ -58,6 +61,7 @@ class CatDriver(Protocol):
     def freq(self) -> int: ...
     def set_freq(self, hz: int) -> None: ...
     def mode(self) -> RadioMode: ...
+    def mode_name(self) -> str: ...
     def set_mode(self, mode: str, width_hz: int) -> bool: ...
     def receiver_filters(self) -> tuple[RadioMode, int | None]: ...
     def ptt_state(self, *, _arming=False) -> bool | None: ...
@@ -162,14 +166,20 @@ class _Driver:
                 raise RigError('protected interval')
 
     @contextmanager
-    def _executing(self, deadline, arming=False, owner=None):
+    def _executing(self, deadline, arming=False, owner=None, aside=False):
         owner = threading.get_ident() if owner is None else owner
         with self._condition:
             while self._active_deadline is not None or self._holder not in (None, owner):
+                if aside:
+                    raise RigError('CAT is in use')
                 self._check(deadline, arming)
                 self._condition.wait(min(_remaining(deadline), 0.01))
             self._check(deadline, arming)
-            self._active_deadline = deadline
+            if not aside:
+                self._active_deadline = deadline
+        if aside:
+            yield
+            return
         try:
             yield
         finally:
@@ -196,6 +206,8 @@ class _Request:
     read_after: str | None = None
     owner: int = field(default_factory=threading.get_ident)
     arming: bool = False
+    #: A read nobody's hold waits for: a key goes ahead while its reply is on the way.
+    aside: bool = False
     sent: bool = False
     replying: bool = False
     setter_refused: bool = False
@@ -233,7 +245,9 @@ class SerialTransport(_Driver):
         self.discarded_open_bytes = 0
         self._owed = deque()
         self._buf = b''
-        self.uncertain = self.wedged = False
+        self.uncertain = self.wedged = self._reader_gone = False
+        #: Something nobody asked for has come in since the port was opened.
+        self._strayed = False
 
     @property
     def source(self):
@@ -257,6 +271,7 @@ class SerialTransport(_Driver):
                     raise RigError(f'{key} must be a profile boolean')
             deadline = time.monotonic() + EXCHANGE_S
             self.discarded_open_bytes = 0
+            self._reader_gone = False
             self._thread = threading.Thread(target=self._run, args=(deadline,),
                                             name='cat-serial', daemon=True)
             self._thread.start()
@@ -274,6 +289,7 @@ class SerialTransport(_Driver):
         if thread is not None:
             if not join(thread, time.monotonic() + EXCHANGE_S):
                 raise RigError('CAT transport did not close')
+            self._close_port()
         with self._condition:
             self._thread = None
             self._stop.clear()
@@ -284,7 +300,7 @@ class SerialTransport(_Driver):
             self._owed.clear()
             self._emergency = None
             self._intervals.clear()
-            self.poisoned = self.uncertain = self.wedged = False
+            self.poisoned = self.uncertain = self.wedged = self._strayed = False
 
     def _poison(self, why, kind=RigError):
         with self._condition:
@@ -307,7 +323,7 @@ class SerialTransport(_Driver):
 
     @leased
     def _exchange(self, command, prefix=None, *, timeout=EXCHANGE_S, _arming=False,
-                  _read_after=None):
+                  _read_after=None, _aside=False):
         if (not command.isascii() or not command.endswith(';') or ';' in command[:-1]
                 or any(c in command for c in '\r\n\0')):
             raise RigError('expected one semicolon-terminated CAT command')
@@ -316,7 +332,7 @@ class SerialTransport(_Driver):
         if _read_after is not None and (prefix is None or _read_after != prefix + ';'):
             raise RigError('invalid CAT setter readback')
         request = _Request(command, prefix, time.monotonic() + min(timeout, EXCHANGE_S),
-                           read_after=_read_after, arming=_arming)
+                           read_after=_read_after, arming=_arming, aside=_aside)
         with self._condition:
             self._check(request.deadline, _arming)
             if self._serial is None or self._stop.is_set():
@@ -340,14 +356,25 @@ class SerialTransport(_Driver):
         request = _Request('TX0;TX;', 'TX', time.monotonic() + EMERGENCY_S)
         with self._condition:
             self._poison('CAT emergency unkey')
-            if self._serial is None or self.wedged or self._stop.is_set() or self._emergency:
+            if self._serial is None or self.wedged or self._emergency:
+                return None
+            if self._reader_gone:
+                self._unkey_unread()
                 return None
             self._emergency = request
             self._condition.notify_all()
         sleep_until(request.done.is_set, request.deadline)
-        return {'TX0;': False, 'TX1;': True, 'TX2;': True}.get(request.result)
+        return False if request.result == 'TX0;' else None
+
+    def _unkey_unread(self):
+        """Send the unkey where no reply can be read, or none could be trusted."""
+        try:
+            self._write('TX0;', time.monotonic() + WRITE_S)
+        except (OSError, RigError):
+            pass
 
     def _write(self, command, deadline):
+        quiet.check_serial(command, RigError)
         raw = command.encode('ascii')
         deadline = min(deadline, time.monotonic() + WRITE_S)
         try:
@@ -357,7 +384,17 @@ class SerialTransport(_Driver):
             self._poison('CAT write wedged')
             raise RigError(f'CAT write failed: {exc}') from exc
 
-    def _packets(self, wait):
+    def _everything_said(self, deadline):
+        """All that comes in until `STRAY_S` after the first whole reply."""
+        said = b''
+        while (left := deadline - time.monotonic()) > 0:
+            answered = b';' in said
+            said += serialline.read(self._serial, min(0.01, left))
+            if not answered and b';' in said:
+                deadline = time.monotonic() + STRAY_S
+        return said
+
+    def _packets(self, wait, errors='strict'):
         try:
             chunk = serialline.read(self._serial, wait)
         except EOFError as exc:
@@ -366,16 +403,35 @@ class SerialTransport(_Driver):
         if not chunk:
             return []
         self._buf += chunk
-        if len(self._buf) > 65536:
-            self._poison('CAT reply exceeds limit')
-            raise RigError('CAT reply exceeds limit')
         parts = self._buf.split(b';')
         self._buf = parts.pop()
+        if len(self._buf) > REPLY_LIMIT:
+            self._drop(self._buf.decode('ascii', 'replace'))
+            self._buf = b''
         try:
-            return [(part + b';').decode('ascii') for part in parts]
+            return [(part + b';').decode('ascii', errors) for part in parts]
         except UnicodeError as exc:
             self._poison('non-ASCII CAT reply')
-            raise RigError('non-ASCII CAT reply') from exc
+            raise CatDesync('non-ASCII CAT reply') from exc
+
+    def _drop(self, stray):
+        if not self._strayed:
+            logging.getLogger(__name__).warning(
+                'dropped CAT input nobody asked for (%.40r); the radio may have auto information on, '
+                'or another program may be using its CAT', stray)
+        self._strayed = True
+
+    def _idle_input(self):
+        """Take late replies to queries that timed out, and drop what nobody asked for."""
+        before = self._buf
+        for reply in self._packets(0.01, 'replace'):
+            if self._owed and (reply == '?;' or reply.startswith(self._owed[0])):
+                self._owed.popleft()
+            else:
+                self._drop(reply)
+        if not self._owed and self._buf and self._buf == before:
+            self._drop(self._buf.decode('ascii', 'replace'))
+            self._buf = b''
 
     def _consume(self, packets, expected=None, sentinel=False):
         result = None
@@ -406,12 +462,11 @@ class SerialTransport(_Driver):
             raise CatDesync('unsolicited partial CAT reply')
         return result
 
-    def _reply(self, expected, deadline, *, sentinel=False, emergency=False,
-               setter=None):
+    def _reply(self, expected, deadline, *, sentinel=False, setter=None):
         after_setter = setter is not None
         refusal = False
         while True:
-            if self._stop.is_set() or (self.poisoned and not emergency):
+            if self._stop.is_set() or self.poisoned:
                 raise RigError('CAT transport poisoned')
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -420,7 +475,7 @@ class SerialTransport(_Driver):
                                else 'CAT reply timed out')
             packets = self._packets(min(0.01, remaining))
             with self._condition:
-                if self._stop.is_set() or (self.poisoned and not emergency):
+                if self._stop.is_set() or self.poisoned:
                     raise RigError('CAT transport poisoned')
                 if after_setter and packets:
                     # A successful setter is silent. Its optional refusal precedes
@@ -482,6 +537,7 @@ class SerialTransport(_Driver):
         identity rules that wiring out: raising it is a key-up, made inside a key
         window through the native gate, and lowered again unless `TX;` reads TX0.
         """
+        quiet.check(RigError)
         low_confirmed = False
 
         def lower():
@@ -530,12 +586,13 @@ class SerialTransport(_Driver):
                 self._serial = factory(**kwargs)
                 return self._serial
 
-            high = [line for line in ('rts', 'dtr') if self.profile['cat_' + line]]
+            # A CAT line can be the rig's PTT input, so a quiet session leaves both low.
+            high = [line for line in ('rts', 'dtr') if self.profile['cat_' + line] and not quiet.on()]
             windows = os.name == 'nt'
             self._serial = serialline.open_port(
                 create, self.port, baudrate=self.profile['baud'],
-                rts=self.profile['cat_rts'] and not windows,
-                dtr=self.profile['cat_dtr'] and not windows,
+                rts='rts' in high and not windows,
+                dtr='dtr' in high and not windows,
                 write_timeout=WRITE_S, stopbits=self.profile['cat_stopbits'])
             if windows and high:
                 if (posix._windows_deadman is None or not posix._windows_deadman.native
@@ -564,19 +621,21 @@ class SerialTransport(_Driver):
                             emergency.finish()
                             continue
                         _remaining(emergency.deadline)
-                        if self.uncertain or self._owed or self._buf:
-                            # A reply could belong to the earlier query, so none is asked for.
-                            self._write('TX0;', emergency.deadline)
+                        if self.uncertain or self._owed or self._buf or self._strayed:
+                            # A reply could belong to something else, so none is asked for.
+                            self._unkey_unread()
                             emergency.finish()
-                        else:
-                            self._write(emergency.command, emergency.deadline)
-                            self._owed.append('TX')
-                            emergency.finish(self._reply('TX', emergency.deadline, emergency=True))
-                    except (RigError, OSError):
+                            continue
+                        self._write(emergency.command, emergency.deadline)
+                        said = self._everything_said(emergency.deadline)
+                        # A radio still letting go says so, or refuses, and may be asked again.
+                        self._strayed = said not in (b'TX0;', b'TX1;', b'TX2;', b'?;')
+                        emergency.finish(said.decode('ascii', 'replace'))
+                    except (RigError, OSError, EOFError):
                         emergency.finish()
                 elif request:
                     try:
-                        with self._executing(request.deadline, request.arming, request.owner):
+                        with self._executing(request.deadline, request.arming, request.owner, request.aside):
                             if self.uncertain:
                                 self._resync(request.deadline)
                             # Without VS, CAT cannot report the operating VFO; setters address VFO-A.
@@ -620,12 +679,13 @@ class SerialTransport(_Driver):
                         kind = type(exc) if isinstance(exc, RigError) else RigError
                         request.finish(error=kind(str(exc)))
                         if isinstance(exc, (OSError, CatDesync)):
+                            self._strayed = True
                             self._poison(str(exc), kind)
                     finally:
                         with self._condition:
                             self._pending = None
                 else:
-                    self._consume(self._packets(0.01))
+                    self._idle_input()
         except (OSError, RigError, ValueError, ImportError) as exc:
             if self._ready.is_set():
                 self._runtime_error = exc
@@ -634,9 +694,23 @@ class SerialTransport(_Driver):
             self._poison(str(exc), type(exc) if isinstance(exc, RigError) else RigError)
         finally:
             self._ready.set()
-            if self._serial is not None:
-                self._serial.close()
-                self._serial = None
+            with self._condition:
+                self._reader_gone = True
+                if self._emergency:
+                    if self._serial is not None and not self.wedged:
+                        self._unkey_unread()
+                    self._emergency.finish()
+                    self._emergency = None
+            # After a fault the port stays open for an emergency unkey, until `close`.
+            if self._runtime_error is None:
+                self._close_port()
+
+    def _close_port(self):
+        # A close can block, and an emergency unkey waits for nothing but this lock.
+        with self._condition:
+            port, self._serial = self._serial, None
+        if port is not None:
+            port.close()
 
 
 class YaesuCat(SerialTransport):
@@ -678,9 +752,7 @@ class YaesuCat(SerialTransport):
             if time.monotonic() < self.freq_retry_at:
                 raise RigError('CAT frequency retry backoff')
         try:
-            reply = self.exchange('FA;', 'FA', timeout=0.3)
-            if not re.fullmatch(r'FA\d{9};', reply) or int(reply[2:-1]) <= 0:
-                raise RigError('invalid frequency readback')
+            hz = self._fa(self.exchange('FA;', 'FA', timeout=0.3))
         except RigError:
             with self._condition:
                 self._freq_backoff = min(10.0, self._freq_backoff * 2)
@@ -689,6 +761,18 @@ class YaesuCat(SerialTransport):
         with self._condition:
             self.freq_retry_at = 0.0
             self._freq_backoff = 0.3
+        return hz
+
+    def freq_aside(self):
+        """The dial, read without keeping a hold, and so a key, waiting for the reply."""
+        if time.monotonic() < self.freq_retry_at:
+            raise RigError('CAT frequency retry backoff')
+        return self._fa(self._exchange('FA;', 'FA', timeout=0.3, _aside=True))
+
+    @staticmethod
+    def _fa(reply):
+        if not re.fullmatch(r'FA\d{9};', reply) or int(reply[2:-1]) <= 0:
+            raise RigError('invalid frequency readback')
         return int(reply[2:-1])
 
     def set_freq(self, hz):
@@ -699,7 +783,7 @@ class YaesuCat(SerialTransport):
             self.freq_retry_at = 0.0
             self._freq_backoff = 0.3
 
-    def mode(self):
+    def _mode_code(self):
         vfo = ''
         prefix = 'MD0'
         if self.profile['answers_vs']:
@@ -713,6 +797,13 @@ class YaesuCat(SerialTransport):
         if code not in names:
             raise RigError('unknown mode code')
         name = {'DATA-U': 'PKTUSB', 'DATA-L': 'PKTLSB'}.get(names[code], names[code])
+        return code, name, vfo + mode
+
+    def mode_name(self):
+        return self._mode_code()[1]
+
+    def mode(self):
+        code, name, raw = self._mode_code()
         if code not in self.profile['width_modes']:
             raise RigError('no width table for this mode')
         width = self.exchange('SH0;', 'SH0')
@@ -727,7 +818,7 @@ class YaesuCat(SerialTransport):
         hz = widths[index - 1]
         if narrow == 'NA01;':
             hz = min(hz, 500)
-        return RadioMode(name, hz, vfo + mode + width + narrow)
+        return RadioMode(name, hz, raw + width + narrow)
 
     def set_mode(self, mode, width_hz=0):
         name = {'PKTUSB': 'DATA-U', 'PKTLSB': 'DATA-L'}.get(mode, mode)
@@ -798,6 +889,7 @@ class RigctldCat(_Driver):
         return socket.create_connection((self.host, self.port), _remaining(deadline))
 
     def _wire(self, sock, line, deadline, *, persistent=False):
+        quiet.check_rigctld(line, RigError)
         sock.settimeout(_remaining(deadline))
         sock.sendall(('+' + line + '\n').encode('ascii'))
         buf = self._buf if persistent else b''
@@ -942,7 +1034,32 @@ class RigctldCat(_Driver):
         raise RigError(f'rigctld is configured to key the radio itself (ptt_type={values[0]!r})')
 
     def freq(self):
-        value = self._field(self.command('f'), 'Frequency')
+        return self._hz(self.command('f'))
+
+    @leased
+    def freq_aside(self):
+        """The dial, asked on a connection of its own, so that no hold and no key waits for it."""
+        deadline = time.monotonic() + EXCHANGE_S
+        with self._condition:
+            if self._holder is not None or self._active_deadline is not None:
+                raise RigError('CAT is in use')
+
+        def ask(sock, line):
+            self._check(deadline, False)
+            return self._wire(sock, line, deadline)
+        try:
+            with self._connect(deadline) as sock:
+                try:
+                    ask(sock, '\\set_cache 0')
+                except _Refused:
+                    ask(sock, 'f')
+                return self._hz(ask(sock, 'f'))
+        except (OSError, UnicodeError) as exc:
+            raise RigError(f'CAT dial read failed: {exc}') from exc
+
+    @classmethod
+    def _hz(cls, data):
+        value = cls._field(data, 'Frequency')
         try:
             hz = float(value)
             if not math.isfinite(hz) or hz <= 0 or hz != int(hz):
@@ -962,6 +1079,9 @@ class RigctldCat(_Driver):
         if not name or not width.isdecimal():
             raise RigError('invalid mode readback')
         return RadioMode(name, int(width), reply)
+
+    def mode_name(self):
+        return self.mode().mode
 
     def set_mode(self, mode, width_hz=0):
         if (not re.fullmatch(r'[A-Za-z0-9_-]+', mode) or not isinstance(width_hz, int)
@@ -1026,3 +1146,38 @@ class RigctldCat(_Driver):
                 return {'0': False, '1': True}.get(self._field(reply, 'PTT'))
         except (OSError, RigError, UnicodeError):
             return None
+
+
+class QuietRigctldCat(RigctldCat):
+    """CAT for a quiet session, which gives up a rigctld of its own once the radio stops answering.
+
+    rigctld would open the CAT port again after each command that fails, and that raises RTS and DTR."""
+
+    OFF = 'CAT is off until the chat is started again: the radio stopped answering'
+    #: Called once when that happens; None leaves the daemon alone.
+    silent = None
+    off = False
+
+    def command(self, line, *, _arming=False):
+        if self.off:
+            raise RigError(self.OFF)
+        quiet.check_rigctld(line, RigError)
+        try:
+            return super().command(line, _arming=_arming)
+        except RigError as exc:
+            if self.silent is None or self.poisoned or self._answers():
+                raise
+            with self._condition:
+                first, self.off = not self.off, True
+            if first:
+                self.silent()
+            raise RigError(self.OFF) from exc
+
+    def _answers(self):
+        try:
+            return bool(self._hz(super().command('f')))
+        except RigError:
+            return False
+
+    def freq_aside(self):
+        return self.freq()

@@ -3,6 +3,7 @@
 """The PACTOR chat Session over the PTC emulator and a simulated PACTOR chat peer."""
 import base64
 from collections import deque
+from dataclasses import replace
 import re
 import time
 
@@ -14,9 +15,11 @@ from hfmodem.contact import vchat
 from hfmodem.contact.chat_channels import Channel, ChannelSwitch, vara_channel
 from hfmodem.contact.pchat import PtcLink, chat
 from hfmodem.contact.wire_profile import PchatWireProfile, VaraWireProfile
+from hfmodem.core.identification import id_label
 from hfmodem.shrike import rup, pchat_unproto as sc, unproto
 from hfmodem.shrike.ptc import PtcHost, SimPeer
 from hfmodem.shrike.spec import Protocol
+from hfmodem.station.listener_chat import plan
 from hfmodem.tests.bbs.test_ptc_entrance import Memory
 
 PROFILE = PchatWireProfile()
@@ -192,6 +195,58 @@ def test_the_station_cw_id_and_the_closing_notice_agree(tmp_path, outcome, confi
     assert bool(s.lines('  !! IDENTIFICATION NOT CONFIRMED')) is not confirmed
 
 
+@pytest.fixture
+def recorded_chat(tmp_path):
+    records = deque()
+    return Station(tmp_path, transmissions=records), records
+
+
+def key_late_beacon(s):
+    key = s.host.key_unproto
+    keying_for_its_length(s, keys=False)
+    s.do('/beacon now')
+    s.until(lambda: s.lines('beacon not sent'))
+    s.host.key_unproto = key
+    s.until(lambda: s.session.owed)
+
+
+def closing_id(outcome='sent', call='N0CALL'):
+    return dict(label=id_label(call, unproto_copies=unproto.COPIES), outcome=outcome)
+
+
+def test_the_closing_unproto_id_covers_the_late_beacon_through_quit(recorded_chat):
+    s, records = recorded_chat
+    key_late_beacon(s)
+    records.append(closing_id())
+    s.session.tick()
+    assert not s.session.owed and s.session._periodic_from() is None
+    assert s.session.client.transmission_count == 1
+    before = len(s.said)
+    assert not s.session.command('/quit')
+    s.session.quit()
+    assert not [line for line in s.said[before:] if 'identification' in line.lower()]
+
+
+def test_only_the_stations_own_unproto_id_covers_the_late_beacon(recorded_chat):
+    s, records = recorded_chat
+    key_late_beacon(s)
+    records.append(closing_id(call='K1ABC'))
+    s.session.tick()
+    assert not records and s.session.owed
+    records.append(closing_id())
+    s.session.tick()
+    assert not s.session.owed
+
+
+@pytest.mark.parametrize('outcome', ['late', 'interrupted', 'unconfirmed', 'refused', 'error', 'dry_run'])
+def test_an_unproto_id_only_counts_when_sent(recorded_chat, outcome):
+    s, records = recorded_chat
+    key_late_beacon(s)
+    records.append(closing_id(outcome))
+    s.session.tick()
+    assert not records and s.session.owed and s.session.client.transmission_count == 1
+
+
 def test_a_ptc_without_unproto_sends_nothing_and_says_so(tmp_path):
     s = Station(tmp_path, unproto=False)
     s.do('/beacon now')
@@ -234,6 +289,39 @@ def test_a_cq_answered_opens_with_de_call_and_chats(tmp_path):
     s.called_by('OE8RGL')
     connected(s)
     s.until(lambda: s.received == OPENING)
+
+
+@pytest.mark.parametrize('command, grid, mode, advised', [
+    ('/call OE8RGL', 'JN66XN', None, '/call OE8RGL longpath'), ('/answer 1', 'JN66XN', None, '/call OE8RGL longpath'),
+    ('/call OE8RGL p2', 'JN66XN', None, '/call OE8RGL p2 longpath'),
+    ('/call OE8RGL', 'JN66XN', 'pactor', '/call OE8RGL pactor longpath'),
+    ('/vmail collect OE8RGL', 'JN66XN', None, '/call OE8RGL longpath'),
+    ('/call OE8RGL p4', 'JN66XN', None, '/call OE8RGL p4 longpath'), ('/answer 1 longpath', 'JN66XN', None, None),
+    ('/call OE8RGL', 'EN52', None, None), ('/call OE8RGL', 'bad', None, None),
+])
+def test_longpath_before_connect(tmp_path, command, grid, mode, advised):
+    s = Station(tmp_path)
+    s.session.call_mode = mode
+    s.session.heard.append(vchat.Heard(1, 'OE8RGL', None, 500, None, s.now, grid=grid))
+    placed = []
+    s.link.call = lambda peer, **options: placed.append((peer, options, list(s.said)))
+    s.do(command)
+    s.session.steps.close()
+    peer, options, before = placed.pop()
+    assert peer == 'OE8RGL' and not placed
+    assert options['variant'] == ('longpath' if 'longpath' in command else 'normal')
+    assert options['level'] == (4 if 'p4' in command else 2 if 'p2' in command else None)
+    said = [line.split(' miles away: ')[1] for line in before if 'miles away' in line]
+    assert said == ([f'{advised} allows time for the distance'] if advised else [])
+
+
+def test_a_slot_without_a_locator_uses_the_last_beacon(tmp_path):
+    s = Station(tmp_path)
+    s.session.heard.extend([vchat.Heard(1, 'OE8RGL', None, 500, None, s.now, grid='JN66XN'),
+                            vchat.Heard(2, 'OE8RGL-1', 1, 500, None, s.now)])
+    s.do('/call OE8RGL-1')
+    s.session.steps.close()
+    assert len(s.lines('OE8RGL-1 is ')) == 1
 
 
 def test_answering_a_heard_cq_calls_on_the_calling_dial_and_chats_both_ways(tmp_path):
@@ -285,7 +373,7 @@ def test_a_slotted_cq_is_answered_on_the_vchat_slot_convention_as_the_bare_call(
     s = Station(tmp_path, channel=CHANNEL20, follow=True)
     s.session.emit = lambda kind, **record: events.append((kind, record))
     s.heard(sc.envelope(2, 'KA3ZAI-1'))
-    assert s.said[-1].endswith('check ✓; slot 1, dial unverified')
+    assert s.said[-1].endswith('check ✓; slot 1, dial not known')
     s.do('/answer 1 p1')
     connected(s, 'KA3ZAI')
     assert s.retunes == [14_117_500]
@@ -428,8 +516,8 @@ def test_an_unconfirmed_upgrade_closes_at_once_without_a_farewell(tmp_path, monk
     assert asked.count('D') == 1 and 'DD' not in asked
     assert s.now - start < 5
     assert not s.received.endswith(PROFILE.frame('73<DISC>'))
-    assert s.lines('Close: link setup unconfirmed; disconnecting without a farewell')
-    assert bool(s.lines('Link setup unconfirmed; /stop closes the link now')) == (command == '/stop')
+    assert s.lines('closing: the link was not up yet; disconnecting')
+    assert bool(s.lines('the link is not up yet; /stop drops it now')) == (command == '/stop')
 
 
 def test_a_failed_hang_up_of_an_unreported_link_is_said_not_raised(tmp_path):
@@ -463,11 +551,11 @@ def test_broadcast_to_all_and_a_heard_broadcast(tmp_path):
     s.heard(sc.envelope(3, 'KJ5XF', 'ALL', base64.b64encode(b'Back ltr. KJ5XF').decode()))
     assert s.lines('[broadcast 7120.000 kHz · P1 unproto 100 Bd] KJ5XF → ALL: ') == [
         "[broadcast 7120.000 kHz · P1 unproto 100 Bd] KJ5XF → ALL: 'Back ltr. KJ5XF' "
-        "(check ✓; RF-declared identity; no connected session)"]
+        "(check ✓; broadcast)"]
     s.heard(sc.envelope(3, 'NC3Z', 'KJ5XF', base64.b64encode(b'<SMP>').decode()))
     assert s.lines('[message 7120.000 kHz · P1 unproto 100 Bd] NC3Z → KJ5XF: ') == [
         "[message 7120.000 kHz · P1 unproto 100 Bd] NC3Z → KJ5XF: '<SMP>' "
-        "(VMail waiting; check ✓; RF-declared identity; no connected session)"]
+        "(VMail waiting; check ✓; broadcast)"]
 
 
 @pytest.mark.parametrize('command, to, body, rows', [
@@ -518,7 +606,7 @@ def test_a_robust_lead_and_its_p1_copy_are_one_message_heard_both_ways(tmp_path)
     s.until(lambda: s.lines('[message'))
     assert s.lines('[message') == [
         "[message 7120.000 kHz · robust lead + P1 unproto 100 Bd] NC3Z → N0CALL: '<SMP>' "
-        "(VMail waiting; check ✓; RF-declared identity; no connected session)"]
+        "(VMail waiting; check ✓; broadcast)"]
     assert [e.n for e in s.session.heard] == [entry.n]
     assert entry.observation.form == 'robust lead + P1 unproto 100 Bd'
     assert len(s.lines('Mail waiting at NC3Z; ')) == 1
@@ -533,7 +621,7 @@ def test_a_lead_whose_p1_copy_never_reads_shows_after_the_hold(tmp_path):
     s.session.tick()
     assert s.lines('[message') == [
         "[message 7120.000 kHz · robust lead] NC3Z → KM6CQ: '«R-01»' "
-        "(check ✓; RF-declared identity; no connected session)"]
+        "(check ✓; broadcast)"]
 
 
 def test_the_same_text_sent_again_is_a_second_message(tmp_path):
@@ -1045,7 +1133,7 @@ def test_a_received_literal_backslash_n_reads_as_a_line_break(tmp_path):
     s = linked(tmp_path)
     s.peer.send(PROFILE.frame(r'<GPS:52°33.8 N>\nRIG: FTDX10'))
     s.until(lambda: s.lines('OE8RGL: '))
-    assert s.said[-2:] == ['OE8RGL: <GPS:52°33.8 N>', '        RIG: FTDX10']
+    assert s.said[-1] == 'OE8RGL: <GPS:52°33.8 N>\n        RIG: FTDX10'
 
 
 def test_a_literal_backslash_n_in_other_text_is_kept(tmp_path):
@@ -1062,8 +1150,7 @@ def test_a_profile_field_holding_the_record_terminator_is_refused(tmp_path):
 
 #: The research note's BBS exchange, two rows, in the VARA reply's shape.
 PCHAT_LIST = '<BL:hello.txt|2025-01-01|5\nwx.txt|2026-12-01|812\n>'
-CF_WARNING = ('Warning: application dialect is not verified for this channel/service; '
-              'service requires QSY off the calling frequency; proceeding at operator request')
+CF_WARNING = 'Warning: still on the calling frequency'
 
 
 def test_bbs_goes_out_on_the_calling_dial_with_one_warning_and_is_never_advertised(tmp_path):
@@ -1084,7 +1171,7 @@ def test_bbs_goes_out_on_the_calling_dial_with_one_warning_and_is_never_advertis
     s.until(lambda: s.received.endswith(PROFILE.frame('<BG:hello.txt>')))
     assert s.said.count(CF_WARNING) == 1
     assert not s.session.service_ready('bbs', advertisement=True)
-    assert not s.session.service_ready('directory', reply=True)
+    assert s.session.service_ready('directory', reply=True)
 
 
 @pytest.mark.parametrize('body', [b'<SMP>', b'<SMU>'])
@@ -1111,7 +1198,7 @@ def test_operator_mail_on_pactor_warns_and_queues_a_terminated_record(tmp_path, 
     s.do('.')
     s.until(lambda: b'<SM>' in s.received)
     assert b'<MSG:body>' in s.received and b'~#' in s.received
-    assert any('Warning:' in line and 'not verified' in line for line in s.said)
+    assert any('Warning:' in line and 'not set up for that service' in line for line in s.said)
 
 
 
@@ -1126,7 +1213,7 @@ def test_synthetic_operator_collection_receives_mail_on_a_working_pactor_link(tm
     assert not s.session.mailbox.entries()
     before = s.received
     s.do('/vmail collect OE8RGL')
-    assert any('waiting for forwarded VMail' in line for line in s.said)
+    assert any('on this link' in line for line in s.said)
     sequence = s.session.client.message_sequence
     s.peer.send(mail)
     s.until(lambda: s.session.client.message_sequence > sequence)
@@ -1157,3 +1244,169 @@ def test_auto_off_leaves_a_pactor_call_unanswered_until_auto_on(tmp_path):
     s.until(lambda: len(s.peer.unproto) == 2)
     s.called_by('OE8RGL')
     connected(s)
+
+
+@pytest.mark.parametrize('dial', [14_108_000, 14_104_250, 14_105_000])
+def test_a_cq_is_answered_on_the_dial_the_radio_was_on_when_it_was_heard(tmp_path, dial):
+    s = Station(tmp_path, channel=plan(replace(vara_channel(20), id='shared'), 'pactor'), follow=True)
+    flow = s.session.flow
+    flow.dial = dial
+    s.heard(sc.envelope('2', 'N9ABC'))
+    assert s.session.heard[0].observation.dial_hz == dial
+    flow.dial = flow.calling_hz
+    s.session.answer(1)
+    s.until(lambda: flow.state is vchat.State.CONNECTING)
+    assert flow.dial == dial and s.retunes[-1:] == ([] if dial == flow.calling_hz else [dial])
+
+
+class EntryCall(Station):
+    """A chat session with the PTC's reply slots driven one at a time."""
+    def __init__(self, tmp_path, command='/vmail collect NC3Z'):
+        from hfmodem.shrike import pactor1
+        from hfmodem.shrike.station_runtime import _apply_level
+        from hfmodem.tests.shrike.p3_arq_support import cs_event, grant
+        from hfmodem.tests.shrike.test_p2_callee import Announcing
+
+        super().__init__(tmp_path, follow=True)
+        self.calls, self.clear = [], False
+        self.link.station = self
+        self.link.redial = lambda place: self.clear and place()
+        self.session.host_bridge.sleep = lambda seconds: None
+        self.peer = self.host.peer = Announcing()
+        self.peer.attach(self.host)
+
+        def call(own, peer):
+            self.calls.append((peer, self.host.settings['MYLEVEL'], self.session.flow.dial))
+            _apply_level(self.host, self.peer)
+            self.host.arq.entry_watch, self.entry_watch = self.entry_watch, None
+
+        self.peer.connect_burst = call
+        self.do(command)
+        self.reply(cs_event(pactor1.CS_SPEED))
+        self.reply(grant())
+        self.watch = self.host.arq.entry_watch
+
+    def reply(self, event=None):
+        if event is not None:
+            self.host.on_rx_event(event)
+        self.host.tick()
+        self.now += 1.25
+        self.session.tick()
+
+    def grants(self, count):
+        from hfmodem.tests.shrike.p3_arq_support import grant
+        for _ in range(count):
+            self.reply(grant())
+
+    def refused(self):
+        self.grants(12)
+        assert len(self.peer.p3) == 12 and self.host.arq.said_goodbye
+        self.watch.ready = True
+        self.reply()
+        assert self.calls == [('NC3Z', '3', DIAL)]
+
+
+def test_twelve_entry_grants_keep_text_collection_and_planned_move(tmp_path):
+    from hfmodem.shrike import arq, pactor1
+    from hfmodem.tests.shrike.p3_arq_support import cs_event
+    from hfmodem.tests.shrike.test_p2_callee import word
+
+    s = EntryCall(tmp_path)
+    generation = s.session.client.link_generation
+    assert s.session._mail_collection_generation == generation
+    assert s.session.flow.qsy_slot == 1
+    s.do('café')
+    s.link.write(bytes(range(256)) * 3)
+    waiting = PROFILE.frame('café') + bytes(range(256)) * 3
+    s.refused()
+    for _ in range(4):
+        s.reply()
+    assert len(s.calls) == 1 and bytes(s.link.outbox) == waiting
+    s.clear = True
+    s.reply()
+    assert s.calls == [('NC3Z', '3', DIAL), ('NC3Z', '2', DIAL)]
+    s.reply(cs_event(pactor1.CS_SPEED))
+    s.reply(word(pactor1.CS_6A9))
+    s.reply(cs_event(arq.CS_ACK, Protocol.PACTOR2))
+    assert s.host.protocol == Protocol.PACTOR2
+    assert s.host.arq.payload_ledger.unconfirmed + s.link.outbox == waiting
+    assert s.session.client.link_generation == s.session._mail_collection_generation == generation
+    assert s.session.flow.qsy_slot == 1 and not s.retunes
+    assert len(s.lines('NC3Z agreed to PACTOR-3')) == 1
+
+
+def test_stop_during_the_listen_cancels_the_redial(tmp_path):
+    s = EntryCall(tmp_path)
+    s.refused()
+    s.do('/stop')
+    s.clear = True
+    for _ in range(6):
+        s.reply()
+    assert len(s.calls) == 1 and s.link.idle and not s.session.client.connected
+
+
+def test_failed_p2_call_has_no_third_attempt(tmp_path):
+    s = EntryCall(tmp_path)
+    s.refused()
+    s.clear = True
+    for _ in range(3):
+        s.reply()
+    assert len(s.calls) == 2
+    s.host.arq.on_host_abort()
+    for _ in range(6):
+        s.reply()
+    assert len(s.calls) == 2 and s.link.idle and not s.session.client.connected
+    assert s.host.settings['MYLEVEL'] == '3'
+
+
+@pytest.mark.parametrize('option', ['p3', 'p4', 'type4', 'robust'])
+def test_explicit_entry_continues_with_one_suggestion(tmp_path, option):
+    s = EntryCall(tmp_path, '/call NC3Z ' + option)
+    s.grants(25)
+    assert s.host.arq.entry_pending and len(s.calls) == 1
+    assert len([line for line in s.said if '/call NC3Z p2' in line]) == 1
+
+
+def test_entry_taken_after_eleven_repeats_keeps_p3(tmp_path):
+    from hfmodem.shrike import arq
+    from hfmodem.tests.shrike.p3_arq_support import cs_event
+
+    s = EntryCall(tmp_path)
+    s.grants(11)
+    s.reply(cs_event(arq.CS_ACK, Protocol.PACTOR3))
+    assert not s.host.arq.entry_pending and not s.watch.refused
+    assert len(s.calls) == 1 and s.host.protocol == Protocol.PACTOR3
+
+
+@pytest.mark.parametrize('gap', ['unread', 'partial', 'other'])
+def test_entry_grants_must_be_consecutive(tmp_path, gap):
+    from hfmodem.shrike import pactor1
+    from hfmodem.tests.shrike.test_p2_callee import word
+
+    s = EntryCall(tmp_path)
+    s.grants(11)
+    if gap == 'partial':
+        s.host.note_entry_grant_repeat(12)
+    s.reply(word(pactor1.CS_6A9) if gap == 'other' else None)
+    s.host.arq.note_entry_window_truncated(False)
+    s.grants(11)
+    assert not s.watch.refused and s.host.arq.entry_pending
+
+
+def test_lines_of_a_refused_entry_are_reported_when_nobody_answers_the_second_call(tmp_path):
+    s = EntryCall(tmp_path, '/call NC3Z')
+    s.grants(5)
+    s.do('first line')
+    s.reply()
+    s.do('second line')
+    s.grants(12)
+    s.watch.ready = s.clear = True
+    s.reply()
+    s.do('third line')
+    for _ in range(4):
+        s.reply()
+    assert {level for _, level, _ in s.calls[1:]} == {'2'}
+    s.host.arq.on_host_abort()
+    for _ in range(6):
+        s.reply()
+    assert s.session.client.undelivered == ['first line', 'second line', 'third line']

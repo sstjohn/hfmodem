@@ -12,7 +12,7 @@ import threading
 import time
 
 from hfmodem.ax25.kiss import Parser, encode
-from hfmodem.core.hostio import join_threads
+from hfmodem.core.hostio import join_threads, one_listener
 
 _HTTP = (b'GET ', b'HEAD ', b'POST ', b'PUT ', b'DELETE ', b'CONNECT ',
          b'OPTIONS ', b'TRACE ', b'PATCH ', b'PRI ')
@@ -39,7 +39,7 @@ class KissServer:
     def start(self):
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            one_listener(listener)
             listener.bind((self.host, self.port))
             listener.listen(4)
             listener.setblocking(False)

@@ -33,6 +33,8 @@ The implementation of this interface in this repository is
 | `DISCONNECT` | — | Graceful close (flushes TX buffer first) | `OK`; then `DISCONNECTED` |
 | `ABORT` | — | Immediate "dirty" disconnect; an accepted CQ finishes | `OK` |
 | `BW500` / `BW2300` / `BW2750` | — | Select HF bandwidth (narrow / standard / tactical) | `OK` |
+| `BWnMAXm` | n and m each 500, 2300 or 2750 | Kestrel extension. Call at n Hz and answer each caller at its own width up to m Hz. For example, `BW500MAX2750` calls at 500 Hz and answers all three widths. | `OK` or `WRONG`. On `WRONG`, chat sends `BWn`. |
+| `BW500MAX` / `BW2300MAX` / `BW2750MAX` | — | Kestrel extension: call at this bandwidth, and answer a caller at any bandwidth up to it, at the caller's. The plain form answers what a station set to it does ([04 §4.2.2](04-frame-block-formats.md)) | `OK`; `CONNECTED … bw` gives the session's bandwidth; `UNANSWERED called bw` when a caller asks for more |
 | `COMPRESSION` | `OFF` / `TEXT` / `FILES` / `ON` | Payload compression; legacy `ON` selects TEXT | `OK` |
 | `CHAT` | `ON` / `OFF` | Keep an idle, answering link open; `ON` enables listening and CQ reports; `OFF` preserves listening and suppresses CQ reports | `OK` |
 | `CLEANTXBUFFER` | — | Clear queued data only when not holding the sending turn | `CLEANTXBUFFER BUFFEREMPTY`, `CLEANTXBUFFER FAILED ` (trailing space), or `CLEANTXBUFFER OK` |

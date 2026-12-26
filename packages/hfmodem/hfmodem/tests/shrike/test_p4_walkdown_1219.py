@@ -9,7 +9,6 @@ from hfmodem.shrike import compress
 from hfmodem.shrike.p4observation import Kind, Observation, Registered, RegisteredObservation
 from hfmodem.shrike.p4turn import Proposal, State
 from hfmodem.tests.evidence import OPERATOR_DATA, require_input
-from hfmodem.tests.shrike.test_p4_t27_flights_1213 import heard
 from hfmodem.tests.shrike.test_p4turn import FS, machine
 
 WS8EOC = 'onair-20261219T050811348324Z-b7052f25-4e72-4554-96fd-d0d469faa9ad'
@@ -22,12 +21,11 @@ def gateway_word(name, at):
 
 @pytest.mark.parametrize('second', ['X27', 'Z27'])
 def test_ws8eoc_0508_a_late_whole_z27_to_the_first_sl2_copy_keeps_the_form_for_the_repeat_answer(second):
-    # S3 1.850-4.350 and camp seg-0029: a form goes twice before it is
-    # lowered. WS8EOC-80 12-19 05:08Z keyed SL2 c2 at 514.381 and its repeat
-    # at 518.131 on the provisional Z27 of 517.799; the whole Z27, read after
-    # the repeat was on the air, lowered to chirp, and the X27 of 521.549
-    # (0.989) that took the repeat was never applied. The chirp re-sent its
-    # first 22 bytes at the taken c2, and the gateway took c3 from byte 22.
+    # WS8EOC-80 12-19 05:08Z keyed SL2 c2 at 514.381 and its repeat at 518.131;
+    # the Z27 of 517.799, read whole only once the repeat was on the air,
+    # lowered to chirp, and the X27 of 521.549 (0.989) that took the repeat was
+    # never applied. The chirp re-sent its first 22 bytes at the taken c2, and
+    # the gateway took c3 from byte 22.
     recorded = json.loads(require_input(OPERATOR_DATA / 'captures' / WS8EOC / 'p4-probe.json')
                           .read_text())
     keyed = {round(e['audio_start'] / FS, 3): e for e in recorded['emissions']}
@@ -45,7 +43,12 @@ def test_ws8eoc_0508_a_late_whole_z27_to_the_first_sl2_copy_keeps_the_form_for_t
                           state=State.ISS_DATA, level=2)
     first = turn.keyed()
 
-    repeat = heard(turn, gateway_word('Z27', 517.799), True)
+    turn.silence(turn._own_slot() - turn.lead)
+    repeat = turn.keyed()
+    turn.observe(RegisteredObservation(gateway_word('Z27', 517.799), Registered.NEW,
+                                       answered=repeat.stream_sample,
+                                       responds_to=first.stream_sample),
+                 now=repeat.stream_sample + round(.020 * FS))
     assert repeat.stream_sample == keyed[518.131]['audio_start']
     assert repeat.repeat and (repeat.kind, repeat.level, repeat.payload) == (Kind.LONG, 2, payload)
     assert turn._data_packet is first and queue.tx_acked_bytes == 0

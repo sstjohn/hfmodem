@@ -3,111 +3,46 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Record and read this station's own transmission, off its own monitor.
 
-WHY THIS EXISTS. The other way to hear what this station puts on
-the air is a distant KiwiSDR, which answers the question only for a path
-that has propagation in it and never answers it at all for a band that is shut.
-The rig's speaker output now feeds a capture interface the modems do not own, and
-the rig's MONITOR puts the transmit audio on it, so the emission can be measured
-in the room it is made in.
-
-WHAT IT MEASURES, and it is the part no log can report: the anatomy of a keying.
-The tap sees the receiver mute when PTT goes up and recover when it drops, and it
-sees the transmit audio in between, so all four instants come off one recording —
+The rig's speaker output feeds a second capture interface, and the rig's MONITOR puts
+the transmit audio on it. The receiver mutes when PTT goes up and recovers when it
+drops, so one recording shows all four instants of a keying:
 
     PTT up ........ audio starts ........ audio ends ........ PTT down
            \\__LEAD__/                             \\__TAIL__/
 
-Both matter and for the same reason. A peer answers inside its turnaround, 70 to
-130 ms for PACTOR-1, so a station still keyed a second after its audio stopped is
-transmitting across the window its answer arrives in.
+A peer answers inside its turnaround, 70 to 130 ms for PACTOR-1, and a long tail
+transmits over that answer.
 
     ./tools/txwitness.py record 30 out.wav      # tap for 30 s
     ./tools/txwitness.py measure out.wav        # the anatomy above
     ./tools/txwitness.py edges out.wav          # the same, at one millisecond
 
-THE SECOND TAP NEEDS NO INTERFACE AT ALL, and it was there before this file was.
-A shrike session's `stream.wav` is written from `_LiveInput`'s capture callback in
-front of the half-duplex discard, so the receiver's mute, our own emission back
-through the rig, and the peer's answer are all in it on one sample clock — the
-same clock every window sidecar's `end_stream_sample` indexes into. Point either
-command at one. On the 2026-08-19 sessions our own bursts sit at -42 dBFS against
-a -88 dBFS mute and correlate 0.97 against the very samples that made them — but
-what they arrive by is the codec's own DAC-to-ADC crosstalk, an electrical path
-whose body moves 0.46 dB across three bands, two days and 22 dB of receive chain.
-Levels read off one are the codec's, not the band's, and the edges below carry
-the caveat every edge on this rig carries.
+`measure` reads the instants on `STEP_S`, two PACTOR-1 bits. `edges` uses a 4 ms
+window every millisecond. Both also read a PACTOR session's `stream.wav`, which holds
+the mute, our own emission and the peer's answer on one sample clock. The emission in
+that file reaches the codec through its own DAC-to-ADC crosstalk, so its level is the
+codec's.
 
-`measure` reads its instants on `STEP_S`, which resolves them to two PACTOR-1
-bits — the right grain for a 1.12 s tail and useless for the question of where
-the body of a twelve-bit codeword arrives. `edges` reads the same instants on a
-4 ms window every millisecond.
+`record` uses a different device from the modems and can run beside them, and beside
+another reader of the same card. The file is valid while it is being written: a kill,
+an unplug or a crash costs at most `DRAIN_S`, and `measure` can read a tap that is
+still running. Give it the length of the slot and stop it with SIGTERM.
 
-NO RECORDING MADE THROUGH THIS STATION'S OWN RECEIVER YIELDS AN EMISSION LENGTH,
-and `edges` no longer offers one. Both ends of the audio are moved by that
-receiver. The rig flushes its muted receive pipeline when PTT drops, so the last
-two bits of every burst never reach the file. And while the receiver sits muted a
-low-frequency transient lands in the passband ahead of the burst, which the
-leading edge finds instead on some sessions and not others.
+The audio is found by its level across the transmit passband against the unkeyed
+baseline, so FSK, ARDOP and VARA OFDM all read the same way.
 
-What survives both is KEY-UP TO THE END OF THE AUDIO, and the corpus is what says
-so. All 20 sessions of 2026-08-19/20 sent the same 960 ms connect: the end of the
-audio comes back 986.5 to 990.0 ms after key-up on every one of them, 3.5 ms of
-spread over three bands and two days, while the leading edge inside that span
-swings 36.0 to 51.0 ms in two clusters 13 ms apart. Subtracting the two therefore
-produces 17 ms of emission length that no recording here contains — 937 to 954 ms
-of the same 960 ms burst, which is the figure this printed until 2026-08-25 and
-the reason it does not now.
+Limits:
 
-The swing is the detector, and two threshold-free readings say so. Correlating
-each burst against the render that made it puts the head a flat 20.8 to 23.9 ms
-behind the DAC on all 20 and finds exactly two bits gone off every tail
-(`tests/shrike/test_txhead.py`). Correlating the render across the whole keying
-finds it ONCE, at 0.97, 46 to 51 ms after key-up — including on the sessions this
-reads at 36 — so what those readings land on is not an early copy of the burst.
-Set the invariant against the keyed span the session logged; an emission length
-needs a clock that is not ours, and `tools/kiwi_witness.py` records one.
+Set the monitor level before measuring. A quiet monitor hides the soft head of a
+burst and makes the lead read long. `measure` prints the monitor level, checks it
+with :func:`monitor_headroom`, and exits 1 when it is too low.
 
-`measure` reports an audio span rather than the two instants, at a grain coarser
-than the error, and it keeps it: the tails it exists for run to 1.12 s. Read that
-span as the envelope of a keying and not as a length on the air.
-
-RECORDING WHILE A MODEM WORKS is the point: this reads a different device from
-the one the modems transmit through, so it costs them nothing and needs no
-cooperation from them.
-
-THE FILE IS ON DISK WHILE IT IS BEING MADE. `record` writes through
-`core.wav.CaptureRecorder`, which patches the wav header behind every block, so
-the file is valid and holds everything captured up to the last drain at any
-instant a reader or a crash arrives. A kill, an unplug or a segfault costs
-`DRAIN_S` and no more, and `measure` reads a tap that is still running. It
-cannot do better: a USB interface pulled mid-recording takes the process down
-with a SIGSEGV raised inside CoreAudio, where no Python handler runs and no
-PortAudio error is ever returned, so writing through is the whole mitigation.
-So `seconds` need not be guessed: give the tap the length of the slot and stop
-it with SIGTERM when the slot ends.
-
-NOTHING HERE SERIALISES A SECOND TAP, and nothing should: this card has taken a
-second and a third reader while the operator's own monitor held it. What made a
-second recorder wait for the first was a `pgrep` loop in front of it, and there
-is nothing left to queue for now that the running recorder's file can be read
-while it is still being written.
-
-WHERE THE AUDIO IS, is read off the level in the whole transmit passband against the
-unkeyed baseline, so it reads the same for shrike's 200 Hz FSK pair, for ARDOP, and
-for the 2300 Hz VARA OFDM waveform. Nothing here may key off a particular modem's tones: a
-test for a tone pair cannot see OFDM at all, and cannot see FSK either, which sends
-one tone at a time.
-
-THE MONITOR HAS TO BE LOUD ENOUGH OR THE ANSWER IS WRONG, and wrong quietly.
-Both 2026-08-14 recordings hold the same two keyings; at `MONITOR_GAIN` 0.2 the
-monitor sat 7.6 dB over the tap's noise floor and this read the audio as 0.20 s
-starting 700 ms in, where at 0.5 — 39 dB over the floor — the same burst reads
-0.82 s starting 80 ms in. The head of a connect comes up softest, so it is the
-LEAD that a quiet monitor eats; the tail came out 1120 ms either way. Set the
-monitor first — measure the selected converter gain before transmission. `measure` prints what the
-monitor read before it prints a single keying and checks it against
-:func:`monitor_headroom`; failing that it says so and exits 1, because a slot that
-ran 7x hot published figures that had to be withdrawn.
+KEY-UP TO THE END OF THE AUDIO is repeatable: 986.5 to 990.0 ms on 20 sessions
+sending the same 960 ms connect. The length of the emission is not available from
+this receiver: the rig drops the last two bits of a burst when PTT drops, and a
+low-frequency transient in the muted receiver can move the leading edge by up to
+15 ms. The span `measure` reports is the envelope of a keying, not a length on the
+air; `tools/kiwi_witness.py` records one on another clock.
 """
 from __future__ import annotations
 
@@ -765,7 +700,11 @@ def record(seconds: float, path: str, device: str, *, ownership=None) -> int:
         try:
             stream = sd.InputStream(samplerate=FS, channels=1, device=dev, callback=heard)
             from hfmodem.core.audio import host_api_name, timestamp_limitation
-            stamps = not timestamp_limitation(host_api_name(stream))
+            host = host_api_name(stream)
+            stamps = not timestamp_limitation(host)
+            if lane is not None and host == 'ALSA':
+                from hfmodem.core import rates
+                lane.alsa_loss = rates.AlsaLoss(0, FS)
             with stream:
                 device_opened()
                 last, before = time.monotonic(), 0

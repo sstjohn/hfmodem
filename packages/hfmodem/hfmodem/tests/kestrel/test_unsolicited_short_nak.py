@@ -44,7 +44,7 @@ def test_unsolicited_short_nak_repeats_pending_geometry(role, bw, route, final, 
     h, io = sender(role, bw, final)
     pending, pair, queued = h._tx_pending, h._tx_pair, list(h._txq)
     confirmed = h.payload_ledger.confirmed
-    phase, delivery = h._query_retry_phase, h._delivery_keyed
+    phase, delivery = h._data_query_phase, h._delivery_keyed
     keyed = []
     io.tx_metadata = lambda **metadata: keyed.append(metadata)
     before = len(io.sent)
@@ -55,7 +55,7 @@ def test_unsolicited_short_nak_repeats_pending_geometry(role, bw, route, final, 
     assert keyed[-1]['retry'] and keyed[-1]['over_id'] == pending[1]
     assert keyed[-1]['speed_level'] == pending[2]
     assert h.payload_ledger.confirmed == confirmed
-    assert h._query_retry_phase == (phase if final else phase ^ 1)
+    assert h._data_query_phase == phase ^ 1
     assert h._answer_query_for is h._intermediate_query_for is h._final_query_for is None
     assert h._pending_answer_at == h._over_keyed_at
     assert not h._intermediate_query_attempts
@@ -181,7 +181,7 @@ def test_original_keying_requires_nak_onset_after_rendered_end(
     h, io = sender(role, bw, final)
     pending, pair, queued = h._tx_pending, h._tx_pair, list(h._txq)
     before, progress = len(io.sent), h.progress
-    delivery, phase = h._delivery_keyed, h._query_retry_phase
+    delivery, phase = h._delivery_keyed, h._data_query_phase
     keyed_at = h._over_keyed_at  # The original sink has not advanced time.
     end = keyed_at + len(io.sent[-1]) / M.FS
     audio = M.synth_burst(h.called, short(h))
@@ -193,7 +193,7 @@ def test_original_keying_requires_nak_onset_after_rendered_end(
     if premature:
         assert h._tx_retries == 0 and len(io.sent) == before, io.msgs
         assert h.progress == progress and h._delivery_keyed == delivery
-        assert h._query_retry_phase == phase and h._short_nak_keying is None
+        assert h._data_query_phase == phase and h._short_nak_keying is None
     else:
         # The identical NAK waveform answers DATA only on the later timeline.
         assert h._tx_retries == 1 and len(io.sent) == before + 1, io.msgs
@@ -278,7 +278,7 @@ def test_bw500_nonkeying_idle_reset_retains_control_history(final, clock):  # no
     pending, sent = h._tx_pending, len(io.sent)
     idle = on_air(M.synth_burst(h.called, F.for_bw(F.SESSION_RESPONDER_IDLE, h.bw)))
     feed(h, idle)
-    assert any('not progress' in msg for msg in io.msgs), io.msgs
+    assert any('is still transmitting' in msg for msg in io.msgs), io.msgs
     assert h._ans_skip and len(io.sent) == sent
     # The idle reader reset without a keying/generation change. Let its skip
     # expire, then hear a genuine NAK for the still-pending DATA.
@@ -329,7 +329,7 @@ def test_nak_floor_starts_after_delayed_key_down(role, retry, route, onset, cloc
     end = ends[-1]
     pending, pair, queued = h._tx_pending, h._tx_pair, list(h._txq)
     before, progress = len(io.sent), h.progress
-    delivery, phase = h._delivery_keyed, h._query_retry_phase
+    delivery, phase = h._delivery_keyed, h._data_query_phase
     consumed = h._short_nak_keying
     hear_at(end + onset)
     admitted = int(onset > 0)
@@ -339,7 +339,7 @@ def test_nak_floor_starts_after_delayed_key_down(role, retry, route, onset, cloc
     assert h._tx_pending is pending and h._tx_pair == pair and h._txq == queued
     assert h.payload_ledger.confirmed == 0 and not io.host
     if not admitted:
-        assert h.progress == progress and h._query_retry_phase == phase
+        assert h.progress == progress and h._data_query_phase == phase
         assert h._short_nak_keying == consumed
 
 
@@ -392,7 +392,7 @@ def test_station_transport_nak_floor_uses_playback_evidence(
         end = ends[-1]
         pending, pair, queued = h._tx_pending, h._tx_pair, list(h._txq)
         before, progress = len(sent), h.progress
-        delivery, phase = h._delivery_keyed, h._query_retry_phase
+        delivery, phase = h._delivery_keyed, h._data_query_phase
         consumed = h._short_nak_keying
         hear_at(end + onset)
         admitted = int(onset > 0)
@@ -402,7 +402,7 @@ def test_station_transport_nak_floor_uses_playback_evidence(
         assert h._tx_pending is pending and h._tx_pair == pair and h._txq == queued
         assert h.payload_ledger.confirmed == 0 and not host
         if not admitted:
-            assert h.progress == progress and h._query_retry_phase == phase
+            assert h.progress == progress and h._data_query_phase == phase
             assert h._short_nak_keying == consumed
     finally:
         link.stop()

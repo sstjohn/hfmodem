@@ -15,7 +15,6 @@ from numbers import Integral
 import time
 
 import numpy as np
-from scipy.special import logsumexp
 
 from . import p4c2, p4c2generated, tablegen, p4coding, p4frame, p4long, p4normal, p4rx
 from . import p4longdecode
@@ -128,6 +127,11 @@ def _demap_groups(speedlevel):
     return np.frombuffer(groups.tobytes(), dtype=float).reshape(groups.shape)
 
 
+def _logsumexp(rows):
+    top = rows.max(axis=1)
+    return top + np.log(np.exp(rows - top[:, None]).sum(axis=1))
+
+
 def demap(symbols, noise, speedlevel):
     """Return field-order, MSB label LLRs; positive values mean bit zero."""
     g = geometry(speedlevel)
@@ -151,18 +155,16 @@ def demap(symbols, noise, speedlevel):
         stable = (paired[:, :, 0] >= tiny) & (paired[:, :, 1] >= tiny)
         logs = np.log(np.maximum(paired, tiny))
         llr = logs[:, :, 0] - logs[:, :, 1]
-        # Extreme finite inputs may underflow one whole bit class under
-        # the shared normalization. Preserve separately shifted sums.
+        # A clean symbol may underflow the whole of the class it is far from
+        # under the shared normalization. Preserve separately shifted sums.
         if not np.all(stable):
-            labels = np.arange(1 << g.width)
-            for column, bit in enumerate(range(g.width - 1, -1, -1)):
-                missing = ~stable[:, column]
-                if not np.any(missing):
-                    continue
-                subset = -abs(z[missing, None] - points)**2 / (n0 if np.isscalar(n0) else n0[missing])
-                llr[missing, column] = (
-                    logsumexp(subset[:, ((labels >> bit) & 1) == 0], axis=1)
-                    - logsumexp(subset[:, ((labels >> bit) & 1) == 1], axis=1))
+            rows = np.flatnonzero(~stable.all(axis=1))
+            subset = -abs(z[rows, None] - points)**2 / (n0 if np.isscalar(n0) else n0[rows])
+            for column, zeros in enumerate(_demap_groups(speedlevel)[:, ::2].T > 0):
+                missing = ~stable[rows, column]
+                if np.any(missing):
+                    apart = _logsumexp(subset[:, zeros]) - _logsumexp(subset[:, ~zeros])
+                    llr[rows[missing], column] = apart[missing]
     return llr[symbol_permutation()].ravel()
 
 
@@ -170,8 +172,9 @@ def _modulation_scores(symbols, noise):
     scores = {}
     for modulation in range(6, 11):
         points = constellation(modulation)
-        metrics = -abs(symbols[:, None] - points)**2 / noise
-        scores[modulation] = float(np.mean(logsumexp(metrics, axis=1) - np.log(len(points))))
+        apart = symbols[:, None] - points
+        metrics = -(apart.real**2 + apart.imag**2) / noise
+        scores[modulation] = float(np.mean(_logsumexp(metrics)) - np.log(len(points)))
     return scores
 
 
@@ -518,62 +521,6 @@ def observe_matched_body(matched, *, first_training_start, frequency_offset,
                            float(np.vdot(residual, residual).real),
                            SourceCoordinates("placed-baseband", int(first_training_start),
                                              float(frequency_offset), input_samples))
-
-
-TRACK_WIDTH = 3.
-"""Trainings either side, as a Gaussian's deviation, that one block's channel is
-fitted on. Of 109 recorded normal longs, 12-05 to 12-21, 3 reads 40, 2.5 to 4
-read alike, and one channel for the whole body reads 30."""
-
-
-@lru_cache(maxsize=1)
-def _training_model():
-    trainings = len(p4long.LAYOUT.training_offsets)
-    targets = np.arange(10, 22)
-    rows = np.array([p4normal.training_sequence(k + 1) for k in range(trainings)])
-    matrix = rows[:, targets[:, None] + np.arange(-2, 3)]
-    spacing = 32 + p4long.LAYOUT.block_symbols
-    positions = 128 + 16 * (spacing * np.arange(trainings)[:, None] + targets)
-    blocks = np.arange(p4long.LAYOUT.blocks)
-    body = 128 + 16 * (spacing * blocks[:, None] + 32 + np.arange(p4long.LAYOUT.block_symbols))
-    near = np.exp(-.5 * ((blocks[:, None] + .5 - np.arange(trainings)) / TRACK_WIDTH)**2)
-    return matrix, positions, body, near
-
-
-def track_body(matched, first_training_start):
-    """A placed body's symbols and their noise, its channel followed block by block.
-
-    A path that fades or turns inside the 3.2 s body is a poor fit to one
-    channel. Each block's equaliser and noise come from the trainings near it.
-    """
-    matrix, positions, body, near = _training_model()
-    observed = matched[first_training_start + positions]
-    if not np.any(observed):
-        return None
-    adjoint = matrix.conj().transpose(0, 2, 1)
-    gram = np.tensordot(near, adjoint @ matrix, 1)
-    target = near @ (adjoint @ observed[..., None])[..., 0]
-    ridge = 1e-3 * np.trace(gram, axis1=1, axis2=2).real / 5
-    channel = np.linalg.solve(gram + ridge[:, None, None] * np.eye(5), target[..., None])[..., 0]
-    error = np.sum(abs(observed[None] - (matrix @ channel.T).transpose(2, 0, 1))**2, axis=2)
-    freedom = 12 * near.sum(1) - 5 * (near**2).sum(1) / near.sum(1)
-    variance = np.sum(near * error, axis=1) / freedom
-    convolution = np.zeros((len(channel), 15, 11), complex)
-    for tap in range(11):
-        convolution[:, tap:tap + 5, tap] = channel
-    adjoint = convolution.conj().transpose(0, 2, 1)
-    inverse = np.linalg.solve(adjoint @ convolution + variance[:, None, None] * np.eye(11),
-                              adjoint[:, :, 7, None])[..., 0]
-    residual = (convolution @ inverse[..., None])[..., 0]
-    gain = residual[:, 7].copy()
-    residual[:, 7] = 0
-    noise = ((variance * np.sum(abs(inverse)**2, axis=1) + np.sum(abs(residual)**2, axis=1))
-             / np.maximum(abs(gain)**2, 1e-30))
-    if not np.all(np.isfinite(noise) & (abs(gain) > 0)):
-        return None
-    windows = matched[first_training_start + body[..., None] + 16 * np.arange(-5, 6)]
-    symbols = (windows @ inverse[..., None])[..., 0] / gain[:, None]
-    return symbols.ravel(), np.repeat(np.maximum(noise, 1e-12), p4long.LAYOUT.block_symbols)
 
 
 def decode_body(baseband, *, first_training_start, frequency_offset=0.0,

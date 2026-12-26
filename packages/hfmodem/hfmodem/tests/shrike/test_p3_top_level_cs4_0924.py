@@ -37,7 +37,9 @@ def wire() -> bytes:
     msg = compose("W9SSJ", "SMTP:op@example.net", SUBJECT,
                   bytes(range(256)) * 2, mid="829XTENK3736")
     out = bytearray()
-    B2FSession._send_body(B2FSession.__new__(B2FSession), _Outbound(msg), 0, out)
+    session = B2FSession.__new__(B2FSession)
+    session._queued_total = 0
+    session._send_body(_Outbound(msg), 0, out)
     return transparent(bytes(out))
 
 
@@ -142,7 +144,7 @@ def test_without_parity_the_even_trials_cs4_still_repeats():
     body, host, seam, peer = on_the_even_trial(parity=False)
     trial = seam.frames[-1]
     peer.answer(host, 4, takes=False)
-    assert seam.frames[-1] == trial and (trial[0], trial[1] & 3, len(trial[2])) == (4, 0, 59)
+    assert seam.frames[-1] == trial and (trial[0], trial[1] & 3, len(trial[2])) == (4, 0, 122)
     assert host.arq._inflight.trial_from == 3 and host.arq._inflight.cs4_repeats == 1
     # The repeated CS4 proves the trial unread.
     assert not host.arq._inflight.delivery_uncertain

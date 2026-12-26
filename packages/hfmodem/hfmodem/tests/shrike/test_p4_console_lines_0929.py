@@ -67,7 +67,9 @@ def test_each_crc_valid_frame_prints_its_bytes(capsys):
     assert [at for at, _ in frames] == ['0.923', '2.173', '3.423']
     assert {bytes.fromhex(data) for _, data in frames} == {GREETING}
     shown = screen('    [p4 probe] path: robust packets on the P1 ACK\n' + log)
-    assert '    0.92 ← Y27 + body c0 0x00 CRC ok "RMS Trimode 1.4.4.0␍␊W9SSJ has "\n' in shown
+    # The word is said as soon as it is read, and the packet behind it when that is in.
+    assert ('    0.92 ← Y27 asks for the turn\n'
+            '    0.92 ← body c0 0x00 CRC ok "RMS Trimode 1.4.4.0␍␊W9SSJ has "\n') in shown
     assert '(repeat ×3, identical)' in shown
 
 
@@ -78,7 +80,7 @@ def test_every_cycle_closes_with_its_counters(capsys):
     # The ceiling can end the last cycle before it closes; the view renders it at LINK DOWN.
     assert closed == decided[:len(closed)] and len(decided) - len(closed) <= 1
     last = re.findall(r"\[p4 over\] at [\d.]+ (.*)", log)[-1]
-    assert last.startswith('state=IRS_ANSWER expect=packet silent=2/16 unread=0 ')
+    assert last.startswith('state=IRS_ANSWER expect=packet silent=2/71 unread=0 ')
     assert 'slot_accepted=false' in last and 'purpose=repeat-request' in last
 
 
@@ -96,7 +98,7 @@ def test_2031_ladder_counts_each_short_against_its_budget(capsys):
     shown = screen('    [p4 probe] path: robust packets on the P1 ACK\n' + log).splitlines()
     ours = [line for line in shown if '→' in line]
     assert [re.sub(r", link \d+/13 s", "", line) for line in ours] == [
-        f'{1.25 * k:8.2f} → short v7 (try {k + 1}/30)' for k in range(1, 11)]
+        f'{1.25 * k:8.2f} → short v7 opening (try {k + 1}/30)' for k in range(1, 11)]
     assert [line for line in shown if 'no decoded reply' in line][-1] == \
         '   12.19 ← no decoded reply (expected word, silent 10/16)'
     assert shown[-1] == ('         == LINK DOWN: session ceiling -- 0 frames decoded, '

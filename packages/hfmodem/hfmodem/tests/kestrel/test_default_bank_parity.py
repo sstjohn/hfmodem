@@ -66,7 +66,7 @@ def render_case(case):
         rnd = tx2300.VB6Rnd(123)
         if (bw, level) in varatone.ROWS:
             frame = tone.build_frame(payload, 0x82, varatone.ROWS[bw, level], caller='W9SSJ')
-            return [frame], tone.synth_frame(frame, bw, level, rnd)
+            return [frame], tone.synth_frames([frame], bw, level, rnd)
         frame = ofdm.build_frame(payload, 0x82, bw, level, caller='W9SSJ')
         frames = [frame]
         if kind == 'double':

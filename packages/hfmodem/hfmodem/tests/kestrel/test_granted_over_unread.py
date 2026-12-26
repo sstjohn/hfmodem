@@ -17,7 +17,7 @@ Every burst here is generated. Nothing opens a device or keys a radio.
 import pytest
 
 from hfmodem.kestrel.vara import vara_arq as VA, vara_frames as VF
-from hfmodem.tests.kestrel.test_idle_poll import _feed, _noise, clock  # noqa: F401
+from hfmodem.tests.kestrel.test_idle_poll import FS, _Clock, _feed, _noise, clock  # noqa: F401
 from hfmodem.tests.kestrel.test_owed_turn import _Driver, _caller, _named, _poll
 
 
@@ -39,6 +39,7 @@ def _granted(site: str):
         hs.turn = VA._TURN_OURS
         hs._queue_host_payload(b"previous delivery")
         assert hs._tx_data_over()
+        _Clock.t += len(io.sent[-1]) / FS
         hs._took_control_burst(ask=True)
         assert any(m.startswith("turn released to") for m in io.msgs), io.msgs
     else:
@@ -64,6 +65,7 @@ def test_a_refused_traffic_release_keeps_its_traffic_on_the_retry():
     hs._start_compression("OFF")
     hs._queue_host_payload(b"previous delivery")
     assert hs._tx_data_over()
+    _Clock.t += len(io.sent[-1]) / FS
     io.tx_went_out = lambda: False
     hs._took_control_burst(ask=True)
     assert hs._release_owed and not hs._granted_over_unread(), io.msgs[-3:]
@@ -101,3 +103,23 @@ def test_a_plain_release_still_leaves_the_ask_free():
     assert hs._release_turn()
     assert hs.turn == VA._TURN_PEER
     assert not hs._granted_over_unread() and not hs._host_ask_blocked()
+
+
+def test_the_peers_idle_poll_retires_an_over_we_only_thought_unread():
+    """KC4AP, 20 m BW500 CHAT ON, 2026-12-25: a broadcast packet that failed its CRC
+    was held as its over, and each of its polls drew a NAK until the link closed."""
+    hs, io = _caller("500", reply=b"")
+    hs.chat = hs._released = True
+    hs._start_compression("OFF")
+    hs._answer_owed = VA._OWED_OVER
+    hs._owed_block = hs._nak_data_due = hs._query_data_due = True
+    hs._took_peer_control(1)
+    assert _named(io, VF.SESSION_OVER_NAK) == 0, io.msgs
+    assert _named(io, VF.SESSION_KEEPALIVE_B) == 1, io.msgs
+    assert not hs._peer_over_outstanding() and not hs._nak_data_due
+
+
+def test_the_peers_traffic_request_keeps_the_unread_over():
+    hs, io = _granted("caller-grant")
+    hs._took_peer_control(0)
+    assert hs._granted_over_unread(), io.msgs[-4:]

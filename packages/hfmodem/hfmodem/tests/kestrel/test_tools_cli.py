@@ -41,7 +41,7 @@ _SKIP = {"channel_busy.py", "conftest.py", "p4_decode_stages.py", "rig_client.py
 
 
 def _clis() -> list[Path]:
-    return sorted(p for p in _TOOLS.glob("*.py") if p.name not in _SKIP)
+    return sorted(p for p in _TOOLS.glob("*.py") if p.name not in _SKIP and not p.name.startswith("test_"))
 
 
 def _kestrel_connect():
@@ -271,7 +271,7 @@ def _busy_io(margin: float = 7.5):
         def stop(self): ...
         def prime_floor(self): ...
         def channel_busy(self, seconds, bw): return True, margin
-        def rx_level_range(self, seconds): return -42.0, -18.0
+        def rx_level_range(self, seconds): return -18.0, -42.0, -30.0
     return Io()
 
 
@@ -307,7 +307,7 @@ def test_a_deaf_receiver_on_a_busy_channel_is_still_an_ordinary_refusal(monkeypa
     monkeypatch.setattr(kc.time, "sleep", lambda _s: None)
 
     io = _busy_io()
-    io.rx_level_range = lambda seconds: (-99.0, -99.0)
+    io.rx_level_range = lambda seconds: (-99.0, -99.0, -99.0)
     assert kc.connect("W1AAA", "W9SSJ", "2300", io, listen_first=8.0) is False
 
 
@@ -366,3 +366,11 @@ def test_pounce_keys_again_on_that_status_and_on_no_other():
         "pounce no longer exits on everything but the busy status")
     assert '[ "$rc" -eq 3 ] && die' in body, (
         "a spent wait budget is no longer separated from an occupied channel")
+
+
+def test_the_mark_campaign_names_a_recording_it_cannot_open(tmp_path, capsys):
+    from . import corpora
+    campaign = corpora.harness("mark_campaign")
+    missing = tmp_path / "absent.wav"
+    assert campaign.recorded("ardop", str(missing)) == 1
+    assert f"{missing}: No such file or directory" in capsys.readouterr().err

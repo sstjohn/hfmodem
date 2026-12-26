@@ -215,7 +215,14 @@ def _kestrel() -> Stack:
 
     def unreadable() -> None:
         verdict[0] = VA._UNDECODED
+        keys, sent = io.keys, len(io.sent)
         hs._answer_data_over(quiet)
+        if hs.state == VA.VaraState.DISCONNECTED:
+            assert (io.keys, len(io.sent)) == (keys, sent)
+            assert hs._receive_reports[-1].code == "budget"
+        else:
+            assert hs.state == VA.VaraState.CONNECTED
+            assert (io.keys, len(io.sent)) == (keys + 1, sent + 1)
 
     def readable() -> None:
         # A well-formed short over: zero padding alone ends no frame, and a
@@ -228,7 +235,7 @@ def _kestrel() -> Stack:
         lambda: sum(1 for m in io.msgs if m.startswith("tx NAK")),
         lambda: len(io.sent),
         lambda: hs.state == VA.VaraState.CONNECTED,
-        VA._OVER_NAK_MAX)
+        VA._QUERY_MAX)
 
 
 STACKS = ("besra", "shrike", "kestrel")

@@ -45,15 +45,30 @@ class CipherProvider(Protocol):
     def open(self, link: LinkContext) -> PayloadCipher | None: ...
 
 
+class Unusable:
+    """Stands in for an installed provider that did not load. It refuses every call it
+    might have encrypted."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+
+    def _refuse(self, *_):
+        raise ValueError(self.reason)
+
+    offered_mode = open = _refuse
+
+
 @cache
 def provider() -> CipherProvider | None:
-    """The installed provider, or None, looked up once per process. A
-    provider that fails to load counts as none, with one warning."""
-    try:
-        for ep in entry_points(group=GROUP):
+    """The installed provider, or None, looked up once per process."""
+    for ep in entry_points(group=GROUP):
+        try:
             return ep.load()
-    except Exception as exc:
-        logging.getLogger(__name__).warning("VARA payload cipher provider failed to load: %r", exc)
+        except Exception as exc:
+            # The type only: an exception's text can hold a password.
+            reason = f"the payload cipher {ep.name!r} could not be loaded ({type(exc).__name__})"
+            logging.getLogger(__name__).warning("VARA: %s", reason)
+            return Unusable(reason)
     return None
 
 

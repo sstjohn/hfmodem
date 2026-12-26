@@ -5,7 +5,7 @@ from hfmodem.ax25 import kiss
 from hfmodem.kestrel.broadcast import decode_ui, encode_ui
 from hfmodem.kestrel.ui import UIFrame
 from hfmodem.kestrel.tx.ui import packetize
-from hfmodem.contact.vchat import Identification, State, VMail, frame_message
+from hfmodem.contact.vchat import Identification, State, VMail
 from hfmodem.tests.contact.test_vchat import CQ_DONE, FRAME, Desk, Socket
 
 
@@ -288,9 +288,7 @@ def test_p_console_bracket_incoming_call_is_classified_at_connected(directed, me
     if message == '<VRP>':
         assert d.texts.count('6 <VRPJ>') == 1
     else:
-        assert f'K2ABC: {message.splitlines()[0]}' in d.said
-        if '\n' in message:
-            assert '       second line' in d.said
+        assert 'K2ABC: ' + message.replace('\n', '\n       ') in d.said
     assert not d.session.broadcast.active and d.session.broadcast.selected is None
     assert d.session.broadcast.possibly_outstanding == 1
     assert 'ABORT' not in d.sent and not d.kinds('attempt')
@@ -333,7 +331,7 @@ def test_named_incoming_call_keeps_data_held_until_session_is_connected(directed
     d.hear('PTT OFF', 'CONNECTED W9SSJ K2ABC 500')
     assert c.link_generation == generation + 1 and c.connected
     assert [text for _, text in c.messages] == ['hello\nsecond line', '<VRP>']
-    assert 'K2ABC: hello' in d.said and '       second line' in d.said
+    assert 'K2ABC: hello\n       second line' in d.said
     assert d.texts.count('6 <VRPJ>') == 1
 
 
@@ -788,17 +786,18 @@ def test_handshake_ptt_does_not_make_an_earlier_notice_identify_before_qsy():
     assert not d.kinds('error')
 
 
-def test_the_due_id_inside_a_link_is_text_and_messages_go_on_being_answered():
+def test_an_interval_that_passes_inside_a_link_sends_no_id_text_and_messages_go_on_being_answered():
     d, _ = notice_link_with_yielding_identification()
     d.do('/all clear')
+    before = d.texts
     d.host.now += 600
     d.tick()
     assert not d.ids and not d.session._identifying and not d.line
-    assert d.texts[-1] == frame_message("de W9SSJ <R+02>").decode()
+    assert d.texts == before
     d.receive(VMail('During identification', 'Please keep this message').wire())
     d.receive('<VRP>')
     assert len(d.mailbox.entries()) == 1
-    assert d.texts.count('5 <SMR>') == 1 and d.texts.count('6 <VRPJ>') == 1
+    assert d.texts == before + ['5 <SMR>', '6 <VRPJ>']
     assert d.host.client.connected and not d.kinds('error')
 
 
@@ -1272,7 +1271,7 @@ def test_same_size_host_match_settles_wait_without_proving_remote_reception():
     bracket(d, expected(d))
     assert d.session.broadcast.possibly_outstanding == 0
     assert d.session.broadcast.outcome == 'complete'
-    assert any('remote reception is unconfirmed' in x for x in d.said)
+    assert 'Broadcast: a host transmission matching this frame followed' in d.said
     d.do('/all off')
     assert not any('Proceed?' in x for x in d.said)
     assert d.flow.dial == 14105000 and d.session.broadcast.selected is None
@@ -1550,7 +1549,7 @@ def test_directed_notice_preflight_failure_restores_auto_off_arm():
     d.do('/auto off')
     rig_line(d)
     d.host.client.busy = None
-    with pytest.raises(HostError, match='deferred'):
+    with pytest.raises(HostError, match='broadcast waits'):
         d.session.broadcast.directed('K1ABC')
     assert not d.armed[-1] and not wire(d)
 

@@ -12,13 +12,13 @@ from hfmodem.tests.shrike.test_p3_trial_integrity_1126 import (
 
 @pytest.mark.parametrize('qrt,answer', [(False, 4), (True, 2)])
 def test_even_trial_followup_cs4_or_qrt_cs2_confirms_the_repeated_trial(qrt, answer):
-    message = (bytes(range(32, 127)) * 3)[:72 if qrt else 236]
+    message = (bytes(range(32, 127)) * 3)[:152 if qrt else 236]
     host, seam = _sender(message, sl=1, seq=3, long_cycle=True)
     a = host.arq
     head = seam.frames[-1][2]
     cycle(host, 4)
     trial = seam.frames[-1]
-    assert (trial[0], trial[1] & 3, len(trial[2])) == (2, 0, 36)
+    assert (trial[0], trial[1] & 3, len(trial[2])) == (2, 0, 116)
     cycle(host, 4)
     # The CS4 over the trial asked for it again and credited nothing.
     assert seam.frames[-1] == trial

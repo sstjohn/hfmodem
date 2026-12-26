@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Round-4 pins: unaccepted opening lifetime and the 0210 word-yield turn."""
-from hfmodem.tests.evidence import optional_path as evidence_path
 from dataclasses import replace
 import json
 import runpy
@@ -10,7 +9,7 @@ import sys
 import numpy as np
 import pytest
 
-from hfmodem.tests.evidence import CAPTURES, require_input
+from hfmodem.tests.evidence import CAPTURES, own_code, require_input
 from hfmodem.shrike import onair, p4breakintx
 from hfmodem.shrike.p4observation import Kind, Registered
 from hfmodem.shrike.p4turn import P4Turn, State
@@ -37,9 +36,13 @@ def test_unaccepted_c0_stays_identical_at_the_budget_then_v27_starts_its_ladder(
     assert (p.kind, p.value, p.header) == (Kind.SHORT, 53, 'A')
     assert a.tx_acked_bytes == 0 and a._buffer_raw == len(source)
     assert bytes(a._outbuf)+(m.outbox.inflight or b'') == source
-    m._repeat()
-    assert m.keyed().header == 'B'
-    m._repeat()
+    # Mon 4143.498 holds v53 without a reply. U27 takes it at o0802 1722.410.
+    for _ in range(2):
+        m._repeat()
+        p = m.keyed()
+        assert (p.kind, p.value, p.header) == (Kind.SHORT, 53, 'B')
+    assert a.tx_acked_bytes == 0 and bytes(a._outbuf) == source
+    m.observe(word('U27', p.stream_sample+T, responds_to=p.stream_sample))
     p = m.keyed()
     assert (p.kind, p.status & 3, p.payload) == (Kind.CHIRP, 1, source[:22])
     assert a.tx_acked_bytes == 0 and a._buffer_raw == len(source)
@@ -166,7 +169,7 @@ def test_0210_full_stream_driver_stops_at_word_yield_retry_divergence(monkeypatc
     # Required evidence: missing audio must fail this pin, never silently skip it.
     require_input(capture/'stream.flac')
     require_input(capture/'p4-probe.json')
-    require_input(evidence_path('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py'))
+    require_input(own_code('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py'))
     probe = json.loads((capture/'p4-probe.json').read_text())
     opening = probe['emissions'][0]
     request = next(e for e in probe['emissions'] if e.get('status') == 0x40)
@@ -207,7 +210,7 @@ def test_0210_full_stream_driver_stops_at_word_yield_retry_divergence(monkeypatc
     monkeypatch.setattr(sys, 'argv', ['drive.py', str(capture/'stream.flac'),
         str(opening['audio_start'] % CYCLE), str(opening['audio_start']), '1',
         str(opening['audio_end']/FS), '60'])
-    runpy.run_path(str(evidence_path('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py')), run_name='__main__')
+    runpy.run_path(str(own_code('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py')), run_name='__main__')
     tx, = results
     print('REPLAY SUMMARY '+json.dumps(dict(
         statuses=[p.status for p in sent if p.payload],

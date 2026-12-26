@@ -59,6 +59,11 @@ def test_non_windows_config_matches_base(baseline, monkeypatch, capsys, blocksiz
     assert (after.audio.blocksize, after.audio.latency) == (before.audio.blocksize, before.audio.latency)
 
 
+def _known(kind, request):
+    """The request as `kind`, which on the base has fewer fields."""
+    return kind(**{name: getattr(request, name) for name in kind.__dataclass_fields__})
+
+
 @pytest.mark.parametrize('host', ['Core Audio', 'ALSA'])
 @pytest.mark.parametrize('blocksize', [0, 128, 256, 512])
 def test_callbacks_and_tx_scheduling_match_base(baseline, monkeypatch, host, blocksize):
@@ -139,8 +144,8 @@ def test_stop_mutes_before_blocking_unkey_matches_base(baseline, host):
 
         rig.unkey = blocked_unkey
         tick(128)
-        request = arbiter_module.TxRequest(**vars(req(audio=np.ones(4800, np.float32),
-                                                     marks=([0], mark))))
+        request = _known(arbiter_module.TxRequest, req(audio=np.ones(4800, np.float32),
+                                                       marks=([0], mark)))
         thread, result = background(lambda: arb.submit_result(request))
         try:
             assert marked.wait(10)
@@ -184,8 +189,8 @@ def test_finite_tx_with_a_stalled_owner_is_left_to_its_owner_as_on_base(baseline
         sa._callback(np.zeros((128, 1), np.float32), np.zeros((128, 1), np.float32), 128,
                      SimpleNamespace(currentTime=now, inputBufferAdcTime=now-.010,
                                      outputBufferDacTime=now+.014), SimpleNamespace())
-        request = arbiter_module.TxRequest(**vars(req(audio=np.ones(4800, np.float32),
-                                                     marks=([0], mark))))
+        request = _known(arbiter_module.TxRequest, req(audio=np.ones(4800, np.float32),
+                                                       marks=([0], mark)))
         thread, result = background(lambda: arb.submit_result(request))
         try:
             assert marked.wait(10) and rig.keyed

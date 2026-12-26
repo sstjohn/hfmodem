@@ -56,18 +56,17 @@ def test_bare_word_refinement_releases_only_the_queued_y27_body_span():
     assert queue.tx_acked_bytes == 0 and delivered == []
 
 
-def test_staged_faildown_keeps_three_copies_the_exact_cut_and_counter():
-    # FAILDOWN / rows 7/11: K0NTS 21:11Z's 69-byte c2 cut spends
-    # three SL3 copies before the same-counter 40-byte SL2 re-cut keys.
+def test_staged_held_long_keeps_sl3_the_whole_text_and_counter_for_three_copies():
+    # WS8EOC 22:39Z and VE3KPG 22:24Z, 12-19: only Z27 lowers a held long.
     turn, queue = sender()
     source = recording()[1]
-    for expected_level in (3, 3, 2):
+    for _ in range(3):
         due = turn._own_slot()
         before = ledger(turn, queue)
         proposal = turn.arm(due)
         assert ledger(turn, queue) == before
         assert (proposal.kind, proposal.level, proposal.status, proposal.payload) == (
-            Kind.LONG, expected_level, 0x62, source if expected_level == 3 else source[:40])
+            Kind.LONG, 3, 0x62, source)
         assert turn.keyed() == proposal
         assert turn.outbox.inflight + bytes(queue._outbuf) == source
         assert turn.counter == 2 and queue.tx_acked_bytes == 0

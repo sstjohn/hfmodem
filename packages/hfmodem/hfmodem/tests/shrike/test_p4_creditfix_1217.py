@@ -14,7 +14,7 @@ from hfmodem.shrike.p4host import source_payload
 from hfmodem.shrike.p4observation import Kind, Registered, RegisteredObservation
 from hfmodem.shrike.p4receiver import Emission, Role
 from hfmodem.shrike.p4turn import P4Turn, State
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as flights
 from hfmodem.tests.shrike.test_p4_late_answer_1215 import n, read_word
@@ -23,7 +23,6 @@ from hfmodem.tests.shrike.test_p4_slot_api_1216 import body_input
 from hfmodem.tests.shrike.test_p4turn import FS, machine
 
 
-COPIED = FLIGHT_RECORDS / 'flights-1217b'
 RECORDS = {
     '144609': 'onair-20261217T144609603107Z-9f67ab95-06d5-46e8-b4a4-8afc483a82d7',
     '153929': 'onair-20261217T153929642086Z-f9a792f8-30e2-414d-b233-83d80445c2f8',
@@ -34,8 +33,6 @@ RECORDS = {
 @cache
 def recording(name):
     capture = OPERATOR_DATA / 'captures' / RECORDS[name]
-    if not capture.exists():
-        capture = COPIED / RECORDS[name]
     probe = json.loads(require_input(capture / 'p4-probe.json').read_text())
     with patch.object(arms, '_lane_tape', lane):
         audio, submitted = arms.tape(capture), arms.tape(capture, 'submitted-tx.json')

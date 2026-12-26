@@ -95,6 +95,9 @@ def daemon():
     endpoint = args[args.index('-r') + 1]
     refuse_device_in_test(endpoint)
     port = int(args[args.index('-t') + 1])
+    conf = next((arg for arg in args if arg.startswith('--set-conf=')), '')
+    named = [word.rpartition('ptt_type=')[2] for word in conf.split(',') if 'ptt_type=' in word]
+    ptt_type = f"ptt_type={named[0] if named else os.environ.get('X6100_FAKE_PTT', 'RIG')}\n"
     log = Path(os.environ['X6100_FAKE_LOG'])
     def record(**msg):
         with log.open('a') as stream:
@@ -142,7 +145,7 @@ def daemon():
                     if action == 'missing':
                         continue
                     if not line.startswith(b'+'):
-                        response = b'ptt_type=RIG\n'
+                        response = ptt_type.encode()
                     else:
                         from hfmodem.core.x6100_pc import HEADERS
                         verb, _, values = command.partition(' ')
@@ -150,7 +153,7 @@ def daemon():
                                   'm': 'Mode: PKTUSB\nPassband: 2800\n',
                                   'l': 'Level: 0.5\n', 'u': 'Status: 0\n',
                                   '\\dump_caps': 'Model name: Xiegu X6100\n',
-                                  '\\get_conf': 'ptt_type=RIG\n'}
+                                  '\\get_conf': ptt_type}
                         code = -1 if action == 'negative' else 0
                         response = (f'{HEADERS[verb]}: {values}\n' + fields.get(verb, '') + f'RPRT {code}\n').encode()
                     if action == 'blocked':

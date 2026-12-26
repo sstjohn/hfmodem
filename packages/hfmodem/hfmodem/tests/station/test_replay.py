@@ -22,8 +22,9 @@ from hfmodem.tests.station.test_process import configuration
 def no_hardware_or_claim(monkeypatch):
     def refuse(*a, **kw):
         pytest.fail('replay reached a hardware or claim factory')
-    for name in ('Rig', 'YaesuCat', 'RigctldCat', 'RtsPtt', 'StationAudio'):
+    for name in ('Rig', 'YaesuCat', 'RigctldCat', 'StationAudio'):
         monkeypatch.setattr(process, name, refuse)
+    monkeypatch.setattr(process.keying, 'line', refuse)
     monkeypatch.setattr(process.claim, 'acquire', refuse)
     monkeypatch.setattr(process.devices, 'find_device', refuse)
 
@@ -92,8 +93,9 @@ def test_replay_own_release_reown_never_claims_or_constructs_devices(tmp_path, m
     cfg = replace(cfg, audio=replace(cfg.audio, input=f'replay:{path}'))
     def refuse(*a, **kw):
         pytest.fail('replay reached a hardware or claim factory')
-    for name in ('Rig', 'YaesuCat', 'RigctldCat', 'RtsPtt', 'StationAudio'):
+    for name in ('Rig', 'YaesuCat', 'RigctldCat', 'StationAudio'):
         monkeypatch.setattr(process, name, refuse)
+    monkeypatch.setattr(process.keying, 'line', refuse)
     monkeypatch.setattr(process.claim, 'acquire', refuse)
     monkeypatch.setattr(process.devices, 'find_device', refuse)
     station = process.Station(cfg)
@@ -300,3 +302,135 @@ def test_replay_attended_token_has_finite_lease_backstop(replay):
     assert token.deadline == 182
     assert token.card_deadline == token.card_index + 182 * 48000
     rig.unkey(token)
+
+
+@pytest.mark.realtime
+def test_shutdown_interrupts_a_station_playing_a_recording(tmp_path):
+    import time
+
+    path = tmp_path / 'replay.wav'
+    wavfile.write(path, 48000, np.zeros(10 * 48000, np.int16))
+    cfg = configuration(transmit=False)
+    station = process.Station(replace(cfg, audio=replace(cfg.audio, input=f'replay:{path}')))
+    try:
+        station.own(receive=True)
+        tape, poller = station.audio, station._poll_thread
+        deadline = time.monotonic() + 5
+        while not tape.samples and time.monotonic() < deadline:
+            time.sleep(.01)
+        assert 0 < tape.samples < len(tape.samples_in)
+    finally:
+        began = time.monotonic()
+        station.shutdown()
+    assert time.monotonic() - began < 1
+    assert not poller.is_alive() and not tape.exhausted()
+
+
+@pytest.fixture
+def playback(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from hfmodem.core import audio
+
+    class Clock:
+        now = 0.
+
+        def monotonic(self):
+            return self.now
+
+        def sleep(self, seconds):
+            self.now += seconds
+
+    clock = Clock()
+    monkeypatch.setattr(audio, 'time', clock)
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('HFMODEM_DATA_DIR', str(tmp_path / 'data'))
+    path = tmp_path / 'recording.wav'
+    wavfile.write(path, 48000, np.zeros(480000, np.int16))
+    cfg = configuration()
+    cfg = replace(cfg, audio=replace(cfg.audio, input=f'replay:{path}'),
+                  station=replace(cfg.station, id_mode='cw'),
+                  rig=replace(cfg.rig, centre_hz=7102000))
+    station = process.Station(cfg)
+    try:
+        station.open_audio()
+        monkeypatch.setattr(station._poll_stop, 'wait', clock.sleep)
+        station.lanes = {'first': SimpleNamespace(ready=True), 'second': SimpleNamespace(ready=False)}
+        yield station, clock, station.lanes['second']
+    finally:
+        station.lanes.clear()
+        station.shutdown()
+
+
+@pytest.mark.parametrize('early', ['call', 'cw'])
+def test_transmission_before_all_lanes_are_ready(playback, monkeypatch, early):
+    station, clock, lane = playback
+    station.open_rig()
+    station.build_arbiter()
+    tape = station.audio
+    sleep = clock.sleep
+
+    def startup(seconds):
+        sleep(seconds)
+        if not lane.ready and clock.now >= 3:
+            assert tape.samples == 0
+            lane.ready = True
+
+    monkeypatch.setattr(clock, 'sleep', startup)
+    if early == 'call':
+        station.arbiter.submit(TxRequest(priority=0, seq=1, protocol='rpr', audio=np.ones(480),
+                                         rate=48000, emission=centred(7100000, 500)))
+    else:
+        station.identify()
+    assert lane.ready and tape.transmitted
+    assert clock.now >= 3 + tape.samples / 48000 - 1e-9
+    before, start = clock.now, tape.samples
+    station._tick()
+    assert tape.samples > start
+    assert clock.now - before == pytest.approx((tape.samples - start) / 48000)
+
+
+def test_recording_resumes_at_card_speed_after_lane_pause(playback):
+    station, clock, lane = playback
+    lane.ready = True
+    station._tick()
+    start = station.audio.samples
+    lane.ready = False
+    for _ in range(60):
+        station._tick()
+    assert station.audio.samples == start
+    lane.ready = True
+    before = clock.now
+    station._tick()
+    assert station.audio.samples > start
+    assert clock.now - before == pytest.approx((station.audio.samples - start) / 48000)
+
+
+def test_slow_poll_catches_up_to_last_complete_block(playback):
+    station, clock, lane = playback
+    lane.ready = True
+    lane.poll = lambda: clock.sleep(.1)
+    for _ in range(5):
+        station._tick()
+        due = round((clock.now - .1) * 48000)
+        assert 0 <= due - station.audio.samples < station.audio.blocksize
+
+
+@pytest.mark.parametrize('kind', ['decoder', 'program'])
+def test_pending_lane_holds_playback_until_failure(playback, kind):
+    from types import SimpleNamespace
+    from hfmodem.station.link import BesraLink, ProgramLane
+
+    station, _, _ = playback
+    decoder = kind == 'decoder'
+    worker = SimpleNamespace(ready=False if decoder else threading.Event(), failure=None)
+
+    class Lane:
+        ready = BesraLink.ready if decoder else ProgramLane.ready
+        _decoder = runtime = worker
+
+    station.lanes['second'] = Lane()
+    station._tick()
+    assert station.audio.samples == 0
+    worker.failure = RuntimeError('stopped')
+    station._tick()
+    assert station.audio.samples > 0

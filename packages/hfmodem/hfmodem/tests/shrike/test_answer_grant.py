@@ -21,7 +21,7 @@ import pytest
 from hfmodem.shrike import onair, p2rx, pactor1, pactor2, placement, rxfront, spec
 from hfmodem.shrike.arq import IRS, State
 from hfmodem.shrike.completion import Completion
-from hfmodem.shrike.ptc import GRANT_BUDGET, PtcHost
+from hfmodem.shrike.ptc import GRANT_BUDGET, P4_GRANT_BUDGET, PtcHost
 from hfmodem.shrike.spec import Protocol
 from hfmodem.tests.shrike.test_qso import AudioLink, AudioSide, rx_of
 
@@ -149,6 +149,8 @@ class GrantLink(AudioLink):
             if ev is None:
                 ev = (_p2_packet(heard) if dst.arq.role == IRS
                       else _p2_cs(heard, round(self.QUIET_S * rxfront.FS)))
+            if ev is None and dst.arq.p2_entry_pending:
+                return super()._receive(heard, dst)      # a word in PACTOR-1
             return [] if ev is None else [ev]
         return super()._receive(heard, dst)
 
@@ -366,6 +368,35 @@ def test_the_grant_follows_what_the_caller_asks_and_our_ceiling(status, mylevel,
         assert not {pactor1.CS_59A, pactor1.CS_6A9} & set(keys.p1), keys.p1
     else:
         assert keys.p1[-1] == word, keys.p1
+
+
+@pytest.mark.parametrize('variant', ['normal', 'longpath'])
+@pytest.mark.parametrize('mylevel, callee, words', [
+    ('4', True, [pactor1.CS_ACK_A] * 2), ('3', True, [pactor1.CS_59A] * 2),
+    ('4', False, [pactor1.CS_59A] * 2)])
+def test_a_pactor_4_request_is_accepted_by_a_cs1_in_the_shift_of_the_one_before(
+        variant, mylevel, callee, words):
+    """Stock stations take 0x21 with CS1 in a repeated shift, once,
+    and alternate from there; a station that cannot answers 0x59A."""
+    host, keys = _answering(mylevel)
+    host.p4_callee, host.arq.connect_variant, shifts = callee, variant, []
+    keys.repeat_p1_shift = lambda: shifts.append(len(keys.p1))
+    _announce_cycle(host, keys, 0x21)
+    _announce_cycle(host, keys, 0x21)
+    granted = words[0] == pactor1.CS_ACK_A
+    assert keys.p1[1:] == words and shifts == [1] * granted
+    assert host.p4_entry_due() == granted
+
+
+def test_a_pactor_4_request_whose_opening_never_reads_is_answered_with_pactor_3():
+    host, keys = _answering('4')
+    host.p4_callee, keys.repeat_p1_shift = True, lambda: None
+    _announce_cycle(host, keys, 0x21)
+    for _ in range(P4_GRANT_BUDGET + 1):
+        _tick(host, keys)
+    assert not host.p4_entry_due()
+    _announce(host, 0x21)
+    assert keys.p1[-1] == pactor1.CS_59A
 
 
 def _announce_cycle(host, keys, status):

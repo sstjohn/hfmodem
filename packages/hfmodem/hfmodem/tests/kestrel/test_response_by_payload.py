@@ -22,12 +22,14 @@ second half of this file, which measures the floor rather than assuming it.
 from __future__ import annotations
 
 from functools import lru_cache
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 
 from hfmodem.tests.kestrel import corpora
 from hfmodem.tests.timing import within
+from hfmodem.kestrel.vara import vara_arq
 from hfmodem.kestrel.vara import vara_frames as VF
 from hfmodem.kestrel.vara import vara_mfsk as MK
 from hfmodem.kestrel.vara.vara_arq import (
@@ -262,6 +264,18 @@ def test_a_long_run_of_synthetic_junk_never_answers():
         hs.on_rx_audio(rng.standard_normal(n) * rng.uniform(0.01, 1.0))
         hs.on_rx_audio(0.5 * np.sin(2 * np.pi * rng.uniform(700, 2300) * t[:n]))
         assert hs.step == _I_CR_SENT, f"junk burst {i} was taken for a response"
+
+
+@pytest.mark.parametrize("bw", ["500", "2300", "2750"])
+def test_one_tone_track_serves_all_response_levels(bw):
+    hs = VaraStationHandshake([MYCALL], _IO(), bw=bw, mfsk_only=True)
+    hs.originate(GATEWAY, MYCALL)
+    kind = VF.connect_response(bw, level=1)
+    payload = MK.synth_burst(GATEWAY, kind)[NPRE * MK.HOP:]
+    with patch.object(vara_arq, "_top3_track", wraps=vara_arq._top3_track) as track:
+        heard = hs._response_by_payload(payload)
+    assert heard is not None and heard[NPRE:] == VF.handshake_tones(GATEWAY, kind)[NPRE:]
+    track.assert_called_once()
 
 
 def test_a_headless_response_for_another_station_is_rejected():

@@ -413,10 +413,10 @@ def test_tone_geometry_and_current_tables(bw, level, new_bank, monkeypatch):
         perms = scan.TONE._perms
         with monkeypatch.context() as patch:
             patch.setattr(scan.TONE, '_perms', lambda r: tuple(np.roll(p, 17) for p in perms(r)))
-            cells = tx.cells(frame, rec, TX.VB6Rnd())
+            cells = tx.cells([frame], rec, TX.VB6Rnd())
         burst = tx.render(cells, rec)
     else:
-        burst = tx.synth_frame(frame, bw, level, TX.VB6Rnd())
+        burst = tx.synth_frames([frame], bw, level, TX.VB6Rnd())
     audio = np.concatenate([np.zeros(scan.FS), burst, np.zeros(4096)])
     rows = scan.tone_rows('synthetic', audio, scan.FS, scan.FS + len(burst),
                           scan.BANDWIDTHS, {})
@@ -451,7 +451,7 @@ def test_tone_overrides_weak_ofdm_lock(monkeypatch, clean):
     frame = tx.build_frame(b'bank', 0x82, rec, caller='W1AW')
     if not clean:
         frame = frame[:-1] + bytes([frame[-1] ^ 1])
-    burst = tx.synth_frame(frame, 2750, 5, TX.VB6Rnd())
+    burst = tx.synth_frames([frame], 2750, 5, TX.VB6Rnd())
     audio = np.concatenate([np.zeros(scan.FS), burst, np.zeros(scan.FS)])
     monkeypatch.setattr(scan.OFDM, 'locate', lambda cells, bw:
                         NS(score=.55, start=0, frames=1, qam=True))

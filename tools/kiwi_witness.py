@@ -117,7 +117,7 @@ FLUSH_S = 30.0
 # where nothing has ever put them, and every arm was placed for us.
 from consolelib.operator import data_root, mode_root, roster_file
 _GRID = re.compile(r"[A-R]{2}[0-9]{2}([A-X]{2})?$", re.I)
-MODES = ("pactor", "vara", "ardop", "rpr")
+MODES = ("pactor", "vara", "ardop", "rpr", "mercury", "data2g")
 
 
 def roster_paths() -> list[Path]:
@@ -963,8 +963,7 @@ def main(argv: list[str] | None = None, client=None) -> int:
                   + ("the placement budget above ran out"
                      if time.time() - walked >= PLACE_S else
                      "no candidate answered and heard the band")
-                  + ". This arm has no usable third-party cover, and silence in any "
-                    "recording is not the peer's.", flush=True)
+                  + ". This arm has no usable third-party cover.", flush=True)
             return 1
         session, got, probe, t0, blocks = take
         current['recording'] = True
@@ -1133,6 +1132,6 @@ def main(argv: list[str] | None = None, client=None) -> int:
 
 
 if __name__ == "__main__":
-    if hasattr(os, "nice"):
-        os.nice(NICE)
+    from hfmodem.core.childproc import lower_priority
+    lower_priority(NICE)
     raise SystemExit(main())

@@ -33,12 +33,12 @@ def test_whitening_vector_and_reset():
 
 def test_four_dragon_chirp_fields():
     hashes = (
-        'ea0cbf3be97058b325a498ca424dacac698dffbaa92310e8a4c495440ac6dbd0',
-        '7ca1bde32a6dc29aa01a3d192b7bf332b1314d8556aba09c7bc8d07400873b95',
-        'a79809eaa1d3cf67cce1e58392508caf1ac2acfa3b6aaffc1821353edd9bafa2',
-        'c1f9242351695ce0ccd5ab4a0b5c6b1fa37a16abb0d28e0d891764791354ae53',
+        '947a962b3f37890d0415a8441ec27327c70f78e2fa3aa430cc46f200ef068e3c',
+        '947a962b3f37890d0415a8441ec27327c70f78e2fa3aa430cc46f200ef068e3c',
+        'b12caf83a26c946f695c7545ed037445cf91f062d3e04fef175b243695cfa013',
+        'bbfe548e405e984ed2727be068b98ff273bfeca97bb9cd01fcb4286a84d6f9cc',
     )
-    for wire, status_byte, digest in zip(REAL_FIELDS, (0x63, 0x60, 0x61, 0x63), hashes):
+    for wire, status_byte, digest in zip(REAL_FIELDS, (0x62, 0x62, 0x63, 0xe0), hashes):
         packet = p4frame.whiten(wire)
         assert hashlib.sha256(packet).hexdigest() == digest
         # Standard CRC residue computed independently of coding.crc16.

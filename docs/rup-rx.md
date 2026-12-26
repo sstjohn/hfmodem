@@ -4,17 +4,17 @@
 # Receive-only PACTOR chat RUP beacons
 
 The PACTOR chat console view and the existing `--unproto` / `--unproto-only`
-monitor subscriptions include Robust Unproto receptions.
-Use `hfmodem console pchat monitor` on the current dial, or append
-`--wav capture.wav` for a recording. See the [unproto operator guide](pactor-unproto.md)
-for runner flags, message continuity and verification labels. Recordings and
-software tests cover reception; a CRC does not prove advertised reachability. A station retains
-its latest P1 and RUP beacons together. RUP records show the raw 12 bytes, raw
-tag, rank digit, services, locator and uninterpreted three-bit X. P1 retains
-its raw metadata and unverified application check while also displaying its
-advertised services. The service letter is `@` plus the service bits on PACTOR
-chat as on VARA chat (NC3Z's `<S:VEBC>` beacons `1K`), read by one shared helper;
-the RUP tag's high nibble carries the letter's offset from `A`.
+monitor subscriptions include Robust Unproto receptions. Use `hfmodem console
+pchat monitor` on the current dial, or append `--wav capture.wav` for a
+recording. See the [unproto operator guide](pactor-unproto.md) for runner flags,
+message continuity and verification labels. Recordings and software tests cover
+reception. A station retains its latest P1 and RUP beacons together. RUP records
+show the raw 12 bytes, raw tag, rank digit, services, locator and uninterpreted
+three-bit X. P1 retains its raw metadata and unverified application check while
+also displaying its advertised services. The service letter is `@` plus the
+service bits on PACTOR chat as on VARA chat (NC3Z's `<S:VEBC>` beacons `1K`),
+read by one shared helper; the RUP tag's high nibble carries the letter's offset
+from `A`.
 
 `hfmodem.shrike.rup` accepts mono 12000 or 48000 Hz USB audio without devices or
 contact state. Immutable observations contain raw bytes, decoded fields,
@@ -37,14 +37,13 @@ CRC-16/CCITT-FALSE over the first ten bytes gates the recovered 12-byte frame.
 The K9 code and CRC implementation are shared with existing receivers.
 
 The frequency estimate is relative to 1500 Hz in the supplied audio. Channel
-translation is applied to the monitor detection's offset. The chirp's timing
-and frequency are coupled: channel coloration can select an adjacent 18.75 Hz
-ambiguity, so this is a coarse tuning estimate, not a frequency calibration.
-The SNR estimate uses prefix adjacent-chirp coherence in the admitted audio
-band, without a 2500 Hz bandwidth conversion. Receiver filtering, fading and
-multipath affect both estimates. Tests cover ±1000 Hz offsets, fractional
-sampling, arbitrary streaming positions, noise, fading and a short echo;
-they do not establish a general HF-channel sensitivity specification.
+translation is applied to the monitor detection's offset. The chirp's timing and
+frequency are coupled: channel coloration can select an adjacent 18.75 Hz
+ambiguity, so this is a coarse tuning estimate, not a frequency calibration. The
+SNR estimate uses prefix adjacent-chirp coherence in the admitted audio band,
+without a 2500 Hz bandwidth conversion. Receiver filtering, fading and multipath
+affect both estimates. Tests cover ±1000 Hz offsets, fractional sampling,
+arbitrary streaming positions, noise, fading and a short echo.
 
 Each collector retains at most 16 seconds, advances by two seconds and makes
 at most eight candidate fits per scan. It consumes exactly the same owned
@@ -74,7 +73,5 @@ env PYTHONPATH=packages/hfmodem \
 
 The workload is 276 seconds at 48000 Hz, delivered in 100 ms chunks: all five
 RUP fixtures and a P1 beacon fixture, repeated three times. It checks equal RUP
-output with and without P1 and equal P1 output with and without RUP. Performance
-results are measurements, not timing gates intended for a busy operator's machine.
-Scans run synchronously, so throughput measurements do not establish a
-worst-case latency guarantee. Scheduling delays can affect individual pushes.
+output with and without P1 and equal P1 output with and without RUP. Scans run
+synchronously, so scheduling delays can affect individual pushes.

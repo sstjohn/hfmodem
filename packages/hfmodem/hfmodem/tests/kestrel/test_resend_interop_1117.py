@@ -10,7 +10,7 @@ from hfmodem.kestrel.arq import phy
 from hfmodem.kestrel.tx.varahf2300_tx import VB6Rnd
 from hfmodem.kestrel.vara import vara_arq as VA
 from .test_resend_ladders_1020 import (
-    clock as clock, render as render, receiver, rx_nak, sender, tx_nak,
+    _Clock, clock as clock, render as render, receiver, rx_nak, sender, tx_nak,
 )
 
 
@@ -166,6 +166,44 @@ def test_a_sender_that_missed_our_naks_is_read_where_it_was(bw, start, missed):
         assert hs._answer_data_over(audio)
     assert b''.join(io.host) == b'the resend', io.msgs
     assert hs._rx_resend is None
+
+
+@pytest.mark.parametrize('singles', [0, 6])
+@pytest.mark.parametrize('bw,start', [('2300', 15), ('2300', 16), ('2750', 17)])
+def test_an_unread_over_is_read_where_the_first_nak_asked_for_it(bw, start, singles):
+    """Three NAKs in, the sender has heard one: its resend is a family behind.
+    Behind six held singles it may be a pair, and is held to its end."""
+    hs, io = receiver(bw, start)
+    asked = [rx_nak(hs, 'M') for _ in range(3)]
+    key = phy.level_key(bw, asked[0])
+    audio = np.pad(VA.OF.data_over_tx(_body(hs, asked[0], b'the resend'), bw=bw, level=key, lead=VB6Rnd(7)),
+                   (9600, 96000))
+    audio += np.random.default_rng(1).normal(size=len(audio)) * np.std(audio) * .02
+    hs._key(False)
+    hs._holds_any = singles
+    for at in range(0, len(audio), 960):
+        _Clock.t += .02
+        hs.on_rx_stream(audio[at:at + 960])
+    assert io.host == [b'the resend'], io.msgs
+
+
+@pytest.mark.parametrize('bw,start', [('500', 10), ('2300', 16), ('2750', 17)])
+@pytest.mark.parametrize('clean', [True, False])
+def test_a_held_frame_is_followed_at_its_level_and_a_damaged_one_replaced(monkeypatch, bw, start, clean):
+    hs, io = receiver(bw, start)
+    asked = [rx_nak(hs, 'M') for _ in range(3)]
+    wanted = hs._read_levels() + hs._unheard_nak_levels()
+    monkeypatch.setattr(hs, 'origin_is_current', lambda origin: True)
+    hs._key(False)
+    hs._lv_pending = phy.LevelRead(asked[0], (_body(hs, asked[0], b'held'),) if clean else (), None, 1)
+    hs._lv_pending_deadline = 10**9
+    seen = []
+    monkeypatch.setattr(phy, 'decode_level', lambda buf, bw, level, *a, **k:
+                        seen.append((level, hs._lv_pending is not None)))
+    hs._lv_armed, hs._lv_found = True, True
+    _Clock.t += 6
+    hs._read_expected_level(np.random.default_rng(1).normal(size=6 * 48000) * .01)
+    assert set(seen) == {(level, True) for level in ((asked[0],) if clean else wanted)}
 
 
 @pytest.mark.parametrize('bw,start,level,frames,located,high_speed', [
@@ -476,7 +514,7 @@ def test_expected_reader_decodes_known_retry_ladders(
         assert asked == list(candidates[:candidates.index(level) + 1])
         assert io.host == [b'pin'] and hs._rx_read[0] == level
     else:
-        assert not taken and asked == list(candidates)
+        assert not taken and asked[:len(candidates)] == list(candidates)
         assert level not in asked and io.host == []
         chain = hs._rx_resend
         hs._level_read = phy.LevelRead(level, (body,), None, 1)

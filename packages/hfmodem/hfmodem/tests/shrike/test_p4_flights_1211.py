@@ -58,10 +58,10 @@ def at(probe, second):
     return next(e for s, e in keyed(probe) if abs(s - second) < .02)
 
 
-def test_k4msu_repeats_of_v38_alternate_their_header():
+def test_k4msu_v38_repeats_on_b():
     shorts = [e['header'] for _, e in keyed(replay('k4msu-80-1211', BASE), Kind.SHORT)
               if e['value'] == 38]
-    assert shorts[:3] == ['A', 'B', 'A']
+    assert shorts[:3] == ['A', 'B', 'B']
 
 
 def test_ws8eoc_a_decoded_v5_draws_the_word_the_register_is_not():
@@ -148,7 +148,7 @@ def test_k4msu_0637_v7_goes_again_until_x27_then_v38_with_header_a():
     assert len(shorts) == 21
     assert all(abs(s - 13.808 - 1.25 * i) < .002 for i, (s, _, _) in enumerate(shorts))
     assert [(v, h) for _, v, h in shorts] == (
-        [(7, 'BA'[i % 2]) for i in range(6)] + [(38, 'AB'[i % 2]) for i in range(15)])
+        [(7, 'B')] * 6 + [(38, 'A')] + [(38, 'B')] * 14)
 
 
 @pytest.mark.parametrize('lead_ms', [0, 30])
@@ -242,11 +242,11 @@ def test_k4msu_2326_a_standing_v27_behind_our_words_hands_us_the_turn():
                     and abs(e['nominal_due']/FS-41.934) < .003)
     assert previous['decision_at'] < whole['received_at_sample'] <= round((first-.030)*FS)
     assert not [s for s, e in keyed(probe, Kind.WORD) if s > first]
-    # With nothing to send, the third v13 (S4 76.29) gives way to a normal that
-    # offers the turn (k0003 1488.061).
-    assert [(e['value'], e['header']) for _, e in shorts] == [(13, 'A'), (13, 'B'), (13, 'A')]
-    offer = at(probe, 46.934)
-    assert (offer['kind'], offer['status']) == (Kind.NORMAL, 0x41)
+    # VE3KPG-80 12-24 06:18Z: the standing word leaves the idle short untaken.
+    assert [(e['value'], e['header']) for _, e in shorts] == [(13, 'A')] + [(13, 'B')]*5
+    assert [s for s, _ in shorts] == pytest.approx([43.184 + 1.25*i for i in range(6)], abs=.002)
+    copy = at(probe, 46.934)
+    assert (copy['kind'], copy['value'], copy['header']) == (Kind.SHORT, 13, 'B')
 
 
 def test_ws8eoc_2328_a_repeated_idle_rung_is_answered_where_its_long_was_due():

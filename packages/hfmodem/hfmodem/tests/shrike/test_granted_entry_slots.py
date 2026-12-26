@@ -28,12 +28,16 @@ again.
 from __future__ import annotations
 
 import contextlib
+from types import SimpleNamespace
+from typing import NamedTuple
+from unittest.mock import patch
 
 import numpy as np
+import pytest
 
 from hfmodem.tests.shrike.entry_reply_policy import observe_entry_policy, assert_entry_policy
 
-from hfmodem.shrike import onair, pactor1
+from hfmodem.shrike import onair, pactor1, rxfront, spec
 
 from hfmodem.tests.shrike.test_grid import (
     FS, SLOT_N, _Bench, _run, _session, check)
@@ -174,10 +178,71 @@ def _arm(reserve: float, *, acquire_cut: bool = False) -> dict:
         got = _session(cycles=6, hold=40, charge=0, decode=True, peer=False,
                        seconds=300.0, keep_upgrade=True, prekey_n=PREKEY_N,
                        d=D_S, extra_argv=ARM,
-                       answer=_gateway(grant_at=GRANT_AT, quiet=QUIET,
-                                       takeover_at=TAKEOVER_AT,
-                                       answers=answers))
+                       answer=_own_raster(None, answers))
     got["answers"] = answers
+    return got
+
+
+def _own_raster(give_way, answers):
+    """After the fade the gateway repeats CS3 even across a missed reply."""
+    def make(shift):
+        opening = _gateway(grant_at=GRANT_AT, quiet=QUIET,
+                           takeover_at=TAKEOVER_AT, answers=answers)(shift)
+        turns = acks = 0
+        laid = False
+
+        def put(bench, rf_end):
+            nonlocal turns, acks, laid
+            if len(bench.emissions) < TAKEOVER_AT:
+                opening(bench, rf_end)
+            elif not laid:
+                opening(bench, rf_end)
+                laid = True
+                start = answers[-1]
+                for at in range(start + SLOT_N, bench.audio.size - SLOT_N, SLOT_N):
+                    bench.audio[at:at + SLOT_N] = bench.audio[start:start + SLOT_N]
+            elif rf_end - bench.emissions[-1][0] > FS // 2:
+                turns += 1
+                if give_way is not None and turns >= give_way:
+                    bench.audio[rf_end:] = 0
+                    word = pactor1.CS_ACK_B if acks % 2 else pactor1.CS_ACK_A
+                    acks += 1
+                    audio = onair._trim_silence(pactor1.control_signal(word, invert=bool(shift())))
+                    at = rf_end + bench.d_n
+                    bench.audio[at:at + audio.size] += audio
+        return put
+    return make
+
+
+class Times(NamedTuple):
+    """Simulated CPU time of each read, in ms."""
+    scan: float
+    flush: float
+    upgrade: float
+    control: float
+
+
+# Twice the 95th percentile of tools/measure_pactor_reads.py on a fast laptop
+# and on a small four-core station computer.
+LAPTOP = Times(8.8, 67.1, .1, 2.3)
+STATION = Times(20.8, 177.5, .1, 5.2)
+# Final capture to admission took 0.68 ms at worst on the station computer. Its
+# PTT line came up a median 1.4 ms behind schedule on the air. Twice the sum.
+RASTER_PREKEY_N = 200
+
+
+def _raster_arm(give_way, times=LAPTOP):
+    answers = []
+    with observe_entry_policy() as evidence:
+        got = _session(cycles=6, hold=40, charge=0, decode=True, peer=False,
+                       seconds=300., keep_upgrade=True, prekey_n=RASTER_PREKEY_N,
+                       flush_n=round(times.flush * FS / 1000),
+                       scan_n=round(times.scan * FS / 1000),
+                       upgrade_n=round(times.upgrade * FS / 1000),
+                       cs_n=round(times.control * FS / 1000),
+                       refill_below=8, d=D_S, extra_argv=ARM,
+                       answer=_own_raster(give_way, answers))
+    got.update(answers=answers, entry_policy=evidence)
     return got
 
 
@@ -188,10 +253,6 @@ def _keyed(got: dict, what: str) -> list[dict]:
 
 def _slots(bursts: list[dict]) -> list[int]:
     return [b["slot"] for b in bursts]
-
-
-def _gaps(slots: list[int]) -> list[int]:
-    return [b - a for a, b in zip(slots, slots[1:])]
 
 
 def _owed(got: dict) -> int | None:
@@ -287,25 +348,7 @@ def a_granted_entry_keys_every_slot_it_is_owed() -> None:
           and all(min(heard) - 40 <= w <= max(heard) + 40 for w in windows),
           f"windows {windows} ms past the boundary, answers {heard} ms")
 
-    # DATA -> CONTROL. Every quantity above belongs to a cycle this station KEYS,
-    # and the CS6 receiving-turn work never touched one -- it exercises a turn we
-    # are receiving in. So the same three checks are asked again of the bursts
-    # behind the entry run, where the link has gone back to PACTOR-1 data packets
-    # and then to answering the peer with a control signal.
-    for kind, label in (("P1 pkt#", "data packet"), ("P1 CS", "control signal")):
-        after = [b for b in _keyed(got, kind)
-                 if slots and b["slot"] > slots[-1]]
-        if not after:
-            continue
-        # ONE CADENCE, WHATEVER IT IS. A station holding a link keys on a comb;
-        # which increment the comb has is the peer's business and the role's, and
-        # a gap that VARIES is the fault -- 2, 1, 3 is what the arm flew.
-        check(f"...and the {label}s behind the entry run keep one cadence, "
-              f"each on its own boundary to the sample",
-              len(set(_gaps(_slots(after)))) <= 1
-              and all(b["first"] == b["boundary"] for b in after),
-              f"slots {_slots(after)[:8]}..., gaps {sorted(set(_gaps(_slots(after))))}, "
-              f"{sorted(set(b['first'] - b['boundary'] for b in after))} samples off")
+    _assert_raster(got, None)
 
 
 def the_reserve_is_what_buys_those_slots() -> None:
@@ -345,3 +388,99 @@ def test_a_granted_entry_keys_every_slot_it_is_owed() -> None:
 
 def test_the_reserve_is_what_buys_those_slots() -> None:
     assert _run(the_reserve_is_what_buys_those_slots)
+
+
+def _assert_raster(got, give_way, late_n=0):
+    entries = assert_entry_policy(got)
+    assert _slots(entries) == list(range(GRANT_AT, TAKEOVER_AT))
+    assert _owed(got) == GRANT_AT - 1
+    assert "receive window released" in _through_the_entries(got)
+    bursts = got["bursts"]
+    assert not any(b["refused"] for b in bursts)
+    assert len(got["bench"].emissions) == len(bursts)
+    assert onair.SLOT_GONE not in got["log"]
+    after = [b for b in bursts if b["slot"] >= TAKEOVER_AT]
+    last = {None: 70, 1: 68, 2: 67, 3: 68}[give_way]
+    assert _slots(after[:-1]) == list(range(TAKEOVER_AT, last + 1))
+    assert all(0 <= b["first"] - b["boundary"] <= late_n for b in after)
+    assert after[-1]["what"].startswith("ID ")
+    assert _slots(_keyed(got, "P1 CS1")) == (
+        list(range(18, 60)) + ([] if give_way == 1 else [62, 63, 64]))
+    assert _slots(_keyed(got, "P1 CS2")) == ([61, 62, 63, 64] if give_way == 1 else [61])
+    retry_end = {None: 70, 1: 66, 2: 65, 3: 66}[give_way]
+    assert _slots(_keyed(got, "P1 BREAK-IN")) == [60, *range(65, retry_end + 1)]
+    if give_way is None:
+        # Slot 71 listens through expiry of the QRT placement budget.
+        assert "hold 67 slot 71," in got["log"]
+        assert "goodbye could not be placed -> link down" in got["log"]
+        assert not _keyed(got, " QRT")
+        assert after[-1]["slot"] == 72
+    else:
+        # One slot receives the terminal ACK. The ID guard clears two
+        # further projections of that word before the long CW transmission.
+        assert _slots(_keyed(got, "P1 pkt#"))[-2:] == [last - 1, last]
+        assert _slots(_keyed(got, " QRT")) == [last]
+        assert "the goodbye was acknowledged" in got["log"]
+        assert f"slot {last + 1}, CS due" in got["log"]
+        assert got["log"].count("ID W9SSJ waits a slot past our peer") == 2
+        assert after[-1]["slot"] == last + 4
+
+
+@pytest.mark.parametrize("times, late_n", [(LAPTOP, 0), (STATION, 64)],
+                         ids=["laptop", "station"])
+@pytest.mark.parametrize("give_way", [None, 1, 2, 3])
+def test_every_owed_slot_is_keyed_whether_or_not_the_peer_gives_way(give_way, times, late_n):
+    _assert_raster(_raster_arm(give_way, times), give_way, late_n)
+
+
+@pytest.mark.parametrize("arrival", ["on time", "short turn", "last block", "echo"])
+def test_held_packet_uses_the_last_readable_block(tmp_path, arrival):
+    live = _Bench(seconds=3)
+    tx = onair.RadioTx(transmit=False, outdir=tmp_path, settle=.040)
+    host = onair.PtcHost(peer=tx, mycall="W9SSJ")
+    host.arq.role, host.arq.dxcall = onair.IRS, "K7ABC"
+    host.arq._enter_connected()
+    rx = onair._SessionRx(host)
+    tx.live, tx.sessrx = live, rx
+    packet = pactor1.packet_signal(b"test", 100, lead_s=0, tail_s=0)
+    cs = round(spec.P1_CS_S * FS)
+    grid = onair._MasterGrid(0, SLOT_N, 0, packet_n=packet.size, cs_n=cs,
+                             d_max_n=onair._d_max_n(spec.CYCLE_SHORT_S, tx.settle))
+    grid.sending = False
+    grid.d_n = round((.060 if arrival == "short turn" else D_S) * FS)
+    boundary = tx.aim(grid, 1)
+    live.pos = live.now = cs
+    rx.skip(cs / FS)
+    settle = round(tx.settle * FS)
+    close = boundary - onair._prekey_lead(live, settle)
+    last = close // live._blk * live._blk
+    at = grid.rx_due(0)
+    if arrival != "last block":
+        live.audio[at:at + packet.size] = packet
+    if arrival in ("last block", "echo"):
+        live.audio[last - packet.size:last] += packet * (.34 if arrival == "echo" else 1)
+    rx.new_cycle()
+    empty = live.audio[:0]
+    scans = []
+    decoder = rxfront.decode_expected_p1_packet
+
+    def decode(audio, memory=None):
+        event = decoder(audio, memory)
+        scans.append((live.pos, cs + audio.size, event is not None, memory is rx.p1_memory))
+        return event
+
+    with (patch.object(rxfront, "decode_expected_p1_packet", decode),
+          patch.object(tx, "send_p1_cs") as reply):
+        read = onair._read_hold(
+            live, grid, tx, host, rx, 1, boundary, boundary, empty, cs, settle,
+            prefix=empty, prefix_at=cs, flowing=True, quiet=False, listen=False,
+            args=SimpleNamespace(replay=True), h=1, final_listen=False)
+    assert read.seg_start == cs and live.pos == last
+    assert np.array_equal(read.whole, live.audio[cs:last])
+    predicted = at + packet.size
+    expected = [(predicted, predicted, arrival != "last block", False)]
+    if arrival in ("last block", "echo"):
+        expected.append((last, last, True, True))
+    assert scans == expected
+    assert rx.frame_seen and rx.count == 1
+    reply.assert_called_once()

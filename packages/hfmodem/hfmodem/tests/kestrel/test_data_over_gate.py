@@ -629,22 +629,91 @@ def test_an_over_that_will_not_decode_is_reported_once_off_the_receive_stream():
     assert len(said) == 1, f"the stream route answered {len(said)} times: {io.msgs}"
 
 
-def test_the_undecodable_overs_are_bounded_and_the_link_closes_rather_than_holding():
-    """The other half, and the reason the answer is not simply "wait for the next".
-
-    An empty turnaround asks for the over again, which repairs a fade; a repeat
-    that fails the same way says the decode is ours to fix, and waiting a third
-    time is the VARA keepalive loop of #104. Both ways of getting this wrong end
-    with a peer transmitting to a station that has stopped taking part.
-    """
+def test_identified_bad_overs_exhaust_the_peer_reply_allowance():
     hs, io = _connected()
-    for _ in range(VA._OVER_NAK_MAX + 1):
-        hs.on_rx_audio(_on_air(_undecodable_over()))
-    said = [m for m in io.msgs if "tx NAK" in m]
-    assert len(said) == VA._OVER_NAK_MAX, io.msgs
-    assert hs.state == VA.VaraState.DISCONNECTED, (
-        f"the link was still held after {VA._OVER_NAK_MAX} unrepaired overs")
-    assert any("disconnect" in m for m in io.msgs), io.msgs
+    bad = _on_air(_undecodable_over())
+    for _ in range(18):
+        hs.on_rx_audio(bad)
+    assert hs.state == VA.VaraState.CONNECTED and hs._peer_replies == 18
+    hs.on_rx_audio(bad)
+    assert sum("tx NAK" in m for m in io.msgs) == 18, io.msgs
+    assert hs.state == VA.VaraState.DISCONNECTED
+    assert hs._receive_reports[-1].code == 'budget'
+
+
+@pytest.mark.parametrize('copies', [4, VA._QUERY_MAX])
+def test_bw2750_limited_caller_counts_deferred_overs_until_progress(monkeypatch, copies):
+    from .test_idle_poll import _Clock
+
+    monkeypatch.setattr(VA, 'time', _Clock)
+    hs, io = _connected('2750')
+    key = _phy.base_level(hs.bw)
+    payload = bytes(range(_phy.body_size(hs.bw, key) - 1))
+    frame = tx.build_frame(payload + b'\x99', key)
+    bad = _on_air(tx.synth_frame(frame[:-1] + bytes([frame[-1] ^ 1]), key, over=0))
+    assert not hs._link_high_speed and hs._expect_level == 4
+    for n in range(1, copies + 1):
+        _Clock.t += 6.5
+        assert hs._answer_data_over(bad)
+        if n < VA._QUERY_MAX:
+            assert hs.state == VA.VaraState.CONNECTED and hs._owed_recovery
+            assert hs._peer_replies == n and hs._undecoded == 0
+            assert not io.sent and not io.host
+    if copies == VA._QUERY_MAX:
+        assert hs.state == VA.VaraState.DISCONNECTED
+    else:
+        _Clock.t += 6.5
+        assert hs._answer_data_over(_on_air(tx.synth_frame(frame, key, over=0)))
+        assert io.host == [payload] and hs._peer_replies == 0
+        assert hs.state == VA.VaraState.CONNECTED
+
+
+@pytest.mark.parametrize('bw', ['500', '2300', '2750'])
+def test_seven_bad_copies_then_a_clean_over(bw, monkeypatch):
+    from hfmodem.kestrel.tx import varahf500_tx as narrow
+    from .test_idle_poll import _Clock
+
+    monkeypatch.setattr(VA, 'time', _Clock)
+    hs, io = _connected(bw, role='responder')
+    hs.turn = VA._TURN_PEER
+    key = _phy.level_key(bw, 1) if bw == '500' else _phy.base_level(bw)
+    payload = bytes(range(_phy.body_size(bw, key) - 1))
+    if bw == '500':
+        hs._expect_level = hs._next_500 = 1
+        frame = narrow.build_l3_frame(payload, 0x99, 1)
+        render = lambda f: narrow.synth_burst(f, level=1)
+    else:
+        frame = tx.build_frame(payload + b'\x99', key)
+        render = lambda f: tx.synth_frame(f, key, over=0)
+    bad = _on_air(render(frame[:-1] + bytes([frame[-1] ^ 1])))
+    if bw == '500':
+        read = _phy.decode_level(bad, bw, 1, receive_observations=True)
+        assert read.acquired and read.lost
+    for n in range(1, 8):
+        _Clock.t += 10
+        if bw == '500':
+            hs._irs_nak(read)
+        else:
+            hs._answer_data_over(bad)
+        assert len(io.sent) == hs._peer_replies == n and not io.host, io.msgs
+        assert hs._rx_window.A.kind == 'nak' and hs._rx_window.A.sent
+        assert hs._reacks == hs._since_progress == 0
+        assert hs._peer_heard_at == hs._peer_prompt_at == _Clock.t
+    assert hs._answer_data_over(_on_air(render(frame)))
+    assert io.host == [payload] and hs._peer_replies == 0
+
+
+@pytest.mark.parametrize('bw', ['500', '2300', '2750'])
+def test_noise_leaves_clock_driven_naks_on_the_silence_budget(bw):
+    hs, io = _connected(bw, role='responder')
+    hs.turn = VA._TURN_PEER
+    hs._grant_rx_window()
+    rng = np.random.default_rng(123)
+    for _ in range(VA._REACK_MAX + 1):
+        assert not hs._answer_data_over(rng.normal(size=5 * FS))
+        hs._rx_query(event='R', recognized=False)
+    assert hs._peer_replies == 0 and len(io.sent) == VA._REACK_MAX
+    assert hs.state == VA.VaraState.DISCONNECTED
 
 
 def test_an_over_that_does_decode_clears_the_nak_budget():
@@ -655,6 +724,7 @@ def test_an_over_that_does_decode_clears_the_nak_budget():
     hs.on_rx_audio(_on_air(_undecodable_over()))
     hs.on_rx_audio(_on_air(_over(b"gateway greeting ", index=7)))
     assert io.host, "a genuine over went undelivered"
+    assert hs._peer_replies == 0
     for _ in range(VA._OVER_NAK_MAX):
         hs.on_rx_audio(_on_air(_undecodable_over()))
     assert hs.state == VA.VaraState.CONNECTED, (
@@ -726,3 +796,26 @@ def test_the_check_stays_inside_the_per_burst_budget():
     accept = time.perf_counter() - t0
     within(reject, "rejecting a 9 s bracket", at_most=0.30)
     within(accept, "accepting an over", at_most=0.30)
+
+
+@pytest.mark.parametrize('bw', ['500', '2300', '2750'])
+def test_located_failures_share_the_query_limit(bw):
+    hs, io = _connected(bw, role='responder')
+    hs.turn, hs._expect_level = VA._TURN_PEER, 1
+    read = _phy.LevelRead(1, located=1)
+    for _ in range(17):
+        hs._irs_nak(read)
+    assert hs._rx_query()
+    assert len(io.sent) == hs._peer_replies == 18
+    hs._irs_nak(read)
+    assert hs.state == VA.VaraState.DISCONNECTED and len(io.sent) == 18
+
+
+def test_narrow_unlocated_shape_does_not_refresh_the_peer_clock(monkeypatch):
+    hs, io = _connected('500')
+    hs.turn = VA._TURN_PEER
+    before = hs._peer_heard_at
+    monkeypatch.setattr(hs, '_peer_data_over', lambda _: [VA._UNLOCATED])
+    assert hs._answer_data_over(np.zeros(1))
+    assert hs._peer_heard_at == before and hs._peer_prompt_at is None
+    assert hs._peer_replies == 0 and not io.sent

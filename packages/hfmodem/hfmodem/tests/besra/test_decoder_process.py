@@ -175,9 +175,48 @@ def test_poll_handoff_under_five_ms_with_stalled_child(link):
             link.poll()
             calls.append(time.perf_counter() - start)
         assert max(calls) < .005
-        assert faults
+        assert not faults
+        # Every block but those handed over after the last overflow.
+        assert link.lost_audio and link.lost_audio + link._next - link._read_to == 160 * 4800
     finally:
         os.kill(link._decoder._child.pid, signal.SIGCONT)
+
+
+def test_audio_a_full_decoder_queue_drops_is_counted_without_our_own_key(link, monkeypatch):
+    link, _, faults = link
+    monkeypatch.setattr(link._decoder, 'poll', lambda: [])
+    monkeypatch.setattr(link._decoder, 'submit', lambda serial, generation, epoch, at, *a: at < 38400)
+    link._muted_spans.extend(([4800, 9600], [33600, None]))
+    for at in range(0, 48000, 4800):
+        link.lane.push(Block(0, at, np.zeros(4800, np.float32)))
+        link.poll()
+        if at == 33600:
+            assert not link.lost_audio
+    # Eight blocks waited and the ninth found no room; the last was refused alone.
+    assert link.lost_audio == 33600 - 4800 and not faults
+
+
+def test_burst_audio_dropped_is_logged_and_counted_once(link, monkeypatch, caplog):
+    link, _, faults = link
+    offered = []
+    link.modem.burst = True
+
+    def deliver(samples, *, at, **kw):
+        offered.append(at)
+        return 0 if at == 24000 else None
+    link.modem.deliver_audio = deliver
+    monkeypatch.setattr(link._decoder, 'poll', lambda: [])
+    monkeypatch.setattr(link._decoder, 'submit', lambda serial, generation, epoch, at, *a: at < 28800)
+    link._muted_spans.append([4800, 7200])
+    for at in range(0, 28800, 4800):
+        link.lane.push(Block(0, at, np.zeros(4800, np.float32)))
+        link.poll()
+    assert offered[-1] == 24000 and link.lost_audio == 24000 - 2400
+    assert ['Burst' in r.message for r in caplog.records] == [True]
+    # The decoder then loses the same stretch and one block more.
+    link.lane.push(Block(0, 28800, np.zeros(4800, np.float32)))
+    link.poll()
+    assert link.lost_audio == 33600 - 2400 and not faults
 
 
 @pytest.mark.skipif(os.name != 'posix', reason='SIGSTOP requires POSIX')
@@ -216,6 +255,32 @@ def test_a_decoder_slow_to_start_is_no_receive_fault_and_then_hears(monkeypatch)
     finally:
         os.kill(link._decoder._child.pid, signal.SIGCONT)
         link.stop()
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='SIGSTOP requires POSIX')
+def test_a_decoder_that_falls_behind_costs_the_queue_and_hears_the_next_frame(link, caplog):
+    link, received, faults = link
+    at = 0
+
+    def hear(samples):
+        nonlocal at
+        link.lane.push(Block(0, at, np.asarray(samples, np.float32)))
+        link.poll()
+        at += len(samples)
+    os.kill(link._decoder._child.pid, signal.SIGSTOP)
+    try:
+        for _ in range(140):
+            hear(np.zeros(2400))
+    finally:
+        os.kill(link._decoder._child.pid, signal.SIGCONT)
+    assert 'ARDOP decoder fell behind' in caplog.text
+    call = to_card(np.concatenate([np.zeros(6000), render_frame(0x4C, payload=b'heard', session_id=13),
+                                   np.zeros(12000)]).astype('<i2'), 12000)
+    for start in range(0, len(call), 2400):
+        hear(call[start:start + 2400])
+    eventually(lambda: link.poll() or received)
+    assert [frame.payload for (frame,), _ in received] == [b'heard']
+    assert not faults
 
 
 def test_link_passes_session_epochs_resets_and_muted_capture(link, monkeypatch):
@@ -379,7 +444,6 @@ def test_audio_that_waited_behind_a_slow_window_joins_the_next_pass(monkeypatch)
             time.sleep(.3)
     monkeypatch.setattr('hfmodem.besra.radio.RollingDecoder', Slow)
     monkeypatch.setattr('hfmodem.core.childproc.lower_priority', lambda nice: None)
-    monkeypatch.setattr(decoder_process, '_parent_watch', lambda: None)
     inbox, feed = multiprocessing.Pipe(duplex=False)
     results, out = multiprocessing.Pipe(duplex=False)
     child = threading.Thread(target=decoder_process._decode, args=(inbox, out), daemon=True)

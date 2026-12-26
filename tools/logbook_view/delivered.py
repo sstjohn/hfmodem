@@ -33,7 +33,8 @@ MID = re.compile(r'<(\w{12})@winlink\.org>', re.I)
 # A B2F proposal; a PACTOR TX payload's bytes repr puts a literal \r right before it.
 PROPOSED = re.compile(r'FC EM (\w{12})\b')
 # The mail client's closing line for each message it offered, once the gateway answered.
-ANSWERED = re.compile(r'mail: (?:prepared|transmitted) (\w{12}) — accepted FS [^\n]*')
+ANSWERED = re.compile(r'mail: (?:prepared|transmitted|not taken|not confirmed) (\w{12}) — '
+                      r'accepted (?:FS [^\n]*|\(FS [^)\n]+\))')
 # How far an arm's own record carries a MID, weakest first.
 HOW = ('prepared', 'proposed', 'accepted', 'accepted, far end FF received')
 
@@ -104,7 +105,7 @@ def build_parser():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('mbox', type=Path, nargs='*', help='Gmail Takeout mboxes; a MID in several is counted once')
     ap.add_argument('--imap', metavar='ACCOUNT', help="read this Gmail account's mail over IMAP")
-    ap.add_argument('--root', type=Path, default=None, help='repository holding working/ and station.toml')
+    ap.add_argument('--root', type=Path, default=None, help='repository that holds station.toml and the working folder')
     return ap
 
 

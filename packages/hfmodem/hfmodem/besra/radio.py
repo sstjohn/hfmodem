@@ -47,20 +47,22 @@ import numpy as np
 
 log = logging.getLogger(__name__)
 
+from .arq.modem import TransmissionRetired
 from .arq.session import peer_quality
 from .phy.demodulator import SAMPLE_RATE, Demodulator, RxFunnel, frame_span  # 12000
-from ..core import band, levels, rates
+from ..core import audio_copy, band, keying, levels, rates
 from ..core.audio import play_drained, warm_output
 from ..core.claim import ClaimError
 from ..core.native import NativeChild
 from ..core.occupied import FILTER_HZ
-from ..core.ptt import LineKeyer
+from ..core.keying import longest_burst_s
+from ..core.ptt import Keyer
 from ..core.resample import FirDecimator, from_card, to_card
-from ..core.config import require_supported_line_ptt
-from ..core.rigs import RIGS
+from ..core.config import cat_line_argv, clamp_key_limits
 from hfhost.waits import sleep_until
 
 FS_RADIO = rates.CARD_RATE_HZ               # sound-card rate
+MAX_KEY_S = 30.0                            # without a station file
 
 #: ARDOP audio is centred at 1500 Hz, so on USB the RF centre = dial + 1500.
 #: The dial convention itself is one fact for the whole station.
@@ -104,7 +106,7 @@ class Rig:
     def __init__(self, model: int, serial: str, baud: int,
                  rigctl: str = "rigctl", rigctld: str | None = None,
                  settle: float = 0.0, ptt_device: str | None = None,
-                 line_ptt: bool = False, descriptor=None, rig_name=None) -> None:
+                 line_ptt: bool = False, descriptor=None) -> None:
         """`settle` is the pause between key-down and the first sample. It is a
         property of the radio, so it lives on the radio; `core.rigs.RIGS` holds the
         value and the reason each one is what it is, and `named` is the only thing
@@ -113,8 +115,6 @@ class Rig:
         # A bare command name resolves on PATH; pass a full path for a private
         # build. Either way `find_rigctl` refuses here, before any audio device
         # is open, when there is no rigctl to be had.
-        if line_ptt:
-            require_supported_line_ptt(rig_name=rig_name, error=SystemExit)
         self.rigctl = str(find_rigctl(rigctl))
         self.model, self.serial, self.baud = model, serial, baud
         self.settle = settle
@@ -125,14 +125,20 @@ class Rig:
         self.rigctld = rigctld
         self.ptt_device = ptt_device
         self.line_ptt = bool(line_ptt)
-        self._keyer: LineKeyer | None = None
+        #: Longest key-down, from the station file.
+        cfg = keying.station()
+        self.max_key_s = clamp_key_limits(cfg).rig.max_key_s if cfg else MAX_KEY_S
+        self._keyer: Keyer | keying.CatKeyer | None = None
         if self.line_ptt:
             if not ptt_device:
                 # Falling back to the daemon here would silently key over the
                 # link RF disrupts.
                 raise ValueError("line_ptt needs a ptt_device — the line to key")
-            self._keyer = LineKeyer(ptt_device, log.info, alarm=log.error)
+            self._keyer = keying.keyer(ptt_device, log.info, log.error, claim_fd=descriptor,
+                                       max_key_s=self.max_key_s, technique="ardop")
             self._keyer.arm()           # opens deasserted, announces the split
+            if self._keyer.settled:
+                self.settle = 0.0
         self.descriptor = descriptor
         self.retired = False
         self._stopped = False
@@ -144,17 +150,17 @@ class Rig:
 
     @classmethod
     def named(cls, name: str, serial: str, **kw) -> "Rig":
-        r = RIGS[name]
+        r = keying.profile(name)
         if "baud" not in r and not kw.get("rigctld"):
             raise ValueError(f"the {name} profile reaches its rig through rigctld; "
                              "name the daemon")
-        return cls(r["model"], serial, r.get("baud", 0), settle=r["settle"], rig_name=name, **kw)
+        return cls(r["model"], serial, r.get("baud", 0), settle=r["settle"], **kw)
 
     def _base(self) -> list[str]:
         if self.rigctld:
             return [self.rigctl, "-m", "2", "-r", self.rigctld]      # netrigctl -> daemon
         return [self.rigctl, "-m", str(self.model), "-r", self.serial, "-s", str(self.baud),
-                "-P", "NONE"]
+                "-P", "NONE", *cat_line_argv()]
 
     def _write(self, *a: str) -> bool:
         """One line to the persistent rigctl. True when the write was taken —
@@ -264,8 +270,10 @@ class Rig:
             log.error("rigctl qsy refused: %s", exc)
             return None
         out = r.stdout.split()
-        return (int(out[-1]) if r.returncode == 0 and out and out[-1].isdigit()
-                else None)
+        if r.returncode or not out or not out[-1].isdigit():
+            return None
+        audio_copy.dial_hz = int(out[-1])
+        return audio_copy.dial_hz
 
     def ptt(self, on: bool) -> bool:
         # A retired rig refuses key-UP but never key-down: after a signal-time
@@ -563,15 +571,22 @@ class RollingDecoder:
         return replace(self._demod.funnel, capture_s=self._n / self._rate,
                        frames=self._frames)
 
-    def push(self, block: np.ndarray, *, muted: bool = False) -> None:
+    def push(self, block: np.ndarray, *, muted: bool = False,
+             heard: tuple[int, int] = (0, 0)) -> None:
         """Queue capture, masking local TX without compressing the sample clock.
 
         Muted samples must never enter acquisition, but their elapsed time still
         ages received frames and keeps key-down positions on the capture clock.
+        ``heard`` are the samples of a muted block from before the key-down.
         """
+        block = np.asarray(block, dtype=np.float32)
+        start, stop = heard
+        if muted:
+            block = np.pad(block[start:stop], (start, len(block) - stop))
         with self._lock:
-            self._q.append(np.zeros(len(block), dtype=np.float32) if muted
-                           else np.asarray(block, dtype=np.float32))
+            if muted and stop > start:
+                self.keyed_at = self._span(self._pushed + stop)
+            self._q.append(block)
             self._pushed += len(block)
 
     def key_down(self) -> None:
@@ -657,26 +672,29 @@ class RollingDecoder:
             # same arrival again need not reproduce that successful verdict.
             self._pending.append((pos, f))
 
-        if final or self._busy_until <= horizon:
-            for pos, f in sorted(self._pending, key=lambda item: item[0]):
-                slot = next((s for s in self._seen if abs(pos - s[0]) < guard), None)
-                if slot is not None:
-                    self._seen.remove(slot)
-                self._seen.append((pos, f.ok))
-                self._frames += 1
-                if self._on_observed is not None:
-                    self._on_observed(pos, f)
-                # ARQ state has already advanced on the newer frame. Releasing
-                # an older DATA (or BREAK/control) now can deliver duplicate bytes
-                # and answer a turn the peer has already left. A failed verdict
-                # may still upgrade at the same position until a newer report.
-                if self._on_frame is None or pos < self._latest_success - guard:
-                    continue
-                # A header-only failure cannot retire an earlier valid decode.
-                if f.ok:
-                    self._latest_success = max(self._latest_success, pos)
-                self._on_frame(pos, f)
-            self._pending.clear()
+        settled = final or self._busy_until <= horizon
+        # With nothing to answer, a decode need not wait for the channel to fall quiet.
+        ready = [settled or self._on_frame is None and f.ok for _, f in self._pending]
+        released = sorted((item for item, go in zip(self._pending, ready) if go), key=lambda item: item[0])
+        self._pending = [item for item, go in zip(self._pending, ready) if not go]
+        for pos, f in released:
+            slot = next((s for s in self._seen if abs(pos - s[0]) < guard), None)
+            if slot is not None:
+                self._seen.remove(slot)
+            self._seen.append((pos, f.ok))
+            self._frames += 1
+            if self._on_observed is not None:
+                self._on_observed(pos, f)
+            # ARQ state has already advanced on the newer frame. Releasing
+            # an older DATA (or BREAK/control) now can deliver duplicate bytes
+            # and answer a turn the peer has already left. A failed verdict
+            # may still upgrade at the same position until a newer report.
+            if self._on_frame is None or pos < self._latest_success - guard:
+                continue
+            # A header-only failure cannot retire an earlier valid decode.
+            if f.ok:
+                self._latest_success = max(self._latest_success, pos)
+            self._on_frame(pos, f)
         self._decoded_to = self._n
         self._seen = [s for s in self._seen if s[0] >= at]   # no window reaches back further
         # Keeps OVERLAP_S plus a step. The longest ARDOP frame runs 5.52 s and its
@@ -711,15 +729,17 @@ class RadioLink:
     BURST_LAG_S = 1.0
 
     def __init__(self, modem, *, in_device=None, out_device=None, rig: Rig | None = None,
-                 max_key_s: float = 30.0, record=None,
+                 record=None,
                  drive: float = levels.TX_DRIVE, resolved=None) -> None:
         self.modem = modem
         self.in_device = in_device
         self.out_device = out_device
         self.rig = rig
-        self.max_key_s = max_key_s
+        self.max_key_s = getattr(rig, "max_key_s", MAX_KEY_S)
+        modem.longest_key_s = longest_burst_s(self.max_key_s, getattr(rig, "settle", 0.0))
         self.drive = drive
         self.muted = False                       # true while keyed: drop our own audio
+        self._muted_at = self._unmuted_at = 0.
         self._recording_message = None
         from hfmodem.core.recording import ContactBoundaries, RecordingSession, inherit_boundaries, resolve_recording
         self.recording = None
@@ -753,6 +773,7 @@ class RadioLink:
         self._stream = None
         self._pump: threading.Thread | None = None
         self._running = False
+        self.key_attempted = False               # went to transmit, whatever came of it
         self.bursts_sent = 0                     # a refused key-up plays none
         self.burst_level: tuple[float, float] | None = None   # (sounding RMS, peak drive)
         modem.audio_out = self._transmit
@@ -767,6 +788,7 @@ class RadioLink:
         # that had no drive at all.
         peak = self.drive if drive is None else drive
         audio = levels.at_drive(to_card(samples, SAMPLE_RATE), peak)
+        self._muted_at = time.monotonic()
         self.muted = True
         self._rx.key_down()
         stop = threading.Event()
@@ -792,6 +814,7 @@ class RadioLink:
             # PTT is inside the try: a rigctl CAT timeout on key (the very failure
             # the module docstring warns about) would otherwise skip the finally
             # and leave the receiver muted and the watchdog leaked.
+            self.key_attempted = True            # without a rig, the audio itself keys
             if self.rig:
                 if self.rig.ptt(True) is False:
                     # A key-up the rig refused -- retired, unconfirmed and
@@ -832,6 +855,7 @@ class RadioLink:
             def submitted(offset, block):
                 self.tx_lane.push(tx_start + offset, block)
             play_drained(audio, FS_RADIO, self.out_device,
+                         cancelled=lambda: getattr(self.modem, 'transmit_held', False),
                          **({'submitted': submitted} if self.recording is not None else {}))
             self.bursts_sent += 1
             if not identification:
@@ -847,6 +871,7 @@ class RadioLink:
                 raise
             finally:
                 stop.set()
+                self._unmuted_at = time.monotonic()
                 self.muted = False
 
     def _heard(self, pos: int, frame) -> None:
@@ -859,12 +884,30 @@ class RadioLink:
             return
         self.modem.receive_frames([frame])
 
-    def _capture(self, block: np.ndarray) -> None:
+    #: The longest a sound card is taken to hold a block back. A date that is wrong by less than
+    #: this cannot be told from a slow card, and lets as much of our own audio through: less than
+    #: the shortest frame with its leader.
+    _MOST_LATE_S = 0.4
+
+    def _capture(self, block: np.ndarray, age: float = 0.) -> None:
+        """Take a block whose first sample was captured `age` seconds ago."""
         # Recorded ahead of the mute, so the file keeps a continuous timebase across
         # our own transmissions; only the decoder is half-duplex.
         if self.recording is not None:
             self.rx_lane.push(self.rx_lane.position, block)
-        self._rx.push(block, muted=self.muted)
+        # A block arrives after it was captured, and the end of the peer's frame can lie
+        # in one that arrives after the key. Not every host dates its input: a date that
+        # cannot be right counts for a block that has only just been filled.
+        heard = 0, 0
+        if self.muted:
+            length = len(block) / FS_RADIO
+            if not length <= age <= length + self._MOST_LATE_S:
+                age = length
+            first = time.monotonic() - age
+            start, stop = (min(max(round((at - first) * FS_RADIO), 0), len(block))
+                           for at in (self._unmuted_at, self._muted_at))
+            heard = min(start, stop), stop
+        self._rx.push(block, muted=self.muted, heard=heard)
 
     @cached_property
     def _decimate(self) -> FirDecimator:
@@ -887,6 +930,8 @@ class RadioLink:
             self._drain()
             try:
                 self._poll_receive()
+            except TransmissionRetired:
+                pass
             except Exception:
                 # One bad window must not end the pump: a dead receive thread is a
                 # station that has gone deaf for the rest of the session.
@@ -908,7 +953,7 @@ class RadioLink:
                 + (f' INCOMPLETE: {self._recording_message}' if incomplete else ''))
 
     def start(self) -> None:
-        self._stream = capture_stream(self.in_device, self._capture)
+        self._stream = capture_stream(self.in_device, self._capture, aged=True)
         self._stream.start()
         self._running = True
         self._pump = threading.Thread(target=self._run, name="besra-rx", daemon=True)
@@ -955,14 +1000,27 @@ class RadioLink:
             print(self.stream_report(), flush=True)
 
 
-def capture_stream(device, on_block):
+def capture_stream(device, on_block, *, aged=False):
     """A started-on-`__enter__` sounddevice input stream handing each mono float32
     block to `on_block`. `RadioLink` passes its half-duplex capture hook; the monitor
-    passes its own recorder."""
+    passes its own recorder. With `aged`, `on_block` is also given how many seconds ago
+    the block's first sample was captured."""
     import sounddevice as sd
-    return sd.InputStream(
-        device=device, channels=1, samplerate=FS_RADIO, dtype="float32",
-        blocksize=int(0.1 * FS_RADIO),
+    offered = object()
+
+    def callback(indata, frames, at, _):
         # Copied because sounddevice reuses the callback buffer and the monitor
         # queues the block for another thread rather than consuming it here.
-        callback=lambda indata, *a: on_block(indata[:, 0].copy()))
+        block = indata[:, 0].copy()
+        if aged:
+            on_block(block, at.currentTime - at.inputBufferAdcTime if at else 0.)
+        else:
+            on_block(block)
+        audio_copy.captured(offered, block)
+
+    stream = sd.InputStream(
+        device=device, channels=1, samplerate=FS_RADIO, dtype="float32",
+        blocksize=int(0.1 * FS_RADIO), callback=callback,
+        finished_callback=lambda: audio_copy.withdraw(offered))
+    audio_copy.offer(offered)
+    return stream

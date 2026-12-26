@@ -23,7 +23,7 @@ def test_logged_setup_displays_identity_text_mode_and_requested_level(sample, ca
     wire = body + crc16_genibus(body).to_bytes(2, 'big')
     frame = FrameResult(0, (), 0, 1., True, wire, level=1)
     monitor = object.__new__(S.SlotMonitor)
-    monitor.samples, monitor.calls, monitor._cqs = S.FS, [], {}
+    monitor.samples, monitor.calls, monitor._cqs, monitor._evidence = S.FS, [], {}, {}
     monitor.mycall = 'W9SSJ'
     heard = []
     monitor.heard = heard.append
@@ -34,7 +34,7 @@ def test_logged_setup_displays_identity_text_mode_and_requested_level(sample, ca
     assert f'{caller} calling {called}' in said[0].text
     assert 'TEXT' in said[0].text and f'requested level {ask}' in said[0].text
     line = v.follow_line(said[0])
-    assert 'station unverified' not in line and '(signed)' not in line
+    assert '?: ' not in line and '(signed)' not in line
     assert f'{caller} (link setup)' in line
     assert ev.caller == caller and ev.called == called and heard == [caller]
     assert not ev.text and not ev.last_chunk
@@ -63,7 +63,7 @@ def test_setup_with_no_called_station_does_not_invent_one():
     frame = FrameResult(0, (), 0, 1., True,
                         body + crc16_genibus(body).to_bytes(2, 'big'), level=1)
     monitor = object.__new__(S.SlotMonitor)
-    monitor.samples, monitor.calls, monitor._cqs = S.FS, [], {}
+    monitor.samples, monitor.calls, monitor._cqs, monitor._evidence = S.FS, [], {}, {}
     monitor.heard = lambda call: None
     ev = S._Evidence()
     said = monitor._frame(SimpleNamespace(slot=1, excess=[]), ev, frame)

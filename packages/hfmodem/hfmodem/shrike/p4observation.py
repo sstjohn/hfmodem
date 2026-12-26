@@ -30,6 +30,64 @@ class Kind(StrEnum):
     CHIRP = "chirp"
 
 
+@dataclass(frozen=True)
+class P4Timing:
+    """Only the caller spends the extra time before answering a packet."""
+    cycle_s: float = 1.25
+    calling: bool = True
+
+    def __post_init__(self):
+        if self.cycle_s not in (1.25, 1.4):
+            raise ValueError("unknown P4 cycle")
+
+    def period(self, kind):
+        return round(3*self.cycle_s, 2) if kind in (Kind.LONG, Kind.CHIRP) else self.cycle_s
+
+    @property
+    def path_s(self):
+        return self.cycle_s - 1.25 if self.calling else 0.
+
+    def _extra(self, kind):
+        return self.period(kind) - (3.75 if kind in (Kind.LONG, Kind.CHIRP) else 1.25)
+
+    def _key(self, kind, calling):
+        base = 3.425 if kind in (Kind.LONG, Kind.CHIRP) else .925
+        return base + self._extra(kind) if calling else base
+
+    def ours(self, kind):
+        return self._key(kind, self.calling)
+
+    @property
+    def repeat_shift_s(self):
+        """From a long's answer slot to that of its announcement's third repeat."""
+        return round(self.ours(Kind.SHORT) + 2*self.cycle_s - self.ours(Kind.LONG), 3)
+
+    def peer_key(self, kind):
+        return self._key(kind, not self.calling)
+
+    def theirs(self, kind):
+        """Centre of the receive window, relative to our key."""
+        base = LONG_RESPONSE_S if kind in (Kind.LONG, Kind.CHIRP) else RESPONSE_S
+        return base if self.calling else base + self._extra(kind)
+
+    def after_our_word(self, kind):
+        return round(self.period(kind) - self.ours(kind), 3)
+
+    def after_their_word(self, kind):
+        return round(self.period(kind) - self.peer_key(kind), 3)
+
+    def in_window(self, delta, fs, slack=.035):
+        return -round(slack*fs) <= delta <= round((slack + self.path_s)*fs)
+
+    def packet_span(self, cycle, fs):
+        # The extra time extends the quiet gap after the same waveform.
+        kind = Kind.LONG if cycle == round(self.period(Kind.LONG)*fs) else Kind.SHORT
+        return cycle - round((.410 + self._extra(kind))*fs)
+
+    def reply_drain(self):
+        return self.peer_key(Kind.LONG) + self.period(Kind.LONG) + self.cycle_s
+
+
 class Registered(StrEnum):
     NEW = "new"
     ENRICHED = "enriched"

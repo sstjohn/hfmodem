@@ -52,7 +52,7 @@ def test_query_timeout_keeps_bytes_and_never_replays_data(bw, level, short, monk
     hs._txq = [] if short else [b'last']
     hs._full_keyed = 2
     monkeypatch.setattr(VA.OF, 'data_over_tx', lambda *a, **k: pytest.fail('blind DATA repeat'))
-    for _ in range(VA._FINAL_QUERY_MAX):
+    for _ in range(VA._QUERY_MAX):
         hs._retry_data_over()
         hs._final_query_at -= 5
         hs._intermediate_query_at -= 5
@@ -109,7 +109,7 @@ def native_pending(row):
     hs._txq = [bytes.fromhex(x) for x in row['queue']]
     hs._over, hs._full_keyed = p['over'], row['full_keyed']
     hs._tx_retries = row.get('retry_count', 0)
-    hs._query_retry_phase = hs._tx_retries % 2
+    hs._delivery_keyed = hs._full_keyed + hs._tx_retries
     hold_lower = row.get('retry_count') and len(b''.join(hs._txq)) < 89
     if hold_lower:
         remaining = b''.join(hs._txq)
@@ -134,7 +134,10 @@ def test_native_lower_reply_advances_exactly_once_after_query(row, chunk):
     original = hs._tx_pending
     hs._retry_data_over()
     assert hs._tx_pending == original and len(io.sent) == 1
-    kind = VF.SESSION_INTERMEDIATE_ANSWER_QUERIES[int(row['query_preadv'] == 745)]
+    phase = (row['pending']['over'] + row.get('retry_count', 0) - 1) % 2
+    # The recorded Kestrel caller used 683 for every short final.
+    assert row['query_preadv'] == (745 if phase and row['queue'] else 683)
+    kind = VF.SESSION_INTERMEDIATE_ANSWER_QUERIES[phase]
     np.testing.assert_array_equal(io.sent[0], VA.MK.synth_burst(hs.called, VF.for_bw(kind, hs.bw)))
     stream(hs, x, chunk)
     assert len(io.sent) == 2 and hs._tx_retries == 0
@@ -226,7 +229,7 @@ def test_full_retry_advances_query_phase_only_when_transmitted(refused):
     if refused: io.tx_went_out = lambda: False
     hs._took_responder_nak()
     assert hs._full_keyed == original_ladder
-    assert hs._query_retry_phase == (0 if refused else 1)
+    assert hs._data_query_phase == (0 if refused else 1)
     io.tx_went_out = lambda: True
     hs._retry_data_over()
     expected = VF.for_bw(VF.SESSION_INTERMEDIATE_ANSWER_QUERIES[0 if refused else 1], hs.bw)

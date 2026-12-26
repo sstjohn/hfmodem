@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from hfmodem.shrike import onair, p4probe
+from hfmodem.shrike.p4observation import P4Timing
 
 FS = onair.FS
 
@@ -140,9 +141,9 @@ def test_opening_registers_short_iss_emissions(setup):
     from hfmodem.shrike.p4receiver import Kind, Role
     tx, live, grid = setup
     emissions = []
-    tx.sessrx.p4 = SimpleNamespace(note_emission=emissions.append, cfo_hz=None,
-                                 read_window=lambda *a, **kw: [])
-    tx.sessrx.host = SimpleNamespace(arq=None)
+    tx.sessrx.p4 = SimpleNamespace(note_emission=emissions.append, cfo_hz=None, timing=P4Timing(),
+                                 enter_link=lambda cycle_s, calling: None, read_window=lambda *a, **kw: [])
+    tx.sessrx.host = SimpleNamespace(arq=SimpleNamespace(cycle_s=1.25))
     tx.p4_probe.request(0, b'', 0)
     onair._run_p4_probe(tx, live, grid)
     assert len(emissions) == 2

@@ -165,7 +165,7 @@ def main(argv=None):
     admission = received(launch=True)
     rig = io = None
     try:
-        rig = Rig(args.rigctld, False, print, ptt_device=args.ptt_device, line_ptt=True)
+        rig = Rig(args.rigctld, False, print, ptt_device=args.ptt_device, line_ptt=True, calibration_meters=True)
         _install_unkey_handlers(rig)
         model, dial = rig.identify()
         if args.expect_model.lower() not in model.lower() or not dial.isdigit():

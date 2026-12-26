@@ -30,7 +30,7 @@ import queue
 import threading
 from collections import deque
 from hfmodem.core.socketpair import SocketPairAcceptor
-from hfmodem.core.hostio import Connection, MAX_OUTPUT, MAX_PENDING
+from hfmodem.core.hostio import Connection, MAX_OUTPUT, MAX_PENDING, one_listener
 from hfhost.waits import join, wait_until
 
 from .kiss import KissPort
@@ -285,6 +285,9 @@ class HostSession(ModemObserver):
     def modem_pending(self, cancel: bool = False) -> None:
         self._event('command', "CANCELPENDING" if cancel else "PENDING")
 
+    def modem_too_wide(self, called: str, bw: str) -> None:
+        self._event('command', f"UNANSWERED {called} {bw}")
+
     def modem_registered(self, text: str = "LINK REGISTERED") -> None:
         self._event('command', text)
 
@@ -394,9 +397,14 @@ class HostSession(ModemObserver):
             self._send_cmd(OK)
 
         elif verb.startswith("BW") and not args:
-            arg = verb[2:]
-            if arg in BANDWIDTHS:
-                self._modem.set_bandwidth(arg)
+            arg, extended, limit = verb[2:].partition("MAX")
+            widths = getattr(self._modem, "widths", BANDWIDTHS)
+            if arg in widths and (not extended or getattr(self._modem, "answers_any_width", False)
+                                  and (limit or arg) in widths):
+                if extended:
+                    self._modem.set_bandwidth(arg, answer_max=limit or arg)
+                else:
+                    self._modem.set_bandwidth(arg)
                 self.bandwidth = arg
                 self._send_cmd(OK)
             else:
@@ -514,12 +522,12 @@ class HostSession(ModemObserver):
                 raise ValueError("VARA contact is already active")
             from ..rx.cq import build_frame
             build_frame(parts[1], 500)
+            width = int(parts[2]) if parts[2] in getattr(self._modem, "widths", BANDWIDTHS) else 0
             try:
                 if verb == "CQFRAMEFORCE":
-                    self._modem.send_cq(parts[1], int(parts[2]) if parts[2] in BANDWIDTHS else 0,
-                                        force=True)
+                    self._modem.send_cq(parts[1], width, force=True)
                 else:
-                    self._modem.send_cq(parts[1], int(parts[2]) if parts[2] in BANDWIDTHS else 0)
+                    self._modem.send_cq(parts[1], width)
             except ValueError:
                 self._cq_reply_ready.clear()
                 def reject():
@@ -686,7 +694,7 @@ class VaraServer:
     @staticmethod
     def _listen_socket(host: str, port: int) -> socket.socket:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        one_listener(s)
         s.bind((host, port))
         s.listen(1)
         return s
@@ -706,6 +714,13 @@ class VaraServer:
 
     def _kiss_frame(self, command, payload):
         self.kiss_tx_queue.broadcast(command, payload)
+
+    def lend(self):
+        """Leave the modem to the station's other host interface, if no application has it."""
+        return self._pairs.lend()
+
+    def take_back(self):
+        self._pairs.take_back()
 
     def _serve_pair(self, cmd_conn, data_conn):
         self._log("server", "application attached")

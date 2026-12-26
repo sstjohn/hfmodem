@@ -11,6 +11,7 @@ at CONNECTED was never keyed under CHAT.
 import numpy as np
 import pytest
 
+from hfmodem.kestrel.rx import tablegen
 from hfmodem.kestrel.vara import vara_arq as A, vara_frames as F, vara_mfsk as M, vara_ofdm as OF
 from .test_idle_poll import clock as clock, _Clock as _Clock, _IO as _IO
 from .test_responder_control_stream import feed
@@ -444,3 +445,38 @@ def test_a_link_setup_that_will_not_decode_leaves_the_ack_bound_standing():
     feed(hs, link_setup('2300'))
     assert len(io.sent) == sent, io.msgs
     assert hs._acked_at == acked_at and hs.progress == progress
+
+
+@pytest.mark.parametrize('bw', ['500', '2300', '2750'])
+def test_the_setup_is_rendered_and_its_tables_built_with_the_key_up(monkeypatch, bw):
+    io = _IO()
+    hs = A.VaraStationHandshake([CALLER], io, bw=bw, high_speed=True)
+    order, render = [], OF.link_setup_tx
+    monkeypatch.setattr(A.OF, 'link_setup_tx',
+                        lambda *a, **k: order.append('render') or render(*a, **k))
+    monkeypatch.setattr(io, 'key', lambda on: order.append('down' if on else 'up'), raising=False)
+    tablegen._generated_columns.cache_clear()
+    assert hs.originate(CALLED, CALLER)
+    built = tablegen._generated_columns.cache_info().misses
+    assert order == ['down', 'up']
+    assert hs._tx_link_setup()
+    assert order == ['down', 'up', 'render', 'down', 'up']
+    assert tablegen._generated_columns.cache_info().misses == built == 1
+
+
+@pytest.mark.parametrize('bw', ['500', '2300', '2750'])
+@pytest.mark.parametrize('level', [1, 3, 4])
+@pytest.mark.parametrize('lead', range(9600, 33600, 3000))
+def test_a_connect_response_is_answered_between_its_end_and_a_turnaround_step(bw, level, lead):
+    io = _IO()
+    hs = A.VaraStationHandshake([CALLER], io, bw=bw)
+    assert hs.originate(CALLED, CALLER)
+    keyed = len(io.sent)
+    response = M.synth_burst(CALLED, F.connect_response(bw, level))
+    air = np.r_[np.zeros(lead), response, np.zeros(M.FS)]
+    air += np.random.default_rng(1).normal(0, 1e-3, len(air))
+    at = 0
+    while len(io.sent) == keyed and at < len(air):
+        hs.on_rx_stream(air[at:at + 960])
+        at += 960
+    assert 0 <= at - (lead + len(response)) <= A._TURNAROUND_STEP + 960

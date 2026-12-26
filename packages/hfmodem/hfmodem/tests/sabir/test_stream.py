@@ -62,7 +62,7 @@ def test_stream_self_pair_matches_run_pair(monkeypatch, record_property, bandwid
     payload = np.random.default_rng(SEED).bytes(size)
     cfg = dict(bandwidth_hz=bandwidth, turnaround_s=0, deflate=False)
     if bandwidth == 500:
-        cfg.update(advertise_gears=("narrow",), data_profile="narrow", id_interval_s=120)
+        cfg.update(advertise_gears=("narrow",), data_profile="narrow")
 
     batch_bursts = []
     monkeypatch.setattr(m3, "LinkModem", _observed(LinkModem, batch_bursts))
@@ -70,7 +70,7 @@ def test_stream_self_pair_matches_run_pair(monkeypatch, record_property, bandwid
     assert batch.ok
     assert batch.timing["turnaround_s"] == batch.timing["timer_idle_s"] == 0
     if bandwidth == 500:
-        assert batch.stats_a["ids"] and batch.stats_b["ids"]
+        assert not batch.stats_a["ids"] and not batch.stats_b["ids"]
 
     bursts = []
     endpoint = _observed(arq.StreamLinkModem, bursts)
@@ -218,15 +218,15 @@ def test_stream_decodes_contiguous_caps_offer():
     assert "BEACON ALICE" in b.observe().events
 
 
-def test_floor_id_before_ack_does_not_trigger_a_retry(monkeypatch):
+def test_floor_ack_without_an_id_does_not_trigger_a_retry(monkeypatch):
     trace = []
-    cfg = dict(bandwidth_hz=500, turnaround_s=0, deflate=False, id_interval_s=12,
+    cfg = dict(bandwidth_hz=500, turnaround_s=0, deflate=False,
                advertise_gears=("narrow",), data_profile="narrow")
     monkeypatch.setattr(m3, "LinkModem", _observed(LinkModem, trace))
     batch = m3.run_pair(b"floor", None, np.inf, seed=SEED, cfg_kw=cfg)
     assert batch.ok
     b_kinds = [kinds for call, _, kinds in trace if call == "BOB"]
-    assert (wire.ID,) in b_kinds and b_kinds[b_kinds.index((wire.ID,)) + 1] == (wire.ACK,)
+    assert all(wire.ID not in kinds for kinds in b_kinds) and (wire.ACK,) in b_kinds
 
     actual = []
     a, b, _ = _stepped(_observed(arq.StreamLinkModem, actual), cfg, b"floor", 480, False,

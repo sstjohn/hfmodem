@@ -104,7 +104,7 @@ def test_peers_repeated_polls_behind_our_over_draw_the_release():
 
 def released_caller():
     io = IO()
-    hs = A.VaraStationHandshake([KESTREL], io, bw='500', high_speed=True)
+    hs = A.VaraStationHandshake([KESTREL], io, bw='500', high_speed=True, chat=True)
     hs.role, hs.caller, hs.called = 'initiator', KESTREL, PEER
     hs.state, hs.step, hs.turn = A.VaraState.CONNECTED, A._I_CONNECTED, A._TURN_OURS
     assert hs._release_turn()
@@ -316,10 +316,14 @@ def test_a_poll_before_the_turn_last_changed_hands_does_not_hold_the_close():
 
 def test_a_poll_before_the_holders_last_over_does_not_hold_the_close():
     hs, io = high_speed_caller(12)
+    hs.chat = True
     hs._key(False)
     hs._lv_armed = hs._lv_owed = hs._lv_prompt = True
     hs._peer_poll_at = 472.
     assert stream(hs, audio(GATE, 'g3-level12'), 474.84), io.logs
     Clock.t = 472. + 11.6
+    assert not hs._peer_poll_due()
+    # The over went unread: its resend is due, and an ask would be taken as its receipt.
     hs.disconnect(acquire=True)
-    assert ask_keyed(io), io.logs[-3:]
+    assert not ask_keyed(io) and hs._rx_window.A.kind == "nak", io.logs[-3:]
+    assert hs._close_owed_at == hs._unkeyed_at + A._CLOSE_PAIR_S > Clock.t

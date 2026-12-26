@@ -116,7 +116,7 @@ def main() -> int:
         low = e.text.lower()
         check("the line claims no peer and no answer",
               "peer" not in low and "answer" not in low, e.text)
-        check("...says the evidence is shape", "shape only" in low)
+        check("...says it was not read", "not read" in low)
         check("...and carries the number it was measured on", "dB" in e.text)
 
     print("\nCarriers at the PACTOR-1 tones, keyed together")
@@ -152,9 +152,9 @@ def main() -> int:
     for e in evs[:1]:
         check("the line names the frequencies it found",
               "Hz" in e.text and "/" in e.text, e.text)
-        check("...says the evidence is shape", "shape only" in e.text.lower())
+        check("...says it was not read", "not read" in e.text.lower())
         check("...and the TEXT names no protocol, because three of them read "
-              "alike here", "no protocol named" in e.text.lower())
+              "alike here", "mode unknown" in e.text.lower() and "pactor" not in e.text.lower())
         check("...and the event names its own protocol, so no consumer guesses",
               e.protocol == "PACTOR-2", str(e.protocol))
 
@@ -193,8 +193,8 @@ def main() -> int:
               "PACTOR-2 frame marker" in e.text, e.text)
         check("...and carries the correlation it armed on",
               "correlation" in e.text and str(p2rx.MARKER_ARM) in e.text)
-        check("...and says the field is read elsewhere, not here",
-              "read by p2rx" in e.text)
+        check("...and says what makes it a marker",
+              "published codeword on both carriers" in e.text, e.text)
         check("...and the event names its own protocol, so no consumer guesses",
               e.protocol == "PACTOR-2", str(e.protocol))
 

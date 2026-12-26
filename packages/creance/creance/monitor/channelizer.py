@@ -23,10 +23,11 @@ the pass dropped: a track nobody decoded is not a track that held nothing.
 
 from __future__ import annotations
 
+import json
 import math
 import queue
 import threading
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 
@@ -86,6 +87,9 @@ PLACE_S = 0.5
 #: retired off the loop, so the wait costs the stream nothing.
 RETIRE_S = 120.0
 LANNER_HOLD_S = 600.0
+#: How far off tune the whole-band runner hears a Burst link, and how many links
+#: a later track's instance is told of.
+BURST_REACH_HZ, BURST_LINKS = 70.0, 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +109,10 @@ class Admits:
     bw_hz: float | None = None
     margin_hz: float = 0.0
     wide_hz: float | None = None
+    #: How far from ``NOMINAL_HZ`` a track's centre may be for the whole-band
+    #: decoder to read all of it. Beside that decoder it gets no instance, which
+    #: would only hear the track start later and say its text over again.
+    reach_hz: float = -1.0
 
     def admits(self, bw: float) -> str | None:
         """The instance a track this wide gets, ``""`` for the only one, or
@@ -133,7 +141,7 @@ ADMITS = {
     "kestrel": Admits(100.0, 3300.0, None, 240.0),
     "shrike": Admits(150.0, 3300.0, 2800.0, wide_hz=700.0),
     "besra": Admits(150.0, 2700.0, 2600.0),
-    "p4": Admits(1500.0, 3300.0, 2800.0),
+    "p4": Admits(1500.0, 3300.0, 2800.0, reach_hz=760.0),
     #: Measured -26 dB widths: synthetic 170 Hz shift RTTY 328 Hz, NAVTEX 352 Hz.
     "lanner": Admits(150.0, 600.0, 700.0),
 }
@@ -206,8 +214,11 @@ class Channelizer:
     def __init__(self, window: Window, tracker: MonitorSpec, specs: list[MonitorSpec],
                  out: "queue.Queue[Detection]", *, cap: int = CAP,
                  backlog_s: float = ModemMonitor.BACKLOG_S, lossy: bool = True,
-                 switches: Switches | None = None) -> None:
+                 switches: Switches | None = None, whole_band: bool = False) -> None:
         self.window, self.out, self.cap, self.lossy = window, out, cap, lossy
+        #: whether the same runners also hear the whole band, unshifted
+        self.whole_band = whole_band
+        self._bursts: OrderedDict[int, dict] = OrderedDict()
         self.switches = switches
         self.backlog_s = backlog_s
         self.modems = {s.name: s for s in specs if s.name in ADMITS}
@@ -336,6 +347,12 @@ class Channelizer:
         if d.protocol == UNKNOWN:
             return
         with self._lock:
+            if d.monitor and "session" in d.monitor:
+                self._bursts[d.monitor["session"]] = {
+                    k: d.monitor[k] for k in ("session", "caller", "called", "placed", "hz")}
+                self._bursts.move_to_end(d.monitor["session"])
+                while len(self._bursts) > BURST_LINKS:
+                    self._bursts.popitem(last=False)
             if any(same_frame(d, e) for e in self._said):
                 return
             self._said.append(d)
@@ -358,8 +375,8 @@ class Channelizer:
             self.out.put(d)
         # Tracker watermarks advance even with no occupied bins or track rows.
         progress = self.tracker.decoded_s
-        if progress is not None:
-            if math.isinf(progress) and self._ring:
+        if progress is not None and self._ring:
+            if math.isinf(progress):
                 t0, pcm = self._ring[-1]
                 progress = (t0 + len(pcm) // SAMPLE_WIDTH) / FS
             self._release(progress, held_only=True)
@@ -388,6 +405,8 @@ class Channelizer:
         tr.level_dbfs, tr.label, tr.last, tr.over_db = d.level_dbfs, d.protocol, d.t, d.over_db
         if self._admitted(tr):
             tr.wanted |= {(name, shape) for name in self.modems if self._on(name)
+                          and not (self.whole_band and
+                                   abs(d.centre_hz - NOMINAL_HZ) <= ADMITS[name].reach_hz)
                           and (shape := ADMITS[name].admits(d.bw_hz)) is not None}
         if d.kind == "track-end":
             self._grant()
@@ -479,6 +498,18 @@ class Channelizer:
         self._stop_all(freed.values(), RETIRE_S)
         return len(freed)
 
+    def _burst_args(self, name: str, tr: _Track) -> tuple[str, ...]:
+        """A Burst link goes on over many tracks, and one that starts in the middle
+        of it is told its stations. One that begins where the whole-band runner
+        listens is that runner's, which hears it from its call to its close."""
+        if name != "besra":
+            return ()
+        if self.whole_band and abs(tr.home_hz - NOMINAL_HZ) <= BURST_REACH_HZ:
+            return ("--no-burst",)
+        with self._lock:
+            links = [*self._bursts.values()]
+        return ("--burst-links", json.dumps(links)) if links else ()
+
     def _spawn(self, name: str, shape: str, tr: _Track) -> ModemMonitor:
         base = self.modems[name]
         if tr.home_hz is None or abs(tr.centre_hz - tr.home_hz) > GRID_HZ:
@@ -489,7 +520,7 @@ class Channelizer:
             name, args = f"{name}#{tr.id}/{shape}", args + ("--shape", shape)
         else:
             name = f"{name}#{tr.id}"
-        spec = replace(base, name=name, args=base.args + args)
+        spec = replace(base, name=name, args=base.args + args + self._burst_args(base.name, tr))
         m = ModemMonitor(spec, _Stamped(self, tr),
                          backlog_s=self.backlog_s + RING_S, lossy=self.lossy,
                          switches=self.switches)
@@ -551,7 +582,12 @@ def same_frame(a: Detection, b: Detection) -> bool:
     Other lanner text allows small decoding errors within three seconds and the usual offset
     tolerance. Both require different instances (via, track), preserving
     repeated lines from one decoder.
+
+    A PACTOR-4 packet is its status and bytes: at one moment the same ones are
+    one packet, whatever carrier an instance beside it read them at.
     """
+    if a.modem == b.modem == "p4" and a.packet and b.packet:
+        return a.packet[1:3] == b.packet[1:3] and abs(a.t - b.t) < DEDUP_S
     same = ((a.modem, a.protocol, a.kind, a.station)
             == (b.modem, b.protocol, b.kind, b.station))
     if a.modem == b.modem == "lanner" and (a.text is not None or b.text is not None):

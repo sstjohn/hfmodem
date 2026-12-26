@@ -463,7 +463,7 @@ def test_receive_open_rig_never_opens_line_or_arms(monkeypatch, cat):
     monkeypatch.setattr(process, 'YaesuCat', Driver)
     monkeypatch.setattr(process, 'RigctldCat', Driver)
     monkeypatch.setattr(process, 'Rig', rig)
-    monkeypatch.setattr(process, 'RtsPtt', lambda *a: pytest.fail('opened PTT'))
+    monkeypatch.setattr('hfmodem.core.ptt.RtsPtt', lambda *a, **kw: pytest.fail('opened PTT'))
     station = process.Station(configuration(transmit=False, cat=cat))
     station.open_rig()
     assert calls == ([] if cat == 'none' else ['driver', 'open'])
@@ -1564,7 +1564,7 @@ def test_stop_during_keyed_own_unkeys_within_one_operation(station, monkeypatch,
             station.calls.append('audio-close')
     monkeypatch.setattr(process, 'YaesuCat', lambda *a, **kw: Driver())
     monkeypatch.setattr(process, 'RigctldCat', lambda *a, **kw: pytest.fail('real driver'))
-    monkeypatch.setattr(process, 'RtsPtt', lambda *a: line)
+    monkeypatch.setattr('hfmodem.core.ptt.RtsPtt', lambda *a, **kw: line)
     monkeypatch.setattr(station, 'open_audio', lambda: setattr(station, 'audio', Audio()))
     monkeypatch.delattr(station, 'preflight_reference')
     monkeypatch.delattr(station, 'preflight_measure')
@@ -1805,7 +1805,7 @@ def test_x6100_pc_driver_is_lazy_and_uses_cat_keying(monkeypatch):
     raw = dict(schema=1, station=dict(control="local", regulatory="unregulated", because="offline"),
                rig=dict(model="x6100"))
     cfg = config.parse(raw, environ={})
-    for name in ("RigctldCat", "YaesuCat", "RtsPtt"):
+    for name in ("RigctldCat", "YaesuCat"):
         monkeypatch.setattr(process, name, lambda *a, **kw: pytest.fail("opened a transport"))
     assert process.cat_backend("x6100_pc") == "x6100_pc"
     from hfmodem.core.x6100_pc import X6100PcCat
@@ -1826,7 +1826,7 @@ def test_x6100_station_uses_owned_keyer_and_never_rts(monkeypatch, receive):
     driver = NS(open=lambda: calls.append('CAT open'), close=lambda: None,
                 keying_line=lambda: line, lost=None)
     monkeypatch.setattr(process, 'cat_driver', lambda cfg: driver)
-    monkeypatch.setattr(process, 'RtsPtt', lambda *a: pytest.fail('opened RTS'))
+    monkeypatch.setattr('hfmodem.core.ptt.RtsPtt', lambda *a, **kw: pytest.fail('opened RTS'))
     def rig(**kw):
         assert kw['ptt'] is (None if receive else line)
         assert kw['max_key_s'] == 30. and kw['voice_max_key_s'] == 60.
@@ -2154,3 +2154,50 @@ def test_capture_only_lost_on_the_recheck_fails_at_once(starving):
     with pytest.raises(process.RigError, match='capture-only preflight failed'):
         st.preflight_measure(0.4)
     assert len(opened) == 1 and opened[0].closed and st.audio is None
+
+
+@pytest.mark.parametrize('modes,said', [(('pactor', 'sitor'), 1), (('sitor',), 1), (('vara',), 0)])
+def test_long_blocks_are_warned_about_once(monkeypatch, capsys, modes, said):
+    from hfmodem.station import link
+    monkeypatch.setattr(link, 'LINKS', {name: lambda st: NS(lane=None) for name in modes})
+    st = process.Station(configuration(protocols={
+        name: config.ProtocolConfig(enabled=True) for name in modes}))
+    st.audio = NS(blocksize=1024, subscribe=lambda lane: None)
+    st.build_lanes()
+    assert capsys.readouterr().out.count('Audio blocks of 1024 frames') == said
+
+
+@pytest.mark.parametrize('mode,lead_ms,measured_ms', [
+    ('pactor', 40, None), ('pactor', 60, None), ('pactor', 61, None),
+    ('pactor', 75, None), ('pactor', 75, 40), ('pactor', 75, 70), ('pactor', 75, 90),
+    ('sitor', 75, None), ('vara', 75, 90),
+])
+def test_p1_lead_at_station_start(monkeypatch, mode, lead_ms, measured_ms):
+    from contextlib import redirect_stdout
+    from dataclasses import replace
+    from io import StringIO
+    from hfmodem.station import link, preflight
+
+    monkeypatch.setattr(link, 'LINKS', {mode: lambda st: NS(lane=None)})
+    cfg = configuration(protocols={mode: config.ProtocolConfig(enabled=True)})
+    cfg = replace(cfg, rig=replace(cfg.rig, ptt=replace(cfg.rig.ptt, settle_s=lead_ms / 1000)),
+                  selected_rig='ftdx10')
+    st = process.Station(cfg)
+    st.audio = NS(blocksize=128, subscribe=lambda lane: None)
+    with redirect_stdout(StringIO()) as out:
+        if measured_ms is not None:
+            check = st._preflight = preflight.Preflight(cfg)
+            check._actuation([measured_ms])
+            assert check.verdict() == int(measured_ms > lead_ms)
+        if measured_ms is None or measured_ms <= lead_ms:
+            assert mode in st.build_lanes()
+    text = out.getvalue()
+    assert cfg.rig.ptt.settle_s == lead_ms / 1000
+    assert text.count('PTT lead of') == int(mode == 'pactor' and lead_ms > 60)
+    if mode == 'pactor' and lead_ms > 60:
+        if measured_ms and measured_ms > 60:
+            assert 'PACTOR-1 is not a good fit' in text and 'Shorten' not in text
+        else:
+            assert 'Shorten [rig.profiles.ftdx10] settle' in text
+    if measured_ms and measured_ms > lead_ms:
+        assert 'Raise [rig.profiles.ftdx10] settle to at least 0.09' in text

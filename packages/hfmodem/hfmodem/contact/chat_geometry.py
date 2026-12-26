@@ -39,10 +39,22 @@ FORMS = {
     'p4-wide': TransmitForm('P4 wide', 'pactor', 2400, (-1140, 1110)),
     'vara-2300': _wide('VARA 2300', 'vara', 2300, '2300'),
     'vara-2750': _wide('VARA 2750', 'vara', 2750, '2750'),
+    'aether-500': _wide('Aether HF 500', 'aether', 500, '500'),
+    'aether-2300': _wide('Aether HF 2300', 'aether', 2300, '2300'),
     'ardop-200': _wide('ARDOP 200', 'ardop', 200, '200'),
     'ardop-500': _wide('ARDOP 500', 'ardop', 500, '500'),
     'ardop-1000': _wide('ARDOP 1000', 'ardop', 1000, '1000'),
     'ardop-2000': _wide('ARDOP 2000', 'ardop', 2000, '2000'),
+    'mercury-500': _wide('Mercury 500', 'mercury', 500, '500'),
+    'mercury-2300': _wide('Mercury 2300', 'mercury', 2300, '2300'),
+    'mercury-2750': _wide('Mercury 2750', 'mercury', 2750, '2750'),
+    'data2g-500': _wide('Data2G 500', 'data2g', 500, '500'),
+    'data2g-1200': _wide('Data2G 1200', 'data2g', 1200, '1200'),
+    'data2g-2300': _wide('Data2G 2300', 'data2g', 2300, '2300'),
+    'js8': TransmitForm('JS8', 'js8', 50, (-95, 315)),
+    'rpr-500': _wide('Robust Packet', 'rpr', 500, '500'),
+    # A block of three signals; some one-signal controls reach 505.
+    'sitor': TransmitForm('SITOR-A', 'sitor', 500, (-65, 465)),
 }
 
 
@@ -52,17 +64,21 @@ def fits(channel, form):
             and -bound <= form.extent_hz[0] <= form.extent_hz[1] <= bound)
 
 
+def audio_span(form):
+    low, high = (AUDIO_CENTRE_HZ + edge for edge in form.extent_hz)
+    return f'{low:.0f}-{high:.0f} Hz'
+
+
 def placement(channel, form, dial_hz):
     if isinstance(form, str):
         form = FORMS[form]
     warnings = []
     if form.nominal_hz > channel.slot_width_hz:
-        warnings.append(f'ceiling: {form.name} is nominally {form.nominal_hz} Hz; '
-                        f'{channel.id} allows {channel.slot_width_hz} Hz')
+        warnings.append(f'{form.name} is {form.nominal_hz} Hz wide; {channel.id} allows {channel.slot_width_hz} Hz')
     bound = channel.spacing_hz - channel.slot_width_hz / 2
     if form.extent_hz[0] < -bound or form.extent_hz[1] > bound:
-        warnings.append(f'ceiling: {form.name} extent {form.extent_hz} Hz exceeds '
-                        f'the ±{bound:g} Hz neighbour bound')
+        warnings.append(f'{form.name} takes {audio_span(form)}, outside the '
+                        f'{AUDIO_CENTRE_HZ - bound:.0f}-{AUDIO_CENTRE_HZ + bound:.0f} Hz this channel has')
     low, high = (dial_hz + AUDIO_CENTRE_HZ + edge for edge in form.extent_hz)
     if not channel.contains_span(min(dial_hz, low), max(dial_hz, high)):
         warnings.append(f'band edge: {form.name} at {dial_hz} Hz does not fit the {channel.band} m band')
@@ -76,7 +92,7 @@ def placement(channel, form, dial_hz):
             continue
         centre = dial + AUDIO_CENTRE_HZ
         if low < centre + half and high > centre - half:
-            warnings.append(f'neighbours: {form.name} overlaps slot {slot} at {dial} Hz')
+            warnings.append(f'{form.name} overlaps slot {slot} ({dial / 1e3:.3f} kHz)')
     if channel.calling_hz is not None and dial_hz != channel.calling_hz:
         cf = FORMS[channel.cf_widest]
         centre = channel.calling_hz + AUDIO_CENTRE_HZ
@@ -88,8 +104,8 @@ def placement(channel, form, dial_hz):
         if cf.nominal_hz > channel.slot_width_hz:
             cf_low, cf_high = min(cf_low, cf.extent_hz[0]), max(cf_high, cf.extent_hz[1])
         if low < centre + cf_high and high > centre + cf_low:
-            warnings.append(f'neighbours: {form.name} overlaps the CF {cf.name} extent '
-                            f'at {channel.calling_hz} Hz')
+            warnings.append(f'{form.name} overlaps {cf.name} on the calling frequency '
+                            f'({channel.calling_hz / 1e3:.3f} kHz)')
     if slots and dial_hz not in dict(centres).values():
         # VARA's <Q:n> carries a dial offset in 10 Hz units.
         if form.protocol != 'vara' or (dial_hz - origin) % 10 or abs(own_dial - dial_hz) > half:
@@ -99,13 +115,9 @@ def placement(channel, form, dial_hz):
 
 
 def modem_caps(channel, *, vara_bandwidth=None):
-    choices = {
-        'vara': (('vara-500-cq', 'BW500'), ('vara-2300', 'BW2300'), ('vara-2750', 'BW2750')),
-        'ardop': tuple((f'ardop-{bw}', f'{bw}MAX') for bw in (200, 500, 1000, 2000)),
-        'pactor': (('p1-unproto-200', 1), ('p3-wide', 3), ('p4-wide', 4)),
-    }
-    caps = {protocol: next((cap for name, cap in reversed(rows) if fits(channel, FORMS[name])), None)
-            for protocol, rows in choices.items()}
+    from .chat_channels import MODES
+    caps = {name: next((cap for form, cap in reversed(mode.ceilings) if fits(channel, FORMS[form])), None)
+            for name, mode in MODES.items()}
     if vara_bandwidth is not None:
         caps['vara'] = f'BW{vara_bandwidth}'
     return caps

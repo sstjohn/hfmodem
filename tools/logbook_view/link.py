@@ -19,12 +19,16 @@ from collections import Counter
 ANSI = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
 
 # The B2F exchange as the mail client logs it, both sides' commands in the order they went.
-B2F = re.compile(r'\bmail: (we|peer) (?:sent|queued|said): (?:FC \w+ (\w+)|FS ([^\r\n]+)|(FF|FQ)\b)')
+# `*** ` opens a line the gateway stops the exchange with, but for its notice of the CMS link.
+B2F = re.compile(r'\bmail: (we|peer) (?:sent|queued|said): (?:FC \w+ (\w+)|FS ([^\r\n]+)|(F[ABDFQ]\b|F>)'
+                 r'|(\*\*\* )(?!\S+ (?i:connected to cms)))')
 FS_ANSWER = re.compile(r'([+YyHh])|[-NnRrEe=Ll]|([!Aa])\d+')
 # A message we took in whole; a .partial.lzh is one that stopped short.
 RECEIVED = re.compile(r'\bmail: received (\w{12})\b|\bmail: wrote \S*?(\w{12})\.b2f\b')
-# The client's closing line for a message of ours once the gateway came back with FF.
-FAR_END_FF = re.compile(r'\bmail: (?:prepared|transmitted) (\w{12}) — accepted(?: and held by peer)? FS [^\n]*far end FF received')
+CLOSING = re.compile(r'\bmail: (?:prepared|transmitted) (\w+) — accepted(?: and held by peer)? FS [^\r\n]*')
+CONFIRMED = re.compile(r'\bmail: (\w+): sent, [^\r\n]+ confirms it \(')
+UNTAKEN = re.compile(r'\bmail: (?:not transmitted (\w+)\b|(?:prepared|transmitted) (\w+) — [^\r\n]*'
+                     r'the far end (?:took no turn after it|(?:closed|went on) before every byte of it was confirmed))')
 
 
 # The live verdicts' milestones (tools/consolelib/{pactor,vara,ardop}.py), unanchored where
@@ -66,6 +70,13 @@ MILESTONES = {
         ('mail', re.compile(r'\bmail: exchange complete')),
     ),
 }
+MILESTONES['mercury'] = MILESTONES['data2g'] = (
+    ('cleared', CLEARED),
+    ('keyed', re.compile(r'^PTT ON', re.M)),
+    ('connect', re.compile(r'^\s*CONNECTED [A-Z0-9/-]+ @ \d+ Hz', re.M)),
+    ('greeting', re.compile(r'\bmail: remote SID ')),
+    ('mail', re.compile(r'\bmail: exchange complete')),
+)
 
 
 def milestones(text: str, protocol: str) -> list[str]:
@@ -78,11 +89,17 @@ def milestones(text: str, protocol: str) -> list[str]:
 
 
 def mail(text: str) -> dict[str, list[str]]:
-    """The MIDs of the messages that moved, each way. One of ours went once the gateway
-    accepted its proposal and then took the turn itself (its own FC, FF or FQ), which B2F
-    only lets it do after the message is in. One came to us when the client wrote it out."""
-    sent = [m[1] for m in FAR_END_FF.finditer(text)]
+    """The MIDs of the messages that moved, each way.
+
+    The client's closing verdict on one of ours decides for its session. Without one, a turn
+    of the peer's after the acceptance counts, but for one after an error it reported, and
+    for a bare FQ: a station can close on half a message. One came to us when the client
+    wrote it out.
+    """
+    sent = CONFIRMED.findall(text)
     for session in text.split('mail: remote SID '):
+        closing = {m[1]: m[0] for m in CLOSING.finditer(session)}
+        taken = [mid for mid, line in closing.items() if 'far end FF received' in line]
         offered: list[str] = []
         accepted: list[str] = []
         for m in B2F.finditer(session):
@@ -98,10 +115,30 @@ def mail(text: str) -> dict[str, list[str]]:
                     accepted += [mid for mid, token in zip(offered, tokens) if token[1] or token[2]]
                 offered = []
             else:
-                sent += accepted
+                if not m[5]:
+                    taken += [mid for mid in accepted if m[4] != 'FQ'
+                              or 'every byte of it confirmed' in closing.get(mid, '')]
                 accepted = []
+        untaken = {m[1] or m[2] for m in UNTAKEN.finditer(session)}
+        sent += [mid for mid in taken if mid not in untaken]
     received = [m[1] or m[2] for m in RECEIVED.finditer(text)]
     return {'sent': list(dict.fromkeys(sent)), 'received': list(dict.fromkeys(received))}
+
+
+def already_held(text: str) -> list[str]:
+    """The MIDs of ours a far end declined because it has them already (`-` or `N`)."""
+    held = []
+    for session in text.split('mail: remote SID '):
+        offered: list[str] = []
+        for who, mid, answer, *_ in B2F.findall(session):
+            if who == 'we' and mid:
+                offered.append(mid)
+            elif who == 'peer' and answer:
+                tokens = [token[0] for token in FS_ANSWER.finditer(answer.replace(' ', ''))]
+                if len(tokens) == len(offered):
+                    held += [mid for mid, token in zip(offered, tokens) if token in '-Nn']
+                offered = []
+    return list(dict.fromkeys(held))
 
 
 def merged(recorded: list[str], found: list[str], protocol: str) -> list[str]:

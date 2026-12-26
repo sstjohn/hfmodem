@@ -334,7 +334,7 @@ class VChatLink:
 
     def _actual_channel(self, request):
         if getattr(request, 'attempted', False):
-            self.session.flow.dial = request.actual_dial
+            self.session.flow.tuned(request.actual_dial)
             if request.actual_dial is None:
                 self.recovery_required = True
 

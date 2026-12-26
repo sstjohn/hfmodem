@@ -55,12 +55,12 @@ def test_every_later_retry_waits_without_requery_or_data(monkeypatch, route):
     action = {'central': hs._retry_data_over, 'cadence': hs.idle_keepalive,
               'nak': hs._took_nak, 'pending_send': hs._tx_data_over,
               'idle_response': hs._took_idle_response}[route]
-    for _ in range(VA._FINAL_QUERY_MAX):
+    for _ in range(VA._QUERY_MAX):
         hs._intermediate_query_at -= 4.6
         action()
     assert hs.state == VA.VaraState.CONNECTED
     assert (hs._tx_pending, hs._txq, hs._over) == before
-    expected = 2 if route == 'idle_response' else 1 + VA._FINAL_QUERY_MAX
+    expected = 2 if route == 'idle_response' else 1 + VA._QUERY_MAX
     assert len(io.sent) == expected
     if route != 'idle_response':
         hs._retry_data_over()
@@ -85,12 +85,12 @@ def test_only_validated_continue_advances_and_new_body_gets_own_query(via_stream
     assert hs.state == VA.VaraState.CONNECTED and len(io.sent) == 4
     assert hs._intermediate_query_for == second and hs._tx_pending == second
     assert is_burst(io.sent[-1], VF.SESSION_INTERMEDIATE_ANSWER_QUERIES[1])
-    for _ in range(VA._FINAL_QUERY_MAX):
+    for _ in range(VA._QUERY_MAX):
         hs._intermediate_query_at -= 4.6
         hs.idle_keepalive()
     assert hs.state == VA.VaraState.CONNECTED
     assert hs._tx_pending is second
-    assert hs._intermediate_query_attempts == VA._FINAL_QUERY_MAX
+    assert hs._intermediate_query_attempts == VA._QUERY_MAX
     assert hs._tx_retries == 0
 
 

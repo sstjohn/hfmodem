@@ -151,6 +151,17 @@ def test_rej_restarts_unacknowledged_window_after_lost_i():
     assert not air.a.pending_bytes
 
 
+def test_a_reject_or_a_busy_peer_is_heard():
+    air = Air()
+    air.connected()
+    air.a.write(b'x' * 300)
+    air.a.tick()
+    for control in (0x09, 0x05):                # REJ, RNR
+        heard, credited = air.a.frames_heard, air.a.delivered
+        air.a.on_frame(raw('N0CALL-1', 'W9SSJ', control, command=False))
+        assert air.a.frames_heard == heard + 1 and air.a.delivered == credited
+
+
 def test_invalid_ack_never_credits_payload():
     air = Air()
     air.connected()
@@ -216,14 +227,15 @@ def test_listen_off_and_extended_sabme_refused():
 
 
 def test_duplicate_sabm_recovers_lost_ua_while_host_event_remains_unread():
-    tx, events = [], []
-    c = Connection('W9SSJ', lambda f: tx.append(f) or True,
+    now, tx, events = [0.], [], []
+    c = Connection('W9SSJ', lambda f: tx.append(f) or True, clock=lambda: now[0],
                    state_changed=lambda *args: events.append(args),
                    can_accept=lambda: not events)
     setup = raw('N0CALL', 'W9SSJ', 0x3F)
     c.on_frame(setup)
     c.tick()
     c.on_frame(setup)
+    now[0] = 10
     c.tick()
     assert len(events) == 1
     assert [parse(f).control for f in tx] == [0x73, 0x73]
@@ -234,6 +246,7 @@ def test_peer_reset_keeps_retirement_provenance_after_new_link_setup():
     c = Connection('W9SSJ', lambda _: True)
     setup = raw('N0CALL', 'W9SSJ', 0x3F)
     c.on_frame(setup)
+    c.on_frame(raw('N0CALL', 'W9SSJ', 0, b'heard'))
     c.write(b'unconfirmed')
     c.on_frame(setup)
     assert c.state is State.DISCONNECTED
@@ -254,3 +267,156 @@ def test_clearing_the_unsent_keeps_what_a_frame_already_carries():
     for _ in range(100):
         air.step()
     assert b''.join(air.b_rx) == b'a'*air.a.paclen and not air.a.pending_bytes
+
+
+def test_a_call_to_an_alias_is_answered_and_kept_under_that_call():
+    air = Air()
+    air.b.aliases = ('N0CALL-7',)
+    air.a.connect('N0CALL-7')
+    for _ in range(3):
+        air.step()
+    assert air.a.state is air.b.state is State.CONNECTED and air.b.local == 'N0CALL-7'
+    air.b.write(b'hello')
+    air.a.write(b'back')
+    for _ in range(30):
+        air.step()
+    assert (air.a_rx, air.b_rx) == ([b'hello'], [b'back'])
+    air.a.disconnect()
+    for _ in range(5):
+        air.step()
+    assert air.a.state is air.b.state is State.DISCONNECTED
+    air.a.connect('N0CALL-1')
+    for _ in range(3):
+        air.step()
+    assert air.b.local == 'N0CALL-1'
+
+
+def test_a_greeting_sent_behind_a_lost_ua_arrives_once_after_the_repeated_call():
+    air = Air()
+    air.b.state_changed = lambda state, *_: state is State.CONNECTED and air.b.write(b'welcome')
+    air.a.connect('N0CALL-1')
+    lost = []
+
+    def drop(frame):
+        if parse(frame).control == 0x73 and not lost:
+            lost.append(frame)
+            return True
+        return False
+    for _ in range(300):
+        air.step(drop=drop)
+    assert lost and air.a.state is air.b.state is State.CONNECTED
+    assert air.a_rx == [b'welcome'] and not air.b.pending_bytes
+
+
+def answering():
+    """A station connected to N0CALL, with its clock, frames out and data in."""
+    now, tx, rx = [0.], [], []
+    c = Connection('W9SSJ', lambda f: tx.append(parse(f)) or True, clock=lambda: now[0], receive=rx.append)
+    c.on_frame(raw('N0CALL', 'W9SSJ', 0x3F))
+    c.tick()
+    assert tx.pop().control == 0x73
+    return c, now, tx, rx
+
+
+def test_another_station_neither_joins_nor_ends_a_contact():
+    c, _, tx, rx = answering()
+    for control, info in ((0x3F, b''), (0x10, b'mine'), (0x53, b''), (0x31, b'')):
+        for source in ('K1ABC', 'N0CALL-1'):
+            c.on_frame(raw(source, 'W9SSJ', control, info))
+            c.tick()
+            assert callsign(tx[-1].addresses[0]) == source and tx.pop().control == 0x1F
+    assert c.state is State.CONNECTED and c.remote == 'N0CALL' and not rx and not tx
+    c.on_frame(raw('N0CALL', 'W9SSJ', 0x10, b'hello'))
+    assert rx == [b'hello']
+
+
+@pytest.mark.parametrize('heard_first_ua', [True, False])
+def test_a_repeated_call_that_crosses_our_ua_keeps_the_link_and_the_greeting(heard_first_ua):
+    c, now, tx, rx = answering()
+    c.write(b'welcome')
+    c.tick()
+    c.on_frame(raw('N0CALL', 'W9SSJ', 0x3F))
+    c.tick()
+    assert [(f.control, f.info) for f in tx] == [(0x10, b'welcome')]
+    if heard_first_ua:
+        c.on_frame(raw('N0CALL', 'W9SSJ', 0x31, command=False))
+    now[0] = 10
+    c.tick()
+    c.tick()
+    again = [(0x73, b''), (0, b'welcome')] * (not heard_first_ua)
+    assert [(f.control, f.info) for f in tx] == [(0x10, b'welcome'), *again]
+    if not heard_first_ua:
+        c.on_frame(raw('N0CALL', 'W9SSJ', 0x31, command=False))
+    assert c.delivered == 7
+    c.write(b'more')
+    c.tick()
+    assert tx[-1].control == 0x12 and c.state is State.CONNECTED
+
+
+def test_a_caller_who_vanished_after_the_greeting_and_calls_again_is_greeted_again():
+    c, _, tx, _ = answering()
+    greeted = []
+    c.state_changed = lambda state, *_: greeted.append(state) or (state is State.CONNECTED and c.write(b'welcome'))
+    c.write(b'welcome')
+    c.tick()
+    c.on_frame(raw('N0CALL', 'W9SSJ', 0x31, command=False))
+    c.on_frame(raw('N0CALL', 'W9SSJ', 0x3F))
+    c.tick()
+    assert [f.control for f in tx] == [0x10] and greeted == [State.DISCONNECTED]
+    c.on_frame(raw('N0CALL', 'W9SSJ', 0x3F))
+    c.tick()
+    c.tick()
+    assert [(f.control, f.info) for f in tx[1:]] == [(0x73, b''), (0x10, b'welcome')]
+    assert greeted == [State.DISCONNECTED, State.CONNECTED]
+
+
+def test_a_reset_after_eight_frames_from_the_caller_is_still_a_reset():
+    c, _, tx, rx = answering()
+    for n in range(8):
+        c.on_frame(raw('N0CALL', 'W9SSJ', n << 1, b'x'))
+    c.on_frame(raw('N0CALL', 'W9SSJ', 0x3F))
+    assert len(rx) == 8 and c.state is State.DISCONNECTED
+
+
+@pytest.mark.parametrize('via', [(), ('N0DIG',), ('N0DIG', 'N1DIG-2')])
+def test_a_call_waits_for_every_digipeater_before_it_is_repeated(via):
+    now, tx = [0.], []
+    c = Connection('W9SSJ', lambda f: tx.append(f) or True, clock=lambda: now[0])
+    c.connect('N0CALL', via)
+    c.tick()
+    now[0] = 10. * (len(via) + 1) - .1
+    c.tick()
+    assert len(tx) == 1
+    now[0] += .2
+    c.tick()
+    assert len(tx) == 2
+    c.abort()
+    c.on_frame(raw('N0CALL', 'W9SSJ', 0x3F, via=via))
+    assert c.srt == c.rtt * (len(via) + 1)
+
+
+def test_a_peer_that_stays_busy_is_closed_and_one_that_recovers_is_not():
+    c, now, tx, _ = answering()
+
+    def busy_until(end):
+        while now[0] < end and c.active:
+            now[0] += 1.
+            c.tick()
+            if tx and tx[-1].control & 0x1F == 0x11:
+                tx.clear()
+                c.on_frame(raw('N0CALL', 'W9SSJ', 0x15, command=False))
+    c.on_frame(raw('N0CALL', 'W9SSJ', 5, command=False))
+    busy_until(2 * c.busy_limit)
+    assert c.state is State.CONNECTED        # nothing was waiting for it
+    c.write(b'waiting')
+    busy_until(2.9 * c.busy_limit)
+    c.on_frame(raw('N0CALL', 'W9SSJ', 1, command=False))
+    now[0] += 1.
+    c.tick()
+    c.on_frame(raw('N0CALL', 'W9SSJ', 5, command=False))
+    busy_until(3.8 * c.busy_limit)
+    assert c.state is State.CONNECTED
+    busy_until(5 * c.busy_limit)
+    assert c.state is State.DISCONNECTED and c.retired[-1]['reason'] == 'peer stayed busy'
+    c.tick()
+    assert tx[-1].control == 0x0F

@@ -114,6 +114,8 @@ def run(source: AudioSource, specs: Iterable[MonitorSpec], *,
         # loses nothing while it waits, and its wall clock would record when the
         # file was read rather than when the audio happened.
         live = not isinstance(source, WavReplaySource)
+    if not live:
+        specs = [s.for_recording() for s in specs]
     clock = WALL_CLOCK if live else STREAM_CLOCK
     if sinks is None:
         sinks = [lambda d: print(format_detection(d, clock=clock), file=out,
@@ -125,10 +127,11 @@ def run(source: AudioSource, specs: Iterable[MonitorSpec], *,
         ModemMonitor(s, _Via(detections), backlog_s=backlog_s, lossy=live,
                      switches=switches) for s in specs]
     fanout = (Channelizer(source.window, tracker, specs, detections, cap=cap,
-                          backlog_s=backlog_s, lossy=live, switches=switches)
+                          backlog_s=backlog_s, lossy=live, switches=switches,
+                          whole_band=dispatch == BOTH)
               if per_track else None)
     monitors = whole + ([fanout] if fanout else [])
-    merge = _Merge(fanout) if whole and fanout else None
+    merge = _Merge(fanout, whole) if whole and fanout else None
     order = _Order(monitors, ORDER_S if live else math.inf, merge)
     view = ActivityView(window_s=window_s)
 
@@ -209,31 +212,44 @@ class _Merge:
     machine ran them. It goes out then only if no instance said the same frame,
     placed on the track it sat in where there was one; a frame the tracker
     never gave a track, or one no instance could read, is still said.
+
+    A PACTOR-4 packet is the other way about. An instance's channel can hold only
+    the skirt of a station beside its track, where the packet still reads but its
+    carrier does not, so the whole-band copy is said, and an instance's waits
+    until the whole-band decoder has passed it.
     """
 
-    def __init__(self, fanout: Channelizer) -> None:
+    def __init__(self, fanout: Channelizer, whole: Iterable[ModemMonitor] = ()) -> None:
         self.fanout = fanout
+        self.whole = [m for m in whole if m.spec.name == "p4"]
         self.held: list[Detection] = []
         self.said: deque[Detection] = deque(maxlen=SAID)
 
     def take(self, d: Detection) -> list[Detection]:
-        if d.via == WHOLE_BAND:
-            if not any(same_frame(d, e) for e in self.said):
-                self.held.append(d)
+        if d.via not in (WHOLE_BAND, PER_TRACK):
+            return [d]
+        if any(same_frame(d, e) for e in self.said):
             return []
-        if d.via == PER_TRACK:
-            if any(same_frame(d, e) for e in self.said):
-                return []
-            self.held = [h for h in self.held if not same_frame(h, d)]
-            self.said.append(d)
+        packet = d.modem == "p4" and bool(d.packet)
+        if d.via == PER_TRACK and packet and any(same_frame(d, h) for h in self.held):
+            return []
+        if d.via == PER_TRACK or packet:
+            self.held = [h for h in self.held if h.via == d.via or not same_frame(h, d)]
+        if d.via == WHOLE_BAND or packet and self.whole:
+            self.held.append(d)
+            return []
+        self.said.append(d)
         return [d]
 
     def release(self, final: bool) -> list[Detection]:
-        upto = float("inf") if final else self.fanout.decoded_s - HOLD_S
-        due = [d for d in self.held if d.t <= upto]
-        self.held = [d for d in self.held if d.t > upto]
+        track = self.fanout.decoded_s
+        band = min((-math.inf if m.decoded_s is None else m.decoded_s
+                    for m in self.whole if not m.paused), default=math.inf)
+        due = [d for d in self.held
+               if final or d.t <= (band if d.via == PER_TRACK else track) - HOLD_S]
+        self.held = [d for d in self.held if d not in due]
         self.said.extend(due)
-        return [self.fanout.place(d) for d in due]
+        return [d if d.via == PER_TRACK else self.fanout.place(d) for d in due]
 
 
 class _Order:

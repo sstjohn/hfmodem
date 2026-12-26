@@ -32,7 +32,7 @@ def policy_station(station, monkeypatch, fake_cat):  # noqa: F811
     line.open = lambda: None
     fake_cat.ptt_type = 'None'
     monkeypatch.setattr(process, 'cat_driver', lambda cfg: Cat('127.0.0.1', fake_cat.port))
-    monkeypatch.setattr(process, 'RtsPtt', lambda port: line)
+    monkeypatch.setattr('hfmodem.core.ptt.RtsPtt', lambda port, **kw: line)
     monkeypatch.setattr(station, 'open_rig', lambda **kw: process.Station.open_rig(station, **kw))
     yield station, fake_cat, line
     if station.rig is not None:
@@ -506,7 +506,7 @@ def test_rpr_receive_line_identifies_the_actual_sender_without_payload(capsys):
     from hfmodem.ax25.frame import Frame, address
     from hfmodem.station.link import RprLink
     delivered = []
-    link = SimpleNamespace(station=SimpleNamespace(arbiter=None), host=None, _on_frame=delivered.append)
+    link = SimpleNamespace(station=SimpleNamespace(arbiter=None), host=None, monitor=None, _on_frame=delivered.append)
     raw = Frame((address('W9SSJ'), address('W9OTR', last=True)), 0x73, None, b'').encode()
     RprLink.on_frame(link, raw)
     assert capsys.readouterr().err == 'rpr RX from W9OTR control=0x73\n'

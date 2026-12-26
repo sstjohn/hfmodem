@@ -18,17 +18,20 @@ import queue
 import re
 import select
 import signal
+import sqlite3
 import sys
 import threading
 import time
 
-from consolelib.chat import BANDS
+from consolelib.chat import BANDS, BW_HELP
 from hfmodem.contact import chat_help
+from hfmodem.contact.talk import Way
 from hfmodem.contact.vchat import (BANDWIDTHS, CALLING_HZ, DEFAULT_BW, Client, Flow, HostError, Identification,
                                    Mailbox, Session, Unlent, emit_tag, utc)
-from hfmodem.core import posix
+from hfmodem.core import posix, quiet
 from hfmodem.core.rig import RigBusy, RigError
-from hfmodem.station.contactlog import ContactLog
+from hfmodem.core.session_transcript import logged
+from hfmodem.station.contactlog import ContactLog, mark_game
 
 termios = posix.module("termios")
 
@@ -54,6 +57,9 @@ def tune_station(station, dial, say, *, hold=None, seconds=10, lane='pactor'):
     return None
 
 
+#: Received audio the listener has before a `--talk` call goes out.
+LISTEN_S = 4
+
 #: How long the PTC's scanner hold [%W0] takes no calls, from its latest renewal.
 WAIT_S = 10
 
@@ -78,6 +84,22 @@ def quiet_tune(station, link, dial, say, *, poll=.1):
     return f'{refused}; no calls are taken until /band succeeds'
 
 
+def exported_files(held, args, bbs_service=None):
+    """The files callers may fetch: the board's own, or the configured directory's."""
+    from hfmodem.contact.bbs import HostCatalog
+    from hfmodem.contact.bbs_server import configured_directory
+    if getattr(args, 'no_bbs', False):
+        return None
+    if bbs_service is not None:
+        return bbs_service.catalog
+    if not (root := configured_directory(getattr(args, 'bbs_directory', None))):
+        return None
+    catalog = HostCatalog()
+    held.callback(catalog.close)
+    catalog.enable(root)
+    return catalog
+
+
 @contextmanager
 def open_pactor_chat(args, rig=None, admission=None, bbs_service=None, *, output=None, station_factory=None):
     """The chat on a PACTOR channel with shrike's PACTOR stack in-process.
@@ -87,10 +109,13 @@ def open_pactor_chat(args, rig=None, admission=None, bbs_service=None, *, output
     it happens, hangs up, ends any unproto job and releases the rig.
     """
     from hfhost.ptc import PtcClient
-    from hfmodem.bbs.frontends.ptc import PtyStream
+    from hfmodem.core.ptystream import PtyStream
     from consolelib.pactor_monitor import CallingMonitor
+    from consolelib.chat import band_channel, pactor_distances
+    from hfmodem.contact import air
     from hfmodem.contact.pchat import PtcLink, chat
     from hfmodem.core import config
+    from hfmodem.station.bursts import Bursts, Tap
     from hfmodem.station.process import Station, pactor_chat_config
     channel = args.saved_channel
     dial = channel.calling_hz or channel.dial_hz
@@ -101,26 +126,29 @@ def open_pactor_chat(args, rig=None, admission=None, bbs_service=None, *, output
         console = held.enter_context((args.session / 'console.log').open('a', encoding='utf-8'))
         say = logging_say(tty, console)
         say(f'session records: {args.session}')
+        if quiet.on():
+            say(f'{quiet.LABEL}; nothing is transmitted until this session ends')
         reporter = None
-        if getattr(args, 'pskreporter', False):
-            from hfmodem.station.pskreporter import Config, Reporter
-            reporter = Reporter(Config(args.mycall, args.loc, enabled=True))
-            held.callback(lambda: close_reporter(reporter, say, emit))
 
         def emit(kind, /, **record):
             if kind == 'heard' and reporter is not None:
                 reporter.accept_heard(record, live=True, mode='SAFECOM')
             events.write(json.dumps({'utc': utc(), **record, 'kind': kind}, ensure_ascii=False) + '\n')
             events.flush()
+            mark_game(args.session, kind, record)
 
         station_path = os.environ.get(config.STATION_ENV)
         cfg = pactor_chat_config(config.load(station_path, environ=os.environ), dial, getattr(args, 'rigctld', None),
                              ptt_device=getattr(args, 'ptt_device', None), tx_device=getattr(args, 'tx_device', None),
                              rx_device=getattr(args, 'rx_device', None),
                              expect_model=getattr(args, 'expect_model', None))
+        reporter = start_reporter(held, cfg, args, say, emit)
         station = (station_factory or Station)(cfg, station_file=station_path)
         args.station_rig = lambda: station.rig
+        station.rf_gain_choice = getattr(args, 'rf_gain', None)
+        station.tell = say
         held.callback(station.shutdown)
+        distances = pactor_distances(getattr(args, 'loc', None) or cfg.station.grid)
         say(f'claiming the rig for PACTOR on {dial / 1000:.1f} kHz USB')
         monitor = CallingMonitor(args.mycall)
         held.callback(monitor.close)
@@ -128,8 +156,7 @@ def open_pactor_chat(args, rig=None, admission=None, bbs_service=None, *, output
         served = station.hosts['pactor']
         endpoint, = served.endpoints
         link = PtcLink(PtcClient(PtyStream(endpoint), channel=31), args.mycall,
-                       robust_calls=served.server.runtime.robust_calls,
-                       max_level=served.server.runtime.max_level)
+                       robust_calls=served.server.runtime.robust_calls)
         link.unproto_max_s = lambda: getattr(getattr(served.server.runtime, 'tx', None), 'unproto_max_s', None)
         held.callback(link.client.close)
         link.open(idle=True)
@@ -163,7 +190,6 @@ def open_pactor_chat(args, rig=None, admission=None, bbs_service=None, *, output
                 except RigError as error:
                     raise HostError(str(error)) from error
 
-        from consolelib.chat import band_channel
         from hfmodem.station.listener_chat import linked_retune_adapter
         session = chat(link, channel, say=say, emit=emit, mailbox=Mailbox(args.session.parent.parent / 'vmail'),
                        beacon_min=cfg.beacon.min_interval_min,
@@ -172,8 +198,16 @@ def open_pactor_chat(args, rig=None, admission=None, bbs_service=None, *, output
                        transmit_refusal=refusal and f'not transmitting: {refusal}', band_tuner=band_tuner,
                        band_channel=lambda band: band_channel(getattr(args, 'channels', None), band),
                        transmissions=getattr(station, 'transmissions', None),
-                       monitor=monitor, retune=retune)
+                       monitor=monitor, retune=retune, bbs_catalog=exported_files(held, args, bbs_service),
+                       **(dict(bbs_core=bbs_service.core, bbs_reload=bbs_service.reload) if bbs_service else {}))
+        session.roster_miles = distances
         session.flow.received_retune_steps = linked_retune_adapter(session, lambda hz, generation: retune(hz))
+        tap = Tap(lambda: station.rig.keyed)
+        station.audio.subscribe(tap, removable=True)
+        held.callback(station.audio.unsubscribe, tap)
+        bursts = station.arbiter.bursts = Bursts(station.audio, tap=tap)
+        held.callback(setattr, station.arbiter, 'bursts', None)
+        air.follow(session, bursts, 'pactor').ptc(served.server.runtime, session.host_bridge.transmissions)
         session.reporter = reporter
         session.auto = answer
         if refusal is not None:
@@ -181,9 +215,8 @@ def open_pactor_chat(args, rig=None, admission=None, bbs_service=None, *, output
         if getattr(args, 'heard_events', None):
             from hfmodem.contact.chat_heard import MonitorLog
             session.monitor_log = MonitorLog(args.heard_events)
-        say('PSKReporter ' + ('on: checked PACTOR chat CQ/beacon decodes as SAFECOM, five-minute batches; '
-                              '/pskreporter status or off' if reporter is not None else 'off'))
-        say(chat_help.START)
+        if not quiet.on():
+            say(chat_help.START)
         station.audio.freeze()
         try:
             yield session, tty
@@ -216,25 +249,27 @@ def open_station_chat(args, rig=None, admission=None, bbs_service=None, *, outpu
         console = held.enter_context((args.session / 'console.log').open('a', encoding='utf-8'))
         say = logging_say(tty, console)
         say(f'session records: {args.session}')
+        if quiet.on():
+            say(f'{quiet.LABEL}; nothing is transmitted until this session ends')
         reporter = None
-        if getattr(args, 'pskreporter', False):
-            from hfmodem.station.pskreporter import Config, Reporter
-            reporter = Reporter(Config(args.mycall, args.loc, enabled=True))
-            held.callback(lambda: close_reporter(reporter, say, emit))
 
         def emit(kind, /, **record):
             if kind == 'heard' and reporter is not None:
                 reporter.accept_heard(record, live=True)
             events.write(json.dumps({'utc': utc(), **record, 'kind': kind}, ensure_ascii=False) + '\n')
             events.flush()
+            mark_game(args.session, kind, record)
 
         station_path = os.environ.get(config.STATION_ENV)
         cfg = chat_config(config.load(station_path, environ=os.environ), dial, getattr(args, 'rigctld', None),
                           protocols=('vara',), ptt_device=getattr(args, 'ptt_device', None),
                           tx_device=getattr(args, 'tx_device', None), rx_device=getattr(args, 'rx_device', None),
                           expect_model=getattr(args, 'expect_model', None))
+        reporter = start_reporter(held, cfg, args, say, emit)
         station = (station_factory or Station)(cfg, station_file=station_path)
         args.station_rig = lambda: station.rig
+        station.rf_gain_choice = getattr(args, 'rf_gain', None)
+        station.tell = say
         held.callback(station.shutdown)
         say(f'claiming the rig for VARA on {dial / 1000:.1f} kHz USB')
         station.own()
@@ -245,9 +280,8 @@ def open_station_chat(args, rig=None, admission=None, bbs_service=None, *, outpu
         session.transmit_refusal = refusal and f'not transmitting: {refusal}'
         if refusal is not None:
             say(session.transmit_refusal)
-        say('PSKReporter ' + ('on: validated CQ/beacon decodes, five-minute batches; '
-                              '/pskreporter status or off' if reporter is not None else 'off'))
-        say(chat_help.START)
+        if not quiet.on():
+            say(chat_help.START)
         station.audio.freeze()
         try:
             yield session, tty
@@ -265,13 +299,14 @@ def spot_watch(call, roam, held):
     one mode at a time, evenly spaced through each mode's query interval."""
     from itertools import cycle
     from hfmodem.contact.chat_roam import MODES
-    from hfmodem.station.pskreporter import QUERY_INTERVAL, SpotWatch
+    from hfmodem.station.pskreporter import SpotWatch
     watch, stop = SpotWatch(call), threading.Event()
 
     def run():
         for mode in cycle(MODES):
-            if stop.wait(QUERY_INTERVAL / len(MODES)):
-                return
+            while wait := watch.wait_s():
+                if stop.wait(wait):
+                    return
             roam.spots.append(watch.poll(mode))
     worker = threading.Thread(target=run, name='spot-watch', daemon=True)
     worker.start()
@@ -280,15 +315,27 @@ def spot_watch(call, roam, held):
 
 @contextmanager
 def open_any_chat(args, rig=None, admission=None, bbs_service=None, *, output=None, station_factory=None):
-    """Chat sessions on one listener with all three receivers live."""
+    """Chat sessions on one listener with every mode's receiver live, or only those `args.only` names:
+    a sounding needs one, and asks PSKReporter its own question afterwards."""
+    from hfmodem.contact.chat_channels import MODES, spoken_modes
     from hfmodem.contact.chat_roam import PREFIX, Roam
+    from hfmodem.contact.peer import Book
+    from hfmodem.contact.choose import bits
+    from hfmodem.contact.talk import Talk
+    from hfmodem.contact.vchat import base_call
+    from hfmodem.station.link import marks_openings
+    from hfmodem.station.prober import Prober
     from consolelib.pactor_monitor import CallingMonitor
     from hfmodem.core import config
     from hfmodem.station.listener_chat import open_chat
     from hfmodem.station.process import Station, chat_config
-    from consolelib.chat import channel_lookup
+    from consolelib.chat import channel_lookup, pactor_distances
     lookup = channel_lookup(getattr(args, 'channels', None))
-    start = args.start_channel
+    start, only = args.start_channel, getattr(args, 'only', None)
+    modes = only or [mode for mode in MODES if mode not in getattr(args, 'left_out', ())]
+    if 'ardop' in modes:
+        from consolelib.roster import burst_known
+        burst_known()
     if args.dial is not None and args.dial != start.dial_hz:
         start = dial_channel(args.band, args.dial)
     args.session.mkdir(parents=True, exist_ok=True)
@@ -296,39 +343,63 @@ def open_any_chat(args, rig=None, admission=None, bbs_service=None, *, output=No
         tty = output if output is not None else line_terminal(held, args.session.parent.parent / 'history', 'line')
         events = held.enter_context((args.session / 'events.jsonl').open('a', encoding='utf-8'))
         console = held.enter_context((args.session / 'console.log').open('a', encoding='utf-8'))
+        from hfmodem.station.chat_port import ChatPort
+        shared = None
+        try:
+            port = ChatPort(mycall=args.mycall, session=str(args.session), quiet=quiet.on())
+        except OSError as error:
+            tty.write(f'This chat is not shown in the station console: {error}\n')
+        else:
+            held.callback(port.close)
+            tty = shared = Shared(tty, port)
         say = logging_say(tty, console)
         say(f'session records: {args.session}')
+        if quiet.on():
+            say(f'{quiet.LABEL}; nothing is transmitted until this session ends')
         reporter = None
-        if getattr(args, 'pskreporter', False):
-            from hfmodem.station.pskreporter import Config, Reporter
-            reporter = Reporter(Config(args.mycall, args.loc, enabled=True))
-            held.callback(lambda: close_reporter(reporter, say, emit))
 
         def emit(kind, /, mode='VARAC', **record):
+            protocol = {'VARAC': 'vara', 'SAFECOM': 'pactor'}.get(mode, mode.lower())
+            if shared is not None:
+                shared.event(kind, protocol, record)
+            if kind == 'link':
+                record['mode'] = protocol
             if kind == 'heard' and reporter is not None:
                 reporter.accept_heard(record, live=True, mode=mode)
             events.write(json.dumps({'utc': utc(), **record, 'kind': kind}, ensure_ascii=False) + '\n')
             events.flush()
+            mark_game(args.session, kind, record)
 
         station_path = os.environ.get(config.STATION_ENV)
         cfg = chat_config(config.load(station_path, environ=os.environ), start.calling_hz or start.dial_hz,
-                          getattr(args, 'rigctld', None), protocols=('vara', 'pactor', 'ardop'),
+                          getattr(args, 'rigctld', None), protocols=modes,
                           ptt_device=getattr(args, 'ptt_device', None),
                           tx_device=getattr(args, 'tx_device', None), rx_device=getattr(args, 'rx_device', None),
                           expect_model=getattr(args, 'expect_model', None))
+        cfg = config.with_recognition(cfg, args)
         if getattr(args, 'no_bbs_service', False):
             cfg = replace(cfg, bbs=replace(cfg.bbs, config=''))
         elif getattr(args, 'bbs_config', None):
             cfg = replace(cfg, bbs=replace(cfg.bbs, config=str(Path(args.bbs_config).expanduser().resolve())))
+        reporter = start_reporter(held, cfg, args, say, emit)
         station = (station_factory or Station)(cfg, station_file=station_path)
-        args.station_rig = lambda: station.rig
+        args.station_rig, args.off_air = lambda: station.rig, station.off_air
+        args.interrupted = lambda: station.interrupted
+        station.rf_gain_choice = getattr(args, 'rf_gain', None)
+        station.tell = say
         held.callback(station.shutdown)
-        say(f'claiming the rig for VARA, PACTOR and ARDOP; starting on {start.id}')
+        say(f'claiming the rig for {spoken_modes(modes)}; starting on {start.id}')
+        home = getattr(args, 'loc', None) or cfg.station.grid
+        distances = pactor_distances(home, getattr(args, 'talk', None)) if 'pactor' in modes else {}
+        peers = Book(args.session.parent.parent / 'stations.json')
         monitor = CallingMonitor(args.mycall)
         held.callback(monitor.close)
         station.own()
+        if (hand_on := getattr(args, 'hand_on', None)) is not None:
+            station.borrow(hand_on)
         from hfmodem.station.bbs import BBSDriver, BusyError, OwnedChat
         driver = None
+        files = exported_files(held, args) if station.bbs.path is None else None
         if station.bbs.path is not None:
             try:
                 driver = held.enter_context(BBSDriver(station.bbs))
@@ -344,45 +415,92 @@ def open_any_chat(args, rig=None, admission=None, bbs_service=None, *, output=No
                              if (value := getattr(args, field, None))},
                     mailbox=Mailbox(args.session.parent.parent / 'vmail'), say=say, emit=emit,
                     monitor=monitor, beacon_min=cfg.beacon.min_interval_min, directory=args.session / 'vara',
-                    bandwidth=args.bw, bbs_service=service, reporter=reporter, services=args.services,
+                    bandwidth=args.bw, bbs_service=service, bbs_catalog=files, reporter=reporter,
+                    services=args.services, peers=peers,
                     answer=not getattr(args, 'no_answer', False)))
-                if getattr(args, 'mail', False) or getattr(args, 'mail_ssid', None):
-                    from hfmodem.contact.vchat import base_call
+                if getattr(args, 'mail', False):
                     from hfmodem.station.listener_mail import MailAnswer
                     from consolelib.mail import prepare_p2p
-                    mail = MailAnswer(listener, mycall=args.mycall, client_sid=cfg.station.client_sid,
-                        grid=cfg.station.grid, mail_ssid=getattr(args, 'mail_ssid', '') or '',
-                        directory=args.session.parent.parent / 'mail',
-                        prepare=lambda peer: prepare_p2p(peer, args.session.parent.parent / 'mail', station_path, say=say))
+                    from hfmodem.winlink.held import HeldMail
+                    directory = args.session.parent.parent / 'mail'
+                    try:
+                        held = HeldMail.open(directory / 'held', cfg.held_mail, args.mycall)
+                    except (OSError, sqlite3.Error) as error:
+                        say(f'held mail is off: cannot open its store: {error}')
+                        held = None
+                    mail = MailAnswer(listener, client_sid=cfg.station.client_sid, grid=cfg.station.grid,
+                        directory=directory, held=held,
+                        prepare=lambda peer: prepare_p2p(peer, directory, station_path, say=say))
                     attached.callback(mail.close)
-                    say(f'P2P mail: answering {mail.mycall} on {", ".join(listener.hosts)}; chat: {base_call(args.mycall)}')
+                    if held is not None:
+                        say(held.status_line())
+                if getattr(args, 'radiopost', False):
+                    from consolelib import radiopost
+                    try:
+                        attached.callback(radiopost.answer(listener, say=say).close)
+                    except ValueError as error:
+                        say(f'RadioPost callers are not answered: {error}')
+                if taken := listener.answered:
+                    say('answering ' + ', '.join(f'{call} ({listener.table[call]})' for call in taken)
+                        + f' on {", ".join(listener.hosts)}')
+                if silent := [f'{call} ({service})' for call, service in listener.table.items()
+                              if call not in listener.calls]:
+                    say(f'not answering {", ".join(silent)}: that service is not running')
                 roam = Roam(listener, stacks, start, say=say, log=say.log_only, lookup=lookup,
                             beacon_min=cfg.beacon.min_interval_min, runtimes=runtimes,
                             home=start if start.calling_hz is None else None)
+                if 'pactor' in roam.stacks:
+                    roam.stacks['pactor'].session.roster_miles = distances
                 roam.typing = getattr(tty, 'typing', roam.typing)
+                roam.recognize, roam.upgrade = cfg.station.recognize, cfg.station.upgrade
+                if roam.recognize or roam.upgrade:
+                    roam.mode_status(asked=False)
+                roam.prober = None if quiet.on() else Prober(listener, base_call(args.mycall), modems=lambda: bits(roam.stacks),
+                    quiet=lambda: station.arbiter.contact is None and all(
+                        s.session.steps is None and s.session.idle for s in roam.stacks.values()),
+                    recognize=roam.recognize, answering=lambda: any(s.session.auto for s in roam.stacks.values()),
+                    follows=lambda: roam.upgrade, declines=roam.declines, contacts=roam, met=peers.answers_probes,
+                    marks=[mode for mode in MODES if marks_openings(station, mode)], marked=peers.mark, say=say)
+                if roam.prober is not None:
+                    for stack in roam.stacks.values():
+                        stack.session.opened = partial(roam.prober.opened, stack.protocol)
+                    attached.callback(roam.prober.close)
                 if getattr(args, 'bbs_answer', False):
                     roam.command('/bbs answer on')
                 if getattr(args, 'advertise_text', None):
                     roam.command('/advertise text ' + args.advertise_text)
                 if getattr(args, 'advertise', None):
                     roam.command('/advertise ' + args.advertise)
-                if reporter is not None:
+                if reporter is not None and not only and not quiet.on():
                     spot_watch(args.mycall, roam, attached)
-                say('PSKReporter ' + ('on: checked CQ/beacon decodes, five-minute batches, and who hears us; '
-                                      '/pskreporter status or off' if reporter is not None else 'off'))
-                say('channels: ' + ', '.join(f'{prefix}BAND' for protocol, prefix in PREFIX.items()
+                tell = say.log_only if args.talk else say
+                tell('channels: ' + ', '.join(f'{prefix}BAND' for protocol, prefix in PREFIX.items()
                                              if any(stack.protocol == protocol for stack in stacks))
-                    + '; /channel ID or /band N [vara|pactor] moves there')
-                say(chat_help.START)
+                     + '; /channel ID or /band N [vara|pactor|js8] moves there')
+                if not quiet.on():
+                    tell(chat_help.START)
+                roam.operator.steady = getattr(tty, 'steady', False)
                 # Chat sessions live as long as the stream; a full collection skips them.
                 station.audio.freeze()
-                yield roam
+                yield Talk(roam, args.talk, args.way, say=say,
+                           find=args.find) if args.talk else roam
 
         if driver is None:
             roam = held.enter_context(attach())
         else:
             roam = OwnedChat(driver.enter_context(attach()), driver)
+        if shared is not None:
+            shared.roam = roam
         try:
+            if args.talk or args.call:
+                # The busy check ahead of the call needs received audio to judge.
+                ready = time.monotonic() + LISTEN_S
+                while time.monotonic() < ready:
+                    roam.tick()
+                if args.talk:
+                    roam.place()
+                else:
+                    roam.command('/call ' + args.call)
             yield roam, tty
         except BaseException as error:
             if isinstance(error, Exception):
@@ -390,28 +508,35 @@ def open_any_chat(args, rig=None, admission=None, bbs_service=None, *, output=No
             raise
 
 
-def any_main(args):
-    """`console chat`: the station runtime opens CAT and the keying line itself, as for PACTOR."""
+def start_channel(args):
+    """Where a chat in every mode begins: the channel asked for, or the band's calling channel."""
     from consolelib.chat import channel_lookup
-    from hfmodem.core import identification
-    from hfmodem.core.rig import unkey_on_signal
-    if args.pskreporter:
-        from hfmodem.station.pskreporter import Config
-        Config(args.mycall, args.loc or '', enabled=True)
-    args.identity = identification.resolve(args.mycall, args.idcall)
-    args.identity.announce()
     lookup = channel_lookup(getattr(args, 'channels', None))
     if args.channel:
-        args.start_channel = lookup(args.channel)
-    else:
+        channel = lookup(args.channel)
+        if channel.protocol in args.left_out:
+            raise ValueError(f'{args.channel} is a VARA channel, and VARA is left out of this chat')
+        return channel
+    if 'vara' not in args.left_out:
         try:
-            args.start_channel = lookup(f'vchat{args.band}')
+            return lookup(f'vchat{args.band}')
         except ValueError:
-            args.start_channel = lookup(f'pchat{args.band}')
+            pass
+    return lookup(f'pchat{args.band}')
+
+
+def any_main(args):
+    """`console chat`: the station runtime opens CAT and the keying line itself, as for PACTOR."""
+    from hfmodem.core import identification
+    from hfmodem.core.rig import unkey_on_signal
+    args.identity = identification.resolve(args.mycall, args.idcall)
+    if not quiet.on():
+        args.identity.announce()
     from hfmodem.contact.chat_roam import Stopped
     with unkey_on_signal(lambda: getattr(args, 'station_rig', lambda: None)()):
         try:
-            with open_any_chat(args) as (roam, tty):
+            output = Headless() if os.environ.get('HFMODEM_CHAT_HEADLESS') == '1' else None
+            with open_any_chat(args, output=output) as (roam, tty):
                 terminal(roam, tty)
         except Stopped:
             # Said on the screen as the opener unwound; the rig is released.
@@ -420,25 +545,35 @@ def any_main(args):
 
 
 def parser():
+    from hfmodem.core.config import add_recognition
+    from hfmodem.station.pskreporter import add_choice
     p = argparse.ArgumentParser(description=__doc__)
+    from hfmodem.core import rfgain
+    rfgain.add_choice(p)
     p.add_argument('--ui', choices=('auto', 'textual', 'line'), default='auto',
                    help='chat interface (default: sense a rich terminal)')
     p.add_argument('--no-answer', action='store_true',
                    help='start with auto-answer off: no incoming call is answered until /auto on')
+    p.add_argument('--quiet', action='store_true', help='receive only: this process cannot key the radio')
     p.add_argument('--channels', type=Path)
     p.add_argument('--channel')
     p.add_argument('--mail', action='store_true', help='answer P2P mail beside multimode chat')
-    p.add_argument('--mail-ssid', help='mail called callsign; overrides [listener] mail_ssid')
+    p.add_argument('--radiopost', action='store_true', help='answer RadioPost callers beside chat')
     p.add_argument('--heard-events', type=Path, help='read-only PACTOR chat monitor JSONL history')
     p.add_argument('--mycall', type=str.upper, required=True,
-                   help='the digital call, as the fly path takes it: a tactical call such as X-W9SSJ is fine')
+                   help='the digital call; for VARA up to eight letters and digits, a prefix written into it, and an SSID')
     p.add_argument('--idcall', help='CW call for the closing ID; default IDCALL, [station] idcall, then --mycall')
     p.add_argument('--band', type=int, choices=BANDS, required=True)
     p.add_argument('--dial', type=int, help="start on this USB dial")
-    p.add_argument('--bw', type=int, choices=BANDWIDTHS,
-                   help=f'VARA bandwidth override (default: channel cap, or {DEFAULT_BW} in VARA chat)')
+    p.add_argument('--bw', type=int, choices=BANDWIDTHS, help=BW_HELP)
     for field in ('name', 'qth', 'loc', 'services'):
         p.add_argument('--' + field)
+    p.add_argument('--talk', metavar='CALL', help='call this station once the session is listening')
+    p.add_argument('--find', action='store_true', help='probe its frequencies first, then choose the modem')
+    p.add_argument('--way', type=Way.parse, action='append', metavar='MODE,DIAL_HZ,BW,DIALECT',
+                   help='how to reach it, the best first')
+    p.add_argument('--call', metavar='"CALL [MODE] [terminal | via DIGI,DIGI]"',
+                   help='place this /call as soon as the session is listening')
     p.add_argument('--bbs-directory', help='serve this directory and advertise BBS; overrides station.toml')
     p.add_argument('--no-bbs', action='store_true', help='disable the configured BBS export')
     p.add_argument('--bbs-config', type=Path, help='shared BBS config; overrides station.toml [bbs] config')
@@ -448,17 +583,17 @@ def parser():
     p.add_argument('--advertise', metavar='"BANDS [MODES] every N [dwell S]"',
                    help='advertising trips from the home --dial (/advertise)')
     p.add_argument('--advertise-text', help='the trip broadcast text (/advertise text)')
-    p.add_argument('--pskreporter', action='store_true',
-                   help='opt in to public PSKReporter CQ/beacon uploads; requires --loc GRID')
+    add_choice(p)
+    add_recognition(p)
     p.add_argument('--monitor-wide', action='store_true',
                    help='set the dial off each channel worked by the offset that fits the most VARA chat '
                         'channels in the passband, so the slot monitor hears more of them; our audio '
                         'is moved to match both ways')
     p.add_argument('--session', type=Path, required=True)
     p.add_argument('--rigctld', default='127.0.0.1:4532')
-    p.add_argument('--expect-model', required=True)
-    p.add_argument('--ptt-device', required=True)
-    p.add_argument('--tx-device', required=True)
+    p.add_argument('--expect-model')
+    p.add_argument('--ptt-device')
+    p.add_argument('--tx-device')
     p.add_argument('--rx-device', required=True)
     from hfmodem.core.recording import add_recording_argument
     add_recording_argument(p)
@@ -484,9 +619,6 @@ def dial_channel(band, dial):
 def validate(args):
     args.bw = args.bw or DEFAULT_BW
     from hfmodem.core import identification
-    if getattr(args, 'pskreporter', False):
-        from hfmodem.station.pskreporter import Config
-        Config(args.mycall, args.loc or '', enabled=True)
     from consolelib.chat import saved_channel
     args.saved_channel = saved_channel(args)
     args.identity = identification.resolve(args.mycall, args.idcall)
@@ -494,7 +626,8 @@ def validate(args):
         from dataclasses import replace
         channel = dial_channel(args.band, args.dial)
         args.saved_channel = replace(channel, protocol='vara', profile='vchat', slots=channel.slot_dials)
-    args.identity.announce()
+    if not quiet.on():
+        args.identity.announce()
     for field in ('name', 'qth', 'loc', 'services'):
         value = getattr(args, field, None)
         if value is not None:
@@ -576,6 +709,7 @@ class Host:
         self.stepping.set()
         self.error = None
         self.attachment_retired = False
+        self._drive_notice = None
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     def stamp_event(self, item):
@@ -593,6 +727,36 @@ class Host:
         except BaseException as error:
             self.error = error
             self.stop.set()
+
+    def follow_drive(self, cfg, notice=None):
+        self._drive_notice = notice
+
+        def follow():
+            while not self.stop.wait(3):
+                self.refresh_drive(cfg)
+        threading.Thread(target=follow, name='chat-volume', daemon=True).start()
+
+    def idle(self):
+        from hfmodem.kestrel.vara.vara_arq import VaraState
+        modem = self.runtime.modem
+        return (not self.stop.is_set() and modem is not None and not self.transport.rig.keyed
+                and not getattr(modem, 'incoming_pending', False)
+                and modem.station.state in (VaraState.LISTENING, VaraState.DISCONNECTED))
+
+    def refresh_drive(self, cfg):
+        from hfmodem.core.volume import output_db
+        idle = self.idle
+        if not idle():
+            return
+        db = output_db(cfg.audio.output)
+        if not idle():
+            return
+        drive, self._drive_notice = cfg.monitored_drive(self._drive_notice, volume_db=db)
+        if db is None:
+            return
+        with self.lock:
+            if idle():
+                self.transport.amp = drive
 
     def retune(self, callback, valid):
         self.stepping.clear()
@@ -628,19 +792,21 @@ class Host:
     def identify(self, call, bandwidth, after_peer=False, say=print, *, cancelled=None):
         """Key ours only once the channel is clear of the peer's closing ID.
 
-        On VARA HF the closer IDs first and the other side waits it out, so when the
-        peer closed, ours waits for a clear gap; when we closed, a clear channel
-        keys at once. Clear means PEER_IDENT_GAP_S without reception, longer
-        than a Morse word space at the peer's speed; PEER_IDENT_S bounds the wait.
+        Only an orderly close tells the modem who goes first. Otherwise leave
+        a clear gap for retries, up to PEER_IDENT_S.
         """
         import kestrel_connect
         cancelled = cancelled or threading.Event()
         self.stepping.clear()
         try:
             with self.lock:
+                peer_closed = getattr(self.runtime.modem, 'peer_closed', None)
+                if peer_closed:
+                    kestrel_connect.wait_for_peer_id(self.transport, cancelled)
+                    self.runtime.modem.peer_closed = None
                 start = clear_since = time.monotonic()
                 waiting = after_peer
-                while (now := time.monotonic()) - start < PEER_IDENT_S:
+                while peer_closed is None and (now := time.monotonic()) - start < PEER_IDENT_S:
                     if self.transport.receiving:
                         waiting, clear_since = True, None
                     elif clear_since is None:
@@ -679,6 +845,9 @@ class Host:
         failures = []
         results = []
         end = time.monotonic() + IDENT_TIMEOUT_S
+        if getattr(self.runtime.modem, 'peer_closed', False):
+            from hfmodem.core.keying import MAX_KEY_S
+            end += MAX_KEY_S
         def identify():
             try:
                 result = self.identify(call, bandwidth, after_peer, say, cancelled=cancelled)
@@ -758,18 +927,20 @@ class Host:
 
 def tune(rig, dial, bandwidth, say=print):
     from hfmodem.core.band import QSY_TOLERANCE_HZ
-    from hfmodem.core.rigs import RIGS, mode_passband, resolve_rig
+    from hfmodem.core.keying import profile
+    from hfmodem.core.rigs import mode_passband, resolve_rig
     if rig.keyed:
         raise HostError('Cannot QSY a keyed transmitter')
+    radio = profile(resolve_rig())
     try:
         rig.set_freq(dial)
-        rig.set_mode('PKTUSB', mode_passband(RIGS[resolve_rig()], 3000))
+        rig.set_mode(radio['mode'], mode_passband(radio, 3000))
         state = rig.state()
     except OSError as error:
         raise HostError(f'CAT failed during QSY to {dial} Hz: {error}') from error
     if (state['frequency_hz'] is None or abs(state['frequency_hz'] - dial) > QSY_TOLERANCE_HZ
-            or state['mode'] != 'PKTUSB' or (state['passband_hz'] or 0) < 500):
-        raise HostError(f'QSY did not take: requested {dial} Hz PKTUSB, read {state}')
+            or state['mode'] != radio['mode'] or (state['passband_hz'] or 0) < 500):
+        raise HostError(f'QSY did not take: requested {dial} Hz {radio["mode"]}, read {state}')
     if state['passband_hz'] < bandwidth:
         say(f'warning: the rig passband reads {state["passband_hz"]} Hz, narrower than the '
             f'{bandwidth} Hz session')
@@ -820,6 +991,11 @@ class Terminal:
     The console pipes stdout to arm.log, so that pipe moves behind sys.stdout and the
     terminal takes fds 0 and 1, where readline reads and draws."""
     PROMPT = '> '
+    #: Whether `status` has a row of its own.
+    steady = os.environ.get('TERM') != 'dumb'
+    #: Rows the scrolling part keeps while the last one shows the status.
+    _rows = 0
+    _status = ''
 
     def __init__(self, held, history):
         tty = os.open('/dev/tty', os.O_RDWR)
@@ -831,6 +1007,7 @@ class Terminal:
         os.dup2(tty, 1)
         sys.stdout = Log(io.FileIO(log, 'w'), line_buffering=True)
         self.screen = held.enter_context(open(os.dup(tty), 'w', buffering=1))
+        held.callback(self.status, None)
         self.history, self.lines, self.editing = history, queue.Queue(), False
         import readline  # libedit settles at import whether fds 0 and 1 are a terminal
         self.edit = readline
@@ -883,6 +1060,37 @@ class Terminal:
     def flush(self):
         self.screen.flush()
 
+    def _size(self):
+        return os.get_terminal_size(0)
+
+    def status(self, text):
+        """Keep `text` on the bottom row, below everything that scrolls; None gives the row back."""
+        drawn = self._status_row(text)
+        if drawn:
+            self.screen.write(drawn)
+            self.screen.flush()
+
+    def _status_row(self, text):
+        if text is None and not self._rows:
+            return ''
+        try:
+            columns, rows = self._size()
+        except OSError:
+            if text is not None:
+                return ''
+            rows = self._rows
+        if text is None:
+            self._rows, self._status = 0, ''
+            return f'\x1b7\x1b[r\x1b[{rows};1H\x1b[2K\x1b8'
+        if rows < 4 or text[:columns - 1] == self._status and rows == self._rows:
+            return ''
+        # Setting the margins homes the cursor, so it is saved around them, a row up
+        # from where the status goes.
+        stale = f'\x1b7\x1b[r\x1b[{self._rows};1H\x1b[2K\x1b8' if 0 < self._rows < rows else ''
+        margins = '' if rows == self._rows else stale + f'\x1bD\x1b[A\x1b7\x1b[1;{rows - 1}r\x1b8'
+        self._rows, self._status = rows, text[:columns - 1]
+        return f'{margins}\x1b7\x1b[{rows};1H\x1b[2K\x1b[7m{self._status}\x1b[0m\x1b8'
+
 
 class WindowsTerminal(Terminal):
     """A cancellable console record reader with an independent edit buffer."""
@@ -930,9 +1138,12 @@ class WindowsTerminal(Terminal):
             if self.thread is not None and self.thread.ident is not None:
                 self.thread.join()
             try:
-                self.held.close()
+                self.status(None)
             finally:
-                self.exit = None
+                try:
+                    self.held.close()
+                finally:
+                    self.exit = None
 
     def _read(self):
         import ctypes as C
@@ -1007,6 +1218,20 @@ class WindowsTerminal(Terminal):
     def typing(self):
         return bool(self.typed)
 
+    @property
+    def steady(self):
+        return bool(self.vt)
+
+    def _size(self):
+        if not self.vt:
+            raise OSError('no cursor addressing')
+        return os.get_terminal_size(sys.__stdout__.fileno())
+
+    def status(self, text):
+        with self.lock:
+            if drawn := self._status_row(text):
+                self.console.write(drawn)
+
     def write(self, text):
         with self.lock:
             if self.vt:
@@ -1069,9 +1294,16 @@ class Diagnostics:
             session.diagnostic(kind, **details)
 
 
+#: How often the status line is brought up to date.
+STATUS_S = 1.
+
+
 def terminal(session, tty):
     """Operator lines go to the session between its ticks; EOF or /quit ends it."""
+    due, status = 0., session.status_line if getattr(session, 'air', None) is not None else None
+    show = tty.status if status is not None and getattr(tty, 'steady', False) else None
     if isinstance(session, Session):
+        session.operator.steady = show is not None
         from hfmodem.contact.chat_controller import LineAdapter
         from hfmodem.contact.chat_session import SessionAdapter
         session = LineAdapter(lambda session=session: SessionAdapter(session, legacy=True))
@@ -1079,6 +1311,11 @@ def terminal(session, tty):
     try:
         while True:
             session.tick()
+            if getattr(session, 'finished', False):
+                break
+            if show is not None and time.monotonic() >= due:
+                due = time.monotonic() + STATUS_S
+                show(status())
             line = tty.readline()
             if line is None:
                 continue
@@ -1103,27 +1340,131 @@ def terminal(session, tty):
 from hfmodem.contact.chat_session import received_retune_adapter
 
 
+def start_reporter(held, cfg, args, say, emit):
+    from hfmodem.station.pskreporter import reporter
+    made = reporter(cfg, getattr(args, 'pskreporter', None), locator=getattr(args, 'loc', None), say=say,
+                    stop='/pskreporter status or off')
+    if made is not None:
+        held.callback(lambda: close_reporter(made, say, emit))
+    return made
+
+
 def close_reporter(reporter, say, emit):
     before = reporter.status()['submitted']
     result = reporter.close()
     emit('pskreporter_shutdown', **result)
     say(f"PSKReporter shutdown: {result['submitted'] - before} final UDP reports submitted; "
-        f"{result['unsent_at_shutdown']} unsent, {result['inflight_at_shutdown']} in flight/unknown. "
-        "Server receipt is unconfirmed.")
+        f"{result['unsent_at_shutdown']} unsent, {result['inflight_at_shutdown']} in flight/unknown.")
+
+
+class Headless:
+    """The screen of a chat started from the station console: its browsers are the only ones reading."""
+
+    def readline(self):
+        return None
+
+    def typing(self):
+        return False
+
+    def write(self, text):
+        pass
+
+    write_bbs = write
+    steady = True
+
+    def status(self, text):
+        pass
+
+    def flush(self):
+        pass
+
+
+class Shared:
+    """One chat for the terminal and the station console's browsers: each screen shows every line,
+    and a line from either is the next operator line."""
+    STATE_S = 1.0
+
+    def __init__(self, tty, port):
+        self.tty, self.port, self.roam = tty, port, None
+        self.said = self.confirmed = 0
+        self._due = 0.0
+
+    def __getattr__(self, name):
+        return getattr(self.tty, name)
+
+    def write(self, text):
+        self.tty.write(text)
+        self.port.publish('line', text=ESCAPES.sub('', text).rstrip('\n'))
+
+    def write_bbs(self, text):
+        self.tty.write_bbs(text)
+        self.port.publish('line', text=ESCAPES.sub('', text).rstrip('\n'))
+
+    def readline(self):
+        self._show()
+        line = self.tty.readline()
+        if line is not None:
+            if line.strip():
+                self.port.publish('typed', line=line.rstrip('\n'))
+            if line.strip() == '/stop':
+                self.port.stopped()
+            return line
+        if not self.port.waiting:
+            return None
+        # Who is connected this moment decides whether a waiting line may still go.
+        self._show(now=True)
+        if (sent := self.port.next_line()) is None:
+            return None
+        self.tty.write(f'> {sent[1]}\n')
+        self.tty.flush()
+        return sent[1] + '\n'
+
+    def event(self, kind, mode, record):
+        if kind == 'tx' and record.get('status') == 'queued':
+            self.said += 1
+            self.port.publish('tx', n=self.said, text=record['text'], mode=mode)
+        elif kind == 'game':
+            self.port.publish('game', **record)
+        elif kind == 'link':
+            self.port.link(record['event'], record['peer'], mode)
+            if record['event'] != 'connected':
+                self._settle('unconfirmed')
+
+    def _settle(self, outcome):
+        if self.confirmed < self.said:
+            self.confirmed = self.said
+            self.port.publish(outcome, through=self.said)
+
+    def _show(self, now=False):
+        if self.roam is None or not now and time.monotonic() < self._due:
+            return
+        self._due = time.monotonic() + self.STATE_S
+        try:
+            state = self.roam.snapshot()
+        except Exception as error:
+            # A display that cannot be drawn never ends a contact.
+            state = {'error': f'{type(error).__name__}: {error}'}
+        self.port.state(state)
+        if (air := getattr(self.roam, 'air', None)) is not None:
+            self.port.air(air.status)
+        if state.get('linked') and not state['pending']:
+            self._settle('delivered')
 
 
 ESCAPES = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]|\a')
 
 
 def logging_say(screen, log):
-    """The operator's screen, each line also kept UTC-stamped in the session's console.log."""
+    """The operator's screen, each thing said also kept as one UTC-stamped line in the session's console.log."""
     def log_only(text):
-        for line in ESCAPES.sub('', text).split('\n'):
-            log.write(f'{utc()} {line}\n')
+        log.write(f"{utc()} {logged(text if hasattr(text, 'logged') else ESCAPES.sub('', text))}\n")
         log.flush()
 
     def say(text):
-        screen.write(text + '\n')
+        if hasattr(screen, 'show'):
+            screen.show(text)
+        else:
+            screen.write(text + '\n')
         screen.flush()
         log_only(text)
 
@@ -1150,17 +1491,13 @@ def open_chat(args, rig, admission, bbs_service=None, *, output=None):
         station = loaded.station if loaded is not None else config.Station()
         beacon = loaded.beacon if loaded is not None else config.Beacon()
         from kestrel_connect import AudioVaraIO
-        from hfmodem.contact.bbs import HostCatalog
+        from hfmodem.contact import air
         from hfmodem.contact.bbs_server import configured_directory
+        from hfmodem.station.bursts import Bursts, Tap
 
         offset = dial_offset(args)
         scale_w, clamp_w = config.power_limits()[:2]
-        root = configured_directory('' if args.no_bbs else args.bbs_directory)
-        catalog = bbs_service.catalog if bbs_service is not None else None
-        if bbs_service is None and root:
-            catalog = HostCatalog()
-            held.callback(catalog.close)
-            catalog.enable(root)
+        catalog = exported_files(held, args, bbs_service)
         tty = output if output is not None else line_terminal(held, args.session.parent.parent / 'history', 'line')
         transcript = held.enter_context((args.session / 'host.jsonl').open('w', encoding='utf-8'))
         events = held.enter_context((args.session / 'events.jsonl').open('a', encoding='utf-8'))
@@ -1168,13 +1505,11 @@ def open_chat(args, rig, admission, bbs_service=None, *, output=None):
         contacts = held.enter_context((args.session / 'contacts.jsonl').open('a', encoding='utf-8'))
         session = None
         reporter = None
-        if getattr(args, 'pskreporter', False):
-            from hfmodem.station.pskreporter import Config, Reporter
-            reporter = Reporter(Config(args.mycall, args.loc, enabled=True))
-            held.callback(lambda: close_reporter(reporter, say, emit))
 
         say = logging_say(tty, console)
         say(f'session records: {args.session}')
+        if quiet.on():
+            say(f'{quiet.LABEL}; nothing is transmitted until this session ends')
 
         def bbs_say(text):
             tty.write_bbs(text)
@@ -1187,6 +1522,7 @@ def open_chat(args, rig, admission, bbs_service=None, *, output=None):
             for stream in (events, contacts) if kind == 'contact' else (events,):
                 stream.write(line)
                 stream.flush()
+            mark_game(args.session, kind, record)
             if kind == 'contact':
                 recorder = getattr(audio, 'rec', None)
                 contact_log.update(record, sample=getattr(recorder, 'position', None), offset_hz=offset,
@@ -1194,6 +1530,8 @@ def open_chat(args, rig, admission, bbs_service=None, *, output=None):
             if kind == 'band':
                 # arm.log's reader, the console, moves the KiwiSDR witness on this line.
                 print(f'BAND {record["band_m"]} m {record["dial_hz"]} Hz', flush=True)
+
+        reporter = start_reporter(held, loaded, args, say, emit)
 
         def event(item):
             stamp = getattr(host, 'stamp_event', None)
@@ -1205,13 +1543,27 @@ def open_chat(args, rig, admission, bbs_service=None, *, output=None):
             if session is not None:
                 session.handle(item)
 
-        audio = AudioVaraIO(args.tx_device, args.rx_device, config.tx_drive(), rig,
+        if loaded and args.tx_device:
+            loaded = replace(loaded, audio=replace(loaded.audio, output=args.tx_device))
+        if loaded and (loaded.tx_level or loaded.selected_rig == 'ftdx10'):
+            drive, notice = loaded.monitored_drive()
+        else:
+            drive = config.tx_drive()
+        audio = AudioVaraIO(args.tx_device, args.rx_device, drive, rig,
                             record=args.session / 'receive.wav', offset_hz=offset,
                             resolved=getattr(args, 'recording_selection', None))
         contact_log = ContactLog(args.session, mycall=args.mycall,
                                 recording=getattr(getattr(audio, 'rec', None), 'session', None))
         diagnostics = Diagnostics()
-        audio.diagnostic = diagnostics.put
+        # The channel sits at 1500 Hz less the dial's offset.
+        tap = Tap(lambda: rig.keyed, band=(1250 - offset, 1750 - offset))
+        bursts = Bursts(tap=tap)
+
+        def diagnostic(kind, **details):
+            bursts.diagnostic(kind, details)
+            diagnostics.put(kind, **details)
+        audio.diagnostic = diagnostic
+        audio.taps.append(tap)
         saved = getattr(args, 'saved_channel', None)
         calling = (saved.calling_hz or saved.dial_hz) if saved else CALLING_HZ[args.band]
         slots = SlotWatch(calling, calling, offset=offset, mycall=args.mycall)
@@ -1224,6 +1576,8 @@ def open_chat(args, rig, admission, bbs_service=None, *, output=None):
         host_owner = Host(audio)
         host_owner.release = radio.close
         host = held.enter_context(host_owner)
+        if loaded and loaded.automatic_drive:
+            host.follow_drive(loaded, notice)
         subscribe = getattr(getattr(host, 'runtime', None), 'subscribe_payload_evidence', None)
         delivery_evidence = held.enter_context(subscribe()) if subscribe is not None else None
         if offset:
@@ -1263,7 +1617,7 @@ def open_chat(args, rig, admission, bbs_service=None, *, output=None):
         with Client.open(command_port=host.server.cmd_port, data_port=host.server.data_port,
                          kiss_port=getattr(host.server, "kiss_port", None), event=event, ready=ready,
                          beacon_submit=getattr(host.server, '_kiss_text', None)) as client:
-            client.initialize(args.mycall, bandwidth)
+            client.initialize(args.mycall, bandwidth, cfg=loaded, dial=args.dial or CALLING_HZ[args.band], warn=say)
             flow = Flow(client, lambda hz: tune(rig, hz + offset, bandwidth, say), band=args.band,
                         channel=getattr(args, 'saved_channel', None),
                         profile={field.upper(): getattr(args, field) for field in ('name', 'qth', 'loc')},
@@ -1287,17 +1641,30 @@ def open_chat(args, rig, admission, bbs_service=None, *, output=None):
                               delivery_boundary=getattr(getattr(host.server, '_session', None),
                                                         'delivery_boundary', None),
                               identify=identify, idcall=idcall, ident_report=report,
-                              id_interval_s=station.id_interval_s, closing_cwid=station.closing_cwid,
+                              id_interval_s=station.id_interval_s, id_reminder=station.id_reminder,
+                              closing_cwid=station.closing_cwid,
                               power=partial(rig.power_w, scale_w=scale_w), power_clamp_w=clamp_w,
                               caller=lambda: getattr(host.runtime.modem, 'attempt_caller', None),
                               mailbox=Mailbox(args.session.parent.parent / 'vmail'), slots=slots,
                               band_tuner=lambda hz: change_band(rig, hz + offset, bandwidth, say),
-                              bbs_catalog=None if args.no_bbs else catalog,
+                              bbs_catalog=catalog,
                               bbs_core=bbs_service.core if bbs_service is not None else None,
                               bbs_say=bbs_say,
                               bbs_reload=bbs_service.reload if bbs_service is not None else None,
                               beacon_min=beacon.min_interval_min)
+            session.id_enabled = station.id_mode != 'none'
+            air.follow(session, bursts, 'vara').vara(lambda: audio)
             session.auto = not getattr(args, 'no_answer', False)
+            slots.engaged = lambda: session.contact is not None or client.connected
+            from consolelib import rfgain, station as stations
+            from hfmodem.core.rfgain import enabled
+            selection = stations.default_selection()
+            choice = enabled(loaded, getattr(args, 'rf_gain', None))
+            if choice or rfgain.path(selection).exists():
+                listener = rfgain.Chat(selection, host, flow, slots.engaged, say)
+                with host.lock:
+                    if host.idle() and listener.start(radio, choice):
+                        audio.taps.append(listener)
             session.link.bind_owner(session,
                 execute=host.retune, tuner=lambda hz: tune(rig, hz + offset, bandwidth, say),
                 read_dial=lambda: rig.state()['frequency_hz'] - offset,
@@ -1307,13 +1674,12 @@ def open_chat(args, rig, admission, bbs_service=None, *, output=None):
                 from hfmodem.contact.chat_heard import MonitorLog
                 session.monitor_log = MonitorLog(args.heard_events)
             session.say(session.parking.summary())
-            if catalog is not None and not args.no_bbs:
-                export = bbs_service.config.export_root if bbs_service is not None else root
+            if catalog is not None:
+                export = (bbs_service.config.export_root if bbs_service is not None
+                          else configured_directory(args.bbs_directory))
                 say(f'BBS hosting enabled: {export}; advertised in advanced beacons and opening reports')
             if bbs_service is not None:
                 say(f'Interactive BBS enabled: {bbs_service.config.title}; peer enters with BBS')
-            say('PSKReporter ' + ('on: validated CQ/beacon decodes, five-minute batches; '
-                                    '/pskreporter status or off' if reporter is not None else 'off'))
             say(chat_help.START)
             try:
                 yield session, tty
@@ -1429,6 +1795,7 @@ def _textual_session(args, rig, admission, tty, bbs_service=None, *, opener=None
             port = OwnedSessionAdapter(session, cleanup=cleanup, failure=screen_failure)
             output.attach(port)
             session.monitor()
+            session.operator.steady = session.air is not None
             return port
         except BaseException as error:
             try:
@@ -1444,7 +1811,7 @@ def _textual_session(args, rig, admission, tty, bbs_service=None, *, opener=None
 
     controller = Controller(factory)
     try:
-        app = ChatApp(controller, title='Kestrel chat', terminal=tty, stdout=sys.stdout,
+        app = ChatApp(controller, title='Kestrel chat' + (f' ({quiet.LABEL})' if quiet.on() else ''), terminal=tty, stdout=sys.stdout,
                       stderr=sys.stderr, exit_on_failure=True,
                       interrupt=lambda: os.kill(os.getpid(), signal.SIGINT))
         app.run()
@@ -1492,8 +1859,29 @@ def main(argv=None):
     both = argv[:1] == ['--all-protocols']
     p = parser()
     args = p.parse_args(argv[pactor or both:])
+    if args.quiet:
+        from consolelib.chat import quiet_conflicts
+        quiet.enforce()
+        if sends := quiet_conflicts(args):
+            p.error(f'{quiet.REFUSED}; leave out {" and ".join(sends)}')
+        args.no_bbs = args.no_bbs_service = args.no_answer = True
+        args.rigctld = None     # the station file's own, which the session starts where none serves
+    elif missing := [flag for flag in ('expect_model', 'ptt_device', 'tx_device') if getattr(args, flag) is None]:
+        p.error('the following arguments are required: ' + ', '.join('--' + m.replace('_', '-') for m in missing))
+    from hfmodem.core import identification
     from hfmodem.core.recording import resolve_recording
     try:
+        args.left_out = ()
+        if not pactor:
+            try:
+                identification.check_vara_call(args.mycall, '--mycall')
+            except ValueError as exc:
+                if not both:
+                    raise
+                args.left_out = ('vara',)
+                print(f'{exc}; VARA is left out of this chat')
+        if both:
+            args.start_channel = start_channel(args)
         args.recording_selection = resolve_recording(args.recording, no_record=args.no_record, record=args.record)
     except ValueError as exc:
         p.error(str(exc))
@@ -1508,8 +1896,8 @@ def main(argv=None):
             p.error('--pactor needs a PACTOR --channel')
     elif args.band not in CALLING_HZ:
         p.error(f'VARA chat has no calling frequency on {args.band} m')
-    if pactor:
-        return pactor_main(args)
+    if pactor or args.quiet:
+        return pactor_main(args, None if pactor else open_station_chat)
     from hfmodem.bbs.config import configured_path
     args.bbs_config = None if args.no_bbs_service else configured_path(args.bbs_config)
     # Validate dependencies and acquire the BBS owner before touching the rig.
@@ -1523,12 +1911,12 @@ def main(argv=None):
         return claimed_main(args, service)
 
 
-def pactor_main(args):
+def pactor_main(args, opener=None):
     """The station runtime takes the launcher's claim and opens CAT and the keying line itself;
     a fatal signal while it holds the line unkeys through that rig, as claimed_main's does."""
     from hfmodem.core.rig import unkey_on_signal
     with unkey_on_signal(lambda: getattr(args, 'station_rig', lambda: None)()):
-        return run(args, None, None, opener=open_pactor_chat)
+        return run(args, None, None, opener=opener or open_pactor_chat)
 
 
 def claimed_main(args, bbs_service=None):

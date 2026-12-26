@@ -68,12 +68,6 @@ CORPUS = Path(os.environ.get("HFMODEM_CORPUS")
               or RECORD.parent / "rf-corpus")
 
 
-#: Copied flight records (per-flight directories such as ``flights-1217b``) that
-#: have not yet moved into ``operator-data``; the same override-or-neighbour rule.
-FLIGHT_RECORDS = Path(os.environ.get("HFMODEM_FLIGHT_RECORDS")
-                      or RECORD.parent / "flight-records")
-
-
 def private_source_tree(*roots: Path) -> bool:
     """Whether code or evidence comes from a tree promising private records.
 
@@ -112,14 +106,35 @@ def optional_path(path: Path | str) -> Path:
         return Path(path)
 
 
+def own_code(path: Path | str) -> Path:
+    """Prefer this tree's copy of code located through the evidence map."""
+    path = optional_path(path)
+    if TREE != RECORD and path.is_relative_to(RECORD):
+        local = TREE / path.relative_to(RECORD)
+        if local.exists():
+            return local
+    return path
+
+
 def require_one_input(directory: Path | str, pattern: str) -> Path:
     """Skip a missing optional glob, but fail an ambiguous capture."""
     directory = require_input(directory)
     paths = sorted(directory.glob(pattern))
-    if not paths:
-        require_input(directory / pattern)
+    if not paths:       # Windows cannot even ask for a file whose name holds a `*`
+        import pytest
+        pytest.skip(f"unavailable recording input: {directory / pattern}")
     path, = paths
     return require_input(path)
+
+
+def flight_log(name: str) -> Path:
+    """Prefer operator data over logs kept in the checkout's working directory."""
+    pattern = f'onair-*/{name}'
+    logs = list((OPERATOR_DATA / 'working').glob(pattern))
+    if not logs:
+        return require_one_input(WORKING, pattern)
+    log, = logs
+    return require_input(log)
 
 
 def require_input(path: Path | str, *, allow_module_level: bool = False) -> Path:

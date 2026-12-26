@@ -38,16 +38,15 @@ FLIGHTS = {
     'k4msu-40-1210-2220': ((21.937, 'X27'), (23.186, 'X27'), (24.436, 'X27'), (25.686, 13, 'V27')),
     'ws8eoc-80-1210-2222': ((23.186, 'X27'), (24.437, 'X27'), (25.686, 5, 'V27')),
 }
-# Class B: these are our replay's counts, not stock-SCS observations. Rows
-# 3/34/46 retain every owned slot after the first changed answer. The 12-10
-# captures 3047309f (K4MSU) / 70611d31 (WS8EOC) give 5/4 receiver words,
-# then 6 robust shorts and 3 NORMALs. An untaken form below them is announced
-# (rows 3/12/14, WS8EOC-40 12-19 22:39Z), so 10/12 more shorts walk down
-# before the 12/13 chirps to the ceiling.
-SLOTS = {'k4msu-40-1210-2220': 55, 'ws8eoc-80-1210-2222': 56}
+# K4MSU holds V27 through all 30 copies of v13 and the c1 offer follows.
+# WS8EOC changes to X27 at 51.612 and V27 at 71.612. Each takes one short
+# (WS8EOC-40 12-12 14:33Z), then silence keeps v15 to the ceiling.
+SLOTS = {'k4msu-40-1210-2220': 59, 'ws8eoc-80-1210-2222': 64}
 OWNED_PHASES = {
-    'k4msu-40-1210-2220': ((Kind.WORD, 5), (Kind.SHORT, 3), (Kind.NORMAL, 47)),
-    'ws8eoc-80-1210-2222': ((Kind.WORD, 4), (Kind.SHORT, 3), (Kind.NORMAL, 49)),
+    'k4msu-40-1210-2220': ((Kind.WORD, 5, None, None), (Kind.SHORT, 30, 13, 0),
+                          (Kind.NORMAL, 24, None, 0x41)),
+    'ws8eoc-80-1210-2222': ((Kind.WORD, 4, None, None), (Kind.SHORT, 19, 13, 0),
+                           (Kind.SHORT, 16, 12, 0), (Kind.SHORT, 25, 15, 0)),
 }
 
 
@@ -95,9 +94,9 @@ def test_every_owned_slot_is_keyed_from_the_first_word_until_the_link_ends(fligh
     first = round(FLIGHTS[name][0][0] * FS)
     sent = [e for e in keys(probe) if e['at'] > first - CYCLE // 2]
     at = [e['at'] for e in sent]
-    assert len(at) == SLOTS[name] and probe.reason == 'no decode in 16 cycles'
-    assert [e['kind'] for e in sent] == [
-        kind for kind, count in OWNED_PHASES[name] for _ in range(count)]
+    assert len(at) == SLOTS[name] and probe.reason == 'session ceiling'
+    assert [(e['kind'], e['value'], e.get('status')) for e in sent] == [
+        (kind, value, status) for kind, count, value, status in OWNED_PHASES[name] for _ in range(count)]
     word_count = OWNED_PHASES[name][0][1]
     assert all(e['state'] == 'IRS_ANSWER' for e in sent[:word_count])
     assert all(e['state'].startswith('ISS_') for e in sent[word_count:])

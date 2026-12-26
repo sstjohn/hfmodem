@@ -37,7 +37,7 @@ from ..frame import callsign
 from ..frame import frame as F
 from ..fec import rs
 from .. import crc
-from . import memory
+from . import memory, modulator
 from . import quality as Q
 
 SAMPLE_RATE = 12000
@@ -109,9 +109,13 @@ _CFO_DEADBAND = 3.0
 # carrier-offset window, leader threshold and the body transform are each
 # measured on one of these local spans.
 _LEADER_LEN = _LEADER_SYMS * _SYM_50           # 2880 samples
+_FIT_REACH = 60                                 # samples either side of the body's start
 _SILENCE_GATE = 0.02                            # energy below this × capture peak is silence
 _CFO_SPAN = _LEADER_LEN + _SYM_50              # leader region handed to the CFO estimate
 _LEAD_SPAN = _LEADER_LEN + _HEADER_LEN         # window the leader edge is pinned within
+#: Everything an acquisition attempt reads of the audio around its onset, short of a body.
+_ATTEMPT_BEFORE = 2 * _SYM_50
+_ATTEMPT_AFTER = _LEAD_SPAN + _LEADER_LEN + _HEADER_LEN + 2 * _SYM_50
 _BODY_BACK = 12000                             # body-slice margins spanning the timing search
 _BODY_FWD = 6000
 
@@ -155,6 +159,8 @@ class DecodedFrame:
     caller: str | None = None
     target: str | None = None
     grid: str | None = None
+    #: Signal to noise of an ID, ConReq or Ping body, dB in 3 kHz.
+    sn_db: int | None = None
     #: The sender's tuning error in Hz, as the frame was read: the leader's own
     #: estimate where the body decoded on it, else the retry shift that did.
     cfo_hz: float | None = None
@@ -251,14 +257,14 @@ class RxFunnel:
     ``leader_detects`` is the two-tone leader signature holding where it was not
     holding a symbol earlier, anywhere in the ±200 Hz of tuning offset a receiver
     must tolerate (:func:`_holds_by_offset`) rather than on the nominal
-    1475/1525 Hz bins alone. That search is the row's own, not the walk's: the
-    walk triggers on the nominal bins (:meth:`Demodulator._next_leader`) because
-    an offset that holds is an acquisition candidate and sixteen extra offsets are
-    sixteen extra chances for noise to mint one. So this is a report on what
-    reached the receiver rather than a count of what acquisition acted on, and it
-    is a trigger rather than the precondition it is in the reference — a leader
-    can hold with nothing decoding after it, and a frame can decode from a leader
-    too clipped or too soft to hold.
+    1475/1525 Hz bins alone. The walk triggers on the nominal bins
+    (:meth:`Demodulator._next_leader`), because sixteen extra offsets are sixteen
+    extra chances for noise to mint a frame; from a leader held off tune only, and
+    only outside a contact, it takes a frame whose body proves it. So this is a
+    report on what reached the receiver rather than a count of what acquisition
+    acted on, and it is a trigger rather than the precondition it is in the
+    reference — a leader can hold with nothing decoding after it, and a frame can
+    decode from a leader too clipped or too soft to hold.
 
     ``leader_offset`` is where those holds sat when none of them sat on the
     nominal bins. Retuning is the one thing the operator can do that the modem
@@ -401,6 +407,20 @@ def _session_headers(session: int) -> tuple[np.ndarray, np.ndarray]:
         for t in types])
 
 
+def _symbol_bins(audio, at, shift=0.):
+    """The complex 50 baud tone bins of the symbols starting at ``at``, shape
+    ``(..., 4, nsym)``, each tone's phase counted from its own symbol's start."""
+    return np.stack([detect.sliding_bin(audio, _SYM_50, f + shift)[at]
+                     * np.exp(2j * np.pi * f / SAMPLE_RATE * at) for f in detect.FSK_TONES[50]], axis=-2)
+
+
+@lru_cache(maxsize=4)
+def _ping_bins(payload: bytes) -> np.ndarray:
+    """The tone bins of a ping's 64 data symbols as they leave the transmit filter."""
+    audio = modulator.render_frame(0x3E, payload, trailer_ms=0).astype(np.float64)
+    return _symbol_bins(audio, _LEADER_LEN + _HEADER_LEN + _SYM_50 * np.arange(64))
+
+
 def _nearest_control(col: np.ndarray, expected: int | None) -> tuple[int, float] | None:
     """The bare control of this session one tone away from the hard reading of the
     header columns ``col``, with its soft score, for a header whose hard reading
@@ -469,9 +489,7 @@ def _header_candidates(au: np.ndarray, lo: int, hi: int, shift: float,
     mags = detect.tone_mag_series(au[lo:hi + _HEADER_LEN], _SYM_50, tones)
     cols = (np.arange(hi - lo)[:, None]
             + _SYM_50 * np.arange(_HEADER_SYMS)[None, :])
-    block = mags[:, cols]                                # (4 tones, offsets, 10)
-    symbols = np.argmax(block, axis=0)                   # tone index == dibit
-    crisp = (block.max(0) / np.maximum(block.sum(0), 1)).sum(1)
+    crisp = (mags.max(0) / np.maximum(mags.sum(0), 1))[cols].sum(1)
     viable = np.flatnonzero(crisp >= _HEADER_CRISP_FLOOR)   # the least any type faces
     out: list[_Candidate] = []
     unknown: list[_Candidate] = []
@@ -480,7 +498,8 @@ def _header_candidates(au: np.ndarray, lo: int, hi: int, shift: float,
             break
         if any(abs(int(i) + lo - c.offset) < _SYM_50 // 2 for c in out):
             continue
-        decoded = F.decode_header([int(s) for s in symbols[i]])
+        block = mags[:, cols[i]]                         # (4 tones, 10)
+        decoded = F.decode_header([int(s) for s in block.argmax(0)])   # tone index == dibit
         score = float(crisp[i])
         if decoded is not None and decoded[0] not in F.FRAMES:
             if (score >= _CONTROL_CRISP_FLOOR and len(unknown) < cap
@@ -490,12 +509,12 @@ def _header_candidates(au: np.ndarray, lo: int, hi: int, shift: float,
             continue
         if (decoded is None
                 or score < _crisp_floor(decoded[0], decoded[1], expected)):
-            nearest = _nearest_control(block[:, i, :], expected)
+            nearest = _nearest_control(block, expected)
             if nearest is None:
                 continue
             decoded, score = (nearest[0], expected), nearest[1]
         out.append(_Candidate(score, lo + int(i), decoded[0], decoded[1],
-                              _slipped_session(block[:, i, 5:9], decoded[0],
+                              _slipped_session(block[:, 5:9], decoded[0],
                                                decoded[1], expected)))
     return sorted(out + unknown, key=lambda c: -c.crisp)
 
@@ -542,6 +561,18 @@ def _leader_backed(au: np.ndarray, hs: int, shift: float) -> bool:
     return bool(pure[0] < pure[1:].mean() - _LEADER_MIXED)
 
 
+def _two_tones_before(au: np.ndarray, hs: int, shift: float) -> bool:
+    """Whether the 40 ms before the header start ``hs`` hold the leader's two tones
+    rather than one carrier between them, which a 20 ms window cannot tell apart."""
+    n = 2 * _SYM_50
+    seg = au[hs - n:hs] if hs >= n else au[:0]
+    if not seg.size:
+        return False
+    lo, mid, hi = np.abs(np.exp(-2j * np.pi * (np.array([1475, 1500, 1525])[:, None] + shift)
+                                * np.arange(n) / SAMPLE_RATE) @ seg)
+    return bool(min(lo, hi) > mid)
+
+
 #: A 20 ms window is leader-like at or above this `detect.leader_presence`, and a
 #: leader is *held* where at least `_LEADER_HELD_FRAC` of the next 8 symbols are.
 #: Eight, not the nominal twelve, because an ARQ reply routinely loses the front of
@@ -553,6 +584,16 @@ def _leader_backed(au: np.ndarray, hs: int, shift: float) -> bool:
 _LEADER_PRESENCE_FLOOR = 0.25
 _LEADER_HELD_SYMS = 8
 _LEADER_HELD_FRAC = 0.5
+
+#: How far past the default leader one may run, in symbols: twice the longest a
+#: host can set. Half the least presence a leader has, and the symbols averaged.
+_LONGEST_OVERRUN = 250
+_OVERRUN_FLOOR = 0.125
+_OVERRUN_SMOOTH = 3
+#: How far back from there its header is looked for, in symbols.
+_OVERRUN_EDGE = 6
+#: The session expected while pinging, which is no contact.
+_UNCONNECTED = 0xFF
 
 #: The offsets the leader row searches: the ±200 Hz of tuning error a receiver is
 #: required to tolerate (spec §4.1/§7), on the grid `detect.leader_presence_grid`
@@ -605,11 +646,35 @@ def _rises(hot: np.ndarray, before: bool = False) -> np.ndarray:
     return np.flatnonzero(hot & ~np.concatenate(([before], hot[:-1])))
 
 
-def _holds_by_offset(au: np.ndarray) -> tuple[int, np.ndarray]:
+def _leader_overrun(au: np.ndarray, ls: int, shift: float) -> int:
+    """Samples by which the leader starting at ``ls`` outlasts the default one."""
+    turn = np.exp(-2j * np.pi * (np.array(detect.LEADER_TONES)[:, None] + shift)
+                  * np.arange(_SYM_50) / SAMPLE_RATE)
+
+    def presence(symbols):
+        symbols = au[ls:][symbols.start * _SYM_50:symbols.stop * _SYM_50]
+        symbols = symbols[:symbols.size // _SYM_50 * _SYM_50].reshape(-1, _SYM_50)
+        lo, hi = np.abs(turn @ symbols.T)
+        return 4 * lo * hi / np.maximum(_SYM_50 * (symbols ** 2).sum(1), 1e-9)
+
+    first = presence(slice(0, _LEADER_SYMS + _OVERRUN_SMOOTH))
+    if first.size < _LEADER_SYMS + _OVERRUN_SMOOTH:
+        return 0
+    floor = first[:_LEADER_SYMS].mean() / 2
+    # Averaged over a few symbols, or noise on one of them ends the leader early.
+    if floor < _OVERRUN_FLOOR or first[_LEADER_SYMS:].mean() < floor:
+        return 0
+    past = presence(slice(_LEADER_SYMS, _LEADER_SYMS + _LONGEST_OVERRUN))
+    over = np.flatnonzero(detect.boxcar(past, _OVERRUN_SMOOTH) < floor * _OVERRUN_SMOOTH)
+    return (int(over[0]) + _OVERRUN_SMOOTH if over.size else past.size) * _SYM_50
+
+
+def _holds_by_offset(au: np.ndarray) -> tuple[int, np.ndarray, np.ndarray]:
     """How many times the leader signature came up held at *any* offset in
     :data:`_LEADER_SHIFTS`, and the presence it reached at each of the offsets it
     held at — the funnel's leader row, and the answer to the question that row's
-    name asks rather than to "was there a leader where we are tuned".
+    name asks rather than to "was there a leader where we are tuned". Last, where
+    a leader held off tune only begins: a hold comes up once half its span is leader.
 
     Counted once per place and not once per offset: no leader sits more than half
     a grid step from a trial offset, which costs it a fifth of its presence, so it
@@ -623,20 +688,19 @@ def _holds_by_offset(au: np.ndarray) -> tuple[int, np.ndarray]:
     and what makes seventeen offsets cheaper than the one the walk reads at every
     sample.
 
-    Deliberately not wired into the walk. Measured on the 2026-08-05 KE8LVA
-    session, which is on frequency: fed to :meth:`Demodulator._next_leader` as an
-    acquisition trigger it reported four frames nobody sent — two of them
-    `DATANAK`s on a session nobody held, the failure `_CONTROL_CRISP_FLOOR`
-    exists to refuse — and put 24% more failed header scans through the funnel.
-    Requiring the hold at one offset keeps noise out of the count (8 s of it
-    scores zero holds at all seventeen), but every offset a walk is handed is an
-    acquisition attempt, and the noise only has to win one of them."""
+    The walk takes only a frame that proves itself from these places. Measured on
+    the 2026-08-05 KE8LVA session, which is on frequency: fed to
+    :meth:`Demodulator._next_leader` as an acquisition trigger they reported four
+    frames nobody sent — two of them `DATANAK`s on a session nobody held, the
+    failure `_CONTROL_CRISP_FLOOR` exists to refuse."""
     pres = detect.leader_presence_grid(au, _LEADER_SHIFTS, _SYM_50)
     if pres.shape[-1] < _LEADER_HELD_SYMS:
-        return 0, np.zeros(_LEADER_SHIFTS.size)
+        return 0, np.zeros(_LEADER_SHIFTS.size), np.zeros(0, dtype=int)
     held = (detect.boxcar((pres >= _LEADER_PRESENCE_FLOOR).astype(np.float64),
                           _LEADER_HELD_SYMS) >= _LEADER_HELD_FRAC * _LEADER_HELD_SYMS)
-    return _rises(held.any(axis=0)).size, np.where(held.any(axis=1), pres.max(axis=1), 0.0)
+    off_tune = held.any(axis=0) & ~held[_LEADER_SHIFTS == 0][0]
+    return (_rises(held.any(axis=0)).size, np.where(held.any(axis=1), pres.max(axis=1), 0.0),
+            (_rises(off_tune) + _LEADER_HELD_SYMS // 2) * _SYM_50)
 
 
 def _ranked_onsets(score: np.ndarray) -> np.ndarray:
@@ -716,6 +780,13 @@ class Demodulator:
         self._arrived = 0
         self.memory = memory.BlockMemory()
         self.funnel = RxFunnel()
+        self.leader = None
+        self._at = 0
+        self._bodies = 0
+        self._reach = 0
+        #: Attempts that found no header to follow, by onset position in the stream:
+        #: the audio and session each was made on, and where it left the walk.
+        self._barren: dict[int, tuple] = {}
 
     # -- top-level scan -----------------------------------------------------
 
@@ -731,22 +802,31 @@ class Demodulator:
         au = np.asarray(samples, dtype=np.float64)
         at = self._next_at if at is None else at
         self._next_at = at + au.size
+        self._at = at
+        self._barren = {n: tried for n, tried in self._barren.items() if at <= n < self._next_at}
         energy = detect.boxcar(au * au, _SYM_50)
         peak = float(energy.max()) if energy.size else 0.0
         score, held = _leader_hold(au)
-        detects, peaks = _holds_by_offset(au)
+        detects, peaks, off_tune = _holds_by_offset(au)
         self.funnel.leader_detects += detects
         self.funnel.leader_peaks = np.maximum(self.funnel.leader_peaks, peaks)
         ranked = _ranked_onsets(score)
         expected = self._expect_session() if self._expect_session is not None else None
+        if expected is not None:
+            off_tune = off_tune[:0]     # a contact's answers are due: spend nothing on strangers
         self.memory.epoch(self._rx_epoch() if self._rx_epoch is not None else 0)
         self.memory.stream(at)
         arrived = np.flatnonzero(au)
         self._arrived = int(arrived[-1]) + 1 if arrived.size else 0
+        if self.leader is not None:
+            # Bridge the leader to the header without counting old leaders in the overlap.
+            since = max(0, self._arrived - SAMPLE_RATE)
+            self.leader = bool(held[since:].any() or (off_tune.size and off_tune[-1] >= since))
         out: list[DecodedFrame] = []
         cursor = 0
         while cursor < au.size - _HEADER_LEN:
-            frame = self._acquire_header(au, energy, peak, held, ranked, cursor, expected)
+            frame = self._acquire_header(au, energy, peak, held, ranked, off_tune, cursor,
+                                         expected)
             if frame is None:
                 break
             # Every frame that is not a short control participates in the
@@ -767,8 +847,8 @@ class Demodulator:
     # -- leader + frame-type header ----------------------------------------
 
     def _acquire_header(self, au: np.ndarray, energy: np.ndarray, peak: float,
-                        held: np.ndarray, ranked: np.ndarray, cursor: int,
-                        expected: int | None) -> DecodedFrame | None:
+                        held: np.ndarray, ranked: np.ndarray, off_tune: np.ndarray,
+                        cursor: int, expected: int | None) -> DecodedFrame | None:
         """Locate the next frame at or after ``cursor`` — leader, then header, then
         body — returning the decoded frame (``offset`` set) or None when no leader
         remains.
@@ -830,12 +910,26 @@ class Demodulator:
         longer sorts the whole window. Both figures are inside the 0.25 s step."""
         search = cursor
         while search < au.size - _HEADER_LEN:
-            onsets = sorted({c for c in (self._next_onset(energy, peak, search),
-                                         self._next_leader(held, search),
-                                         self._next_ranked(ranked, search)) if c >= 0})
+            tuned = {self._next_onset(energy, peak, search), self._next_leader(held, search),
+                     self._next_ranked(ranked, search)}
+            onsets = sorted({c for c in (*tuned, self._next_ranked(off_tune, search))
+                             if c >= 0})
             if not onsets:
                 return None
             onset = onsets[0]
+            proven = onset not in tuned
+            # An overlapping window offers most of its onsets again. An attempt that
+            # never reached a body depends on nothing but the audio around its onset,
+            # so on that same audio it is not made twice.
+            before = onset - _ATTEMPT_BEFORE
+            tried = self._barren.get(self._at + onset) if before >= 0 else None
+            if (tried is not None and tried[0] == expected
+                    and np.array_equal(tried[1], au[before:before + tried[1].size])):
+                self.funnel.failed_frame_types += tried[3]
+                search = min([onset + tried[2], *onsets[1:]])
+                continue
+            bodies, misses = self._bodies, self.funnel.failed_frame_types
+            self._reach = 0
             cfo = detect.estimate_leader_cfo(au[onset:onset + _CFO_SPAN])
             est = 0.0 if abs(cfo) < _CFO_DEADBAND else cfo
 
@@ -848,9 +942,9 @@ class Demodulator:
             # read at its true +5 Hz, under the 9.5 floor read on-tune).
             fallback = None
             last_ls = -1
-            for shift in dict.fromkeys((est, 0.0, 5.0, -5.0, 10.0, -10.0)):
+            for shift in (est,) if proven else dict.fromkeys((est, 0.0, 5.0, -5.0, 10.0, -10.0)):
                 got = self._frame_at(au, onset, shift, expected,
-                                     legacy=shift in (est, 0.0))
+                                     legacy=not proven and shift in (est, 0.0), proven=proven)
                 if got is None:
                     continue
                 frame, ls = got
@@ -865,12 +959,17 @@ class Demodulator:
                 return fallback
             stepped = (last_ls + _LEADER_LEN if last_ls >= 0
                        else onset + _LEADER_LEN)  # step past the false leader
+            reach = max(self._reach, onset + _ATTEMPT_AFTER)
+            if before >= 0 and reach <= au.size and self._bodies == bodies:
+                self._barren[self._at + onset] = (expected, au[before:reach].copy(),
+                                                  stepped - onset,
+                                                  self.funnel.failed_frame_types - misses)
             search = min([stepped, *onsets[1:]])  # …but not past the untried one
         return None
 
     def _frame_at(self, au: np.ndarray, onset: int, shift: float,
-                  expected: int | None,
-                  legacy: bool) -> tuple[DecodedFrame | None, int] | None:
+                  expected: int | None, legacy: bool,
+                  proven: bool = False) -> tuple[DecodedFrame | None, int] | None:
         """One acquisition attempt at a given tone shift: pin the leader edge near
         ``onset``, scan the header window, validate candidates by their bodies.
         None when no leader edge is found; otherwise ``(frame, leader_start)``
@@ -883,7 +982,7 @@ class Demodulator:
         if ls < 0:
             return None
         ls += lead_lo
-        frame = self._scan_header(au, ls, shift, expected, legacy)
+        frame = self._scan_header(au, ls, shift, expected, legacy, proven)
         if frame is None:
             self.funnel.failed_frame_types += 1
         else:
@@ -891,7 +990,8 @@ class Demodulator:
         return frame, ls
 
     def _scan_header(self, au: np.ndarray, ls: int, shift: float,
-                     expected: int | None, legacy: bool) -> DecodedFrame | None:
+                     expected: int | None, legacy: bool,
+                     proven: bool = False) -> DecodedFrame | None:
         """Scan the header window for a leader edge at ``ls``: body-validated
         candidates win; failing those — on the estimate shift only, the surface
         the pre-clipped-leader receiver had — the crispest candidate at the
@@ -958,6 +1058,13 @@ class Demodulator:
         lo = max(0, ls + _SYM_50)
         hi = min(span - _HEADER_LEN, nominal + 170)
         cands = _header_candidates(au, lo, hi, shift, expected)
+        overrun = (_leader_overrun(au, ls, shift)
+                   if expected in (None, _UNCONNECTED) and (legacy or proven) else 0)
+        if overrun:
+            end = nominal + overrun
+            self._reach = max(self._reach, end + _HEADER_LEN)
+            cands += _header_candidates(au, max(hi, end - _OVERRUN_EDGE * _SYM_50),
+                                        min(span - _HEADER_LEN, end), shift, expected)
         unknown = [c for c in cands if c.ftype not in F.FRAMES
                    and _leader_backed(au, c.offset, shift)]
         cands = [c for c in cands if c.ftype in F.FRAMES]
@@ -976,7 +1083,13 @@ class Demodulator:
             # full-leader window — see `_leader_backed`. Data/station frames
             # carry their own proof (RS, CRC, callsign) and need none.
             if F.FRAMES[c.ftype].k < 12 and (
-                    shadowed(c) or not _leader_backed(au, c.offset, shift)):
+                    proven or c.offset >= nominal + 170 and c.session != expected or shadowed(c)
+                    or not _leader_backed(au, c.offset, shift)):
+                continue
+            # A carrier that steps once or not at all in ten symbols spells a data
+            # header, at every offset.
+            if (np.count_nonzero(np.diff(F.header_symbols(c.ftype, c.session))) <= 1
+                    and not _two_tones_before(au, c.offset, shift)):
                 continue
             frame = self._decode_body(au, c.offset, c.ftype, c.session, shift)
             if frame.ok:
@@ -986,7 +1099,7 @@ class Demodulator:
         if not legacy:
             return None
         for c in cands:
-            if shadowed(c):
+            if c.offset >= nominal + 170 or shadowed(c):
                 continue
             if c.session != expected and c.crisp < _CONTROL_CRISP_FLOOR:
                 continue
@@ -1077,6 +1190,7 @@ class Demodulator:
 
     def _decode_body(self, au: np.ndarray, header_start: int, ftype: int,
                      session: int, shift: float):
+        self._bodies += 1
         fd = F.FRAMES[ftype]
         body_start = header_start + _HEADER_LEN
         base = DecodedFrame(type=ftype, session_id=session, ok=True, name=fd.name,
@@ -1174,7 +1288,31 @@ class Demodulator:
             break
         if nominal is not None:
             base.quality = Q.fsk_quality(nominal)
+        if base.ok and base.name == 'Ping':
+            self._measure_ping(work, off, shift, bytes(data), base)
         return base
+
+    def _measure_ping(self, work, off, shift, payload, base):
+        """S/N and quality of a decoded ping, read where it best fits the ping as sent.
+
+        The bytes come through 40 samples off the symbol grid, but there each
+        symbol spills into the next and reads as noise.
+        """
+        sent = _ping_bins(payload)
+        lo = max(0, off - _FIT_REACH)
+        at = np.arange(lo, off + _FIT_REACH + 1)[:, None] + _SYM_50 * np.arange(sent.shape[1])
+        at = at[at[:, -1] + _SYM_50 <= len(work)] - lo
+        if not len(at):
+            return
+        audio = work[lo:off + _FIT_REACH + _SYM_50 * (sent.shape[1] + 1)]
+        for _ in range(2):
+            heard = _symbol_bins(audio, at, shift)
+            gain, left = Q.sent_fit(heard, sent)
+            best = int(left.sum(axis=-1).argmin())
+            turn = np.angle((gain[best, 1:] * gain[best, :-1].conj()).sum())
+            shift += turn / (2 * np.pi) * 50
+        base.sn_db = Q.fsk_sn_db(heard[best], sent)
+        base.quality = Q.fsk_quality(np.abs(heard[best]) ** 2)
 
     def _decode_fsk_data(self, work, off, shift, ftype, base):
         fd = F.FRAMES[ftype]

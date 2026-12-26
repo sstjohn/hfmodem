@@ -9,12 +9,13 @@ import time
 
 import numpy as np
 
-from hfmodem.core import gil
-from hfmodem.core.audio import AudioError
+from hfmodem.core import gil, mark
+from hfmodem.core.audio import CARD_RATE_HZ, AudioError
 from hfmodem.core.recording import inherit_boundaries
 from hfhost.waits import join, wait_until
 
 from .audio_runtime import AudioHostRuntime
+from .busy_gate import BandGate
 from .ui_channel import UIChannel
 from .kiss_tx import KissTxDisposition as TxDisposition, KissTxQueue
 from ..monitor import Segmenter
@@ -38,13 +39,23 @@ class CaptureFault(ConnectionAbortedError):
     VARA. A card gap or a full receive queue is missed air and never raises this."""
 
 
+#: The bursts a link opens with, by their packet kinds: a call, and a mail and a chat station's answers.
+_OPENINGS = 'connect-request', 'connect-response', 'session-chat-setup-response'
+
+
 class StationTransport(VaraIO):
     station_ptt = True
     def __init__(self, link):
         self.link = link
         from hfmodem.station.contact import ContactOwner
+        from hfmodem.station.link import marks_openings
         self.contact = ContactOwner(link.station.arbiter, 'vara')
+        self._marked = marks_openings(link.station, 'vara')
         self._init_receive_state()
+
+    @property
+    def overheard(self):
+        return getattr(self.link.station, 'overheard', None)
 
     def _init_receive_state(self):
         self._channel_boundary = self.contact.receive_boundary
@@ -64,6 +75,7 @@ class StationTransport(VaraIO):
         self._rx_end = None
         self._segment_start = None
         self.burst_start = None
+        self._band = BandGate()
         self._segmenter = Segmenter()
         self._ui_channel = UIChannel(self._segmenter, getattr(self, "receive_context", None))
         self._bursts = deque()
@@ -119,8 +131,7 @@ class StationTransport(VaraIO):
         from now. A reply is timed against how much the handshake has heard since
         our key, so the missed span is credited as heard."""
         floor = int(self.link.station.audio.samples)
-        read_to = self._skip_before if self._rx_end is None else max(self._skip_before, self._rx_end)
-        missed = max(0, floor - read_to)
+        missed = max(0, floor - max(self._attached_at, self._skip_before, self._rx_end or 0))
         self._reset_rx(floor)
         credit = getattr(hs, 'rx_missed', None)
         if credit is not None:
@@ -149,6 +160,7 @@ class StationTransport(VaraIO):
             self._rx_generation += 1
             with self.frames.mutex:
                 self.frames.queue.clear()
+        self._band.restart()
         self._segmenter = Segmenter()
         self._ui_channel = UIChannel(self._segmenter, getattr(self, "receive_context", None))
         self._bursts.clear()
@@ -216,6 +228,8 @@ class StationTransport(VaraIO):
         return self._segmenter is not None and bool(self._segmenter.inb)
 
     def channel_active(self, bw):
+        if str(bw) == '500':
+            return self._ui_channel.qualified or self._band.active
         return self._ui_channel.active
 
     @property
@@ -254,6 +268,8 @@ class StationTransport(VaraIO):
         metadata, self._metadata = self._metadata, None
         if metadata is None or str(metadata.get('bandwidth_hz')) not in ('500', '2300', '2750'):
             raise ValueError('VARA burst lacks a qualified bandwidth declaration')
+        if self._marked and str(metadata.get('packet_kind')).startswith(_OPENINGS):
+            samples = mark.put(samples, CARD_RATE_HZ)
         self._reset_rx(int(self.link.station.audio.samples))
         # Only a host-owned handshake carries chat authority; a bare VaraIO has none.
         modem = getattr(self.hs.io, 'modem', None) if self.hs is not None else None
@@ -262,7 +278,7 @@ class StationTransport(VaraIO):
             playback = {'marks': marks} if marks is not None else {}
             self._sent = self.link.emit(samples, str(metadata['bandwidth_hz']),
                                        **playback,
-                                       on_ptt=self._report_ptt,
+                                       on_ptt=self._report_ptt, about=metadata,
                                        authority=getattr(modem, 'authority', None),
                                        fence=getattr(modem, 'control_fence', None),
                                        responding=self.hs is not None and
@@ -282,7 +298,7 @@ class StationTransport(VaraIO):
     def unkey_confirmed(self):
         rig = getattr(self.link.station, 'rig', None)
         return (not self._physical_keyed and not getattr(rig, 'retired', False)
-                and getattr(rig, 'line_state', 'low') == 'low')
+                and getattr(rig, 'line_state', 'low') in ('low', 'none'))
 
     def admit_kiss(self, modem):
         arbiter = self.link.station.arbiter
@@ -325,7 +341,8 @@ class StationTransport(VaraIO):
     def retire_contact(self, modem, *, idle):
         with self._claimant_lock:
             if self._claimant is modem and idle:
-                self.contact.close()
+                self.contact.close(peer_closed=getattr(modem, 'peer_closed', None))
+                modem.peer_closed = None
                 self._claimant = None
 
     def connected(self, caller, called, bw):
@@ -333,11 +350,24 @@ class StationTransport(VaraIO):
 
     def log(self, message):
         self.messages.append(message)
+        bursts = getattr(self.link.station, 'bursts', None)
+        if bursts is not None:
+            if message.startswith(('rx ', 'turn granted ')):
+                bursts.put('read', sample=self._rx_end, protocol='vara', said=message)
+            else:
+                bursts.put('sent', said=message)
         log.debug('%s', message)
 
     def warning(self, message):
         self.messages.append(f'warning: {message}')
         log.warning('%s', message)
+
+    def answer_late(self, frame, peer, age, backlog):
+        self.diagnostic('answer_late', authority=getattr(self._claimant, 'authority', None), frame=frame,
+                        peer=peer, late_ms=round(age * 1e3), receive_delay_ms=round(backlog * 1e3))
+
+    def peer_heard(self):
+        self.diagnostic('peer_heard', authority=getattr(self._claimant, 'authority', None))
 
     def delivery_lag(self, end):
         """How many samples capture has run past ``end``: the queueing between
@@ -350,6 +380,15 @@ class StationTransport(VaraIO):
         if limitation is None:
             now = max(now, audio.sample_now())
         return max(0, int(now) - end)
+
+    @property
+    def behind_s(self):
+        """How long the oldest audio not yet read has waited."""
+        try:
+            _, at, _ = self.frames.queue[0]
+        except IndexError:
+            return 0.
+        return max(0, self.input_clock - at) / RATE
 
     def _backlog(self, end):
         lag = self.delivery_lag(end)
@@ -382,6 +421,7 @@ class StationTransport(VaraIO):
                     at, self._fault_at = self._fault_at, None
                 missed = self._resume_live(hs)
                 if hs is not None and (at is None or at >= self._attached_at):
+                    self.link.lost_audio += missed
                     modem = getattr(getattr(hs, 'io', None), 'modem', None)
                     if modem is None or modem.link_engaged():
                         # The ARQ repeats what was in the span; the peer still holds the link.
@@ -420,6 +460,7 @@ class StationTransport(VaraIO):
             at += skip
             fed += len(samples)
             if self._rx_end is not None and at > self._rx_end:
+                self._band.restart()
                 self._segmenter = Segmenter()
                 self._ui_channel = UIChannel(self._segmenter, getattr(self, "receive_context", None))
                 self._bursts.clear()
@@ -444,7 +485,7 @@ class StationTransport(VaraIO):
             if generation != self._rx_generation:
                 return None  # Stream recognition transmitted; retire its old bracket.
             for start, burst in self._ui_channel.push(samples, sink=self.cq_sink,
-                    ui=True):
+                    ui=True, activity=self._band.push):
                 if len(self._bursts) >= 8:
                     self.discontinuity(self._rx_end)
                     return None
@@ -452,7 +493,7 @@ class StationTransport(VaraIO):
             self._receive_frontier(hs)
             activity = getattr(hs.io, 'channel_activity', None) if hasattr(hs, 'io') else None
             if activity is not None:
-                activity(self.channel_active(None))
+                activity(self.channel_active(getattr(hs.io, 'busy_width', None)))
             if getattr(hs, 'final_request_due_in', lambda: None)() is not None:
                 return None
         return None

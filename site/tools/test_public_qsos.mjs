@@ -60,7 +60,10 @@ test('actual speeds and ARDOP outcomes remain distinct from playback coverage', 
   assert.deepEqual(rows['ardop-receive'].mail, {sent:0, received:3, delivered:0});
   assert.equal(rows['ardop-receive'].speed.acknowledged, null);
   assert(rows['ardop-receive'].sources.every(source => source.kind === 'sdr witness'));
-  assert.match(rows['vara-receive'].limits.join(' '), /single data-loss incident/);
+  assert.match(rows['ardop-receive'].limits.join(' '), /remote KiwiSDR witness/);
+  for (const row of Object.values(rows)) {
+    assert.doesNotMatch(row.limits.join(' '), /data-loss incident|not measured RF|does not establish/);
+  }
 });
 
 test('extra, 148-record, old three-record, duplicate and unknown rosters are rejected', () => {

@@ -80,7 +80,7 @@ def sabir(stage4, monkeypatch):
     monkeypatch.setattr(sys.modules['sounddevice'], 'InputStream', Input)
     monkeypatch.setattr(sys.modules['sounddevice'], 'OutputStream', Output)
     monkeypatch.setattr(onair, 'is_busy', lambda *a: (state.busy, [], 2. if state.busy else -2.))
-    monkeypatch.setattr(onair, 'level_range', lambda *a: (-25., -35.))
+    monkeypatch.setattr(onair, 'level_range', lambda *a: (-25., -35., -30.))
     monkeypatch.setattr(onair, 'receiver_fault', lambda *a, **k: state.fault)
 
     def run(policy='everything', extra=()):

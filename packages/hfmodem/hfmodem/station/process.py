@@ -14,6 +14,7 @@ import functools
 import hashlib
 import os
 import logging
+import math
 import sys
 import threading
 import time
@@ -21,21 +22,30 @@ from pathlib import Path
 
 from hfhost.config import ConfigError
 
-from hfmodem.core import claim, config, devices, posix, regulatory, wav, windeadman
+from hfmodem.besra.burst.known import Known
+from hfmodem.core import (claim, devices, hamlib, identification, keying, native, posix, quiet, regulatory,
+                          serialline, vox, wav, windeadman)
 from hfmodem.core import rig as rig_module
-from hfmodem.core.cat import RigctldCat, YaesuCat
-from hfmodem.core.audio import ReplayAudio, StationAudio
-from hfmodem.core.config import ChainAudio, Audio, StationConfig, warn_config
-from hfmodem.core.ptt import RtsPtt
+from hfmodem.core.cat import QuietRigctldCat, RigctldCat, YaesuCat
+from hfmodem.core.audio import BurstInvalidated, ReplayAudio, StationAudio
+from hfmodem.core.config import Audio, StationConfig, warn_config
 from hfmodem.core.operations import LeaseTimeout
 from hfmodem.core.rates import CARD_RATE_HZ
 from hfmodem.core.rigs import CAT_BACKENDS
 from hfmodem.core.rig import FATAL_SIGNALS, Rig, RigError, arm_deadman, asked_again, fatal_write, seal_recordings
 from hfmodem.core.virtualrig import VirtualRig
 from hfhost.waits import Timer, join, sleep_until, wait_until
-from hfmodem.station.arbiter import Identity, MissedIndex, TxArbiter
+from hfmodem.station import borrowed
+from hfmodem.station.arbiter import Identity, MissedIndex, QuietArbiter, Refused, TxArbiter
 from hfmodem.station.qsolog import SessionRecords
 from hfmodem.station.sessions import Registry
+
+STOPPED = "ownership cancelled by STOP or shutdown"
+LENT_STOPPED = "STOP came while the radio was being handed over"
+#: How often a station that lent its radio looks whether the session has ended.
+RESUME_POLL_S = 2.0
+#: How long after a second stop another signal is a copy of it.
+COPY_S = 1.0
 
 #: An `[audio] input` of `replay:FILE` is not a device name: the station reads
 #: FILE and opens no card. The recording is named in the station file rather than
@@ -100,17 +110,10 @@ def cat_driver(cfg: StationConfig):
     """The station's CAT driver, unopened; None when `[rig] cat = "none"`."""
     match cat_backend(cfg.rig.cat):
         case "rigctld":
-            if cfg.rig.ptt.backend == "cat":
-                from hfmodem.core.generic_cat import GenericCat
-                profile = dict(cfg.resolved_profile)
-                if cfg.rig.max_watts is not None:
-                    profile["max_watts"] = cfg.rig.max_watts
-                return GenericCat(cfg.rig.host, cfg.rig.port, profile=profile,
-                                  profile_name=cfg.selected_rig, max_key_s=cfg.rig.max_key_s,
-                                  voice_max_key_s=cfg.rig.voice_max_key_s,
-                                  tune_max_key_s=cfg.rig.tune_max_key_s, warning=warn_config)
-            return RigctldCat(cfg.rig.host, cfg.rig.port,
-                              profile=cfg.resolved_profile, max_watts=cfg.rig.max_watts)
+            if cfg.rig.ptt.backend == "cat" and not quiet.on():
+                return keying.generic_cat(cfg, warning=warn_config)
+            driver = QuietRigctldCat if quiet.on() else RigctldCat
+            return driver(cfg.rig.host, cfg.rig.port, profile=cfg.resolved_profile, max_watts=cfg.rig.max_watts)
         case "serial":
             return YaesuCat(cfg.resolved_profile.get("cat_port"), cfg.resolved_profile)
         case "x6100_pc":
@@ -137,7 +140,9 @@ def chat_config(cfg: StationConfig, dial: int, rigctld: str | None = None, *, pr
     from dataclasses import replace
     from hfmodem.core.band import DIAL_OFFSET_HZ
     from hfmodem.core.config import ProtocolConfig
-    hosts = {'vara': dict(host=''), 'pactor': dict(host='ptc', pty='', answers_alone=False), 'ardop': dict(host='')}
+    hosts = {'vara': dict(host=''), 'pactor': dict(host='ptc', pty='', answers_alone=False), 'ardop': dict(host=''),
+             'mercury': dict(host=''), 'data2g': dict(host=''), 'aether': dict(host=''),
+             'js8': dict(host=''), 'rpr': dict(host=''), 'sitor': dict(host='')}
     chosen = {name: replace(cfg.protocols.get(name, ProtocolConfig()), enabled=True, **hosts[name])
               for name in protocols}
     protocols = {name: replace(protocol, enabled=False) for name, protocol in cfg.protocols.items()} | chosen
@@ -147,7 +152,7 @@ def chat_config(cfg: StationConfig, dial: int, rigctld: str | None = None, *, pr
         rig = replace(rig, host=host or rig.host, port=int(port))
         if rig.ptt.backend != 'cat':
             rig = replace(rig, cat='rigctld')
-    if ptt_device and rig.ptt.backend != 'cat':
+    if ptt_device and rig.ptt.backend == 'rts':
         rig = replace(rig, ptt=replace(rig.ptt, port=ptt_device))
     if expect_model and not rig.identity:
         rig = replace(rig, identity=expect_model)
@@ -199,14 +204,31 @@ class _Held:
 class Station:
     """Everything, wired together, in the order above."""
 
+    #: Takes the chat CQs and beacons the lanes decode, when they are to be reported.
+    overheard = None
+    rf_gain_choice = _receiver = None
+    _dial_asked, _dial_said = -math.inf, False
+    DIAL_EVERY_S = 10
+
     def __init__(self, cfg: StationConfig, *, replay=None, station_file=None, session_records=None,
                  ownership_preflight=True, closing_cwid=False, graceful_signals=False,
-                 recording_selection=None) -> None:
+                 stop_unkeys=False, recording_selection=None) -> None:
         self.cfg = cfg
         self.recording_selection = recording_selection
         self.ownership_preflight = ownership_preflight
+        self._preflight = None
         self.closing_cwid = closing_cwid
         self.graceful_signals = graceful_signals
+        #: The lane that goes on receiving through a graceful stop, to close its contact in order.
+        self.closing_lane = None
+        #: A graceful stop takes the station off the air at once, instead of after what it is sending.
+        self.stop_unkeys = stop_unkeys
+        #: What `borrow` found the radio on, and who may have it as it is instead.
+        self.found = self.hand_on = None
+        #: Set to end the putting back early, and there only while it runs.
+        self._cut = None
+        #: Whether a KeyboardInterrupt ended it, which no teardown lets through.
+        self.interrupted = False
         from hfmodem.core.tx_events import TxEvents
         self._ident_events = TxEvents('ident')
         self._ident_seq = 0
@@ -220,6 +242,10 @@ class Station:
         self.is_ready = False
         self.failed = self._unavailable()
         self.reason = ""
+        #: The rigctld a quiet session started itself.
+        self._rigctld = None
+        #: Where a line for the operator goes.
+        self.tell = print
         self.receive = not getattr(getattr(cfg, "station", None), "transmit", False)
         self.claim = None
         self._claim_inherited = False
@@ -228,13 +254,15 @@ class Station:
         self._lifecycle = threading.Lock()
         self._poll_stop = threading.Event()
         self._poll_thread = None
+        self._drive_notice = None
         self._contact_held_said = float("-inf")
         self._last_inode_check = time.monotonic()
-        from hfmodem.core import identification
         st = getattr(cfg, "station", None)
         # Freeze before audio lookup, PTT open or Rig.arm, which may itself key.
         self.cw_identity = (identification.from_station(st)
-                            if st is not None and st.transmit and (st.id_mode == "cw" or closing_cwid)
+                            if st is not None and st.transmit
+                            and (identification.identifies(st.id_mode) or closing_cwid
+                                 or st.idcall and 'pactor' in self.enabled)
                             else None)
         self.replay = replay
         self.replay_path: Path | None = None
@@ -256,13 +284,22 @@ class Station:
         self._fatal_confirmed = None
         self._signals = 0
         self._signal_seen = 0
+        self._second_at = 0.0
         self._signal_number = None
         self._panic_thread = None
         self._owning = False
         self._own_cancel = threading.Event()
+        self._resume = None
+        self._resume_at = 0.0
+        #: Operator STOPs so far. Taking or lending the radio is good only while this has
+        #: not moved since it was asked for; the lock joins that check to its outcome.
+        self.stops = 0
+        self._stop_lock = threading.Lock()
+        self._holder = None
         root = Path(os.environ.get("HFMODEM_DATA_DIR", "operator-data")).expanduser().resolve()
         key = hashlib.sha256((self.station_file or "default").encode()).hexdigest()
         self.recording_root = root / 'station' / key / 'captures'
+        self.burst_known = Known.for_station(root)
         self.sessions = Registry(
             records=session_records if session_records is not None else
                     SessionRecords(root / "station" / key / "sessions"),
@@ -293,7 +330,9 @@ class Station:
             if self.replay_path is not None:
                 self.replay = _read_replay(self.replay_path)
         if self.replay is not None:
-            self.audio = ReplayAudio(self.replay)
+            self.audio = ReplayAudio(self.replay, realtime=self.replay_path is not None)
+            if self.replay_path is not None:
+                self.audio.ready = lambda: all(getattr(lane, "ready", True) for lane in self.lanes.values())
         else:
             inp = devices.find_device(cfg.audio.input, "in", required=True)
             out = (devices.find_device(cfg.audio.output, "out", required=True)
@@ -313,6 +352,8 @@ class Station:
                                    * CARD_RATE_HZ / 1000),
                 channels=cfg.resolved_profile.get("audio_channels", 1))
             self.audio.close_budget_s = cfg.rig.max_key_s + cfg.rig.ptt.settle_s + 5
+            if cfg.rig.ptt.backend == "vox":
+                vox.shut()
         from hfmodem.core.recording import resolve_recording
         self.recording_policy = self.recording_selection or resolve_recording(config=cfg)
         if self.replay is None or cfg.audio.capture_dir:
@@ -345,8 +386,8 @@ class Station:
                                   max_key_s=cfg.rig.max_key_s, centre_hz=cfg.rig.centre_hz)
             self.rig.arm(prove_ptt=False)
             return self.rig
-        if not self.receive and cfg.rig.ptt.backend == "rts":
-            config.require_supported_line_ptt(cfg, error=RigError)
+        if quiet.on() and cat_backend(cfg.rig.cat) == 'rigctld':
+            self._rigctld = self._serve_quietly(cfg)
         self._driver = cat_driver(cfg)
         if self._driver is None:
             return None
@@ -366,9 +407,9 @@ class Station:
                     self._line = self._driver.keying_line()
                     self._line.open()
             elif not self.receive:
-                if not cfg.rig.ptt.port:
+                if cfg.rig.ptt.backend != "vox" and not cfg.rig.ptt.port:
                     raise RigError("[rig.ptt] port is unset and transmit = true")
-                self._line = RtsPtt(cfg.rig.ptt.port)
+                self._line = keying.line(cfg)
                 self._line.open()
             self.rig = Rig(model=cfg.rig.model, cat=self._driver, ptt=self._line,
                            profile=cfg.profile, control=cfg.control,
@@ -383,17 +424,47 @@ class Station:
             self.rig.admission_cancel = self._own_cancel
             self._driver.open()
             self._check_own_cancelled()
+            if quiet.on():
+                self._answers_with_lines_low()
+                if self._rigctld is not None:
+                    self._driver.silent = self._cat_went_silent
             if not self.receive:
-                print(self.rig.arm(prove_ptt=prove_ptt if cfg.rig.ptt.backend != "cat" else False))
+                print(self.rig.arm(prove_ptt=prove_ptt and cfg.rig.ptt.backend not in ("cat", "vox")))
         except BaseException:
             if self._line is not None:
                 self._line.release()
             self._driver.close()
+            self._end_rigctld()
             raise
         return self.rig
 
+    def _serve_quietly(self, cfg):
+        cat, ptt = cfg.resolved_profile.get('cat_port'), cfg.rig.ptt.port
+        keyed_there = cfg.rig.ptt.backend == 'cat' and cfg.resolved_profile.get('ptt_type') in ('RTS', 'DTR')
+        if keyed_there or cat and ptt and serialline.same_port(cat, ptt):
+            raise RigError('CAT must not open the PTT port')
+        return hamlib.serve_receive_only(cfg.rig.host, cfg.rig.port, cfg.resolved_profile, claim_fd=self.claim)
+
+    def _end_rigctld(self, grace=None):
+        daemon, self._rigctld = self._rigctld, None
+        if daemon is not None:
+            native._end(daemon, grace)
+
+    def _cat_went_silent(self):
+        # With the radio silent it can take most of a minute over SIGTERM, and it never keys.
+        self._end_rigctld(.5)
+        self.tell('the radio stopped answering CAT, so its rigctld was ended; receiving goes on, '
+                  'and /band works again once the chat is started again')
+
+    def _answers_with_lines_low(self):
+        try:
+            self._driver.freq()
+        except (OSError, RigError) as exc:
+            raise RigError('the radio does not answer CAT while a quiet session holds RTS and DTR low: turn off its '
+                           f'CAT RTS setting, or check its cable and power ({exc})') from exc
+
     def build_arbiter(self):
-        if self.receive or self.rig is None:
+        if self.receive and not quiet.on() or self.rig is None:
             return
         cfg = self.cfg
         from hfmodem.core import band, cwid
@@ -401,12 +472,13 @@ class Station:
                          else cfg.station.mycall, interval_s=cfg.station.id_interval_s,
                          mode=cfg.station.id_mode,
                          tone_hz=(cwid.TONE_HZ if self.ownership_preflight else band.DIAL_OFFSET_HZ))
-        self.arbiter = TxArbiter(self.audio, self.rig, identity=ident,
+        drive, self._drive_notice = cfg.monitored_drive()
+        self.arbiter = (QuietArbiter if quiet.on() else TxArbiter)(self.audio, self.rig, identity=ident,
                                  voice_max_key_s=cfg.rig.voice_max_key_s,
                                  tune_max_key_s=cfg.rig.tune_max_key_s, attended=self.sessions.attended_chat,
                                  defer_identification=not self.ownership_preflight,
-                                 drive=(cfg.audio.drive_for() if isinstance(cfg.audio, ChainAudio)
-                                        else cfg.audio.tx_drive), settle_s=cfg.rig.ptt.settle_s)
+                                 answer_before_id=cfg.listener.answer_before_id,
+                                 drive=drive, settle_s=cfg.rig.ptt.settle_s)
 
     def preflight_reference(self):
         from hfmodem.station.preflight import Preflight
@@ -495,6 +567,14 @@ class Station:
         channel it cannot hear.
         """
         from hfmodem.station.link import LINKS
+        if {"pactor", "sitor"} & set(self.enabled):
+            from hfmodem.shrike.timing import ptt_lead_warning
+            if warning := ptt_lead_warning(self.audio.blocksize):
+                print(warning, flush=True)
+        if "pactor" in self.enabled and self._preflight is None:
+            from hfmodem.shrike.timing import p1_settle_warning
+            if warning := p1_settle_warning(self.cfg.rig.ptt.settle_s, self.cfg.settle_setting):
+                print(warning, flush=True)
         for name in self.enabled:
             cls = LINKS.get(name)
             if cls is None:
@@ -519,7 +599,8 @@ class Station:
     @property
     def enabled(self) -> list[str]:
         return [n for n, p in self.cfg.protocols.items()
-                if p.enabled and n in {"bateleur", "ale", "selcall", "dsc", "rpr", "ardop", "vara", "pactor"}]
+                if p.enabled and n in {"bateleur", "ale", "selcall", "dsc", "rpr", "ardop", "vara", "pactor",
+                                          "mercury", "data2g", "aether", "js8", "hfdl", "air-selcal", "sitor"}]
 
     def describe(self) -> str:
         cfg = self.cfg
@@ -556,7 +637,8 @@ class Station:
             "service": {"state": self.state, "ready": self.is_ready,
                         "readiness_scope": "station" if self.replay is None else "replay/development",
                         "failed": list(self.failed), "reason": self.reason,
-                        "claim_holder": self._claim_holder()},
+                        "claim_holder": self._claim_holder(), "lent": self._resume is not None},
+            "radio": self.radio(),
             "station": {"mycall": self.cfg.station.mycall,
                         "transmit": self.cfg.station.transmit,
                         "station_file": self.station_file},
@@ -575,6 +657,19 @@ class Station:
         except OSError:
             return None
 
+    def look_for_holder(self):
+        """Read who has the radio, for `radio()`; it can start a process, so no lock may be held."""
+        self._holder = claim.current_holder(self._holder)
+        return self.radio()
+
+    def radio(self):
+        """The session that has the radio as last read, or None."""
+        holder = self._holder
+        if holder is None:
+            return None
+        return {"pid": holder.pid, "kind": holder.kind, "operation": holder.operation,
+                "here": holder.pid == os.getpid()}
+
     def _state(self, state, reason=""):
         from hfmodem.station.wire import SERVICE_STATES
         if state not in SERVICE_STATES:
@@ -587,7 +682,12 @@ class Station:
             if self.service is not None:
                 self.sessions._changed()
 
-    def own(self, *, receive=False):
+    def own(self, *, receive=False, measure=True, stops=None):
+        """Take the radio. Without ``measure`` nothing keys: no line proof and no preflight.
+
+        ``stops`` is the count when this was asked for, if that was before now.
+        """
+        stops = self.stops if stops is None else stops
         # Gate live admission before claims, device opens or host readiness.
         # Recording-backed development sessions keep their explicit replay scope.
         if self.replay is None and recording(self.cfg.audio) is None:
@@ -606,7 +706,9 @@ class Station:
         try:
             if self._stop.is_set():
                 raise RuntimeError("shutting-down")
-            receive = receive or not self.cfg.station.transmit
+            if stops != self.stops:
+                raise RigError(STOPPED)
+            receive = receive or quiet.on() or not self.cfg.station.transmit
             if self.state in ("owning", "owning-receive"):
                 if receive != self.receive:
                     raise RigError("release before changing ownership mode")
@@ -628,17 +730,21 @@ class Station:
                         self.replay = _read_replay(self.replay_path)
                 if self.replay is None:
                     self._take_claim(receive)
-                measure = self.ownership_preflight and not receive and self.replay is None
+                prove = measure and self.ownership_preflight and not receive
+                measure = prove and self.replay is None
+                self._preflight = None
                 reference = self.preflight_reference() if measure else None
                 self._check_own_cancelled()
                 self.open_audio()
                 self._check_own_cancelled()
-                self.open_rig(prove_ptt=not receive and self.ownership_preflight)
+                self.open_rig(prove_ptt=prove)
                 self._check_own_cancelled()
                 if measure:
                     self.preflight_measure(reference)
                 self._check_own_cancelled()
                 self.build_arbiter()
+                from hfmodem.station import receiver
+                self._receiver = receiver.attach(self)
                 if self._stop.is_set():
                     raise RigError("shutdown requested")
                 self.build_lanes()
@@ -652,10 +758,15 @@ class Station:
                 self._poll_stop.clear()
                 self._poll_thread = threading.Thread(target=self._poll, name="station-lanes", daemon=True)
                 self._last_inode_check = time.monotonic()
-                self._state("owning-receive" if receive else "owning")
+                with self._stop_lock:
+                    if stops != self.stops:
+                        raise RigError(STOPPED)
+                    self._owning = False
+                    self._state("owning-receive" if receive else "owning")
                 self._poll_thread.start()
                 self.is_ready = not self.failed and self.state != "failed" and self.replay is None
                 self.sessions.admit()
+                self._resume = None
                 if self._admission is not None:
                     self._admission.opened()
                 return {"state": self.state, "ready": self.is_ready,
@@ -688,18 +799,15 @@ class Station:
             self._claim_inherited = False
             self.claim = claim.acquire("station", "receive" if receive else "own",
                 devices=claim.Devices(cat_port=cfg.resolved_profile.get("cat_port"),
-                    ptt_port=cfg.rig.ptt.port if not receive and cfg.rig.ptt.backend != "cat" else None,
+                    ptt_port=cfg.rig.ptt.port if not receive and cfg.rig.ptt.backend == "rts" else None,
                     capture=cfg.audio.input, playback=cfg.audio.output if not receive else None,
                     cat=cat_backend(cfg.rig.cat)))
 
     def _check_own_cancelled(self):
         if self._own_cancel.is_set() or self._stop.is_set():
-            raise RigError("ownership cancelled by STOP or shutdown")
+            raise RigError(STOPPED)
 
     def stop_transmit(self):
-        chat = getattr(self.service, 'chat', None)
-        if chat is not None:
-            chat.revoke()
         arbiter = self.arbiter
         if self._owning or self.transitioning:
             self._own_cancel.set()
@@ -709,11 +817,64 @@ class Station:
         if arbiter is not None:
             arbiter.stop(None)
 
-    def release(self, *, reason=""):
+    def borrow(self, hand_on=lambda found, stopped: False, *, found=None):
+        """Put the dial, mode and power back as they are now, or as `found`, before the radio is let go.
+
+        `hand_on(found, stopped)` is called first, with the radio unkeyed: true leaves the radio to
+        whoever is next. A second stop signal cuts the putting back short."""
+        if self.rig is not None:
+            self.found = found or borrowed.take(self.rig, self.cfg)
+            self.hand_on = hand_on
+
+    def _put_back(self, trouble):
+        found, self.found = self.found, None
+        if found is None:
+            return
+        kept = self.hand_on(found, bool(trouble or self._signals))
+        if trouble:
+            print(f"  !! RADIO NOT RESTORED: it was found on {found} ({trouble})", flush=True)
+        elif not kept:
+            cut = self._cut = threading.Event()
+            if self._signals > 1:
+                cut.set()
+            try:
+                borrowed.put_back(self.rig, self.cfg, found, cut=cut)
+            finally:
+                self._cut = None
+                self.interrupted = cut.is_set()
+
+    def off_air(self):
+        """Unkey now, and key nothing more, not even an identification."""
+        self.closing_cwid = False
+        if self.arbiter is not None:
+            try:
+                self.arbiter.close()
+            except LeaseTimeout as exc:
+                print(f"station stop: {exc}", file=sys.stderr)
+
+    def release(self, *, reason="", resume_after=None, stops=None):
+        """Let go of the radio, for good or until the process ``resume_after`` names has ended."""
+        stops = self.stops if stops is None else stops
         if not self._lifecycle.acquire(blocking=False):
             raise RuntimeError("transitioning")
         try:
-            return self._release(reason)
+            if resume_after and stops != self.stops:
+                raise RigError(LENT_STOPPED)
+            resume = self._resume
+            if self.state in ("owning", "owning-receive"):
+                resume = self.receive
+            elif resume is not None:
+                resume = resume[-1]
+            result = self._release(reason)
+            with self._stop_lock:
+                if resume_after and stops != self.stops:
+                    self._resume = None
+                    raise RigError(LENT_STOPPED)
+                if resume_after:
+                    claim.pardon(resume_after["pid"])  # A STOP refuses the loan it met, not the next.
+                self._resume = ((resume_after["pid"], resume_after["started"], resume)
+                                if resume_after and resume is not None else None)
+            return result
         finally:
             self._own_cancel.clear()
             self._lifecycle.release()
@@ -748,9 +909,6 @@ class Station:
         self._owning = False
         close("STOP", self.stop_transmit)
         self.sessions.suspend(persist=False)
-        chat = getattr(self.service, 'chat', None)
-        if chat is not None:
-            close('chat', chat.close)
         self._poll_stop.set()
         from hfmodem.station import hosts
         close("hosts", lambda: hosts.stop_all(self.hosts))
@@ -768,10 +926,14 @@ class Station:
                 errand, time.monotonic() + self.cfg.rig.max_key_s + self.cfg.rig.ptt.settle_s + 5):
             failures.append("ID errand")
         if identify and not failures:
-            close("closing CW ID", self.identify)
+            close("closing CW ID", self._closing_id)
         if self.arbiter is not None:
             close("arbiter", lambda: self.arbiter.close(
                 timeout=self.cfg.rig.max_key_s + self.cfg.rig.ptt.settle_s + 5))
+        if self._receiver is not None and not failures:
+            close("RF gain", self._receiver.close)
+        self._receiver = None
+        close("radio settings", lambda: self._put_back("; ".join(failures)))
         line = self._line or getattr(self.rig, "ptt", None)
         if self.rig is not None:
             close("rig", self.rig.close, thread_report=False)
@@ -780,6 +942,8 @@ class Station:
                 close("line", line.release)
             if self._driver is not None:
                 close("CAT", self._driver.close)
+        if self._rigctld is not None:
+            close("rigctld", self._end_rigctld)
         if failures and self.rig is not None:
             if line is not None and getattr(line, "released_low", None) is not True:
                 worker = threading.Thread(target=lambda: close("line", line.release),
@@ -829,6 +993,43 @@ class Station:
         self._poll_thread = None
         self._state("observing", reason)
 
+    def operator_stop(self):
+        """End any transmission, and any taking of the radio asked for before now.
+
+        Returns the loan this ended, whose borrower may not have claimed the rig yet.
+        """
+        with self._stop_lock:
+            self.stops += 1
+            loan, self._resume = self._resume, None
+        self.stop_transmit()
+        return loan
+
+    def take_back(self):
+        """Resume the ownership lent to a session, once that session has ended.
+
+        The line was proved and the audio measured when this process first took the
+        radio, so taking it back does not key.
+        """
+        self._resume_at = time.monotonic() + RESUME_POLL_S
+        with self._stop_lock:
+            loan, stops = self._resume, self.stops
+        if loan is None:
+            return
+        pid, started, receive = loan
+        try:
+            if (not claim._exited(pid) and claim.process_matches(pid, started)
+                    or claim.current_holder() is not None):
+                return
+            self.own(receive=receive, measure=False, stops=stops)
+        except claim.ClaimError:
+            return  # Another session was quicker, or one is still closing.
+        except Exception as exc:
+            if stops == self.stops:
+                self.sessions.warning(f"the radio was not taken back: {exc}")
+        with self._stop_lock:
+            if self._resume is loan:
+                self._resume = None
+
     def check_claim(self, *, now=None):
         now = time.monotonic() if now is None else now
         if (self.claim is None or self.state == "failed" or self.transitioning
@@ -851,7 +1052,9 @@ class Station:
         done, dial = threading.Event(), None
         try:
             self.audio.breathe()
-            if getattr(self.rig, "asynchronous", False):
+            if (getattr(self.rig, "asynchronous", False)
+                    or self.overheard is not None and self.replay is None
+                    or self._receiver is not None or self._automatic_drive()):
                 dial = threading.Thread(target=self._refresh_idle_dial, args=(done,),
                                         name="station-dial", daemon=True)
                 dial.start()
@@ -872,19 +1075,81 @@ class Station:
             if dial is not None:
                 dial.join()
 
+    def _automatic_drive(self):
+        return (self.arbiter is not None and self.replay is None and self.cfg.automatic_drive
+                and not quiet.on())
+
+    def _refresh_drive(self):
+        from hfmodem.core.volume import output_db
+        arbiter = self.arbiter
+        if arbiter.contact is not None:
+            return
+        db = output_db(self.cfg.audio.output)
+        drive, self._drive_notice = self.cfg.monitored_drive(
+            getattr(self, "_drive_notice", None), volume_db=db)
+        if db is not None and drive != arbiter.drive and self._idle():
+            arbiter.set_idle_drive(drive)
+
     def _refresh_idle_dial(self, done):
         # Its own thread because rigctld can take a CAT deadline to answer, and
         # the lanes it would stall back up into the receivers. The key path never
         # waits on this read: the rig keys through a CAT hold it only tries.
         try:
+            next_volume = time.monotonic() + 3
             while not done.wait(.1):
-                arbiter = self.arbiter
-                if (not self._stop.is_set() and not self._poll_stop.is_set()
-                        and not any(lane.active for lane in self.lanes.values())
-                        and (arbiter is None or arbiter.idle)):
-                    self.rig.refresh_idle_dial()
+                if self._receiver is not None:
+                    self._receiver.poll()
+                    if not self._receiver.safe():
+                        continue
+                if self._idle():
+                    if time.monotonic() >= next_volume and self._automatic_drive():
+                        self._refresh_drive()
+                        next_volume = time.monotonic() + 3
+                        continue
+                    if self.rig is not None:
+                        self.rig.refresh_idle_dial()
+                    if self.overheard is not None:
+                        self._place_overheard()
         except BaseException as exc:
             self._poll_failed(exc)
+
+    def _idle(self):
+        """Nothing keyed, held for a key or a tune, or in contact, and the station is not closing."""
+        arbiter = self.arbiter
+        return (not self._stop.is_set() and not self._poll_stop.is_set()
+                and not any(lane.active for lane in self.lanes.values())
+                and (arbiter is None or arbiter.idle))
+
+    def _place_overheard(self):
+        """Give what was overheard the dial.
+
+        A radio keyed over a line is asked for it soon after a signal, with nothing held
+        that a key could wait for, and at most every `DIAL_EVERY_S`."""
+        rig, now = self.rig, time.monotonic()
+        if rig is None:
+            if self.cfg.rig.cat != 'none':
+                return      # the station has let go of its radio
+            configured = self.cfg.rig.dial_hz
+            known = 1_000_000 <= configured <= 60_000_000
+            if not self._dial_said:
+                self._dial_said = True
+                print(f'PSKReporter: the radio has no CAT, so reports carry the configured dial, {configured / 1e3:g} kHz'
+                      if known else 'PSKReporter: nothing is reported, because the radio has no CAT and '
+                                    '[rig] centre_hz is not set', flush=True)
+            if known:
+                self.overheard.read(time.time(), configured)
+            return
+        if self.overheard.held and not rig.asynchronous and now - self._dial_asked >= self.DIAL_EVERY_S:
+            self._dial_asked = now
+            try:
+                rig.dial_aside()
+            except RigError:
+                return
+            if not self._idle():
+                return
+        if (read := rig.dial_read) is not None:
+            age, hz = read
+            self.overheard.read(time.time() - age, hz)
 
     def _poll_failed(self, exc):
         print(f"station failed: {exc}", file=sys.stderr, flush=True)
@@ -941,6 +1206,9 @@ class Station:
                     continue
                 if self._stop.wait(.02):
                     break
+                if (self._resume is not None and self.state == "observing"
+                        and not self.transitioning and time.monotonic() >= self._resume_at):
+                    self._main_work(self.take_back)
                 if (self.claim is not None and self.state != "failed"
                         and not self.transitioning
                         and time.monotonic() - self._last_inode_check >= 60):
@@ -974,15 +1242,17 @@ class Station:
             return idle
 
     def _identify_if_due(self) -> None:
-        """Discharge the identification interlock.
+        """Send the station's ID when due so live traffic can resume.
 
-        Without this the interlock has no producer: at `id_interval_s` it closes,
-        every live request is refused, and no callsign is ever sent — so the
-        station goes mute without sending its scheduled identification. The
-        interlock is the right shape; it needs something to satisfy it.
+        During a contact the station leaves the gaps between bursts to the peer.
         """
         arb = self.arbiter
-        if self._stop.is_set() or arb is None or arb.identity is None or not arb.identity.due:
+        if self._stop.is_set() or arb is None or arb.identity is None:
+            return
+        if not arb.identity.due:
+            # A release can fall in the gap between two retries.
+            if (channel := getattr(arb, 'id_channel', None)) is not None:
+                channel.last_heard()
             return
         at, hold = None, arb.identity.hold
         try:
@@ -1014,7 +1284,8 @@ class Station:
                 print(f"identification missed its slot: {failure}", file=sys.stderr)
             else:
                 print(f"identification failed: {failure}", file=sys.stderr)
-            self.transmissions.append(dict(label=f'ID {arb.identity.mycall}', outcome='error', reason=str(failure)))
+            self.transmissions.append(dict(label=identification.id_label(arb.identity.mycall),
+                                           outcome='error', reason=str(failure)))
         # The arbiter's errand holds its own thread through the keyed ID, so the
         # lanes go on feeding every receiver, and it takes one ID at a time.
         arb.identify_if_free(emission, at=at, done=done)
@@ -1030,13 +1301,21 @@ class Station:
             self.arbiter.identify(self._ident_emission(dial), at=at)
             self._ident_sent()
 
+    def _closing_id(self):
+        try:
+            self.identify()
+        except (Refused, RigError, BurstInvalidated):
+            # `off_air` takes back the ID it cut short.
+            if self.closing_cwid:
+                raise
+
     def _ident_sent(self):
         self._ident_seq += 1
         # A sent ID means containment read the line back low; a CAT rig's unkey is not read back.
         confirmed = None if getattr(self.rig, "asynchronous", False) else True
         self._ident_events.record('completed', self._ident_seq, outcome='sent',
                                   call=self.arbiter.identity.mycall, unkey_confirmed=confirmed)
-        self.transmissions.append(dict(label=f'ID {self.arbiter.identity.mycall}',
+        self.transmissions.append(dict(label=identification.id_label(self.arbiter.identity.mycall),
                                        outcome='sent' if confirmed else 'unconfirmed'))
         self._report_advisories()   # its PTT ON and OFF ahead of its record
         for line in self._ident_events.lines():
@@ -1056,7 +1335,12 @@ class Station:
 
     def _tick(self) -> None:
         if self._stop.is_set():
-            self._poll_stop.wait(0.05)
+            if self.closing_lane is None or self.replay is None:
+                self._poll_stop.wait(0.05)
+            else:
+                self.audio.pump(32)
+            if self.closing_lane is not None:
+                self.lanes[self.closing_lane].poll()
             return
         held = _Held(time.monotonic())
         self._identify_if_due()
@@ -1068,11 +1352,12 @@ class Station:
         held.mark("diagnostics")
         if self._stop.is_set():
             return
-        if self.replay is not None:
+        if self.replay is not None and not getattr(self.audio, "realtime", False):
             self.audio.pump(32)
             held.mark("replay pump")
         else:
-            self._poll_stop.wait(0.05)
+            if self.replay is None or not self.audio.pump(16, catch_up=True):
+                self._poll_stop.wait(0.05)
             held.mark("wait")
         if self.capture is not None:
             self.capture.drain()
@@ -1102,7 +1387,11 @@ class Station:
         # The arm's explicit stop request may duplicate a terminal interrupt.
         if self.graceful_signals and signum == getattr(signal, 'SIGUSR1', None) and self._signals:
             return
-        self._signal_number = signum
+        # A launcher passes on the second Ctrl-C, which the terminal gave the station as well.
+        now = time.monotonic()
+        if self.graceful_signals and self._signals == 2 and now < self._second_at + COPY_S:
+            return
+        self._signal_number, self._second_at = signum, now
         self._signals += 1
 
     def _handle_signals(self):
@@ -1122,6 +1411,11 @@ class Station:
                                             getattr(signal, 'SIGUSR1', None))):
             self._stop.set()
             self._own_cancel.set()
+            if self.stop_unkeys:
+                threading.Thread(target=self.off_air, name="station-off-air", daemon=True).start()
+            return
+        if (cut := self._cut) is not None and self._fatal_reason is None:
+            cut.set()
             return
         if self.rig is not None:
             arm_deadman()

@@ -107,6 +107,9 @@ class Recorder:
     def status(self, text: str) -> None:
         self.statuses.append(text)
 
+    def rejected(self, remote: str, busy: bool) -> None:
+        self.notices.append(f"REJECTED{'BUSY' if busy else 'BW'} {remote}")
+
 
 class Pair:
     """A wired caller+responder on one relay and one fake clock."""
@@ -184,6 +187,18 @@ def test_the_conack_states_the_leader_this_end_actually_sends():
     assert conack == CONACK[500]
     assert DEFAULT_LEADER_MS % 10 == 0, "the field is tens of ms, not ms"
     assert timing == bytes([DEFAULT_LEADER_MS // 10]) * 3
+
+
+def test_every_frame_of_this_session_is_heard_a_nak_included():
+    pair = Pair()
+    pair.connect()
+    iss = pair.caller
+    iss.queue_data(b"x" * 200)
+    heard, credited = iss.heard, iss.confirmed_total
+    iss.on_receive(S.DATANAK_MIN, b"", iss._session, True)
+    assert iss.heard == heard + 1 and iss.confirmed_total == credited
+    iss.on_receive(S.DATANAK_MIN, b"", iss._session ^ 1, True)
+    assert iss.heard == heard + 1
 
 
 def test_expected_session_tracks_the_session_lifecycle():
@@ -273,6 +288,38 @@ def test_graceful_disconnect_disc_end():
     from hfmodem.besra.arq import session as S
     assert any(ft == S.DISC for _, ft in pair.relay.log)
     assert any(ft == S.END for _, ft in pair.relay.log)
+
+
+def test_cancelled_data_gives_its_ack_turn_to_disc_and_never_gets_credit():
+    from hfmodem.besra.arq import session as S
+    pair = Pair()
+    pair.connect()
+    caller = pair.caller
+    caller.queue_data(bytes(1024))
+    pair.relay.log.clear()
+    caller.disconnect(discard=True)
+    assert not pair.relay.log and not caller.queued and pair.obs_a.buffers[-1] == 0
+    assert caller.discarded_total == 1024 and not caller.confirmed_total
+    pair.pump()
+    assert pair.relay.log[-1] == ('W9SSJ', S.DISC)
+    assert not caller.confirmed_total and not caller.close_acknowledged
+    pair.tick(2.)
+    pair.pump()
+    assert caller.close_acknowledged and not caller.connected
+    assert caller.discarded_total == 1024 and not caller.confirmed_total
+    pair.connect()
+    assert caller.connected and not caller.close_acknowledged
+
+
+def test_a_caller_with_nothing_to_send_is_reported_to_the_station_it_called():
+    pair = Pair()
+    idle = []
+    pair.responder.peer_idle = lambda: idle.append(pair.responder.state)
+    pair.connect()
+    for _ in range(4):
+        pair.tick(3.0)
+        pair.pump()
+    assert idle and set(idle) == {P.ArdopState.IRS}
 
 
 def test_idle_timeout_auto_disconnects():
@@ -1359,3 +1406,12 @@ def test_a_stint_opens_on_the_parity_after_the_last_frame_acked():
 
     assert bytes(peer.delivered) == proposal + message, \
         f"the gateway's copy opens {bytes(peer.delivered[len(proposal):][:8])!r}"
+
+
+def test_only_the_expected_caller_gets_a_conack():
+    p = Pair()
+    p.responder.accept_caller = lambda caller, target: caller == 'N0TEST'
+    p.caller.connect('K7ABC')
+    p.pump()
+    assert p.responder.idle and not any(call == 'K7ABC' for call, _ in p.relay.log)
+    assert p.obs_b.notices == ['PENDING', 'CANCELPENDING']

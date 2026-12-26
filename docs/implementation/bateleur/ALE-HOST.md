@@ -23,7 +23,7 @@ readings and the recording evidence needed.
 |---|---|
 | `VERSION` | `OK bateleur-ale 1` |
 | `CALL <address> [message]` | Link with a station: each channel in turn, best measured first, or within the link if there is one. An optional message goes with the call as an AMD. |
-| `CALL <a>,<b>,... [message]` | A star group call (A.5.5.4.3): each station answers in the slot its place in the list gives it, and the link is made with those heard. At most 12 address words, 5 different first words. |
+| `CALL <a>,<b>,... [message]` | A star group call (A.5.5.4.3): the stations answer in turn from the last named to the first, and the link is made with those heard. At most 12 address words, 5 different first words. |
 | `CALL <wildcard> [message]` | A wildcard call (A.5.5.4.6), `?` for any one character (`?O?` reaches JOE and BOB). Answered in random slots, as an AnyCall is. |
 | `NET <net> <member>,<member>... [message]` | A star net call (A.5.5.4.2): one net address, the members listed in their slot order, which the caller needs to time the slots. |
 | `ANYCALL [X\|XY]` | An AnyCall (A.5.5.4.5): every station hearing it answers in a random one of 16 slots, which takes about 45 s. `X` or `XY`: only addresses ending so. |
@@ -38,7 +38,7 @@ readings and the recording evidence needed.
 | `TIME <address>` | Ask a station the time (linking protection, B.5.5): protected if this station's time is good to the minute (under the coarse seed if not to the protection interval), in the clear with an authenticator if not. |
 | `TIMECAST [address]` | Broadcast this station's time, protected, TWAS (B.5.5.5); to all (`@?@`) by default. |
 | `QUERY <address> LQA\|VERSION\|CAPABILITIES ...` | Call the station asking for those reports in its response (A.5.4.2, A.5.6.6). A call also links. |
-| `SOUND` | Sound on the present channel, if available and the channel is clear. |
+| `SOUND` | Sound on the present channel, if available and the channel is clear, and stay for a call (TIS). With `sound_invites = false`, TWAS and no wait. |
 | `HANGUP` | End every link, sending TWAS to each station. |
 | `SCAN ON\|OFF` | Scan the channel list while available, or stay put. With scanning off, new calls and scheduled sounds use the held channel only. |
 | `CHANNEL <index or name>` | Stop scanning and tune to one channel while available; a linked or busy controller refuses (hang up a link or wait for the current call to finish). A failed retune returns `ERR`. |

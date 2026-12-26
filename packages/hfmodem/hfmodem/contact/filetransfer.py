@@ -16,6 +16,8 @@ import unicodedata
 
 MAX_CAPTURE_BYTES = 65536
 MAX_CAPTURE_SECONDS = 120.0
+#: How long a delivered request waits for its answer to begin.
+ANSWER_SECONDS = 120
 
 
 @dataclass(frozen=True)
@@ -59,7 +61,7 @@ class CaptureResult:
 class CaptureStopped(RuntimeError):
     def __init__(self, result: CaptureResult):
         self.result = result
-        super().__init__(f'File evidence capture stopped: {result.reason}')
+        super().__init__(f'receiving the file stopped: {result.reason}')
 
 
 class RawTransferCapture:
@@ -80,6 +82,7 @@ class RawTransferCapture:
         if not 0 < time_limit <= self.max_seconds:
             raise ValueError(f'Capture deadline must be within 0..{self.max_seconds:g} seconds')
         self.clock, self.started = clock, clock()
+        self.time_limit = time_limit
         self.deadline = self.started + time_limit
         self.byte_limit = byte_limit
         self.offsets = {'rx': 0, 'tx': 0}
@@ -105,6 +108,10 @@ class RawTransferCapture:
     def _write_event(self, value):
         self._events.write(json.dumps(value, ensure_ascii=True) + '\n')
         self._events.flush()
+
+    def moved(self, at):
+        """Run the deadline from `at`, when the link last carried a byte of this transfer."""
+        self.deadline = max(self.deadline, at + self.time_limit)
 
     def check_deadline(self):
         if self.result is not None:

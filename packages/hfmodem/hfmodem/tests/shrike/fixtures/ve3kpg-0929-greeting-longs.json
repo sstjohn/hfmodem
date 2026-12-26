@@ -1,0 +1,15 @@
+{
+  "source": "evidence/pactor4-ve3kpg-0929/audio/receiver.flac",
+  "source_sha256": "e8eede4ab40838e1519ecafe9dadd48009a5177053d84f0ca36030d543dfa5f7",
+  "source_rate": 48000,
+  "crop_s": [
+    51.5,
+    74.5
+  ],
+  "output_rate": 8000,
+  "resample": [
+    1,
+    6
+  ],
+  "sha256": "04b98809ae2fdc10880c45076f69e12b071bae55788cb54f5f020c701332f870"
+}

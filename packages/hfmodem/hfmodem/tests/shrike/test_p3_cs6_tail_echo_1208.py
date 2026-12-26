@@ -92,8 +92,9 @@ def test_echoed_tail_moves_on_and_the_gateway_ff_closes_the_mail(recorded):
     assert session.remote_ff and session.our_fq and session.done
     assert a.role == arq.IRS and not a.terminal_pending
     assert bytes(a._outbuf) == b'FQ\r'
-    assert a.payload_ledger.unconfirmed == host_bytes + b'FQ\r'
-    assert a.tx_acked_bytes == host.sent_total == 0
+    assert a.transfer_unconfirmed is None
+    assert a.payload_ledger.unconfirmed == b'FQ\r'
+    assert host.sent_total == len(host_bytes)
 
 
 def test_a_copy_not_answered_by_cs6_breaks_the_run(recorded):

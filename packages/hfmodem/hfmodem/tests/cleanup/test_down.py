@@ -565,6 +565,29 @@ def test_inventory_cut_by_the_settle_deadline_gets_the_final_bound(monkeypatch, 
         assert str(caught.value) == 'holder discovery deadline expired'
 
 
+@pytest.mark.parametrize('holds', [False, True])
+def test_a_silent_station_blocks_cleanup_only_while_it_holds_the_claim(reader_inventory, monkeypatch, holds):
+    backend, _ = reader_inventory
+    console = NS(pid=123, started='win:1', identity=(123, 'win:1'), image='python.exe',
+                 wait=lambda timeout=0: False)
+    backend.entries[123] = console
+    backend.settings.path = None
+    def silent(*args, **kwargs):
+        raise TimeoutError
+    backend.client = NS(Client=lambda *args, **kwargs: NS(state=silent), ClientError=RuntimeError)
+    monkeypatch.setattr(down, 'listeners', lambda port: {123})
+    monkeypatch.setattr(backend, 'station', lambda deadline: down.Windows.station(backend, deadline))
+    monkeypatch.setattr(winproc, 'using', lambda path:
+        [(123, 'python.exe')] if holds and path == claim.claim_path() else [])
+    monkeypatch.setattr(winproc, 'device_holders', lambda entries, devices, **kwargs:
+        winproc.DeviceHolders({entry.pid: winproc.DeviceWalk(complete=True) for entry in entries}, 'complete'))
+    if holds:
+        with pytest.raises(down.Refusal, match='station not released, held by pid 123'):
+            backend.inventory(down.time.monotonic() + 45)
+    else:
+        assert not backend.inventory(down.time.monotonic() + 45).targets
+
+
 @pytest.mark.parametrize('station_exits', [False, True])
 def test_station_protection_survives_listener_loss(reader_inventory, monkeypatch, station_exits):
     backend, _ = reader_inventory

@@ -81,5 +81,5 @@ what the whole recording gives. On the station, a message sent from the host
 port keys through the arbiter and decodes back, and a replayed transmission
 reaches the host port.
 
-This mode is uncoded. The regression tests include one 75 bit/s message at
-0 dB; that single simulation does not establish an acquisition rate.
+This mode is uncoded. The regression tests include one 75 bit/s message at 0
+dB.

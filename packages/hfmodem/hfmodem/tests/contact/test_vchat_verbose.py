@@ -31,10 +31,10 @@ def test_queued_text_is_not_sent_or_acknowledged_and_buffer_clear_does_not_claim
     desk.hear('CONNECTED W9SSJ KE8PLM 500')
     desk.session.command('/verbose on')
     desk.session.command('hello')
-    assert desk.said[-1] == 'TX queued (not yet acknowledged): hello ↵ '
+    assert desk.said[-1] == 'queued: hello ↵ '
     desk.host.client._line('BUFFER 10')
     desk.host.client._line('BUFFER 0')
-    assert desk.said[-2:] == ['TX buffer: 10 bytes pending', 'TX buffer empty']
+    assert desk.said[-2:] == ['10 bytes waiting', 'nothing waiting to send']
     assert not any('delivered' in line for line in desk.said)
 
 
@@ -42,7 +42,7 @@ def test_carrier_does_not_claim_a_decoded_frame_but_actual_rx_protocol_is_named(
     desk = Desk()
     desk.session.command('/verbose on')
     desk.host.client._line('BUSY ON')
-    assert desk.said[-1] == 'RX: channel busy; no frame identified by BUSY alone'
+    assert desk.said[-1] == 'channel busy'
     desk.session.diagnostic('rx_protocol', text='turn grant from KE8PLM')
     assert desk.said[-1] == 'RX: turn grant from KE8PLM'
     desk.hear('CONNECTED W9SSJ KE8PLM 500')
@@ -79,7 +79,7 @@ def test_runtime_queue_never_writes_terminal_from_worker_and_is_bounded(tools):
     assert desk.said == before and events.events.qsize() == 256
     assert events.dropped == 44
     events.drain(desk.session)
-    assert '44 runtime observations omitted' in desk.said[len(before)]
+    assert '44 verbose lines skipped' in desk.said[len(before)]
     assert len(desk.said) == len(before) + 257
     assert events.events.empty() and events.dropped == 0
 
@@ -213,11 +213,11 @@ def test_runtime_ack_credit_is_distinct_from_discard_and_reported_once():
     ledger.queue(b'unsent', b'unsent')
     runtime.modem._replace_station(reason='operator closed')
     runtime._report_payload_credit()
-    assert desk.said[start:] == ['TX acknowledged by peer modem: 10 original bytes',
-                                 'TX discarded without acknowledgement: 6 original bytes']
+    assert desk.said[start:] == ['10 bytes acknowledged',
+                                 '6 bytes dropped, not acknowledged']
     # A new attachment starts its own totals; it cannot lose its first ACK.
     runtime.modem = VaraHostModem(transport, bandwidth='500')
     runtime.modem.station.payload_ledger.queue(b'new', b'new')
     runtime.modem.station.payload_ledger.settle(3)
     runtime._report_payload_credit()
-    assert desk.said[-1] == 'TX acknowledged by peer modem: 3 original bytes'
+    assert desk.said[-1] == '3 bytes acknowledged'

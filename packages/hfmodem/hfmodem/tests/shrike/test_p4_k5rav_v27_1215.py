@@ -14,7 +14,7 @@ from hfmodem.shrike import onair, p4oracle
 from hfmodem.shrike.p4observation import Kind, Registered, RegisteredObservation
 from hfmodem.shrike.p4receiver import Clock, Emission, Expect, Role
 from hfmodem.shrike.p4turn import P4Turn, Proposal, State
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike.test_p4_arm_replay_1112 import declared, tape
 from hfmodem.tests.shrike.test_p4_body_t27_1215 import decode
 from hfmodem.tests.shrike.test_p4_late_answer_1215 import n, read_word
@@ -22,14 +22,11 @@ from hfmodem.tests.shrike.test_p4_link_0927 import Stream, Tx
 from hfmodem.tests.shrike.test_p4turn import FS, machine
 
 RECORD = 'onair-20261216T222723946066Z-8d19100e-aad7-4ab8-a20f-0b4983e08a31'
-COPIED = FLIGHT_RECORDS / 'flights-1216i'
 
 
 @cache
 def recording():
     capture = OPERATOR_DATA / 'captures' / RECORD
-    if not capture.exists():
-        capture = COPIED / RECORD
     probe = json.loads(require_input(capture / 'p4-probe.json').read_text())
     return probe, tape(capture), tape(capture, 'submitted-tx.json')
 
@@ -119,9 +116,12 @@ def test_row46_k5rav_bootstrap_words_do_not_require_a_previously_decoded_packet(
     assert not turn._bytes_waiting() and queue.tx_acked_bytes == 0
     assert (turn.data_kind, turn.long_level) == (Kind.LONG, 3)
     keys = [turn.keyed()]
-    # Rows 2/18/46, k0003 1488.061: unchanged V27 takes no v13, and after
-    # three copies the empty turn offers a normal short.
-    for row, obs in words[3:9]:
+    # Extend the recorded V27 run through the idle retry limit and four offers.
+    replies = [obs for _, obs in words[3:]]
+    last = replies[-1]
+    replies.extend(replace(last, stream_sample=last.stream_sample+i*n(1.25))
+                   for i in range(1, 34-len(replies)))
+    for obs in replies:
         turn.observe(RegisteredObservation(obs, Registered.NEW,
                      responds_to=turn.last.stream_sample), now=obs.stream_sample+n(.245))
         at = turn.last.stream_sample+n(1.25)
@@ -129,11 +129,10 @@ def test_row46_k5rav_bootstrap_words_do_not_require_a_previously_decoded_packet(
             turn.silence(at-turn.lead, answer_due=at)
             turn.decide(at-turn.lead)
         keys.append(turn.keyed())
-    assert [(p.stream_sample, p.kind, p.value, p.header) for p in keys] == [
-        (due+i*n(1.25), kind, value, header)
-        for i, (kind, value, header) in enumerate((
-            (Kind.SHORT, 13, 'A'), (Kind.SHORT, 13, 'B'), (Kind.SHORT, 13, 'A'),
-            (Kind.NORMAL, None, 'A')) + ((Kind.NORMAL, None, 'B'),)*3)]
+    assert [p.stream_sample for p in keys] == [due+i*n(1.25) for i in range(34)]
+    assert [(p.kind, p.value, p.header) for p in keys] == (
+        [(Kind.SHORT, 13, 'A')] + [(Kind.SHORT, 13, 'B')]*29 +
+        [(Kind.NORMAL, None, 'A')] + [(Kind.NORMAL, None, 'B')]*3)
     assert keys[-1].status == 0x41
     assert all(p.payload == b'' for p in keys)
     assert queue.tx_acked_bytes == 0 and turn.close_context is None

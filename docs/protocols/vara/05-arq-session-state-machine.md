@@ -425,6 +425,31 @@ the sender's own next transmission.
 | Not a close                   | The 0.75 s **turn release** (§5.6.1) ends nothing: recorded sessions run on for further overs after it |
 | Abort / forced disconnect     | `ABORT` is defined at the host interface as an immediate dirty close; its on-air sequence is not covered here |
 
+**Where a caller closes.** A caller whose host writes `DISCONNECT` closes in its own
+turn. Two-station recordings with `CHAT OFF`, 2026-07-15 to 2026-10-20, show the same
+rules at BW500, BW2300 and BW2750:
+
+| The turn when the host hangs up | What the caller keys |
+|---|---|
+| Its own, its last over just acknowledged | The 32-symbol close, 0.08–0.10 s behind the ack, and no release |
+| Just handed over | Nothing until the called station's 11-symbol answer has ended, then the close 0.08 s behind it. After the 17-symbol release that close is a 16-symbol form: `preamble (62,)`, `N=15`, `SEED_OFF 61`, `PREADV 61`. After a 32-symbol handover it is the 32-symbol one |
+| Held idle by the called station | The 32-symbol turn request (850/1) at once, and the 32-symbol close 0.08 s behind the 11-symbol grant |
+| In use by the called station | Nothing until that station hands the turn over, then the 32-symbol close 0.08–0.12 s behind it |
+
+With `CHAT ON` the request is the 11-symbol control burst, frame 0. A close keyed across
+the called station's answer is not heard, and that station then ends the link on its own
+timeout. Kestrel follows the table. A pending close allows up to 12 s for a two-frame
+over at the lowest BW500 level. The wait starts when the grant for queued traffic
+ends and starts again with each over. With `CHAT OFF` the caller leaves up to 2 s
+after its final answer for the called station to hand over the turn. It can close
+as soon as it reads that handover.
+
+When no answer to the caller's own release comes within 2.0 s it asks
+for the turn as in the third row at BW500. At BW2300 and BW2750 it keys the 32-symbol
+close after 6 s and asks nothing: the silence can be an over it did not read, and the
+sending station would take the request as that over's receipt. No recording shows a called
+station's host closing with `CHAT OFF` at BW2300 or BW2750.
+
 **The B2F quit.** When a station's host sends `FQ\r` as an over of its own, the
 station that sent it closes the link. On the 2026-08-26 handover sessions the
 answering station keyed the 3-byte over, the caller answered it with its
@@ -470,6 +495,11 @@ confirm, which is why the answering station speaks first.
 
 The responder keys a 17-symbol release of its own, opening on the same `(62, 67)`
 preamble (`SESSION_TURN_RELEASE_RESPONDER`, 289/391).
+
+With `CHAT OFF`, a Kestrel responder that sent the final answer and has data
+queued asks for the turn on the next idle poll if it still awaits the caller's
+release. The 32-symbol request prompts the caller to repeat its release. The
+responder waits for a grant before sending DATA.
 
 ## 5.7 Provisional facts and unfixed values
 

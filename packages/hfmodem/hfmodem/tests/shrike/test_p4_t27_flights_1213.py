@@ -36,7 +36,7 @@ def heard(m, obs, partial):
     target = m.last
     before = m.outbox.arq.tx_acked_bytes
     if partial:
-        head = replace(obs, provisional=True)
+        head = replace(obs, provisional=True, placed=True, symbols_read=20)
         m.observe(RegisteredObservation(head, Registered.NEW, responds_to=target.stream_sample),
                   now=obs.stream_sample + round(.215 * FS))
         if m._next is None:
@@ -49,6 +49,8 @@ def heard(m, obs, partial):
     else:
         m.observe(RegisteredObservation(obs, Registered.NEW, responds_to=target.stream_sample),
                   now=obs.stream_sample + round(.250 * FS))
+        if m._next is None:
+            m.silence(m._own_slot() - m.lead)
         following = m.keyed()
     return following
 

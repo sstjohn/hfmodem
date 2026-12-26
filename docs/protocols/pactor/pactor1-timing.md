@@ -50,15 +50,13 @@ callee revisits the measured call-frame end instead of waiting for the next
 10 ms of silence beyond a quantized onset. The on-air connect search adds a
 terminal anchored read only when the capture reaches the physical upper bound.
 
-For symmetric paths the one-way bound is
-`(170 ms - caller PTT settle - responder CS delay) / 2`.
-Thus 40 ms settle and 55 ms recovery give a 65 ms CS delay and **32.5 ms each
-way**, 20/20 ms switching gives **60 ms**, and zero switching with the retained
-10 ms allowance gives **80 ms**. The ideal 85 ms figure spends nothing at all on
-switching or processing. A 50 ms path with 40 ms settle at both ends cannot fit
-the normal cycle even with instantaneous processing; increasing the caller's
-cycle would violate its peer's clock. These are sample-clock bounds, not proof
-of a real device's processing latency.
+For symmetric paths the one-way bound is `(170 ms - caller PTT settle - responder
+CS delay) / 2`. Thus 40 ms settle and 55 ms recovery give a 65 ms CS delay and
+**32.5 ms each way**, 20/20 ms switching gives **60 ms**, and zero switching with
+the retained 10 ms allowance gives **80 ms**. The ideal 85 ms figure spends nothing
+at all on switching or processing. A 50 ms path with 40 ms settle at both ends
+cannot fit the normal cycle even with instantaneous processing; increasing the
+caller's cycle would violate its peer's clock. These are sample-clock bounds.
 
 The staged regression sweeps both caller assignments in 60-sample (1.25 ms)
 steps through each bound, including its exact endpoint. Each contact requires

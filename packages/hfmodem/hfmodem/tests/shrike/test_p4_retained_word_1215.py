@@ -30,11 +30,13 @@ def test_rows33_38_unserved_rung_keeps_its_physically_keyable_answer():
     # driver's old sender raster plans beyond it; admission owns keyability.
     assert now > answer.stream_sample and owed
     assert selected is answer
-    assert (answer.stream_sample, answer.word, answer.peer_control) == (932882, 'X27', 13)
+    # The slot follows the measured onset of the peer's short, to a few samples.
+    assert (answer.word, answer.peer_control) == ('X27', 13)
+    assert answer.stream_sample == pytest.approx(932882, abs=5)
     keyed = [e for e in probe.link_events if e['event'] == 'Keyed']
     first, = [e for e in keyed if e['at'] == answer.stream_sample]
-    assert (first['kind'], first['word'], first['accepted_target']) == (
-        Kind.WORD, 'X27', 888482)
+    assert (first['kind'], first['word']) == (Kind.WORD, 'X27')
+    assert first['accepted_target'] == pytest.approx(888482, abs=5)
     admission, = [e for e in probe.link_events
                   if e['event'] == 'KeyAdmission' and e['at'] == first['at']]
     assert admission['now_sample'] <= admission['admission_at']

@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from hfmodem.core import rx_native
 from hfmodem.shrike import rx_native_rolling as rolling
-from hfmodem.shrike import p1rx, p2rx, pactor1, pactor2, rxfront
+from hfmodem.shrike import p1rx, p2rx, pactor1, pactor2, rxfront, spec
 from hfmodem.tests import evidence
 from hfmodem.tests.native import receive_dsp
 
@@ -227,6 +227,23 @@ def test_component_events_and_requests(name, monkeypatch):
         assert not any(e.t == 2. and e.kind == 'fsk' for e in actual)
         assert not any(r['kind'] == 'connect' and r['segment'] == (96000, 99040)
                        for r in record['requests'])
+
+
+@pytest.mark.parametrize('baud', [100, 200])
+def test_qrt_preserves_fill(baud):
+    field = b'\x1eB\x1eY\x1eE'.ljust(pactor1.DATA_FIELD[baud], b'\x1e')
+    a = np.concatenate([pactor1.connect_signal('W9SSJ', lead_s=.2, tail_s=.15),
+                        pactor1.packet_signal(field, baud, qrt=True), np.zeros(13920)])
+    audio = (a + np.random.default_rng(18100).normal(0, .0008, len(a))).astype(np.float32)
+    record = component_read(audio)
+    expected = list(rxfront.decode_events(audio, **FLAGS))
+    native, = [r for r in record['observations'] if r['kind'] == 'packet']
+    reference, = [e for e in expected if e.kind == 'packet']
+    assert native['baud'] == baud
+    assert native['status'] == reference.packet[1] == (spec.STATUS_QRT | 1)
+    assert native['payload'] == native['field'] == field
+    assert reference.packet[2] == reference.field == field
+    assert_events(audio, record, expected)
 
 
 def test_fsk_frequency_boundary_profile():

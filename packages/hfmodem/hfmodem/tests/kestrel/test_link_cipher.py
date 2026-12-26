@@ -347,8 +347,8 @@ def test_a_failing_encrypt_drops_the_link_without_keying(monkeypatch, cipher):
         'link with KR7V: the payload cipher failed (')
 
 
-@pytest.mark.parametrize('cipher', [Raising, Short])
-def test_a_failing_decrypt_drops_the_link_and_keys_nothing(monkeypatch, cipher):
+@pytest.mark.parametrize('cipher,error', [(Raising, 'RuntimeError'), (Short, 'ValueError')])
+def test_a_failing_decrypt_drops_the_link_and_keys_nothing(monkeypatch, cipher, error):
     hs, io, calls = linked(2, 'OFF')
     hs.state = A.VaraState.CONNECTED
     hs._cipher = cipher(calls)
@@ -359,7 +359,7 @@ def test_a_failing_decrypt_drops_the_link_and_keys_nothing(monkeypatch, cipher):
     commit_bodies(hs, [phy.vara_body(b'hello', hs.caller)])
     assert not keyed and hs.turn == A._TURN_PEER
     assert not io.data_received and hs.state == A.VaraState.DISCONNECTED
-    assert len(io.warned) == 1 and 'the payload cipher failed' in io.warned[0]
+    assert io.warned == [f'link with KR7V: the payload cipher failed ({error}); dropping the link']
 
 
 def test_receive_decrypts_at_the_windows_own_level():
@@ -489,26 +489,26 @@ def test_monitor_warning_reaches_the_console_unfollowed():
 
 
 def test_a_provider_that_raises_on_open_is_a_refusal(monkeypatch, provider):
-    provider.serves = RuntimeError('no password file')
+    provider.serves = RuntimeError('SECRET')
     hs, io, acks = answerer(monkeypatch, 'all')
     assert not hs._take_link_setup(announcing(2))
     assert not acks and hs.state == A.VaraState.DISCONNECTED
     assert io.warned == ["link request from KR7V: this version of hfmodem does not support "
                          "encrypted transmission (the payload cipher failed to open: "
-                         "RuntimeError('no password file'))"]
+                         "RuntimeError)"]
 
 
 @pytest.mark.parametrize('where', ['offered_mode', 'open'])
 def test_a_provider_that_raises_places_no_call(monkeypatch, provider, where):
     if where == 'offered_mode':
-        provider.offered = RuntimeError('bad mode setting')
+        provider.offered = KeyError('SECRET')
     else:
-        provider.offered, provider.serves = 1, RuntimeError('bad password')
+        provider.offered, provider.serves = 1, KeyError('SECRET')
     hs, io = caller(monkeypatch)
     assert not hs.originate('WI9YZA')
     assert hs.state == A.VaraState.DISCONNECTED
     assert len(io.warned) == 1 and io.warned[0].startswith('call to WI9YZA: ')
-    assert 'bad' in io.warned[0]
+    assert 'KeyError' in io.warned[0] and 'SECRET' not in io.warned[0]
 
 
 def test_an_mfsk_only_call_never_asks_for_a_mode(monkeypatch, provider):
@@ -532,17 +532,36 @@ def test_mode_3_is_never_answered(monkeypatch, provider, installed, answer):
     assert io.warned == ['declined link request from KR7V: unsupported encryption mode 3']
 
 
-def test_a_provider_that_fails_to_load_counts_as_none(monkeypatch, fresh_lookup, caplog):
+def test_a_provider_that_fails_to_load_places_no_call_in_the_clear(monkeypatch, fresh_lookup, caplog):
     def broken():
-        raise ImportError('missing dependency')
-    monkeypatch.setattr(CIPHER, 'entry_points', lambda group: [types.SimpleNamespace(load=broken)])
-    plain, io = caller(monkeypatch)
-    assert plain.originate('WI9YZA') and not io.warned
+        raise ImportError('password=hunter2')
+    monkeypatch.setattr(CIPHER, 'entry_points',
+                        lambda group: [types.SimpleNamespace(name='xor', load=broken)])
+    why = "the payload cipher 'xor' could not be loaded (ImportError)"
+    hs, io = caller(monkeypatch)
+    assert not hs.originate('WI9YZA') and hs.state == A.VaraState.DISCONNECTED
+    assert io.warned == [f'call to WI9YZA: {why}']
     hs, io, acks = answerer(monkeypatch, 'all')
     assert not hs._take_link_setup(announcing(1))
-    assert io.warned == [f'link request from KR7V: {UNSUPPORTED.format(kind="obfuscated")}']
-    assert [r.message for r in caplog.records if 'cipher' in r.message] == [
-        "VARA payload cipher provider failed to load: ImportError('missing dependency')"]
+    assert io.warned == [f'link request from KR7V: {why}']
+    assert [r.message for r in caplog.records if 'cipher' in r.message] == [f'VARA: {why}']
+    assert 'hunter2' not in caplog.text
+
+
+def test_a_provider_that_fails_to_load_is_said_at_startup_and_on_each_answered_call(
+        monkeypatch, fresh_lookup, caplog):
+    def broken():
+        raise KeyError('SECRET')
+    monkeypatch.setattr(CIPHER, 'entry_points',
+                        lambda group: [types.SimpleNamespace(name='xor', load=broken)])
+    why = "the payload cipher 'xor' could not be loaded (KeyError)"
+    VaraHostModem(LogIO()).start(Observer())
+    assert [r.message for r in caplog.records] == [f'VARA: {why}']
+    for answer in ('none', 'all'):
+        hs, io, acks = answerer(monkeypatch, answer)
+        hs._take_link_setup(KR7V_SETUP)
+        assert acks and io.warned == [f'link with KR7V is not encrypted: {why}']
+    assert len(caplog.records) == 1
 
 
 def test_a_refused_call_keeps_the_hosts_pending_data(monkeypatch, provider):

@@ -30,11 +30,11 @@ Python module in all three distributions, including relative and function-local
 imports. Within hfmodem, dependencies point down these layers:
 
 1. `core`, `ax25`
-2. Modem families: `bateleur`, `besra`, `brubru`, `kestrel`, `lanner`, `macagua`,
-   `melierax`, `merlin`, `sabir`, `shrike`. Families do not import each other.
+2. Modem families: `bateleur`, `besra`, `brubru`, `goshawk`, `harrier`, `kestrel`, `kite`, `lanner`,
+   `macagua`, `melierax`, `merlin`, `osprey`, `peregrine`, `sabir`, `shrike`. Families do not import each other.
 3. Family `host/` packages and `station_io`/`station_runtime` adapters, `station`,
    `monitor`
-4. `contact`, `winlink`
+4. `contact`, `radiopost`, `winlink`
 5. `bbs`, `operator`, the CLI and package entry points
 
 Nested packages inherit their family's layer unless named above. Every new
@@ -83,10 +83,9 @@ retain their own host interfaces and share the service's radio ownership and
 transmit scheduling. See [station service ownership](docs/README-station.md).
 
 A transmitting radio mutes its own receiver, so overlap can invalidate receive
-evidence. The claim coordinates cooperating processes; it cannot exclude a
-program that opens the devices without taking it. Software ownership and teardown
-checks do not establish physical PTT behavior or an on-air interoperability result.
-Those require their own attended measurements and recorded sessions.
+evidence. The claim coordinates cooperating processes; it cannot exclude a program
+that opens the devices without taking it. Physical PTT behavior and on-air
+interoperability have their own attended measurements and recorded sessions.
 
 Threads, not asyncio: a PortAudio callback cannot `await`, the protocol state machines
 are synchronous, and every timing budget here is measured against `time.monotonic()`
@@ -110,8 +109,8 @@ keeps the measurement definition attached to the value.
 Ratcheted in `tests/gates/test_singleton_facts.py`, keyed on the *named setting*
 rather than the literal, because both numbers are overloaded:
 
-- **the codec input gain**, `core/levels.py`. It was simultaneously 0.51, 0.118,
-  0.50 and 0.18 elsewhere. `0.04` is also the FT-891's PTT settle time.
+- **the codec input gain**, `core/levels.py`. `0.04` is also the FT-891's PTT
+  settle time.
 - **the dial offset**, `core/band.py`. `1500` is also five modulators' audio
   passband centre — a different fact that shares a number, and collapsing them
   would couple a waveform change to the dial convention.
@@ -126,9 +125,6 @@ and the normative protocol descriptions.
 
 Never a silent deselect. Every gate produces a visible skip naming the variable
 that turns it on: `HFMODEM_CORPUS`, `ARDOPCF`, `HFMODEM_AUDIO`/`HFMODEM_RIG`. A
-suite that quietly omits a test looks identical to one where it passed, and this
-project has been bitten by that twice — a conformance selftest returning 0 with an
-entire modem's stages skipped, and a lint gate that passed for weeks by shelling
-out to a tool that was not installed.
+suite that quietly omits a test looks identical to one where it passed.
 
 [Passive P1/RUP acquisition, parsing and runner delivery](docs/pactor-unproto.md).

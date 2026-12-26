@@ -428,3 +428,251 @@ def test_every_capture_path_says_what_host_it_ran_on():
     assert not silent, (
         "every capture path prints core.rates.host_report beside its own "
         "teardown:\n  " + "\n  ".join(silent))
+
+
+def _alsa_card():
+    from hfmodem.core.audio import StationAudio
+    card = StationAudio(input_device='fake', output_device=None, blocksize=128)
+    card.host_api = 'ALSA'
+    card._callback_stamp_shift = lambda current, entered: 0.
+    return card
+
+
+def _deliver(card, block, offset, *, flags=0, delay=0):
+    at = card.samples
+    adc = 100. + (at + offset) / CARD_RATE_HZ
+    now = 101. + (at + delay) / CARD_RATE_HZ
+    card._block(at, flags, (adc, now, 0.), now, block, None)
+
+
+def _jitter(i):
+    # A short USB excursion every six blocks, with occasional larger returns.
+    return (64 + i // 6 % 87 if i % 6 == 2 else 48 if i % 6 == 5 else 0)
+
+
+def test_alsa_ten_minutes_of_returning_steps():
+    card = _alsa_card()
+    block = np.zeros(128, np.float32)
+    for i in range(600 * CARD_RATE_HZ // len(block)):
+        _deliver(card, block, _jitter(i))
+    assert card.lost == card.air_lost == 0
+    assert card.lost_at == card.air_at == []
+    assert not card.overflows and not card.notices and not card.pending_loss
+
+
+@pytest.mark.parametrize('size', [64, 100, 921, 5000])
+def test_alsa_one_persistent_step_inside_jitter(size):
+    from hfmodem.core.audio import StreamLane
+    card = _alsa_card()
+    lane = card.subscribe(StreamLane(CARD_RATE_HZ))
+    block = np.zeros(128, np.float32)
+    edge = 373
+    for i in range(1100):
+        _deliver(card, block, _jitter(i) + (size if i >= edge else 0),
+                 delay=13 if i >= edge else 0)
+        if i == edge:
+            assert card.pending_loss == size
+        if i < edge + 187:
+            assert card.lost == 0 and not lane.faults
+        else:
+            assert card.lost == card.air_lost == size
+    assert card.air_at == [(edge * 128, size)]
+    (at, step, silence), = card.lost_at
+    assert (at, step) == card.air_at[0]
+    assert silence == pytest.approx(141 / CARD_RATE_HZ)
+    assert [(f.index, f.cause) for f in lane.faults] == [(at, 'timestamp loss')]
+    assert lane.resyncs == 0
+    assert card._longest_fit[-1][1] < at <= card._fit[0][1]
+
+
+def test_alsa_two_steps_fifty_ms_apart():
+    card = _alsa_card()
+    block = np.zeros(128, np.float32)
+    _deliver(card, block, 0)
+    _deliver(card, block, 100)
+    for _ in range(17):
+        _deliver(card, block, 100)
+    _deliver(card, block[:96], 100)
+    assert card.samples == 128 + 2400
+    _deliver(card, block, 1021)
+    assert card.pending_loss == 1021
+    for _ in range(200):
+        _deliver(card, block, 1021)
+        if card.lost == 100:
+            assert card.pending_loss == 921
+    assert card.air_at == [(128, 100), (2528, 921)]
+    assert card.lost == card.air_lost == 1021 and not card.pending_loss
+
+
+def test_alsa_overrun_and_silence_keep_the_measured_step():
+    from hfmodem.core import audio_io
+    from hfmodem.core.audio import StreamLane
+    card = _alsa_card()
+    lane = card.subscribe(StreamLane(CARD_RATE_HZ))
+    block = np.zeros(128, np.float32)
+    _deliver(card, block, 0)
+    _deliver(card, block, 921, flags=audio_io.INPUT_OVERFLOW)
+    assert card.air_at == [(128, 921)]
+    assert lane.resyncs == card.overflows == len(card.notices) == 1
+    _deliver(card, block, 5921, delay=5100)
+    assert card.air_at == [(128, 921), (256, 5000)]
+    assert not card.pending_loss
+
+
+def test_alsa_a_late_callback_does_not_vouch_for_a_small_step():
+    card = _alsa_card()
+    pcm = np.zeros(128, np.float32)
+    for i in range(400):
+        _deliver(card, pcm, 80 if 10 <= i < 60 else 0, delay=300 if i == 10 else 0)
+        assert not card.lost and card.pending_loss == (80 if 10 <= i < 60 else 0)
+
+
+@pytest.mark.parametrize('flagged', [9, 10, 11])
+def test_alsa_a_flag_and_a_step_for_one_gap_count_once(flagged):
+    from types import SimpleNamespace
+    from hfmodem.core import audio_io
+    from hfmodem.core.rates import AlsaLoss
+    from hfmodem.core.recording import AdcClock
+    card = _alsa_card()
+    clock = AdcClock(CARD_RATE_HZ)
+    clock.alsa_loss = AlsaLoss(128, CARD_RATE_HZ)
+    pcm = np.zeros(128, np.float32)
+    for i in range(400):
+        rise = 921 if i >= 10 else 0
+        _deliver(card, pcm, rise, flags=audio_io.INPUT_OVERFLOW if i == flagged else 0)
+        clock.push_adc(pcm, SimpleNamespace(inputBufferAdcTime=100. + (i * 128 + rise) / CARD_RATE_HZ,
+                                            currentTime=None), overflow=i == flagged)
+        if i == flagged == 10:
+            assert card.lost == 921 and not card.pending_loss
+    assert card.air_at == [(1280, 921)]
+    assert card.lost == card.air_lost == 921 and not card.pending_loss
+    assert clock.position == card.samples + 921
+
+
+def test_alsa_drift_and_slow_latency_rise_never_open_a_step():
+    from hfmodem.core.rates import AlsaLoss
+    detector = AlsaLoss(128, CARD_RATE_HZ)
+    prev = None
+    for n in range(0, 3600 * CARD_RATE_HZ, 128):
+        ahead = 100. + n * 50e-6 / CARD_RATE_HZ + min(n / CARD_RATE_HZ, 30) * .004
+        assert not detector.update(ahead, prev, n, 128)
+        assert not detector.pending
+        prev = ahead
+
+
+def _frame_with_stamp_excursion(card, samples):
+    pcm = np.pad(samples.astype(np.float32), (0, 24000 + (-len(samples)) % 128))
+    middle = len(samples) // 256
+    for i in range(0, len(pcm), 128):
+        _deliver(card, pcm[i:i+128], 99 if middle <= i // 128 < middle + 12 else 0)
+
+
+def test_burst_frame_through_alsa_stamp_excursion():
+    from hfmodem.core import audio, resample
+    from hfmodem.tests.besra.test_burst_frames import a_frame, read, BurstReceiver
+    card = _alsa_card()
+    lane = card.subscribe(audio.StreamLane(CARD_RATE_HZ))
+    raw, frame = a_frame(4, 2400, 1, 77, np.random.default_rng(4))
+    _frame_with_stamp_excursion(card, resample.to_card(np.pad(frame, (3600, 1200)), 12000))
+    chunk, = lane.poll()
+    assert not chunk.faults and not card.notices and not lane.resyncs
+    events = read(BurstReceiver(2400, 77), resample.from_card(chunk.samples, 12000))
+    assert [w.body for what, _, words in events if what == 'words' for w in words] == raw
+
+
+def test_vara_frame_through_alsa_stamp_excursion():
+    from hfmodem.kestrel.vara import vara_mfsk as mfsk, vara_frames as frames
+    from hfmodem.station.link import KestrelLink
+    from hfmodem.tests.kestrel.test_station_runtime import station
+    st, _ = station()
+    card = _alsa_card()
+    link = KestrelLink(st)
+    card.subscribe(link.lane)
+    kind = frames.CR500
+    burst = mfsk.synth_burst('W1AW', kind)
+    _frame_with_stamp_excursion(card, burst)
+    link.poll()
+    transport = link.runtime.transport
+    assert not any('capture gap' in m for m in transport.messages)
+    assert not link.lane.faults and not transport.fault.is_set() and not card.notices
+    heard = np.concatenate([transport.frames.get_nowait()[2]
+                            for _ in range(transport.frames.qsize())])
+    assert mfsk.demod_burst(heard, kind) == frames.handshake_tones('W1AW', kind)
+    edge = card.samples
+    for _ in range(188):
+        _deliver(card, np.zeros(128, np.float32), 921)
+    link.poll()
+    assert sum(f'capture gap at sample {edge}:' in m for m in transport.messages) == 1
+
+
+def test_alsa_an_excursion_can_end_on_top_of_a_real_loss():
+    card = _alsa_card()
+    pcm = np.zeros(128, np.float32)
+    for i in range(500):
+        rise = (99 if 60 <= i < 184 else 0) + (921 if i >= 80 else 0)
+        _deliver(card, pcm, rise + (3 if i == 184 else 0))
+        if i == 80:
+            assert card.pending_loss == 1020
+        if i == 184:
+            assert card.pending_loss == 921
+    assert card.air_at == [(80 * 128, 921)]
+
+
+def test_alsa_return_on_the_last_callback_and_a_partial_return():
+    card = _alsa_card()
+    pcm = np.zeros(128, np.float32)
+    for i in range(600):
+        _deliver(card, pcm, 150 if 10 <= i < 197 or i == 210 else 100 if i > 210 else 0)
+    assert card.air_at == [(210 * 128, 100)]
+
+
+def test_alsa_downward_excursion_does_not_charge_the_rebound():
+    card = _alsa_card()
+    pcm = np.zeros(128, np.float32)
+    for i in range(500):
+        _deliver(card, pcm, -100 if 5 <= i < 129 else 0)
+    assert not card.lost and not card.pending_loss
+
+
+@pytest.mark.parametrize('stamps', [(-49, -49, 17, 17), (-48, -48, 27, 27),
+                                    (-49,) * 6 + (29,) * 2])
+def test_alsa_low_stamps_before_high_ones_are_not_a_loss(stamps):
+    card = _alsa_card()
+    pcm = np.zeros(128, np.float32)
+    for i in range(500):
+        rise = stamps[i - 100] if 100 <= i < 100 + len(stamps) else 0
+        _deliver(card, pcm, rise)
+        assert not card.lost and not card.pending_loss
+
+
+def test_standalone_vara_recording_and_taps_use_the_same_gap(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from hfmodem.tests.kestrel.test_capture_clock import kestrel_connect as kc, _Times, _Status
+    from hfmodem.core.recording import ResolvedRecording
+    monkeypatch.setitem(sys.modules, 'sounddevice', SimpleNamespace(
+        InputStream=lambda **kw: SimpleNamespace(device=1, close=lambda: None),
+        query_devices=lambda *args: {'max_output_channels': 1, 'hostapi': 1},
+        query_hostapis=lambda api: {'name': 'ALSA'}))
+    io = kc.AudioVaraIO('fake', 'fake', record=tmp_path / 'rx.wav',
+                        resolved=ResolvedRecording('off', 'test'))
+    gaps = []
+
+    def tap(frame):
+        pass
+
+    tap.gap = gaps.append
+    io.taps.append(tap)
+    pcm = np.zeros((128, 1), np.float32)
+    try:
+        for i in range(850):
+            rise = 99 if 10 <= i < 134 else 921 if i >= 300 else 0
+            io._on_rx(pcm, 128, _Times((i * 128 + rise) / 48000), _Status())
+            if i == 200:
+                assert not io.lost and not gaps and not io._capture_gaps
+        assert gaps == [921] and io.lost == 921
+        assert list(io._capture_gaps) == [(38400, 39321)]
+        assert io.rec.rx.gaps == [[38400, 39321]]
+        assert io.rec.position == io.rec.rx.position == io.samples + io.lost
+    finally:
+        io.rec.close()
+        io._stream.close()

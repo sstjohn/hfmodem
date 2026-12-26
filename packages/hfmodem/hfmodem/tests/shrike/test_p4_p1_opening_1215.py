@@ -10,7 +10,7 @@ from scipy.signal import hilbert
 
 from hfmodem.shrike import onair, p1rx, pactor1, ptc, spec
 from hfmodem.shrike.arq import ISS, State
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_one_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_one_input
 from hfmodem.tests.shrike.test_n9vc_links import _load
 from hfmodem.tests.shrike.test_p1_speed_down import Peer
 from hfmodem.tests.shrike.test_p4_arm_replay_1112 import tape
@@ -27,25 +27,22 @@ class RecordedInput(onair._ReplayInput):
         self._bridged = np.zeros(0, np.float32)
 
 
-SCRATCH = FLIGHT_RECORDS
 RECORDS = {
-    'k4msu': ('flights-1216f', 'onair-20261216T205416818507Z-b7414eb0-098b-454e-b3ef-fa16122be43d'),
-    'kb5lzk': ('flights-1216f', 'onair-20261216T205611497925Z-1fcb8696-9131-45dd-9654-af237be498ec'),
-    'n5tw': ('flights-1216g', 'onair-20261216T212039401229Z-33b7741d-4f0a-4361-8024-62f78993ef6d'),
-    'ky4ry': ('flights-1216h', 'onair-20261216T214612035993Z-f3819996-f8d4-4159-9cf5-4eb223fa899a'),
-    'n5uxt': ('flights-1216h', 'onair-20261216T215335435939Z-8908b38c-21ad-4dab-b2bf-6d098077018c'),
-    'kl7edk': ('flights-1216i', 'onair-20261216T230923083830Z-8b281f7a-8259-43d0-9e8f-7c3a6570802c'),
-    'kl7aa': ('flights-1216i', 'onair-20261216T231448061000Z-87f89b2e-9a03-447a-aa2d-c4092c868247'),
+    'k4msu': 'onair-20261216T205416818507Z-b7414eb0-098b-454e-b3ef-fa16122be43d',
+    'kb5lzk': 'onair-20261216T205611497925Z-1fcb8696-9131-45dd-9654-af237be498ec',
+    'n5tw': 'onair-20261216T212039401229Z-33b7741d-4f0a-4361-8024-62f78993ef6d',
+    'ky4ry': 'onair-20261216T214612035993Z-f3819996-f8d4-4159-9cf5-4eb223fa899a',
+    'n5uxt': 'onair-20261216T215335435939Z-8908b38c-21ad-4dab-b2bf-6d098077018c',
+    'kl7edk': 'onair-20261216T230923083830Z-8b281f7a-8259-43d0-9e8f-7c3a6570802c',
+    'kl7aa': 'onair-20261216T231448061000Z-87f89b2e-9a03-447a-aa2d-c4092c868247',
 }
 
 
 @cache
 def recording(name):
-    folder, capture = RECORDS[name]
+    capture = RECORDS[name]
     root = OPERATOR_DATA / 'captures' / capture
-    if not root.exists():
-        root = SCRATCH / folder / capture
-    log = require_one_input(SCRATCH / folder, '*' + capture[-36:] + '/arm.log')
+    log = require_one_input(OPERATOR_DATA / 'arms', f'pactor-*{capture}*/arm.log')
     events = [json.loads(line[9:]) for line in log.read_text().splitlines()
               if line.startswith('tx_event ')]
     return tape(root), tape(root, 'submitted-tx.json'), events

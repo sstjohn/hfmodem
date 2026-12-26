@@ -13,6 +13,29 @@ import threading
 ENVIRONMENT = 'HFMODEM_SESSION_TRANSCRIPT'
 
 
+def one_line(text):
+    """`text` with every character that could end a line, or move a cursor, written as an escape."""
+    return ''.join(c if c.isprintable() else c.encode('unicode_escape').decode('ascii') for c in text)
+
+
+class Said(str):
+    """Words from a person or a peer: lines on the screen, one quoted line in a log.
+
+    A log is read back line by line, so somebody else's words must never start one.
+    """
+
+    def __new__(cls, before, text, after=''):
+        first, *rest = text.replace('\r\n', '\n').split('\n')
+        said = super().__new__(cls, '\n'.join([before + first, *(' ' * len(before) + line for line in rest)]) + after)
+        said.logged = f'{one_line(before)}"{one_line(text)}"{one_line(after)}'
+        return said
+
+
+def logged(text):
+    """What a log keeps of one thing said: always a single line."""
+    return getattr(text, 'logged', None) or one_line(text)
+
+
 class SessionTranscript:
     def __init__(self, output):
         self.output = output
@@ -85,6 +108,13 @@ class _Tee:
         except BrokenPipeError:
             self.stream = _ClosedDisplay(self.stream)
             return len(text)
+
+    def show(self, text):
+        """Put `text` on the screen, and its logged form in the transcript."""
+        with self.transcript.screen_output():
+            self.write(text + '\n')
+        if not getattr(self.transcript._local, 'screen', False):
+            self.transcript.write(logged(text) + '\n')
 
     def flush(self):
         self.transcript.flush()

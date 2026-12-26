@@ -30,6 +30,44 @@ def test_precedence(tmp_path, override, env_call, expected, source):
     assert (identity.digital_call, identity.cw_call, identity.source) == ('TACTIC-1', expected, source)
 
 
+def test_station_id_mode_defaults_to_mode_and_rejects_unknown_values():
+    raw = base()
+    assert raw['station'].pop('id_mode') == 'mode'
+    assert config.parse(raw).station.id_mode == 'mode'
+    for mode in ('mode', 'cw', 'none'):
+        raw['station']['id_mode'] = mode
+        assert config.parse(raw).station.id_mode == mode
+    raw['station']['id_mode'] = 'digital'
+    with pytest.raises(config.ConfigError, match='id_mode'):
+        config.parse(raw)
+
+
+@pytest.mark.parametrize('mode', ['cw', 'mode'])
+def test_ardop_still_sends_its_own_closing_frame(monkeypatch, mode):
+    from types import SimpleNamespace
+    from hfmodem.besra import decoder_process
+    from hfmodem.station.arbiter import Identity
+    from hfmodem.station.link import BesraLink
+    from hfmodem.tests.besra.test_station_runtime import Observer, station, wait_for
+    st, sent = station()
+    raw = base()
+    raw['station']['id_mode'] = mode
+    st.cfg = config.parse(raw)
+    st.arbiter.identity = Identity('W9SSJ', mode=st.cfg.station.id_mode)
+    st.arbiter.identity.note_transmitted()
+    decoder = SimpleNamespace(poll=lambda: [], failure=None, close=lambda: None)
+    monkeypatch.setattr(decoder_process, 'DecoderProcess', lambda: decoder)
+    link = BesraLink(st)
+    modem = link.modem
+    modem.core._closing_id = (0, ('W9SSJ', '', 'FALSE'))
+    modem.start(Observer())
+    try:
+        wait_for(lambda: sent and not modem.active)
+        assert [(req.protocol, req.about['packet_kind']) for req in sent] == [('ardop', 'IDFrame')]
+    finally:
+        link.stop()
+
+
 def test_fallback_and_normalization(tmp_path):
     env = {config.STATION_ENV: station_file(tmp_path, '')}
     identity = identification.resolve(' n1call/p ', environ=env)
@@ -106,7 +144,7 @@ def test_station_resolves_before_devices_and_uses_only_config(monkeypatch):
     assert st.cw_identity.cw_call == 'N1CALL' and st.cw_identity.digital_call == 'TACTIC'
     cfg = replace(cfg, station=replace(cfg.station, idcall='', mycall='TACTIC-1'))
     monkeypatch.setattr(process.devices, 'find_device', lambda *a, **kw: pytest.fail('device opened'))
-    monkeypatch.setattr(process, 'RtsPtt', lambda *a, **kw: pytest.fail('PTT opened'))
+    monkeypatch.setattr('hfmodem.core.ptt.RtsPtt', lambda *a, **kw: pytest.fail('PTT opened'))
     with pytest.raises(ValueError, match='mycall'):
         process.Station(cfg)
     assert process.Station(replace(cfg, station=replace(cfg.station, transmit=False))).cw_identity is None
@@ -123,7 +161,7 @@ def test_station_interlock_receives_cw_identity(monkeypatch):
                   rig=replace(cfg.rig, cat='rigctld', ptt=replace(cfg.rig.ptt, port='/dev/mock')))
     rig, line = Mock(), Mock()
     monkeypatch.setattr(process, 'RigctldCat', lambda *a, **kw: Mock())
-    monkeypatch.setattr(process, 'RtsPtt', lambda *a: line)
+    monkeypatch.setattr('hfmodem.core.ptt.RtsPtt', lambda *a, **kw: line)
     monkeypatch.setattr(process, 'Rig', lambda **kw: rig)
     seen = []
     monkeypatch.setattr(process, 'TxArbiter', lambda *a, **kw: seen.append(kw['identity']) or Mock())
@@ -133,3 +171,17 @@ def test_station_interlock_receives_cw_identity(monkeypatch):
     assert _decode(seen[0].burst(), cwid.WPM) == 'N1CALL'
     assert seen[0].interval_s == cfg.station.id_interval_s
     assert st.cw_identity.digital_call == 'TACTIC'
+
+def test_station_id_reminder_is_opt_in_and_boolean(tmp_path, monkeypatch):
+    raw = base()
+    raw['station'].pop('id_reminder', None)
+    assert config.parse(raw).station.id_reminder is False
+    for bad in (1, 'false', None):
+        raw['station']['id_reminder'] = bad
+        with pytest.raises(ValueError, match='id_reminder'):
+            config.parse(raw)
+    path = Path(station_file(tmp_path))
+    monkeypatch.setenv(config.STATION_ENV, str(path))
+    assert config.mail_reminder_s() == 0
+    path.write_text(path.read_text().replace('id_reminder   = false', 'id_reminder   = true'))
+    assert config.mail_reminder_s() == config.load(path).station.id_interval_s > 0

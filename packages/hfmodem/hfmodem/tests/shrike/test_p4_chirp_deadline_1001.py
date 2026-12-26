@@ -210,12 +210,11 @@ def test_1045_recorded_grant_keys_a_body():
 
 
 @pytest.mark.parametrize('arm,stop,pinned,last', [
-    # T27 at 19.745 draws v7 again until the X27 at 27.243 takes it to v38/A,
-    # each copy on the other header (K4MSU 12-10 17:28Z, 12-11 06:37Z). The
-    # X27 that took v13 heard again to v49 at 52.844 leaves it unread (mon
+    # T27 at 19.745 draws v7/B until X27 at 27.243 takes it to v38/A.
+    # The X27 that took v13 heard again to v49 at 52.844 leaves it unread (mon
     # 4004.449); that day we went on to v53.
-    ('1045', 56, [(None, 7, 'A')] + [('short', 7, 'BA'[i % 2]) for i in range(6)]
-     + [('short', 38, 'AB'[i % 2]) for i in range(8)]
+    ('1045', 56, [(None, 7, 'A')] + [('short', 7, 'B')] * 6
+     + [('short', 38, 'A')] + [('short', 38, 'B')] * 7
      + [('word', w, 'A') for w in ('V27', 'X27', 'X27', 'V27', 'V27', 'X27', 'V27', 'X27', 'V27')]
      + [('body', 0x40, 'A'), ('short', 13, 'A'), ('short', 49, 'A'), ('short', 49, 'B')], 2671874),
     # The X27 that took v13 heard again to v49 leaves it unread (mon 4004.449);

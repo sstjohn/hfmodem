@@ -48,7 +48,6 @@ FCS and exact packet reconstruction, without a regeneration-count claim.
 
 Container header bits 3–4 and length-word bits 9–14 are ignored on receive;
 length uses bits 0–8. The first word's C bit is ignored: its addresses carry
-the original flags. Later words supply the destination C bit, with its complement
-used for the source. The container CRC still covers every header and length
-bit. The public frames do not establish container behaviour.
-[T: 1 implementation, 10 bit/flag cases, 2026-09-30]
+the original flags. Later words supply the destination C bit, with its
+complement used for the source. The container CRC still covers every header and
+length bit. [T: 1 implementation, 10 bit/flag cases, 2026-09-30]

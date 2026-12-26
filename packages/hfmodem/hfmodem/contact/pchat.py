@@ -21,10 +21,12 @@ import json
 import re
 import time
 
-from hfhost.ptc import DATA, FAIL, LINK, MSG, OK, Deframer, Packet, PtcError
+from hfhost.ptc import EXCHANGE_LIMIT_S, DATA, FAIL, LINK, MSG, OK, Deframer, Packet, PtcError
 
 from ..bbs.frontends.ptc import setup
 from ..core.band import centre_hz
+from ..core.busy import POUNCE_WINDOW_S
+from ..core.identification import parse_id_label
 from ..shrike.pchat_unproto import Envelope, Parser, envelope
 from ..shrike.spec import STATUS_QRT
 from .vchat import BEACON_MIN, BEACON_TEXT, VARIANTS, Client, HostError, Unsupported, status_letter
@@ -59,6 +61,28 @@ def broadcast_payload(frame):
     return envelope(3, frame.source, frame.destination, base64.b64encode(frame.info).decode('ascii'))
 
 
+class EntryWatch:
+    """One outgoing chat call. The modem counts the replies, the chat owns the redial."""
+    refused = cancelled = ready = False
+    listen_until = None
+    waiting = None
+
+    def __init__(self, automatic, variant):
+        self.automatic, self.variant = automatic, variant
+
+    def __call__(self, grants, ledger):
+        if grants != 12 or self.cancelled or self.refused:
+            return False
+        if self.automatic:
+            self.waiting = ledger.unconfirmed
+        self.refused = True
+        return self.automatic
+
+    @property
+    def pending(self):
+        return self.refused and self.automatic and not self.cancelled
+
+
 class PtcLink:
     """The station PTC's PACTOR channel; every host action is one serialized exchange.
 
@@ -66,8 +90,14 @@ class PtcLink:
     that arrive with no link up are unproto heard by the PTC's listen mode.
     """
     disconnect_s = 30
+    station = entry = None
+    redial = None
+    _redialing = _frozen = False
+    _queue = 0
     #: 256-byte chunks the host may hold unsent or unacknowledged before we write more.
     window = 2
+    #: Bytes held here for the PTC.
+    queue_limit = 65536
     #: PTC hostmode reports PACTOR and speed levels, never a signal-to-noise ratio.
     snr = None
     #: Unproto mode 1: PACTOR-1, 100 Bd FSK, as every heard PACTOR chat envelope.
@@ -79,12 +109,10 @@ class PtcLink:
     #: The longest unproto job the station's own PTC keys, in seconds; None with no known limit.
     unproto_max_s = staticmethod(lambda: None)
 
-    def __init__(self, client, mycall, *, clock=time.monotonic, robust_calls=True, max_level=4):
+    def __init__(self, client, mycall, *, clock=time.monotonic, robust_calls=True):
         self.client, self.mycall, self.clock = client, mycall, clock
         #: Whether the PTC behind `client` places Robust Connects; the station's own does not.
         self.robust_calls = robust_calls
-        #: The highest level a call through that PTC can reach.
-        self.max_level = max_level
         self.outbox = bytearray()
         self.peer = None
         self.called = None
@@ -102,7 +130,7 @@ class PtcLink:
         self.setting_up = False
 
     def _ask(self, text, channel=CHANNEL):
-        self.client.stream.deadline = time.monotonic() + 2
+        self.client.stream.deadline = time.monotonic() + EXCHANGE_LIMIT_S
         response = self.client.ask(text, channel=channel)
         if response.channel != channel or response.code == FAIL:
             raise PtcError(f'{text}: {response.text or response.code}')
@@ -117,7 +145,7 @@ class PtcLink:
                 self._tearing_down = False
 
     def _state(self):
-        self.client.stream.deadline = time.monotonic() + 2
+        self.client.stream.deadline = time.monotonic() + EXCHANGE_LIMIT_S
         return self.client.status()
 
     def _unproto_on(self):
@@ -141,21 +169,31 @@ class PtcLink:
     def open(self, *, idle=False):
         setup(self.client, self.mycall, idle=idle)
 
+    def placed_level(self, asked=None):
+        """What a call may reach. PACTOR-4 only on request: some stations never
+        acknowledge a caller that asks for it."""
+        return asked or min(self.mylevel, 3)
+
     def call(self, peer, *, variant='normal', level=None, type4=False):
         """`C %PEER` is a Robust Connect and `C !PEER` a Longpath one, in hostmode as at the
         terminal [6.22.2]. A `level` caps this link through MYLevel, sent as BPQ32 sends it."""
         if not self.idle:
             raise PtcError('the PTC channel is busy')
-        if level is not None and level != self.mylevel:
+        automatic = level is None and not type4 and variant != 'robust'
+        level = self.placed_level(level)
+        if level != self.mylevel:
             self._for_this_call(f'#MYL {level}', f'#MYL {self.mylevel}')
         if type4:
             # EXPERIMENT KNOB for the NC3Z A/B, to be removed or adopted after it:
             # the P3 entry declares data type 4 (PMC German, 0x12), as KJ5XF's stock entry does.
             self._for_this_call('#ENTRYT 4', '#ENTRYT 6')
+        if self.station is not None and level >= 3:
+            self.entry = self.station.entry_watch = EntryWatch(automatic, variant)
         try:
             self.disconnect_reason = None
             self._ask(f'C {_OPERATOR[variant]}{peer}')
         except PtcError:
+            self._cancel_entry()
             self._uncap()
             raise
         self.peer = peer
@@ -177,7 +215,7 @@ class PtcLink:
         self._ask(f'U {self.unproto_mode}*{copies}')
         self.sending, self.not_sent = True, None
         try:
-            self.client.stream.deadline = time.monotonic() + 2
+            self.client.stream.deadline = time.monotonic() + EXCHANGE_LIMIT_S
             if self.client.exchange(Packet(CHANNEL, False, payload)).code != OK:
                 raise PtcError('PTC did not accept the unproto payload')
             self._ask('D')
@@ -189,14 +227,27 @@ class PtcLink:
                 pass            # still sending: hang_up repeats D and DD
             raise
 
+    @property
+    def room(self):
+        """How many more bytes `write` takes now."""
+        return self.queue_limit - len(self.outbox)
+
     def write(self, payload):
         if not self.connected or self.closing is not None:
             raise PtcError('text requires a connected link')
-        if len(self.outbox) + len(payload) > 65536:
+        if len(payload) > self.room:
             raise PtcError('transmit queue full')
         self.outbox.extend(payload)
+        if self._frozen:
+            self._queue += len(payload)
+
+    def _cancel_entry(self):
+        if self.entry is not None:
+            self.entry.cancelled = True
+            self.entry = None
 
     def disconnect(self):
+        self._cancel_entry()
         if self.closing is None and self.peer is not None:
             self.outbox.clear()
             self.closing = self.clock() + self.disconnect_s
@@ -226,6 +277,7 @@ class PtcLink:
         return not self.sending and bool(self._state().state)
 
     def abort(self):
+        self._cancel_entry()
         if not self.idle:
             self.outbox.clear()
             self._ask('DD')
@@ -233,7 +285,10 @@ class PtcLink:
                 self.not_sent = self.not_sent or 'aborted'
 
     def _ended(self):
+        self._cancel_entry()
         self._tearing_down = True
+        self._redialing = self._frozen = False
+        self._queue = 0
         self.outbox.clear()
         self.peer, self.connected, self.sending, self.closing, self.level = None, False, False, None, 0
         self.setting_up = False
@@ -243,6 +298,7 @@ class PtcLink:
     def hang_up(self, *, wait=lambda: time.sleep(.05), abort=False):
         """Leave no link up, however the session ended: `D`, then `DD` past the deadline.
         With `abort`, `DD` at once: a link nobody announced has no peer to say goodbye to."""
+        self._cancel_entry()
         self.outbox.clear()
         # A reaction left unread by an interrupted exchange would answer the D.
         try:
@@ -292,10 +348,12 @@ class PtcLink:
                         elif match and not self.sending:
                             self.disconnect_reason = None
                             self._tearing_down = False
+                            if not self._redialing:
+                                events.append(('connected', match[1]))
+                            self._redialing = False
                             self.connected = True
                             self.called = match[2] or self.mycall
                             self.peer = self.peer or match[1]
-                            events.append(('connected', match[1]))
                         else:
                             events.append(('link', response.text))
         if ended:
@@ -309,6 +367,15 @@ class PtcLink:
         link = self._state()
         if link.state == 1:  # a fresh acquisition, rather than retained ARQ status
             self._tearing_down = False
+        entry = self.entry
+        if entry is not None and entry.refused and not entry.automatic:
+            events.append(('notice', f'{self.peer} is not taking our PACTOR-3 entry packets. Try /call {self.peer} p2'))
+            self._cancel_entry()
+        if entry is not None and entry.pending and not self.disconnect_reason:
+            self.setting_up = True
+            if not link.state and not link.link_events and entry.ready:
+                self._retry_entry(entry, events)
+            return events
         self.setting_up = self.connected and link.state == 1
         if link.state == 0 and not link.link_events and not link.unsent and not link.unacked:
             if self.peer is not None:
@@ -317,24 +384,61 @@ class PtcLink:
         elif self.closing is not None and self.clock() >= self.closing:
             self._ask('DD')
             self.closing = None
-        elif self.connected and self.closing is None and self.outbox and link.unsent + link.unacked < self.window:
+        elif (self.connected and self.closing is None and self.outbox
+              and not self._redialing and link.unsent + link.unacked < self.window):
             chunk = bytes(self.outbox[:256])
-            self.client.stream.deadline = time.monotonic() + 2
+            self.client.stream.deadline = time.monotonic() + EXCHANGE_LIMIT_S
             if self.client.exchange(Packet(CHANNEL, False, chunk)).code != OK:
                 raise PtcError('PTC did not accept payload')
             del self.outbox[:len(chunk)]
         return events
 
+    def _retry_entry(self, entry, events):
+        peer = self.peer
+        if entry.listen_until is None:
+            # The modem's original bytes precede the rest of any split write.
+            self.outbox[:0] = entry.waiting
+            entry.listen_until = self.clock() + POUNCE_WINDOW_S
+            events.append(('notice', f'{peer} agreed to PACTOR-3 but did not take our first packets. '
+                                     'Calling again in PACTOR-2'))
+
+        if self.clock() < entry.listen_until:
+            return
+
+        def place():
+            self._uncap()
+            self.peer = None
+            self.call(peer, level=2, variant=entry.variant)
+            self._redialing = True
+            self._cancel_entry()
+
+        try:
+            self.redial(place)
+        except PtcError as error:
+            self._ended()
+            events.extend([('notice', str(error)), ('down', 'link disconnected')])
+
     def clear(self):
-        """Drop what the peer has not been sent, ours and the PTC's own."""
+        """Drop what the peer has not been sent, ours and the PTC's own, and the
+        break-in asked for to send it, which `%C` leaves standing. `WITHDRAW` is
+        the station's own PTC's."""
         self.outbox.clear()
-        self._ask('%C')
+        try:
+            self._ask('#WITHDRAW')
+        except PtcError:
+            self._ask('%C')
 
     @property
     def queued(self):
         """Bytes not yet acknowledged by the peer, as far as the host shows: ours plus its unsent and unacknowledged chunks."""
         link = self._state()
-        return len(self.outbox) + 256 * (link.unsent + link.unacked)
+        waiting = len(self.outbox) + 256 * (link.unsent + link.unacked)
+        if self._redialing or self.entry is not None and self.entry.pending:
+            # The PTC lets go of its chunks between two calls; none of them has been delivered.
+            self._frozen = True
+            return self._queue
+        self._frozen, self._queue = False, waiting
+        return waiting
 
 
 _OPERATOR = {'normal': '', 'robust': '%', 'longpath': '!'}
@@ -360,7 +464,7 @@ class Transmissions:
 
     `records` is the station's deque, appended on the keying and link threads
     and drained here on the console's. A run of identical misses is one line
-    once it ends. A CW ID sent with the line read back low goes to `identified`
+    once it ends. A sent unproto or CW ID goes to `identified`
     with its call. Each packet received carries what reached the host from it;
     a run of idle ones is a line when it starts and a count once it ends: at
     the next packet that carries text, IDLE_QUIET_S without one, or `flush`.
@@ -373,6 +477,10 @@ class Transmissions:
         self.records, self.peer, self.clock, self.identified = records, peer, clock, identified
         #: What the next P1 unproto job carries.
         self.unproto = 'unproto'
+        #: Told of each packet the peer sent with nothing in it.
+        self.peer_idle = lambda: None
+        #: Given each record in turn, for a display of its own.
+        self.each = lambda record: None
         self._run = None
         self._idle = None
 
@@ -398,6 +506,8 @@ class Transmissions:
             return f'P3 entry SL{match[1]} (upgrade)'
         if label.startswith('P4 SL1 CHIRP ENTRY'):
             return 'P4 entry SL1 (upgrade)'
+        if label.startswith('P4 PROBE '):
+            return 'P4 entry (upgrade)'
         if match := re.match(r'SL(\d)( LONG)? pkt (\d+)B status=0x([0-9a-f]{2})', label):
             level, long, size, status = match.groups()
             speed = f'P3 SL{level}{", long cycle" if long else ""}'
@@ -417,8 +527,9 @@ class Transmissions:
             return f'{meaning} (P2 CS{match[1]})'
         if match := re.match(r'P2 (\S+) pkt (\d+)B', label):
             return f'data {match[2]} B (P2 {match[1]})'
-        if match := re.fullmatch(r'ID (\S+)', label):
-            return f'ID {match[1]} (CW)'
+        if ident := parse_id_label(label):
+            call, unproto = ident
+            return f'ID {call} ({"P1 unproto" if unproto else "CW"})'
         return label
 
     @staticmethod
@@ -454,11 +565,14 @@ class Transmissions:
         speed = record['speed']
         if record['qrt']:
             return self.flush() + [f'RX QRT from {self.peer() or "the peer"} (disconnect, {speed})']
+        if record.get('repeat'):
+            return self.flush() + [f'RX pkt {record["seq"]} again, {record["size"]} B ({speed})']
         what = 're-cut' if record['recut'] else 'break-in' if record['breakin'] else 'data'
         head = f'RX {what} pkt {record["seq"]}, {record["size"]} B ({speed})'
         if not record['text'] and record['held']:
             return self.flush() + [f'{head}: {record["held"]} characters already delivered']
         if not record['text']:
+            self.peer_idle()
             if self._idle is not None and self._idle[0] == speed:
                 self._idle[1] += 1
                 self._idle[2] = self.clock()
@@ -481,6 +595,10 @@ class Transmissions:
                 record = self.records.popleft()
             except IndexError:
                 break
+            self.each(record)
+            if ('word' in record or 'grant' in record or 'delivered' in record
+                    or record.get('direction') == 'rx' and 'p4' in record):
+                continue
             if record.get('direction') == 'rx':
                 lines.extend(self._received(record))
                 continue
@@ -489,9 +607,10 @@ class Transmissions:
                     lines.append(self._end_run())
                 lines.append(f"RX {record['label']}")
                 continue
-            if record['outcome'] == 'sent' and (call := re.fullmatch(r'ID (\S+)', record.get('label') or '')):
-                self.identified(call[1])
-            what = self.explain(record.get('label') or 'burst')
+            label = record.get('label') or 'burst'
+            if record['outcome'] == 'sent' and (ident := parse_id_label(label)):
+                self.identified(ident[0])
+            what = self.explain(label)
             missed = record['outcome'] == 'refused' and record.get('reason') == 'late'
             if self._run is not None and (self._run[0] != what or not missed):
                 lines.append(self._end_run())
@@ -565,13 +684,17 @@ class PtcVaraHost:
         self._buffer = 0
         self._answering = False
         self._cap = 3
+        #: The call being placed, until it is reported, ends or is stopped: (level asked, suggest longpath).
+        self._placing = None
         self.beacon_aux = lambda: self.aux
         #: Whether the rig is on the calling dial, where calls go out as Robust Connects.
         #: The level cap, variant and entry-coding knob the operator gave the call being placed.
         self.call_options = lambda: (None, None, False)
+        self.distance_known = lambda: False
         #: What the last unproto job keys and for how long: ('RUP + P1 unproto 100 Bd', 22.4).
         self.keyed = None
         self.transmissions = None
+        self.peer_idle = lambda: None
         self.narrate = lambda line: None
         #: Called once a pump, on the chat's thread: a passive monitor shows what it read here.
         self.watch = lambda: None
@@ -607,16 +730,18 @@ class PtcVaraHost:
             if variant is None:
                 # Placed calls go normal: NA PACTOR chat callees answer a robust call with entry 3, which the normal call avoids
                 variant = 'normal'
-            if level is not None and level > self.link.max_level:
-                level = self.link.max_level
-                self.notice(f'this station places PACTOR calls up to P{level}; calling {words[2]} at P{level}')
             self.link.call(words[2], variant=variant, level=level, type4=type4)
-            self._outgoing, self._cap = True, level or self.link.mylevel
+            asked = self.link.placed_level(level)
+            # A callee without PACTOR-4 grants PACTOR-3, and that link is up.
+            self._outgoing, self._cap = True, min(asked, 3)
+            self._placing = asked, variant != 'longpath' and not self.distance_known()
             return ['OK']
         if verb == 'DISCONNECT':
+            self._placing = None
             self.link.disconnect()
             return ['OK']
         if verb == 'ABORT':
+            self._placing = None
             self.link.abort()
             return ['OK']
         if verb == 'CANCELFRAME':
@@ -732,9 +857,22 @@ class PtcVaraHost:
         mycall, peer = self.link.mycall, self.link.peer
         if not self._outgoing:
             mycall = getattr(self.link, "called", None) or mycall
+        if self._placing is not None and self._placing[0] == 4 and self.link.level in (2, 3):
+            self.notice(f'{peer} answered without PACTOR-4; the link is PACTOR-{self.link.level}')
+        if self.link.level > 1:
+            self._placing = None
         self._lines(f'CONNECTED {mycall} {peer} 500' if self._outgoing else f'CONNECTED {peer} {mycall} 500')
         self.data.incoming += self._held
         self._held.clear()
+
+    def _call_failed(self, level, suggest_longpath):
+        """What to try after a call that found nobody, or that never left PACTOR-1."""
+        linked, self._placing = self._linked is not None or self._reported, None
+        if linked and level == 4:
+            self.notice('the station never took up PACTOR-4; some answer only a call at p3')
+        elif not linked and suggest_longpath:
+            self.notice('no answer. For a station more than about 2,300 miles away, '
+                        'add "longpath" to the call')
 
     def pump(self):
         if self.transmissions is not None:
@@ -760,6 +898,8 @@ class PtcVaraHost:
             elif kind == 'sent':
                 self._ended_job(*['BITRATE (1) 100 bps TX'] * (self._packets or 0), 'PTT ON', 'PTT OFF',
                                 'CANCELPENDING')
+            elif kind == 'notice':
+                self.notice(value)
             elif kind == 'not sent':
                 self.notice(f'unproto not sent: {value}')
                 self._ended_job('CANCELPENDING')
@@ -768,6 +908,8 @@ class PtcVaraHost:
                     for line in self.transmissions.flush():
                         self.narrate(line)
                 self._held.clear()
+                if self._placing is not None:
+                    self._call_failed(*self._placing)
                 self._linked, self._reported, self._outgoing = None, False, False
                 self._lines('DISCONNECTED')
         if self.link.answering != self._answering:
@@ -782,6 +924,8 @@ class PtcVaraHost:
         if self._linked is not None and (self.link.level >= self._cap
                                          or self.link.clock() - self._linked >= OPENING_HOLD_S):
             self._connected()
+        if self._reported and self.link.level > 1:
+            self._placing = None        # it went up after the link was reported
         if self.link.connected:
             queued = self.link.queued
             if queued != self._buffer:
@@ -793,6 +937,7 @@ class PtcVaraHost:
 def chat(link, channel, *, say, mailbox, emit=lambda kind, **record: None, profile=None,
          sleep=time.sleep, wait_seconds=None, transmit_refusal=None, band_tuner=None, band_channel=None,
          retune=None, beacon_min=BEACON_MIN, transmissions=None, monitor=None, client_factory=Client,
+         id_interval_s=540., id_reminder=False,
          bbs_core=None, bbs_catalog=None, bbs_reload=None):
     """The VARA chat Session on the PTC, on the saved PACTOR channel's calling dial, which the station tunes.
 
@@ -838,7 +983,8 @@ def chat(link, channel, *, say, mailbox, emit=lambda kind, **record: None, profi
                 received_retune_steps=received_retune if retune is not None else None)
     flow.dial = flow.calling_hz
     session = Session(client, flow, say=say, mailbox=mailbox, emit=emit, line_state=lambda: False,
-                      id_interval_s=0, closing_cwid=False, wait_seconds=wait_seconds or SLOT_WAIT_S,
+                      id_interval_s=id_interval_s, id_reminder=id_reminder, closing_cwid=False,
+                      wait_seconds=wait_seconds or SLOT_WAIT_S,
                       band_tuner=band_tuner, beacon_min=beacon_min,
                       bbs_core=bbs_core, bbs_catalog=bbs_catalog, bbs_reload=bbs_reload)
     client.event = session.handle
@@ -846,6 +992,7 @@ def chat(link, channel, *, say, mailbox, emit=lambda kind, **record: None, profi
     session.band_channel, session.band_hang_up = band_channel, ptc.hang_up
     session.unreported_hang_up = ptc.hang_up_unreported
     ptc.call_options = lambda: session.call_options
+    ptc.distance_known = lambda: session.distance_known
     session.call_variants = VARIANTS if link.robust_calls else ('normal',)
     ptc.hold_calls = lambda: session.transmit_refusal is not None or session._band_fault
     ptc.answers = lambda: session.takes_calls
@@ -854,10 +1001,11 @@ def chat(link, channel, *, say, mailbox, emit=lambda kind, **record: None, profi
     ptc.notice = session.say
     if transmissions is not None:
         ptc.transmissions = Transmissions(transmissions, peer=lambda: link.peer, clock=link.clock,
-            identified=lambda call: client._identified_frame(call, 'CW ID', client.sequence))
+            identified=lambda call: client._identified_frame(call, 'station ID', client.sequence))
+        ptc.transmissions.peer_idle = lambda: ptc.peer_idle()
 
         def narrate(line):
-            if session.verbose:
+            if session.verbose and not session.operator.bursts:
                 session.say(line)
         ptc.narrate = narrate
 
@@ -865,11 +1013,11 @@ def chat(link, channel, *, say, mailbox, emit=lambda kind, **record: None, profi
         if session.parked:
             # The PTC decodes whatever channel the rig is on, not ours.
             return
-        entry = session.ingest_monitor(record, channel=flow.channel_plan.id, band=flow.band, dial_hz=flow.calling_hz)
+        entry = session.ingest_monitor(record, channel=flow.channel_plan.id, band=flow.band, dial_hz=flow.dial)
         if entry is None:
             return
         obs = entry.observation
-        # Only a checked beacon or CQ on our own calling dial is a direct decode worth reporting.
+        # Only a checked beacon or CQ on our own dial is a direct decode worth reporting.
         reportable = obs.actionable and obs.frame_kind in ('beacon', 'cq') and obs.validation == 'application check valid'
         session.emit('heard', call=entry.call, frame_kind=obs.frame_kind, validation=obs.validation, band_m=entry.band,
                      dial_hz=obs.dial_hz, channel=obs.channel, received_unix=int(time.time()),

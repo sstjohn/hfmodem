@@ -253,8 +253,10 @@ are implemented in `vara/vara_arq.py` and `arq/phy.py`:
   over went missing, and otherwise one, passing over 7, 8, 11 and 14 at BW2300 and
   7, 8, 9, 12 and 15 at BW2750 (`_fall`). BW500, a speed limited link and level 4
   and below follow a table (`_RESEND_LADDERS`), down to level 1, where
-  a step frame then never lifts it back to 4 unasked (`_level_space`). It keys two frames an
-  over after six delivered singles at the top level. It starts each delivery at
+  a step frame then never lifts it back to 4 unasked (`_level_space`). After six held singles
+  it pairs at any level on wide and speed limited links. A high speed capable
+  BW500 link pairs only at the top level with two full loads (`_pair`).
+  It starts each delivery at
   the level the peer's last close named (`_note_close_level`), or where the last
   step left the link when no close came between.
 - **As IRS** it answers NAK on a CRC failure and one level down when the frame
@@ -308,8 +310,12 @@ are implemented in `vara/vara_arq.py` and `arq/phy.py`:
 A speed limited station caps at `BITRATE (4)`, prints a speed limited link notification, and asks at most
 `04` in its link-setup ([`04 §4.2A`](04-frame-block-formats.md)). Its levels are
 the index family's 1–4 and, at BW500, the base tone level. The step codes are the
-same (0, 6, 4, 5 and the NAK), a BW500 sender doubles after six singles at level 4
-as the high speed capable top does, and the level that closes a delivery drops a record
+same (0, 6, 4, 5 and the NAK). At every bandwidth a sender pairs after six
+held singles at any level from 1 through 4. A short close can fill the second
+frame. The count restarts on a resend, a level change, a compressed frame or
+a hint that the rest fits one frame. The BW500 rule matches all 1,401 recorded
+overs in [tests/kestrel/fixtures/peer-pairing](../../../packages/hfmodem/hfmodem/tests/kestrel/fixtures/peer-pairing/),
+including 256 pairs across levels 1–4. A separate close can drop a record
 ([`05 §5.4`](05-arq-session-state-machine.md)). Recovery from NAKs at levels 1–4 is
 [`29`](../../implementation/vara/29-low-level-data-nacks.md); the link-setup's level negotiation is
 [`30`](30-connect-speed-negotiation.md).

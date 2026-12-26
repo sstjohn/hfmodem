@@ -5,9 +5,9 @@ from dataclasses import replace
 
 from . import p4robusttx, p4waveforms, p4rx, p4sf8rx, p4robustlongtx, spec
 from .arq import ISS, IRS, State as ArqState, REFUSED
-from .p4host import P4Host, P4Outbox
-from .p4receiver import P4Receiver, Emission, Role, Expect, Clock, NO_DECODE_LIMIT, NO_DECODE_REASON
-from .p4turn import P4Turn, Proposal, Kind, State
+from .p4host import P4Host, P4Outbox, readable_source
+from .p4receiver import P4Receiver, Emission, Role, Expect, Clock, MAX_ERROR, NO_DECODE_REASON
+from .p4turn import P4Turn, Proposal, Kind, State, empty_turn
 from .staged_runtime import StagedPactorRuntime, Event, FS
 
 RESPONSE_LATE_S = .130
@@ -67,17 +67,13 @@ class GatewayTurn(P4Turn):
                 and not obs.provisional and not obs.weak):
             # k0003 1456.911: the called station opens with a c0 body.
             self.opened = True
-            self._begin_data_turn(obs.stream_sample + round(.925 * self.fs))
+            self._begin_data_turn(self.answer_at(obs.stream_sample, obs.kind))
             if self._next.kind != Kind.BODY:
-                self._body(obs.stream_sample + round(.925 * self.fs), 0, State.ISS_DATA)
+                self._body(self.answer_at(obs.stream_sample, obs.kind), 0, State.ISS_DATA)
                 self._data_packet = self._next
+            self._callee_body = True
             return
         super().observe(reg, now=now)
-        if (obs.kind == Kind.SHORT and obs.value == 37
-                and not obs.provisional and not obs.weak and not obs.unexpected):
-            # Row 51: the terminal short always draws V27.
-            self._next = Proposal(Kind.WORD, obs.stream_sample + round(.925 * self.fs),
-                                  word='V27', state=State.IRS_CLOSE)
 
     def _accepted_answer(self, obs, pending, *, checked=False):
         last = self.last
@@ -85,26 +81,26 @@ class GatewayTurn(P4Turn):
                 and not obs.unexpected and last is not None and last.kind == Kind.NORMAL
                 and last.status & 0x60 == 0x40
                 and pending.get('responds_to') == last.stream_sample
-                and obs.frame.status.protocol in (0, 2)
-                and not obs.frame.status.source_mode and not obs.frame.status.extended):
+                and (empty_turn(obs.frame.status, obs.frame.data)
+                     or obs.frame.status.protocol == 0 and readable_source(obs.frame.status, obs.frame.data))):
             # An empty reply takes our normal offer too; countering it with
             # another body leaves both endpoints trying to give back the turn.
             pending['offer_request'] = True
         answer = super()._accepted_answer(obs, pending, checked=checked)
         if obs.frame.status.protocol == 1:
             # Row 48: the close body draws X27 independently of the data register.
-            return Proposal(Kind.WORD, obs.stream_sample + round(.925 * self.fs),
+            return Proposal(Kind.WORD, self.answer_at(obs.stream_sample, Kind.BODY),
                             word='X27', state=State.IRS_CLOSE,
                             ack_identity=(obs.frame.status.byte, obs.frame.data))
         if answer is None and pending.get('offer_request'):
             # Rows 22/26: an empty request to a normal offer draws V27.
-            return Proposal(Kind.WORD, obs.stream_sample + round(.925 * self.fs),
+            return Proposal(Kind.WORD, self.answer_at(obs.stream_sample, Kind.BODY),
                             word='V27', state=State.IRS_ANSWER,
                             purpose='peer-grant', current_slot=obs.stream_sample)
         return answer
 
     def _break_in(self, due, *, peer_raster=True):
-        if self.app_done and not self._bytes_waiting():
+        if self.app_done and not self._bytes_waiting() and not self._invited():
             # Row 47: a closing receiver sends the close body in the answer slot.
             self._body(due, 0x20, State.ISS_CLOSE)
             self._next = replace(self._next, purpose='close-request')
@@ -123,7 +119,7 @@ class GatewayTurn(P4Turn):
     def keyed(self, at=None):
         p = super().keyed(at)
         if p.kind == Kind.SHORT and p.value == 29 and p.state == State.ISS_CLOSE:
-            self._next = Proposal(Kind.SHORT, p.stream_sample + round(1.25 * self.fs),
+            self._next = Proposal(Kind.SHORT, p.stream_sample + round(self.timing.cycle_s * self.fs),
                                   value=37, state=State.ISS_CLOSE)
         return p
 
@@ -153,54 +149,74 @@ class StagedP4Runtime(StagedPactorRuntime):
         self._closing = False
         super().__init__(level=1, **kwargs)
         self.ptc._command('MYLEVEL 4')
-        self.ptc.p4_after_first_ack = True
+        self.tx.p1_status_bits45 = 2
+        self.ptc.p4_callee = self.ptc.p1_stall_shorts = self.ptc.p4_after_first_ack = True
         self.ptc.p1_grant_only = True
         self.native_round_demand = 0
         self._round_demand = 0
+        self.p4rx = _Receiver(FS, admitted=True, chirp=True, breakin=True,
+                              response_late_s=RESPONSE_LATE_S)
+        self.p4rx.enable_hold()
 
-    def _enter_p4(self, caller):
-        self._p4_untracked_due = self.sample + round(1.25*FS)
+    def _enter_p4(self, caller, opening=None):
+        timing = self.p4rx.enter_link(self.ptc.arq.cycle_s, caller)
+        self.p4rx.max_error = self.ptc.arq.cfg.host_error_limit or MAX_ERROR
+        self._p4_untracked_due = self.sample + round(timing.cycle_s*FS)
         self.ptc.protocol = spec.Protocol.PACTOR4
-        self.ptc.arq._inflight = None
+        self.ptc.arq._settle_inflight()
         self.tx.raster = self.tx.boundary = None
         self.tx.listening = self.tx.breakin_due = False
         self._tick_due = self._upgrade_due = None
         self.ptc.busy_until = self.ptc.wait_until = None
-        options = dict(data='long', normal_long=True, speed_ladder=True,
+        options = dict(timing=timing, data='long', normal_long=True, speed_ladder=True,
                        breakin='stock', wall_clock=self.clock,
                        # Sample time charges rig settle, with no live render reserve.
                        managed_application=True, prekey_lead=self.settle / FS,
                        response_late_s=RESPONSE_LATE_S)
         machine = P4Turn if caller else GatewayTurn
         self.p4 = machine(_Outbox(self), P4Host(self.ptc), **options)
-        self.p4rx = _Receiver(FS, admitted=True, chirp=True, breakin=True,
-                              response_late_s=RESPONSE_LATE_S)
-        self.p4rx.enable_hold()
-        self._p4_cache = p4waveforms.Waveforms('stock')
+        self._p4_cache = p4waveforms.Waveforms('stock', self.ptc.arq)
         for word in ('X27', 'V27', 'T27', 'U27', 'Y27', 'Z27', 'W27'):
             self._p4_cache[p4waveforms.cache_key(Kind.WORD, word=word)] = (
                 p4robusttx.robust_word(word, word_render='stock'))
         if caller:
             at = self.sample + round(.1 * FS)
             if self.tx.tx_audio_start is not None:
-                at = self.tx.tx_audio_start + round(1.25 * FS)
+                at = self.tx.tx_audio_start + round(timing.cycle_s * FS)
             at = max(at, self.sample + self.settle)
             self.p4._opening = True
             self.p4.ladder = (7, 38)
             self.p4.start(at)
             self._rx_due = None
             self._p4_drive()
+        elif opening is not None:
+            self._p4_observe([opening])
         else:
-            self.p4rx.clock = Clock(Expect.PACKET,
-                self._last_packet + round(1.25 * FS), .330, 1.25, 0.)
+            self.p4rx.clock = Clock(Expect.PACKET, self._last_packet + round(timing.cycle_s * FS),
+                                    self.p4rx._packet_after_word(), timing.cycle_s, 0.)
             self._p4_read_schedule()
 
     def _schedule(self):
-        if self.p4 is None:
-            return super()._schedule()
+        if self.p4 is not None:
+            return
+        super()._schedule()
+        if self.ptc.p4_entry_due() and self._tick_due is not None:
+            # Read a short before its answer slot, a repeated P1 packet at full length.
+            self._rx_due = self.tx.boundary - self.tx.raster.answer_n + round(.840 * FS)
+            self._tick_due = self.tx.boundary - self.settle
 
     def _decode(self):
         if self.p4 is None:
+            if self.ptc.p4_entry_due() and self.sample < self._tick_due:
+                onset = self.tx.boundary - self.tx.raster.answer_n
+                self.p4rx.enter_link(self.ptc.arq.cycle_s, False)
+                opening = self.p4rx.read_opening(self._buffer, self._origin, onset)
+                if opening is None:
+                    self._rx_due = self._tick_due
+                else:
+                    self.ptc.take_p4_entry()
+                    self._enter_p4(False, opening)
+                return
             super()._decode()
             if self._p4_requested and self._pending is None:
                 self._enter_p4(True)
@@ -228,13 +244,17 @@ class StagedP4Runtime(StagedPactorRuntime):
                 and receiver._announced_short is not None):
             # Rows 4/35b: intervening copies keep the answer raster, but a
             # changed announcement or a real long still owns its receive span.
-            for offset in (0, 1.25, 2.5):
-                onset = clock.next_due + round(offset * FS)
+            for slot in range(3):
+                onset = clock.next_due + round(slot * machine.timing.cycle_s * FS)
                 if self.sample >= onset + round(.810 * FS):
                     regs += receiver.read_repeat_short(self._buffer, self._origin, onset=onset)
                     if receiver.clock is not clock:
                         break
         regs += receiver.read_window(self._buffer, self._origin, whole=True)
+        self._p4_observe(regs)
+
+    def _p4_observe(self, regs):
+        machine = self.p4
         for reg in regs:
             self._observations.append(('p4-rx', reg.observation.kind,
                 reg.observation.word, reg.observation.value,
@@ -244,13 +264,10 @@ class StagedP4Runtime(StagedPactorRuntime):
             if pending is not None and pending.get('offer_request') and 'answer' not in pending:
                 # Rows 22/26: an empty request also grants a normal idle offer.
                 pending['answer'] = Proposal(Kind.WORD,
-                    reg.observation.stream_sample + round(.925 * FS), word='V27',
+                    machine.answer_at(reg.observation.stream_sample, Kind.BODY), word='V27',
                     state=State.IRS_ANSWER, purpose='peer-grant',
                     current_slot=reg.observation.stream_sample)
-        if clock is None and receiver.clock is None:
-            self._rx_due = self.sample + 4800
-        else:
-            self._p4_read_schedule()
+        self._p4_read_schedule()
         self._p4_drive()
 
     def _p4_read_schedule(self):
@@ -263,9 +280,20 @@ class StagedP4Runtime(StagedPactorRuntime):
             return
         onset = clock.next_due
         # A delayed answer can have its first twenty symbols just before our key.
-        stages = (.245, .315, .810) if clock.expects == Expect.WORD else (.840, 3.230, 3.340)
+        if clock.expects == Expect.WORD:
+            path = self.p4.timing.path_s
+            head = self.p4rx.pending_body
+            if head is not None and head.stream_sample == onset:
+                path = 0.
+            stages = (.245 + path, .315 + path, .810 + path)
+        else:
+            stages = (.840, 3.230, 3.340)
         if clock.expects == Expect.PACKET and self.p4rx._announced_short is not None:
-            stages = (.840, 2.090, 3.230, 3.340)
+            stages = (.840, self.p4.timing.cycle_s + .840, 3.230, 3.340)
+        if (clock.expects == Expect.PACKET and clock.cycle_s == self.p4.timing.cycle_s
+                and not getattr(self.p4, 'opened', True)):
+            # Until v38 the caller keys only shorts, one in each slot.
+            stages = (.840,)
         self._rx_due = None
         for horizon in stages:
             at = onset + round(horizon * FS)
@@ -275,7 +303,7 @@ class StagedP4Runtime(StagedPactorRuntime):
         if self._rx_due is None:
             self.p4rx.finish_cycle(onset)
             clock.next_due += round(clock.cycle_s * FS)
-            if self.p4rx.silent_cycles >= NO_DECODE_LIMIT:
+            if self.p4rx.peer_lost():
                 self.p4.link_down(NO_DECODE_REASON)
                 return
             self._p4_read_schedule()
@@ -286,7 +314,7 @@ class StagedP4Runtime(StagedPactorRuntime):
         machine = self.p4
         if machine is None:
             return
-        if machine.state != State.DOWN and self.p4rx.silent_cycles >= NO_DECODE_LIMIT:
+        if machine.state != State.DOWN and self.p4rx.peer_lost():
             machine.link_down(NO_DECODE_REASON)
         if machine.state == State.DOWN:
             a = self.ptc.arq
@@ -296,6 +324,11 @@ class StagedP4Runtime(StagedPactorRuntime):
             return
         if self._pending is not None:
             return
+        cipher = self.ptc.arq.cipher
+        if cipher is not None and cipher.error is not None:
+            self._closing = True
+            self.ptc.service_cipher()
+            machine.cipher_failed(self.sample)
         owing = (machine._blocked_redue
                  or any(at not in machine._decided for at in machine.pending)
                  or machine._next is not None and (machine._next.kind == Kind.WORD
@@ -315,6 +348,10 @@ class StagedP4Runtime(StagedPactorRuntime):
             if self.sample >= due - machine.lead:
                 machine.silence(self.sample, answer_due=due)
                 p = machine.decide(self.sample)
+                if p is None and machine.state == State.IRS_CLOSE:
+                    # Without a word emission the packet clock still needs to advance.
+                    self.p4rx.new_cycle(due)
+                    self._p4_read_schedule()
         self._observations.extend(('p4', row) for row in machine.link_events[self._p4_events:])
         self._p4_events = len(machine.link_events)
         if machine.state == State.DOWN:
@@ -324,6 +361,12 @@ class StagedP4Runtime(StagedPactorRuntime):
             self._rx_due = self._p4_due = None
             return
         if p is not None:
+            # A late ladder head can still be a body across the prepared repeat.
+            head = machine._ladder_head_onset
+            if (machine.timing.path_s and machine.state == State.ISS_LADDER
+                    and p.kind == Kind.SHORT and head is not None
+                    and head < p.stream_sample < machine.answer_at(head, Kind.BODY)):
+                p = machine._place_packet(p, machine.next_raster(self.sample))
             self._p4_due = max(self.sample, p.stream_sample - machine.lead)
             if self._p4_due > self.sample or self._unkey is not None:
                 answer = self._p4_next_slot() - machine.lead
@@ -332,9 +375,10 @@ class StagedP4Runtime(StagedPactorRuntime):
                 return
             key = p4waveforms.cache_key(p.kind, p.word, p.value, p.header,
                 p.payload, p.status, p.repeat, p.chirp_slot, p.level)
-            audio = self._p4_cache.get(key)
-            if audio is None:
-                audio = p4waveforms.render(self._p4_cache, key, FS)
+            audio = p4waveforms.audio_for(self._p4_cache, key, FS, self.ptc)
+            if audio is None and self.ptc.arq.cipher is not None and self.ptc.arq.cipher.error:
+                machine.close_unsealed(self.sample)
+                return self._p4_drive()
             if audio is None:
                 raise RuntimeError('P4 permutation unavailable during link')
             self.tx.boundary = p.stream_sample
@@ -351,16 +395,36 @@ class StagedP4Runtime(StagedPactorRuntime):
 
     def _p4_next_slot(self):
         clock = self.p4rx.clock
+        long = clock is not None and clock.cycle_s == self.p4.timing.period(Kind.LONG)
+        if self.p4.state == State.IRS_CLOSE and not long:
+            return self.p4.next_raster(self.sample)
         if clock is not None and clock.expects == Expect.PACKET:
-            due = clock.next_due + round((3.425 if clock.cycle_s == 3.75 else .925) * FS)
+            due = self.p4.answer_at(clock.next_due, Kind.LONG if long else Kind.SHORT)
             cycle = round(clock.cycle_s * FS)
             floor = self.sample + self.p4.lead
+            # The long read ends at 3.340 s, before its 3.425 s answer.
+            # Advancing the read clock leaves that answer on the old raster.
+            if (long and self.p4.state in (State.IRS_ANSWER, State.IRS_CLOSE)
+                    and self.p4.last is not None and self.p4.last.stream_sample < clock.next_due - cycle
+                    and floor <= due - cycle):
+                due -= cycle
             # A missed slot advances by cycles, rather than polling every sample.
             due += max(0, -(-(floor - due) // cycle)) * cycle
         else:
             due = self.p4.next_raster(self.sample)
+            if (due == self.sample + self.p4.lead and due == self.p4.idle_request_slot()
+                    and self.p4.peer_watch is not None):
+                # The WORD clock cannot see a long repeated under our request.
+                phase = self.p4.peer_phase
+                onset = due - (due - phase.onset) % phase.cycle
+                answer = self.p4.answer_at(onset, phase.kind)
+                if due < answer:
+                    self.p4rx.sync_peer_watch(self.p4.peer_watch)
+                    if self.p4rx.hear_peer_extent(self.p4rx.peer_watch, self._buffer, self._origin, onset):
+                        due = answer
+                    self.p4rx.sync_peer_watch(None, receiving=True)
         # Rule 1 / row 22: an owed answer follows the peer, not our ISS raster.
-        pending = [at + round(self.p4.t[row['body'].kind if row.get('body') else Kind.BODY] * FS)
+        pending = [self.p4.answer_at(at, row['body'].kind if row.get('body') else Kind.BODY)
                    for at, row in self.p4.pending.items() if at not in self.p4._decided
                    and (row.get('body') or row.get('word')) is not None]
         if self.p4._deferred is not None:
@@ -396,17 +460,13 @@ class StagedP4Runtime(StagedPactorRuntime):
                     peer_request=p.current_slot if p.purpose == 'peer-grant' else None)
                 if role == Role.ISS:
                     self.p4rx.clock.next_due = p.stream_sample + round(
-                        (3.425 if p.kind in (Kind.LONG, Kind.CHIRP) else .925) * FS)
+                        self.p4.timing.peer_key(p.kind) * FS)
                 self._p4_read_schedule()
         return ack
 
     def complete_tx(self, token, sample, outcome='sent'):
         if self.p4 is None:
-            ack = super().complete_tx(token, sample, outcome)
-            if (self.ptc.arq.answering and self.ptc.arq.dxcall
-                    and self._pending is None and outcome == 'sent'):
-                self._enter_p4(False)
-            return ack
+            return super().complete_tx(token, sample, outcome)
         self._admit(sample, 'TX-COMPLETE')
         if self._pending is None or token is not self._pending[0].token:
             raise ValueError('unknown or consumed transmission token')
@@ -442,7 +502,7 @@ class StagedP4Runtime(StagedPactorRuntime):
         # A refused opening key has no emitted receive clock. As in Air's
         # untracked scan, local refusal cannot leave no-decode slots free.
         if self.p4rx.clock is None and self.p4.state != State.DOWN:
-            cycle = round(1.25*FS)
+            cycle = round(self.p4.timing.cycle_s*FS)
             while self._p4_untracked_due <= sample:
                 self.p4rx.finish_cycle(self._p4_untracked_due-cycle)
                 self._p4_untracked_due += cycle
@@ -492,4 +552,4 @@ class StagedP4Runtime(StagedPactorRuntime):
         flow = super().flow()
         if self.p4 is None:
             return flow
-        return replace(flow, inflight_wire=len(self.p4.outbox.inflight))
+        return replace(flow, inflight_wire=len(self.ptc.arq._p4_lent))

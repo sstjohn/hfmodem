@@ -21,8 +21,6 @@ tune() {
   fi
   if [ "$RIG_NAME" = ftdx10 ]; then
     package="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}/packages/hfmodem"
-    commands=$(PYTHONPATH="$package${PYTHONPATH:+:$PYTHONPATH}" "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.core.ftdx10 commands)
-    read -r roof width shift <<< "$commands"
     # The dial goes first: on another band the band stack brings back that band's own
     # mode and filters. Then the mode, then the filters, which belong to it.
     if nc -z -w 3 127.0.0.1 "$RIGCTLD_PORT" 2>/dev/null; then
@@ -30,7 +28,11 @@ tune() {
       reply=$(PYTHONPATH="$package${PYTHONPATH:+:$PYTHONPATH}" "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.core.ftdx10 batch "$dial" \
               | nc -w 5 127.0.0.1 "$RIGCTLD_PORT" 2>&1 | tr '\000' '\n'; exit "${PIPESTATUS[1]}") || rc=$?
     else
-      reply=$(claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" -o \
+      commands=$(PYTHONPATH="$package${PYTHONPATH:+:$PYTHONPATH}" "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.core.ftdx10 commands)
+      read -r roof width shift <<< "$commands"
+      # rigctl waits out its 2 s serial timeout after each of the four raw setters, which
+      # the rig does not answer, so this batch has 8 s more than another command.
+      reply=$(CLAIM_NATIVE_S=18; claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" ${CAT_LINES:+"$CAT_LINES"} -o \
               V VFOA F VFOA "$dial" f VFOA w 'MD0C;' \
               L VFOA AGC 0 l VFOA AGC L VFOA PREAMP 0 l VFOA PREAMP \
               w "$roof" w "$width" w "$shift" v 2>&1 \
@@ -41,18 +43,19 @@ tune() {
   else
     if ! printf '+\\set_freq %d\nq\n' "$dial" \
          | nc -w 3 127.0.0.1 "$RIGCTLD_PORT" 2>/dev/null | grep -q '^RPRT 0'; then
-      claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" F "$dial" >/dev/null 2>&1 || true
+      claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" ${CAT_LINES:+"$CAT_LINES"} F "$dial" >/dev/null 2>&1 || true
     fi
     got=$(printf '+\\get_freq\nq\n' | nc -w 5 127.0.0.1 "$RIGCTLD_PORT" 2>/dev/null \
-          | sed -n 's/^Frequency: //p' | head -1)
-    [ -n "$got" ] || got=$(claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" f 2>/dev/null | head -1)
+          | sed -n 's/^Frequency: //p' | sed -n 1p)
+    [ -n "$got" ] || got=$(claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" ${CAT_LINES:+"$CAT_LINES"} f 2>/dev/null | sed -n 1p)
   fi
   case "$got" in
     ''|*[!0-9]*) die "DIAL UNVERIFIED -- the rig reported no frequency, so the
    channel this would key on is unknown. Ask the operator what the display reads." ;;
   esac
   # The one definition, read from the package rather than typed here again.
-  tol=$("${HFMODEM_PYTHON:-$VENV/python}" -c 'from hfmodem.core.band import QSY_TOLERANCE_HZ as t; print(t)')
+  tol=0
+  [ "$got" -eq "$dial" ] || tol=$("${HFMODEM_PYTHON:-$VENV/python}" -c 'from hfmodem.core.band import QSY_TOLERANCE_HZ as t; print(t)')
   if [ "$(( got > dial ? got - dial : dial - got ))" -gt "$tol" ]; then
     die "DIAL MISMATCH -- asked $dial, rig reads $got (over $tol Hz). The rig is
    not where this would transmit. Ask the operator what the display reads."
@@ -80,7 +83,7 @@ rig_readback() {
     reply=$(PYTHONPATH="$package${PYTHONPATH:+:$PYTHONPATH}" "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.core.ftdx10 readback-batch \
             | nc -w 5 127.0.0.1 "$RIGCTLD_PORT" 2>&1 | tr '\000' '\n'; exit "${PIPESTATUS[1]}") || rc=$?
   else
-    reply=$(claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" \
+    reply=$(claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" ${CAT_LINES:+"$CAT_LINES"} \
             w 'MD0;' w 'SH0;' w 'RF0;' w 'IS0;' 2>&1 | tr '\000' '\n'; exit "${PIPESTATUS[0]}") || rc=$?
   fi
   printf '%s\n' "$reply" | PYTHONPATH="$package${PYTHONPATH:+:$PYTHONPATH}" \
@@ -102,9 +105,9 @@ ipo_off() {
     reply=$(printf '+\\set_level PREAMP 0\n+\\get_level PREAMP\nq\n' \
             | nc -w 3 127.0.0.1 "$RIGCTLD_PORT" 2>&1) || rc=$?
     # Up to the get_level's own status: the closing q answers RPRT 0 as well.
-    reply=$(printf '%s\n' "$reply" | awk '{ print } /^RPRT / && ++n == 2 { exit }')
+    reply=$(printf '%s\n' "$reply" | awk 'n < 2 { print } /^RPRT / { n++ }')
   else
-    reply=$(claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" \
+    reply=$(claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" ${CAT_LINES:+"$CAT_LINES"} \
             L PREAMP 0 l PREAMP 2>&1) || rc=$?
   fi
   error=$(printf '%s\n' "$reply" | grep -E 'error =|^RPRT -[0-9]+' | head -1) || true
@@ -115,7 +118,7 @@ ipo_off() {
   fi
   if [ -n "$error" ] || [ "$rc" -ne 0 ] || [ -z "$reading" ]; then
     if [ -z "$error" ]; then
-      error=$(printf '%s\n' "$reply" | sed '/^$/d' | head -1)
+      error=$(printf '%s\n' "$reply" | sed '/^$/d' | sed -n 1p)
       error="${error:-no PREAMP reading (exit $rc)}"
     fi
     printf '  !! IPO unverified (rigctl: %s)\n' "$error"
@@ -140,7 +143,7 @@ agc_off() {
   elif [ "$#" -gt 0 ]; then
     reply="$1" rc="${2:-0}"
   else
-    reply=$(claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" \
+    reply=$(claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" ${CAT_LINES:+"$CAT_LINES"} \
             L AGC 0 l AGC L PREAMP 0 l PREAMP 2>&1) || rc=$?
   fi
   for level in AGC PREAMP; do
@@ -166,7 +169,7 @@ agc_off() {
     fi
     if [ -n "$error" ] || [ "$rc" -ne 0 ] || [ -z "$reading" ]; then
       if [ -z "$error" ]; then
-        error=$(printf '%s\n' "$part" | sed '/^$/d' | head -1)
+        error=$(printf '%s\n' "$part" | sed '/^$/d' | sed -n 1p)
         error="${error:-no $level reading (exit $rc)}"
       fi
       if [ "$level" = AGC ]; then
@@ -266,6 +269,7 @@ host_free() { cat "$REPO/logs/sense/host-free" 2>/dev/null; }
 _sense_channel() {
   local dial="$1" rc=0
   shift
+  claim_pending tune
   tune "$dial"
   rm -f "$REPO/logs/sense/host-free"
   PYTHONPATH="$REPO/tools${PYTHONPATH:+:$PYTHONPATH}" AUDIO_IN="${AUDIO_IN:-$AUDIO}" \
@@ -309,7 +313,7 @@ claim_daemon_start() {
   esac
   if [ -n "${RIGCTLD_PID:-}" ] && claim_processes alive "$RIGCTLD_PID"; then return 0; fi
   claim_processes daemon-starting || return
-  local -a argv=(rigctld -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD"
+  local -a argv=(rigctld -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" ${CAT_LINES:+"$CAT_LINES"}
                  --set-conf=ptt_type=None -t "$RIGCTLD_PORT")
   if [ -n "${RIGCTLD_BIND:-}" ]; then argv+=(-T "$RIGCTLD_BIND"); fi
   claim_spawn --long-lived --device "$CAT_PORT" -- "${argv[@]}" \

@@ -406,7 +406,7 @@ def test_cold_continuation_distinguishes_truncation_from_silence(
     rx.host.arq.finish_receive_opportunity(token)
     assert placed == slot and tx.slots_used == [slot - 1, slot]
     assert rx.host.arq._unanswered_upgrade == int(complete)
-    assert rx.host.arq._entry_truncated_windows == int(not complete)
+    assert rx.host.arq._entry_quiet_cycles == int(complete)
 
 
 @pytest.mark.parametrize("recorded_reply", [("kc0tps", 0)], indirect=True)
@@ -558,7 +558,7 @@ def test_air_loss_queued_before_hold_cannot_count_as_peer_silence(recorded_reply
     host.arq.finish_receive_opportunity(token)
     assert host.protocol == spec.Protocol.PACTOR2
     assert host.arq._unanswered_upgrade == arq.UPGRADE_SILENCE_CYCLES - 1
-    assert host.arq._entry_truncated_windows == 1
+    assert host.arq._entry_quiet_cycles == 0
     assert tx.slots_used == [slot - 1, slot]
 
 
@@ -662,6 +662,7 @@ def test_silent_p2_fallback_keeps_p1_placement(recorded_reply, late, capsys, mon
     live, grid, tx, rx, slot, _, _, _ = recorded_reply
     live.audio.fill(0)
     host = rx.host
+    host.arq._entry_on_grant = False      # a granted entry stands through silence
     host.arq._unanswered_upgrade = arq.UPGRADE_SILENCE_CYCLES - 1
     token, window, origin, deadline = _collect_reply(live, grid, tx, rx, slot)
     assert onair._read_held_window(live, grid, tx, rx, slot, window, origin)[0] is None
@@ -698,6 +699,7 @@ def test_p2_fallback_does_not_wait_for_another_callback(recorded_reply, block, o
     tx.rig, tx.transmit = _Rig(), True
     tx.aim(grid, slot)
     host = rx.host
+    host.arq._entry_on_grant = False      # a granted entry stands through silence
     host.arq._unanswered_upgrade = arq.UPGRADE_SILENCE_CYCLES - 1
     token, audio, origin, _ = _collect_reply(live, grid, tx, rx, slot)
     now = live.sample_now()
@@ -753,13 +755,10 @@ def test_only_readable_entry_windows_can_charge_silence(recorded_reply, failure,
     host.tick()
     host.arq.finish_receive_opportunity(token)
 
-    if failure == "stamp-step":
-        assert host.protocol == spec.Protocol.PACTOR1
-        assert host.arq._entry_truncated_windows == 0
-    else:
-        assert host.protocol == spec.Protocol.PACTOR2
-        assert host.arq._unanswered_upgrade == arq.UPGRADE_SILENCE_CYCLES - 1
-        assert host.arq._entry_truncated_windows == 1
+    assert host.protocol == spec.Protocol.PACTOR2
+    readable = failure == "stamp-step"
+    assert host.arq._unanswered_upgrade == arq.UPGRADE_SILENCE_CYCLES - (not readable)
+    assert host.arq._entry_quiet_cycles == int(readable)
 
 
 def test_cut_short_entry_windows_do_not_count_as_silence(tmp_path, monkeypatch):

@@ -177,7 +177,7 @@ def sabir_armed(monkeypatch, onair):
     monkeypatch.setattr(onair, "_rules", lambda args: None)
     monkeypatch.setattr(onair, "_burst", lambda args: SimpleNamespace(
         describe=lambda dial: "fake burst", audio=[], span_hz=(1000, 2000),
-        emission=lambda *a: None, waveform="fake"))
+        emission=lambda *a: None, waveform="fake", seconds=1.0))
     return onair.build_parser().parse_args(["--transmit", "--mycall", "N0CALL",
                                             "--dial", "7100000"])
 
@@ -416,11 +416,15 @@ class FakeNativeChild:
         return not self.live
 
 
+# Any program that runs: nothing here starts it.
+RIGCTL = "/bin/sh" if os.name == "posix" else sys.executable
+
+
 @pytest.fixture
 def besra_rig():
     from hfmodem.besra.radio import Rig
 
-    rig = Rig(1, "fake-cat", 38400, rigctl="/bin/sh", descriptor=object())
+    rig = Rig(1, "fake-cat", 38400, rigctl=RIGCTL, descriptor=object())
     atexit.unregister(rig._atexit_unkey)
     yield rig
     if rig._proc is not None:
@@ -436,7 +440,7 @@ def test_besra_native_child_is_reused_and_shutdown_verified(monkeypatch, tmp_pat
     calls = []
 
     def spawn(argv, **kwargs):
-        assert argv == ["/bin/sh", "-m", "1", "-r", "fake-cat", "-s", "38400",
+        assert argv == [RIGCTL, "-m", "1", "-r", "fake-cat", "-s", "38400",
                         "-P", "NONE"]
         assert kwargs == dict(claim_fd=rig.descriptor, long_lived=True, device="fake-cat")
         calls.append(argv)
@@ -629,7 +633,7 @@ def test_besra_netrigctl_uses_text_popen_without_native_admission(monkeypatch, b
     monkeypatch.setattr(native, "spawn_native", lambda *a, **kw: pytest.fail("native admission"))
 
     def popen(argv, **kwargs):
-        assert argv == ["/bin/sh", "-m", "2", "-r", "localhost:4532"]
+        assert argv == [RIGCTL, "-m", "2", "-r", "localhost:4532"]
         assert kwargs["text"] is True
         calls.append(argv)
         return child
@@ -892,7 +896,7 @@ def test_lanner_acknowledges_both_devices(monkeypatch, failed_open):
     monkeypatch.delenv(config.STATION_ENV, raising=False)
     monkeypatch.setattr(claim, "received", lambda *a, **kw: admission)
     monkeypatch.setattr(devices, "find_device", lambda *a, **kw: "fake")
-    monkeypatch.setattr(terminal, "claim_tty", lambda: None)
+    monkeypatch.setattr(terminal, "claim_tty", lambda *a: None)
     monkeypatch.setattr(qso.signal, "signal", lambda *a: None)
 
     def opened(kind):

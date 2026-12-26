@@ -6,6 +6,7 @@ import html
 import tempfile
 import unittest
 import base64
+import gzip
 import hashlib
 import json
 import re
@@ -88,6 +89,40 @@ class SiteBuild(unittest.TestCase):
                 ('2026-12-19-165631-kb2pcn-8-pactor-3', ['Mail: 1 sent · destination receipt confirmed · link closed', 'MX35E0NMHZA5']),
                 ('2026-12-19-170642-ve1yz-pactor-3', ['Mail: 1 sent · destination receipt confirmed · link closed', 'PNNU2EYKSIPU']),
                 ('2026-12-19-171138-n5trs-pactor-3', ['Mail: 1 sent · destination receipt confirmed', 'UEU93PZVSR4A']),
+                ('2026-12-23-171035-k4msu-pactor-3', ['Mail: 1 sent · 1 received · link closed', 'WH96UMDQE5OB', 'N92UNI31LYNG', 'Winlink Wednesday Reminder (#537)', 'EOT 0x05']),
+                ('2026-12-23-195320-n5tw-vara', ['Mail: 1 sent', 'OZJKOSB54V5L']),
+                ('2026-12-23-195641-n5tw-ardop', ['Mail: 2 sent · link closed', 'K1ZTE9BRTUHI', 'K3S5S414NNW8']),
+                ('2026-12-23-200547-ve3kpg-pactor-4', ['Mail: 1 sent', '744ZRXXJ4DRI']),
+                ('2026-12-23-213421-w7owo-ardop-burst', ['Mail: 1 sent · link closed', 'ARDOP Burst', '0XPXKRWXRROQ']),
+                ('2026-12-23-222717-k0si-ardop', ['Mail: 1 sent · link closed', 'ZCJ46C44BVNJ']),
+                ('2026-12-23-223351-k4msu-pactor-3', ['Mail: 1 sent · link closed', 'NEXETNHWDIIE']),
+                ('2026-12-24-012243-ws8eoc-pactor-4', ['Mail: 1 sent · destination receipt confirmed', '8TTY0E8SN17A']),
+                ('2026-12-24-013427-ws8eoc-pactor-3', ['Mail: 1 sent', 'S1HXCX6D9J8V']),
+                ('2026-12-24-055613-k4msu-pactor-4', ['Mail: 1 sent', 'QWZG5CCERH9H']),
+                ('2026-12-24-060206-k4msu-pactor-3', ['Mail: 1 sent', '2FDLZ67LV2CV']),
+                ('2026-12-24-064947-k4msu-pactor-3', ['Mail: 1 sent', '9IQ92MFD1TV5']),
+                ('2026-12-24-065751-n5tw-ardop-burst', ['Mail: 1 sent', 'LH1OBJOBL1DF']),
+                ('2026-12-24-141152-n5tw-ardop-burst', ['Mail: 1 sent · 1 received', 'OHKAZ3JFKKOV']),
+                ('2026-12-24-141407-n5tw-ardop-burst', ['Mail: 1 sent', 'UFC9Z1WZ4HOV']),
+                ('2026-12-24-141755-n5tw-ardop-burst', ['Mail: 1 sent', '8JIBH3WMFU7S']),
+                ('2026-12-24-142728-n5tw-ardop-burst', ['Mail: 1 sent', '8YA49FFXPSYW']),
+                ('2026-12-24-143552-n5tw-ardop-burst', ['Mail: 1 sent', 'RQ84YOZWSBIE']),
+                ('2026-12-24-150819-n5tw-ardop-burst', ['Mail: 1 sent', '58Y1OSE9027C']),
+                ('2026-12-24-173131-n5tw-ardop-burst', ['Mail: 1 sent · 1 received', 'I5RYTIN2DP5V']),
+                ('2026-12-24-174843-w6ids-ardop-burst', ['Mail: 1 sent', 'R5TIDI0SBTXO']),
+                ('2026-12-24-175041-w6ids-ardop-burst', ['Mail: 1 sent', 'FKXD8MXKOPKP']),
+                ('2026-12-24-175748-n0lcr-1-ardop', ['Mail: 1 sent', '30PHFPDGZFEI']),
+                ('2026-12-24-180543-ns0a-ardop-burst', ['Mail: 1 sent', 'BUZMLPS1CQUX']),
+                ('2026-12-24-180757-ns0a-ardop-burst', ['Mail: 1 sent', 'L1J389ZCKHT1']),
+                ('2026-12-24-181014-ns0a-ardop-burst', ['Mail: 1 sent', 'JFWLYMZ0972P']),
+                ('2026-12-24-203612-ns0a-ardop-burst', ['Mail: 1 sent', 'U19XJCG9IS6T']),
+                ('2026-12-24-205606-ns0a-ardop-burst', ['Mail: 1 sent', 'UUR3NOD2ZG1Q']),
+                ('2026-12-24-210035-ns0a-ardop-burst', ['Mail: 1 sent', 'LKK94K3VOA02']),
+                ('2026-12-25-212308-n5tw-ardop-burst', ['Mail: 1 sent · 1 received · link closed', 'ZF2VJSL2M0WG', 'R422WQPS8GSN', 'Winlink Wednesday Roster Published']),
+                ('2026-12-25-214103-n5tw-ardop-burst', ['Mail: 1 sent · link closed', 'OE9LRTQ2O55A']),
+                ('2026-12-25-221108-n5tw-ardop-burst', ['Mail: 1 received', 'WUCPJMBQQRQI']),
+                ('2026-12-25-223610-n5tw-ardop-burst', ['Mail: 1 received · link closed', 'WUCPJMBQQRQI']),
+                ('2026-12-25-225958-ns0a-ardop-burst', ['Mail: 1 sent · link closed', '00R2ZJPVDK16']),
             ):
                 self.assertIn('/examples/logbook/'+night_id+'/', home)
                 night = (root/'examples/logbook'/night_id/'index.html').read_text()
@@ -232,21 +267,32 @@ class SiteBuild(unittest.TestCase):
                 self.assertIn(expected, lorem)
             for forbidden in ('/'+'Users/', '/'+'private/', 'operator-data'):
                 self.assertNotIn(forbidden, lorem)
-            for identity, count in [('2026-12-16-054605-k9ajc-vara-chat', '1 sent'),
-                                    ('2026-12-16-055454-k9ajc-vara-chat', '1 received')]:
+            for identity, count in [('2026-12-16-054605-k9ajc-vara-chat', 'text both ways · 1 message sent'),
+                                    ('2026-12-16-055454-k9ajc-vara-chat', 'text both ways · 1 message received')]:
                 self.assertIn('/examples/logbook/'+identity+'/', home)
                 page = (root/'examples/logbook'/identity/'index.html').read_text()
                 self.assertIn(count, page)
                 self.assertIn('&lt;QSYF&gt;000003594250&lt;/QSYF&gt;', page)
                 for forbidden in ('@gmail.com', '@GMAIL.COM', '@winlink.org', '/'+'Users/', 'operator-data', '&lt;SBJ:'):
                     self.assertNotIn(forbidden, page)
-                if count == '1 sent':
+                if count.endswith('1 message sent'):
                     self.assertIn('&lt;SMR&gt;', page)
                     self.assertIn('&lt;ER&gt;', page)
                     self.assertIn('hope you are well', page)
                 else:
                     self.assertIn('framing warning: Invalid VARA chat message length; raw', page)
                     self.assertIn('&lt;MSG:Thank you', page)
+            relayed = '2026-12-23-101348-wx5oke-vara-chat'
+            self.assertIn('/examples/logbook/'+relayed+'/', home)
+            page = (root/'examples/logbook'/relayed/'index.html').read_text()
+            for expected in ('1 message received', '&lt;QSYF&gt;000007104250&lt;/QSYF&gt;', '&lt;SMR&gt;',
+                             '&lt;MSG:thank you and to you as well', '«[address withheld]»'):
+                self.assertIn(expected, page)
+            for path in (root/'examples/logbook'/relayed).rglob('*'):
+                raw = path.read_bytes() if path.is_file() else b''
+                raw += gzip.decompress(raw) if raw[:2] == b'\x1f\x8b' else b''
+                for forbidden in (b'gmail', b'hey there', b'676d61696c', b'/'+b'Users/', b'operator-data'):
+                    self.assertNotIn(forbidden, raw.lower() if forbidden.islower() else raw)
             historical = (root/'reference/evidence/pactor3-ve3kpg-1116/index.html').read_text()
             self.assertNotIn('@gmail.com', historical)
             self.assertIn(';PM: W9SSJ N7EMB1JPLLC4 475 [address withheld] test', historical)
@@ -580,7 +626,8 @@ class SiteBuild(unittest.TestCase):
             build.build(root)
             page = (root / 'pactor-4/index.html').read_text()
             self.assertNotIn('name="robots" content="noindex"', page)
-            for text in ('id="prng"', '2147483563', '2147483399', '1160', '22 corrections', '20N'):
+            for text in ('id="prng"', '2147483563', '2147483399', '1160',
+                         'The 1160-entry table is the stride walk with two position cycles', '20N'):
                 self.assertIn(text, page)
             self.assertIn('href="../pactor-4/"', (root / 'pactor/index.html').read_text())
             reference = root / build.reference_route('docs/protocols/pactor/pactor4-prng.md')
@@ -590,7 +637,9 @@ class SiteBuild(unittest.TestCase):
                     ('docs/protocols/pactor/implementation-constants.md', 'PACTOR-4: two convolutional components'),
                     ('docs/protocols/table-derivations.md', 'PACTOR-4 C2 and higher normal-long geometry')):
                 self.assertIn(text, (root / build.reference_route(source)).read_text(), source)
-            self.assertIn('PACTOR-4 recognition is experimental.', (root / 'monitor/index.html').read_text())
+            monitor = (root / 'monitor/index.html').read_text()
+            self.assertIn('PACTOR-4 alone, with the text of each packet', monitor)
+            self.assertIn('Automatic, within 1300 Hz of the 1500 Hz centre', monitor)
 
     def test_operator_guides_render_code_and_local_navigation(self):
         with tempfile.TemporaryDirectory() as tmp:

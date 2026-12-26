@@ -77,7 +77,7 @@ def keyed(io) -> str:
     return f"unnamed {n}-symbol burst"
 
 
-def idle(kind: VF.BurstKind = VF.SESSION_RESPONDER_OVER_IDLE) -> np.ndarray:
+def idle(kind: VF.BurstKind = VF.SESSION_RESPONDER_IDLE) -> np.ndarray:
     """One burst of the gateway's own idle cadence."""
     return MK.synth_burst(CALLED, kind)
 
@@ -155,11 +155,12 @@ def test_the_ladder_walks_the_other_two_frames_and_then_the_nak(setting):
 
 
 def test_both_frames_of_the_peers_cadence_open_the_gap():
-    """683 is what a responder with nothing left keys; 745 what it keys between
-    finishing an over and its peer's answer to it. 745 was in the codebook and
-    read by nothing, which is the frame KE8LVA spent 57 s on."""
+    """The first and second keyed overs have different query phases."""
     for kind in (VF.SESSION_RESPONDER_IDLE, VF.SESSION_RESPONDER_OVER_IDLE):
         hs, io = _mid_delivery()
+        if kind == VF.SESSION_RESPONDER_OVER_IDLE:
+            hs.on_rx_audio(over(b"B" * 89, 1))
+            assert hs._rx_window.A.phase == 1
         hs.on_rx_audio(idle(kind))
         assert any(kind.name in m for m in io.msgs), io.msgs
         assert hs._positive_reacks == 1, (kind.name, io.msgs)
@@ -183,7 +184,7 @@ def test_an_idle_named_late_is_not_a_gap_to_key_into():
     late = np.concatenate([np.zeros(MK.FS // 4), idle(), np.zeros(int(1.5 * MK.FS))])
     before = len(io.sent)
     hs.on_rx_stream(late)                    # one late scan over the whole gap
-    assert any("session-responder-over-idle" in m for m in io.msgs), io.msgs
+    assert any("session-responder-idle" in m for m in io.msgs), io.msgs
     assert hs._idle_held > VA._GRANT_FRESH_S, hs._idle_held
     assert len(io.sent) == before, io.msgs
     assert hs._positive_reacks == 0
@@ -214,7 +215,7 @@ def test_an_idle_that_goes_stale_while_it_is_fitted_says_nothing_was_keyed(
     stale = [m for m in io.msgs if "nothing keyed" in m]
     if processing > VA._GRANT_FRESH_S:
         assert len(io.sent) == before and hs._positive_reacks == 0, io.msgs
-        assert len(stale) == 1 and "session-responder-over-idle" in stale[0], io.msgs
+        assert len(stale) == 1 and "session-responder-idle" in stale[0], io.msgs
         # The idle is still the peer transmitting; the stale line says why that
         # drew nothing.
         last = io.msgs.index(stale[0])

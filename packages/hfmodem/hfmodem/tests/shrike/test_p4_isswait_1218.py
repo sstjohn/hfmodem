@@ -14,13 +14,13 @@ from hfmodem.shrike import onair
 from hfmodem.shrike.p4observation import Kind, Observation, Registered, RegisteredObservation
 from hfmodem.shrike.p4receiver import Clock, Emission, Expect, P4Receiver, Role
 from hfmodem.shrike.p4turn import P4Turn, Proposal, State
-from hfmodem.tests.evidence import FLIGHT_RECORDS, require_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as flights
 from hfmodem.tests.shrike.test_p4_late_answer_1215 import n, pending_tape
 from hfmodem.tests.shrike.test_p4turn import FS, machine, word
 
-CAPTURE = FLIGHT_RECORDS / 'flights-1217b/onair-20261218T023135905923Z-cd63d73b-2937-4c0b-b4cc-7f4adb2e7f90'
+CAPTURE = OPERATOR_DATA / 'captures' / 'onair-20261218T023135905923Z-cd63d73b-2937-4c0b-b4cc-7f4adb2e7f90'
 FIRST = 3933317
 OWN = 4473317
 SOURCE = b'M4DFL 6951 3631 0\rF> 24\r'
@@ -100,7 +100,9 @@ def test_owned_slot_keys_the_existing_repeat(copies, observed):
 
 @pytest.mark.parametrize('held', ['V27', 'X27', 'T27'])
 @pytest.mark.parametrize('kind,offset', [(Kind.NORMAL, .925), (Kind.LONG, 3.425)])
-def test_established_receiver_epoch_holds_its_actual_keyed_word(held, kind, offset):
+def test_established_receiver_holds_then_refuses_consecutive_unread_normals(held, kind, offset):
+    # S2 74.960-78.712 and VE3KPG-40 12-20 03:48Z: no armed trial.
+    # The .805 s observation places a normal short, only a fragment of a long.
     row = next(h for h in recording()[0]['heard'] if h['kind'] == Kind.NORMAL and h['onset_sample'] > 4400000)
     turn, queue = machine(role='irs', breakin='stock', answer_offset=.925,
         long_answer_offset=3.425, prekey_lead=.079)
@@ -112,7 +114,8 @@ def test_established_receiver_epoch_holds_its_actual_keyed_word(held, kind, offs
         turn.observe(RegisteredObservation(obs, Registered.NEW))
         due = obs.stream_sample+n(offset)
         proposal = turn.decide(due-turn.lead)
-        assert (proposal.kind, proposal.word, proposal.stream_sample) == (Kind.WORD, held, due)
+        expected = 'Z27' if kind == Kind.NORMAL and i else held
+        assert (proposal.kind, proposal.word, proposal.stream_sample) == (Kind.WORD, expected, due)
         assert proposal.ack_identity is None and not proposal.current_slot_accepted
         turn.keyed()
     assert queue.tx_acked_bytes == 0
@@ -206,18 +209,14 @@ def driver_replay(promoted=False, held=None):
 
 
 @pytest.mark.parametrize('promoted', [False, True])
-def test_real_driver_keys_every_retained_iss_slot_and_first_recut(promoted):
-    # The chirp prefix of an 0x40 long has plain status 0x00: the camp
-    # recording cuts its 0x42 longs to an 0x02 chirp.
+def test_real_driver_keys_every_retained_iss_slot_in_the_held_long_form(promoted):
+    # Rows 7/34: VE3KPG-40 02:31Z's unread headers supply no Z27 to SL2 c0.
     replay, accounting = driver_replay(promoted)
     keys = [e for e in replay.link_events if e['event'] == 'Keyed' and OWN <= e['at'] < n(130)]
     assert [e['at'] for e in keys] == [OWN+i*n(3.75) for i in range(10)]
-    first = keys[0]
-    assert (first['kind'], first['status'], bytes.fromhex(first['payload'])) == (
-        Kind.CHIRP, 0x00, SOURCE[:22])
-    assert all((e['kind'], e['status'], bytes.fromhex(e['payload'])) == (
-        Kind.CHIRP, 0x00, SOURCE[:22]) for e in keys)
-    assert accounting['keys'] == [dict(acked=0, inflight=SOURCE[:22], queued=b'4\r')]*10
+    assert [(e['kind'], e['level'], e['status'], bytes.fromhex(e['payload'])) for e in keys] == [
+        (Kind.LONG, 2, 0x40, SOURCE)]*10
+    assert accounting['keys'] == [dict(acked=0, inflight=SOURCE, queued=b'')]*10
     # EOF returns the outstanding loan intact; none was credited as taken.
     assert (accounting['acked'], accounting['inflight'], accounting['queued']) == (0, b'', SOURCE)
     assert not [e for e in replay.link_events if e['event'] == 'Refused']
@@ -228,7 +227,7 @@ def test_real_driver_keys_every_retained_iss_slot_and_first_recut(promoted):
     assert all(e['owner'] == 'ISS' and e['geometry'] == 'sender'
                and e['owned_due'] == e['proposed_at']
                and e['published_at_sample'] <= e['key_deadline'] for e in decisions)
-    assert [e['fallback'] for e in decisions] == ['faildown-recut'] + ['sender-repeat']*9
+    assert [e['fallback'] for e in decisions] == ['sender-repeat']*10
 
 
 @pytest.mark.parametrize('held', ['V27', 'X27'])
@@ -238,7 +237,10 @@ def test_real_driver_conditional_irs_answers_every_short_slot_on_measured_geomet
     expected = [n(92.863708+.925)+i*n(1.25) for i in range(5)]
     assert len(keys) == len(expected)
     assert all(abs(e['at']-at) <= n(.003) for e, at in zip(keys, expected))
-    assert all(e['kind'] == Kind.WORD and e['word'] == held and e['ack_identity'] is None for e in keys)
+    # S2 74.960-78.712: the second unread copy one cycle later draws Z27.
+    assert [e['word'] for e in keys] == [held] + ['Z27']*4
+    assert all(e['kind'] == Kind.WORD and e['ack_identity'] is None
+               and not e['current_slot_accepted'] for e in keys)
     assert accounting['acked'] == 0
     decisions = [e for e in replay.link_events if e['event'] == 'Decision' and n(93) <= e['nominal_due'] < n(100)]
     assert len(decisions) == 5

@@ -78,7 +78,7 @@ def test_vara_retires_queued_capture_and_request_state_before_readmission():
     transport.feed(10, np.ones(10)*2)
     st.audio.samples = 20
     st.arbiter.release_scan_hold(token)
-    applicant = object()
+    applicant = SimpleNamespace(peer_closed=True)
     assert not transport.admit_contact(applicant)
     transport.before_step()
     assert resets == [True] and not transport._bursts
@@ -88,6 +88,7 @@ def test_vara_retires_queued_capture_and_request_state_before_readmission():
     assert received == [0]*10
     assert transport.admit_contact(applicant)
     transport.retire_contact(applicant, idle=True)
+    assert applicant.peer_closed is None
 
 
 def test_ardop_rejects_a_stale_channel_frame_even_with_the_current_attachment_generation():

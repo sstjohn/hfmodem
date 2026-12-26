@@ -80,7 +80,7 @@ def test_turn_back_request_after_our_close_is_granted_in_its_next_slot():
     # which no longer closes a decoding peer; our last chirp ends first.
     probe = replica(close_at=85.4)
     slots.assert_keyed_prefix(probe, replica(), 85.4)
-    close = next(e for e in slots.keyed(probe) if e['kind'] == 'body' and e['status'] == 0x20)
+    close = next(e for e in slots.keyed(probe) if e['kind'] == 'body' and e['status'] & 0x60 == 0x20)
     assert round(close['at'] / FS, 3) == 86.915
     requests = [h['onset_sample'] for h in probe.heard if h['kind'] == 'body'
                 and h.get('status') == 0x40 and not h['provisional'] and h['onset_sample'] > close['at']]

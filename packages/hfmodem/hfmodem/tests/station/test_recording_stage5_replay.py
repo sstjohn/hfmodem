@@ -58,7 +58,9 @@ def test_station_file_replay_is_bounded_by_contact_reference(tmp_path, monkeypat
     monkeypatch.setattr(station, 'validate_options', lambda: None)
     monkeypatch.setattr(cfg.__class__, 'require_audio', lambda *a, **k: None)
     class Replay:
-        def __init__(self, pcm): self.pcm = pcm
+        def __init__(self, pcm, *, realtime):
+            assert realtime
+            self.pcm = pcm
         def open(self): pass
         def close(self): pass
     monkeypatch.setattr(process, 'ReplayAudio', Replay)

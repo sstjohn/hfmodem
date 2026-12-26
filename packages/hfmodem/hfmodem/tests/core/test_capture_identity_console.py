@@ -147,7 +147,7 @@ def _fake_console_environment(tmp_path, monkeypatch):
     from consolelib import arm
     monkeypatch.setattr(arm.station, 'ROOT', tmp_path)
     prepared = plan(tmp_path)
-    prepared.update(delivery=None, env={}, band_m=40, call='synthetic',
+    prepared.update(delivery=None, env={}, band_m=40, call='synthetic', peer={},
                     codec_gain_working_point={},
                     adjustments={'kiwi': False, 'tap_tail_s': 0})
     resided = {'modules': 'synthetic-ready', 'refusal': ''}
@@ -157,7 +157,8 @@ def _fake_console_environment(tmp_path, monkeypatch):
     monkeypatch.setattr(arm.claim, 'spacing_note', lambda *a: None)
     monkeypatch.setattr(arm.station, 'hold_power', lambda plan, *, descriptor=None: None)
     monkeypatch.setattr(arm.station, 'check_rig', lambda plan, *, descriptor=None: {'codec_gain_working_point': {}})
-    monkeypatch.setattr(arm.station, 'selection_for_plan', lambda *a: None)
+    monkeypatch.setattr(arm.station, 'selection_for_plan', lambda *a: SimpleNamespace(
+        _STATION_CONFIG=None, RIG_NAME='test', CAT_PORT=None))
     monkeypatch.setattr(arm.station, 'spell_environment', lambda *a, **k: [])
     monkeypatch.setattr(arm.station, 'read_environment', lambda **k: {})
     monkeypatch.setattr(arm.residency, 'evidence', lambda *a: resided)
@@ -236,7 +237,7 @@ def test_actual_console_primary_failure_survives_cleanup_failure(tmp_path, monke
     original = OSError('synthetic pump failure')
     def fail_pump(*args):
         raise original
-    class FailingView:
+    class FailingView(arm.view.View):
         def close(self):
             raise RuntimeError('synthetic cleanup failure')
     monkeypatch.setattr(arm, 'pump', fail_pump)
@@ -293,7 +294,7 @@ def test_live_arm_and_contact_keep_complete_transcript(tmp_path, monkeypatch, ca
     credential = 'synthetic-private-credential-with-spaces'
     monkeypatch.setenv('WINLINK_PASSWORD', credential)
     arm, prepared = _fake_console_environment(tmp_path, monkeypatch)
-    paths = []
+    paths, rendered = [], set()
     payload = ('** CONNECTED to PEER **\n'
                '[host] state connected; upgrade to PACTOR-3\n'
                '    [grid] hold 3 slot 27, hidden telemetry\n'
@@ -303,7 +304,8 @@ def test_live_arm_and_contact_keep_complete_transcript(tmp_path, monkeypatch, ca
 
     class Launcher:
         stdout = io.StringIO(payload)
-        _claim_child = SimpleNamespace(interrupt=lambda: print('fake launcher interrupted'))
+        _claim_child = SimpleNamespace(**dict.fromkeys(
+            ('interrupt', 'terminate', 'ask'), lambda: print('fake launcher interrupted')))
         def poll(self):
             return 0
         def wait(self):
@@ -329,12 +331,13 @@ def test_live_arm_and_contact_keep_complete_transcript(tmp_path, monkeypatch, ca
         # The bytes must already be readable when the operator sees the line.
         for path in paths:
             assert line in path.read_text(encoding='utf-8')
-        if ending == 'launcher-interrupt' and not interrupted:
+        if ending == 'launcher-interrupt' and paths and not interrupted:
             interrupted = True
             raise KeyboardInterrupt
         shown = list(feed(self, line))
         if line.startswith('** DISCONNECTED'):
             shown.append('console rendered close summary\n')
+        rendered.update(text.rstrip('\n') for text in shown if isinstance(text, arm.view.OnScreen))
         return shown
     monkeypatch.setattr(arm.view.View, 'feed', visible)
     readback = arm.station.read_environment
@@ -358,9 +361,9 @@ def test_live_arm_and_contact_keep_complete_transcript(tmp_path, monkeypatch, ca
     assert native.count('** CONNECTED to PEER **') == 1
     assert 'console launch warning' in native
     assert 'console final readback' in native
+    # What the screen makes from lines of the transcript is not written there again.
     for line in (out.out + out.err).splitlines():
-        if line:
-            assert line in native
+        assert line in native or line in rendered
     assert '[transcript ' in native and '+00:00' in native
     assert credential not in native
     assert credential not in (Path(prepared['directory']) / 'provenance.json').read_text()

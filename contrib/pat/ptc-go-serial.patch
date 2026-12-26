@@ -1,0 +1,8 @@
+diff --git a/pactor/dial.go b/pactor/dial.go
+--- a/pactor/dial.go
++++ b/pactor/dial.go
+@@ -17,3 +17,3 @@
+ func (p *Modem) DialURL(url *transport.URL) (net.Conn, error) {
+-	if url.Scheme != "pactor" {
++	if url.Scheme != "pactor" && url.Scheme != "pactor+serial" {
+ 		return nil, transport.ErrUnsupportedScheme

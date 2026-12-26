@@ -118,7 +118,7 @@ def test_conform_rejects_dst_equal_to_mycall(tmp_path, capsys):
 
 def write_config(tmp_path, modems, *, results=None) -> str:
     lines = ["[site]", 'name = "test"', 'mycall = "N0CRE"',
-             f'results_dir = "{results or tmp_path / "results"}"']
+             f"results_dir = '{results or tmp_path / 'results'}'"]
     for name, cmd_port, data_port in modems:
         lines += ["", "[[modem]]", f'name = "{name}"',
                   f"cmd_port = {cmd_port}", f"data_port = {data_port}",

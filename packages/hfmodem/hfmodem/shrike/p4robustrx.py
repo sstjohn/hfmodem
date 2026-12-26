@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 import numpy as np
 
 from . import p4frame, p4longdecode, p4robustlongtx
@@ -107,14 +108,19 @@ class Reception:
         return self.field_start - 20
 
 
-def syndrome(fields, speedlevel):
+@lru_cache(maxsize=None)
+def _check_positions(speedlevel):
+    """The systematic and the parity bits whose sums agree at each check."""
     D, period, pc, sc = _CHECKS[speedlevel]
+    idx = np.arange(max(pc), D//period-4)[:, None]
+    return idx*period-np.array(sc), D+idx-np.array(pc)
+
+
+def syndrome(fields, speedlevel):
+    systematic, parity = _check_positions(speedlevel)
     bits = np.asarray(fields) < 0
-    idx = np.arange(max(pc), D//period-4)
-    expected = np.bitwise_xor.reduce(bits[idx[:, None]*period-np.array(sc)], axis=1)
-    parity = bits[D:D+D//period]
-    actual = np.bitwise_xor.reduce(parity[idx[:, None]-np.array(pc)], axis=1)
-    return float(np.mean(expected == actual))
+    odd = np.count_nonzero(bits[systematic], axis=1)+np.count_nonzero(bits[parity], axis=1) & 1
+    return (len(odd)-np.count_nonzero(odd))/len(odd)
 
 
 def build_members(symbols, *, starts=range(18, 25)):

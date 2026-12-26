@@ -64,7 +64,7 @@ def _ordinary(path, field, swapped):
     tx = SimpleNamespace(
         _note_counter=lambda status: None,
         _tx_p2=lambda wave, what, *, swapped: waves.append(wave),
-        p4_probe=None, refused=False,
+        host=None, p4_probe=None, refused=False,
     )
     used = onair.RadioTx._p2_burst(tx, path, field[:-3], field[-3], swapped=swapped)
     assert used == path.crc_bytes - 3

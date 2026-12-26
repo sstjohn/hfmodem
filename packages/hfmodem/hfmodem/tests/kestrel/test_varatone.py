@@ -146,7 +146,7 @@ def test_row_matches_the_table_model(kat):
 def test_lead_is_nine_time_major_rows_of_the_session_stream():
     rec = rx.ROWS[2750, 10]
     rnd = VB6Rnd(4107106)
-    c = tx.cells(bytes(rec.frame_bytes), rec, rnd)
+    c = tx.cells([bytes(rec.frame_bytes)], rec, rnd)
     s, v = 4107106, []
     for _ in range(9 * rec.nb):
         s = tablegen.step(s)

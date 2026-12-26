@@ -12,7 +12,7 @@ from hfmodem.shrike import p4rx, p4sf8rx, p4waveforms
 from hfmodem.shrike.p4host import source_payload
 from hfmodem.shrike.p4observation import Kind
 from hfmodem.shrike.p4turn import Proposal, State
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_one_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike.test_p4_body_t27_1215 import decode
 from hfmodem.tests.shrike.test_p4_budget_1215 import chirp_field
@@ -21,14 +21,24 @@ from hfmodem.tests.shrike.test_p4_longgrid2_1215 import lane
 from hfmodem.tests.shrike.test_p4_trial27_1217 import queue_wire, respond
 from hfmodem.tests.shrike.test_p4turn import FS, machine
 
-COPIED = FLIGHT_RECORDS / 'flights-1217b'
+RECORDS = {
+    '20261217T153631': 'onair-20261217T153631074387Z-ec50a611-4d8d-4d2b-aa92-fef65bad49cb',
+    '20261217T183559': 'onair-20261217T183559234837Z-3d7c2525-9298-4a19-bb74-f7f675f033a5',
+    '20261218T021047': 'onair-20261218T021047381555Z-05f8868a-f582-4f93-931d-6878faf227b5',
+    '20261218T025547': 'onair-20261218T025547770579Z-7bed8843-c12a-4ac8-b607-e733b63882ec',
+    '20261218T055522': 'onair-20261218T055522443997Z-a9667f81-a700-4f15-8c51-3031b703d119',
+    '20261218T055926': 'onair-20261218T055926521959Z-8115406b-f45f-49e6-97c9-80d32bd8bfff',
+    '20261218T060814': 'onair-20261218T060814481266Z-5878c5d2-7eed-4f91-b50d-3746bd518e19',
+    '20261218T154602': 'onair-20261218T154602508336Z-2b048a5b-532c-4dae-92a8-89d576f4218c',
+    '20261218T162406': 'onair-20261218T162406180762Z-fbb83511-6f9c-474d-b97e-e9c4516e7eb8',
+    '20261218T164206': 'onair-20261218T164206474257Z-3dab53f2-24c2-441a-86cf-2e7fd7cbb989',
+    '20261218T164550': 'onair-20261218T164550819202Z-a9c8baed-d290-4b93-9dd0-4c9334a893c2',
+}
 
 
 @cache
 def recording(prefix):
-    pattern = 'onair-'+prefix+'*/p4-probe.json'
-    root = COPIED if any(COPIED.glob(pattern)) else OPERATOR_DATA / 'captures'
-    path = require_one_input(root, pattern)
+    path = require_input(OPERATOR_DATA / 'captures' / RECORDS[prefix] / 'p4-probe.json')
     return path.parent, json.loads(path.read_text())
 
 
@@ -82,9 +92,9 @@ def test_recorded_long_refusals_keep_counter_class_and_exact_prefix(prefix, at, 
     first = row_at(prefix, at)
     turn, queue, source, tail = seed(first)
     for level, status in cuts:
-        # The first Z27 to each form keys that copy again (S3 1.850-4.350).
-        held = answer(turn, 'Z27', partial)
-        assert held.repeat and held.payload == turn.last.payload
+        # The first Z27 lowers the refused long; each lower form goes twice.
+        if turn._heard == 'Z27':
+            assert answer(turn, 'Z27', partial).repeat
         keys = p4waveforms.reachable_keys(turn)
         packet = answer(turn, 'Z27', partial)
         size = {5: 203, 4: 141, 3: 69, 2: 40, None: 22}[level]
@@ -146,7 +156,6 @@ def test_refusal_preserves_status_but_a_subsequent_take_advances_once(counter, s
     row = dict(kind='long', level=2, status=status_class|counter,
                audio_start=10*FS, payload=b'0123456789abcdefghijklmnopqrstuvwxyzABCD'.hex())
     turn, queue, source, tail = seed(row)
-    assert answer(turn, 'Z27', partial).repeat
     packet = answer(turn, 'Z27', partial)
     assert (packet.kind, packet.status, packet.payload) == (Kind.CHIRP, prefix_class|counter, source[:22])
     assert not packet.final
@@ -197,13 +206,13 @@ def test_ve3kpg_normal_refusals_follow_the_s1_announced_sl4_sequence(prefix, at,
     ('20261218T021047', 116.138604),
     ('20261218T025547', 106.240521),
 ])
-def test_recorded_provisional_z_keeps_the_prepared_normal_cap_control(prefix, at):
+def test_recorded_provisional_z_replaces_the_prepared_normal_repeat(prefix, at):
     first = row_at(prefix, at)
     turn, queue, source, tail = seed(first)
     turn.data_repeats = 2
-    # FAILDOWN pre-arms the cap's v11 (row 12) without retiring the loan.
     turn._retry_data(turn._own_slot())
-    assert (turn._next.kind, turn._next.value) == (Kind.SHORT, 11)
+    assert (turn._next.kind, turn._next.status, turn._next.header, turn._next.payload) == (
+        Kind.NORMAL, first['status'], 'B', source)
     assert turn.outbox.inflight == source
     h = next(h for h in recording(prefix)[1]['heard'] if h['provisional']
              and h['word'] == 'Z27' and h.get('responds_to') == first['audio_start'])
@@ -244,7 +253,6 @@ def test_refuted_provisional_normal_z_cannot_requeue_or_take_source_before_key(w
 
 
 def test_s1_stock_normal_refusal_twin_keeps_the_taped_status_and_expands_source():
-    from hfmodem.tests.evidence import require_input
     path = Path('data/evidence/8f8ee5ed3d2e810d430f31fb0498a8f7f9b46c3b083a318e80f299fc445ad93d/tl-s1002.jsonl')
     rows = [json.loads(line) for line in require_input(path).read_text().splitlines()]
     normals = [r for r in rows if r.get('t') in (90.85, 92.1)]

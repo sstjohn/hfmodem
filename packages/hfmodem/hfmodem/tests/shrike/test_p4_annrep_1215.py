@@ -23,14 +23,11 @@ from hfmodem.tests.shrike.test_p4_announced_long_1213 import (
     key,
     receiving,
 )
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 
 
-COPIED = FLIGHT_RECORDS / 'flights-1217a'
 RECORD = 'onair-20261217T052620986096Z-616ee8e1-fb39-4cf3-ab58-145864b38a03'
 P = OPERATOR_DATA / 'captures' / RECORD
-if not P.exists():
-    P = COPIED / RECORD
 
 
 @cache

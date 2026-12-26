@@ -50,23 +50,23 @@ def test_greeting_answers_key_every_slot(monkeypatch, arm):
     if arm == 'ws8eoc-0536':
         # Class B, rows 4/35b/36, rule 1: the 12-12 stock gateways omit
         # intervening short answers. This arm's V27 at 39.111 then ends
-        # the packet wait; its word run has the 1.250 s raster (row 46). The
-        # sixteenth slot with nothing decoded ends the link (K4MSU-40 12-17 14:27Z).
+        # the packet wait; its word run has the 1.250 s raster (row 46), and
+        # goes on in the silence to the end of the replay.
         tail = [e for e in after if e['at'] >= round(33.180 * FS)]
         assert [e['at'] / FS for e in tail] == pytest.approx(
-            [33.181, 36.911, 38.180] + [41.930 + 1.250*i for i in range(40)], abs=.005)
-        assert [e['word'] for e in tail] == ['U27']*43
+            [33.181, 36.911, 38.180] + [41.930 + 1.250*i for i in range(45)], abs=.005)
+        assert [e['word'] for e in tail] == ['U27']*48
         after = [e for e in after if e['at'] <= round(33.181 * FS)]
     elif arm == 've3kpg-1121':
         # Rows 4/35b/36: VE3KPG-40 12-12 19:39Z, K4MSU-80
         # 12:52Z and WS8EOC-40 14:23Z retain U27 on the long raster.
         # This arm's V27 at 35.366 replaces the packet expectation.
-        # Nothing decodes after its last V27, and the sixteenth such slot
-        # ends the link (K4MSU-40 12-17 14:27Z).
-        assert len(after) == 53
-        assert [e['word'] for e in after[2:]] == ['U27']*51
+        # Nothing decodes after its last V27, and the word goes on to the end
+        # of the replay.
+        assert len(after) == 59
+        assert [e['word'] for e in after[2:]] == ['U27']*57
         gaps = [(b['at']-a['at'])/FS for a, b in zip(after, after[1:])]
-        assert gaps == pytest.approx([1.25, 1.25, 3.75] + [1.25]*49, abs=.005)
+        assert gaps == pytest.approx([1.25, 1.25, 3.75] + [1.25]*55, abs=.005)
         return
     # Answers follow the peer's own instant, a few samples either side of the cycle.
     assert all(abs(b['at'] - a['at'] - CYCLE) <= FS // 200 for a, b in zip(after, after[1:]))

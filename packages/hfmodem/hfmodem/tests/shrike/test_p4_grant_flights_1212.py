@@ -235,17 +235,21 @@ def closed_by_v37():
         return later.__wrapped__('k4msu-80-1212-0444')
 
 
-def test_k4msu_0444_a_v37_in_a_rungs_answer_slot_draws_v27_and_ends_the_link():
+def test_k4msu_0444_each_v37_in_a_rungs_answer_slot_draws_one_v27():
     probe = closed_by_v37()
     after = [(s, e) for s, e in keyed(probe) if s > 150]
+    # K4MSU-80 12-20 06:32Z v60 holds through silence, 12-11 05:57Z keeps B.
+    assert [s for s, _ in after[:2]] == pytest.approx([150.682, 151.932], abs=.002)
     assert [(e['kind'], e['value'], e['header']) for s, e in after[:2]] == [
-        (Kind.SHORT, 60, 'B'), (Kind.SHORT, 48, 'A')]
+        (Kind.SHORT, 60, 'B'), (Kind.SHORT, 60, 'B')]
     answers = after[2:]
     # Nothing of ours keys into a v37 we read: every key is its answer.
     assert [s for s, e in answers] == pytest.approx([at + .925 for at in V37], abs=.002)
     assert all(e['kind'] == Kind.WORD and e['state'] == 'IRS_CLOSE' for s, e in answers)
     assert answers[0][1]['word'] == 'V27'
-    assert probe.reason == 'peer closed'
+    # An unread onset at 174.115 holds the second listening slot open until
+    # the recording ends.
+    assert probe.reason == 'session ceiling'
 
 
 @cache
@@ -396,11 +400,7 @@ def test_k4msu_0727_a_late_read_costs_no_chirp_slot():
     assert all(b - a == pytest.approx(3.75, abs=.002) for a, b in zip(chirps, chirps[1:]))
 
 
-def test_k4msu_0727_our_closing_shorts_alternate_headers():
-    # Every taped v37 is a first copy on A, answered at once (k0003 1540.461,
-    # w0913 524.336, k0006 1626.136, S1 115.480, S2 121.480, S5b 36.920); no
-    # tape repeats one. Its copies follow the robust-short rule and alternate
-    # A and B (K4MSU-80 12-11 11.308, 12.558). On air all three went on A.
+def test_k4msu_0727_closing_v37_repeats_on_b():
     # v37 follows only the word that takes the 0x20 body, which this tape's U27
     # run never does, so the exchange is scripted.
     m, _ = granted('none')
@@ -415,7 +415,7 @@ def test_k4msu_0727_our_closing_shorts_alternate_headers():
             shorts.append(m.keyed())
     assert {p.value for p in shorts} == {37}
     closing = [p.header for p in shorts]
-    assert closing == ['A', 'B', 'A']
+    assert closing == ['A', 'B', 'B']
 
 
 def test_k4msu_0727_only_v27_grants_the_counter_request():
@@ -519,7 +519,11 @@ def k4msu_1252_as_flown(seconds=230):
             return None
         return after(receiver, head, frame, *args, **kwargs)
 
+    # The flight kept SL3 c2 under U27 at 134.007 and 137.756, and the gateway
+    # took its third copy; every later word answers that path.
     with patch.object(P4Turn, '_offer_taken', lambda machine, obs: False), \
+            patch.object(P4Turn, '_request_takes', lambda machine, obs: False), \
+            patch.object(P4Turn, '_held_u27_lowers', lambda machine, word, at: False), \
             patch.object(P4Turn, '_receive_y27', recorded_prefix, create=True), \
             patch.object(P4Receiver, '_body', unread):
         return k4msu_1252.__wrapped__(seconds)
@@ -540,11 +544,12 @@ def test_k4msu_1252_a_plain_word_to_our_last_long_draws_fill_offering_the_turn()
     assert all(not bytes.fromhex(e.get('payload') or '') for _, e in after)
     assert [(e['kind'], e['level'], e['status']) for _, e in after[:3]] == [
         (Kind.LONG, 3, 0x43), (Kind.LONG, 4, 0x40), (Kind.LONG, 4, 0x40)]
-    # A refused empty trial goes back to the offering short at its counter
-    # and stays there, as stock's drained turns do (k0003 1488.061).
+    # Z27 at 216.504 leaves the empty offer's c0 untaken. The idle short
+    # at c0 is v14 (S5a 13.538), held under Z27 and silence.
     assert [s for s, _ in after[3:]] == pytest.approx(
-        [213.082 + 1.25*k for k in range(len(after)-3)], abs=.002)
-    assert {(e['kind'], e['status']) for _, e in after[3:]} == {(Kind.NORMAL, 0x40)}
+        [213.082 + 1.25*k for k in range(14)], abs=.002)
+    assert [(e['kind'], e['value'], e['status']) for _, e in after[3:]] == (
+        [(Kind.NORMAL, None, 0x40)]*4 + [(Kind.SHORT, 14, 0)]*10)
     assert any(e['event'] == 'IssAck' and e['word'] == 'V27'
                and e['at']/FS == pytest.approx(212.754, abs=.003)
                and e['verdict'] == 'refused' for e in probe.link_events)

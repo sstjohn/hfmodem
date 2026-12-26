@@ -92,6 +92,32 @@ def test_row04_after_our_u27_the_announced_long_is_awaited_and_answered_at_3425m
     assert (rx.clock.next_due, rx.clock.cycle_s) == (onset + n(3.75), 3.75)
 
 
+def test_k4msu_0557_v60_copies_count_once_per_slot_on_one_announcement():
+    m, rx = receiving()
+    first = n(33.511)
+    announcement(m, rx, first)
+    assert key(m, rx).word == 'U27'
+    phase = m._announced_phase
+    assert phase is not None
+    for i in range(1, 6):
+        at = first + i * n(1.25)
+        field = dict(first_chip=at, p4_value=60, p4_hdr='?' if i == 4 else 'B',
+                     p4_walsh_peak=64, coherence=.7)
+        onset = None if at == rx.clock.next_due else at
+        with patch('hfmodem.shrike.p4receiver.p4oracle.robust_at', return_value=field):
+            reg, = rx.read_repeat_short([], 0, onset=onset)
+            assert rx.read_repeat_short([], 0, onset=onset) == []
+        m.observe(reg, now=at + n(.8))
+        assert m._announced_phase == phase
+        if i == 3:
+            due = at + n(.925)
+            m.silence(due - m.lead, answer_due=due)
+            assert key(m, rx).word == 'U27'
+    copies = [e for e in m.link_events if e['event'] == 'peer-control-no-progress']
+    assert [(e['at'], e['value'], e['header'], e['copies']) for e in copies] == [
+        (first + i * n(1.25), 60, header, i + 1) for i, header in enumerate('ABBBBB')]
+
+
 def test_row04_a_repeated_announcement_preserves_the_long_answer_slot():
     # Class B, rows 4/35b/36, rule 1: VE3KPG-40 12-12 19:39Z,
     # K4MSU-80 12:52Z and WS8EOC-40 14:23Z retain the 3.750 raster.

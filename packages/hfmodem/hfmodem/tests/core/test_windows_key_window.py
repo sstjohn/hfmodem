@@ -220,6 +220,10 @@ def test_signal_at_every_opcode_of_a_key_up(wire, name, fault):
             # handler's, or the gate admitted the key and its deadline then ran
             # out: that is the deadman's to end, if the window's last check does not.
             assert len(ons) == 1 and (seen.raised is None or name not in wire.high), where
+        elif seen.raised is None:
+            # The owner's deadline went before the key had joined it: the key armed its own.
+            assert fault in CANCELS and not seen.signal.window, where
+            assert len(ons) == 1 and watchdog.armed and watchdog.lent, where
         else:
             assert seen.raised is not None and 'deadman' in str(seen.raised), where
             assert len(ons) <= 1 and name not in wire.high, where
@@ -398,6 +402,7 @@ def test_cancellation_while_a_refused_key_is_lowered_keeps_the_deadline(wire, na
 @pytest.mark.parametrize('fault', FAULTS)
 @pytest.mark.parametrize('line', LINES)
 def test_line_keyer_reports_a_refused_window_as_not_keyed(wire, line, fault):
+    wire.protect(0)
     alarms = []
     keyer = ptt.LineKeyer(wire.name, lambda text: None, alarms.append, line=line)
     keyer.arm()
@@ -441,6 +446,7 @@ def test_cat_key_up_is_refused_on_windows_even_inside_a_window(wire):
 
 
 def test_rig_cat_key_up_is_refused_on_windows(wire, monkeypatch):
+    wire.protect(0)
     driver = Owner([])
     line = driver._line = x6100_pc.CatKeyingLine(driver)
     line.port = None
@@ -942,9 +948,13 @@ def test_no_other_code_opens_a_serial_port():
     assert opens == {
         **{site: low for site in factories - {(CAT, 'SerialTransport._run')}},
         # Off Windows a CAT port may open with its profile's levels.
-        (CAT, 'SerialTransport._run'): dict(rts="self.profile['cat_rts'] and (not windows)",
-                                            dtr="self.profile['cat_dtr'] and (not windows)"),
+        (CAT, 'SerialTransport._run'): dict(rts="'rts' in high and (not windows)",
+                                            dtr="'dtr' in high and (not windows)"),
     }
+    high = [node.value for node in ast.walk(function(CAT, 'SerialTransport._run'))
+            if isinstance(node, ast.Assign) and getattr(node.targets[0], 'id', None) == 'high']
+    assert [ast.unparse(value) for value in high] == [
+        "[line for line in ('rts', 'dtr') if self.profile['cat_' + line] and (not quiet.on())]"]
     create = [node for node in ast.walk(function(SERIALLINE, '_open_port'))
               if isinstance(node, ast.Call) and getattr(node.func, 'id', None) == 'factory']
     assert len(create) == 1
@@ -989,12 +999,11 @@ def test_cat_key_up_has_no_windows_path():
                      or node.value.startswith(('T 1 ', 'TX1;'))))
     assert sites(wire_form) == {
         (X6100_PC, 'Scheduler.request'), (X6100_PC, 'Scheduler.feed'), (HOST_RIG, 'Rig.ptt'),
-        (CAT, 'SerialTransport.emergency_unkey'), (CAT, 'YaesuCat.ptt_state'),
+        (CAT, 'YaesuCat.ptt_state'),
         *optional_site(BENCH, 'Rigctld.key'), (HOST_RIG, 'Rig._command'), (DEADMAN, '_RigctldOff.command')}
-    for scope in ('SerialTransport.emergency_unkey', 'YaesuCat.ptt_state'):
-        keys = {key.value for node in ast.walk(function(CAT, scope))
-                if isinstance(node, ast.Dict) for key in node.keys}
-        assert 'TX1;' in keys      # read back, never written
+    keys = {key.value for node in ast.walk(function(CAT, 'YaesuCat.ptt_state'))
+            if isinstance(node, ast.Dict) for key in node.keys}
+    assert 'TX1;' in keys      # read back, never written
     feed = [ast.unparse(node) for node in ast.walk(function(X6100_PC, 'Scheduler.feed'))
             if isinstance(node, ast.JoinedStr)]
     assert not any(text.startswith(("f'T ", 'f"T ')) for text in feed)
@@ -1007,6 +1016,7 @@ def test_every_keying_line_implementation_is_accounted_for():
         (PTT, 'RtsPtt.assert_'),                      # opens its own window
         (X6100_PC, 'CatKeyingLine.assert_'),          # refuses ON on Windows
         (CORE + 'x6100_base.py', 'X6100Ptt.assert_'),  # POSIX only
+        (CORE + 'vox.py', 'VoxPtt.assert_'),          # no line: the key is audio, which ends with the process
     }
     # The base-board line and the dummy-load bench key by their own means, and
     # neither can be imported on Windows.

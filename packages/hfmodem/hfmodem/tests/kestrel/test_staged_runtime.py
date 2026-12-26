@@ -560,9 +560,11 @@ def test_realtime_owner_cannot_enter_staged_module(monkeypatch, tmp_path, caller
         sys.setprofile(previous)
 
 
-def sample_channel(*, wall_pause=False, caller=0):
+def sample_channel(*, wall_pause=False, caller=0, bandwidth='500', hang_up_after=None):
+    """``hang_up_after``: only the caller sends, and its host hangs up this many
+    samples after the last of it is acknowledged."""
     from hfmodem.kestrel.host.staged_runtime import StagedHostRuntime
-    endpoints = [runtime(), StagedHostRuntime(mycall='W1AW', bandwidth='500')]
+    endpoints = [StagedHostRuntime(mycall=call, bandwidth=bandwidth) for call in ('W9SSJ', 'W1AW')]
     transmissions = [[], []]
     delivered = [bytearray(), bytearray()]
     sequences = [0, 0]
@@ -592,6 +594,10 @@ def sample_channel(*, wall_pause=False, caller=0):
     sent = False
     closing = False
     payloads = [b'from caller\x00\xff', b'from answerer\x00\xfe']
+    if hang_up_after is not None:
+        payloads[1 - caller] = b''
+    hang_up_at = None
+    ended = [None, None]
     for _ in range(12000):
         future = [n for endpoint in endpoints if (n := endpoint.next_event_sample()) is not None and n > at]
         end = min([at + 480, *future])
@@ -614,9 +620,13 @@ def sample_channel(*, wall_pause=False, caller=0):
         if not sent and all(endpoint.modem.connected for endpoint in endpoints):
             sent = True
             for i, endpoint in enumerate(endpoints):
-                record(i, endpoint.admit_host(end, sequences[i], 'send', payloads[i]))
-                sequences[i] += 1
-        if not closing and delivered == [bytearray(payloads[1]), bytearray(payloads[0])]:
+                if payloads[i]:
+                    record(i, endpoint.admit_host(end, sequences[i], 'send', payloads[i]))
+                    sequences[i] += 1
+        if hang_up_at is None and delivered == [bytearray(payloads[1]), bytearray(payloads[0])] and (
+                hang_up_after is None or not endpoints[caller].modem.station.data_pending):
+            hang_up_at = end + (hang_up_after or 0)
+        if not closing and hang_up_at is not None and end >= hang_up_at:
             closing = True
             record(caller, endpoints[caller].admit_host(end, sequences[caller], 'disconnect'))
             sequences[caller] += 1
@@ -626,18 +636,29 @@ def sample_channel(*, wall_pause=False, caller=0):
             barrier = endpoint.barrier(end)
             record(i, barrier)
             assert not barrier.due, barrier.due
+            if closing and ended[i] is None and not endpoint.modem.connected:
+                ended[i] = end
         at = end
         if closing and all(not endpoint.modem.connected for endpoint in endpoints):
             break
     assert delivered == [bytearray(payloads[1]), bytearray(payloads[0])], history
     assert closing and all(not endpoint.modem.connected for endpoint in endpoints), history
     assert all(any(event[1] == 'modem_disconnected' for event in events) for events in history)
+    if hang_up_after is not None:
+        return [(at - hang_up_at) / MK.FS for at in ended]
     return history, transmissions
 
 
 @pytest.mark.parametrize('caller', [0, 1])
 def test_native_bidirectional_sample_channel(caller):
     sample_channel(caller=caller)
+
+
+@pytest.mark.parametrize('bandwidth', ['500', '2300', '2750'])
+@pytest.mark.parametrize('hang_up_after', [0, 4800, 28800, 144000])
+def test_a_caller_hanging_up_behind_its_last_data_is_heard(bandwidth, hang_up_after):
+    ended = sample_channel(bandwidth=bandwidth, hang_up_after=hang_up_after)
+    assert max(ended) < 5 and abs(ended[0] - ended[1]) < .5, ended
 
 
 def test_native_pcm_and_canonical_events_ignore_wall_scheduling(monkeypatch):
@@ -657,3 +678,26 @@ def test_native_pcm_and_canonical_events_ignore_wall_scheduling(monkeypatch):
                 b.token.sequence, b.start_sample, b.end_sample, len(b.pcm))
             # Two fresh executions in one build, not a stored float reference.
             np.testing.assert_array_equal(a.pcm, b.pcm)
+
+
+def test_a_declined_timer_waits_for_audio_and_runs_again(monkeypatch):
+    from hfmodem.kestrel.host.staged_runtime import DECLINED_RETRY
+    from hfmodem.kestrel.vara import vara_arq as VA
+
+    owner = runtime()
+    owner.station.state = VA.VaraState.CONNECTED
+    owner.complete_interval(48000)
+    tried = []
+    monkeypatch.setattr(owner.station, 'intermediate_query_due_in',
+                        lambda: 0. if len(tried) < 3 else None)
+    monkeypatch.setattr(owner.station, 'query_intermediate_answer',
+                        lambda: bool(tried.append(owner.sample)))
+    waits = []
+    while True:
+        owner.dispatch_timers(owner.sample)
+        due = [e.sample for e in owner.events() if e.timer_id == 'protocol:2-intermediate']
+        if not due:
+            break
+        waits.append(due[0] - owner.sample)
+        owner.complete_interval(due[0])
+    assert waits and all(0 < wait <= DECLINED_RETRY for wait in waits)

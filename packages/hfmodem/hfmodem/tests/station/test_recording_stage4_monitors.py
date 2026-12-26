@@ -39,6 +39,7 @@ def test_live_monitor_keeps_decode_levels_and_continuous_lane(stage4, monkeypatc
     from hfmodem.besra.phy.demodulator import DecodedFrame, SAMPLE_RATE
     monkeypatch.setenv('HFMODEM_RECORDING', policy)
     monkeypatch.setattr(monitor, 'CARD_RATE_HZ', 8)
+    monkeypatch.setattr(monitor, 'FirDecimator', lambda *a: NS(push=lambda audio: audio[:0]))
     monkeypatch.setattr(monitor.time, 'time', stage4.clock)
     decoded = []
     # Passive monitoring retains late observations without driving live ARQ.
@@ -95,6 +96,7 @@ def test_live_monitor_records_raw_blocks_before_decoder_backlog(stage4, monkeypa
     from hfmodem.tests.station.recording_support import flush
     monkeypatch.setenv('HFMODEM_RECORDING', 'everything')
     monkeypatch.setattr(monitor, 'CARD_RATE_HZ', 8)
+    monkeypatch.setattr(monitor, 'FirDecimator', lambda *a: NS(push=lambda audio: audio[:0]))
     owner = monitor.LiveMonitor(monitor.Demodulator(), stage4.root / 'monitor.wav')
     decoded = []
     pending = []

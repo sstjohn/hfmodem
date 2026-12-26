@@ -1,0 +1,9 @@
+{
+ "source": "onair-1223-1534",
+ "source_sha256": "b14888f611e324e2db1a91ae39bd9c7513dbb271fb6a9b6a0a392318dda1351e",
+ "first_sample_s": 75.95,
+ "sample_rate": 12000,
+ "bandwidth": 500,
+ "stream": "EC9750A8-05DF-BB52-140A-4D94E28ED06E",
+ "contents": "decimated from 48 kHz. From 0.13 s the same format 4 word at -2 dB, unread on its own"
+}

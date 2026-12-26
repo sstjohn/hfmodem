@@ -2,25 +2,16 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Measure a session recording's timebase against an independent receiver's.
 
-A dropped block leaves no trace in the file it is missing from. The cycle grid,
-the window indices and `stream.wav` all count DELIVERED samples, so they stay
-perfectly consistent with each other while the whole arithmetic slides against
-the air, and `capture clock: ... ppm` reads the shortfall as a crystal. Nothing
-inside one recording can separate the two.
+The cycle grid, the window indices and `stream.wav` all count delivered samples, so a
+recording with a dropped block stays consistent with itself. A second receiver on its
+own clock shows the gap: correlating the key-down masks in a sliding window gives
+lag(t), where a rate error is a straight line and lost capture is a staircase, each
+step the length of the missing samples.
 
-A second receiver on a second clock can. Cross-correlating a key-down mask in a
-sliding window gives lag(t) against the witness: a rate error is a straight
-line, and lost capture is a STAIRCASE -- flat runs at correlation near 1 with
-steps between them, each step the samples that went missing.
-
-Key-down, not amplitude. Two receivers a hundred miles apart on two dials share
-which tone is up and when, and share nothing about level or fading; the envelope
-of the same pair correlates at 0.3 and picks a different lag in every segment.
-
-That mask needs OUR key-down in the witness, and a witness placed to hear the
-peer often carries it too faintly to correlate. So when it fails the pair is
-registered instead on the bursts both recordings DECODE -- a matched filter over
-a known 31-tone connect request reads one at an SNR the energy mask cannot see.
+The masks use key-down times, not levels, because two receivers far apart share
+timing but not fading. When our key-down is too faint in the witness to correlate,
+the pair is registered on the bursts both recordings decode, with a matched filter
+over a known 31-tone connect request.
 """
 from __future__ import annotations
 

@@ -9,45 +9,62 @@ are in [ALE-HOST.md](ALE-HOST.md).
 
 ## Interoperability evidence
 
-| Part | Evidence in the tree |
+| Part | Evidence |
 |---|---|
-| Clear calls, sounds, responses and AMD | Coding vectors and exchanges between this transmitter and receiver |
-| DTM | Local block, combining and ARQ tests |
+| Tones, timing, Golay coding, interleaving, triple redundancy, word layout | LinuxALE 0.0.2 reads every word of 13 kinds of frame sent by this transmitter, clean and at +6 dB. openALE's transmitter and this one produce the same tones for the same seven frames, and this receiver reads all of its ten kinds of frame down to 0 dB. A public recording of another station reads without an error. |
+| Reception over HF | Soundings of two other amateur stations on 7102 kHz, 48 words at 15 and 18 dB, live through a public KiwiSDR on 2026-12-22; a public recording at 21 dB; this station's 3596 kHz sounding as heard by a distant KiwiSDR, 44 of 44 words |
+| Transmission over HF | The KiwiSDR's own ALE decoder read that sounding, with its address and TWAS ending |
+| Calls, responses, acknowledgment, AMD, LQA | The frames as above in both directions; the exchange and its timers between two copies of this controller |
+| Groups, nets, AnyCall, AllCall | Group frames as above in both directions; slot times against the example of A.5.5.4.3.7 |
+| DTM | The public recording's 25-word ASCII block and its CRC |
 | DBM | Local interleaving, block and ARQ tests |
-| Group, net, AnyCall and AllCall | Local multi-station exchanges |
 | Linking protection AL-1/AL-2 | B.5.6.4 cipher examples, seed example and local exchanges |
-| Selcall | Local character and waveform tests; recordings in [SELCALL.md](../../protocols/bateleur/SELCALL.md) |
+| Selcall | Local character and waveform tests |
 
-The transmitter sends each tone's three bits most significant first. The
-capabilities report follows figure
-A-45's four DATA words after CMD, rather than the five named in
-A.5.6.6.2.2. The tests under `tests/bateleur/ale` exercise selected simulated
-channels. See [Limits](#limits) for the readings that come from the text alone.
+The public recording is `2G_ALEaudio.mp3` from
+[sigidwiki.com/wiki/ALE](https://www.sigidwiki.com/wiki/ALE). LinuxALE 0.0.2
+only receives; the comparison used it with a symbol-timing correction. openALE
+was commit `e11225bc`, and counts as evidence about this transmitter for the
+frames its receiver reads.
+
+The capabilities report follows figure A-45's four DATA words after CMD,
+rather than the five named in A.5.6.6.2.2.
+
+## Linking on a simulated channel
+
+Two copies of this controller, scanning ten channels, were asked for 25
+three-way handshakes at each point of table A-II. The dB figures are in 3 kHz.
+
+| Channel | Table A-II asks | Linked |
+|---|---|---|
+| Gaussian noise | 25% at -2.5 dB, 50% at -1.5, 85% at -0.5, 95% at 0 | 25 of 25 at each |
+| CCIR good | 25% at 0.5 dB, 50% at 2.5, 85% at 5.5, 95% at 8.5 | 23 of 25, then 25 of 25 at each |
+| CCIR poor | 25% at 1 dB, 50% at 3, 85% at 6, 95% at 11 | 25 of 25 at each |
+
+The faded channels are this project's simulation, not a certified channel
+simulator.
 
 ## DTM and DBM
 
-DTM uses 21-bit data fields with alternating DATA/REP preambles. This
-implementation checks the message and stuffing bits in those fields,
-excluding the CMD DTM and each three-bit preamble. It uses polynomial
-0x1021, preset 0xFFFF, final complement, most significant bit first. ASCII
-stuffing is DEL; binary stuffing is ones. A bare CMD CRC elsewhere covers
-whole 24-bit words.
+DTM uses 21-bit data fields with alternating DATA/REP preambles. Its CMD
+CRC covers whole 24-bit words, preambles included, from the CMD DTM (and any
+message word ahead of it since the calling cycle or the last CMD CRC) to the
+last data word, as A.5.6.1 has it for every CMD CRC: polynomial 0x1021, preset
+0xFFFF, final complement, most significant bit first. ASCII stuffing is DEL;
+binary stuffing is ones.
 
-In the
-[public MIL-STD-188-141B text](https://www.udxf.nl/MIL-STD-188-141B.pdf),
-figure A-48 (printed page 175) labels the reconstructed example CRC 0x2C5B.
-For `THE QUICK BROWN FOX!` plus seven DEL stuffing bits, this code computes
-0xDB2A; with seven zero stuffing bits it computes 0x5452. Neither matches.
-The figure is unresolved evidence, not an illustrative value to discard.
-A foreign DTM recording must retain the complete CMD DTM, every DATA/REP
-word including stuffing, CMD CRC and the ACK/NAK exchange, with the original
-message bytes and receiver output. A repeated damaged block would also
-settle combining behavior.
+The recording above carries a DTM BASIC block whose CRC, 0x05D0, this
+coverage gives and coverage of the data fields alone does not. That settles a
+difference within the standard: A.5.7.3 says the "message and 'stuff' data in
+the uncoded DTM data field" is what the CRC checks. The example
+CRC in figure A-48 of the
+[MIL-STD-188-141B text](https://www.udxf.nl/MIL-STD-188-141B.pdf), 0x2C5B,
+follows from neither.
 
-DTM NULL replies currently use KD4=1 for affirmative participation; DTM ARQ
-uses KD4 as ACK/NAK rather than data type. These readings also need that
-foreign exchange. Messages end in a BASIC block; received partial messages
-are also delivered on a new message sequence, NULL, or link end.
+A DTM ARQ to a NULL carries KD4=1 to take part (A.5.7.3); otherwise KD4=0
+acknowledges a block and 1 asks for it again. Messages end in a BASIC block;
+received partial messages are also delivered on a new message sequence, NULL,
+or link end.
 
 DBM encodes 12-bit groups as Golay rows, interleaves by column, and places
 the CRC in the final 16 bits of the padded data field. A foreign BASIC and
@@ -125,8 +142,9 @@ channel plans or share ALE link state. See [station ownership](../../README-stat
 
 Other lanes' transmissions update ALE link activity. The arbiter reserves
 an active lane's link against unrelated transmit errands. Individual
-responses are limited to one per caller per minute, with at most 64 recent
-callers. Repeated AllCalls do not refresh an established link's activity.
+calls are answered up to three times a minute for each caller on each channel,
+and 64 times in all, so a caller that missed the answer is answered again.
+Repeated AllCalls do not refresh an established link's activity.
 
 The receiver currently ends an ALE frame after an empty redundant-word
 slot. The response budget is 5 Tw, about 653 ms; the empty slot consumes
@@ -137,9 +155,17 @@ physical turnaround measurement is established here.
 
 Net response slots whose earlier members are unknown assume one-word
 addresses. A net with longer earlier addresses needs an explicitly agreed
-slot plan. Group scanning calls alternate THRU/REP and leading calls use
-TO/REP; these choices need a foreign group-call recording with known member
-order and addresses.
+slot plan. Group members answer from the last address back: the last named
+takes slot 1. A group whose addresses share one first word is scanned for in
+THRU alone, as figure A-15 shows; openALE sends TO there.
+
+After a TIS sound the station stays on the channel for a call, as long as it
+would wait for a reply. With `sound_invites = false` it sounds TWAS and scans
+on at once.
+
+A frame to the in-link address `?@?` is taken from the station linked to and
+from the other members of the group or net that made the link: AMD, DTM and DBM
+are delivered, nothing is answered, and TWAS means its sender has left.
 
 ## Monitoring directory
 
@@ -157,9 +183,11 @@ each transmission still passes through the station's emission checks.
 
 ## Limits
 
-- DTM, DBM, group calls and linking protection are tested between hfmodem stations.
-  Word numbering, DBM pair numbering, clear authentication and time exchange follow
-  the text alone.
-- The DTM CRC coverage does not reproduce the example in figure A-48.
+- Handshakes, slotted group exchanges, DTM and DBM acknowledgments, and linking
+  protection's numbering, clear authentication and time exchange are checked
+  between copies of this controller.
+- Response turnaround depends on the radio; see [On a station](#on-a-station).
+- The M.493 comparison for selcall is in
+  [SELCALL.md](../../protocols/bateleur/SELCALL.md).
 - AL-3, AL-4, passive time acquisition and the second-transmission restriction within
   one AL-2 interval are not implemented.

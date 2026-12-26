@@ -134,7 +134,7 @@ def cat_children(monkeypatch):
 def fake_lines(monkeypatch):
     lines = []
 
-    def make(device, *, line="rts"):
+    def make(device, *, line="rts", max_key_s=None):
         core_ptt.require_char_device(device)
         line = FakeLine(device)
         lines.append(line)

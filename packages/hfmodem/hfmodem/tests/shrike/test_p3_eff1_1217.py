@@ -17,7 +17,7 @@ from types import ModuleType
 import numpy as np
 import pytest
 
-from hfmodem.tests.evidence import FLIGHT_RECORDS
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.shrike import arq, onair, p3frame, placement, rxfront, spec
 from hfmodem.shrike.p3trial import ReplyClock
 from hfmodem.tests import hermetic
@@ -27,8 +27,6 @@ FS = onair.FS
 if not Path(__file__).with_name('fixtures').joinpath('p3-eff1-1217.json').exists():
     pytest.skip('p3-eff1-1217.json is not in this tree', allow_module_level=True)
 PINS = json.loads(Path(__file__).with_name('fixtures').joinpath('p3-eff1-1217.json').read_text())
-FLIGHTS = Path(os.environ.get('HFMODEM_P3_EFF1_FLIGHTS',
-    FLIGHT_RECORDS / 'flights-1217b'))
 
 
 @pytest.fixture(scope='module')
@@ -53,9 +51,7 @@ def original():
 @functools.lru_cache(maxsize=40)
 def recorded(name, row, end):
     pin = PINS[name]
-    path = FLIGHTS / pin['capture'] / pin['stream']
-    if not path.is_file():
-        pytest.skip(f'needs 12-17 flight: {path}')
+    path = require_input(OPERATOR_DATA / 'captures' / pin['capture'] / pin['stream'])
     origin = row - 7000
     raw = subprocess.run(['ffmpeg', '-v', 'error', '-threads', '1',
         '-ss', str(origin / FS), '-i', str(path), '-t', str((end-origin) / FS),

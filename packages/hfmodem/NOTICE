@@ -5,10 +5,12 @@ The code is free software: you can redistribute it and/or modify it under the
 terms of the GNU Affero General Public License as published by the Free Software
 Foundation, version 3. See LICENSE for the full text. The documentation of the
 software -- installing, configuring and operating it, its architecture, and the
-implementation notes in docs/implementation/ -- is under the same licence.
+implementation notes in docs/implementation/ -- is under the same licence, except
+four operator guides: docs/REPORT.md, docs/ORIGINAL-MODEMS.md, docs/CHAT-CHESS.md
+and docs/CHAT-BATTLESHIP.md.
 
-The protocol descriptions and the project site are under the Creative Commons
-Attribution 4.0 International licence instead: the waveforms, wire formats and
+Those four, the protocol descriptions and the project site are under the Creative
+Commons Attribution 4.0 International licence instead: the waveforms, wire formats and
 link behaviour set out in docs/protocols/, the illustrated guides in docs/viz/,
 the notes in evidence/, and the pages under site/ (its build code stays AGPL).
 Each file names its licence in its first lines, or in REUSE.toml when it cannot
@@ -27,47 +29,72 @@ ATTRIBUTION
 
 ARDOP is Rick Muething KN6KB's protocol; besra implements it.
 
+goshawk implements the Data2G protocol (https://github.com/arodland/Data2G).
+The mode definitions in goshawk/format.json are this project's own. The modem
+uses goshawk/dictionary.png to send and receive compressed text.
+
+The build measures the 500, 1200 and 2400 Hz pilots and five point sets
+from eight Data2G transmitter recordings in goshawk/assets/.
+The author of these recordings claims no copyright over them.
+
+See docs/implementation/data2g/MODEM.md for the current mode coverage.
+
+Aether HF and Data2G use the LDPC base graphs of 3GPP TS 38.212,
+tables 5.3.2-2 and 5.3.2-3 (core/base_graphs.py).
+
 The Reed-Solomon identifier is Patrick Lindecker F6CTE's; core/rsid.py sends it and
 core/rsid_reader.py reads it. The code assignments in core/rsid.py are his, with the
 extended list and codes 263 and 275 as David Freese W1HKJ's fldigi assigns them. No fldigi code
 is used.
 
-The Winlink mail layer's secure-login answer (winlink/session.py,
-secure_login_response) is a port of fbb/secure.go in wl2k-go, Martin Hebnes
-Pedersen LA5NTA's Winlink library, at https://github.com/la5nta/wl2k-go. It
+JS8 is JS8Call's protocol; harrier implements it. The signal's constants, the frame
+layouts, the command, group and letter tables and the wording of replies are from that
+program, which is under the GNU General Public License version 3. The parity checks are
+measured from JS8 transmissions. The word list is fetched and never shipped.
+docs/protocols/harrier/JS8.md lists the source of each part.
+
+HFDL's frame and message formats were learned from dumphfdl and libacars
+(https://github.com/szpajder) and from fd-datalink
+(https://github.com/jmceara/fd-datalink); no code of theirs is used.
+docs/protocols/hfdl/HFDL.md lists the source of each part. The lanner SITOR-A
+station was tested against hf (https://hfterm.sourceforge.net/); no code of its
+is used.
+
+The logbook page draws its map with Leaflet 1.9.4
+(tools/logbook_view/leaflet.js and leaflet.css), from https://leafletjs.com. It
 carries:
 
-    The MIT License (MIT)
+    BSD 2-Clause License
 
-    Copyright (c) 2014-2017 Martin Hebnes Pedersen (LA5NTA)
+    Copyright (c) 2010-2023, Volodymyr Agafonkin
+    Copyright (c) 2010-2011, CloudMade
+    All rights reserved.
 
-    Permission is hereby granted, free of charge, to any person obtaining a copy
-    of this software and associated documentation files (the "Software"), to deal
-    in the Software without restriction, including without limitation the rights
-    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-    copies of the Software, and to permit persons to whom the Software is
-    furnished to do so, subject to the following conditions:
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions are met:
 
-    The above copyright notice and this permission notice shall be included in
-    all copies or substantial portions of the Software.
+    1. Redistributions of source code must retain the above copyright notice, this
+       list of conditions and the following disclaimer.
 
-    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-    THE SOFTWARE.
+    2. Redistributions in binary form must reproduce the above copyright notice,
+       this list of conditions and the following disclaimer in the documentation
+       and/or other materials provided with the distribution.
 
-The FBB compression codec (winlink/lzhuf.py) follows the structure and routine
-names of LZHUF.C: LZSS coded by Haruhiko Okumura, adaptive Huffman coding by
-Haruyasu Yoshizaki, edited and translated to English by Kenji Rikitake, 1988.
-LZHUF.C was published without a licence. Asked in 2001 by Russell Marks,
-Rikitake raised no objection to its use and Okumura agreed it may be used under
-the terms of his LZARI.C, on which it is based: "Use, distribute, and modify
-this program freely". Yoshizaki could not be reached. wl2k-go keeps that record
-with its Go port (lzhuf/COPYRIGHT). The 2048-byte window is the Winlink
-variant's.
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+    AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+    IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+    DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+    FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+    DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+    SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+    CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+    OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+The outline map on the station page (tools/logbook_view/world.json) is made by
+make_world.py beside it from Natural Earth's 1:110m land, country boundaries and state
+lines, version 5.1.2, https://www.naturalearthdata.com. Natural Earth is in the public
+domain.
 
 The PACTOR-4 C2 table generator (shrike/c2proof/cml/cml_generate.c) adapts the
 S-random interleaver of the Iterative Solutions Coded Modulation Library,
@@ -75,22 +102,31 @@ copyright 2005-2006 Matthew C. Valenti and Yufei Wu, under the GNU Lesser Genera
 Public License version 2.1 or later. It is distributed under that licence, with
 its text and attribution beside it in shrike/c2proof/.
 
-The code of ARDOP Burst's discovery frame, generated in besra/burst/code.py,
-reproduces H_256_512_4 as published in Codec 2 by David Rowe and the Codec 2
-contributors, at https://github.com/drowe67/codec2.
+Mercury is the protocol of the Mercury project, copyright 2022-2024 Fadi
+Jerji and 2026 Rhizomatica, under the GNU General Public License version 3
+or later, at https://github.com/Rhizomatica/mercury.
+See docs/implementation/mercury/MODEM.md for the osprey modem.
 
-The BBS game recipe's source edits (bbs/recipes/frotz_hook.py) patch Frotz, the
-Z-machine interpreter, which is under the GNU General Public License version 2
-or later. The file is distributed under that licence; its text is in LICENSES/.
+Codec 2, by David Rowe and the Codec 2 contributors, publishes H_256_512_4,
+H_256_768_22 and H_4096_8192_3d at https://github.com/drowe67/codec2.
+ARDOP Burst's discovery frame uses H_256_512_4 (besra/burst/code.py).
 
-The BBS game recipe's source edits (bbs/recipes/lord_hook.py) patch LORD.ts
-(talisto/LORD.ts), which is under the GNU General Public License version 3
-only. The file is distributed under that licence; its text is in LICENSES/.
+The bulletin board's games are separate programs, and hfmodem holds none of their
+code. The installers fetch Frotz (GNU General Public License version 2 or later) with
+Zork I (MIT), and LORD.ts (GNU General Public License version 3), from their own
+projects; the board runs them unchanged and talks to them over their input and output.
 
-Test fixtures under tests/shrike/fixtures/sigidwiki/ are excerpts of recordings
-published by the Signal Identification Wiki (https://www.sigidwiki.com); the
-notes tests/shrike/sigidwiki-*.md name each fixture's page, and REUSE.toml the
-licence recorded for it.
+The native wheels contain compiled Rust libraries. native/THIRD-PARTY-RUST.txt, which
+those wheels carry, names each library and gives its licence notice.
+
+contrib/pat/*.patch change ptc-go, Torsten Harenberg DL1THM's PACTOR library for Pat,
+at https://github.com/harenber/ptc-go, and quote passages of it. It carries the MIT
+licence text given above for wl2k-go, under this notice:
+
+    The MIT License (MIT)
+
+    Copyright (c) 2019-2020 Torsten Harenberg (DL1THM)
+
 tests/shrike/fixtures/p4-robust-taunus/ holds symbol decisions read from a
 recording published at https://signals.taunus.de.
 
@@ -117,6 +153,9 @@ The names identify protocols, products and interoperability targets.
 
   ARDOP       The Amateur Radio Digital Open Protocol: an open, published
               protocol, named to identify what besra implements.
+
+  Aether HF   An HF data mode developed by others. The modem here follows its
+              published draft and test vectors, and contains none of its code.
 
   Winlink,    Named as applications that can drive a modem here through one of
   Pat, VarAC  the host dialects it offers. Naming them is a statement of what

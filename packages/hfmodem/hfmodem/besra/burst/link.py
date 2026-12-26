@@ -13,12 +13,12 @@ from dataclasses import dataclass
 import numpy as np
 
 from .. import crc
-from . import discovery, wire
+from . import cipher, discovery, wire
 from .code import discovery_code, interleaver, stream_code
-from .formats import (CALL, CALL_SLOW, CALL_SYNCED, CONTROL_STEPS, SAMPLE_RATE, format_at,
+from .formats import (CALL, CALL_SLOW, CALL_SYNCED, CONTROL_STEPS, SAMPLE_RATE, Format, format_at,
                       format_ids)
 from .receiver import BurstReceiver, Frame
-from .stream import Part, Stream
+from .stream import ENDED_S, Part, Stream
 from .waveform import render
 
 log = logging.getLogger(__name__)
@@ -26,10 +26,21 @@ log = logging.getLogger(__name__)
 WIDTHS = (500, 1000, 2000)
 _PEAK = 30000.
 
-_OFFER_LIFE_S = {2000: 17., 1000: 22., 500: 22.}
+_SHORT_WINDOW_S = discovery.samples(discovery.SPREAD) / SAMPLE_RATE + 5.
+# Leave 13.4 seconds for the long offer and its answer at either wide setting.
+_OFFER_LIFE_S = {2000: _SHORT_WINDOW_S + 13.4, 1000: 22., 500: 22.}
+_KNOWN_OFFERS = 5
+_EXTRA_OFFER_S = 40.
 _AGREED_LIFE_S = 90.
 _CALLED_LIFE_S = 30.
 _LINGER_S = 12.
+# How long after a host's abort the peer may still come back to the link: its longest
+# transmission, and the wait before it asks for the answer.
+_ABORTED_S = 60.
+# The latest that an abort still waiting is sent, however many words could not be read.
+_ABORT_LIMIT_S = 120.
+# The channel is taken to be in use for this long after it was last heard above its noise.
+_HEARD_S = .5
 _CLOSE_GRACE_S = 60.
 _ANSWERS = {CALL: (18, .2), CALL_SLOW: (23, .6), CALL_SYNCED: (38, .6)}
 _GAP_S = .1
@@ -51,12 +62,18 @@ def _build_codes() -> None:
 
 
 class _Channel:
-    """Tells how long the channel has been quiet since a frame, by its level during it."""
+    """Tells how long the channel has been quiet since a frame, by its level during it, and
+    how long ago it last held more than its own noise."""
     BLOCK = SAMPLE_RATE // 5
     MEMORY = 300
     LEAST_DB = -5.
+    # The most above the noise during the frame that still passes for noise.
+    RISE = 1.6
+    FLOOR_MEMORY = 600
+    AUDIBLE = 10 ** .25
 
     def __init__(self, width: int) -> None:
+        self.width = width
         hz = np.fft.rfftfreq(self.BLOCK, 1 / SAMPLE_RATE)
         self._inside = np.abs(hz - 1500) < width / 2
         self._x = np.empty(0, dtype=np.float32)
@@ -64,6 +81,9 @@ class _Channel:
         self._levels: deque[tuple[int, float]] = deque(maxlen=self.MEMORY)
         self._bar: float | None = None
         self._since = 0
+        self._unmuted: deque[float] = deque(maxlen=self.FLOOR_MEMORY)
+        self._recent: deque[float] = deque(maxlen=3)
+        self.audible: int | None = None
 
     def feed(self, audio: np.ndarray, at: int) -> None:
         if at != self._at + len(self._x):
@@ -75,6 +95,19 @@ class _Channel:
             level = np.mean(np.abs(np.fft.rfft(block)[self._inside]) ** 2)
             self._levels.append((self._at, float(level)))
             self._look(3)
+            self._listen(block, float(level))
+
+    def _listen(self, block: np.ndarray, level: float) -> None:
+        if np.count_nonzero(block) < .99 * len(block):
+            self._recent.clear()            # muted while we keyed
+            return
+        self._unmuted.append(level)
+        self._recent.append(level)
+        if np.mean(self._recent) > self.AUDIBLE * np.percentile(self._unmuted, 3):
+            self.audible = self._at
+
+    def in_use(self, seconds: float = _HEARD_S) -> bool:
+        return self.audible is not None and self._at - self.audible < seconds * SAMPLE_RATE
 
     def _look(self, blocks: int) -> None:
         """A quiet starts afresh where the latest blocks hold more than noise."""
@@ -87,8 +120,10 @@ class _Channel:
                   if frame.start <= at - self.BLOCK and at <= frame.end]
         self._bar = None
         if during and frame.snr >= self.LEAST_DB:
-            # Half way, in dB, from the level with the frame to that of the noise alone.
-            self._bar = np.mean(during) / np.sqrt(1 + 10 ** (frame.snr / 10))
+            # Half way, in dB, from the level with the frame to that of the noise alone. After
+            # a strong frame a fade of the data behind it would fall below that.
+            ratio = 1 + 10 ** (frame.snr / 10)
+            self._bar = np.mean(during) / ratio * min(np.sqrt(ratio), self.RISE)
             self._since = int(frame.end)
 
     @property
@@ -102,23 +137,42 @@ class _Ear:
     hear: Callable
 
 
+@dataclass
+class _Linger:
+    """What a peer that comes back to an ended link is told."""
+    ear: _Ear
+    samples: np.ndarray
+    until: float
+    # From when an abort that has not gone out yet may be sent.
+    due: float | None = None
+    # How long the peer may go on after a word of it that could not be read.
+    patience: float = 0.
+    latest: float = 0.
+
+
 class BurstLink:
     def __init__(self, modem) -> None:
         self.modem = modem
         self.caller = False
         self.width = 0
         self._at = 0
-        self._linger: tuple[_Ear, np.ndarray, float] | None = None
+        self._linger: _Linger | None = None
+        # Set from any thread; the one that owns the link acts on it.
+        self.silenced = False
+        self._ended_as = None
         self._coming = None
         self.stream: Stream | None = None
         self.name = b''
+        # Outlives the link, whose peer may still be calling.
+        self._channel: _Channel | None = None
         self.reset()
         threading.Thread(target=_build_codes, name='besra-burst-codes', daemon=True).start()
 
     def reset(self) -> None:
+        if self.stream is not None and self.modem.burst_known is not None:
+            self.modem.burst_known.keep(self.session._remote)
         self.phase = 'legacy'
         self.stream = None
-        self._channel: _Channel | None = None
         self._ears: list[_Ear] | None = None
         self._offer: wire.Capsule | None = None
         self._answer: wire.Capsule | None = None
@@ -165,6 +219,10 @@ class BurstLink:
         self._offer = self._fresh_offer(0x85 if bandwidth == 2000 else 0x6f)
         self._phase('offering')
         self._deadline = self._now() + _OFFER_LIFE_S[bandwidth]
+        self._listed = self.modem.burst_known is not None and remote in self.modem.burst_known
+        if self._listed or self.session._try_burst_more:
+            self._budget = _KNOWN_OFFERS
+            self._deadline += _EXTRA_OFFER_S
         self._next = self._now() + _GAP_S
         self._status(f'PROBING {uuid.UUID(int=0)}')
 
@@ -179,7 +237,7 @@ class BurstLink:
 
     def _phase(self, phase: str) -> None:
         self.phase = phase
-        self._ears = None
+        self._ears = self._linger = None
 
     def _status(self, text: str) -> None:
         self.session._obs.status(f'BURST-SELECTION {text}')
@@ -195,7 +253,6 @@ class BurstLink:
         return wire.reply_value(self._session_id(), *self._calls())
 
     def call(self, repeats: int) -> None:
-        self._linger = None
         if self.session._session_bw not in WIDTHS or self.session.bandwidth_forced:
             raise ValueError('a Burst call needs a MAX bandwidth of 500 Hz or more')
         self.width = self._widest(self.session._session_bw)
@@ -223,7 +280,7 @@ class BurstLink:
             return
         fid = CALL if not self._attempt else (CALL_SLOW, CALL_SYNCED)[self._attempt % 2 - 1]
         end = now + self._key([self._word(fid, self._call_words(self._attempt), wire.CALLING)],
-                              wire.CALLING, 'BurstReq')
+                              wire.CALLING, 'BurstReq', identifies=self._calls()[0])
         answer, delay = _ANSWERS[fid]
         self._attempt += 1
         self._next = end + delay + format_at(answer, self.width).seconds(1) + 1.2
@@ -232,15 +289,31 @@ class BurstLink:
         return format_at(fid, self.width), fid, [wire.pack_control(body, session)]
 
     def _send_offer(self, now: float) -> None:
-        first, self._attempt = not self._attempt, 1
-        if self.width >= 2000 and first:
-            word = discovery.pack(discovery.SPREAD, self._session_id(), self._offer.pack())
-            seconds = self._key([self._shape(discovery.render(discovery.SPREAD, word))],
-                                wire.CALLING, 'BurstProbe')
+        short = self.width >= 2000 and self._attempt % 2 == 0
+        if short:
+            self._next = now + _SHORT_WINDOW_S
         else:
-            seconds = self._key([self._word(CALL_SLOW, self._call_words(0), wire.CALLING)],
-                                wire.CALLING, 'BurstProbe')
-        self._next = now + 2 * seconds + 2.
+            window = 2 * format_at(CALL_SLOW, self.width).seconds(1) + 2.
+            if self._budget and self._attempt:
+                # Each long retry gets at least the ordinary second offer's window.
+                first = _SHORT_WINDOW_S if self.width >= 2000 else window
+                window = max(window, _OFFER_LIFE_S[min(self.width, 2000)] - first)
+            self._next = now + window
+        if self._budget and self._next > self._deadline:
+            self._withdraw()
+            return
+        self._attempt += 1
+        if self._budget and self._attempt > 1:
+            retry = 'RETRY' if self._listed else 'RETRY-UNLISTED'
+            self._status(f'{retry} {self.session._remote} {self._attempt} {self._budget}')
+        if self._attempt == self._budget:
+            self._deadline = self._next
+        if short:
+            word = discovery.pack(discovery.SPREAD, self._session_id(), self._offer.pack())
+            part = self._shape(discovery.render(discovery.SPREAD, word))
+        else:
+            part = self._word(CALL_SLOW, self._call_words(0), wire.CALLING)
+        self._key([part], wire.CALLING, 'BurstProbe', identifies=None if short else self._calls()[0])
 
     def _hear_answer(self, event) -> None:
         got = self._capsule(event)
@@ -250,6 +323,7 @@ class BurstLink:
                 or not wire.marked(got.answerer)):
             return
         self._answer = got
+        self.modem.burst_heard('BurstAck')
         if got.limited:
             self.width = 2000
         self._agree(got)
@@ -278,6 +352,7 @@ class BurstLink:
         if (offer is None or offer.step != wire.OFFER or not wire.marked(offer.caller)
                 or offer.limited and self.width < 2000):
             return
+        self.modem.burst_heard('BurstProbe')
         self._accept(offer, form, _GAP_S, _AGREED_LIFE_S)
 
     def _read_call(self, event):
@@ -302,7 +377,8 @@ class BurstLink:
         caller, target, offer, _ = call
         if not wire.marked(offer.caller) or offer.limited and self.width < 2000:
             return
-        if target not in (s.mycall, *s.myaux) or not self.modem.may_answer():
+        if (target not in (s.mycall, *s.myaux) or not s.accept_caller(caller, target)
+                or not self.modem.may_answer()):
             return
         self._coming = None
         s._obs.target(target)
@@ -349,8 +425,8 @@ class BurstLink:
         self.stream = Stream(
             self.width, wire.session_value(self.name), s._outbound, caller=self.caller,
             snr=self._heard_snr, deliver=s.receive_burst_data, confirm=s.burst_confirmed,
-            now=s._now, longest=self.modem.longest_key_s)
-        self._channel = _Channel(self.width)
+            now=s._now, longest=self.modem.longest_key_s, cipher=s.cipher,
+            settled=self._settled)
         self._phase('open')
         # A host picks its mode at CONNECTED, so a caller names Burst before it.
         if self.caller:
@@ -360,7 +436,18 @@ class BurstLink:
             self._status(f'BURST {self._uuid()}')
         self.modem._observer.modem_width(self.width)
         s._obs.status(f'BURST-STREAM CONNECTED {self._uuid()}')
+        terms = s.cipher_terms()
+        if terms is not None and not terms.mode and terms.refusal is None:
+            self._settled(cipher.OFF)
         self._closing_by = 0.
+
+    def _settled(self, theirs: int) -> None:
+        s, terms = self.session, self.session.cipher_terms()
+        if self.stream.encrypted:
+            self.modem._observer.modem_encrypted()
+        s._obs.status(cipher.NOTICE + terms.settled(theirs))
+        if self.stream.encrypted and s.regulatory == 'part97':
+            s._obs.status(cipher.NOTICE + cipher.part97_notice(theirs, terms.peer))
 
     def _uuid(self) -> str:
         return str(uuid.UUID(bytes_le=self.name)).upper()
@@ -407,18 +494,22 @@ class BurstLink:
                              synced=None)]
 
     def feed(self, audio: np.ndarray) -> bool:
+        self._heed_silence()
         at, self._at = self._at, self._at + len(audio)
         if self._ears is None or self.phase == 'legacy' and self._stale():
             if self._coming is not None and self.session.idle:
                 self.session._obs.pending(cancel=True)
             self._coming = None
             self._ears = self._listeners()
-        if self._channel is not None:
+        if self.width:
+            if self._channel is None or (self._linger is None
+                                         and self._channel.width != self.width):
+                self._channel = _Channel(self.width)
             self._channel.feed(audio, at)
         used = False
         ears = list(self._ears)
         if self._linger is not None:
-            ears.append(self._linger[0])
+            ears.append(self._linger.ear)
         for ear in ears:
             for event in ear.receiver.push(audio, at):
                 used = True
@@ -452,24 +543,134 @@ class BurstLink:
             stream.words(frame, words)
             if frame.fmt.control and not frame.good:
                 self._channel.mark(frame)
-        elif what == 'end':
-            log.info('RX Burst.%dx%d ok=%d snr=%.0f path=%.0f', frame.fmt.id,
-                     len(frame.words), frame.good, frame.snr, frame.path_snr)
+        elif what == 'end' and frame.words:
+            name = self._name(frame.fmt, [w.body for w in frame.words]) if frame.good else ''
+            heard = stream._now_hearing
+            answer = heard.control
+            received = reports = ''
+            if answer is not None and answer.snr is not None and heard.frame is frame:
+                reports = f' reports={answer.snr:.0f}' + ('' if answer.measured else '?')
+            if (heard.frame is frame and answer is not None and answer.kind == wire.ANSWERING
+                    and stream._flight and answer.transmission == stream.counter & 0xffff):
+                received = f' received={stream.received(answer)}'
+            log.info('RX Burst.%dx%d ok=%d snr=%.0f path=%.0f%s%s%s', frame.fmt.id,
+                     len(frame.words), frame.good, frame.snr, frame.path_snr,
+                     f' says={name.partition(" ")[2]}' if ' ' in name else '', received, reports)
+            if frame.good:
+                self.session.heard += 1
+            if name:
+                self._report(frame)
+                self.modem.burst_heard(name)
         elif what == 'over':
             stream.over(frame, self._now())
+
+    def _report(self, frame) -> None:
+        fmt, words = frame.fmt, [wire.unpack_data(frame.fmt, w.body) for w in frame.words
+                                 if w.body is not None and not frame.fmt.control]
+        size = sum(len(w.payload) for w in words if w is not None)
+        if size:
+            self._speed(fmt, size, 'RX')
+            if not fmt.tone:
+                self.modem._observer.modem_sn(fmt.sn_3k(frame.path_snr))
+
+    def _speed(self, fmt: Format, size: int, way: str) -> None:
+        width = -(-fmt.occupied // 100) * 100
+        self.modem._observer.modem_speed(
+            f'{fmt.bits}/{"S" if fmt.short else "N"}/{width:.0f} {way} BURST {fmt.modulation}'
+            f' | {size} B PAYLOAD | {fmt.coding}')
 
     def _hear_close(self, event) -> None:
         what, _, words = event
         if what == 'words' and words[0].body is not None and self._linger is not None:
             control = wire.Control.unpack(words[0].body[:18])
             if control.kind == wire.CLOSING and self.modem.may_answer():
-                self._due = self._now() + _GAP_S, self._linger[1], 'BurstEnd'
+                self._due = self._now() + _GAP_S, self._linger.samples, 'BurstEnd'
+                self._linger.until = self._now() + _LINGER_S
                 # An owed ID keeps the station ours until the goodbye has gone out.
-                self.modem._identify_on_close('peer_disc')
+                self.modem._identify_on_close('peer_disc', _LINGER_S)
+
+    def hang_up(self) -> None:
+        """Tell the peer that the host has ended the link: now if the channel is free and no
+        answer is due, and again if the peer goes on. A second abort ends that too, once the
+        peer has been told."""
+        if self._linger is not None and self._linger.due is not None:
+            return
+        self._linger = None
+        if self.phase != 'open' or self.stream.outcome is not None:
+            return
+        now = self._now()
+        due = self.stream.answer_by(now)
+        ears = self._ears or self._listeners()
+        samples = self._render(self.stream.abort(), self.stream.session)
+        self._linger = _Linger(_Ear(ears[-1].receiver, self._hear_aborted), samples,
+                               now + _ABORTED_S, due, self.stream.patience_s,
+                               now + _ABORT_LIMIT_S)
+        self.silenced = False
+        self._ended_as = self.modem._identity
+        if due <= now and not (self.busy or self._channel.in_use()):
+            self._tell_aborted()
+
+    def _tell_aborted(self) -> None:
+        self._linger.due = None
+        try:
+            self._emit(self._linger.samples, label='BurstAbort')
+            self.modem._owe_identification(_LINGER_S, self._ended_as)
+        except BaseException:
+            self._linger = None
+            raise
+
+    def _heed_silence(self) -> None:
+        if self.silenced:
+            self.silenced, self._linger = False, None
+
+    @property
+    def abort_waits(self) -> bool:
+        """Whether the peer of an aborted link is still to be told, once it stops sending."""
+        return self._linger is not None and self._linger.due is not None
+
+    def clear_for_id(self, now: float, due: float, limit: float) -> bool:
+        """Whether an ID owed since ``due`` would go over nobody: neither a peer still to be
+        told goodbye, before ``limit``, nor a new caller."""
+        if (self.phase != 'legacy' or self._due is not None or self.busy
+                or self.abort_waits and now < limit):
+            return False
+        return (now > due + _LINGER_S or self._channel is None
+                or not self._channel.in_use(ENDED_S))
+
+    def peer_lingers(self, now: float) -> bool:
+        """Whether a peer whose link has ended is owed a goodbye or may be calling: it repeats
+        one whose answer it missed."""
+        if self._due is not None or self.abort_waits:
+            return True
+        if self._linger is None or now > self._linger.until:
+            return False
+        return self._linger.ear.receiver.busy or self._channel.in_use()
+
+    def _hear_aborted(self, event) -> None:
+        what, frame, words = event
+        if self._linger is None or not self.session.idle:
+            self._linger = None
+            return
+        if what == 'words' and frame.fmt.control and words[0].body is not None and (
+                wire.Control.unpack(words[0].body[:18]).kind in (wire.ABORT, wire.CLOSED)):
+            self._linger = None
+        elif what == 'over' and frame.good and self.modem.may_answer():
+            self._tell_aborted()
+        elif what == 'over' and self._linger.due is not None:
+            # Data may be joined to a word that could not be read.
+            self._linger.due = due = self._now() + self._linger.patience
+            if due <= self._linger.latest:
+                self._linger.until = max(self._linger.until, due + _LINGER_S)
 
     def tick(self, now: float) -> bool:
-        if self._linger is not None and now > self._linger[2]:
-            self._linger = None
+        self._heed_silence()
+        if self._linger is not None and not self._linger.ear.receiver.busy:
+            if now > self._linger.until or self._linger.due is not None and not self.session.idle:
+                self._linger = None
+            elif (self._linger.due is not None and now >= self._linger.due
+                    and not self._channel.in_use(ENDED_S) and self.modem.may_answer()):
+                self._tell_aborted()
+                return True
         if self.busy:
             return self.phase in ('offering', 'calling', 'open')
         if self._due is not None:
@@ -479,13 +680,13 @@ class BurstLink:
             self._due = None
             self._emit(samples, label=label)
             if label == 'BurstEnd':
-                self.modem._identify_on_close('peer_disc')
+                self.modem._identify_on_close('peer_disc', _LINGER_S)
             return True
         if self.phase == 'offering':
             if now >= self._deadline:
                 self._withdraw()
                 return True
-            if now >= self._next and now < self._deadline - 5:
+            if now >= self._next and (self._budget or now < self._deadline - 5):
                 self._send_offer(now)
             return True
         if self.phase == 'leaving':
@@ -511,6 +712,11 @@ class BurstLink:
             return True
         return False
 
+    def cancel_offer(self) -> float:
+        """The next probe slot leaves room for the BurstAck already invited."""
+        self.interrupted()
+        return self._next
+
     def interrupted(self) -> None:
         """The peer took a legacy turn before our first."""
         if self.phase == 'offering':
@@ -535,11 +741,11 @@ class BurstLink:
 
     def _drive(self, now: float) -> None:
         s, stream = self.session, self.stream
-        if self._given_up(now):
+        if not stream.cancelled and self._given_up(now):
             s._obs.status(f'ARQ Timeout from Protocol State: {s.state}')
             self._abandon('timeout')
             return
-        if s._close_requested:
+        if s._close_requested and not stream.cancelled:
             stream.finished = True
             self._closing_by = self._closing_by or now + _CLOSE_GRACE_S
             if now > self._closing_by:
@@ -547,12 +753,19 @@ class BurstLink:
                 return
         if stream.outcome is None:
             parts = stream.next(now, self._channel.quiet)
-            if parts is not None:
-                if self.modem._id_due():
+            if parts is not None and stream.refusal is None:
+                data = [p[0] for p in parts if not isinstance(p, float) and not p[0].control]
+                # A late answer can collide with the peer's retry, even when we join data to it.
+                if data and not stream.answering and self.modem._id_due():
                     now += self.modem._send_identification(
-                        self.modem._mycall, self.modem._gridsquare, self.modem._cwid)
+                        self.modem._mycall, self.modem._gridsquare, 'FALSE')
                 samples = self._render(parts, self._sending_key())
-                now += self._emit(samples, label=self._label(parts))
+                label = self._label(parts)
+                for fmt in data:
+                    self._speed(fmt, stream.carried, 'TX')
+                now += self._emit(samples, label=label, **(
+                    dict(payload_bytes=stream.carried, attempt=stream.attempt,
+                         position=stream.position) if data else {}))
                 if self.stream is not stream:
                     return
                 stream.keyed(now)
@@ -560,7 +773,10 @@ class BurstLink:
                     self._leave_ear(samples, now)
                     self._finish('peer_disc')
                     return
-        if stream.outcome == 'closed':
+        if stream.refusal is not None:
+            s._obs.status(f'{cipher.NOTICE}ending the link with {s._remote}: {stream.refusal}')
+            self._abandon('encryption')
+        elif stream.outcome == 'closed':
             self._finish('peer_end')
         elif stream.outcome == 'aborted':
             self._finish('peer_abort')
@@ -579,12 +795,18 @@ class BurstLink:
     @staticmethod
     def _label(parts: list[Part]) -> str:
         frames = [p for p in parts if not isinstance(p, float)]
-        return 'Burst.' + '+'.join(
-            f'{fmt.id}' if fmt.control else f'{fmt.id}x{len(words)}' for fmt, _, words in frames)
+        return 'Burst.' + '+'.join(BurstLink._name(fmt, words) for fmt, _, words in frames)
+
+    @staticmethod
+    def _name(fmt: Format, words: list[bytes | None]) -> str:
+        if not fmt.control:
+            return f'{fmt.id}x{len(words)}'
+        kind = wire.Control.unpack(words[0][:18]).kind if words and words[0] else None
+        return f'{fmt.id} {wire.CONTROL_NAMES.get(kind, "control")}'
 
     def _leave_ear(self, samples: np.ndarray, now: float) -> None:
         receiver = BurstReceiver(self.width, self.stream.session, formats=set(CONTROL_STEPS[:5]))
-        self._linger = _Ear(receiver, self._hear_close), samples, now + _LINGER_S
+        self._linger = _Linger(_Ear(receiver, self._hear_close), samples, now + _LINGER_S)
 
     def _abandon(self, reason: str) -> None:
         s, stream = self.session, self.stream
@@ -595,6 +817,9 @@ class BurstLink:
 
     def _finish(self, reason: str) -> None:
         s, stream = self.session, self.stream
+        stream.drain()
+        if stream.refusal is not None or stream.unread:
+            s._obs.status(f'{cipher.NOTICE}the end of what {s._remote} sent was not decrypted')
         if not stream.matched:
             self.modem._observer.modem_fault('BURST DIGEST MISMATCH')
         s._obs.status(f'BURST-STREAM CLOSED ACK={stream.base} RX={stream.in_order}'
@@ -617,12 +842,12 @@ class BurstLink:
     def _shape(audio: np.ndarray) -> np.ndarray:
         return np.rint(audio * (_PEAK / np.abs(audio).max())).astype('<i2')
 
-    def _key(self, parts: list[Part | np.ndarray], session: int, label: str) -> float:
-        return self._emit(self._render(parts, session), label=label)
+    def _key(self, parts: list[Part | np.ndarray], session: int, label: str, *, identifies=None) -> float:
+        return self._emit(self._render(parts, session), label=label, identifies=identifies)
 
-    def _emit(self, samples: np.ndarray, *, label: str) -> float:
+    def _emit(self, samples: np.ndarray, *, label: str, **carried) -> float:
         self.modem._tx_bandwidth = self.width
         try:
-            return self.modem._emit_samples(samples, label=label)
+            return self.modem._emit_samples(samples, label=label, **carried)
         finally:
             self.modem._tx_bandwidth = None

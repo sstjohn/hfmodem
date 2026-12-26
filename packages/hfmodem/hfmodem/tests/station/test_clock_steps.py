@@ -23,6 +23,7 @@ class Flight(NS):
 def test_unkey_containment_outlasts_a_forward_step(forward_step):
     panics, records = [], []
     arbiter = object.__new__(TxArbiter)
+    arbiter.bursts = None
     arbiter.rig = NS(panic_unkey=panics.append, fatal=panics.append, line_state='low')
     arbiter.audio = NS(finish_burst=lambda: time.sleep(0.05) or 1.0)
     arbiter._admit, arbiter._halt_locked = threading.Lock(), lambda flight, why: panics.append(why)
@@ -113,6 +114,7 @@ def test_unkey_containment_panics_on_time_through_a_backward_step(backward_step)
     panics, fatal = [], []
     gate = threading.Event()
     arbiter = object.__new__(TxArbiter)
+    arbiter.bursts = None
     arbiter.rig = NS(panic_unkey=lambda why: panics.append(time.monotonic()),
                      fatal=fatal.append, line_state='low')
     arbiter.audio = NS(finish_burst=gate.wait)

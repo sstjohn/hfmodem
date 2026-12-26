@@ -123,10 +123,7 @@ def test_a_v27_to_our_offered_request_grants_both_entries(breakin):
     request = request_after_normal(m, rx)
     hear(m, rx, word('V27', request.stream_sample + at(.924), extent=.245,
                      responds_to=None).observation)
-    if breakin == 'stock':
-        assert m._next.kind == Kind.SHORT and m._next.value == 13
-    else:
-        assert m._next.kind == Kind.BODY and m._next.payload
+    assert m._next.kind == Kind.SHORT and m._next.value == 13
     assert any(e['event'] == 'turn' for e in m.link_events)
 
 
@@ -247,9 +244,7 @@ def test_another_slot_does_not_silence_an_unread_stock_grant(answer_state):
 
 @pytest.mark.parametrize('state', [State.IRS_BREAKIN, State.ISS_GRANT])
 @pytest.mark.parametrize('status', [0x40, 0x41, 0x42, 0x43])
-def test_only_a_c0_idle_body_grants_the_stock_turn(state, status):
-    # After our request, any fill body is the peer's counter (WS8EOC-40
-    # 12-12 14:33Z 37.859, status 0x00); after a grant body only c0 is.
+def test_an_idle_turn_body_grants_the_stock_turn_at_any_counter(state, status):
     m, _, rx = client()
     request_after_normal(m, rx)
     if state == State.ISS_GRANT:
@@ -260,9 +255,7 @@ def test_only_a_c0_idle_body_grants_the_stock_turn(state, status):
     onset = m.last.stream_sample + at(.924)
     hear_body(m, rx, onset, b'', status)
     p = answer(m, rx, onset)
-    assert bool(p.payload) == (status == 0x40 or state == State.IRS_BREAKIN)
-    if status == 0x40:
-        assert (p.kind, p.status, p.payload) == (Kind.BODY, 0, SID[:31])
+    assert (p.kind, p.status, p.payload) == (Kind.BODY, 0, SID[:31])
 
 
 @pytest.mark.parametrize('breakin', ['stock', 'body'])

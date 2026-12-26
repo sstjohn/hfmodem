@@ -16,16 +16,15 @@ from hfmodem.shrike import compress
 from hfmodem.shrike.p4host import source_payload
 from hfmodem.shrike.p4observation import Kind, Registered, RegisteredObservation
 from hfmodem.shrike.p4turn import Proposal, State
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike.test_p4_body_t27_1215 import decode
 from hfmodem.tests.shrike.test_p4_late_answer_1215 import FS, n, read_word
 from hfmodem.tests.shrike.test_p4turn import machine
 
-COPIED = FLIGHT_RECORDS
 RECORDS = {
-    'ws8eoc': ('flights-1456', 'onair-20261216T145638861942Z-3b2dd9a0-5ab0-4fb7-9496-4cdf30a0414f'),
-    'kb5lzk': ('flights-0525', 'onair-20261216T053312489999Z-bdb8dcd0-a2a3-4f18-b381-a776d06ec3a6'),
+    'ws8eoc': 'onair-20261216T145638861942Z-3b2dd9a0-5ab0-4fb7-9496-4cdf30a0414f',
+    'kb5lzk': 'onair-20261216T053312489999Z-bdb8dcd0-a2a3-4f18-b381-a776d06ec3a6',
 }
 EXCHANGES = [
     ('ws8eoc', 7., 13., 5, 'X27'),
@@ -59,10 +58,8 @@ def complete_pending(capture, metadata):
 
 @cache
 def recording(name):
-    folder, record = RECORDS[name]
+    record = RECORDS[name]
     capture = OPERATOR_DATA / 'captures' / record
-    if not capture.exists():
-        capture = COPIED / folder / record
     probe = json.loads(require_input(capture / 'p4-probe.json').read_text())
     with patch.object(arms, '_lane_tape', complete_pending):
         return probe, arms.tape(capture), arms.tape(capture, 'submitted-tx.json')

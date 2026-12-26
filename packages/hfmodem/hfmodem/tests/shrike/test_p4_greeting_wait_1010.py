@@ -70,7 +70,7 @@ def speculative(m, provisional, confirmed):
                  responds_to=offer)
     m.observe(early, now=round((provisional+.180)*FS))
     p = m.decide(offer+CYCLE-m.lead)
-    assert p.kind == Kind.NORMAL and p.status == 0
+    assert p.kind == Kind.NORMAL and p.status == 1
     m.keyed()
     m.observe(word('V27', round(confirmed*FS), outcome=Registered.CONFIRMED,
                    replaced=early.observation, extent=.245, responds_to=offer),
@@ -85,9 +85,16 @@ def refusal(m, seconds=None, name='V27', offset=.930):
     return p
 
 
+def new_number(m, p):
+    """Neither our last packet's nor 3, which a receiver that has taken nothing
+    of ours drops."""
+    return p.status & 3 not in (m.last.status & 3, 3)
+
+
 def idle(m, at):
     p = m.decide(at-m.lead)
-    assert (p.kind, p.status, p.payload, p.state) == (Kind.NORMAL, 0, b'', State.ISS_HOLD)
+    assert (p.kind, p.status & 0x60, p.payload, p.state) == (Kind.NORMAL, 0, b'', State.ISS_HOLD)
+    assert p.status == m.last.status if m.last.state == State.ISS_HOLD else new_number(m, p)
     assert p.stream_sample == at
     assert m.close_context is None
     m.keyed()
@@ -121,7 +128,8 @@ def reoffer(m, offer):
         idle(m, offer+i*CYCLE)
     refusal(m)
     p = m.decide(offer+16*CYCLE-m.lead)
-    assert (p.kind, p.status, p.payload, p.state) == (Kind.BODY, 0x40, b'', State.ISS_HANDBACK)
+    assert (p.kind, p.status & 0x60, p.payload, p.state) == (
+        Kind.BODY, 0x40, b'', State.ISS_HANDBACK) and new_number(m, p)
     assert p.stream_sample == offer+16*CYCLE
     m.keyed()
     assert m._handoff_ticket == m._receive_boundary == p.stream_sample
@@ -222,7 +230,7 @@ def test_ve3kpg_application_deadline_keeps_the_recorded_hold():
     # Class B / row 18 and standing rule, N5TW 21:17Z: the former
     # application-timeout close had no stock tape or FQ/FF authorization.
     assert not m.app_done and not m._closing_failure and m.reason == client.session.failure
-    assert p.state == State.ISS_HANDBACK and p.status == 0x40
+    assert p.state == State.ISS_HANDBACK and p.status & 0x60 == 0x40 and new_number(m, p)
     assert p.stream_sample <= round(182.265*FS)
     assert m.close_context is None
     m.keyed()
@@ -231,9 +239,10 @@ def test_ve3kpg_application_deadline_keeps_the_recorded_hold():
         m.silence(now-m.lead)
         p = m.decide(now-m.lead)
         offering = (copy + 1) % 16 < 4
-        assert (p.kind, p.status, p.state) == (
+        assert (p.kind, p.status & 0x60, p.state) == (
             (Kind.BODY, 0x40, State.ISS_HANDBACK) if offering else
             (Kind.NORMAL, 0, State.ISS_HOLD))
+        assert p.status == m.last.status or p.status & 3 != m.last.status & 3
         assert not p.payload
         m.keyed()
     assert m.state == State.ISS_HOLD and m.close_context is None
@@ -254,14 +263,14 @@ def test_all_handback_exit_paths_share_application_gate(exit, terminal):
         m.silence(offer+CYCLE-m.lead)
         repeat = m.decide(offer+CYCLE-m.lead)
         assert (repeat.kind, repeat.status, repeat.payload, repeat.state, repeat.repeat) == (
-            Kind.BODY, 0x40, b'', State.ISS_HANDBACK, True)
+            Kind.BODY, m.last.status, b'', State.ISS_HANDBACK, True)
         m.keyed()
         assert m.last == repeat and m.last.stream_sample == offer+CYCLE
         refusal(m, name='Z27', offset=.935)
         assert m._handback_refusals == {offer, offer+CYCLE}
         exit_idle = m.decide(offer+2*CYCLE-m.lead)
         assert (exit_idle.kind, exit_idle.payload, exit_idle.state) == (
-            Kind.NORMAL, b'', State.ISS_HOLD)
+            Kind.NORMAL, b'', State.ISS_HOLD) and new_number(m, exit_idle)
         assert m.keyed() == exit_idle and m.state == State.ISS_HOLD
     elif exit == 'silence':
         for _ in range(4):
@@ -333,7 +342,8 @@ def test_all_handback_exit_paths_share_application_gate(exit, terminal):
                            responds_to=p.stream_sample), now=taken+round(.245*FS))
             now = p.stream_sample+CYCLE-m.lead
         close = m.decide(now)
-        assert close.status == 0x20 and close.state == State.ISS_CLOSE
+        assert close.status & 0x60 == 0x20 and close.state == State.ISS_CLOSE
+        assert close.status & 3 != m.last.status & 3
         assert a._buffer_raw == len(b'gated setup') and a.tx_acked_bytes == 0
         assert m.close_context.queued == b'gated setup'
         reply_at = m.last.stream_sample+round(.935*FS)
@@ -503,7 +513,7 @@ def test_final_fq_answer_survives_success_only(ownership, failure):
     assert request.state == State.IRS_BREAKIN
     m.keyed()
     reply = refusal(m, name='V27', offset=.935)
-    assert reply.state == State.ISS_CLOSE and reply.status == 0x20
+    assert reply.state == State.ISS_CLOSE and reply.status == 0x21
     m.keyed()
     assert m.close_context.end <= m.session_end
     if ownership == 'selected':
@@ -714,7 +724,8 @@ def test_managed_mail_stale_idle_and_offer_still_refused(captured_state, termina
                    responds_to=captured.stream_sample), now=taken+round(.245*FS))
     now = captured.stream_sample+CYCLE-m.lead
     close = m.decide(now)
-    assert close.state == State.ISS_CLOSE and close.status == 0x20 and m.can_key(close)
+    assert close.state == State.ISS_CLOSE and close.status & 0x60 == 0x20 and m.can_key(close)
+    assert close.status & 3 != captured.status & 3
     assert not m.can_key(captured) and m._next is close
     assert m.close_context.queued == b'gated setup'
     assert a._buffer_raw == len(b'gated setup') and not m.outbox.inflight
@@ -916,9 +927,9 @@ def test_acquisition_preserves_nonmail_hold_until_payload_key(managed, counted):
         m._begin_data_turn(m.last.stream_sample+CYCLE)
         proposal = m.decide(m.last.stream_sample+CYCLE-m.lead)
     assert (proposal.kind, proposal.status, proposal.payload, proposal.state) == (
-        Kind.NORMAL if counted else Kind.BODY, 1 if counted else 0x40,
+        Kind.NORMAL, 2,
         b'new bytes', State.ISS_DATA)
-    assert m.counter == (1 if counted else 0)
+    assert m.counter == 2
     assert not m._handback_attempted
     assert (m._offer_at, m.next_offer_at, m._handback_pending) == (None,)*3
     assert (m._hold_started, m._hold_until) == (origin, None if managed else deadline)

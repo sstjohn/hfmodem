@@ -19,7 +19,7 @@ import threading
 import time
 import tomllib
 
-from . import claim, hamlib
+from . import claim, hamlib, serialline
 
 SETTLE_S = 45.0
 # Pauses between CAT proof tries, one fewer than the tries. With a fresh open
@@ -155,7 +155,8 @@ def endpoint_inventory(path=None):
              for field, env in (('cat_port', 'CAT_PORT'), ('ptt_port', 'PTT_PORT'))]
     backend = string(ptt.get('backend'), 'rts' if name == 'generic' and 'line' in ptt
                      else profile.get('ptt_backend', 'rts'))
-    if ((backend == 'cat' and not os.environ.get('PTT_PORT'))
+    if (backend == 'vox' or name == 'generic' and all(ports) and serialline.same_port(*ports)
+            or (backend == 'cat' and not os.environ.get('PTT_PORT'))
             or profile.get('ptt_iface') is None):
         ports[1] = None
     ports = [claim.serial_port(value) for value in ports]
@@ -252,6 +253,74 @@ def _record(line, cat):
         os.replace(temporary, target)
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def _read_back(settings, daemon_stopped=lambda: False):
+    """Unkey the line, and what it and CAT then say."""
+    # Cleanup does not load station configuration. RtsPtt.open clears
+    # both outputs; release verifies both low, including DTR.
+    backend, ptt_port = settings.backend, settings.ptt_port
+    try:
+        line = claim.line_proof(claim.line_factory(ptt_port, line="rts"))
+    except claim.LineUnreadable:
+        # The line proved nothing, so CAT must read the radio's TX state itself.
+        line, settings = 'unreadable', replace(settings, ptt_port=None)
+    # CAT PTT has no line endpoint; a "none" verdict cannot confirm unkeying.
+    if backend == 'rigctld' and ptt_port and line == 'low' and daemon_stopped():
+        print('CAT confirmation skipped: daemon intentionally stopped', flush=True)
+        return line, 'skipped'
+    try:
+        return line, settings.cat_proof()
+    except Exception as exc:
+        if line != 'low':
+            print('CAT failed', flush=True)
+            raise
+        # A real line readback already proved unkeying. CAT is
+        # supplementary; its failure must not invalidate proof.
+        print(f'CAT note: {exc}', flush=True)
+        return line, 'failed'
+
+
+def _confirm(line, cat):
+    _record(line, cat)
+    if line != 'low' and cat != 'ok':
+        raise Refusal('no PTT-line or CAT reading confirmed unkeyed')
+
+
+def end_and_prove(path, nonce, end):
+    """Call `end`, which ends the process that keys under this claim, and prove the line low at once.
+
+    The session that ran it still holds the claim and has a cleanup of its own to do. A share
+    of the cleanup mutex, taken first, makes that wait for this; an admission has one too, and
+    a session frozen in the middle of its own cannot hold this up.
+    """
+    claim.bootstrap()
+    share, deadline = None, time.monotonic() + 30
+    try:
+        share = claim.cleanup_share()
+    except claim.ClaimBusy:
+        pass  # A cleanup is under way, which is no reason to let the process go on keying.
+    try:
+        end()
+        while share is None:
+            try:
+                share = claim.cleanup_share()
+            except claim.ClaimBusy:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(.1)
+        held = claim.published()
+        if held is not None and held.nonce != nonce:
+            raise Refusal('the radio has changed hands')
+        settings = selected_cat_settings(Settings.load(path))
+        if settings.backend == 'rigctld' and not settings.ptt_port:
+            # Nothing drops a key held by CAT when its process ends.
+            from .cat import RigctldCat
+            RigctldCat(settings.host, settings.port).emergency_unkey()
+        _confirm(*_read_back(settings))
+    finally:
+        if share is not None:
+            claim.close_share(share)
 
 
 @dataclass
@@ -394,33 +463,8 @@ class Flow:
             else:
                 self.settle()
             with self.backend.proof():
-                # Cleanup does not load station configuration. RtsPtt.open clears
-                # both outputs; release verifies both low, including DTR.
-                settings = self.settings
-                try:
-                    line = claim.line_proof(claim.line_factory(settings.ptt_port, line="rts"))
-                except claim.LineUnreadable:
-                    # The line proved nothing, so CAT must read the radio's TX state itself.
-                    line, settings = 'unreadable', replace(settings, ptt_port=None)
-                # CAT PTT has no line endpoint; a "none" verdict cannot confirm unkeying.
-                if (inherited and self.settings.backend == 'rigctld'
-                        and self.settings.ptt_port and line == 'low' and _daemon_stopped(descriptor)):
-                    print('CAT confirmation skipped: daemon intentionally stopped', flush=True)
-                    cat = 'skipped'
-                else:
-                    try:
-                        cat = settings.cat_proof()
-                    except Exception as exc:
-                        if line != 'low':
-                            print('CAT failed', flush=True)
-                            raise
-                        # A real line readback already proved unkeying. CAT is
-                        # supplementary; its failure must not invalidate proof.
-                        cat = 'failed'
-                        print(f'CAT note: {exc}', flush=True)
-            _record(line, cat)
-            if line != 'low' and cat != 'ok':
-                raise Refusal('no PTT-line or CAT reading confirmed unkeyed')
+                line, cat = _read_back(self.settings, lambda: inherited and _daemon_stopped(descriptor))
+            _confirm(line, cat)
             confirmed = True
             print('CLEANUP COMPLETE', flush=True)
             return 0
@@ -497,6 +541,8 @@ class Windows:
         self.entries, self.end_entries = {}, {}
         self.issued, self.roots = set(), set()
         self.stations = set()
+        self.unanswered = None
+        self.claim_pids = set()
         self.lineage = winproc.Lineage()
         self.evidence, self.reported = {}, set()
         self.released = False
@@ -706,6 +752,7 @@ class Windows:
 
     def station(self, deadline):
         client = self.client
+        self.unanswered = None
         pids = listeners(self.settings.station_port)
         service = client.Client(self.settings.path, port=self.settings.station_port, read_station=False)
         try:
@@ -713,19 +760,22 @@ class Windows:
         except OSError:
             if not pids:
                 return set(), False
-            raise Refusal('station not released, held by pid ' + ', '.join(map(str, sorted(pids))))
+            self.unanswered = 'station not released, held by pid ' + ', '.join(map(str, sorted(pids)))
+            return pids, False
         except client.ClientError as exc:
-            raise Refusal(f'station not released: {exc}') from exc
+            self.unanswered = f'station not released: {exc}'
+            return pids, False
         pid = snapshot['service'].get('pid')
         if type(pid) is not int or pid not in pids:
-            raise Refusal('station listener identity missing or inconsistent')
+            self.unanswered = 'station listener identity missing or inconsistent'
+            return pids, False
         if self.release_started and self.release_done.is_set():
             self.release_started = False
             if self.release_error is not None:
                 raise Refusal(f'station not released: {self.release_error}')
         if self.release_started:
             return pids, True
-        if snapshot['service']['state'] != 'observing' or not self.released:
+        if snapshot['service']['state'] != 'observing' or pids & self.claim_pids and not self.released:
             self.release_started = True
             self.release_done.clear()
             def release():
@@ -749,6 +799,7 @@ class Windows:
         records, unresolved = self.live_launches(deadline)
         claim_pids = {pid for pid, _ in self.wp.using(claim.claim_path())}
         seen_claim_pids = set(claim_pids)
+        self.claim_pids = claim_pids
         gate_pids = {pid for pid, _ in self.wp.using(claim.mutex_path())}
         stations, releasing = self.station(deadline)
         if stations and not releasing:
@@ -842,7 +893,7 @@ class Windows:
                 if entry.identity in inspectors:
                     self.say(message + ' (inspector duplicate)')
         if not releasing and any(entry.identity in station_tree and (entry.pid in claim_pids or positive.get(entry.pid)) for entry in entries):
-            raise Refusal('observing station still holds a device or claim')
+            raise Refusal(self.unanswered or 'observing station still holds a device or claim')
         targets, readers = [], []
         for entry in entries:
             if entry.wait():
@@ -929,7 +980,7 @@ class Windows:
             entry.close()
 
 
-def run(path, client):
+def run(path, client, *, prove_only=False):
     try:
         if os.name == 'nt':
             settings = Settings.load(path)
@@ -938,6 +989,8 @@ def run(path, client):
             from .down_posix import Posix, load_settings
             settings, audio = load_settings(path)
             backend = Posix(settings, audio, client)
+        if prove_only:
+            backend.inventory = lambda deadline: Inventory([])
         return Flow(settings, backend).run()
     except Exception as exc:
         print('NOT CONFIRMED: ' + str(exc).removeprefix('NOT CONFIRMED: '), flush=True)

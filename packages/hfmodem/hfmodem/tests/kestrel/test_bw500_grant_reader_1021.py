@@ -61,6 +61,7 @@ def _held_after_a_high_speed_close():
     hs.turn, hs._released, hs._lv_owed = VA._TURN_OURS, True, True
     hs._expect_level = 6
     hs._tx_pending = (phy.vara_body(b"x" * 20, CALLER), 9, phy.level_key("500", 10))
+    hs._pending_answer_at = _Clock.t
     return hs, io
 
 
@@ -112,3 +113,15 @@ def test_digital_silence_still_refuses_itself_and_a_control_burst():
         assert not phy._tone_burst(np.zeros(6 * MK.FS), 500, 6)
         control = MK.synth_tone_pairs(VF.control_bursts(CALLER, "500", 0)[1])
         assert not phy._tone_burst(_silent(control, after=4 * MK.FS), 500, 6)
+
+
+def test_two_queries_astride_the_quarters_are_no_tone_burst():
+    block, span, lead = phy._tone.H, 387, 6
+    air = .02 * np.random.default_rng(5).standard_normal((lead + span + 30) * block)
+    air[:lead * block] *= .95
+    air[(lead + span) * block:] *= .95
+    query = .1 * np.sin(2 * np.pi * 1500 * np.arange(48 * block) / MK.FS)
+    for quarter in (1, 3):
+        at = (lead + span * quarter // 4 - 24) * block
+        air[at:at + len(query)] += query
+    assert not phy._tone_burst(air, 500, 6)

@@ -10,6 +10,20 @@ from hfmodem.shrike.p4turn import CYCLE, Kind, State
 from hfmodem.tests.shrike.test_p4turn import FS, machine, word
 
 
+def assert_peer_close(turn, first_at, *, answer_due=None):
+    second_due = turn.last.stream_sample + round(2.5 * FS)
+    turn.silence(first_at, answer_due=answer_due)
+    assert turn.state == State.IRS_CLOSE
+    assert turn.decide(first_at) is None
+    assert turn._waiting_ack is None
+    turn.silence(second_due - turn.lead)
+    if turn.last.word == 'X27':
+        assert turn.state == State.IRS_CLOSE
+        assert turn.decide(second_due - turn.lead) is None
+        turn.silence(second_due + round(1.25 * FS) - turn.lead)
+    assert (turn.state, turn.reason) == (State.DOWN, 'peer closed')
+
+
 def waiting(step):
     turn, queue = machine(data={'ladder': 'long', 'chirp': 'chirp', 'data': 'body'}[step])
     queue.on_host_data(b'A' * 31)
@@ -182,10 +196,14 @@ def test_row07_an_unkeyed_advance_is_withdrawn_when_the_whole_read_never_arrives
 def test_close_silence_is_not_suppressed_by_a_pending_word(state, reason):
     turn, queue, sent, early = waiting('data')
     turn.state = state
+    at = early.observation.stream_sample + round(.330 * FS)
     if state == State.ISS_CLOSE:
         turn.last = replace(sent, kind=Kind.SHORT, value=37)
         turn.repeats = 2
-    turn.silence(early.observation.stream_sample + round(.330 * FS))
+        turn.silence(at)
+    else:
+        turn.last = replace(sent, kind=Kind.WORD, word='X27')
+        assert_peer_close(turn, at)
     assert turn.state == State.DOWN and turn.reason == reason
     assert turn._waiting_ack is None
     assert queue._buffer_raw == len(queue._outbuf) == 31 and not queue._p4_lent

@@ -193,7 +193,7 @@ def test_c1_c2_index_holds_pairs_and_split_close_deliver_exact_bytes(
         before = len(io.sent)
         feed(h, np.zeros_like(unread))
         assert len(io.sent) == before and b''.join(io.host) == committed
-        query(h, delay=12.)
+        query(h, delay=12., phase=1)
         assert_missing_nak(h, io, before)
         assert h._rx_window.A.kind == 'nak' and b''.join(io.host) == committed
         ledger.append({'level': 5, 'payloads': [_payload(132, 201).hex()],

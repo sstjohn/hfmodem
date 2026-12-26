@@ -38,5 +38,5 @@ Recordings:
 
 251 focused regressions cover native NACK replay, payload/boundary preservation,
 refused transmission, query freshness, retry limits and previous recovery cases.
-This extension does not qualify short-final retry geometry at other bandwidths
-or records; those are part of the separate NACK matrix campaign.
+Short-final retry geometry at other bandwidths and records belongs to the
+separate NACK matrix campaign.

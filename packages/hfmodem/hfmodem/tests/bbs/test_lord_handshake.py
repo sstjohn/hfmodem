@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Handshake regressions runnable directly with Python's unittest runner."""
-import os
 from pathlib import Path
-import shutil
-import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -13,53 +10,36 @@ from hfmodem.bbs.games.base import GameEvent
 from hfmodem.bbs.games.lord import LordAdapter, LordContext
 from hfmodem.bbs.install import InstallError
 from hfmodem.bbs.model import Presentation
-from hfmodem.bbs.recipes import lord_hook
 from hfmodem.bbs.recipes.lord_smoke import Realm
 
 
 class HandshakeTests(unittest.TestCase):
     def adapter(self):
-        context = LordContext('a'*32, 'local', 60, time.monotonic()+900,
+        context = LordContext('a'*32, 'local', time.monotonic()+900,
                               False, Presentation(), True)
         return LordAdapter(Path('/unused/install'), Path('/unused/world'), context)
-
-    def test_skipped_intro_has_no_unconditional_continue_read(self):
-        source = os.environ.get('HFMODEM_BBS_LORD_SOURCE')
-        if not source:
-            self.skipTest('requires operator HFMODEM_BBS_LORD_SOURCE (pinned source directory)')
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)/'source'
-            shutil.copytree(source, root, ignore=shutil.ignore_patterns('node_modules', '.git'))
-            lord_hook.apply(root)
-            game = (root/'src/core/Game.ts').read_text()
-            self.assertIn('if (hfEnabled) return;', game)
-            continuation = game.split('await this._showIntroArt();', 1)[1].split('if (this.rip)', 1)[0]
-            # The only startup key read must belong to the unhooked art branch.
-            self.assertEqual(continuation.count('await this.io.getkey();'), 1)
-            self.assertRegex(continuation, r"if \(!hfEnabled\) \{\s*this\.io\.emitPrompt\('instructions_continue',[^\n]+\n\s*await this\.io\.getkey\(\);\s*\}")
 
     def test_startup_warning_does_not_create_a_prompt(self):
         adapter = self.adapter()
         adapter._capture_output('err', b'(node:1) Warning: startup\n')
         adapter._control('(node:1) Warning: startup')
         self.assertEqual(adapter.poll(), [])
-        adapter._capture_output('out', b'Fixture prompt token? [E]: ')
-        adapter._output('Fixture prompt token? [E]: ')
-        adapter._capture_output('err', b'HF_BBS key\n')
-        adapter._control('HF_BBS key')
+        adapter._output('Your choice, warrior? [E]: ')
+        time.sleep(.2)
+        adapter._idle()
         events = adapter.poll()
         self.assertEqual([event.kind for event in events], ['text', 'prompt'])
-        self.assertIn('Fixture prompt token?', events[0].text)
+        self.assertIn('Your choice, warrior?', events[0].text)
         self.assertEqual(events[1].mode, 'key')
 
     def test_unexpected_empty_request_reports_raw_channels(self):
         adapter = self.adapter()
 
         def start(*args):
-            adapter._capture_output('err', b'(node:1) Warning: startup\nHF_BBS key\n')
+            adapter._capture_output('err', b'(node:1) Warning: startup\n')
             adapter._capture_output('out', b'\x1b[2J\x1b[H')
             adapter._output('\x1b[2J\x1b[H')
-            adapter._control('HF_BBS key')
+            adapter._prompt('key')
 
         adapter.start = start
         realm = Realm(Path('/unused/install'), Path('/unused/state'))
@@ -71,9 +51,8 @@ class HandshakeTests(unittest.TestCase):
         self.assertIn("stdout first bytes: b'\\x1b[2J\\x1b[H'", message)
         self.assertIn('stderr tail:', message)
         self.assertIn('Warning: startup', message)
-        self.assertIn('HF_BBS key', message)
 
-    def test_eof_before_marker_reports_loader_error(self):
+    def test_eof_before_prompt_reports_loader_error(self):
         adapter = self.adapter()
         adapter._capture_output('err', b'Error: Cannot find module tsx\n')
         adapter._emit(GameEvent('exited', outcome='crash'))
@@ -85,7 +64,7 @@ class HandshakeTests(unittest.TestCase):
         self.assertIn('Cannot find module tsx', str(caught.exception))
         self.assertIn("stdout first bytes: b''", str(caught.exception))
 
-    def test_timeout_before_marker_reports_partial_output(self):
+    def test_timeout_before_prompt_reports_partial_output(self):
         adapter = self.adapter()
         adapter._capture_output('out', b'partial startup')
         adapter._capture_output('err', b'warning without newline')

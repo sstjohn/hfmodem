@@ -33,8 +33,8 @@ def test_named_double_reception(pin, level):
         from hfmodem.kestrel.coding.crc import crc16_genibus
         record = tone_tx.ROWS[int(bw), level]
         frames = [b + crc16_genibus(b).to_bytes(2, 'big') for b in bodies]
-        first = tone_tx.synth_frame(frames[0], int(bw), level, VB6Rnd(7))
-        cells = tone_tx.cells(frames[1], record, VB6Rnd(17))
+        first = tone_tx.synth_frames([frames[0]], int(bw), level, VB6Rnd(7))
+        cells = tone_tx.cells([frames[1]], record, VB6Rnd(17))
         cells[:, :tone_tx.C0] = 0
         second = tone_tx.render(cells, record)
         second *= tone_tx.RMS / np.sqrt(np.mean(second ** 2))

@@ -60,7 +60,7 @@ def test_kq_queued_awq_and_chat_do_not_block_receiver_move():
     assert d.host.now - began < 1
     assert d.session.steps is not None and not d.tunes
     d.session.command('/status')
-    assert any('physical unkey' in line for line in d.said)
+    assert any('acknowledging the invitation' in line for line in d.said)
     gate['ack'] = True
     d.tick()
     assert not d.tunes

@@ -4,6 +4,8 @@ import pytest
 
 from hfmodem.contact import chat_state as s
 from hfmodem.contact import vchat as v
+from hfmodem.contact.bbs_download import STALL_SECONDS
+from hfmodem.contact.filetransfer import ANSWER_SECONDS
 from hfmodem.contact.chat_controller import Disposition, TERMINAL
 from hfmodem.contact.chat_session import SessionAdapter
 from hfmodem.tests.contact.test_bbs_download import MESSAGE, NAME, OFFER
@@ -77,7 +79,7 @@ def test_file_receiving_deadline_is_failed_not_validated_download(tmp_path):
     desk, port, events = file_adapter(tmp_path)
     req, _ = execute(port, s.BBSGet('1'))
     desk.receive(OFFER.raw)
-    desk.session.files.recorder.deadline = desk.host.now
+    desk.host.now += STALL_SECONDS + 1
     pump(port, lambda: req.id in port._results)
     assert terminal(port, events, req).state == 'failed'
     assert not any('<SFOK>' in text for text in desk.texts)
@@ -93,7 +95,7 @@ def test_file_evidence_finish_io_error_is_not_swallowed(tmp_path, monkeypatch):
     desk.receive(OFFER.raw)
     result = terminal(port, events, req)
     assert result.state == 'failed'
-    assert any('File evidence write failed' in line for line in desk.said)
+    assert any('could not be saved' in line for line in desk.said)
 
 
 def test_file_offer_recorded_boundary_and_capture_start_are_separate(tmp_path):
@@ -179,7 +181,7 @@ def test_bbs_list_on_calling_frequency_sends_and_retains_timeout_context():
     desk.flow.dial = 14106500
     port.poll(0)
     assert req.id in port._sent and '<BLR>' in desk.texts[-1]
-    desk.host.now += 61
+    desk.host.now += ANSWER_SECONDS + 1
     port.poll(0)
     result = terminal(port, events, req)
     assert result.state == 'unknown'
@@ -206,7 +208,7 @@ def test_operator_directory_after_legacy_request_warns_and_queues():
     before = tuple(desk.texts)
     _, repeated = execute(port, s.BBSList())
     assert repeated.state == 'running' and tuple(desk.texts) == before + ('5 <BLR>',)
-    assert any('Warning:' in line and 'late replies' in line for line in desk.said)
+    assert any('Warning:' in line and 'a late answer could be for either' in line for line in desk.said)
 
 
 def test_legacy_offer_alias_contaminates_typed_file_attribution(tmp_path):
@@ -566,7 +568,7 @@ def test_real_term_timeout_keeps_outcome_while_operator_reissue_warns_and_sends(
     before = len(desk.texts)
     _, repeated = execute(port, s.BBSTerm('ansi16', 80, 24))
     assert repeated.state == 'running' and len(desk.texts) == before + 1
-    assert any('Warning:' in line and 'late replies' in line for line in desk.said)
+    assert any('Warning:' in line and 'a late answer could be for either' in line for line in desk.said)
     desk.receive('BBS TERM OK ANSI16 80 24')
     assert terminal(port, events, req) == result
 
@@ -707,7 +709,7 @@ def test_snapshot_every_session_field_uses_its_authoritative_source(monkeypatch)
     f.band, f.dial = 40, 7106500
     se.slot = -2
     se.idcall = 'W9SSJ-9'
-    c.bandwidth = 2300
+    c.bandwidth, c.link_width = 2750, 2300
     se.band_setup = {'mode': 'USB', 'filter': 500}
     se.contact = {'n': 41, 'how': 'answer', 'started_utc': '2026-10-28T12:00:00Z'}
     c.pending = True
@@ -757,7 +759,7 @@ def test_snapshot_every_session_field_uses_its_authoritative_source(monkeypatch)
     se.heard = [v.Heard(9, 'K1ABC', 12, 500, -4., 30., True, 'AA00aa', 'VB', 'wide', 40)]
     row = SimpleNamespace(slot=12, audio_hz=1800, state='active', heard=32., calls=('K1ABC', 'K2ABC'),
         level=4, tags=('B', 'V'), home=True, caller='K1ABC', called='K2ABC', stage='connected',
-        since=22., at=77., sn=-3., one_side=True)
+        since=22., at=77., sn=-3., one_side=True, mode='ardop', form='4FSK.500.100')
     se.slots = SimpleNamespace(_generation=3, table=lambda: ([row], 77.))
     c.busy, c.snr, c.bitrate = True, -2., '1400 bps'
     port.project()
@@ -777,7 +779,7 @@ def test_snapshot_every_session_field_uses_its_authoritative_source(monkeypatch)
         'operation': s.Operation(s.Phase.QSY, 'source phase', 'source description', 'source next',
                                   'answer', True, -2, True, None, False, False, 'close detail'),
         'tx': s.Tx(True, True, 50., 23, 7, 31, 9, True, True, True,
-            'transmitting a modem frame; 23 bytes queued or awaiting modem acknowledgement', True,
+            'transmitting; 23 bytes waiting', True,
             (s.Credit(None, 7, 3, 'unattributed'),)),
         'policy': s.Policy(True, False, 'suspended', 'broadcast', 'away text', 7, 4, 'all', False, True,
                             (('enabled', 'True'), ('queued', '3'))),
@@ -796,7 +798,7 @@ def test_snapshot_every_session_field_uses_its_authoritative_source(monkeypatch)
             (s.HeardRow(9, 'K1ABC', 12, 500, -4., 30., True, 'AA00aa', 'VB', 'wide', 40, 7106500,
                         se.heard[0].observation_id),),
             (s.SlotRow(12, 1800, 'active', 32., ('K1ABC', 'K2ABC'), 4, ('B', 'V'), True,
-                       'K1ABC', 'K2ABC', 'connected', 22., 77., -3., True),),
+                       'K1ABC', 'K2ABC', 'connected', 22., 77., -3., True, 'ardop', '4FSK.500.100'),),
             (12,), (('voice', (300., 2700.)),), 125., 77., 50.,
             (s.Coverage(12, 'source gap', 50., 77., 12., .2, 'observed-events'),), 'monitor detail'),
         'ownership': s.Ownership('station', 'operator', 'lease', 4, 'lease UTC', 'ready', True),

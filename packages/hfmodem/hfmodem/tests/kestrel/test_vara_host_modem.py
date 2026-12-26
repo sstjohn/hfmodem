@@ -63,6 +63,55 @@ def test_defensive_disconnect_cannot_close_next_connection(modem, state):
     assert not modem._closing
 
 
+@pytest.mark.parametrize('reason, orderly', [(None, True), ('payload cipher failed', False)])
+def test_the_end_of_a_link_says_how_it_ended_and_what_was_left(modem, reason, orderly):
+    modem.observer.modem_over = lambda *how: over.append(how)
+    over = []
+    modem.set_compression('OFF')
+    modem.connect('W9SSJ', 'WI9YZA')
+    modem.poll()
+    modem.station._connected(confirm=False)
+    modem.poll()
+    modem.reply(b'left over')
+    assert modem.unacknowledged == 9
+    modem.poll()
+    assert modem.unacknowledged == 9
+    modem.station._disconnected(reason)
+    modem.poll()
+    assert over == [(orderly, 9)] and modem.observer.closes == 1 and modem.unacknowledged == 0
+
+
+@pytest.mark.parametrize('call', [False, True])
+def test_hanging_up_reports_one_end_and_only_of_something(modem, call):
+    if call:
+        modem.connect('W9SSJ', 'WI9YZA')
+    modem.hang_up()
+    modem.poll()
+    assert modem.observer.closes == call
+    modem.hang_up()
+    modem.poll()
+    assert modem.observer.closes == call
+
+
+@pytest.mark.parametrize('heard', ['_took_peer_close', '_took_peer_ident'])
+def test_the_peers_close_is_orderly_after_a_close_of_ours_that_was_held(modem, heard):
+    """A link we had begun to give up, whose peer then closed it, ended by that close."""
+    over = []
+    modem.observer.modem_over = lambda *how: over.append(how)
+    modem.set_compression('OFF')
+    modem.connect('W9SSJ', 'WI9YZA')
+    modem.poll()
+    station = modem.station
+    station._connected(confirm=False)
+    station._recording_reason = 'inactivity or recovery budget exhausted'
+    modem.poll()
+    modem.reply(b'left over')
+    modem.poll()
+    getattr(station, heard)()
+    modem.poll()
+    assert over == [(True, 9)] and modem.observer.closes == 1
+
+
 def test_called_station_disconnect_keys_the_observed_responder_close(modem, monkeypatch):
     sent = []
     monkeypatch.setattr(modem.station, '_send_burst', lambda kind: sent.append(kind) or True)
@@ -122,7 +171,7 @@ def test_listen_during_contact_uses_real_close_and_retains_next_listen_selection
     hs = modem.station
     monkeypatch.setattr(hs, '_send_burst', lambda kind: sent.append(kind) or True)
     hs.role = role
-    hs.state = A.VaraState.CONNECTED
+    hs.state, hs.turn = A.VaraState.CONNECTED, A._TURN_OURS
     modem._connected = True
     modem._listen = on  # Repeating the current selection still closes a link.
     modem.set_listen(on)
@@ -169,6 +218,7 @@ def test_listen_retires_pending_originals_without_delivery_credit(modem, monkeyp
     modem.transmit(original)
     modem.poll()
     assert hs.data_pending and modem.accepted_total == len(original)
+    hs.turn = A._TURN_OURS
     sent = []
     monkeypatch.setattr(hs, '_send_burst', lambda kind: sent.append(kind) or True)
     modem.set_listen(on)
@@ -233,6 +283,7 @@ def test_disconnect_waits_for_queued_data_then_clears(modem, role):
     modem.poll()
     assert modem._closing and hs.pending_bytes == len(b'finish this')
     hs._txq.clear()  # acknowledged by the peer
+    hs.turn = A._TURN_OURS
     modem.poll()
     assert not modem._closing and not modem.connected
     assert modem.observer.closes == 1
@@ -463,7 +514,7 @@ def test_a_reply_written_as_a_link_drops_never_reaches_the_next_caller(modem):
     with modem._lock:
         modem.transmit(b'taken before the drop', generation=generation)
     modem.poll()
-    assert modem.station.pending_bytes == 0
+    assert modem.station.pending_bytes == 0 and modem.room == 65536
     modem.transmit(b'ahead of a link')
     modem.poll()
     assert modem.station.pending_bytes == len(b'ahead of a link')

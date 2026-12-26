@@ -50,15 +50,14 @@ are shipped under `tests/kestrel/fixtures/lower-answer-recovery/`. Tests replay
 those excerpts through multiple callback sizes and reject unsolicited, stale
 and wrong-pending answers.
 
-These measurements do not establish RF fading performance,
-near-capacity short-trailer qualification, or general SNR-based rate adaptation.
+These measurements do not cover RF fading, near-capacity short trailers or
+general SNR-based rate adaptation.
 
 ## Retry phase and the double-loss boundary
 
-A full retransmission advances query phase too. The sender's rate-ladder index
-still counts new full frames, so a separate retry parity tracks this protocol
-phase without accidentally skipping a rate. A refused retry advances neither.
-The next successfully sent short frame and a new session reset the phase.
+Each keyed DATA over advances the query phase, including a short final and
+a retransmission. The rate ladder counts only new full overs. A refused
+retry advances neither count. The next turn starts at phase zero.
 
 In a recorded BW2750 exchange where the first base DATA and then the ACK of
 the sender's 22-byte record101 retry went unread, the sender keyed 60/683 before its first NAK and **60/745 after the full

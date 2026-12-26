@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 include native/build_backend.py native/build_support.py native/c2_tables.py
-include native/targets.toml
+include native/targets.toml native/THIRD-PARTY-RUST.txt
+include hfmodem/osprey/T2.txt
+include hfmodem/osprey/assets/t1/*.flac
+exclude hfmodem/goshawk/_opening.py
+include hfmodem/goshawk/assets/*.flac
 include native/Cargo.toml native/Cargo.lock
 include native/adapter/Cargo.toml
 recursive-include native/adapter/src *.rs

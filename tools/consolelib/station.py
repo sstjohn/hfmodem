@@ -28,7 +28,7 @@ from types import SimpleNamespace
 from . import capability as windows_capability
 from . import power, roster
 from hfcapture import native_command
-from hfmodem.core import claim, coexist, hamlib
+from hfmodem.core import claim, coexist, hamlib, levels
 from hfmodem.core.recording import control_fds
 from hfmodem.core import config as station_config
 from hfmodem.core.rigs import resolve_profile
@@ -49,14 +49,25 @@ def launcher_command(verb, *args, profile=None):
     # Windows has no Bash fallback; POSIX verbs switch after their rig-slot proof.
     python = verb in (AVAILABLE if os.name == 'nt' else PORTED)
     flight = args[0] if verb == 'pounce' and args else verb
-    python = python or (flight in CAT_PTT_FLIGHTS
-                        and cat_ptt(default_selection().RIG_PROFILE if profile is None else profile))
+    if not python and flight in AVAILABLE:
+        profile = default_selection().RIG_PROFILE if profile is None else profile
+        python = (flight in CAT_PTT_FLIGHTS and cat_ptt(profile)) or (
+            no_line(profile) and not (cat_ptt(profile) and flight in SHELL_CAT_FLIGHTS))
     head = [sys.executable, str(ONAIR.with_suffix('.py'))] if python else [str(ONAIR)]
     return [*head, verb, *args]
 
 
+#: The flights onair.sh runs itself for a rig keyed by CAT.
+SHELL_CAT_FLIGHTS = frozenset({'pactor', 'pactor-answer', 'preflight'})
+
+
 def cat_ptt(profile):
     return profile.get('ptt_backend') == 'cat'
+
+
+def no_line(profile):
+    """A generic rig keyed by CAT or VOX, whose flights onair.py runs."""
+    return profile.get('audio_chain') == 'generic' and profile.get('ptt_backend') in ('cat', 'vox')
 
 
 def station_driver(selection):
@@ -99,11 +110,12 @@ def resolve_selection(rig=None, *, environ=None, allow_missing=False):
     name, profile = ((cfg.selected_rig, cfg.resolved_profile) if cfg else
                      resolve_profile(rig, environ=environ)[:2])
     cat_port = environ.get('CAT_PORT') or profile.get('cat_port', '')
-    ptt_port = '' if cat_ptt(profile) else environ.get('PTT_PORT') or profile.get('ptt_port', '')
+    ptt_port = '' if cat_ptt(profile) or profile.get('ptt_backend') == 'vox' else environ.get('PTT_PORT') or profile.get('ptt_port', '')
     audio_in = cfg.audio.input if cfg else profile.get('audio_device', '')
     audio_out = cfg.audio.output if cfg else profile.get('audio_device', '')
     rigctl = (hamlib.executable_path('rigctl', environ, required=False, prefer_local=True) or 'rigctl',
-              '-P', 'NONE', '-m', str(profile['model']), '-r', cat_port, '-s', str(profile['baud']))
+              '-P', 'NONE', '-m', str(profile['model']), '-r', cat_port, '-s', str(profile['baud']),
+              *station_config.cat_line_argv(profile))
     return SimpleNamespace(RIG_NAME=name, RIG_PROFILE=profile, CAT_PORT=cat_port,
                            PTT_PORT=ptt_port, AUDIO_IN=audio_in, AUDIO_OUT=audio_out,
                            AUDIO_DEVICE=audio_in, RIGCTL=rigctl, _STATION_CONFIG=cfg,
@@ -307,20 +319,25 @@ def recorded_codec_output(selection):
 
 
 def codec_warning(env, *, selection=None):
-    """A loud line when the codec's output volume is not the rig's recorded one.
-
-    The volume is the operator's, and macOS keeps it per device, so it can move between
-    two arms with nobody choosing it. The console says so and goes on; it never sets it.
-    """
+    """Compare the selected output with its calibration in decibels."""
+    from hfmodem.core.volume import codec_db
     selection = selection or default_selection()
-    output = (env.get('codec_levels') or {}).get('output')
-    recorded = recorded_codec_output(selection)
-    if not isinstance(output, float) or recorded is None or round(output, 3) == round(recorded, 3):
+    if env.get('drive_compensated'):
         return None
-    moved = 20 * math.log10(max(output, 1e-6) / recorded)
-    return (f'  *** codec output reads {output:.3f}, and this rig is recorded at {recorded:.3f}: '
-            f'transmit will be about {abs(moved):.0f} dB {"quieter" if moved < 0 else "louder"} '
-            'than recorded; set it in Audio MIDI Setup ***')
+    level = getattr(selection._STATION_CONFIG, 'tx_level', None)
+    recorded = level.tx_level_volume_db if level else None
+    if recorded is None:
+        recorded = codec_db(recorded_codec_output(selection))
+    if recorded is None:
+        return None
+    output = env.get('output_db', codec_db((env.get('codec_levels') or {}).get('output')))
+    if output is None:
+        return '  *** Output volume unreadable. Check the drive against ALC. ***'
+    moved = output - recorded
+    if abs(moved) < .5:
+        return None
+    return (f'  *** Codec output {output:.1f} dB, {abs(moved):.0f} dB '
+            f'{"quieter" if moved < 0 else "louder"} than recorded. Check ALC. ***')
 
 
 def menu_number(item):
@@ -555,8 +572,15 @@ def read_environment(*, selection=None, descriptor=None):
             levels = {scope: (NO_CONTROL if c['status'] == 'unsupported' else
                              c.get('value') if c['status'] == 'supported' else None)
                       for scope, c in capabilities.items()}
-            return dict(codec_gains={selection.AUDIO_IN: levels['input'] if isinstance(levels['input'], float) else None}
-                        if selection.AUDIO_IN else {}, codec_levels=levels,
+            from hfmodem.core import volume
+            device = capabilities['output'].get('device') or ''
+            if sys.platform == 'darwin' and volume.is_usb_codec(device):
+                output_db = volume.codec_db(levels['output'])
+            else:
+                output_db = volume.output_db(selection.AUDIO_OUT)
+            gain = levels['input'] if isinstance(levels['input'], float) else None
+            return dict(output_db=output_db, codec_gains={selection.AUDIO_IN: gain} if selection.AUDIO_IN else {},
+                        codec_levels=levels,
                         codec_capabilities=capabilities, rig=rig_settings(selection=selection, descriptor=descriptor))
         return dict(codec_gains=codec_gains(selection=selection), rig=rig_settings(selection=selection, descriptor=descriptor))
     except Exception as trouble:        # a readback may never cost an arm its record
@@ -723,6 +747,18 @@ def rfpower_w(selection, *, descriptor=None):
         return None
 
 
+def write_level(name, value, selection, *, descriptor=None):
+    """Set one rig level under the caller's lease. Returns the rig's own words when it refused."""
+    words = ['L', name, f'{value:g}']
+    result = (subprocess.CompletedProcess(words, 0, driver_command(words, selection=selection,
+              descriptor=descriptor), '') if cat_ptt(selection.RIG_PROFILE) else
+              native_command([*selection.RIGCTL, *words], timeout=4, descriptor=descriptor))
+    said = result.stdout + result.stderr
+    if result.returncode or re.search(r'RPRT -\d+', said):
+        return said.strip() or f'exit {result.returncode}'
+    return None
+
+
 def hold_power(plan, *, descriptor=None):
     """At the start of an arm, under its lease: RFPOWER to the arm's `--power`, or down
     to the station clamp when the rig reads above it. Without either nothing here reads
@@ -751,14 +787,9 @@ def hold_power(plan, *, descriptor=None):
         if warning:
             print(warning, flush=True)
     try:
-        words = ['L', 'RFPOWER', f'{wanted / full_scale_w(selection):g}']
-        result = (subprocess.CompletedProcess(words, 0, driver_command(words, selection=selection,
-                  descriptor=descriptor), '') if cat_ptt(selection.RIG_PROFILE) else
-                  native_command([*selection.RIGCTL, *words], timeout=4, descriptor=descriptor))
-        refused = result.returncode or re.search(r'RPRT -\d+', result.stdout + result.stderr)
+        refused = write_level('RFPOWER', wanted / full_scale_w(selection), selection, descriptor=descriptor)
         if refused:
-            print(f'  !! the rig refused RFPOWER {wanted:g} W '
-                  f'({(result.stdout + result.stderr).strip() or f"exit {result.returncode}"})', flush=True)
+            print(f'  !! the rig refused RFPOWER {wanted:g} W ({refused})', flush=True)
     except (claim.ClaimError, subprocess.SubprocessError, OSError, RigError) as error:
         print(f'  !! RFPOWER {wanted:g} W was not written ({error}); the rig stays where it was', flush=True)
     got = rfpower_w(selection, descriptor=descriptor)
@@ -774,6 +805,72 @@ def power_said(wanted, got, clamp_w):
     if abs(got - wanted) > 1:
         return f'  !! power asked {wanted:g} W, the rig reads {got:g} W{clamp}'
     return f'  power set to {got:g} W{clamp}'
+
+
+def planned_drive(cfg):
+    drive = cfg.audio.tx_drive
+    if cfg.automatic_drive:
+        drive, source = 'set by output volume at startup', 'volume'
+    elif drive is None:
+        drive, source = levels.TX_DRIVE, 'provisional-fallback'
+    else:
+        source = cfg.resolution_sources.get('tx_drive', 'provisional-fallback')
+    return dict(tx_drive=drive, drive_sources=dict(tx_drive=source))
+
+
+def contact_drive(mode, plan):
+    """Use the arm's readback once, before starting the modem."""
+    if mode not in ('vara', 'pactor', 'ardop'):
+        return
+    selection = selection_for_plan(plan)
+    cfg = selection._STATION_CONFIG
+    if not getattr(cfg, 'tx_level', None):
+        return
+    field = 'amplitude' if mode == 'vara' else 'tx_drive'
+    flag = '--' + field.replace('_', '-')
+    readings, adjustments = plan['readings'], plan['adjustments']
+    sources = adjustments.setdefault('drive_sources', {})
+    try:
+        watts = float(readings.get('rfpower')) * cfg.full_scale_w
+    except (TypeError, ValueError):
+        watts = adjustments.get('power_w')
+    if not watts or not math.isfinite(watts) or watts < 0:
+        watts = cfg.declared_power_w
+    if 'output_db' not in readings:
+        from hfmodem.core.volume import output_db
+        readings['output_db'] = output_db(selection.AUDIO_OUT)
+    command = list(plan['command'])
+    explicit = sources.get(field) != 'provisional-fallback' and mode != 'ardop'
+    if cfg.selected_rig == 'ft891' and 'tx_drive' not in cfg.resolution_sources and sources.get(field) == 'station-toml':
+        explicit = False
+    override = adjustments.get(field) if explicit else None
+    for i, word in enumerate(adjustments.get('passthrough', [])):
+        if word == flag and i + 1 < len(adjustments['passthrough']):
+            override = float(adjustments['passthrough'][i + 1])
+        elif word.startswith(flag + '='):
+            override = float(word.split('=', 1)[1])
+    preset = ''
+    if mode == 'pactor':
+        preset = 'p4' if (plan['level'].get('name') == 'p4-bench' or adjustments.get('p4_link')
+                          or adjustments.get('p4_mail')) else 'p3'
+    drive = cfg.contact_drive(override, preset=preset, volume_db=readings['output_db'], power_w=watts)
+    setting = cfg.drive_setting(preset)
+    if cfg.selected_rig == 'ftdx10':
+        readings.update(tx_target_dbfs=cfg.tx_level.target(watts), drive_used=drive, drive_setting=setting)
+    if override is not None or readings['output_db'] is None:
+        return
+    if flag in command:
+        command[command.index(flag) + 1] = str(drive)
+    else:
+        command.extend([flag, str(drive)])
+    plan['command'] = command
+    adjustments[field] = drive
+    plan['level'] = dict(plan['level'], **{field: drive})
+    automatic = cfg.automatic_drive and setting == 'tx_drive'
+    sources[field] = 'volume' if automatic else 'station-toml'
+    if automatic and readings['output_db'] >= cfg.tx_level.target(watts):
+        readings['drive_compensated'] = True
+    print(f'  Drive {drive:.4g} at {readings["output_db"]:.1f} dB output', flush=True)
 
 
 def check_rig(plan, *, descriptor=None):
@@ -873,35 +970,40 @@ def winlink_password(named=None):
 
     An unattended run with no credential anywhere is refused before the rig is
     opened, rather than at the mail stage with the slot half spent.
+
+    The source is printed and yielded, never the password: a stale one is otherwise
+    found out only when the gateway refuses the login.
     """
+    if not named and os.environ.get('WINLINK_PASSWORD'):
+        source = 'typed' if os.environ.get(station_config.PASSWORD_TYPED_ENV) else 'from WINLINK_PASSWORD'
+        print(f'Winlink password: {source}', flush=True)
+        yield source
+        return
+    path = named or station_config.password_file()
     resolved = None
-    if named:
-        if not Path(named).expanduser().read_text().strip():
-            raise ValueError('Winlink password file is empty; nothing was opened.')
-        yield
-        return
-    if os.environ.get('WINLINK_PASSWORD'):
-        yield
-        return
-    path = os.environ.get('WINLINK_PASSWORD_FILE')
     if path:
-        held = Path(path).expanduser()
-        resolved = held.read_text().strip()
+        resolved = Path(path).expanduser().read_text().strip()
         if not resolved:
-            raise ValueError('Winlink password file is empty; nothing was opened.')
+            raise ValueError(f'Winlink password file {path} is empty; nothing was opened.')
+        source = f'from {path}' + ('' if named or not os.environ.get('WINLINK_PASSWORD_FILE') else ' (WINLINK_PASSWORD_FILE)')
+        print(f'Winlink password: {source}', flush=True)
+        if named:
+            yield source
+            return
     if resolved is None:
         if not sys.stdin.isatty():
             raise RuntimeError(
-                'No Winlink credential: pass --mail-password-file PATH, or export '
-                'WINLINK_PASSWORD. Nothing was opened. A run with no terminal cannot '
+                'No Winlink credential: put it in ~/.winlink-pw, pass '
+                '--mail-password-file PATH, or export WINLINK_PASSWORD. Nothing was opened. A run with no terminal cannot '
                 'be asked for one.')
         resolved = getpass.getpass('Winlink password (hidden, this arm only): ').strip()
         if not resolved:
             raise ValueError('No Winlink password entered; nothing was opened.')
+        source = 'typed'
     os.environ['WINLINK_PASSWORD'] = resolved
     del resolved
     try:
-        yield
+        yield source
     finally:
         os.environ.pop('WINLINK_PASSWORD', None)
 

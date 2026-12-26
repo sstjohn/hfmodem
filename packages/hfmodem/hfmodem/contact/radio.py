@@ -35,6 +35,13 @@ def raw(cat, command, prefix):
     return matches[0]
 
 
+def voice_mode(cfg, dial):
+    """The mode a voice over uses: the radio's data input, on the sideband of the band."""
+    sideband = 'LSB' if dial < 10_000_000 else 'USB'
+    data = cfg.selected_rig != 'generic' or cfg.resolved_profile['mode'].startswith('PKT')
+    return ('PKT' if data else '') + sideband
+
+
 def verify(session):
     rig, cfg = session.rig, session.cfg
     dial = rig.dial()
@@ -78,7 +85,7 @@ def verify(session):
     else:
         mode_reply = cat.command('m')
         mode = Cat._field(mode_reply, 'Mode')
-        wanted = 'PKTLSB' if expected == '8' else 'PKTUSB'
+        wanted = voice_mode(cfg, session.dial_hz)
         width = Cat._field(mode_reply, 'Passband')
         if mode != wanted or not width or not width.isdecimal() or int(width) < 2700:
             raise ValueError(f'Voice mode/filter changed: read {mode!r}, {width!r}; expected {wanted}, 3 kHz')

@@ -22,6 +22,7 @@ import time
 import types
 import wave
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -32,7 +33,7 @@ from hfmodem.besra import crc
 from hfmodem.besra.frame import frame as F
 from hfmodem.tests import evidence
 from hfmodem.besra.arq.modem import BesraModem
-from hfmodem.besra.arq.session import peer_quality
+from hfmodem.besra.arq.session import IDLE, ArqSession, _Sub, peer_quality
 from hfmodem.besra.host import protocol as P
 from hfmodem.besra.host.modem_core import ModemObserver
 from hfmodem.besra.phy import modulator as M
@@ -40,6 +41,7 @@ from hfmodem.besra.phy.demodulator import (SAMPLE_RATE, DecodedFrame, Demodulato
                                            decode, frame_span)
 from hfmodem.core import audio as audio_mod
 from hfmodem.core import wav as recordings
+from hfmodem.core.wav import read_pcm
 from hfmodem.core.resample import from_card, to_card
 from hfmodem.core.rigs import RIGS
 from hfmodem.tests.station.recording_support import flush
@@ -86,6 +88,9 @@ class _Sink:
     def status(self, text):
         self.status_lines.append(text)
 
+    def rejected(self, remote, busy):
+        pass
+
 
 def _stub_sounddevice(monkeypatch):
     played: list = []
@@ -108,7 +113,9 @@ def _stub_sounddevice(monkeypatch):
             self.closed = True
 
         def write(self, audio):
-            played.append((self.device, np.asarray(audio).reshape(-1), self))
+            head = played.pop()[1] if played and played[-1][2] is self else []
+            burst = np.concatenate((head, np.asarray(audio).reshape(-1)), dtype=np.float32)
+            played.append((self.device, burst, self))
 
     fake = types.ModuleType("sounddevice")
     fake.OutputStream = FakeOut
@@ -821,7 +828,8 @@ def _keyed_transmission(monkeypatch, rig):
         real_init(self, **kw)
 
     def write_spy(self, audio):
-        rig.log.append(("audio", time.monotonic()))
+        if rig.log[-1][0] != "audio":           # one burst, however many writes
+            rig.log.append(("audio", time.monotonic()))
         return real_write(self, audio)
     monkeypatch.setattr(out_cls, "__init__", init_spy)
     monkeypatch.setattr(out_cls, "write", write_spy)
@@ -994,7 +1002,7 @@ def _stuck_line_rig(monkeypatch):
     from hfmodem.core import ptt as core_ptt
 
     class StuckLine:
-        def __init__(self, device, *, line="rts"):
+        def __init__(self, device, *, line="rts", max_key_s=None):
             assert line == "rts"
             self.high = False
             self.calls = []
@@ -1219,3 +1227,130 @@ def test_burst_answers_on_a_computer_that_is_a_little_behind(monkeypatch):
     link._capture(np.full(_BLOCK, .5, dtype=np.float32))
     link._poll_receive()
     assert sum(map(len, heard)) == _BLOCK // 4 and np.concatenate(heard).max() > 16000
+
+
+def _clip(name):
+    clip = require_input(Path(__file__).parent / 'fixtures' / f'{name}.flac')
+    return (np.frombuffer(read_pcm(clip)[1], '<i2'),
+            json.loads(clip.with_suffix('.json').read_text()))
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = [0.]
+    monkeypatch.setattr(R.time, 'monotonic', lambda: now[0])
+    return now
+
+
+def _key_at(link, clock, audio, keyed, late):
+    """Hand over blocks `late` seconds after they were filled, and key at `keyed` for .75 s."""
+    for i in range(0, len(audio) - _BLOCK + 1, _BLOCK):
+        clock[0] = (i + _BLOCK) / R.FS_RADIO + late
+        if not link.muted and keyed <= clock[0] < keyed + .75:
+            link.muted, link._muted_at = True, keyed
+            link._rx.key_down()
+        elif clock[0] >= keyed + .75 + late + .1:
+            link.muted = False
+        link._capture(audio[i:i + _BLOCK], .1 + late)
+        link._rx.pump(release_pending=True)
+    link._rx.flush()
+
+
+@pytest.mark.parametrize('late_ms', [10, 25, 35, 150, 300])
+def test_a_break_that_ends_as_we_key_is_heard(clock, late_ms):
+    pcm, about = _clip('offair_ardop_1223_break_at_key')
+    audio = to_card(np.concatenate([pcm, np.zeros(2 * SAMPLE_RATE, '<i2')]), SAMPLE_RATE)
+    lead = _BLOCK - round(.02 * R.FS_RADIO)     # so the key falls 2 ms before a block ends
+    audio = np.concatenate([np.zeros(lead, np.float32), audio])
+    sink = _Sink()
+    sink.expected_session = lambda: about['session']
+    link = R.RadioLink(sink, rig=None)
+    _key_at(link, clock, audio, about['keyed_s'] - .005 + lead / R.FS_RADIO, late_ms / 1000)
+    assert [f.name for f in link.modem.frames] == ['BREAK']
+
+
+@pytest.mark.parametrize('late', [.01, .15, .3])
+def test_an_ack_that_ends_as_we_key_does_not_answer_what_we_key(clock, late):
+    ack = M.render_frame(0xf5, session_id=0xd2, leader_ms=240, trailer_ms=0)
+    for phase in range(0, 1200, 300):
+        audio = to_card(np.concatenate([np.zeros(12000 + phase, '<i2'), ack,
+                                        np.zeros(24000, '<i2')]), SAMPLE_RATE)
+        audio = audio + np.random.default_rng(1).normal(0, .02 * np.abs(audio).max(), len(audio))
+        sink = _Sink()
+        sink.expected_session = lambda: 0xd2
+        link = R.RadioLink(sink, rig=None)
+        clock[0] = 0.
+        _key_at(link, clock, audio.astype(np.float32),
+                (12000 + phase + len(ack)) / SAMPLE_RATE + .005, late)
+        assert not link.modem.frames and link._rx.funnel.frames == 1
+
+
+@pytest.mark.parametrize('late', [.02, .3])
+def test_the_ack_of_an_idle_does_not_confirm_the_data_keyed_behind_it(clock, late):
+    """The session keys data as the answer to its IDLE ends, and nothing answers the data."""
+    class Air:
+        def send(self, kind, payload, session):
+            seconds = len(M.render_frame(kind, payload=payload, session_id=0xd2)) / SAMPLE_RATE
+            sent.append(kind)
+            unkey[0] = clock[0] + .15 + seconds
+            link.muted, link._muted_at = True, clock[0]
+            link._rx.key_down()
+            return seconds
+
+    sink, sent, unkey = _Sink(), [], [0.]
+    sink.expected_session = lambda: 0xd2
+    link = R.RadioLink(sink, rig=None)
+    session = ArqSession('W1AW', Air(), Mock())
+    session._session, session._state, session._sub = 0xd2, P.ArdopState.ISS, _Sub.ISS_DATA
+    sink.receive_frames = lambda frames: [
+        session.on_receive(f.type, f.payload or b'', f.session_id, f.ok, f.quality) for f in frames]
+    session.tick(0.)
+    due = session._next_chirp
+    session.queue_data(b'x' * 500)
+    ack = to_card(M.render_frame(0xf5, session_id=0xd2, leader_ms=240, trailer_ms=0), SAMPLE_RATE)
+    audio = np.random.default_rng(1).normal(0, 1e-3, 9 * R.FS_RADIO).astype(np.float32)
+    end = round((due - .005) * R.FS_RADIO)
+    audio[end - len(ack):end] += ack
+    for i in range(0, len(audio), _BLOCK):
+        clock[0] = (i + _BLOCK) / R.FS_RADIO + late
+        link._capture(audio[i:i + _BLOCK], .1 + late)
+        for _ in range(2):
+            now = clock[0]
+            if link.muted and now >= unkey[0]:
+                link.muted, link._unmuted_at = False, unkey[0]
+            if not link.muted:
+                session._now = now
+                link._rx.pump(force=session.idle_due(now), release_pending=True)
+                if not link._rx.response_pending:
+                    session.tick(now)
+            clock[0] += .05
+    assert sent[0] == IDLE and len(sent) > 1
+    assert session.confirmed_total == 0 and session.queued == 500
+
+
+def test_our_own_audio_never_passes_the_mute(clock):
+    link = R.RadioLink(_Sink(), rig=None)
+    clock[0], link.muted, link._muted_at = 5., True, 4.96
+    link._capture(np.ones(_BLOCK, np.float32), .12)
+    taken = np.concatenate(link._rx._q)
+    assert len(taken) == _BLOCK and np.count_nonzero(taken) == round(.08 * R.FS_RADIO)
+    assert link._rx.keyed_at == round(.08 * SAMPLE_RATE)
+    clock[0] = 6.
+    for age in (.02, .1, 0., -1., 1e5, float('nan'), float('inf')):
+        link._capture(np.ones(_BLOCK, np.float32), age)
+        assert not np.count_nonzero(link._rx._q[-1])
+
+
+def test_the_end_of_one_transmission_does_not_pass_when_the_next_is_keyed_at_once(clock):
+    link = R.RadioLink(_Sink(), rig=None)
+    clock[0], link.muted, link._unmuted_at, link._muted_at = 5., True, 4.96, 4.965
+    link._capture(np.ones(_BLOCK, np.float32), .12)
+    passed = np.flatnonzero(link._rx._q[-1])
+    assert len(passed) == round(.005 * R.FS_RADIO) and passed[0] == round(.08 * R.FS_RADIO)
+
+
+def test_the_mute_knows_when_the_last_transmission_ended(monkeypatch):
+    _stub_sounddevice(monkeypatch)
+    link = R.RadioLink(_Sink(), rig=None, out_device='stub')
+    link._transmit(np.zeros(SAMPLE_RATE // 10, '<i2'))
+    assert link._muted_at < link._unmuted_at and not link.muted

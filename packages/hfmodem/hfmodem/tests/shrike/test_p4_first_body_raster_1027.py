@@ -104,6 +104,8 @@ def test_long_peer_v27_first_body_uses_short_raster(state, delay, refused, slots
                    responds_to=key, outcome=Registered.CONFIRMED), now=now)
     assert [e['event'] for e in m.link_events if e['event'] == 'turn'] == ['turn']
     p = m._next
-    assert (p.kind, p.status, p.payload, p.state) == (Kind.BODY, 0x40, PAYLOAD, State.ISS_DATA)
+    # Behind our keyed 0x40 request the turn counts on; a word request has no number.
+    assert (p.kind, p.status, p.payload, p.state) == (
+        (Kind.NORMAL, 1) if state == State.ISS_GRANT else (Kind.BODY, 0x40)) + (PAYLOAD, State.ISS_DATA)
     assert p.stream_sample == key + slots * round(1.25 * FS)
     assert m.peer_phase is None and m.peer_watch is None

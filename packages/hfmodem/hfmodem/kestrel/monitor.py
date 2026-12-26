@@ -604,7 +604,7 @@ class Segmenter:
         self.buf = np.concatenate([self.buf, np.asarray(x, float)])
         out = []
         while len(self.buf) - self.pos >= SEG_FRAME:
-            fr = self.buf[self.pos:self.pos + SEG_FRAME]
+            fr = self.buf[self.pos:self.pos + SEG_FRAME].copy()
             rms = float(np.sqrt(np.mean(fr * fr))) + 1e-12
             gs = self.t0 + self.pos
             if self.level_observer is not None:
@@ -637,7 +637,7 @@ class Segmenter:
                 else:
                     self.ring = (self.ring + [fr])[-self.pad:]
                     if self.ref.maxlen:
-                        self.ref.append(fr.copy())   # a view would pin every old buf
+                        self.ref.append(fr)
             else:
                 self.acc.append(fr)
                 self.brms.append(rms)
@@ -654,8 +654,8 @@ class Segmenter:
                 if self.inb and len(self.acc) * SEG_FRAME >= self.max_s * FS:
                     self._close(out, sustained=True)  # never fell silent: it is the band
             self.pos += SEG_FRAME
-        if not self.inb and self.pos > FS * 5:         # compact idle backlog
-            self.buf = self.buf[self.pos:]
+        if self.pos:
+            self.buf = self.buf[self.pos:].copy()
             self.t0 += self.pos
             self.pos = 0
         return out

@@ -4,7 +4,6 @@
 from dataclasses import replace
 from functools import cache
 import json
-import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,7 +12,7 @@ import pytest
 from hfmodem.shrike import compress, p4waveforms
 from hfmodem.shrike.p4observation import Kind, Registered, RegisteredObservation
 from hfmodem.shrike.p4turn import Proposal, State
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike import test_p4_budget_1215 as budget
 from hfmodem.tests.shrike.test_p4_body_t27_1215 import decode
@@ -22,14 +21,11 @@ from hfmodem.tests.shrike.test_p4_t27_flights_1213 import heard
 from hfmodem.tests.shrike.test_p4turn import FS, machine
 
 RECORD = 'onair-20261216T150747325965Z-5a363f32-c244-4341-8c58-1556430bb81b'
-SCRATCH = FLIGHT_RECORDS / 'flights-1456'
 
 
 @cache
 def normal_recording():
     capture = OPERATOR_DATA / 'captures' / RECORD
-    if not capture.exists():
-        capture = Path(os.environ.get('HFMODEM_1456_RECORDS', SCRATCH)) / RECORD
     probe = json.loads(require_input(capture / 'p4-probe.json').read_text())
     with patch.object(arms, '_lane_tape', pending_tape):
         audio, submitted = arms.tape(capture), arms.tape(capture, 'submitted-tx.json')
@@ -68,7 +64,7 @@ def normal_sender():
     return turn, queue
 
 
-CAPTURE = FLIGHT_RECORDS / 'flights-1216g/onair-20261216T211136378498Z-2a0a1d68-c495-44f4-b5c4-1fc7bb880b7c'
+CAPTURE = OPERATOR_DATA / 'captures' / 'onair-20261216T211136378498Z-2a0a1d68-c495-44f4-b5c4-1fc7bb880b7c'
 
 
 @cache
@@ -117,65 +113,84 @@ def key(turn):
 
 
 @pytest.mark.parametrize('partial', [False, True])
-def test_k0nts_2111_unchanged_u27_three_per_form_then_chirp_without_source_credit(partial):
-    # FAILDOWN, rows 7/11 and rule 4:
-    # k0029 descends SL3 -> SL2 -> chirp at c2; three is our untaped choice.
-    # K0NTS 21:11Z supplies the actual 69-byte cut and unchanged U27s.
+def test_k0nts_2111_unchanged_u27_twice_per_form_then_chirp_without_source_credit(partial):
+    # k0029 921.869-944.400 has SL3 twice, SL2 twice, then chirps at c2.
+    # Its replies are unheard. VE3KPG-40 12-20 04:37Z lowers SL3 under U27.
+    # K0NTS 21:11Z supplies the 69 bytes, four U27s and the long slots.
     rows, source, words = recording()
     turn, queue = sender()
-    for i, obs in enumerate(words[:3]):
+    first = turn.last
+    assert (first.stream_sample, first.kind, first.level, first.status, first.payload, first.repeat) == (
+        rows[0]['audio_start'], Kind.LONG, 3, 0x62, source, False)
+    slots = [
+        (Kind.LONG, 3, source, True),
+        (Kind.LONG, 2, source[:40], False),
+        (Kind.LONG, 2, source[:40], True),
+        (Kind.CHIRP, None, source[:22], False),
+        (Kind.CHIRP, None, source[:22], True),
+        (Kind.CHIRP, None, source[:22], True),
+    ]
+    assert len(words) == 4
+    for i, expected in enumerate(slots, 1):
         reachable = p4waveforms.reachable_keys(turn)
-        packet = heard(turn, obs, partial)
-        assert (packet.kind, packet.level, packet.status, packet.payload) == (
-            Kind.LONG, 3 if i < 2 else 2, 0x62, source if i < 2 else source[:40])
-        assert packet.stream_sample == rows[i+1]['audio_start']
+        packet = heard(turn, words[i-1], partial) if i <= len(words) else key(turn)
+        assert packet.stream_sample == rows[i]['audio_start'] == first.stream_sample + i*n(3.75)
+        assert (packet.kind, packet.level, packet.payload, packet.repeat) == expected
+        assert packet.status == 0x62
         assert p4waveforms.cache_key(packet.kind, payload=packet.payload,
-            status=packet.status, repeat=packet.repeat, level=packet.level) in reachable
+            status=packet.status, repeat=packet.repeat, level=packet.level,
+            chirp_slot=packet.chirp_slot) in reachable
         assert queue.tx_acked_bytes == 0 and turn.counter == 2
         assert turn.outbox.inflight + bytes(queue._outbuf) == source
-    for i in range(3):
-        packet = key(turn)
-        assert (packet.kind, packet.level, packet.status, packet.payload) == (
-            (Kind.LONG, 2, 0x62, source[:40]) if i < 2 else (Kind.CHIRP, None, 0x62, source[:22]))
-        assert turn.outbox.inflight + bytes(queue._outbuf) == source
-        assert queue.tx_acked_bytes == 0 and turn.close_context is None
+        assert turn.close_context is None
     assert not any(p.kind == Kind.SHORT for p in turn._emissions.values())
 
 
-def test_k0nts_2111_silence_uses_three_copies_and_changed_word_still_advances_once():
-    # Rows 6/11 / rule 4: K0NTS's silent tail
-    # cannot spend twelve SL3 slots; k0029 supports same-prefix descent.
+def test_k0nts_2111_silence_keeps_sl3_and_changed_word_advances_once():
+    # Rows 7/34: silence keeps K0NTS 21:11Z's full SL3 c2 cut.
     turn, queue = sender()
     source = recording()[1]
-    assert [key(turn).level for _ in range(3)] == [3, 3, 2]
+    for _ in range(3):
+        packet = key(turn)
+        assert (packet.kind, packet.level, packet.status, packet.payload) == (
+            Kind.LONG, 3, 0x62, source)
+        assert turn.outbox.inflight == source and queue.tx_acked_bytes == 0
     # Rule 3 control: 15:07Z's decoded V27 differs from held U27.
     obs = replace(normal_recording()[1][0], stream_sample=turn.last.stream_sample+n(3.425))
     packet = heard(turn, obs, False)
-    assert queue.tx_acked_bytes == 40 and turn.counter == 3
-    assert (packet.status, packet.payload, turn.outbox.inflight) == (0x43, source[40:], source[40:])
+    assert queue.tx_acked_bytes == 69 and turn.counter == 3
+    assert (packet.kind, packet.level, packet.status, packet.payload, turn.outbox.inflight) == (
+        Kind.LONG, 3, 0x43, b'', b'')
     packet = heard(turn, replace(obs, stream_sample=packet.stream_sample+n(3.425)), False)
-    assert (packet.status, packet.payload, queue.tx_acked_bytes) == (0x43, source[40:], 40)
+    assert (packet.kind, packet.level, packet.status, packet.payload, queue.tx_acked_bytes) == (
+        Kind.LONG, 3, 0x43, b'', 69)
+    assert turn.counter == 3 and not queue._outbuf
 
 
 @pytest.mark.parametrize('partial', [False, True])
 def test_k0nts_prearmed_cap_still_takes_a_changed_word_before_the_recut_keys(partial):
-    # Rows 6/9, rule 3: preparing a lower cut cannot consume the old
-    # answer. K0NTS supplies the c2 cut; 15:07Z supplies the V27 control.
-    # No single stock tape covers this late-decoder combination.
+    # k0029 921.869-929.369 puts SL2 behind two SL3 copies. The V27
+    # from K4MSU 15:07Z replaces K0NTS's second U27 before SL2 keys.
+    rows, source, words = recording()
     turn, queue = sender()
-    source = recording()[1]
     fresh = bytes.fromhex(normal_recording()[0][0]['payload'])
     queue.on_host_data(fresh)
-    for obs in recording()[2][:2]:
-        heard(turn, obs, False)
-    turn._repeat()
-    assert (turn._next.level, turn._next.payload) == (2, source[:40])
-    assert turn._data_packet.kind == Kind.LONG and turn._data_packet.level == 3
+    first = turn.last
+    repeat = heard(turn, words[0], False)
+    for i, packet in enumerate((first, repeat)):
+        assert (packet.stream_sample, packet.kind, packet.level, packet.status, packet.payload,
+                packet.repeat) == (rows[i]['audio_start'], Kind.LONG, 3, 0x62, source, i == 1)
+    assert turn._step_down(turn._own_slot(), defer=True)
+    cut = turn._next
+    assert (cut.stream_sample, cut.kind, cut.level, cut.status, cut.payload, cut.repeat) == (
+        rows[2]['audio_start'], Kind.LONG, 2, 0x62, source[:40], False)
+    assert turn._data_packet is first and queue.tx_acked_bytes == 0
     assert turn.outbox.inflight == source and bytes(queue._outbuf) == fresh
-    obs = replace(normal_recording()[1][0], stream_sample=turn.last.stream_sample+n(3.425))
+    obs = replace(normal_recording()[1][0], stream_sample=words[1].stream_sample)
     following = heard(turn, obs, partial)
-    assert (following.kind, following.level, following.status, following.payload) == (
-        Kind.LONG, 3, 0x43, fresh)
+    assert (following.stream_sample, following.kind, following.level, following.status,
+            following.payload, following.repeat) == (
+        rows[2]['audio_start'], Kind.LONG, 3, 0x43, fresh, False)
     assert queue.tx_acked_bytes == len(source) and turn.counter == 3
     assert turn.outbox.inflight == fresh and not queue._outbuf
     assert not any(e['event'] == 'step-down' for e in turn.link_events)
@@ -183,25 +198,21 @@ def test_k0nts_prearmed_cap_still_takes_a_changed_word_before_the_recut_keys(par
 
 @pytest.mark.parametrize('fresh', [b'', b'fresh'])
 @pytest.mark.parametrize('level', [5, 6])
-def test_k4msu_1507_silent_normal_cap_announces_its_sl4_recut(fresh, level):
-    # FAILDOWN: three copies spend the form.
-    # Row 12 lowers a normal short behind v8 and v59 (S1 93.350-95.849);
-    # no tape lowers SL6 to SL5, and VE3KPG answered unannounced SL4
-    # longs Z27 (12-19 05:19Z 53.792, 06:08Z 81.238). K4MSU's c1 source
-    # survives the cap into the announced long.
+@pytest.mark.parametrize('reply', [None, 'V27'])
+def test_k4msu_1507_normal_holds_until_v27_then_holds_v8(fresh, level, reply):
     turn, queue = normal_sender()
     if level == 6:
         turn.normal_level = 6
         turn.last = turn._data_packet = replace(turn.last, level=6)
     source = turn.outbox.inflight
     queue.on_host_data(fresh)
-    for i in range(3):
+    for i in range(11):
         reachable = p4waveforms.reachable_keys(turn)
-        packet = key(turn)
-        if i < 2:
-            assert (packet.kind, packet.level, packet.status, packet.payload) == (
-                Kind.NORMAL, 6 if level == 6 else None, 1, source)
-            assert bytes(queue._outbuf) == fresh
+        packet = key(turn) if i < 10 else heard(turn, normal_recording()[1][i], False)
+        if i < 10:
+            assert (packet.kind, packet.level, packet.status, packet.header, packet.payload) == (
+                Kind.NORMAL, 6 if level == 6 else None, 1, 'B', source)
+            assert turn.outbox.inflight == source and bytes(queue._outbuf) == fresh
         else:
             assert (packet.kind, packet.value, packet.header) == (Kind.SHORT, 8, 'A')
             assert not turn.outbox.inflight and bytes(queue._outbuf) == source+fresh
@@ -210,7 +221,20 @@ def test_k4msu_1507_silent_normal_cap_announces_its_sl4_recut(fresh, level):
             level=packet.level) in reachable
         assert queue.tx_acked_bytes == 0 and turn.close_context is None
     assert (key(turn).value, turn.last.header) == (8, 'B')
-    assert (key(turn).value, turn.last.header) == (59, 'A')
+    # K4MSU-80 12-19 22:43Z: silence holds the short. The repeated V27
+    # in the B slot lets the sender finish S1's v8 -> v59 pair.
+    due = turn._own_slot()
+    if reply is None:
+        copy = key(turn)
+        assert (copy.kind, copy.value, copy.header, copy.stream_sample) == (Kind.SHORT, 8, 'B', due)
+        assert not turn.outbox.inflight and bytes(queue._outbuf) == source+fresh
+        assert queue.tx_acked_bytes == 0
+        return
+    obs = replace(normal_recording()[1][0], stream_sample=turn.last.stream_sample+n(.925))
+    assert obs.word == reply
+    announce = heard(turn, obs, False)
+    assert (announce.kind, announce.value, announce.header, announce.stream_sample) == (
+        Kind.SHORT, 59, 'A', due)
     at = turn.last.stream_sample+n(.925)
     reachable = p4waveforms.reachable_keys(turn)
     sl4 = heard(turn, replace(normal_recording()[1][0], word='U27', stream_sample=at), False)
@@ -229,6 +253,10 @@ def test_k4msu_1507_source_arriving_after_the_cap_rides_in_the_announced_long():
     for obs in normal_recording()[1][:2]:
         heard(turn, obs, False)
     turn._repeat()
+    assert turn._next.kind == Kind.NORMAL and turn._next.payload == source
+    held = normal_recording()[1][2]
+    turn.observe(RegisteredObservation(held, Registered.NEW, responds_to=turn.last.stream_sample),
+                 now=held.stream_sample+n(.250))
     proposal = turn._next
     assert (proposal.kind, proposal.value) == (Kind.SHORT, 8)
     queue.on_host_data(b'fresh')
@@ -241,9 +269,18 @@ def test_k0nts_floor_keeps_thirty_copy_exhaustion_and_source():
     # NOWALK's thirty-copy bound belongs at the
     # floor. Rows 7/34 keep the untaken prefix; no stock count is established.
     turn, queue = sender()
-    for _ in range(6):
-        key(turn)
+    # Rows 7/34 hold the long. Row 11 (S2 78.712) lowers on Z27.
     source = recording()[1]
+    for level, size in ((3, 69), (2, 40)):
+        for _ in range(2):
+            packet = key(turn)
+            assert (packet.kind, packet.level, packet.status, packet.payload) == (
+                Kind.LONG, level, 0x62, source[:size])
+            assert turn.outbox.inflight + bytes(queue._outbuf) == source
+            assert queue.tx_acked_bytes == 0
+        refusal = replace(recording()[2][0], word='Z27',
+                          stream_sample=turn.last.stream_sample+n(3.425))
+        heard(turn, refusal, False)
     assert turn.last.kind == Kind.CHIRP and turn.retry_budget() == (0, 30)
     assert (turn.last.status, turn.last.payload) == (0x62, source[:22])
     for _ in range(29):

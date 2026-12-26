@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-import io
 import json
 import queue
 import threading
@@ -26,13 +25,13 @@ def test_runtime_event_keeps_record_utc_and_event_kind(tmp_path):
     assert result == {**record, 'kind': 'vmail_notice'}
 
 
-def test_station_event_keeps_record_utc_and_event_kind():
+def test_station_event_keeps_record_utc_and_event_kind(tmp_path):
     from hfmodem.station.chat import Attachment
-    stream = io.StringIO()
-    session = SimpleNamespace(_stream=stream, capture=None)
+    events = tmp_path / 'events.jsonl'
     record = dict(utc='2026-12-18T07:22:02Z', kind='caller')
-    Attachment._emit(session, 'vmail_notice', **record)
-    assert [json.loads(line) for line in stream.getvalue().splitlines()] == [
+    with events.open('w', encoding='utf-8') as stream:
+        Attachment._emit(SimpleNamespace(_stream=stream, capture=None), 'vmail_notice', **record)
+    assert [json.loads(line) for line in events.read_text().splitlines()] == [
         {**record, 'kind': 'vmail_notice'}]
 
 

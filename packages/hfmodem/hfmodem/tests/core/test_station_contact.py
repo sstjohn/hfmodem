@@ -107,16 +107,21 @@ def test_old_vara_adapter_cannot_release_or_reuse_the_next_adapters_reservation(
     from hfmodem.kestrel.host.station_runtime import StationTransport
     arbiter = TxArbiter(None, None)
     transport = StationTransport(SimpleNamespace(station=SimpleNamespace(arbiter=arbiter)))
-    old, new = object(), object()
+    old = SimpleNamespace(peer_closed=True)
+    new = SimpleNamespace(peer_closed=False)
     assert transport.admit_contact(old)
     assert not transport.admit_contact(new)
     transport.retire_contact(new, idle=True)
     assert arbiter.contact_protocol == 'vara'
+    assert new.peer_closed is False
     transport.retire_contact(old, idle=True)
+    assert old.peer_closed is None
     assert transport.admit_contact(new)
     transport.retire_contact(old, idle=True)
     assert arbiter.contact_protocol == 'vara'
+    assert new.peer_closed is False
     transport.retire_contact(new, idle=True)
+    assert new.peer_closed is None
     assert arbiter.contact_protocol is None
     transport.stop.set()
     assert not transport.admit_contact(new)

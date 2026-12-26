@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Managed Z-machine profile for the narrowly hooked Frotz recipe.
+"""Zork I in an unmodified dumb Frotz, driven through its pipes.
 
-Only the patched input/file hooks establish readiness; stdout quiet never does.
+The game asks for a line with ">" and the interpreter names its file prompts.
 Checkpoints are immutable payload+metadata generations selected by one manifest.
 """
 from __future__ import annotations
@@ -11,13 +11,19 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import threading
 import uuid
 
 from .base import GameEvent
 from .door import InputProfile, ProcessAdapter
 
 PROFILE = "dfrotz-hfmodem-v1"
+SCRATCH = "game.qzl"
+_FILENAME = re.compile(r"Please enter a filename \[(.*)\]: \Z")
+_OVERWRITE = "Overwrite existing file? "
+_COMMAND = re.compile(r"(?:^|: ?)>\Z")
 
 
 def _sync_dir(path: Path) -> None:
@@ -101,7 +107,7 @@ class Checkpoints:
             raise ValueError("unsafe checkpoint files")
         metadata = json.loads((folder / "metadata.json").read_text())
         if any(metadata.get(key) != value for key, value in self.identity.items()):
-            raise ValueError("checkpoint belongs to another runtime or story")
+            raise ValueError("checkpoint belongs to another story")
         payload = (folder / "payload.qzl").read_bytes()
         _quetzal(payload)
         if metadata.get("sha256") != hashlib.sha256(payload).hexdigest():
@@ -113,19 +119,24 @@ class ZMachineAdapter(ProcessAdapter):
     capabilities = frozenset({"checkpoint", "restore", "structured_prompts"})
 
     def __init__(self, executable: Path, story: Path, *, runtime_sha256: str,
-                 story_sha256: str):
+                 story_sha256: str, width: int = 80):
         self.story = Path(story).resolve()
         self.executable = Path(executable).resolve()
-        self.identity = {"profile": PROFILE, "runtime_sha256": runtime_sha256,
-                         "story_sha256": story_sha256}
-        super().__init__((str(self.executable), "-m", "-p", "-w", "80", "-h", "100", str(self.story)),
-            profile=InputProfile(structured=True, max_input_bytes=78), env={"HF_BBS_HOOK": "1"})
+        self.runtime_sha256 = runtime_sha256
+        self.identity = {"story_sha256": story_sha256}
+        # A longer -R folder overruns this Frotz's file name buffer.
+        super().__init__((str(self.executable), "-m", "-p", "-w", str(width), "-h", "100", "-R", ".", str(self.story)),
+            profile=InputProfile(structured=True, max_input_bytes=78))
+        self._line = ""
+        self._recover = threading.Event()
+        self._restored = False
         self._operation: str | None = None
         self._save_id: str | None = None
+        self._managed = False
 
     def _prepare(self) -> None:
         for path, expected in ((self.story, self.identity["story_sha256"]),
-                               (self.executable, self.identity["runtime_sha256"])):
+                               (self.executable, self.runtime_sha256)):
             if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
                 raise ValueError("installed game input identity changed")
         assert self.directory is not None
@@ -133,65 +144,130 @@ class ZMachineAdapter(ProcessAdapter):
 
     def submit(self, text: str, mode: str = "default") -> bool:
         # Frotz backslash commands include debug/hotkeys and embedded macros.
-        if "\\" in text or mode not in {"line", "default", "key", "pause"}:
+        if "\\" in text or mode not in {"line", "default", "pause"}:
             return False
-        if self._mode == "key" and mode == "default":
-            mode = "key"
-        # Dumb Frotz collects even a single requested key as one pipe line.
-        if mode == "key":
-            if len(text) != 1:
-                return False
-            return super().submit(text, "line")
+        if text.lstrip().startswith("#"):
+            return self._explain("Enter a game command without #.")
+        # The save contains the rest of the input line. Restoring it would
+        # run the restore again before the player gets another turn.
+        if {"save", "restore"} <= set(re.findall(r"[a-z]+", text.lower())):
+            return self._explain("Enter SAVE and RESTORE on separate lines.")
         return super().submit(text, mode)
 
-    def checkpoint(self) -> bool:
-        if self._mode != "line" or self._operation:
-            return False
-        self._operation = "save"
-        if not self.submit("save"):
-            self._operation = None
-            return False
+    def _explain(self, message: str) -> bool:
+        with self._mutex:
+            if not self._ready or self._stop.is_set():
+                return False
+            self._ready = False
+        self._emit(GameEvent("text", message + "\n>"))
+        self._prompt("line")
         return True
+
+    def recover_prompt(self) -> None:
+        self._recover.set()
+
+    def _idle(self) -> None:
+        if self._recover.is_set():
+            self._recover.clear()
+            if not self._ready:
+                self._operation = None
+                self._emit(GameEvent("text", self._line + "\nGame still open. Enter an answer or a command.\n"))
+                self._line = ""
+                self._ready_for_line()
+
+    def _ready_for_line(self) -> None:
+        self._managed = self._restored = False
+        self._prompt("line")
+
+    def checkpoint(self) -> bool:
+        return self._manage("save")
 
     def restore(self) -> bool:
-        if self._mode != "line" or self._operation:
-            return False
-        self._operation = "restore"
-        if not self.submit("restore"):
-            self._operation = None
-            return False
-        return True
+        return self._manage("restore")
 
-    def _control(self, line: str) -> None:
+    def _manage(self, command: str) -> bool:
+        self._managed = True
+        self._managed = self.submit(command)
+        return self._managed
+
+    def _output(self, text: str, *, final: bool = False) -> None:
+        *complete, self._line = (self._line + text).split("\n")
+        if len(self._line.encode()) > self.profile.max_output_bytes:
+            self._overflow = True
+            self._stop.set()
+            self._line = ""
+            return
+        for line in complete:
+            if self._operation and line in {"Ok.", "Failed."}:
+                self._finish(line == "Ok.")
+            self._emit(GameEvent("text", line + "\n"))
+        # With fewer than ten columns left dfrotz ends the prompt line.
+        if not final and not self._line and complete and _COMMAND.search(complete[-1]):
+            self._ready_for_line()
+        elif final or _COMMAND.search(self._line):
+            line, self._line = self._line, ""
+            if line:
+                self._emit(GameEvent("text", line))
+            if not final:
+                self._ready_for_line()
+        elif prompt := _FILENAME.search(self._line):
+            if before := self._line[:prompt.start()]:
+                self._emit(GameEvent("text", before + "\n"))
+            self._line = ""
+            self._answer(self._offer(prompt[1]))
+        elif self._line == _OVERWRITE:
+            self._line, self._operation = "", "save"
+            self._answer("y")
+
+    def _answer(self, text: str) -> None:
+        self._commands.put_nowait(text.encode() + b"\n")
+
+    def _offer(self, default: str) -> str:
+        """Name the scratch file, holding the selected save or nothing.
+
+        Save and restore ask the same question. Only a save then asks whether to
+        overwrite, and an empty file cannot be restored. A transcript is refused
+        with a name that cannot be opened.
+        """
+        if not default.endswith(".qzl"):
+            return "."
         assert self.directory is not None
-        if line in {"HF_BBS line", "HF_BBS key"}:
-            self._prompt(line.split()[-1])
-        elif line == "HF_BBS save-file":
-            self._operation = "save"
-            pending = self.directory / "pending.qzl"
-            pending.unlink(missing_ok=True)
-            self._commands.put_nowait(b"pending.qzl\n")
-        elif line == "HF_BBS restore-file":
-            self._operation = "restore"
+        self._operation, self._save_id = "restore", None
+        scratch = self.directory / SCRATCH
+        scratch.unlink(missing_ok=True)
+        # An existing checkpoint can itself resume at another RESTORE.
+        if self._restored:
+            self._managed = False
+            scratch.write_bytes(b"")
+            return SCRATCH
+        try:
+            self._save_id, source = self.checkpoints.selected()
+            shutil.copyfile(source, scratch)
+        except (ValueError, OSError):
+            self._save_id = None
+            scratch.write_bytes(b"")
+        return SCRATCH
+
+    def _finish(self, succeeded: bool) -> None:
+        operation, self._operation = self._operation, None
+        if operation == "save":
             try:
-                self._save_id, source = self.checkpoints.selected()
-                target = self.directory / "restore.qzl"
-                target.unlink(missing_ok=True)
-                shutil.copyfile(source, target)
-                self._commands.put_nowait(b"restore.qzl\n")
-            except (ValueError, FileNotFoundError, OSError):
-                self._commands.put_nowait(b"\n")  # hook cancels empty filename
-                self._emit(GameEvent("error", "No compatible saved checkpoint is available."))
-        elif line == "HF_BBS saved":
-            try:
-                generation = self.checkpoints.publish(self.directory / "pending.qzl")
+                if not succeeded:
+                    raise ValueError("the game could not write its save")
+                generation = self.checkpoints.publish(self.directory / SCRATCH)
                 self._emit(GameEvent("saved", "Checkpoint saved.", checkpoint_id=generation))
             except (OSError, ValueError):
-                self._emit(GameEvent("error", "Checkpoint publication failed; previous save retained."))
-            self._operation = None
-        elif line == "HF_BBS restored":
+                self._refuse("Checkpoint publication failed; previous save retained.")
+        elif succeeded:
+            self._restored = True
             self._emit(GameEvent("restored", "Checkpoint restored.", checkpoint_id=self._save_id))
-            self._operation = None
-        elif line in {"HF_BBS save-failed", "HF_BBS restore-failed"}:
-            self._emit(GameEvent("error", "The game could not complete the checkpoint operation."))
-            self._operation = None
+        elif self._restored:
+            self._refuse("Enter RESTORE on a separate line.")
+        else:
+            self._refuse("The saved game could not be restored." if self._save_id
+                         else "No compatible saved checkpoint is available.")
+
+    def _refuse(self, reason: str) -> None:
+        # The board ends a game on an error it did not ask for; a player's own
+        # save or restore only needs telling.
+        self._emit(GameEvent("error", reason) if self._managed else GameEvent("text", reason + "\n"))

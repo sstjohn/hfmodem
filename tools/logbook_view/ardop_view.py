@@ -7,9 +7,11 @@ import sys
 from pathlib import Path
 import numpy as np
 from hfmodem.besra.phy.demodulator import Demodulator, SAMPLE_RATE, frame_span, _carrier_freq, _HEADER_LEN
+from hfmodem.besra.burst import wire
 from hfmodem.besra.frame import frame as F
 from hfmodem.besra.radio import RollingDecoder
 from hfmodem.core.resample import from_card
+from burst_view import CONTROL, burst_events
 from pactor_view import write_points
 import tx_timing
 from vara_packets import packet_bytes
@@ -17,6 +19,18 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 from hfmodem.station import sessionlog
 from tools.rehear import besra
+
+# "TX IDFrame 1.75s", "TX Burst.18 answer+42x1 22.36s"
+TX_LINE=re.compile(r'\bTX (\S+(?: [a-z]\S*)?) [\d.]+s')
+BURST_KEYINGS={'BurstProbe':'Burst offer','BurstEnd':'Burst link closed','BurstAbort':'Burst abort'}
+
+
+def keying_name(label):
+    """What one logged transmission carried: `Burst.18 answer+42x1` is an acknowledgement and data."""
+    if not label.startswith('Burst.'):
+        return BURST_KEYINGS.get(label,label)
+    names={wire.CONTROL_NAMES[kind]:name for kind,name in CONTROL.items()}
+    return 'Burst '+' + '.join(names.get(part.partition(' ')[2],'data') for part in label[6:].split('+'))
 
 
 def intervals(text,recording,kind,duration,log=None, selection=None):
@@ -37,7 +51,7 @@ def intervals(text,recording,kind,duration,log=None, selection=None):
         where=None
     if where is None:
         return explicit,'Logged ARDOP transmissions could not be uniquely placed on this recording.'
-    names=re.findall(r'\bTX (\S+) [\d.]+s',text)
+    names=[keying_name(n) for n in TX_LINE.findall(text)]
     out=[]
     for i,(a,b) in enumerate(log.keyed):
         start,end=a-where.offset,b-where.offset
@@ -51,7 +65,7 @@ def intervals(text,recording,kind,duration,log=None, selection=None):
     return tx_timing.merge(explicit,out),f'{len(out)}/{len(log.keyed)} ARDOP transmit intervals aligned from original TX/PTT records. {where}'
 
 
-def replay(audio,bw,calls,out,progress=print,tx=(),decode_tx=False,log=None,selection=None):
+def replay(audio,bw,calls,out,progress=print,tx=(),decode_tx=False,log=None,selection=None,submitted_audio=None):
     keyed=next((e for e in tx if 'log_t0' in e),None)
     offset=keyed['log_t0']-keyed['t0'] if keyed else 0
     if selection is None and log is not None:
@@ -59,6 +73,7 @@ def replay(audio,bw,calls,out,progress=print,tx=(),decode_tx=False,log=None,sele
     local_call = (selection or {}).get('context', {}).get('calls', {}).get('local')
     if selection is None:
         local_call = calls[0] if calls else None
+        start = None
     if selection is not None:
         from types import SimpleNamespace
         lane = selection.get('lane', 'rx')
@@ -98,13 +113,18 @@ def replay(audio,bw,calls,out,progress=print,tx=(),decode_tx=False,log=None,sele
            'status':status,'frame_type':'data' if data and not f.header_only else 'observation',
            'symbols':name,'stage':fd.mod.value,'modulation':fd.mod.value,'carrier_count':fd.carriers,
            'symbol_rate':fd.baud,'combined':f.combined,'origin':'ARDOP rolling audio receiver',
-           'detail':f'Session 0x{f.session_id:02X}; '+(f'{len(f.payload)} payload bytes. ' if f.ok else '')+
+           'detail':f'Session 0x{f.session_id:02X}; '+(f'{len(f.payload)} payload bytes. ' if f.ok and data else '')+
                     ('CRC uses retransmission memory; plotted symbols are this copy. ' if f.combined else '')+
                     'Time begins at the decoded header; preceding leader remains in the waterfall.',
            'quality':f.quality,'offset_hz':f.cfo_hz,'carrier_hz':sorted(set(carriers)) if name else [],
            'timing_precision':'header clock and frame-type body length',
            'anatomy':[{'start_s':0,'end_s':min(end-t,_HEADER_LEN/SAMPLE_RATE),'label':'Frame-type header','basis':'Decoded header clock · 4FSK, 50 Bd; leader precedes this interval.'}] +
                      ([{'start_s':_HEADER_LEN/SAMPLE_RATE,'end_s':end-t,'label':'Coded body','basis':'Nominal span from decoded frame type; includes its reference/training symbols where present.'}] if end-t>_HEADER_LEN/SAMPLE_RATE else [])}
+        if f.ok and (width:=re.match(r'Con(Req|Ack)(\d+)',f.name)):
+            e['summary']=(f'{f.caller or "a station"} calls {f.target or "another"}, up to {width[2]} Hz wide' if width[1]=='Req'
+                          else f'agrees to a connection {width[2]} Hz wide')
+        elif f.ok and f.name=='IDFrame':
+            e['summary']=f'identifies {f.caller or "the station"}'
         if f.ok and data:
             e['packet_sha256']=hashlib.sha256(bytes([f.type&254])+f.payload).hexdigest()
             e['payloads']=[packet_bytes(f.payload, 'ARDOP frame payload', session_id=f.session_id, frame_type=f.type)]
@@ -118,4 +138,11 @@ def replay(audio,bw,calls,out,progress=print,tx=(),decode_tx=False,log=None,sele
         rolling.push(audio[lo:lo+4800]);rolling.pump()
         if lo%(20*48000)==0:progress(f'  ARDOP {lo/48000:.0f}s: {len(events)} observations',flush=True)
     rolling.flush()
+    # A lone header with another session's number, and nothing after it, is noise.
+    sessions={e['detail'][:12] for e in events if e['status'].startswith(('CRC pass','decoded control'))}-{'Session 0xFF'}
+    if sessions:
+        events=[e for e in events if e['status']!='header candidate' or e['detail'][:12] in sessions]
+    if len(calls)==2:
+        submitted = list(submitted_audio(len(audio), start)) if submitted_audio else ()
+        events += burst_events(audio, calls, submitted)
     return sorted(events,key=lambda e:e['t0'])

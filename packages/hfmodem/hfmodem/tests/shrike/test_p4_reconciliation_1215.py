@@ -85,7 +85,7 @@ def test_rows34_36_unread_long_cannot_inherit_the_refused_announcement_word(chec
     assert len(delivered) == int(checked) and queue.tx_acked_bytes == 0
 
 
-def test_row23_an_empty_turn_keeps_its_offer_on_the_short_raster_until_silence_ends_it():
+def test_row23_an_empty_turn_keeps_its_offer_on_the_short_raster():
     from hfmodem.tests.shrike.test_p4_k4msu_40_1210_1728 import replay, keys
 
     probe = replay()
@@ -97,7 +97,7 @@ def test_row23_an_empty_turn_keeps_its_offer_on_the_short_raster_until_silence_e
     assert (before['kind'], before['status'], before.get('payload', '')) == (Kind.NORMAL, 0x41, '')
     assert (after['kind'], after['status'], after.get('payload', '')) == (Kind.NORMAL, 0x41, '')
     assert after['at'] - before['at'] == n(8 * 1.25)
-    assert probe.reason == 'no decode in 16 cycles'
+    assert probe.reason == 'session ceiling'
 
 
 def test_rule1_expired_word_cannot_displace_the_recorded_current_answer_slot():

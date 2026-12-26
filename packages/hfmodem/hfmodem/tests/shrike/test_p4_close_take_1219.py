@@ -173,13 +173,16 @@ def test_changed_word_takes_the_fill_then_the_close_completes(taking):
     gateway(turn, FQ_HELD, V27_AT if taking == 'V27' else X27_AT, taking,
             copy.stream_sample+n(.925), copy.stream_sample)
     close = key(turn, copy.stream_sample+n(1.25))
-    assert (close.kind, close.status, close.state) == (Kind.BODY, 0x20, State.ISS_CLOSE)
+    assert (close.kind, close.status, close.state) == (Kind.BODY, 0x22, State.ISS_CLOSE)
     assert not turn.close_held
-    # Rows 48/49: X27 takes the close body, v37 follows 1.250 s on.
-    gateway(turn, FQ_HELD, X27_AT, 'X27', close.stream_sample+n(.925), close.stream_sample)
+    # Rows 48/49: the other plain word takes the close body, v37 follows
+    # 1.250 s on.
+    words = {'V27': V27_AT, 'X27': X27_AT}
+    other = 'X27' if taking == 'V27' else 'V27'
+    gateway(turn, FQ_HELD, words[other], other, close.stream_sample+n(.925), close.stream_sample)
     final = key(turn, close.stream_sample+n(1.25))
     assert (final.kind, final.value, final.state) == (Kind.SHORT, 37, State.ISS_CLOSE)
-    gateway(turn, FQ_HELD, V27_AT, 'V27', final.stream_sample+n(.925), final.stream_sample)
+    gateway(turn, FQ_HELD, words[taking], taking, final.stream_sample+n(.925), final.stream_sample)
     assert turn.state == State.DOWN and turn.reason == 'close acknowledged'
     assert queue.tx_acked_bytes == 3
 
@@ -198,7 +201,7 @@ def test_w27_held_to_the_close_body_is_refused_not_silence():
         turn.silence(due-turn.lead)
         if turn.state != State.DOWN:
             keyed.append(key(turn, due))
-    assert [(p.kind, p.status) for p in keyed] == [(Kind.BODY, 0x20)]*len(keyed)
+    assert [(p.kind, p.status) for p in keyed] == [(Kind.BODY, 0x22)]*len(keyed)
     assert turn.reason == 'close refused' and len(keyed) == 8
 
 

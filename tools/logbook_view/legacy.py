@@ -661,7 +661,7 @@ class Converter:
 
 def build_parser():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('--root', type=Path, default=None, help='repository holding working/ and station.toml')
+    ap.add_argument('--root', type=Path, default=None, help='repository that holds station.toml and the working folder')
     ap.add_argument('--dry-run', action='store_true', help='read and count, write nothing')
     return ap
 

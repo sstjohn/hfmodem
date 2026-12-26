@@ -12,6 +12,7 @@ import errno
 import math
 import os
 from pathlib import Path
+import queue
 import select
 import stat
 import threading
@@ -46,7 +47,7 @@ class PtcSerialEndpoint:
         self.alias_error = None
         self.hangup = False
         self._fd = self._replica = None
-        self._owner = None
+        self._owner = self._asked = None
         self._used = self._attached = False
         self._pending = bytearray()
         self._last_progress = 0.0
@@ -54,6 +55,34 @@ class PtcSerialEndpoint:
     @property
     def closed(self):
         return self._fd is None
+
+    @property
+    def attached(self):
+        """Whether a program has written here, which stays true once it has gone."""
+        return self._replica is None
+
+    def vacant(self, timeout=1.):
+        """Whether no program has the serial name open, though it be silent. Any thread but
+        the owner may ask; one the owner leaves without an answer is told no."""
+        self._asked = answer = queue.SimpleQueue()
+        try:
+            return answer.get(timeout=timeout)
+        except queue.Empty:
+            return False
+
+    def _alone(self):
+        if self._replica is None:
+            return False
+        # With our own end closed, the PTY reads as hung up unless another is open.
+        os.close(self._replica)
+        self._replica = None
+        poll = select.poll()
+        poll.register(self._fd, select.POLLIN)
+        alone = any(event & select.POLLHUP for _, event in poll.poll(0))
+        self._replica = os.open(self._slave_name, os.O_RDWR | os.O_NOCTTY)
+        if alone:
+            tty.setraw(self._replica)
+        return alone
 
     @property
     def pending_bytes(self):
@@ -125,6 +154,9 @@ class PtcSerialEndpoint:
         if self.closed:
             return False
         try:
+            if self._asked is not None:
+                asked, self._asked = self._asked, None
+                asked.put(self._alone())
             # Terminal RX/link output is asynchronous. A quiet application is
             # still a reader; no extra host command or invented ARQ tick is
             # needed to publish these bytes through the bounded serial spool.
@@ -202,6 +234,10 @@ class PtcSerialEndpoint:
                         os.close(fd)
                 finally:
                     self._remove_alias()
+
+    def withdraw(self):
+        """Leave no name for a second program to open. Any thread may ask."""
+        self._remove_alias()
 
     def _remove_alias(self):
         identity, self._alias_identity = self._alias_identity, None

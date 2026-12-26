@@ -216,8 +216,7 @@ def test_a_restart_from_zero_replaces_the_offset_asked_for(tmp_path):
 
 
 def test_k4msu_0655_keeps_the_3760_bytes_a_repeated_proposal_packet_broke(tmp_path):
-    # K4MSU-80 12-18 07:04:10Z: the packet `1751 ` came up twice, the second
-    # time where the SOH was due.
+    # The packet `1751 ` comes up twice, the second time where the SOH is due.
     path = tmp_path / 'HUTT7X0LATTE.partial.lzh'
     before = b'\0\0' + (11751).to_bytes(4, 'little') + bytes(3754)
     path.write_bytes(before)
@@ -232,8 +231,8 @@ def test_k4msu_0655_keeps_the_3760_bytes_a_repeated_proposal_packet_broke(tmp_pa
 
 
 def test_ve3kpg_0615_keeps_the_499_bytes_when_the_restart_overruns(tmp_path):
-    # VE3KPG-40 12-19 06:17Z: FS !499, a head of 7e0c c8300000, then more
-    # than the 4159 bytes owed. The saved prefix is not what overran.
+    # FS !499, a head of 7e0c c8300000, then more than the 4159 bytes owed.
+    # The saved prefix is not what overran.
     path = tmp_path / 'UF8GU0GJ2Y72.partial.lzh'
     before = bytes.fromhex('7e0cc8300000') + bytes(493)
     path.write_bytes(before)
@@ -247,8 +246,7 @@ def test_ve3kpg_0615_keeps_the_499_bytes_when_the_restart_overruns(tmp_path):
 
 
 def test_ve3kpg_0405_repeated_head_leaves_nothing_saved_and_says_nothing(tmp_path):
-    # VE3KPG-80 12-20 04:23:39Z: the 31-byte body, then the long that repeated
-    # it from byte 0.
+    # The 31-byte body, then the long that repeats it from byte 0.
     head = bytes.fromhex('013852653a20573953534a20504143544f52206c6f6e672074657374207669')
     long = bytes.fromhex('013852653a20573953534a20504143544f52206c6f6e67207465737420766961'
                          '204b344d535520323032362d31322d313920303435327a00300002fae2b3d130'

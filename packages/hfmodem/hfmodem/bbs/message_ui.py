@@ -141,8 +141,11 @@ class MessageUI:
         return self._request('areas', self.store.unread_counts, self.core.session.player.id)
 
     def area(self, name, *, after=0):
-        name = name.lower()
-        if name != 'sysop' and name not in self.core.config.message_areas:
+        name, areas = name.lower(), self.core.config.message_areas
+        if name not in areas:
+            # The telegraph alphabet has no underscore, and shows a hyphen for it.
+            name = next((slug for slug in areas if slug.replace('_', '-') == name), name)
+        if name != 'sysop' and name not in areas:
             self._display('No such area. M lists areas.')
             return False
         self._switch(name)
@@ -270,7 +273,7 @@ class MessageUI:
                 view.draft.posting = False
                 self._display('Post not confirmed. .send retries the same post; .cancel discards the draft.')
             else:
-                self._display('Message operation unavailable. No success recorded.')
+                self._display('Messages are unavailable.')
             return
         value = result.value
         if result.operation == 'areas':

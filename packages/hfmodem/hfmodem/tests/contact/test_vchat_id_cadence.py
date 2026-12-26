@@ -19,7 +19,7 @@ def beacon(d):
 
 
 def in_vara(d):
-    """Our in-link identifications: the opening report sent again as text."""
+    """Every report naming this station, including the opening."""
     return [t for t in d.texts if t.partition(' ')[2].startswith('de W9SSJ')]
 
 
@@ -109,21 +109,20 @@ def test_repeating_cq_over_25_minutes_identifies_itself_and_keys_no_cw():
     assert records == [] and not d.session.owed
 
 
-def test_long_qso_identifies_in_vara_then_with_the_closing_cw():
-    """No CW is keyed inside a link: the ten-minute ID is our report as text."""
+def test_long_qso_identifies_only_with_the_closing_cw():
     d = linked()
     records = timed(d)
     opened = len(in_vara(d))
     d.hear('PTT ON', 'PTT OFF')
     began = d.host.now
-    due = v.ID_INTERVAL_S - v.ID_TEXT_LEAD_S
+    due = v.ID_INTERVAL_S - 120
     d.host.now = began + due - 1
     d.tick()
     assert not records and len(in_vara(d)) == opened
     d.host.now = began + due
     d.tick()
-    assert not records and in_vara(d)[opened:] == ['15 de W9SSJ <R+06>']
-    assert clock_restarted(d) and d.session.owed, 'text leaves the QSO to the closing ID'
+    assert not records and len(in_vara(d)) == opened
+    assert not clock_restarted(d) and d.session.owed
     on_air(d)
     assert not records
     d.hear('PTT ON', 'PTT OFF')
@@ -135,83 +134,91 @@ def test_long_qso_identifies_in_vara_then_with_the_closing_cw():
 def test_no_cw_id_is_keyed_while_a_link_is_up():
     d = linked()
     records = timed(d)
+    before = list(d.texts)
     for _ in range(4):
         d.hear('PTT ON', 'PTT OFF')
         d.host.now += 700
         for _ in range(5):
             d.tick()
     assert records == [] and d.host.client.connected
-    assert len(in_vara(d)) >= 4
+    assert d.texts == before
+    assert not any('identification is' in line for line in d.said)
+    d.hear('DISCONNECTED')
+    d.drive()
+    assert len(records) == 1
 
 
-def test_the_in_link_id_goes_once_and_the_clock_restarts():
-    d = linked()
-    opened = len(in_vara(d))
+def test_one_reminder_per_interval_and_operator_text_restarts_the_clock():
+    d = linked(session_options={'id_reminder': True})
     d.hear('PTT ON', 'PTT OFF')
-    d.host.now += 600
-    for _ in range(20):
-        d.tick()
-    assert len(in_vara(d)) == opened + 1 and clock_restarted(d)
+    before = list(d.texts)
+    for n in range(1, 4):
+        d.host.now += 600
+        for _ in range(20):
+            d.tick()
+        assert sum('type W9SSJ in your text' in line for line in d.said) == n
+        assert d.texts == before and not d.ids
+    d.do('W9SSJ here')
     on_air(d)
+    assert clock_restarted(d)
     d.hear('PTT ON', 'PTT OFF')
-    d.host.now += v.ID_INTERVAL_S - v.ID_TEXT_LEAD_S - 1
+    d.host.now += 479
     d.tick()
-    assert len(in_vara(d)) == opened + 1
+    assert sum('type W9SSJ in your text' in line for line in d.said) == 3
     d.host.now += 1
     d.tick()
-    assert len(in_vara(d)) == opened + 2
+    assert sum('type W9SSJ in your text' in line for line in d.said) == 4
 
 
-def test_the_in_link_id_is_queued_early_enough_to_be_on_the_air_inside_ten_minutes():
-    d = linked()
+def test_the_reminder_is_only_on_screen_before_ten_minutes():
+    d = linked(session_options={'id_reminder': True})
+    before = list(d.texts)
     d.hear('PTT ON', 'PTT OFF')
-    d.host.now += v.ID_INTERVAL_S - v.ID_TEXT_LEAD_S
+    d.host.now += v.ID_INTERVAL_S - 120
     d.tick()
-    assert in_vara(d)[-1] == '15 de W9SSJ <R+06>'
+    assert d.texts == before and not d.ids
+    assert 'identification is due in 120 s: type W9SSJ in your text' in d.said
 
 
 @pytest.mark.parametrize('left', [True, False])
-def test_an_id_text_still_queued_at_the_end_of_its_lead_tells_the_operator(left):
+def test_operator_text_has_no_automatic_queue_warning(left):
     d = linked()
     d.hear('PTT ON', 'PTT OFF')
     d.host.data.respond = lambda _: None
-    d.host.now += v.ID_INTERVAL_S - v.ID_TEXT_LEAD_S
-    d.tick()
+    d.host.now += v.ID_INTERVAL_S - 120
+    d.do('de W9SSJ')
     d.hear('BUFFER 15')
     if left:
         d.hear('BUFFER 0')
-    d.host.now += v.ID_TEXT_LEAD_S
+    d.host.now += 120
     d.tick()
     warned = [line for line in d.said if 'W9SSJ is still queued' in line]
-    assert len(warned) == (0 if left else 1)
-    assert not d.ids
-    if not left:
-        assert warned[0].endswith('send W9SSJ by hand')
+    assert not warned and not d.ids and clock_restarted(d)
 
 
 @pytest.mark.parametrize('interval', [540, 0])
-def test_the_in_link_id_follows_the_station_interval(interval):
+def test_no_linked_id_at_any_station_interval(interval):
     d = linked(session_options={'id_interval_s': interval})
     records = timed(d)
     opened = len(in_vara(d))
     d.hear('PTT ON', 'PTT OFF')
-    d.host.now += 540 - v.ID_TEXT_LEAD_S - 1
+    d.host.now += 540 - 120 - 1
     d.tick()
     assert len(in_vara(d)) == opened
     d.host.now += 1
     d.tick()
-    assert len(in_vara(d)) == opened + bool(interval) and not records
+    assert len(in_vara(d)) == opened and not records
     d.host.now += 3600
     d.tick()
-    assert len(in_vara(d)) == opened + bool(interval) and not records
+    assert len(in_vara(d)) == opened and not records
     d.hear('PTT ON', 'PTT OFF', 'DISCONNECTED')
     d.drive()
     assert len(records) == 1, 'the closing ID follows its own option'
 
 
 @pytest.mark.parametrize('interval', [60, 120])
-def test_a_short_interval_leads_by_half_and_its_own_text_is_not_due_at_once(interval):
-    d = linked(session_options={'id_interval_s': interval})
+def test_a_short_interval_reminds_at_half_time_once(interval):
+    d = linked(session_options={'id_interval_s': interval, 'id_reminder': True})
     d.host.data.respond = lambda _: None
     opened = len(in_vara(d))
     d.hear('PTT ON', 'PTT OFF')
@@ -220,17 +227,13 @@ def test_a_short_interval_leads_by_half_and_its_own_text_is_not_due_at_once(inte
     assert len(in_vara(d)) == opened
     d.host.now += 1
     d.tick()
-    assert len(in_vara(d)) == opened + 1
+    assert len(in_vara(d)) == opened
     d.hear('BUFFER 15', 'PTT ON', 'PTT OFF')
-    d.host.now += interval / 2 - 1
+    d.host.now += interval / 2
     d.tick()
-    assert len(in_vara(d)) == opened + 1
-    assert not [line for line in d.said if 'W9SSJ is still queued' in line]
-    d.host.now += 1
-    d.tick()
-    assert [line for line in d.said if 'W9SSJ is still queued' in line] == [
-        f'!! text naming W9SSJ is still queued after {interval / 2:.0f} s; '
-        'if it has not gone out, send W9SSJ by hand']
+    assert len(in_vara(d)) == opened and not d.ids
+    assert [line for line in d.said if 'identification is' in line] == [
+        f'identification is due in {interval / 2:.0f} s: type W9SSJ in your text']
 
 
 @pytest.mark.parametrize('interval', [540, 0])
@@ -287,7 +290,9 @@ def test_a_distinct_cw_call_is_what_identifies_in_vara():
     assert not clock_restarted(d)
     d.host.now += 600
     d.tick()
-    assert d.texts[-1] == '16 de N0CALL <R+06>'
+    assert not any('de N0CALL' in line for line in d.texts)
+    d.do('de N0CALL')
+    on_air(d)
     assert clock_restarted(d)
 
 
@@ -368,9 +373,15 @@ def test_none_mode_completed_call_frame_resets_clock_but_answered_link_data_owes
     d.do('/cq 1')
     assert not d.session.owed
     d.hear('CONNECTED W9SSJ K1ABC 500', 'SN 2', 'PTT ON', 'PTT OFF')
+    before = d.texts
     d.host.now += 600
     d.tick()
-    assert not d.ids and len(in_vara(d)) == 1 and clock_restarted(d)
+    assert d.host.client.connected and not d.ids and d.texts == before
+    assert d.session.owed and not clock_restarted(d)
+    d.hear('DISCONNECTED')
+    d.drive()
+    assert [i['after_peer'] for i in d.ids] == [True]
+    assert not d.session.owed and clock_restarted(d)
 
 
 @pytest.mark.parametrize('advanced', [False, True])
@@ -552,11 +563,13 @@ def test_quit_with_unknown_key_state_reports_by_hand():
     assert sum('send W9SSJ by hand' in s for s in d.said) == 1
 
 
-def test_the_in_link_id_text_leaves_the_end_of_the_qso_to_the_closing_id():
+def test_operator_text_at_the_interval_leaves_the_closing_id_due():
     d = linked()
     d.hear('PTT ON', 'PTT OFF')
     d.host.now += 600
     d.tick()
+    assert not clock_restarted(d)
+    d.do('W9SSJ here')
     on_air(d)
     assert clock_restarted(d)
     d.hear('DISCONNECTED')
@@ -564,7 +577,7 @@ def test_the_in_link_id_text_leaves_the_end_of_the_qso_to_the_closing_id():
     assert len(d.ids) == 1
 
 
-def test_periodic_identification_waits_for_a_running_in_link_operation():
+def test_a_running_operation_and_its_completion_send_no_id():
     d = linked()
     d.hear('PTT ON', 'PTT OFF')
     resumed, cancelled = [], []
@@ -585,13 +598,58 @@ def test_periodic_identification_waits_for_a_running_in_link_operation():
     d.session.steps = None
     assert cancelled == [True]
     d.tick()
-    assert not d.ids and len(in_vara(d)) == opened + 1
+    assert not d.ids and len(in_vara(d)) == opened
 
 
 def test_none_mode_another_callsign_in_a_frame_does_not_identify_us():
     d = Desk(**{'CQFRAME K1ABC-9 500': CQ_DONE})
     d.host.client.finish(d.host.client.cq_steps('CQFRAME K1ABC-9 500'))
     assert d.session.owed and not d.ids
+
+
+@pytest.mark.parametrize('ending', ['monitor', 'quit'])
+def test_a_shared_station_takes_the_previous_dial_back_only_when_free(ending):
+    d = Desk()
+    s = d.session
+    s.id_readback = lambda: d.flow.dial
+    s.id_free = lambda: False
+    d.hear('PTT ON', 'PTT OFF')
+    d.flow.dial += 2500
+    d.tick()
+    d.host.now += 90
+    d.tick()
+    assert s.owed and not d.ids and not d.tunes
+    s.id_free = lambda: True
+    if ending == 'quit':
+        s.quit()
+    else:
+        d.tick()
+    assert d.tunes == [14105000, 14107500]
+    assert [i['dial'] for i in d.ids] == [14105000] and not s.owed
+
+
+def test_a_failed_return_expires_without_credit_for_identification():
+    d = Desk()
+    s = d.session
+    s.id_readback = lambda: d.flow.dial
+    s.id_free = lambda: True
+    s.station_identified = lambda: pytest.fail('no identification went out')
+    d.hear('PTT ON', 'PTT OFF')
+    d.flow.dial += 2500
+
+    def tune(dial):
+        if dial == s._tx_dial:
+            raise v.Unlent('dial in use')
+        d.tunes.append(dial)
+
+    d.flow.tuner = tune
+    d.tick()
+    assert s.owed and s._id_deadline is not None
+    d.host.now += v.CLOSING_ID_S
+    d.flow.tuner = d.tunes.append
+    d.tick()
+    assert not d.ids and not s.owed and not s._closing
+    assert sum('closing ID for 14105.000 kHz' in line for line in d.said) == 1
 
 
 def test_quit_after_retuning_cannot_identify_on_the_wrong_frequency():
@@ -656,20 +714,20 @@ def test_unknown_key_state_defers_periodic_and_closing_ids(closing):
     assert [i['dial'] for i in d.ids] == [original]
 
 
-def test_the_in_link_id_queues_behind_text_the_modem_has_not_reported():
+def test_unreported_text_is_never_followed_by_an_automatic_id():
     d = linked()
     d.hear('PTT ON', 'PTT OFF')
     d.host.data.respond = lambda _: None
     d.do('still queued')
     assert not d.host.client._writes and d.host.client.data_writer is None
     assert d.session._data_status() == (
-        True, 'text queued locally; waiting for a fresh modem buffer report')
+        True, 'text queued')
     opened = len(in_vara(d))
     d.host.now += 600
     d.tick()
-    assert len(in_vara(d)) == opened + 1 and not d.ids, 'ID text queues behind text'
+    assert len(in_vara(d)) == opened and not d.ids
     d.hear('BUFFER 5', 'BUFFER 0')
-    assert len(in_vara(d)) == opened + 1
+    assert len(in_vara(d)) == opened
 
 
 def test_periodic_id_waits_for_received_qsy_owner_to_finish():
@@ -711,7 +769,47 @@ def test_periodic_id_waits_for_mail_collection_and_outbound_qsy_readiness():
     assert not d.ids and not in_vara(d)
     d.session.command('/stop')
     d.tick()
-    assert not d.ids and len(in_vara(d)) == 1 and d.host.client.connected
+    assert not d.ids and not in_vara(d) and d.host.client.connected
+
+
+def test_a_modem_joining_during_an_id_retry_listens_on_the_contact_dial():
+    d, joining = linked(), Desk()
+    slot = d.flow.dial
+    d.hear('PTT ON', 'PTT OFF')
+    d.session.contact_elsewhere = lambda: 'ARDOP'
+    d.hear('DISCONNECTED')
+    assert d.session.owed and d.session._id_held
+    joining.flow.tuner = lambda dial: pytest.fail(f'joining modem retuned to {dial}')
+    joining.session._arrive(d.flow.band, slot, d.flow.channel_plan)
+    assert joining.flow.dial == slot and joining.flow.state is v.State.MONITORING
+    d.session.contact_elsewhere = lambda: None
+    d.host.now += 60
+    d.tick()
+    assert [i['dial'] for i in d.ids] == [slot]
+    assert d.flow.dial == d.flow.calling_hz
+
+
+@pytest.mark.parametrize('closing', [False, True])
+def test_an_id_held_across_a_dial_change_waits_for_its_transmit_dial(closing):
+    d = linked() if closing else Desk()
+    slot = d.flow.dial
+    d.hear('PTT ON', 'PTT OFF')
+    d.session.contact_elsewhere = lambda: 'ARDOP'
+    d.host.now += 601
+    if closing:
+        d.hear('DISCONNECTED')
+    else:
+        d.tick()
+    assert d.session._id_held
+    d.session.contact_elsewhere = lambda: None
+    d.flow.dial += 2500
+    d.host.now += 601
+    d.tick()
+    assert not d.ids and d.session.owed
+    d.flow.dial = slot
+    d.host.now += 601
+    d.tick()
+    assert [i['dial'] for i in d.ids] == [slot] and not d.session.owed
 
 
 def test_pending_closing_id_finishes_before_a_deferred_retune():
@@ -735,7 +833,7 @@ def test_pending_closing_id_finishes_before_a_deferred_retune():
     assert d.session._closing_dial is None and not d.session.owed
 
 
-def test_closing_id_uses_owner_qsy_completion_published_during_cancellation(tools):
+def test_closing_id_waits_if_the_owner_completed_a_qsy_during_cancellation(tools):
     import chat_terminal
     d = Desk()
     d.hear('CONNECTED W9SSJ K1ABC 500', 'PTT ON', 'PTT OFF')
@@ -755,7 +853,11 @@ def test_closing_id_uses_owner_qsy_completion_published_during_cancellation(tool
     assert d.flow.dial == 14105000 and d.tunes[-1] == 14103500
     d.hear('DISCONNECTED')
     d.drive()
-    assert [i['dial'] for i in d.ids] == [14103500]
+    assert d.flow.dial == 14103500 and not d.ids and d.session.owed
+    d.flow.received_tuned(14105000)
+    d.host.now += v.ID_RETRY_S
+    d.tick()
+    assert [i['dial'] for i in d.ids] == [14105000]
     assert not d.session.owed
     assert not any('frequency unavailable' in line for line in d.said)
 
@@ -808,7 +910,7 @@ def test_periodic_id_waits_for_application_owners_even_without_a_flow(state, mon
     assert len(in_vara(d)) == opened, 'no ID text goes into an exchange in progress'
     release()
     d.tick()
-    assert not d.ids and len(in_vara(d)) == opened + 1, 'the ID follows the exchange'
+    assert not d.ids and len(in_vara(d)) == opened
 
 
 @pytest.mark.parametrize('frame', ['setup', 'cq', 'beacon', 'forced', 'broadcast'])
@@ -940,10 +1042,11 @@ def test_completed_all_acknowledgement_does_not_block_periodic_id():
 
 
 @pytest.mark.parametrize('waiting', ['menu', 'input'])
-def test_interactive_bbs_identifies_between_exchanges_without_detaching(request, waiting):
+def test_interactive_bbs_stays_attached_and_sends_no_id_between_exchanges(request, waiting):
     d = linked()
     request.addfinalizer(d.host.client.close)
     d.hear('PTT ON', 'PTT OFF')
+    opened = list(in_vara(d))
     d.session.command('/bbs enter')
     def settle_writer():
         for _ in range(100):
@@ -967,11 +1070,11 @@ def test_interactive_bbs_identifies_between_exchanges_without_detaching(request,
         d.hear('BUFFER 1', 'BUFFER 0')
     else:
         d.tick()
-    assert not d.ids and in_vara(d)
+    assert not d.ids and in_vara(d) == opened
     settle_writer()
     on_air(d)
     assert d.session.bbs.owned and d.host.client.connected
-    assert clock_restarted(d)
+    assert not clock_restarted(d)
 
 
 @pytest.mark.parametrize('result, asynchronous', [(None, False), (False, True), (None, True)])
@@ -1135,21 +1238,7 @@ def test_broadcast_wait_pauses_for_yielding_id_without_resending(ending):
     assert len(d.host.kiss.sent) == 1
 
 
-def yielding_id(d):
-    finish, turns = [False], []
-    def identify(bw, after_peer):
-        for _ in range(3):
-            turns.append(d.host.now)
-            yield .1
-        while not finish[0]:
-            yield .1
-        return d.identify(bw, after_peer)
-    d.session.keyer = identify
-    d.session._run(d.session._identify_steps())
-    return finish, turns
-
-
-def test_hosted_bbs_next_page_waits_for_yielding_identification():
+def test_hosted_bbs_next_page_never_waits_for_identification():
     d = linked()
     d.hear('PTT ON', 'PTT OFF')
     bbs, c = d.session.bbs, d.host.client
@@ -1167,39 +1256,26 @@ def test_hosted_bbs_next_page_waits_for_yielding_identification():
     c.buffer_sequence = c.sequence
     bbs.tick()
     assert done == [('bbs', 'first', 'complete')] and bbs.inflight is None
-    finish, turns = yielding_id(d)
     before = list(d.texts)
-    for _ in range(4):
-        d.tick()
-        assert d.session._identifying and d.texts == before and not polls
-    assert len(turns) == 3
-    finish[0] = True
+    d.host.now += 1800
     d.tick()
-    d.tick()
-    assert not d.session._identifying and len(d.ids) == 1
+    assert not d.session._identifying and not d.ids
     assert d.texts == before + ['11 second page'] and polls == ['bbs']
 
 
 @pytest.mark.parametrize('line, text', [('1', '1'), ('', 'BBS MORE'),
                                        ('/bbs term plain', 'BBS TERM PLAIN 80 24')])
-def test_remote_bbs_input_waits_for_yielding_identification(line, text):
+def test_remote_bbs_input_never_waits_for_identification(line, text):
     d = linked()
     d.hear('PTT ON', 'PTT OFF')
     bbs = d.session.bbs
     bbs.remote_view = True
     bbs.generation, bbs.dial = d.host.client.link_generation, d.flow.dial
-    finish, turns = yielding_id(d)
     before = list(d.texts)
+    d.host.now += 1800
     d.session.command(line)
-    assert d.texts == before
-    for _ in range(4):
-        d.tick()
-        assert d.session._identifying and d.texts == before
-    assert len(turns) == 3
-    finish[0] = True
     d.tick()
-    d.tick()
-    assert not d.session._identifying and len(d.ids) == 1
+    assert not d.session._identifying and not d.ids
     assert d.texts == before + [f'{len(text.encode())} {text}']
     d.tick()
     assert d.texts == before + [f'{len(text.encode())} {text}']
@@ -1304,7 +1380,7 @@ def test_keyer_without_unkey_evidence_stops_on_live_high(result):
     assert d.session.owed and d.session._first_unidentified_tx == first_tx
 
 
-def test_the_in_link_id_waits_for_a_signal_report_to_carry():
+def test_a_late_signal_report_does_not_trigger_an_id():
     d = Desk()
     d.hear('CONNECTED W9SSJ K1ABC 500', 'PTT ON', 'PTT OFF')
     d.host.now += 600
@@ -1313,7 +1389,7 @@ def test_the_in_link_id_waits_for_a_signal_report_to_carry():
     assert not in_vara(d) and not d.ids
     d.hear('SN -3.4')
     d.tick()
-    assert in_vara(d) == ['15 de W9SSJ <R-03>']
+    assert not in_vara(d) and not d.ids
 
 
 def test_text_written_through_the_writer_identifies_once_the_host_has_it(request):
@@ -1330,32 +1406,32 @@ def test_text_written_through_the_writer_identifies_once_the_host_has_it(request
     assert clock_restarted(d)
 
 
-def test_a_stale_empty_report_does_not_end_the_watch_on_queued_id_text():
+def test_a_stale_empty_report_does_not_trigger_a_queue_warning():
     d = linked()
     d.hear('PTT ON', 'PTT OFF')
     d.host.data.respond = lambda _: None
-    d.host.now += v.ID_INTERVAL_S - v.ID_TEXT_LEAD_S
-    d.tick()
+    d.host.now += v.ID_INTERVAL_S - 120
+    d.do('de W9SSJ')
     d.tick()
     d.hear('BUFFER 15')
-    d.host.now += v.ID_TEXT_LEAD_S
+    d.host.now += 120
     d.tick()
-    assert sum('W9SSJ is still queued' in line for line in d.said) == 1
+    assert not any('W9SSJ is still queued' in line for line in d.said) and not d.ids
 
 
-def test_chat_text_naming_the_station_keeps_the_original_deadline_watched():
+def test_chat_text_naming_the_station_restarts_the_clock_silently():
     d = linked()
     d.hear('PTT ON', 'PTT OFF')
     d.host.data.respond = lambda _: None
     d.host.now += 470
     d.do('W9SSJ here, still on')
     d.hear('BUFFER 20', 'PTT ON', 'PTT OFF')
-    d.host.now += v.ID_TEXT_LEAD_S
+    d.host.now += 120
     d.tick()
-    assert sum('W9SSJ is still queued' in line for line in d.said) == 1
+    assert not any('W9SSJ is still queued' in line for line in d.said) and not d.ids
 
 
-def test_a_zero_read_before_the_writer_completes_does_not_end_the_watch(request):
+def test_a_zero_read_before_the_writer_completes_does_not_trigger_a_warning(request):
     d = linked()
     request.addfinalizer(d.host.client.close)
     d.host.client.enable_writer()
@@ -1364,8 +1440,8 @@ def test_a_zero_read_before_the_writer_completes_does_not_end_the_watch(request)
     writer, held = d.host.client.data_writer, []
     poll = writer.poll
     writer.poll = lambda: []
-    d.host.now += v.ID_INTERVAL_S - v.ID_TEXT_LEAD_S
-    d.tick()
+    d.host.now += v.ID_INTERVAL_S - 120
+    d.session.command('de W9SSJ')
     for _ in range(100):
         held.extend(poll())
         if held:
@@ -1377,9 +1453,9 @@ def test_a_zero_read_before_the_writer_completes_does_not_end_the_watch(request)
     d.tick()
     assert clock_restarted(d)
     d.hear('BUFFER 15')
-    d.host.now += v.ID_TEXT_LEAD_S
+    d.host.now += 120
     d.tick()
-    assert sum('W9SSJ is still queued' in line for line in d.said) == 1
+    assert not any('W9SSJ is still queued' in line for line in d.said) and not d.ids
 
 
 def test_discarding_queued_id_text_takes_its_clock_restart_back():
@@ -1415,7 +1491,7 @@ def test_text_still_in_the_writer_when_the_queue_is_discarded_earns_nothing(requ
     assert d.session._periodic_from() == first
 
 
-def test_a_text_after_an_emptied_queue_gets_a_watch_of_its_own(request):
+def test_a_text_after_an_emptied_queue_needs_no_warning(request):
     d = linked()
     request.addfinalizer(d.host.client.close)
     d.hear('PTT ON', 'PTT OFF')
@@ -1436,6 +1512,16 @@ def test_a_text_after_an_emptied_queue_gets_a_watch_of_its_own(request):
     writer.poll = lambda: (calls.append(1) or ([held.pop()] if len(calls) == 2 and held else []))
     d.hear('BUFFER 0')
     d.hear('BUFFER 12')
-    d.host.now += v.ID_TEXT_LEAD_S
+    d.host.now += 120
     d.tick()
-    assert sum('W9SSJ is still queued' in line for line in d.said) == 1
+    assert not any('W9SSJ is still queued' in line for line in d.said) and not d.ids
+
+
+def test_beacon_schedule_names_the_monitored_dial():
+    d = Desk(**{'CQFRAME W9SSJ-9 500': CQ_DONE})
+    d.session._arrive(20, 14_103_500, d.flow.channel_plan)
+    d.do('/beacon')
+    assert any('beacon every' in line and '14103.500 kHz' in line for line in d.said)
+    for _ in range(70):
+        d.tick()
+    assert [event['dial_hz'] for event in d.kinds('beacon')] == [14_103_500]

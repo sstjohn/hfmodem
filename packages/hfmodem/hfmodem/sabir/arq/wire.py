@@ -37,6 +37,7 @@ IMPLEMENTED_TLV = {PAD, GEARSET, IMPL}
 
 # connectionless beacon/presence/CQ/sounding frame-class (§7.1, types 48-63)
 BEACON_PRESENCE = 48
+PROBE = 49
 BEACON_LO, BEACON_HI = 48, 63
 ALL_CALL = 0                                # addressee: presence/CQ to anyone
 DATAGRAM = 11
@@ -160,6 +161,8 @@ class Control:
             return None
         if crc16(buf[:-2]) != int.from_bytes(buf[-2:], "big"):
             return None
+        if t == PROBE:
+            return Probe.unpack(buf)
         if BEACON_LO <= t <= BEACON_HI:                 # connectionless: no
             return Beacon.unpack(buf)                    # session field at [1]
         if t == DATAGRAM:
@@ -410,6 +413,78 @@ class Beacon:
         word = int.from_bytes(buf[2:6], "big")
         return cls(addressee=buf[1], capability_word=word, station=buf[6:18],
                    profile=buf[18])
+
+
+PROBE_VERSION = 1
+CALL, ANSWER, MOVE = 1, 2, 3                # Probe.kind
+_CALL_SET = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-/"
+CALL_CHARS = 9
+_UNMEASURED = -128
+
+
+def pack_call(call: str) -> bytes:
+    """One to nine callsign characters in six bytes, base 40."""
+    if not 1 <= len(call) <= CALL_CHARS or " " in call or any(c not in _CALL_SET for c in call):
+        raise ValueError(f"not a callsign of at most {CALL_CHARS} characters: {call!r}")
+    value = 0
+    for c in call.ljust(CALL_CHARS):
+        value = value * 40 + _CALL_SET.index(c)
+    return value.to_bytes(6, "big")
+
+
+def unpack_call(raw: bytes) -> str:
+    value, digits = int.from_bytes(raw, "big"), []
+    for _ in range(CALL_CHARS):
+        value, digit = divmod(value, 40)
+        digits.append(digit)
+    if value or max(digits) >= len(_CALL_SET):
+        raise ValueError("not a packed callsign")
+    call = "".join(_CALL_SET[d] for d in reversed(digits)).rstrip()
+    if " " in call:
+        raise ValueError("not a packed callsign")
+    return call
+
+
+@dataclass(frozen=True)
+class Probe:
+    """One channel probe (SPEC.md §8.4): who, to whom, the modems the sender
+    takes, and how it last heard the station it addresses."""
+
+    kind: int
+    source: str
+    destination: str
+    modems: int = 0
+    snr_db: int | None = None               # of the destination's probe, in 3 kHz
+    fading: int = 0                         # of it: 0 unmeasured, 1 steady, 2 slow, 3 fast
+    dial_hz: int = 0                        # MOVE alone: where the sender will call
+    width_hz: int = 0                       # not in MOVE: the widest it may transmit here, 0 unsaid
+    type: int = PROBE
+
+    def pack(self) -> bytes:
+        if (self.kind not in (CALL, ANSWER, MOVE) or not 0 <= self.modems <= 0xFFFF or not 0 <= self.fading <= 3
+                or not 0 <= self.width_hz <= 25500 or self.kind == MOVE and self.width_hz
+                or not (0 < self.dial_hz < 1 << 32 if self.kind == MOVE else self.dial_hz == 0)):
+            raise ValueError("probe field out of range")
+        snr = _UNMEASURED if self.snr_db is None else max(-127, min(127, round(self.snr_db)))
+        body = (bytes([PROBE, PROBE_VERSION << 4 | self.kind]) + pack_call(self.source)
+                + pack_call(self.destination) + self.modems.to_bytes(2, "big")
+                + (self.dial_hz.to_bytes(4, "big") if self.kind == MOVE else bytes([snr & 0xFF, self.fading, self.width_hz // 100, 0])))
+        return body + crc16(body).to_bytes(2, "big")
+
+    @classmethod
+    def unpack(cls, buf: bytes) -> "Probe | None":
+        if (len(buf) != CONNECTIONLESS_BYTES or buf[0] != PROBE or buf[1] >> 4 != PROBE_VERSION
+                or crc16(buf[:-2]) != int.from_bytes(buf[-2:], "big")):
+            return None
+        kind, snr = buf[1] & 15, int.from_bytes(buf[16:17], "big", signed=True)
+        told = (dict(dial_hz=int.from_bytes(buf[16:20], "big")) if kind == MOVE else
+                dict(snr_db=None if snr == _UNMEASURED else snr, fading=buf[17],
+                     width_hz=buf[18] * 100))
+        try:
+            probe = cls(kind, unpack_call(buf[2:8]), unpack_call(buf[8:14]), int.from_bytes(buf[14:16], "big"), **told)
+            return probe if probe.pack() == buf else None
+        except ValueError:
+            return None
 
 
 def decode_capabilities(word: int) -> dict:

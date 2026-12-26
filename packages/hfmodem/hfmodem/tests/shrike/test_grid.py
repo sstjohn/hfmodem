@@ -223,6 +223,9 @@ def _session(*, cycles: int, hold: int, charge: int, peer: bool,
              seconds: float = 200.0, d: float = _Bench.D_S,
              before_render: bool = True, answer=None,
              keep_upgrade: bool = False, prekey_n: int = 0,
+             flush_n: int = FLUSH_N, scan_n: int = SCAN_N,
+             cs_n: int = CS_N, upgrade_n: int = UPGRADE_N,
+             refill_below: int | None = None,
              extra_argv: tuple[str, ...] = ()) -> dict:
     """One whole `onair` session over the bench, with --transmit armed.
 
@@ -316,9 +319,9 @@ def _session(*, cycles: int, hold: int, charge: int, peer: bool,
         b = _Bench(seconds=seconds, peer=put, d=d)
         b.charge, b.always_placeable = charge, as_flown
         if decode:
-            b.flush_n, b.upgrade_n = FLUSH_N, UPGRADE_N
-            b.scan_n, b.cs_n = ((0, SCAN_N + CS_N) if scan_late
-                                else (SCAN_N, CS_N))
+            b.flush_n, b.upgrade_n = flush_n, upgrade_n
+            b.scan_n, b.cs_n = ((0, scan_n + cs_n) if scan_late
+                                else (scan_n, cs_n))
         if scale:
             b.feed_rate, b.scan_rate = FEED_RATE, SCAN_RATE
             b.upgrade_rate, b.drain_rate = UPGRADE_RATE, DRAIN_RATE
@@ -349,11 +352,11 @@ def _session(*, cycles: int, hold: int, charge: int, peer: bool,
         _spend(bench_box[0].flush_n if bench_box else 0)
         return _flush(self)
 
-    def _charged_scan(self, audio):
+    def _charged_scan(self, audio, **kwargs):
         b = bench_box[0] if bench_box else None
         _spend(b.scan_n if b else 0, b.scan_rate if b else 0.0, audio.size,
                bulk=True)
-        return _scan(self, audio)
+        return _scan(self, audio, **kwargs)
 
     def _charged_cs(self, seg, seg_start, at, **kwargs):
         # Anchored: it reads one codeword at one instant, whatever the window
@@ -408,9 +411,11 @@ def _session(*, cycles: int, hold: int, charge: int, peer: bool,
         def tick(self, **kwargs) -> None:
             # Per cycle rather than once, because `on_host_data` is a no-op until
             # the link is CONNECTED and the link comes up mid-window. Three
-            # packets' worth against the one a cycle carries, so the buffer never
-            # runs dry and the QRT path is never reached.
-            self.arq.on_host_data(b"the quick brown fox ")
+            # packets' worth against the one a cycle carries. A close
+            # scene bounds the queue so the last packet can drain.
+            if refill_below is None or (len(self.arq._outbuf) < refill_below
+                                        and not self.arq._qrt_pending):
+                self.arq.on_host_data(b"the quick brown fox ")
             super().tick(**kwargs)
 
     saved = (onair.RadioTx, onair._MasterGrid, onair._LiveInput,
@@ -422,11 +427,14 @@ def _session(*, cycles: int, hold: int, charge: int, peer: bool,
              onair._hold_close_due)
     if peer and quiet_after is None and takeover is None:
         # This peer ACKs an endlessly replenished payload stream. Successful
-        # ACK processing now renews the real idle timeout, so use the real
-        # budget's configurable ceiling to bound this geometry-only scene.
-        # Idle renewal and the normal 480-slot ceiling have their own tests.
-        budget = onair._HoldBudget
-        onair._HoldBudget = lambda cycles, **kwargs: budget(cycles, ceiling=hold, **kwargs)
+        # ACK processing renews the real idle timeout and the ceiling alike, so
+        # this geometry-only scene ends on a total. The renewal and the normal
+        # 480-slot ceiling have their own tests.
+        class Total(onair._HoldBudget):
+            def unpaid(self, h):
+                return max(self.slots, h)
+
+        onair._HoldBudget = lambda cycles, **kwargs: Total(cycles, ceiling=hold, **kwargs)
     if (peer or answer is not None) and quiet_after is None and takeover is None:
         due = onair._hold_close_due
 
@@ -1254,14 +1262,25 @@ def the_decode_does_not_choose_the_window() -> None:
     got = _session(**scene)
     keyed = [s for s, _w, _i in _landed(got)]
     inc = [b - a for a, b in zip(keyed, keyed[1:])]
+    named = [(label, aim) for label, aim in zip(got["labels"], got["aimed"])
+             if aim is not None]
+    calls = [slot for slot, (label, _aim) in zip(keyed, named)
+             if not label.startswith("ID ")]
+    call_gaps = [b - a for a, b in zip(calls, calls[1:])]
+    call_bound = 4
     # A BOUND, not the protocol's own cadence. At the measured rates a cycle's
     # own listening window costs more than it lasts, so this machine cannot hold
     # the one-slot raster on this material and no rule here can make it -- what
     # it must do is degrade to a fixed multiple and stay there. Four slots is 5 s
     # to the packet, which is a slow link; forty is the session that flew.
     check("with the decode charged by the audio it reads, the cadence stays "
-          "bounded", bool(inc) and max(inc) <= 4,
-          f"worst {max(inc, default=0)} slots between carriers, increments {inc}")
+          "bounded", bool(call_gaps) and max(call_gaps) <= call_bound,
+          f"slots between calls {call_gaps}")
+    # After a lost link the station listens one receive cycle before identifying.
+    check("...and the closing ID follows the last call within one extra slot",
+          bool(calls) and named[-1][0].startswith("ID ")
+          and 0 < keyed[-1] - calls[-1] <= call_bound + 1,
+          f"call slots {calls}, carrier slots {keyed}")
     # ...measured on the spans actually handed to a reader, which is the other
     # half of the same fact. A window runs from the read position to the next
     # boundary a carrier can be placed on, so a reader standing behind its own
@@ -1290,8 +1309,6 @@ def the_decode_does_not_choose_the_window() -> None:
     # in front of it. What the gate can say is that nothing of the SIZE the air
     # reported gets inside the settle.
     shortfalls = _lead_shortfall(got)
-    named = [(label, aim) for label, aim in zip(got["labels"], got["aimed"])
-             if aim is not None]
     protocol = [n for n, (label, _aim) in zip(shortfalls, named)
                 if not label.startswith("ID ")]
     check("...and every protocol burst still got the settle its rig is set for",

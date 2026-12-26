@@ -208,15 +208,9 @@ def test_the_greeting_is_answered_once_and_the_rest_of_the_session_is_silent():
     # ONE BURST PER GAP THE PEER OPENED, and not one anywhere else — including
     # none into the stranger's two connect-requests  [see _occupancy].
     _occupancy(io)
-    # THE REST OF THE SESSION IS NOT SILENCE, which is what this used to assert.
-    # The gateway keys `session-responder-idle` fourteen times, 3.4-3.9 s apart,
-    # after our answer to a FULL over — the over that says another follows it —
-    # and never sends the one behind it. That is the stall the 2026-09-08 KE8LVA
-    # mailbox ended in, on a recording three weeks older, and every keying past
-    # the first here is a rung of the ladder that answers it, each into a
-    # turnaround this build named  [see `VaraStationHandshake._reack`].
-    assert any("over #1 unacknowledged after" in m for m in io.msgs), (
-        "the ladder never finished on a peer that answered none of it", io.msgs)
+    # Fourteen recorded idle bursts fit inside the eighteen-answer budget.
+    assert hs.state == VA.VaraState.CONNECTED
+    assert not any("unacknowledged after" in m for m in io.msgs), io.msgs
     assert hs.turn == VA._TURN_PEER, "took a turn nobody offered"
     # Answered while the gateway is still listening for it, and on the very block
     # that completed the over: the over route's scan step is finer than a device

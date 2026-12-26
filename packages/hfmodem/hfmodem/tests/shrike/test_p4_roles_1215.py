@@ -69,7 +69,7 @@ def read(name, at, expect=Expect.WORD, *, acked=None):
     return rx, records
 
 
-def seeded(name, at, heard=None, *, data=None, counter=False):
+def seeded(name, at, heard=None, *, data=None):
     first = emission(name, at)
     m, queue = machine(data='long', breakin='stock', answer_offset=.925,
                        long_answer_offset=3.425, prekey_lead=.079)
@@ -80,8 +80,6 @@ def seeded(name, at, heard=None, *, data=None, counter=False):
     m._opening = False
     m._heard = heard
     m._data(first['audio_start'], State.ISS_DATA_ACK, Kind.BODY)
-    if counter:
-        m._next = replace(m._next, purpose='peer-counter')
     packet = m.keyed()
     assert packet.payload == prefix
     return m, queue, packet
@@ -256,24 +254,25 @@ def test_ws8eoc_1543_new_bytes_counter_waits_for_the_requesters_answer():
 
 
 
-@pytest.mark.parametrize('at,read_kind', [
-    (72.814271, 'packet'), (72.814271, 'onset'), (72.814271, 'head'), (74.064438, 'packet'),
-])
-def test_ve3kpg_1532_requesters_packet_after_our_counter_requeues_without_credit(at, read_kind):
+def ve3kpg_1532_counter():
     m, queue = machine(data='long', breakin='stock', answer_offset=.925)
     m._opening = False
     queue.on_host_data(LOGIN0)
     _, request = read('1532', 70.965896, Expect.PACKET)
     head = next(r.observation for r in request if r.observation.word == 'Y27')
-    # Class B / row 22: seed VE3KPG's captured 71.890896 BODY
-    # counter for this source-recovery control. The renewed-request helper
-    # now grants V27 under rows 25/44 instead of choosing a counter here.
     m._begin_data_turn(head.stream_sample+n(.925))
     m._train_initial_data = False
-    m._next = replace(m._next, purpose='peer-counter', current_slot=head.stream_sample)
+    m._next = replace(m._next, current_slot=head.stream_sample)
     counter = m.keyed()
     assert counter.stream_sample/FS == pytest.approx(71.890896, abs=.002)
     assert counter.payload == LOGIN0
+    return m, queue, counter
+
+
+@pytest.mark.parametrize('read_kind', ['packet', 'onset', 'head'])
+def test_ve3kpg_1532_only_complete_in_slot_packet_credits_login(read_kind):
+    m, queue, counter = ve3kpg_1532_counter()
+    at = 72.814271
     _, rows = read('1532', at, Expect.PACKET)
     incoming = next(r for r in rows if r.observation.kind == Kind.BODY and r.observation.frame)
     if read_kind == 'onset':
@@ -283,8 +282,14 @@ def test_ve3kpg_1532_requesters_packet_after_our_counter_requeues_without_credit
                         and not r.observation.provisional)
     m.observe(replace(incoming, responds_to=counter.stream_sample), now=n(at+.83))
     assert m.state == State.IRS_ANSWER
-    assert not m.outbox.inflight and bytes(queue._outbuf) == LOGIN0
-    assert queue.tx_acked_bytes == 0
+    confirmed = read_kind == 'packet'
+    if confirmed:
+        assert incoming.observation.frame.status.byte == 0
+    credit = len(LOGIN0) if confirmed else 0
+    held = LOGIN0 if read_kind == 'head' else b''
+    queued = b'' if confirmed or held else LOGIN0
+    assert not m.outbox.inflight and m.outbox.held == held
+    assert bytes(queue._outbuf) == queued and queue.tx_acked_bytes == credit
     for k in range(1, 8):
         due = incoming.observation.stream_sample+n(.925)+k*n(1.25)
         m.silence(due-m.lead, answer_due=due)
@@ -292,23 +297,50 @@ def test_ve3kpg_1532_requesters_packet_after_our_counter_requeues_without_credit
         assert p is None or p.kind == Kind.WORD
         if p is not None:
             m.keyed()
-    assert queue.tx_acked_bytes == 0
+        assert queue.tx_acked_bytes == credit and m.outbox.held == held
+        assert bytes(queue._outbuf) == queued and not m.outbox.inflight
 
 
-def test_ws8eoc_1543_unassociated_word_cannot_resolve_the_counter():
-    m, queue, counter = seeded('1543', 42.535, 'V27', counter=True)
+def test_ve3kpg_1532_packet_behind_v13_does_not_credit_the_preceding_body():
+    m, queue, counter = ve3kpg_1532_counter()
+    due = counter.stream_sample+n(1.25)
+    m.silence(due-m.lead, answer_due=due)
+    short = m.decide(due-m.lead)
+    assert (short.kind, short.value, short.header, short.stream_sample) == (
+        Kind.SHORT, 13, 'A', n(73.140875))
+    short = m.keyed()
+    _, rows = read('1532', 74.064438, Expect.PACKET)
+    incoming = next(r for r in rows if r.observation.kind == Kind.BODY and r.observation.frame)
+    assert incoming.observation.frame.status.byte == 0
+    m.observe(replace(incoming, responds_to=short.stream_sample), now=n(74.064438+.83))
+    assert m.state == State.IRS_ANSWER
+    assert queue.tx_acked_bytes == 0 and bytes(queue._outbuf) == LOGIN0
+    assert not m.outbox.inflight and not m.outbox.held
+    for k in range(7):
+        due = incoming.observation.stream_sample+n(.925)+k*n(1.25)
+        m.silence(due-m.lead, answer_due=due)
+        p = m.decide(due-m.lead)
+        assert (p.kind, p.word, p.stream_sample) == (Kind.WORD, 'V27', due)
+        m.keyed()
+        assert queue.tx_acked_bytes == 0 and bytes(queue._outbuf) == LOGIN0
+        assert not m.outbox.inflight and not m.outbox.held
+
+
+def test_ws8eoc_1543_unassociated_x27_leaves_login_owed_behind_v13():
+    m, queue, counter = seeded('1543', 42.535, 'V27')
     _, rows = read('1543', 43.459896)
     word = next(r for r in rows if r.observation.word == 'X27' and not r.observation.provisional)
     m.observe(replace(word, responds_to=None), now=n(43.71))
     due = counter.stream_sample+n(1.25)
     m.silence(due-m.lead, answer_due=due)
-    # Rows 34/46, K4MSU-30m 12-15 20:28Z: the old latch left 35 V27s
-    # unanswered; an unassociated word gives no credit but cannot stop retries.
-    # Class B / audit 3, row 7: counted BODY copies retain their physical
-    # retry root; that local metadata grants no credit to this unbound word.
-    assert m.decide(due-m.lead) == replace(counter, stream_sample=due, repeat=True,
-                                          retry_of=counter.stream_sample)
-    assert m._counter_answer is None and queue.tx_acked_bytes == 0
+    # An unbound X27 leaves the first BODY unread. Its bytes go in the
+    # packet announced by v13/A (o0802 1716.160, k0003 1524.911).
+    p = m.decide(due-m.lead)
+    assert (p.kind, p.value, p.header, p.stream_sample) == (Kind.SHORT, 13, 'A', due)
+    m.keyed()
+    assert m.state == State.ISS_LADDER and queue.tx_acked_bytes == 0
+    assert counter.payload == LOGIN0 and bytes(queue._outbuf) == LOGIN0 + b'PR:'
+    assert not m.outbox.inflight and not m.outbox.held
 
 
 @pytest.mark.parametrize('at,answer,heard,next_kind,credit', [
@@ -317,7 +349,7 @@ def test_ws8eoc_1543_unassociated_word_cannot_resolve_the_counter():
     (42.535, 43.459896, 'X27', Kind.BODY, 0),
 ])
 def test_ws8eoc_1543_word_answers_counter_under_the_body_rules(at, answer, heard, next_kind, credit):
-    m, queue, counter = seeded('1543', at, heard, counter=True)
+    m, queue, counter = seeded('1543', at, heard)
     _, rows = read('1543', answer)
     word = next(r for r in rows if r.observation.kind == Kind.WORD and not r.observation.provisional)
     m.observe(replace(word, responds_to=counter.stream_sample), now=n(answer+.245))

@@ -1,17 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """D2(b)/D3: recorded IRS chirps, host extension and explicit decode charges."""
-from hfmodem.tests.evidence import optional_path as evidence_path
 from pathlib import Path
 import runpy
 
 import pytest
 
 from hfmodem.shrike import p4chirprx, session
-from hfmodem.tests.evidence import CAPTURES
+from hfmodem.tests.evidence import CAPTURES, own_code
+from hfmodem.tests.shrike import corpora
 
 ROOT = Path(__file__).resolve().parents[5]
-REPLAY = evidence_path('data/evidence/ee6bb7ead7d6a3ba39c2816f33315ded6262d18b3b0f42ba2c16751ed141180e/replay.py')
+REPLAY = own_code('data/evidence/ee6bb7ead7d6a3ba39c2816f33315ded6262d18b3b0f42ba2c16751ed141180e/replay.py')
 
 
 def require_local(path):
@@ -22,7 +22,7 @@ def require_local(path):
 
 def replay(tmp_path, arm, start, end, cost=35):
     require_local(REPLAY)
-    require_local(evidence_path('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py'))
+    require_local(own_code('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py'))
     for name in ('stream.flac', 'p4-probe.json'):
         require_local(CAPTURES / f'onair-0930-{arm}' / name)
     return runpy.run_path(str(REPLAY))['replay'](
@@ -136,12 +136,11 @@ def test_recorded_chirp_read_paths_share_decode_and_registration(monkeypatch, fa
     from hfmodem.shrike.p4observation import Kind
     from hfmodem.shrike.p4receiver import Clock, Expect, P4Receiver
 
-    with np.load(Path(__file__).parent / 'fixtures/sigidwiki/p4-chirps/audio.npz') as fixture:
-        fs = int(fixture['fs'])
-        audio = np.r_[np.zeros(fs//3), fixture['audio'][0], np.zeros(fs//3)]
+    fs, rows, _ = corpora.chirps()
+    audio = np.r_[np.zeros(fs//3), rows[0], np.zeros(fs//3)]
     rx = P4Receiver(fs, admitted=True, chirp=True)
     rx.expected = True
-    rx.clock = Clock(Expect.PACKET, fs//3, .33, 3.75, -242.4)
+    rx.clock = Clock(Expect.PACKET, fs//3, .33, 3.75, corpora.CHIRPS_CFO)
     calls = []
     decode = p4chirprx.decode_packet
 

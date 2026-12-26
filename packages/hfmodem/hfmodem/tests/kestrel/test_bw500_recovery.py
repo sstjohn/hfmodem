@@ -182,7 +182,7 @@ def test_the_responder_idle_draws_session_over_nak_at_the_peer_lead():
     assert -0.03 <= lead - VA._ANSWER_HELD_S <= 0.03 + POLL / MK.FS, lead
     assert hs._owed_recovery and hs._owed_block
     assert hs._answer_owed == VA._OWED_OVER
-    assert hs._reacks == 1
+    assert hs._peer_replies == 1 and hs._reacks == 0
     assert io.host == []
 
 
@@ -190,7 +190,7 @@ def test_the_bracket_route_answers_the_idle_with_the_same_frame():
     hs, io = _owed_greeting()
     hs.on_rx_audio(np.concatenate([_idle(), np.zeros(int(0.2 * MK.FS))]))
     assert len(io.sent) == 1 and _is(io.sent[0], NAK, "K5FIT")
-    assert hs._owed_recovery and hs._reacks == 1
+    assert hs._owed_recovery and hs._peer_replies == 1 and hs._reacks == 0
 
 
 def test_the_idle_of_another_link_draws_nothing():
@@ -202,14 +202,14 @@ def test_the_idle_of_another_link_draws_nothing():
 def test_the_ladder_bounds_the_frames_and_then_the_link_closes():
     hs, io = _owed_greeting()
     cue = np.concatenate([np.zeros(int(1.5 * MK.FS)), _idle(), np.zeros(MK.FS)])
-    for n in range(1, VA._REACK_MAX + 1):
+    for n in range(1, VA._QUERY_MAX + 1):
         _stream(hs, io, cue)
         assert len(io.sent) == n and _is(io.sent[-1], NAK, "K5FIT")
     _stream(hs, io, cue)
     assert hs.state is VA.VaraState.DISCONNECTED
-    assert len(io.sent) == VA._REACK_MAX
+    assert len(io.sent) == VA._QUERY_MAX
     assert hs._receive_reports[-1].code == 'budget'
-    assert sum("tx NAK" in m for m in io.msgs) == VA._REACK_MAX
+    assert sum("tx NAK" in m for m in io.msgs) == VA._QUERY_MAX
 
 
 def test_unreadable_bursts_alone_key_nothing_and_close_nothing():
@@ -223,14 +223,14 @@ def test_unreadable_bursts_alone_key_nothing_and_close_nothing():
 def test_resends_that_will_not_decode_keep_the_ladders_count():
     hs, io = _owed_greeting()
     cue = np.concatenate([_idle(), np.zeros(int(0.2 * MK.FS))])
-    for n in range(1, VA._REACK_MAX + 1):
+    for n in range(1, VA._QUERY_MAX + 1):
         hs.on_rx_audio(cue)
-        assert hs._reacks == n and len(io.sent) == n
+        assert hs._peer_replies == n and len(io.sent) == n
         assert hs._answer_data_over(_unreadable())
-        assert hs._reacks == n and hs._undecoded == 0
+        assert hs._peer_replies == n and hs._undecoded == 0
     hs.on_rx_audio(cue)
     assert hs.state is VA.VaraState.DISCONNECTED
-    assert [_is(s, NAK, "K5FIT") for s in io.sent] == [True] * VA._REACK_MAX
+    assert [_is(s, NAK, "K5FIT") for s in io.sent] == [True] * VA._QUERY_MAX
     assert hs._receive_reports[-1].code == 'budget'
 
 
@@ -275,9 +275,9 @@ def test_no_rung_goes_out_behind_an_over_that_will_not_decode():
     assert any("the acknowledgement ladder stops here" in m for m in io.msgs)
 
     cue = np.concatenate([_idle("KC9GHZ"), np.zeros(int(0.2 * MK.FS))])
-    for n in range(1, VA._REACK_MAX + 1):
+    for n in range(1, VA._QUERY_MAX + 1):
         hs.on_rx_audio(cue)
-        assert len(io.sent) == n + 1 and hs._reacks == n
+        assert len(io.sent) == n + 1 and hs._peer_replies == n
     # Behind an over already read a caller keys the 16-symbol 61/541
     # (pairs); 60/1117 there drew only idles from a station.
     for burst in io.sent[1:]:
@@ -304,7 +304,7 @@ def test_a_rung_still_goes_out_when_nothing_unread_follows():
     assert hs._rx_window.A.kind == 'continue' and not hs._owed_block
     _stream(hs, io, np.concatenate([np.zeros(int(6.0 * MK.FS)), _idle("KC9GHZ"),
                                     np.zeros(int(0.5 * MK.FS))]))
-    assert len(io.sent) == 3 and hs._reacks == 1 and hs._owed_block, io.msgs[-3:]
+    assert len(io.sent) == 3 and hs._peer_replies == 2 and hs._reacks == 0 and hs._owed_block, io.msgs[-3:]
     assert hs._rx_window.A.kind == 'nak' and hs._rx_window.A.sent
     assert hs._rx_window.T is not None
     assert _is(io.sent[-1], VF.for_bw(VF.SESSION_OVER_NAK_SHORT, "500"), "KC9GHZ")

@@ -28,35 +28,6 @@ GATEWAY_GREETING = b'[WL2K-5.0-B2FWIHJM$]\r;PQ: 23753528\rCMS via N1CALL >\r'
 BINARY = bytes(range(256)) * 2
 
 
-class PairChannel(Channel):
-    """The pair channel, by default with one more rule: a station hears nothing
-    it was sent while it was itself keyed. Without the rule every burst is
-    delivered in turn, so a peer's repeat keyed under our over reaches us after
-    it."""
-
-    def __init__(self, half_duplex=True):
-        super().__init__(None, 65536)
-        self.half_duplex = half_duplex
-        self.keyed = ([], [])
-        self.trace = deque()
-
-    def step(self):
-        if self.half_duplex and self.air:
-            sender, start, samples = self.air[0]
-            end = start + len(samples) / 48000
-            if any(on < end and start < off for on, off in self.keyed[1 - sender]):
-                self.air.popleft()
-                return
-        super().step()
-
-
-class KeyedTransport(Transport):
-    def tx(self, samples):
-        start = self.channel.clock()
-        self.channel.keyed[self.index].append((start, start + len(samples) / 48000))
-        super().tx(samples)
-
-
 class Host:
     """A VARA host application on one end of the channel: it reads the command
     and data sockets at every step and answers through ``on_line``."""
@@ -64,7 +35,7 @@ class Host:
     def __init__(self, channel, call, bw, on_line=lambda host, line: None):
         self.call, self.channel, self.index = call, channel, len(channel.peers)
         channel.active = self.index
-        self.runtime = AudioHostRuntime(KeyedTransport(channel, self.index), clock=channel.clock)
+        self.runtime = AudioHostRuntime(Transport(channel, self.index), clock=channel.clock)
         self.modem = self.runtime.modem_factory()
         self.command_socket, self.data_socket = Stream(), Stream()
         self.host = HostSession(Stream(self.command_socket.pending.extend),
@@ -114,7 +85,7 @@ class Host:
 
 
 def pair(monkeypatch, bw, answer, channel=None):
-    channel = channel or PairChannel()
+    channel = channel or Channel(None, 65536)
     monkeypatch.setattr(arq, 'time', SimpleNamespace(monotonic=channel.clock))
     callee = Host(channel, CALLEE, bw, answer)
     caller = Host(channel, CALLER, bw)
@@ -180,7 +151,7 @@ def exchange_mail(monkeypatch, bw, channel=None):
     channel.until(closed, 'mail exchange', seconds=600)
     assert callee.written_at[0] == (callee.connected_at, 0)
     assert caller.written_at[0][1] > 0
-    assert calling.done and answering.done and not calling.failure and not answering.failure
+    assert calling.done and answering.done and not calling.failure and not answering.failure, '\n'.join(channel.trace)
     assert [m.render() for m in calling.inbox] == [incoming.render()]
     assert [m.render() for m in answering.inbox] == [outgoing.render()]
     assert calling.sent_mids == [outgoing.mid] and answering.sent_mids == [incoming.mid]
@@ -199,10 +170,29 @@ def test_a_pat_shaped_caller_exchanges_mail_with_the_answering_station(monkeypat
 
 
 def test_a_grant_repeated_under_our_over_is_not_its_answer(monkeypatch):
-    """The pair channel without the half-duplex rule delivers the answerer's
-    repeated grant, keyed while our first over after it was on the air, behind
-    that over. Credited as its answer, it slipped every later answer by one
-    over, and a 20-byte final over the answerer never read was counted
-    delivered."""
-    channel = exchange_mail(monkeypatch, '2300', PairChannel(half_duplex=False))
-    assert any('not its answer' in line for line in channel.trace)
+    """A duplicate grant precedes the answer to a full DATA over."""
+    import numpy as np
+    from hfmodem.kestrel.arq import phy
+    from hfmodem.kestrel.vara import vara_frames as frames, vara_mfsk as mfsk
+
+    class RepeatGrant(Channel):
+        repeated = False
+
+        def receive(self, start, samples):
+            caller = self.peers[1].modem.station
+            if (self.active == 1 and not self.repeated and caller._tx_pending is not None
+                    and not phy.over_is_last(caller._tx_pending[0], caller.caller)):
+                pending = caller._tx_pending
+                credit = caller.payload_ledger.confirmed
+                grant = mfsk.synth_tone_pairs(frames.turn_grant(CALLEE, '2300'))
+                super().receive(start + 4800, np.pad(grant, (0, 12000)))
+                assert any('not its answer' in line for line in self.trace), '\n'.join(self.trace)
+                assert caller._tx_pending is pending and caller.payload_ledger.confirmed == credit
+                self.repeated = True
+                start = self.through + 4800
+            super().receive(start, samples)
+
+    channel = RepeatGrant(None, 65536)
+    channel.trace = deque()
+    exchange_mail(monkeypatch, '2300', channel)
+    assert channel.repeated

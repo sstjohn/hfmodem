@@ -15,42 +15,13 @@ import time
 from types import SimpleNamespace
 
 from hfmodem.contact import chat_state as s
-from hfmodem.contact.chat_controller import Controller
 from hfmodem.contact.chat_session import SessionAdapter
 from hfmodem.contact.vchat import Client, Flow, HostError, Identification, Mailbox, Session, CALLING_HZ
-from hfhost.waits import join, result, wait_until
+from hfmodem.core.contactlog import mark_game
+from hfhost.waits import join, wait_until
 from hfmodem.kestrel.host.server import ReportingSession
+from .diagnostics import LostAudio
 from .sessions import Refused
-
-
-class ControlFence:
-    def __init__(self, command, *, clock=time.monotonic):
-        self.identity = tuple(command[k] for k in ('client', 'control_id', 'generation'))
-        self.clock = clock
-        self._state = (True, 0.0, None)
-        self._lock = threading.Lock()
-
-    def update(self, control, expires):
-        with self._lock:
-            live = self._state[0] and control is not None and self.identity == tuple(
-                control[k] for k in ('client', 'control_id', 'generation'))
-            self._state = (live, expires, control.get('expires_utc') if control else None)
-
-    def revoke(self):
-        with self._lock:
-            self._state = (False, self._state[1], self._state[2])
-
-    def __call__(self):
-        live, expires, _ = self._state
-        return live and self.clock() < expires
-
-    @property
-    def expires_utc(self):
-        return self._state[2]
-
-    def check(self):
-        if not self():
-            raise Refused('authority-stale', 'chat control lease was revoked or expired')
 
 
 class AttachmentGate:
@@ -149,295 +120,12 @@ class PrivateSession(ReportingSession):
             self._operation_lock.release()
 
 
-class Chat:
-    def __init__(self, service, station, *, attachment_factory=None, controller_factory=Controller):
-        self.service, self.station = service, station
-        self.attachment_factory = attachment_factory or Attachment
-        self.controller_factory = controller_factory
-        if controller_factory is Controller and getattr(station, 'bbs', None) is not None and station.bbs.path:
-            self.controller_factory = lambda port: BBSController(port, owner=station.bbs)
-        self.generation = 0
-        self.state = 'idle'
-        self.controller = self.attachment = self.session = self.fence = None
-        self._reservation = None
-        self._start_command = None
-        self._thread = None
-        self._subscription = None
-        self._lock = threading.RLock()
-        self._stop = threading.Event()
-        self._failure = None
-        self._stopped = False
-        self._last_controller = None
-        from .chat_transport import ResultPages
-        self._pages = ResultPages()
-
-    def lifecycle(self):
-        with self._lock:
-            return dict(incarnation=self.service.incarnation, generation=self.generation,
-                        state=self.state, controller_id=self.controller.controller_id if self.controller else None)
-
-    def live(self):
-        controller = self.controller
-        if controller is None:
-            return None
-        projection = controller.projection()
-        live = s.to_wire(projection.live)
-        if len(s.encode(projection.live)) > 7 * 1024:
-            live = None
-        return dict(controller_id=projection.controller_id, revision=projection.revision,
-                    through_seq=projection.through_seq, state=live)
-
-    def _lease(self, command):
-        registry = self.station.sessions
-        registry.authorize(command)
-        control = registry.snapshot()['control']
-        if control is None or any(command.get(k) != control[k]
-                                  for k in ('client', 'control_id', 'generation')):
-            raise Refused('not-controller', 'chat requires an explicit live control lease')
-
-    def validate(self, command):
-        args = command.get('args', {})
-        if command['kind'] == 'chat.start':
-            if (set(args) != {'expected_incarnation', 'expected_lifecycle_generation', 'expected_controller_id'}
-                    or not isinstance(args['expected_incarnation'], str)
-                    or type(args['expected_lifecycle_generation']) is not int
-                    or args['expected_controller_id'] is not None and not isinstance(args['expected_controller_id'], str)):
-                raise ValueError('invalid chat.start schema')
-            self._lease(command)
-            return None
-        request = s.from_wire(args)
-        if (not isinstance(request, s.Request) or request.id != command['id']
-                or request.action.kind != command['kind'] or not request.actor):
-            raise ValueError('expected matching typed chat Request')
-        controller = self.controller
-        if controller is None or controller.controller_id != request.controller_id:
-            raise Refused('controller-stale')
-        if s.effect(request.action) is not s.Effect.R:
-            self._lease(command)
-            if (request.control_id, request.control_generation) != (command['control_id'], command['generation']):
-                raise Refused('authority-stale')
-            self.fence.check()
-            if request.link_generation != controller.snapshot().link.generation:
-                raise Refused('link-stale')
-        return request
-
-    def reserve(self, command):
-        if command['kind'] != 'chat.start':
-            return
-        args = command['args']
-        with self._lock:
-            if (args['expected_incarnation'] != self.service.incarnation
-                    or args['expected_lifecycle_generation'] != self.generation):
-                raise Refused('chat-lifecycle-stale')
-            expected = args['expected_controller_id']
-            if expected is None:
-                if self.state != 'idle' or self._reservation is not None or self.controller is not None:
-                    raise Refused('chat-attached')
-            elif self.state != 'ready' or self.controller is None or expected != self.controller.controller_id:
-                raise Refused('controller-stale')
-            if self._reservation is not None:
-                raise Refused('chat-start-pending')
-            self.generation += 1
-            self._reservation = command['id']
-            if expected is None:
-                self.state = 'starting'
-                self._start_command = command
-                self.fence = ControlFence(command, clock=self.station.sessions.clock)
-                self.station.sessions.watch_control(self.fence.update)
-                self._stop.clear()
-                self._stopped = False
-                self._failure = None
-                self.session = None
-                self._thread = None
-
-    def dispatch(self, command, complete):
-        if command['kind'] != 'chat.start':
-            request = self.validate(command)
-            receipt = self.controller.submit(request)
-            if not receipt.queued:
-                raise Refused(receipt.reason)
-            complete('done', result={'request_id': receipt.id, 'handoff': True})
-            return
-        with self._lock:
-            if self._reservation != command['id']:
-                raise Refused('chat-lifecycle-stale')
-            attaching = command['args']['expected_controller_id'] is not None
-            if not attaching:
-                self._thread = threading.Thread(target=self._run, args=(command, complete), name='station-chat-lifecycle')
-                self._thread.start()
-                return
-        try:
-            self._lease(command)
-            self.fence.check()
-            complete('done', result={'controller_id': self.controller.controller_id})
-        finally:
-            with self._lock:
-                self._reservation = None
-
-    def _run(self, command, complete):
-        reported = False
-        try:
-            self.fence.check()
-            self.attachment = self.attachment_factory(self)
-            self.controller = self.controller_factory(self.attachment.open)
-            result(self.controller.ready, time.monotonic() + 30)
-            self.fence.check()
-            self._subscription = self.controller.subscribe()
-            self.state = 'ready'
-            self._reservation = None
-            complete('done', result={'controller_id': self.controller.controller_id})
-            reported = True
-            while not self._stop.wait(.02):
-                if not self.fence() or self.controller._shutdown is not None:
-                    break
-        except BaseException as error:
-            self._failure = error
-        finally:
-            cancelled = self._stop.is_set() or not self.fence()
-            if cancelled or self._failure is not None or not reported:
-                self.fence.revoke()
-            self.state = 'closing'
-            deadline = time.monotonic() + 30
-            cleanup_errors = []
-            if self.attachment is not None:
-                self.attachment.deadline = deadline
-            if self.controller is None and self.attachment is not None:
-                try:
-                    self.attachment.close()
-                except BaseException as error:
-                    cleanup_errors.append(error)
-            if self.controller is not None:
-                try:
-                    result(self.controller.shutdown(), deadline)
-                except BaseException as error:
-                    self._failure = self._failure or error
-                if not wait_until(self.controller.join, deadline):
-                    cleanup_errors.append(RuntimeError('chat controller did not retire'))
-                elif getattr(self.controller, 'retirement_error', None) is not None:
-                    cleanup_errors.append(self.controller.retirement_error)
-            self.fence.revoke()
-            if self.attachment is not None:
-                if not getattr(self.attachment, '_closed', False):
-                    cleanup_errors.append(RuntimeError('chat owner did not complete resource retirement'))
-                if not cleanup_errors:
-                    try:
-                        self.attachment.release()
-                    except BaseException as error:
-                        cleanup_errors.append(error)
-            if cleanup_errors:
-                error = cleanup_errors[0]
-                if self._failure is not None:
-                    error.__cause__ = self._failure
-                self._failure = error
-                self.station.stop_transmit()
-            else:
-                self.station.sessions.unwatch_control(self.fence.update)
-            reason = ('chat-cleanup-incomplete' if cleanup_errors else
-                      'chat-start-cancelled' if cancelled else
-                      getattr(self._failure, 'reason', 'chat-start-failed'))
-            status = 'refused' if isinstance(self._failure, Refused) and reason not in (
-                'chat-cleanup-incomplete', 'chat-start-cancelled') and self.session is None else 'failed'
-            detail = str(self._failure or reason)
-            with self._lock:
-                self._reservation = None
-                if not cleanup_errors:
-                    self._last_controller = self.controller
-                    self.controller = self.attachment = None
-                self.state = 'failed' if cleanup_errors else 'idle'
-            if not reported:
-                complete(status, reason=reason, detail=detail)
-
-    def revoke(self):
-        if self.fence is not None:
-            self.fence.revoke()
-        self._stop.set()
-
-    def pump(self):
-        if self.fence is not None and not self.fence() and not self._stopped:
-            self._stopped = True
-            if self.session is not None and self.station.arbiter is not None:
-                self.station.arbiter.stop(self.session.id)
-            self._stop.set()
-        if self._subscription is not None:
-            for event in self._subscription.drain():
-                payload = event.payload
-                if isinstance(payload, s.ReadResult):
-                    event = replace(event, kind='ResultAvailable', payload=s.ResultAvailable(payload.id))
-                if isinstance(payload, s.StateChanged) and len(s.encode(event)) > 7 * 1024:
-                    payload = replace(payload, state=None, changed_sections=tuple(set(
-                        payload.changed_sections) | {s.ProjectionSection.LIVE}))
-                    event = replace(event, payload=payload)
-                kind = ('chat.state' if isinstance(payload, s.StateChanged) else
-                        'chat.outcome' if isinstance(payload, s.RequestChanged) else 'chat.event')
-                self.service.events.publish(kind, s.to_wire(event))
-
-    def read(self, path, query):
-        if path == '/chat/result' and 'read_id' in query:
-            return self._pages.page(query['read_id'][0], query.get('cursor', [None])[0])
-        controller = self.controller or self._last_controller
-        if controller is None:
-            raise Refused('chat-unavailable')
-        if path == '/chat/snapshot':
-            value = controller.snapshot()
-        elif path == '/chat/projection':
-            if query.get('controller_id', [None])[0] != controller.controller_id:
-                raise Refused('controller-stale')
-            value = controller.projection()
-        elif path == '/chat/result':
-            value = controller.outcome(query.get('request_id', [''])[0])
-        else:
-            raise ValueError('unknown chat read')
-        if len(s.encode(value)) > 4 * 1024 * 1024:
-            return self._pages.capture(s.to_wire(value))
-        return s.to_wire(value)
-
-    def close(self, deadline=None):
-        self.revoke()
-        deadline = deadline if deadline is not None else time.monotonic() + 30
-        with self._lock:
-            thread = self._thread
-            pending = self._start_command if self.state == 'starting' and thread is None else None
-            if pending is not None:
-                self.state = 'closing'
-                self._reservation = None
-        if pending is not None:
-            self.station.sessions.unwatch_control(self.fence.update)
-            self.service._result(pending, 'failed', reason='chat-start-cancelled')
-            with self._lock:
-                self.state = 'idle'
-        if thread is not None:
-            if not join(thread, deadline):
-                raise RuntimeError('chat teardown deadline; attachment retained')
-        if self.state == 'failed':
-            raise RuntimeError('chat cleanup incomplete') from self._failure
-
-
-class BBSController(Controller):
-    def __init__(self, port, *, owner):
-        self.bbs_owner = owner
-        super().__init__(port)
-
-    def _start(self):
-        from .bbs import BusyError
-        try:
-            self._retired = self.bbs_owner.submit(self._run, lambda deadline: self.shutdown())
-        except BusyError as error:
-            raise Refused('bbs-busy', str(error)) from error
-
-    def join(self, timeout=None):
-        try:
-            self.retirement_error = self._retired.exception(timeout)
-        except TimeoutError:
-            return False
-        return True
-
-
 class Attachment:
     def __init__(self, chat):
         self.chat, self.station, self.fence = chat, chat.station, chat.fence
         self.runtime = None
         self.session = self.client = self.host = self.worker = None
-        self.capture = self.bbs = None
+        self.capture = self.bbs = self.lost_audio = None
         self.deadline = None
         self._startup_deadline = time.monotonic() + 30
         self._initializing = True
@@ -455,7 +143,7 @@ class Attachment:
     def line_state(self):
         if getattr(self.station.rig, "asynchronous", False):
             return self.station.rig.keyed
-        return {'low': False, 'high': True}.get(self.station.rig.line_state)
+        return {'low': False, 'none': False, 'high': True}.get(self.station.rig.line_state)
 
     def allowed(self):
         return self._armed and self.fence()
@@ -483,6 +171,8 @@ class Attachment:
         if self.client is not None:
             self.sink.drain(self.client)
         if self.session is not None:
+            if self.lost_audio is not None and (note := self.lost_audio.notice()):
+                self.session.say(note)
             while not self._diagnostics.empty():
                 kind, fields = self._diagnostics.get_nowait()
                 self.session.diagnostic(kind, **fields)
@@ -504,6 +194,7 @@ class Attachment:
         if self._stream is not None:
             self._stream.write(json.dumps({**fields, 'kind': kind}) + '\n')
             self._stream.flush()
+            mark_game(Path(self._stream.name).parent, kind, fields)
         if kind == 'contact' and self.capture is not None:
             self.capture.contact(fields, deadline=self.deadline)
 
@@ -520,7 +211,9 @@ class Attachment:
         from hfmodem.bbs.store import OwnershipError
         from hfmodem.contact.slots import SlotWatch
         from hfmodem.core.band import AMATEUR_HF_BANDS
-        from hfmodem.core.wav import CaptureRecorder
+        from hfmodem.core.wav import CaptureRecorder, resume_stores
+        from hfmodem.contact import air
+        from .bursts import Bursts, BurstMeter
         from .chat_capture import ChatCapture, CaptureStartupCleanup
         from .contactlog import ContactLog
 
@@ -557,11 +250,18 @@ class Attachment:
                 raise Refused('chat-band', 'current station band has no VARA chat calling frequency')
             slots = SlotWatch(dial, CALLING_HZ[band], mycall=config.station.mycall,
                               passband=config.rig.filter_hz)
+            slots.engaged = lambda: self.station.arbiter.contact is not None
+            bursts = self.station.bursts = self.station.arbiter.bursts = Bursts(self.station.audio)
+            self._held.callback(setattr, self.station, 'bursts', None)
+            self._held.callback(setattr, self.station.arbiter, 'bursts', None)
             recorder = None
+            resume_stores(directory.parent.parent, '*/*/receive.json')
             try:
-                recorder = CaptureRecorder(directory / 'receive.wav', rate=48000, source='station chat')
+                recorder = CaptureRecorder(directory / 'receive.wav', rate=48000, source='station chat',
+                                           store_behind=True)
                 self.capture = ChatCapture(self.station.audio, recorder, slots,
-                    keyed=lambda: self.line_state() is not False, contact_log=ContactLog(directory))
+                    keyed=lambda: self.line_state() is not False, contact_log=ContactLog(directory),
+                    meter=BurstMeter(bursts))
             except BaseException:
                 # Ownership has not transferred to ChatCapture yet. Retain the
                 # partial consumers and their bounded cleanup worker just as
@@ -569,6 +269,7 @@ class Attachment:
                 self.capture = CaptureStartupCleanup(slots, recorder)
                 raise
             evidence = self._held.enter_context(self.runtime.owner.subscribe_payload_evidence())
+            self.lost_audio = LostAudio(self.station)
             self._held.callback(self.station.diagnostics.subscribe(self._authority, self._diagnostic))
             command, host_command = socket.socketpair()
             data, host_data = socket.socketpair()
@@ -581,7 +282,7 @@ class Attachment:
             self.worker.start()
             self.client = Client(command, data, ready=self._ready, beacon_submit=self.host.beacon_submit,
                                  broadcast_submit=self.host.broadcast_submit)
-            self.client.initialize(config.station.mycall)
+            self.client.initialize(config.station.mycall, cfg=config, dial=dial, warn=self._say)
             self.client.enable_writer()
             self.client.data_writer.before_write = self.fence.check
             flow = Flow(self.client, self.tune, band=band,
@@ -591,12 +292,16 @@ class Attachment:
                 arm=self.arm, line_state=self.line_state, mailbox=Mailbox(vmail),
                 slots=slots, band_tuner=self.tune, identify=self.identify,
                 idcall=config.station.idcall or config.station.mycall,
+                id_interval_s=config.station.id_interval_s, id_reminder=config.station.id_reminder,
                 power=self.power if self.station.rig.cat is not None else None,
                 power_clamp_w=config.rig.power_clamp_w,
                 bbs_core=self.bbs.core if self.bbs else None,
                 bbs_catalog=self.bbs.catalog if self.bbs else None,
                 bbs_reload=self.bbs.reload if self.bbs else None)
+            self.session.id_enabled = config.station.id_mode != 'none'
+            self.session.key_left = lambda: getattr(self.station.rig, 'key_left_s', None)
             self._held.callback(self.session.parking.store.close)
+            air.follow(self.session, bursts, 'vara').vara(lambda: self.runtime.transport)
             if self.station.arbiter.identity is not None:
                 # The station counts every VARA burst as unidentified; the session knows
                 # which named us, and the station's PTC keys nothing while an ID is owed.
@@ -632,8 +337,7 @@ class Attachment:
 
     def power(self, watts=None):
         from hfmodem.core.rig import RigError
-        from hfmodem.core.rigs import CAT_BACKENDS
-        import math
+        from .power import read
         self.fence.check()
         rig, config = self.station.rig, self.station.cfg
         if rig.cat is None:
@@ -653,20 +357,7 @@ class Attachment:
                 except RigError as error:
                     raise OSError(str(error)) from error
             self.fence.check()
-            try:
-                if CAT_BACKENDS[config.rig.cat] == 'serial':
-                    reply = rig.cat.read('PC;', 'PC')
-                    value = float(reply)
-                else:
-                    reply = rig.cat.command('l RFPOWER')
-                    values = [line.strip() for line in reply.splitlines()
-                              if line.strip() and ':' not in line and not line.startswith('RPRT ')]
-                    if len(values) != 1:
-                        return None
-                    value = float(values[0]) * config.full_scale_w
-                return value if math.isfinite(value) and value >= 0 else None
-            except (RigError, ValueError):
-                return None
+            return read(rig, config)
 
     def _hold_power(self):
         clamp = self.station.cfg.rig.power_clamp_w
@@ -685,6 +376,7 @@ class Attachment:
         return self.runtime.retune(lambda: self._tune_boundary(hz), valid=self.fence, timeout=timeout)
 
     def _tune_boundary(self, hz, *, received=False):
+        from hfmodem.core.rig import RigError
         from .tuning import tune
         self.fence.check()
         arbiter = self.station.arbiter
@@ -700,32 +392,42 @@ class Attachment:
             if time.monotonic() >= deadline:
                 raise HostError('station retune deadline expired')
             bandwidth = self.client.bandwidth if self.client is not None else 500
-            return tune(self.station, hz, deadline=deadline, check=self.fence.check, say=self._say,
-                        bandwidth=bandwidth, lane=getattr(self.station, 'lanes', {}).get('vara'),
-                        retuned=self.runtime.transport.retuned, error=HostError)
+            try:
+                return tune(self.station, hz, deadline=deadline, check=self.fence.check, say=self._say,
+                            bandwidth=bandwidth, lane=getattr(self.station, 'lanes', {}).get('vara'),
+                            retuned=self.runtime.transport.retuned, error=HostError)
+            except RigError as error:
+                raise HostError(f'the rig did not confirm {hz / 1000:.1f} kHz: {error}') from error
 
     def identify(self, bandwidth, after_peer):
-        from .arbiter import ERRAND, RequestState, TxRequest
+        from .arbiter import ERRAND, IDENT_WAIT_S, RequestState, TxRequest
         from hfmodem.core import cwid
         from hfmodem.core.regulatory import centred
+        arbiter = self.station.arbiter
+        identity = arbiter.identity
+        if identity is None:
+            raise HostError('station identification is not configured')
         cancel, state = threading.Event(), RequestState()
         errors = []
         completed = threading.Event()
         def work():
             try:
                 start = time.monotonic()
-                while after_peer and (time.monotonic() - start < .5 or
-                        self.runtime.transport.receiving and time.monotonic() - start < 8):
+                def listening():
+                    if arbiter.contact is not None:
+                        return True
+                    hold = identity.hold
+                    if hold is not None:
+                        return self.station.audio.samples < hold.place()[0]
+                    return after_peer and (time.monotonic() - start < .5 or
+                        self.runtime.transport.receiving and time.monotonic() - start < IDENT_WAIT_S)
+                while listening():
                     self.fence.check()
                     if cancel.wait(.05):
                         return
                 self.fence.check()
                 if cancel.is_set():
                     return
-                arbiter = self.station.arbiter
-                identity = arbiter.identity
-                if identity is None:
-                    raise HostError('station identification is not configured')
                 request = TxRequest(ERRAND, -1, protocol='ident', audio=identity.burst(),
                     emission=centred(self.station.rig.dial(), cwid.BANDWIDTH_HZ,
                         centre_hz=cwid.TONE_HZ, power_w=self.station.cfg.declared_power_w),
@@ -741,7 +443,10 @@ class Attachment:
                 errors.append(error)
         worker = threading.Thread(target=work, name='station-chat-ident')
         worker.start()
-        end = min(self.deadline or float('inf'), time.monotonic() + 20.)
+        timeout = 20.
+        if getattr(identity.hold, 'peer_closed', False):
+            timeout += self.station.rig.max_key_s
+        end = min(self.deadline or float('inf'), time.monotonic() + timeout)
         try:
             while worker.is_alive() and time.monotonic() < end:
                 self.fence.check()

@@ -9,6 +9,7 @@ final storage must retire before chat admission can be released.
 """
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from contextlib import suppress
 from dataclasses import dataclass
 import threading
 import time
@@ -83,11 +84,13 @@ class ChatCapture:
 
     def __init__(self, audio, recorder, monitor=None, *, keyed=lambda: False,
                  capacity_samples=10 * CARD_RATE_HZ, max_chunks=4096,
-                 contact_log=None):
+                 contact_log=None, meter=None):
         if capacity_samples <= 0 or max_chunks <= 0:
             raise ValueError('capture queue bounds must be positive')
         self.audio, self.recorder, self.monitor = audio, recorder, monitor
         self.contact_log = contact_log
+        #: Hears every accepted block on the recording worker, as `BurstMeter` does.
+        self.meter = meter
         self.origin = int(audio.samples)
         self.received_through = self.flushed_through = self.origin
         self.rate = CARD_RATE_HZ
@@ -121,6 +124,11 @@ class ChatCapture:
             raise
         self._pump_thread = threading.Thread(target=self._pump, name='chat-capture-pump', daemon=True)
         self._pump_thread.start()
+
+    @property
+    def saving(self):
+        """A close ran out of time and the recording is still being saved."""
+        return self._closing and not self._closed
 
     @property
     def position(self):
@@ -258,6 +266,17 @@ class ChatCapture:
             raise self._failure
         return self._drain_future
 
+    def _measure(self, chunk):
+        """Show the meter a block. A meter that fails is dropped; the recording goes on."""
+        if self.meter is None:
+            return
+        try:
+            self.meter.push(chunk.at, chunk.samples, chunk.keyed)
+        except Exception as error:
+            meter, self.meter = self.meter, None
+            with suppress(Exception):
+                meter.bursts.put('failed', error=f'{type(error).__name__}: {error}')
+
     @gil.joined()
     def _process_chunks(self, queued):
         through = self.flushed_through
@@ -283,6 +302,7 @@ class ChatCapture:
                         remaining -= n
                 self._after_overflow = False
                 self.recorder.push(item.samples)
+                self._measure(item)
                 through = item.at + len(item.samples)
                 if self.monitor is not None:
                     self._heard.append(np.zeros_like(item.samples) if item.keyed else item.samples)
@@ -355,6 +375,10 @@ class ChatCapture:
                 pending.append(future)
         self._saves = pending
 
+    def _process_rest(self, queued):
+        if self._failure is None:       # after a failed write, offsets no longer hold
+            self._process_chunks(queued)
+
     @gil.joined()
     def _finalize(self):
         self.recorder.facts.update(
@@ -362,7 +386,8 @@ class ChatCapture:
             station_end_sample=self.flushed_through,
             capture_gaps=[dict(at=gap.at, end=gap.end, cause=gap.cause) for gap in self.gaps],
             capture_gaps_dropped=self.gaps_dropped, chat_capture_overflows=self.overflows,
-            chat_capture_incomplete=self._failure is not None or self.overflows > 0)
+            chat_capture_incomplete=(self._failure is not None or self.overflows > 0
+                                     or self.flushed_through < self.received_through))
         try:
             if self.monitor is not None:
                 self.monitor.close()
@@ -370,9 +395,10 @@ class ChatCapture:
             self.recorder.close()
 
     def close(self, *, timeout=5, deadline=None):
-        """Detach, flush, finish saves and join storage within one bounded wait.
+        """Detach, then hand the worker what is still queued and the finalization.
 
-        Timeout retains this object and its tracked worker for a later retry.
+        The worker runs them in order behind any write a stalled disk holds, so a
+        timeout loses nothing: the saving goes on and a later call joins it.
         A failed recording/save remains a teardown failure even after retirement.
         """
         end = time.monotonic() + max(0, timeout)
@@ -384,16 +410,10 @@ class ChatCapture:
             self._detached = True
         self._stop_pump()
         if self._finalizer is None:
-            try:
-                self.flush_through(self.received_through, deadline=end)
-            except RuntimeError:
-                # A pending disk write is still live: do not schedule closure
-                # over it or release admission. A real fault is sticky and may
-                # proceed to finalization once that worker call has returned.
-                if self._drain_future is not None and not self._drain_future.done():
-                    raise
-                if self._failure is None:
-                    raise
+            with self._lock:
+                queued, self._queue = self._queue, deque()
+            if queued:
+                self._drain_future = self._worker.submit(self._process_rest, queued)
             self._finalizer = self._worker.submit(self._finalize)
             self._worker.shutdown(wait=False)
         for worker in (self._pump_thread, *self._worker._threads):

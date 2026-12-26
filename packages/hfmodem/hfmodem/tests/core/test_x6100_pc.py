@@ -651,9 +651,15 @@ def test_profile_warning_includes_alias_and_all_provisional_evidence(name, tail)
     for phrase in (f'Selecting {name} selects CAT PTT on /fake/cat3',
             'Serial close does not unkey', '30 s starts cleanup; OFF may take longer',
             'tune 20 s', tail, 'provisional', 'TR includes D_off',
-            'PC CAT keying observed with the R1CBU GUI', 'factory firmware is unmeasured',
+            'PC CAT keying observed with the R1CBU GUI', 'estimate for unknown firmware', 'factory firmware is unmeasured',
             'Lease unverified', 'slack', 'UNMEASURED', 'pairing unverified'):
         assert phrase in text
+
+
+def test_external_daemon_warning_says_the_rig_timing_is_unverified():
+    text = pc.session_warning(NS(profile={}, external_daemon=True, endpoint='127.0.0.1:4532'))
+    assert 'rig timing unverified' in text
+    assert 'serial close does not unkey' in text
 
 
 def test_console_and_real_device_are_refused_before_launch(monkeypatch, tmp_path):

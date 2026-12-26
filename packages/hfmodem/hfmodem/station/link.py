@@ -27,24 +27,28 @@ which is the point.
 """
 from __future__ import annotations
 
+import itertools
+import math
 import sys
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from collections import deque
 from contextlib import contextmanager, nullcontext
 
 from hfmodem.bateleur.spec import FS as BATELEUR_RATE
 from hfmodem.bateleur.ale.fsk import FS as ALE_RATE
 from hfmodem.bateleur.dsc.fsk import FS as DSC_RATE
+from hfmodem.peregrine.phy import FS as HFDL_RATE
+from hfmodem.peregrine.selcal import FS as AIR_SELCAL_RATE
 from hfmodem.bateleur.selcall.fsk import FS as SELCALL_RATE
 
 import numpy as np
 
 from hfhost.config import ConfigError
 from hfmodem.core import band
-from hfmodem.core.audio import AudioError, RollingLane, StreamLane
+from hfmodem.core.audio import AudioError, RollingLane, StreamFault, StreamLane, arm_notice
 from hfmodem.core.band import amateur_hf
 from hfmodem.core.busy import POUNCE_WINDOW_S, is_busy
 from hfmodem.core.config_validation import check_linking_protection
@@ -57,6 +61,11 @@ from hfmodem.core.rig import RigError
 from hfmodem.core.tx_events import TxEvents
 from hfhost.waits import join, wait_until
 from hfmodem.station.arbiter import LIVE, ERRAND, Refused, RequestState, TxRequest, longest_burst_s
+
+
+#: What a resting receiver keeps. A VARA or ARDOP call runs 1.75 s and the caller
+#: repeats 2 s behind it, so a call this no longer holds is past answering.
+REST_HOLD_S = 3.
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,10 +88,26 @@ class Waveform:
     name: str
     rate: int
     bw: str = ""
+    occupies: str = ""      # the modem whose rows hold, where they are not the protocol's own
 
     def emission(self, dial_hz: int, **kw) -> Emission:
-        lo, hi = keyed_hz(self.name, self.bw)
+        lo, hi = keyed_hz(self.occupies or self.name, self.bw)
         return Emission(dial_hz, lo, hi, technique=self.name, **kw)
+
+
+def marks_openings(station, mode):
+    """Whether `mode`'s connect bursts go out with the mark of `core.mark`."""
+    settings = getattr(getattr(station, 'cfg', None), 'station', None)
+    return getattr(settings, 'recognize', False) and mode in settings.mark
+
+
+def _flush(chunk, **changes):
+    return replace(chunk, faults=(StreamFault(chunk.at, "flush", 0),), **changes)
+
+
+def _names_station(arbiter, call):
+    identity = getattr(arbiter, 'identity', None)
+    return bool(identity and call and call.partition('-')[0].upper() == identity.mycall)
 
 
 class ProtocolLink:
@@ -95,6 +120,14 @@ class ProtocolLink:
 
     waveform: Waveform
     active = False
+
+    @property
+    def hearing(self):
+        """Partial receive evidence can precede a contact."""
+        return bool(getattr(getattr(self, 'modem', None), 'receiving', False))
+
+    #: Card samples a receiver that fell behind dropped unread. Its owner alone writes it.
+    lost_audio = 0
 
     @classmethod
     def validate_options(cls, options):
@@ -115,6 +148,8 @@ class ProtocolLink:
         self._pin_users = 0
         self._moving = False
         self._pin_lock = threading.RLock()
+        #: The capture kept while resting, or None while this receiver listens.
+        self._kept = None
 
     def pin_active(self):
         return self.active
@@ -191,11 +226,45 @@ class ProtocolLink:
     def poll(self):
         return self.lane.poll()
 
+    @property
+    def resting(self):
+        """Another protocol has the contact, so this one could answer nobody."""
+        holder = getattr(getattr(self.station, "arbiter", None), "contact_protocol", None)
+        return holder not in (None, self.waveform.name) and not self.active
+
+    def listen(self):
+        """The stream lane's capture, or nothing while this receiver rests.
+
+        A rest opens and closes with a flush, so the decoder starts afresh on
+        the last REST_HOLD_S: a call that straddles the contact's end is read
+        whole.
+        """
+        chunks = self.lane.poll()
+        if self.resting:
+            opening = self._kept is None and bool(chunks)
+            if opening:
+                self._kept = deque()
+            for chunk in chunks:
+                if any(f.cause == "flush" for f in chunk.faults):
+                    self._kept.clear()
+                self._kept.append(chunk)
+            floor = (chunks[-1].at + len(chunks[-1].samples) - round(REST_HOLD_S * CARD_RATE_HZ)
+                     if chunks else 0)
+            while self._kept and self._kept[0].at + len(self._kept[0].samples) <= floor:
+                self._kept.popleft()
+            return [_flush(chunks[0], samples=chunks[0].samples[:0])] if opening else []
+        kept, self._kept = self._kept, None
+        if not kept:
+            return chunks
+        first = kept.popleft()
+        return [_flush(first), *kept, *chunks]
+
     # -- transmit ----------------------------------------------------------
 
     def transmit(self, audio: np.ndarray, *, why: str = "", at: int | None = None,
                  responding: bool = False, power_w: float | None = None,
-                 on_ptt=None, gain: float = 1.0, marks=None, authority=None, fence=None) -> int | None:
+                 on_ptt=None, gain: float = 1.0, marks=None, authority=None, fence=None,
+                 owner_poll=None, about=None, identifies=False) -> int | None:
         """Ask the station to put `audio` on the air. Returns the card index it
         ended at, or None if it was refused.
 
@@ -205,13 +274,14 @@ class ProtocolLink:
             with self.dial_exchange():
                 return self._transmit(audio, why=why, at=at, responding=responding,
                     power_w=power_w, on_ptt=on_ptt, gain=gain, marks=marks,
-                    authority=authority, fence=fence)
+                    authority=authority, fence=fence, owner_poll=owner_poll, about=about,
+                    identifies=identifies)
         except RigError as exc:
             self.refusals.append(str(exc))
             return None
 
     def _transmit(self, audio, *, why, at, responding, power_w, on_ptt, gain,
-                  marks, authority, fence):
+                  marks, authority, fence, owner_poll, about, identifies):
         arb = self.station.arbiter
         if arb is None:
             self.refusals.append("no arbiter: this station cannot transmit")
@@ -223,9 +293,9 @@ class ProtocolLink:
                 emission=self.waveform.emission(
                     self.station.rig.dial(),
                     power_w=power_w if power_w is not None else self.station.cfg.declared_power_w),
-                at=at, responding=responding,
+                at=at, responding=responding, identifies=identifies,
                 settle_s=self.station.cfg.rig.ptt.settle_s, on_ptt=on_ptt, gain=gain, marks=marks,
-                authority=authority, control_fence=fence)
+                authority=authority, control_fence=fence, owner_poll=owner_poll, about=about)
             end = arb.submit(req)
         except (Refused, RigError) as exc:
             self.refusals.append(str(exc))
@@ -253,15 +323,18 @@ class BesraLink(ProtocolLink):
         self._transmitting = False
         self._muted_spans = deque(maxlen=16)
         self._capture_next = None
+        self._lost_to = 0
         self._keyed_at = -1
         self._quieted = False
         self.modem = modem or self._modem(station)
         super().__init__(station, **kw)
-        self._decoder = DecoderProcess()
+        self._decoder = (DecoderProcess(watch=True) if getattr(station, '_receiver', None) is not None
+                         else DecoderProcess())
         self._decoder_serial = 0
         self._decoder_failed = False
         self._reset_decoder(0)
         self.modem.receive_poll = self._poll_receive
+        self.modem.burst_heard = self._report_burst
 
     @classmethod
     def validate_options(cls, options):
@@ -283,6 +356,13 @@ class BesraLink(ProtocolLink):
             recording_boundaries=getattr(station, 'recording_boundaries', None),
             recording_positions=getattr(station, 'recording_positions', None))
         modem.set_burst(burst)
+        settings = getattr(getattr(station, 'cfg', None), 'station', None)
+        modem.core.automatic_id = getattr(settings, 'id_mode', 'mode') != 'none'
+        modem.core.burst_known = getattr(station, 'burst_known', None)
+        modem.core.marked = marks_openings(station, 'ardop')
+        modem.core.answer_cipher_modes = getattr(cfg, 'answer_cipher_modes', 'none')
+        modem.core.regulatory = getattr(getattr(getattr(station, 'cfg', None), 'station', None),
+                                        'regulatory', '')
         rig = getattr(getattr(station, 'cfg', None), 'rig', None)
         if (limit := getattr(rig, 'max_key_s', None)) is not None:
             modem.core.longest_key_s = longest_burst_s(limit, rig.ptt.settle_s)
@@ -294,28 +374,60 @@ class BesraLink(ProtocolLink):
         with self._decoder_lock:
             self.modem = self._modem(self.station)
             self.modem.receive_poll = self._poll_receive
+            self.modem.burst_heard = self._report_burst
             self._reset_decoder(int(self.station.audio.samples))
 
     @property
     def active(self):
         return self._transmitting or self.modem.active
 
+    _hearing = False
+
+    @property
+    def hearing(self):
+        return self._hearing or super().hearing
+
+    @property
+    def ready(self):
+        return self._decoder.ready or self._decoder.failure is not None
+
     def make_lane(self, depth):
         return StreamLane(CARD_RATE_HZ, depth=depth)
 
     def _reset_decoder(self, at):
+        self._hearing = False
         generation, boundary = self.modem.receive_boundary
         self._decoder_serial += 1
         self._decoder_generation = generation
         self._decoder_channel_epoch = self.modem.channel_epoch
-        self._next = max(at, boundary)
+        self._next = self._read_to = max(at, boundary)
+
+    def _report(self, pos, frame):
+        bursts = getattr(self.station, 'bursts', None)
+        if bursts is not None and not frame.header_only:
+            bursts.put('read', sample=pos * CARD_RATE_HZ // self.waveform.rate, protocol='ardop',
+                       said=frame.name or 'frame', ok=frame.ok, bytes=len(frame.payload),
+                       caller=frame.caller, target=frame.target)
+
+    def _report_burst(self, name):
+        bursts = getattr(self.station, 'bursts', None)
+        if bursts is not None:
+            bursts.put('read', protocol='ardop', said=name if name.startswith('Burst') else f'Burst.{name}')
+
+    @property
+    def behind_s(self):
+        """How much received audio its decoder has yet to read."""
+        return max(0, self._next - self._read_to) / CARD_RATE_HZ
 
     def _collect_frames(self):
         from hfmodem.besra.arq.session import peer_quality
         for result in self._decoder.poll():
             if result.serial != self._decoder_serial:
                 continue
+            self._read_to = result.end
+            self._hearing = result.hearing
             for pos, frame in result.frames:
+                self._report(pos, frame)
                 if pos < self._keyed_at and peer_quality(frame.type) is not None:
                     continue
                 self.modem.deliver_frames([frame], generation=result.generation,
@@ -326,7 +438,7 @@ class BesraLink(ProtocolLink):
             self.modem.receive_fault()
 
     def poll(self):
-        for chunk in self.lane.poll():
+        for chunk in self.listen():
             with self._decoder_lock:
                 generation, boundary = self.modem.receive_boundary
                 if any(f.cause == 'flush' for f in chunk.faults):
@@ -352,40 +464,55 @@ class BesraLink(ProtocolLink):
                             samples[lo:hi] = 0
                             ours[lo:hi] = True
                     if self.modem.burst:
-                        self._deliver_audio(samples, ours)
+                        self._deliver_audio(at, samples, ours)
                     accepted = self._decoder.submit(
                         self._decoder_serial, self._decoder_generation,
                         self._decoder_channel_epoch, at, samples,
                         self.modem.expected_session(), self.modem.rx_epoch())
                     self._next += len(samples)
                     if not accepted and self._decoder.failure is None:
+                        self._lose(self._read_to, self._next)
+                        # The queued audio goes unheard and the decoder hears on from the
+                        # newest: a contact meets it as a fade, and its ARQ repeats.
                         self._reset_decoder(self._next)
-                        if self._decoder.ready:
-                            self.modem.receive_fault()
-                        else:
-                            # A busy machine can take longer to start the child than
-                            # the queue holds. That audio goes unheard; nothing has failed.
-                            self._decoder.discard()
-                            logging.getLogger(__name__).warning(
-                                'ARDOP decoder is still starting; ARDOP hears nothing yet')
+                        self._decoder.discard()
+                        logging.getLogger(__name__).warning(
+                            'ARDOP decoder fell behind; queued audio unread, receive continues'
+                            if self._decoder.ready else
+                            'ARDOP decoder is still starting; ARDOP hears nothing yet')
                 self._capture_next = chunk.at + len(chunk.samples)
         self._poll_receive()
         return []
 
-    def _deliver_audio(self, samples, ours):
+    def _lose(self, start, end):
+        """Count received audio that passed unread, once whichever reader lost it."""
+        start, self._lost_to = max(start, self._lost_to), max(end, self._lost_to)
+        ours = sum(max(0, min(end, end if stop is None else stop) - max(start, began))
+                   for began, stop in self._muted_spans)
+        self.lost_audio += max(0, end - start - ours)
+
+    def _deliver_audio(self, at, samples, ours):
         heard = samples[~ours]
         if ours.any():
             if self._quieted and not heard.size:
                 return
             heard = np.concatenate((np.zeros(CARD_RATE_HZ // 10, np.float32), heard))
         self._quieted = bool(ours.any())
-        self.modem.deliver_audio(heard, generation=self._decoder_generation,
-                                 channel_epoch=self._decoder_channel_epoch)
+        unread = self.modem.deliver_audio(heard, at=at, generation=self._decoder_generation,
+                                          channel_epoch=self._decoder_channel_epoch)
+        if unread is not None:
+            self._lose(unread, at)
+            logging.getLogger(__name__).warning(
+                'ARDOP Burst receiver fell behind; queued audio unread, receive continues')
 
     def _poll_receive(self, *, force=False):
         with self._decoder_lock:
             self._collect_frames()
         return False
+
+    def _cut_if_held(self):
+        if self.modem.core.transmit_held:
+            raise Refused('stopped by the host')
 
     def _output(self, samples):
         with self._decoder_lock:
@@ -398,11 +525,16 @@ class BesraLink(ProtocolLink):
             # The session negotiates its bandwidth; the emission must follow it.
             self.waveform = Waveform('ardop', 12000, str(self.modem.emission_bandwidth))
             end = self.transmit(samples, why='ARDOP frame', responding=self.modem.connected,
+                                identifies=_names_station(self.station.arbiter, self.modem.core.emitting_call),
                                 on_ptt=self.modem.notify_ptt, gain=self.modem.drive_scale,
-                                authority=self.modem.authority, fence=self.modem.control_fence)
+                                authority=self.modem.authority, fence=self.modem.control_fence,
+                                owner_poll=self._cut_if_held, about=getattr(self.modem.core, 'emitting', None))
             if end is None:
                 from hfmodem.besra.host.modem_core import TransmitRefused
                 raise (TransmitRefused if self.refused else OSError)(self.refusals[-1])
+            identity = getattr(self.station.arbiter, 'identity', None)
+            if identity is not None and not identity.unnamed:
+                self.modem.identified()
         finally:
             with self._decoder_lock:
                 span[1] = int(self.station.audio.samples)
@@ -439,10 +571,13 @@ class ShrikeLink(ProtocolLink):
     def validate_options(cls, options):
         import math
         value = options.get('drive_reference_mv', 3000) if isinstance(options, dict) else None
-        if (not isinstance(options, dict) or set(options) - {'drive_reference_mv'}
+        level = options.get('mylevel', 3) if isinstance(options, dict) else None
+        if isinstance(options, dict) and (type(level) is not int or not 1 <= level <= 4):
+            raise ConfigError('PACTOR mylevel must be 1, 2, 3 or 4')
+        if (not isinstance(options, dict) or set(options) - {'drive_reference_mv', 'mylevel'}
                 or isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or value <= 0):
-            raise ConfigError('PACTOR supports only a finite positive drive_reference_mv')
+            raise ConfigError('PACTOR supports only a finite positive drive_reference_mv and a mylevel')
 
     def __init__(self, station, *, on_event=None, **kw) -> None:
         self._on_event = on_event
@@ -457,12 +592,23 @@ class ShrikeLink(ProtocolLink):
             self.validate_options(cfg.options)
             self.runtime = StationPtcRuntime(self,
                 drive_reference_mv=cfg.options.get('drive_reference_mv', 3000),
+                mylevel=cfg.options.get('mylevel', 3),
                 answers_alone=cfg.answers_alone)
 
     @property
     def active(self):
         # A failed owner keys nothing, so it holds no other lane off the air.
         return self.runtime is not None and self.runtime.failure is None and self.runtime.active
+
+    _overheard = False
+
+    @property
+    def hearing(self):
+        if self.runtime is None:
+            return self._overheard
+        port = self.runtime._port
+        return bool(port is not None and not port.capture_retired and not port.closed
+                    and getattr(port, 'call_activity', None))
 
     def make_lane(self, depth):
         if self._native:
@@ -489,6 +635,7 @@ class ShrikeLink(ProtocolLink):
         old = self.runtime
         old.stop()
         self.runtime = StationPtcRuntime(self, drive_reference_mv=old.drive_reference_mv,
+                                         mylevel=old.mylevel,
                                          answers_alone=old.answers_alone)
         self.runtime.start()
 
@@ -511,7 +658,12 @@ class ShrikeLink(ProtocolLink):
 
     def decode(self, samples: np.ndarray):
         from hfmodem.shrike import rxfront
-        return list(rxfront.decode_events(np.asarray(samples, float)))
+        events = list(rxfront.decode_events(np.asarray(samples, float)))
+        if getattr(self.station, '_receiver', None) is not None:
+            self._overheard = any(event.kind in ('fsk', 'connect', 'callb', 'p1reply')
+                                  and event.t >= len(samples) / self.waveform.rate - 1
+                                  for event in events)
+        return events
 
     def on_frame(self, frame) -> None:
         if self._on_event:
@@ -541,6 +693,10 @@ class SabirLink(ProtocolLink):
     def active(self):
         end = self.air._end if self.air is not None else None
         return end is not None and str(end.link.fsm.state) not in ("DISCONNECTED", "LISTENING")
+
+    @property
+    def hearing(self):
+        return self.air.seg.inb or super().hearing
 
     def make_lane(self, depth: int):
         from hfmodem.station.air import StationAir
@@ -589,6 +745,13 @@ class KestrelLink(ProtocolLink):
     def active(self):
         return self._transmitting or self.runtime.active
 
+    @property
+    def hearing(self):
+        wire = self.runtime.transport
+        modem = self.runtime.owner.modem
+        return (wire.receiving or wire.kiss_receiving or wire.channel_active(500)
+                or modem is not None and modem.incoming_pending)
+
     def make_lane(self, depth):
         return StreamLane(CARD_RATE_HZ, depth=depth)
 
@@ -600,7 +763,7 @@ class KestrelLink(ProtocolLink):
 
     def poll(self):
         transport = self.runtime.transport
-        for chunk in self.lane.poll():
+        for chunk in self.listen():
             lost = [f.index for f in chunk.faults if f.cause != 'flush']
             flushed = any(f.cause == 'flush' for f in chunk.faults)
             if flushed:
@@ -619,11 +782,12 @@ class KestrelLink(ProtocolLink):
         return []
 
     def emit(self, samples, bandwidth, *, responding=False, on_ptt=None, marks=None,
-             authority=None, fence=None):
+             authority=None, fence=None, about=None):
         self.playback_ended_at = None
         self.waveform = Waveform('vara', 48000, bandwidth)
         end = self.transmit(np.asarray(samples), why='VARA frame', responding=responding,
-                            on_ptt=on_ptt, marks=marks, authority=authority, fence=fence)
+                            on_ptt=on_ptt, marks=marks, authority=authority, fence=fence,
+                            about=about)
         if end is None:
             return False
         audio = self.station.audio
@@ -644,6 +808,292 @@ class KestrelLink(ProtocolLink):
 
     def on_frame(self, frame) -> None:
         raise AssertionError('VARA receives through its stream owner')
+
+
+class AetherLink(ProtocolLink):
+    """Aether HF: a stream receiver and granted-slot link on a thread of their own."""
+
+    waveform = Waveform("aether", CARD_RATE_HZ)
+
+    def __init__(self, station, **kw):
+        from .aether import Runtime
+        super().__init__(station, **kw)
+        self.runtime = Runtime(self)
+
+    @property
+    def active(self):
+        return self.runtime.active
+
+    @property
+    def hearing(self):
+        receiver = self.runtime._receiver
+        return receiver is not None and receiver.receiving
+
+    def make_lane(self, depth):
+        return StreamLane(CARD_RATE_HZ, depth=depth)
+
+    def start(self):
+        self.runtime.start()
+
+    def stop(self):
+        self.runtime.stop()
+
+    def restart(self):
+        from .aether import Runtime
+        self.runtime.stop()
+        self.runtime = Runtime(self)
+        self.runtime.start()
+
+    def poll(self):
+        for chunk in self.listen():
+            self.runtime.feed(chunk)
+        return []
+
+    def emit(self, samples, bandwidth, **request):
+        self.waveform = Waveform("aether", CARD_RATE_HZ, bandwidth)
+        return self.transmit(samples, why="Aether HF frames", **request)
+
+
+class ProgramLane(ProtocolLink):
+    """A lane whose modem may be another project's program, when `[protocols.<mode>] program` names one."""
+
+    #: The program's rows in `core.occupied`, where they differ from the built-in modem's.
+    program_occupies = ''
+
+    def __init__(self, station, **kw) -> None:
+        from hfmodem.station.contact import ContactOwner
+        super().__init__(station, **kw)
+        self.contact = ContactOwner(station.arbiter, self.waveform.name)
+
+    def make_lane(self, depth):
+        return StreamLane(CARD_RATE_HZ, depth=depth)
+
+    @property
+    def command(self):
+        config = self.station.cfg.protocols.get(self.waveform.name)
+        return config and config.program
+
+    def program(self):
+        """A runtime of the program the station file names, or None for the built-in modem."""
+        if not self.command:
+            return None
+        from hfmodem.station.programs import ProgramRuntime
+        return ProgramRuntime(self, self.waveform.name, self.command, contact=self.contact)
+
+    def restart(self) -> None:
+        """A fresh modem process on this lane in place of one that failed."""
+        self.runtime.stop()
+        self.runtime = self._runtime()
+        self.runtime.start()
+
+    @property
+    def ready(self):
+        runtime = self.runtime
+        return runtime is None or runtime.ready.is_set() or runtime.failure is not None
+
+    def revive(self) -> bool:
+        """Start a modem that failed again. Whether it takes commands yet; one that does not
+        get that far raises, and the next call starts it once more."""
+        runtime = self.runtime
+        if runtime is None or not runtime.failure:
+            return runtime is None or runtime.ready.is_set()
+        if not runtime.ready.is_set() and not runtime.told:
+            runtime.told = True
+            which = f'the {runtime.name} program' if self.command else 'the built-in modem'
+            raise ConnectionAbortedError(f'{which} stopped: {runtime.failure}')
+        self.restart()
+        return False
+
+    @property
+    def using(self):
+        """Which modem this lane runs."""
+        if not self.command:
+            return 'the built-in modem'
+        return 'the program ' + (self.command if isinstance(self.command, str) else ' '.join(self.command))
+
+    def lease(self, bandwidth, *, responding, on_ptt=None, authority=None, fence=None):
+        """The transmitter, keyed, for an over whose length its sender alone knows."""
+        waveform = Waveform(self.waveform.name, self.waveform.rate, str(bandwidth), self.program_occupies)
+        with self.dial_exchange():
+            lease = self.station.arbiter.lease(
+                protocol=waveform.name, settle_s=self.station.cfg.rig.ptt.settle_s, authority=authority,
+                emission=waveform.emission(self.station.rig.dial(), power_w=self.station.cfg.declared_power_w))
+            lease.responding, lease.on_ptt, lease.control_fence = responding, on_ptt, fence
+            lease.longest_s, lease.shares_authority = self.station.cfg.rig.max_key_s, True
+            return lease.__enter__()
+
+
+class OspreyLink(ProgramLane):
+    """Mercury owns the receive stream and submits each transmission to the arbiter."""
+
+    waveform = Waveform("mercury", 8000)
+    program_occupies = 'mercury-program'
+
+    @property
+    def hearing(self):
+        return bool(self.runtime.state.arriving)
+
+    def __init__(self, station, **kw) -> None:
+        super().__init__(station, **kw)
+        self.runtime = self._runtime()
+
+    def _runtime(self):
+        if program := self.program():
+            return program
+        from hfmodem.osprey.station_runtime import MercuryRuntime
+        from hfmodem.osprey.profile import KEYDOWN, MODES, NARROW, fits
+        rig, slowest = self.station.cfg.rig, MODES[NARROW]
+        def limit(max_key_s):
+            return min(KEYDOWN, longest_burst_s(max_key_s, rig.ptt.settle_s))
+        advice = None
+        if not fits(slowest, limit(rig.max_key_s)):
+            enough = next(s for s in range(30, 90) if fits(slowest, limit(s)))
+            advice = (f'Mercury skips the {slowest.air:g} s MFSK500 waveform. '
+                      f'To use it, set [rig] max_key_s = {enough}.')
+        return MercuryRuntime(self.emit, contact=self.contact,
+                              limit=limit(rig.max_key_s), advice=advice)
+
+    @property
+    def advice(self):
+        """What the operator should know at the start, or None."""
+        return self.runtime.advice
+
+    @property
+    def active(self):
+        return self.runtime.active
+
+    def start(self) -> None:
+        self.runtime.start()
+
+    def stop(self) -> None:
+        self.runtime.stop()
+
+    def modem_factory(self):
+        if self.runtime.failure:
+            self.restart()
+        return self.runtime.attach()
+
+    def poll(self):
+        for chunk in self.listen():
+            if any(f.cause == 'flush' for f in chunk.faults):
+                self.runtime.lost(chunk.at)
+            # A short loss reaches the modem as a jump in position, and is taken for a fade.
+            self.runtime.feed(chunk.at, chunk.samples)
+        return []
+
+    def emit(self, audio, bandwidth, latest, responding, on_ptt, authority=None, fence=None):
+        settle = round(self.station.cfg.rig.ptt.settle_s * CARD_RATE_HZ)
+        if latest is not None and int(self.station.audio.samples) + settle > latest:
+            return None, 'the time to answer had passed'
+        self.waveform = Waveform('mercury', 8000, str(bandwidth))
+        end = self.transmit(audio, why='Mercury frame', responding=responding, on_ptt=on_ptt,
+                            authority=authority, fence=fence)
+        return end, None if end is not None else self.refusals[-1]
+
+    def decode(self, samples: np.ndarray):
+        raise AssertionError('Mercury receives through its stream owner')
+
+    def on_frame(self, frame) -> None:
+        raise AssertionError('Mercury receives through its stream owner')
+
+
+class GoshawkLink(ProgramLane):
+    """Data2G. A host's modem is made when it attaches; with none, nothing is received.
+
+    A program in its place runs as long as the lane does."""
+
+    waveform = Waveform("data2g", 8000)
+
+    def __init__(self, station, **kw):
+        self.modem = None
+        super().__init__(station, **kw)
+        self.runtime = self._runtime()
+
+    _runtime = ProgramLane.program
+
+    @property
+    def active(self):
+        return (self.runtime or self.modem) is not None and (self.runtime or self.modem).active
+
+    @property
+    def hearing(self):
+        return self.arriving or self.others_on
+
+    @property
+    def arriving(self):
+        """Whether a burst is coming in."""
+        return bool(self.runtime.state.arriving if self.runtime else self.modem and self.modem.arriving)
+
+    @property
+    def others_on(self):
+        """Whether other stations are heard in contact, which the busy check can miss."""
+        return bool(self.modem and self.modem.others_on)
+
+    @property
+    def advice(self):
+        """What the operator should know at the start, or None."""
+        if self.runtime:
+            return self.runtime.advice
+        if self.modem and self.modem.left_out:
+            return (f'Data2G limits transmissions to {self.longest:.0f} s and skips '
+                    + ', '.join(self.modem.left_out))
+
+    @property
+    def position(self):
+        return int(self.station.audio.samples)
+
+    @property
+    def longest(self):
+        rig = self.station.cfg.rig
+        return longest_burst_s(rig.max_key_s, rig.ptt.settle_s)
+
+    @property
+    def refusal(self):
+        return self.refusals[-1] if self.refusals else "the station cannot transmit"
+
+    def start(self):
+        if self.runtime:
+            self.runtime.start()
+
+    def modem_factory(self, *, authority=None, fence=None):
+        if self.runtime:
+            if self.runtime.failure:
+                self.restart()
+            return self.runtime.attach(authority=authority, fence=fence)
+        from hfmodem.goshawk.station_runtime import StationModem
+        self.stop()
+        self.modem = StationModem(self, authority=authority, fence=fence)
+        identity = self.station.arbiter.identity
+        if identity is not None:
+            self.modem.session.automatic_id = identity.mode != 'none'
+        return self.modem
+
+    def poll(self):
+        chunks = self.listen()
+        if self.runtime:
+            for chunk in chunks:
+                self.runtime.feed(chunk.at, chunk.samples)
+        elif self.modem is not None and not self.modem.stopped:
+            for chunk in chunks:
+                self.modem.feed(chunk)
+        return []
+
+    def send(self, audio, bandwidth, *, id_call='', **kw):
+        self.waveform = Waveform("data2g", 8000, bandwidth)
+        named = _names_station(self.station.arbiter, id_call)
+        return self.transmit(audio, why="Data2G burst", identifies=named, **kw)
+
+    def stop(self):
+        if self.runtime:
+            self.runtime.stop()
+        elif self.modem is not None and not self.modem.stopped:
+            self.modem.stop()
+
+    def decode(self, samples: np.ndarray):
+        raise AssertionError("Data2G receives through its stream owner")
+
+    def on_frame(self, frame) -> None:
+        raise AssertionError("Data2G receives through its stream owner")
 
 
 class _ThreadedModemLink(ProtocolLink):
@@ -679,11 +1129,51 @@ class _ThreadedModemLink(ProtocolLink):
             self._expect_audio = at + len(chunk)
         return []
 
-    def _send(self, audio: np.ndarray, rate: int):
+    def _send(self, audio: np.ndarray, rate: int, at: int | None = None):
         if rate != self.waveform.rate:
             raise ValueError(f"{self.waveform.name}: expected {self.waveform.rate} Hz, got {rate}")
-        end = self.transmit(audio)
+        end = self.transmit(audio, at=at)
         return self.refusals[-1] if end is None else end
+
+    def _held(self):
+        for name, lane in self.station.lanes.items():
+            if name != self.waveform.name and lane.active:
+                return True
+        return False
+
+    def _tune(self, channel: int):
+        if self._held():
+            return None
+        rig = self.station.rig
+        audio = self.station.audio
+        arbiter = self.station.arbiter
+        try:
+            with arbiter.try_hold() if arbiter is not None else nullcontext(True) as held:
+                if not held:
+                    return None
+                if rig is not None:
+                    self.release_dial_pin()
+                    try:
+                        rig.tune(self.dials[channel] + band.DIAL_OFFSET_HZ)
+                    finally:
+                        # Publish before releasing retune ownership.  A queued
+                        # RPR request then fails eligibility on the new dial.
+                        rpr = self.station.lanes.get("rpr")
+                        if rpr is not None:
+                            rpr.retuned(int(audio.sample_now()) if audio is not None else 0)
+        except RigError as exc:
+            print(f"{self.waveform.name}: rig would not tune to {self.dials[channel] / 1e3:.1f} kHz ({exc})",
+                  file=sys.stderr)
+            return None
+        return int(audio.sample_now()) if audio is not None else 0
+
+    def _tune_back(self) -> None:
+        rig = self.station.rig
+        if rig is not None:
+            try:
+                rig.tune(self.station.cfg.rig.centre_hz)
+            except RigError as exc:
+                print(f"{self.waveform.name}: could not restore station frequency ({exc})", file=sys.stderr)
 
     def start(self) -> None:
         self.modem.start()
@@ -757,6 +1247,7 @@ class AleLink(_ThreadedModemLink):
     waveform = Waveform("ale", ALE_RATE)
 
     def __init__(self, station, **kw) -> None:
+        from hfmodem.bateleur.ale import words as W
         from hfmodem.bateleur.ale.controller import Config
         from hfmodem.bateleur.ale.modem import AleModem
         self.station = station
@@ -780,6 +1271,8 @@ class AleLink(_ThreadedModemLink):
         else:
             cfg = Config(list(p.addresses), names, activity_s=p.activity_s,
                          sound_s=p.sound_s, nets=nets, **common)
+        if not p.sound_invites:
+            cfg.sound_terminator = W.TWAS
         if p.lp_level:
             print(f"ale: linking protection AL-{p.lp_level} enabled; ALE words use the configured key", file=sys.stderr)
             for dial in self.dials:
@@ -810,12 +1303,6 @@ class AleLink(_ThreadedModemLink):
             return None
         return super().transmit(audio, **kw)
 
-    def _held(self):
-        for name, lane in self.station.lanes.items():
-            if name != "ale" and lane.active:
-                return True
-        return False
-
     def _send(self, audio: np.ndarray, rate: int):
         rig = self.station.rig
         with self.dial_exchange():
@@ -830,31 +1317,6 @@ class AleLink(_ThreadedModemLink):
             except RigError as exc:
                 return f"dial read failed: {exc}"
             return super()._send(audio, rate)
-
-    def _tune(self, channel: int):
-        if self._held():
-            return None
-        rig = self.station.rig
-        audio = self.station.audio
-        arbiter = self.station.arbiter
-        try:
-            with arbiter.try_hold() if arbiter is not None else nullcontext(True) as held:
-                if not held:
-                    return None
-                if rig is not None:
-                    self.release_dial_pin()
-                    try:
-                        rig.tune(self.dials[channel] + band.DIAL_OFFSET_HZ)
-                    finally:
-                        # Publish before releasing retune ownership.  A queued
-                        # RPR request then fails eligibility on the new dial.
-                        rpr = self.station.lanes.get("rpr")
-                        if rpr is not None:
-                            rpr.retuned(int(audio.sample_now()) if audio is not None else 0)
-        except RigError as exc:
-            print(f"ale: rig would not tune to {self.dials[channel] / 1e3:.1f} kHz ({exc})", file=sys.stderr)
-            return None
-        return int(audio.sample_now()) if audio is not None else 0
 
     def _busy(self, audio: np.ndarray) -> bool:
         return is_busy(audio, CARD_RATE_HZ, occupied_hz("ale"))[0]
@@ -918,12 +1380,7 @@ class AleLink(_ThreadedModemLink):
         if directory is not None:
             if not join(directory, time.monotonic() + .25):
                 raise LeaseTimeout("ale-directory")
-        rig = self.station.rig
-        if rig is not None:
-            try:
-                rig.tune(self.station.cfg.rig.centre_hz)
-            except RigError as exc:
-                print(f"ale: could not restore station frequency ({exc})", file=sys.stderr)
+        self._tune_back()
 
 
 
@@ -961,6 +1418,168 @@ class DscLink(_ThreadedModemLink):
                                                         station.cfg.rig.ptt.settle_s),
                               log=lambda m: print(m, file=sys.stderr))
         super().__init__(station, **kw)
+
+
+
+class HfdlLink(_ThreadedModemLink):
+    """HFDL, as an aircraft or a ground station. An aircraft with ``channels`` moves
+    the radio among them until a ground station answers."""
+
+    waveform = Waveform("hfdl", HFDL_RATE)
+    dials = ()
+
+    @classmethod
+    def validate_options(cls, options):
+        from hfhost.config import ConfigError
+        from hfmodem.peregrine.modem import settings
+        try:
+            settings(options)
+        except ValueError as exc:
+            raise ConfigError(f"hfdl options: {exc}") from None
+
+    def __init__(self, station, **kw) -> None:
+        from hfmodem.peregrine.modem import HfdlModem, settings
+        p = station.cfg.protocols["hfdl"]
+        rig = station.cfg.rig
+        self.dials = [int(round(f)) for f in p.channels]
+        self.names = [f"{d / 1e3:.1f}" for d in self.dials]
+        self.modem = HfdlModem(settings(p.options), send=self._send, card_rate=CARD_RATE_HZ,
+                               max_key_s=longest_burst_s(rig.max_key_s, rig.ptt.settle_s),
+                               settle_s=rig.ptt.settle_s, channels=len(self.dials),
+                               tune=self._tune, log=lambda m: print(m, file=sys.stderr))
+        super().__init__(station, **kw)
+
+    @property
+    def active(self):
+        return self.modem.linked
+
+    def stop(self) -> None:
+        super().stop()
+        if self.dials:
+            self._tune_back()
+
+
+class AirSelcalLink(_ThreadedModemLink):
+    """Aviation SELCAL on the channel the radio is on: every call heard, and calls sent
+    on command."""
+
+    waveform = Waveform("air-selcal", AIR_SELCAL_RATE)
+
+    def __init__(self, station, **kw) -> None:
+        from hfmodem.peregrine.selcal_station import SelcalModem
+        self.modem = SelcalModem(station.cfg.protocols["air-selcal"].addresses, send=self._send,
+                                 card_rate=CARD_RATE_HZ, log=lambda m: print(m, file=sys.stderr))
+        super().__init__(station, **kw)
+
+
+class _WholeLane(StreamLane):
+    """Keeps what came in during our own bursts: the modem knows when those were."""
+
+    def flush_to(self, card_index: int) -> None:
+        pass
+
+
+class SitorLink(ProtocolLink):
+    """SITOR mode A. Its cycle is only nine of the station's polls long, so the modem's
+    own thread reads the lane. It holds the station's contact from the call to standby, and
+    rests while another mode does."""
+
+    waveform = Waveform("sitor", CARD_RATE_HZ)
+
+    @classmethod
+    def validate_options(cls, options):
+        from hfmodem.lanner.arqstation import settings
+        try:
+            settings(options)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"sitor options: {exc}") from None
+
+    def __init__(self, station, **kw) -> None:
+        from hfmodem.station.contact import ContactOwner
+        super().__init__(station, **kw)
+        self.contact = ContactOwner(station.arbiter, "sitor")
+        self.authority = self.fence = self.on_ptt = None
+        self.modem = self._modem()
+
+    def _modem(self):
+        from hfmodem.lanner.arqstation import ArqStation, settings
+        p = self.station.cfg.protocols["sitor"]
+        return ArqStation(p.addresses, settings(p.options), take=self.listen, send=self._send,
+                          admit=lambda: self.contact.admit(authority=self.authority, fence=self.fence),
+                          release=lambda: self.contact.close(peer_closed=self.modem.peer_closed),
+                          log=lambda m: print(m, file=sys.stderr))
+
+    @property
+    def active(self):
+        return self.modem.linked
+
+    def make_lane(self, depth):
+        return _WholeLane(CARD_RATE_HZ, depth=depth)
+
+    def poll(self):
+        return []
+
+    def sync_dial_pin(self):
+        if not self.active:
+            self.release_dial_pin()
+
+    def _send(self, audio, rate, at, answering):
+        # A cycle has no time to ask the radio where it is, so a contact asks once.
+        rig = self.station.rig
+        with self._pin_lock:
+            if rig is not None and self._dial_pin is None:
+                try:
+                    rig.dial()
+                    pin = rig.pin_dial()
+                    pin.__enter__()
+                except RigError as exc:
+                    return str(exc)
+                self._dial_pin = pin
+        # The arbiter times PTT by the card, and the last of the burst is still behind it.
+        audio = np.append(audio, np.zeros(self.station.audio.tx_latency_n))
+        arbiter = self.station.arbiter
+        late = arbiter.dropped_late if arbiter is not None else 0
+        end = self.transmit(audio, at=at, responding=answering, on_ptt=self.on_ptt,
+                            authority=self.authority, fence=self.fence)
+        if end is None and (arbiter is None or arbiter.dropped_late == late):
+            return self.refusals[-1]
+        return end
+
+    def timing(self) -> tuple[int, int]:
+        """How long before a burst the card must have it, and how soon after a received
+        signal an answer can be on the air with PTT settled."""
+        audio = self.station.audio
+        lat, settle = getattr(audio, "lat", None) or 0, self.station.cfg.rig.ptt.settle_s
+        notice = lat + audio.tx_latency_n + arm_notice(audio.blocksize)
+        answer = lat // 2 + round(settle * CARD_RATE_HZ)
+        # Audio comes in batches of up to 8 ms, and is looked at every 2.
+        return notice + round(0.005 * CARD_RATE_HZ), max(notice + round(0.017 * CARD_RATE_HZ),
+                                                         answer + round(0.012 * CARD_RATE_HZ))
+
+    def start(self) -> None:
+        lead, turn = self.timing()
+        self.modem.start(lead=lead, turn=turn)
+
+    def attach(self, *, authority, fence, on_ptt):
+        """A fresh modem for the station's chat, not yet started."""
+        self.halt()
+        self.authority, self.fence, self.on_ptt = authority, fence, on_ptt
+        self.modem = self._modem()
+        return self.modem
+
+    def halt(self) -> None:
+        rig = self.station.cfg.rig
+        if not self.modem.stop(timeout=rig.max_key_s + rig.ptt.settle_s):
+            raise LeaseTimeout(self.waveform.name)
+        self.modem.link.drop()
+        self.contact.close()
+        self.release_dial_pin()
+
+    def stop(self) -> None:
+        arbiter = self.station.arbiter
+        if arbiter is not None:
+            arbiter.disable(self.waveform.name, "lane stopped")
+        self.halt()
 
 
 @dataclass
@@ -1016,6 +1635,8 @@ class RprLink(ProtocolLink):
         self._expected = None
         self._discard_fault = None
         self._on_frame = on_frame
+        #: Told of each keying, and of each frame read, by an attached chat.
+        self.on_ptt = self.monitor = None
         self.host = None
         self.packet_engine = None
         self.drive_scale = 1.0
@@ -1054,7 +1675,7 @@ class RprLink(ProtocolLink):
 
     def poll(self):
         result = []
-        for chunk in self.lane.poll():
+        for chunk in self.listen():
             at, samples = chunk
             boundary = (self.station.arbiter.receive_boundary
                         if self.station.arbiter is not None else (0, 0))
@@ -1128,8 +1749,11 @@ class RprLink(ProtocolLink):
         except ValueError:
             pass
         else:
-            print(f"rpr RX from {callsign(frame.addresses[1])} control=0x{frame.control:02x}",
-                  file=sys.stderr, flush=True)
+            if self.monitor is not None:
+                self.monitor(frame)
+            else:
+                print(f"rpr RX from {callsign(frame.addresses[1])} control=0x{frame.control:02x}",
+                      file=sys.stderr, flush=True)
         if self.host is not None:
             if channel_epoch is None:
                 self.host.send_frame(raw)
@@ -1172,6 +1796,10 @@ class RprLink(ProtocolLink):
     def active(self):
         return ((self.packet_engine is not None and self.packet_engine.active)
                 or self._active is not None or bool(self._queue))
+
+    @property
+    def hearing(self):
+        return self.receiver.held or not self.access.clear()
 
     def _record(self, request, outcome, reason="", *, final=True, **fields):
         if not wait_until(lambda r: self._journal_lock.acquire(True, r), time.monotonic() + 2):
@@ -1300,6 +1928,8 @@ class RprLink(ProtocolLink):
             return self._serve_packet(request)
 
     def _serve_packet(self, request):
+        from hfmodem.ax25.connected import callsign
+        from hfmodem.ax25.frame import parse
         from hfmodem.brubru.tx import lead_s, transmit
 
         arbiter, rig = self.station.arbiter, self.station.rig
@@ -1320,6 +1950,7 @@ class RprLink(ProtocolLink):
             if len(bursts) != 1:
                 raise ValueError("frame fits no permitted class")
             burst, = bursts
+            source = callsign(parse(request.frame).addresses[1])
         except ValueError as exc:
             self._record(request, "refused", str(exc))
             return
@@ -1344,7 +1975,10 @@ class RprLink(ProtocolLink):
                             eligible=lambda: request.channel_epoch == arbiter.receive_boundary[0]
                                              and self._eligible(),
                             lead_s=burst.lead_s(self.txdelay, settle), expires=request.queued + 60,
-                            gain=self.drive_scale)
+                            gain=self.drive_scale, on_ptt=self.on_ptt,
+                            identifies=_names_station(arbiter, source),
+                            authority=getattr(self.packet_engine, 'authority', None),
+                            control_fence=getattr(self.packet_engine, 'fence', None))
             try:
                 result = arbiter.submit_result(req)
             except Exception as exc:
@@ -1379,14 +2013,101 @@ class RprLink(ProtocolLink):
 
 #: What `station/process.py` builds when a protocol is enabled. A dict rather than
 #: a registry class: these links are known at import time.
+@dataclass(frozen=True, slots=True)
+class _Js8Frame(Waveform):
+    """One JS8 frame, at the offset and speed it goes out with."""
+    extent_hz: tuple = ()
+
+    def emission(self, dial_hz: int, **kw) -> Emission:
+        return Emission(dial_hz, *self.extent_hz, technique=self.name, **kw)
+
+
+class Js8Link(ProtocolLink):
+    """The JS8 modem: slots of the clock, one frame keyed in each while there is one to send.
+
+    A lone query or heartbeat keys as an errand of the station. A link holds the station's
+    contact until its last message is out, and while another mode holds it JS8 neither
+    decodes nor keys.
+    """
+
+    waveform = Waveform("js8", 12000)
+
+    def __init__(self, station, **kw) -> None:
+        from hfmodem.harrier.js8_modem import Js8Modem
+        from hfmodem.station.contact import ContactOwner
+        self.on_ptt = lambda on: None
+
+        def modem():
+            made = Js8Modem(self._send, position=lambda: station.audio.sample_now(), card_rate=CARD_RATE_HZ,
+                            contact=ContactOwner(station.arbiter, "js8"), resting=lambda: self.resting)
+            made.station.longest_s, made.station.needs_s = self._longest_s, self._needs_s
+            return made
+        self._modem = modem
+        self.modem = self._modem()
+        super().__init__(station, **kw)
+
+    @property
+    def active(self):
+        return self.modem.active
+
+    def make_lane(self, depth):
+        return StreamLane(CARD_RATE_HZ, depth=depth)
+
+    def poll(self):
+        for chunk in self.listen():
+            self.modem.feed(chunk.at, chunk.samples)
+        return []
+
+    def _longest_s(self):
+        rig = self.station.cfg.rig
+        if getattr(self.station.rig, "asynchronous", False):
+            return rig.max_key_s - rig.ptt.settle_s
+        return longest_burst_s(rig.max_key_s, rig.ptt.settle_s)
+
+    def _needs_s(self, duration_s):
+        """The least whole `max_key_s` that admits a frame of `duration_s`."""
+        settle = self.station.cfg.rig.ptt.settle_s
+        if getattr(self.station.rig, "asynchronous", False):
+            return math.ceil(duration_s + settle)
+        return next(limit for limit in itertools.count(math.ceil(duration_s))
+                    if longest_burst_s(limit, settle) >= duration_s)
+
+    def _send(self, audio, rate, at, extent_hz):
+        self.waveform = _Js8Frame("js8", rate, extent_hz=extent_hz)
+        return self.transmit(audio, why="JS8 frame", at=at, on_ptt=self.on_ptt,
+                             authority=self.modem.authority, fence=self.modem.fence)
+
+    def restart(self):
+        """A fresh modem in place of one that stopped."""
+        self.modem.stop()
+        self.modem = self._modem()
+
+    def stop(self):
+        if not self.modem.stop(timeout=self.station.cfg.rig.max_key_s + 5):
+            raise LeaseTimeout("js8")
+
+    def decode(self, samples: np.ndarray):
+        raise AssertionError("JS8 receives its stream slot by slot")
+
+    def on_frame(self, frame) -> None:
+        raise AssertionError("JS8 receives its stream slot by slot")
+
+
 LINKS = {
     "pactor": ShrikeLink,
     "vara": KestrelLink,
     "ardop": BesraLink,
+    "mercury": OspreyLink,
+    "data2g": GoshawkLink,
+    "aether": AetherLink,
     "sabir": SabirLink,
     "bateleur": BateleurLink,
     "ale": AleLink,
     "selcall": SelcallLink,
     "dsc": DscLink,
+    "hfdl": HfdlLink,
+    "air-selcal": AirSelcalLink,
+    "sitor": SitorLink,
     "rpr": RprLink,
+    "js8": Js8Link,
 }

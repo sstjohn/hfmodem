@@ -213,7 +213,7 @@ def test_ready_occupancy_decision_shares_first_key_clock(transport, monkeypatch,
         return False, -2.0
 
     monkeypatch.setattr(io, "channel_busy", sense)
-    monkeypatch.setattr(io, "rx_level_range", lambda _seconds: (-30.0, -40.0))
+    monkeypatch.setattr(io, "rx_level_range", lambda _seconds: (-30.0, -40.0, -35.0))
     monkeypatch.setattr(io, "prime_floor", lambda: None)
     assert kc.wait_clear_channel(io, "2750", 8, False)
     clock.now += .007

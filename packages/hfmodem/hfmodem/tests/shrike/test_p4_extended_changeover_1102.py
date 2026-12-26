@@ -114,11 +114,16 @@ def test_resumed_counted_source_ends_the_repeat_window():
     assert stream(events) == TEXT + sent
 
 
-@pytest.mark.parametrize('status,data', [(0x47, PROMPT), (0xc3, PROMPT)])
+@pytest.mark.parametrize('status,data', [(0x4f, PROMPT), (0xc3, PROMPT)])
 def test_unsupported_repeat_after_the_grant_still_reaches_host_validation(status, data):
     m, events = granted()
     receive(m, Kind.NORMAL, 58.519, status, data.ljust(40, b'\x1e'))
-    assert m.adapter.failure and stream(events) == TEXT
+    assert stream(events) == TEXT
+    if status == 0x4f:
+        assert m.adapter.failure is None and m.application_failure is None
+        assert any(e['event'] == 'source-unread' for e in m.link_events)
+    else:
+        assert m.adapter.failure.startswith('unsupported P4 extended status')
 
 
 def answered(m, reg, responds_to):
@@ -168,8 +173,8 @@ def test_recorded_extended_changeover_repeat_is_a_duplicate():
     assert adapter.result.duplicate and adapter.result.replayed_source_bytes == len(PROMPT)
 
 
-@pytest.mark.parametrize('status', [0xa0, 0xa3, 0xc7, 0xe7])
-def test_extended_close_and_source_modes_stay_refused(status):
+@pytest.mark.parametrize('status', [0xa0, 0xa3, 0xcf, 0xef])
+def test_extended_close_and_reserved_coding_are_refused(status):
     with pytest.raises(P4StreamFailure):
         P4Host().accept(packet(Kind.NORMAL, 0, status, K0NTS[3][3]).observation.frame)
 

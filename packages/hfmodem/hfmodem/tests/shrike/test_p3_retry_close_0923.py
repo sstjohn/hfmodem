@@ -69,14 +69,14 @@ def test_exhausted_iss_offers_goodbye_in_its_current_slot(refuse):
     output.refuse = refuse
     before = len(output.packets)
     link.on_cycle()
-    assert output.packets[before:] == [(123, 1, b"", 0x9a, False)]
+    assert output.packets[before:] == [(123, 1, b"", 0x99, False)]
     assert link._qrt_pending and link._budget_goodbye
     assert link.state == arq.State.DISCONNECTING
     assert link.said_goodbye is not refuse
     output.refuse = False
     output.slot = 124
     link.on_cycle()
-    assert output.packets[before + 1:] == [(124, 1, b"", 0x9a, False)]
+    assert output.packets[before + 1:] == [(124, 1, b"", 0x99, False)]
 
 
 def test_exhausted_iss_retains_unconfirmed_field_and_suffix():

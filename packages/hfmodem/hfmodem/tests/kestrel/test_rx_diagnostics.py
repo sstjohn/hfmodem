@@ -34,7 +34,7 @@ def test_failed_expected_data_reports_nak_without_claiming_sender(monkeypatch, r
     station._irs_nak(phy.LevelRead(6, (), None, 1))
     assert io.msgs == [
         f'link-recovery requested: Recovery: {peer}: retry request transmitted; '
-        'waiting for protocol progress from the peer. Receipt of the request is unknown.',
+        'waiting for protocol progress from the peer.',
         f'rx expected DATA at level 6 failed '
         f'(expected peer {peer}; identity unverified): NAK, retry due at level 5']
     assert io.keys == 0 and not io.sent

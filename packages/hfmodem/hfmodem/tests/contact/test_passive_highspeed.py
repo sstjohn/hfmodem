@@ -49,7 +49,7 @@ def test_native_missing_vmail_is_recovered_at_levels_5_6_7_without_active_protoc
         991, '48fdeacc372ffebae96f23ef9a3456c9f21b138e3532d7c56c23c41bc039dee4')
     for level in (5, 6, 7):
         assert any(s.kind == 'level' and s.text.startswith(f'level {level}') for s in said)
-    assert any('possible retransmission' in s.text for s in said)
+    assert any('may be a repeat' in s.text for s in said)
     assert {s.kind for s in said} <= {'stage', 'text', 'level', 'coverage', 'payload'}
     # Only the station that signs on the air is named; a call inside the forwarded
     # message is not the RF sender.
@@ -93,7 +93,7 @@ def watch_with_full_queue():
     w = S.SlotWatch.__new__(S.SlotWatch)
     w._in, w._out = queue.Queue(maxsize=1), queue.Queue()
     w._commands, w._command_lock = deque(), threading.Lock()
-    w._dropped, w._generation, w._calling = 0, 0, 14_105_000
+    w._dropped, w._generation, w._plan = 0, 0, S.Plan.of(14_105_000)
     w._table, w._found, w._now = [], [], 0
     w._in.put(np.zeros(960))
     return w
@@ -112,7 +112,7 @@ def test_full_queue_cannot_make_retune_or_heard_fail_the_active_contact():
     assert w._generation == 1 and len(w._commands) == 2
     w.put(np.ones(960)); assert w._dropped == 960
     w._in.get_nowait(); w._controls()
-    assert w._in.get_nowait() == ('tune', 14_105_750, 14_105_000, 1)
+    assert w._in.get_nowait() == ('tune', 14_105_750, S.Plan.of(14_105_000), 1)
     w._controls(); assert w._in.get_nowait() == ('heard', 'KF0RKC', 1)
 
 
@@ -126,9 +126,9 @@ def test_global_elapsed_time_debt_holds_other_channels_until_credit_returns(monk
             return []
         def drain_notices(self): return []
     monitor._channels = [SimpleNamespace(slot=i, audio_hz=750 + 750 * i,
-                                        high=Reader(), mixer=lambda x: x) for i in range(2)]
+                                        high=Reader(), awake=-1e9) for i in range(2)]
     monitor._measure = lambda _: []
-    monitor._read = lambda *a: []
+    monitor._wakes = lambda *a: False
     monitor._idle = lambda *a: []
     monitor._judge = lambda ch: SimpleNamespace(state='quiet', calls=[])
     monkeypatch.setattr(S.time, 'monotonic', lambda: now[0])
@@ -168,7 +168,7 @@ def test_pending_band_then_slot_tune_keeps_authoritative_calling_frequency():
     w = watch_with_full_queue()
     w.retune(7_105_000, 7_105_000); w.retune(7_105_750)
     w._in.get_nowait(); w._controls()
-    assert w._in.get_nowait() == ('tune', 7_105_750, 7_105_000, 2)
+    assert w._in.get_nowait() == ('tune', 7_105_750, S.Plan.of(7_105_000), 2)
 
 
 def test_capture_drops_instead_of_waiting_for_ui_control_lock():
@@ -195,7 +195,7 @@ def test_retune_cannot_interleave_between_control_flush_and_audio_enqueue():
     audio.join(20); tune.join(20)
     assert not audio.is_alive() and not tune.is_alive()
     assert isinstance(w._in.get_nowait(), np.ndarray)
-    assert w._in.get_nowait() == ('tune', 14_105_750, 14_105_000, 1)
+    assert w._in.get_nowait() == ('tune', 14_105_750, S.Plan.of(14_105_000), 1)
 
 
 @pytest.mark.parametrize('n, said', [(2400, '0.05'), (72000, '1.50')])
@@ -217,10 +217,10 @@ def test_partial_emission_never_joins_retained_fragments_across_unknown_loss(mon
         ready = True
         def read(self): return ['first', 'third']
         def drain_notices(self): return ['partial DATA emission: 2 of 3 frames validated']
-    ch = SimpleNamespace(slot=1, audio_hz=750, high=Reader(), mixer=lambda x: x)
+    ch = SimpleNamespace(slot=1, audio_hz=750, high=Reader(), awake=-1e9)
     monitor._channels = [ch]
     monitor._measure = lambda _: []
-    monitor._read = lambda *a: []
+    monitor._wakes = lambda *a: False
     monitor._idle = lambda *a: []
     monitor._judge = lambda _: SimpleNamespace(state='quiet', calls=[])
     carried = []

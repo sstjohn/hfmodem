@@ -48,7 +48,7 @@ def test_base_candidate_loss_is_reported_and_breaks_text_carry(monkeypatch):
         return []
     monkeypatch.setattr(channel.frames, 'feed', feed)
     found = monitor._read(channel, evidence, np.zeros(S.BLOCK))
-    assert any(kind == 'qso' and said.kind == 'coverage' and 'validated frames retained' in said.text
+    assert any(kind == 'qso' and said.kind == 'coverage' and 'some were skipped' in said.text
                for kind, _, said in found)
     assert evidence.text == '' and evidence.last_chunk is None
 

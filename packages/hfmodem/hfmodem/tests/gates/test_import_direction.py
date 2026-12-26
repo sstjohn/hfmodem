@@ -17,9 +17,9 @@ PACKAGES = REPO / "packages"
 LAYERS = {
     0: {"core", "ax25", "evidence_locations"},
     1: {"brubru", "shrike", "kestrel", "besra", "sabir", "lanner", "bateleur",
-        "macagua", "melierax", "merlin"},
+        "macagua", "melierax", "merlin", "osprey", "goshawk", "kite", "harrier", "peregrine"},
     2: {"station", "monitor"},
-    3: {"contact", "winlink"},
+    3: {"contact", "winlink", "radiopost"},
     4: {"bbs", "postoffice", "operator", "ui", "cli", "__main__"},
 }
 
@@ -29,6 +29,7 @@ PRIVATE_ROOTS = {"tools", "working", "tests"} | {
     if p.suffix == ".py" or p.is_dir() and p.name != "__pycache__"
 }
 ALLOWLIST = frozenset("""creance.monitor.runners.p4_runner -> corpuslib
+creance.monitor.runners.p4_runner -> pchat_watch
 creance.monitor.runners.p4_runner -> pchat_watch.pactor
 hfmodem.besra.arq.modem -> hfmodem.besra.host.modem_core
 hfmodem.besra.arq.modem -> hfmodem.besra.host.protocol
@@ -37,10 +38,11 @@ hfmodem.besra.host.run_server -> hfmodem.winlink
 hfmodem.besra.host.run_server -> hfmodem.winlink.message
 hfmodem.besra.host.run_server -> hfmodem.winlink.receive
 hfmodem.besra.sim.echo -> hfmodem.besra.host.modem_core
-hfmodem.brubru.host.mail -> hfmodem.winlink.client
+hfmodem.brubru.host.mail -> hfmodem.winlink
 hfmodem.contact.pchat -> hfmodem.bbs.frontends.ptc
 hfmodem.contact.vchat -> hfmodem.bbs.frontends.vchat
 hfmodem.core.config -> hfmodem.winlink.session
+hfmodem.goshawk.staged_pipe -> hfmodem.goshawk.station_runtime
 hfmodem.kestrel.arq.modem -> hfmodem.kestrel.host.modem_core
 hfmodem.kestrel.arq.run_pair -> hfmodem.kestrel.host.server
 hfmodem.lanner.qso -> hfmodem.station.qsolog
@@ -66,16 +68,19 @@ hfmodem.station.bbs -> hfmodem.bbs.config
 hfmodem.station.bbs -> hfmodem.bbs.model
 hfmodem.station.bbs -> hfmodem.bbs.service
 hfmodem.station.chat -> hfmodem.bbs.store
-hfmodem.station.chat -> hfmodem.contact.chat_controller
+hfmodem.station.arbiter -> hfmodem.contact.chat_channels
+hfmodem.station.chat -> hfmodem.contact.air
 hfmodem.station.chat -> hfmodem.contact.chat_session
 hfmodem.station.chat -> hfmodem.contact.chat_state
 hfmodem.station.chat -> hfmodem.contact.slots
 hfmodem.station.chat -> hfmodem.contact.vchat
+hfmodem.station.listener -> hfmodem.contact.chat_channels
 hfmodem.station.listener -> hfmodem.contact.chat_geometry
 hfmodem.station.listener -> hfmodem.contact.chat_heard
 hfmodem.station.listener -> hfmodem.contact.chat_state
 hfmodem.station.listener -> hfmodem.contact.vchat
-hfmodem.station.listener_chat -> hfmodem.bbs.frontends.ptc
+hfmodem.station.listener_chat -> hfmodem.contact.air
+hfmodem.station.listener_chat -> hfmodem.contact.chat_channels
 hfmodem.station.listener_chat -> hfmodem.contact.chat_geometry
 hfmodem.station.listener_chat -> hfmodem.contact.chat_roam
 hfmodem.station.listener_chat -> hfmodem.contact.chat_session
@@ -83,9 +88,16 @@ hfmodem.station.listener_chat -> hfmodem.contact.pchat
 hfmodem.station.listener_chat -> hfmodem.contact.slots
 hfmodem.station.listener_chat -> hfmodem.contact.vchat
 hfmodem.station.listener_chat -> hfmodem.contact.wire_profile
-hfmodem.station.listener_mail -> hfmodem.contact.vchat
 hfmodem.station.listener_mail -> hfmodem.winlink
+hfmodem.station.listener_radiopost -> hfmodem.radiopost.identity
+hfmodem.station.listener_radiopost -> hfmodem.radiopost.session
+hfmodem.station.listener_radiopost -> hfmodem.radiopost.wire
+hfmodem.station.overheard -> hfmodem.contact.vchat
+hfmodem.station.prober -> hfmodem.contact.chat_geometry
+hfmodem.station.prober -> hfmodem.contact.choose
+hfmodem.station.prober -> hfmodem.contact.vchat
 hfmodem.station.mail -> hfmodem.winlink
+hfmodem.station.mail_call -> hfmodem.winlink
 hfmodem.station.pskreporter -> hfmodem""".splitlines())
 
 
@@ -298,32 +310,6 @@ def test_bootstrap_resource_allowance_is_exact(value, accepted, tmp_path, monkey
             test_shipping_code_never_reaches_outside_its_distribution('hfmodem')
 
 
-def _capture_output_component(rel, node, parents):
-    if rel != 'hfmodem/core/capture_identity.py' or node.value != 'working':
-        return False
-    parent = parents.get(node)
-    if not (isinstance(parent, ast.BinOp) and isinstance(parent.op, ast.Div)
-            and parent.right is node and isinstance(parent.left, ast.Name)
-            and parent.left.id == 'repo'):
-        return False
-    while parent is not None and not isinstance(parent, ast.FunctionDef):
-        parent = parents.get(parent)
-    return parent is not None and parent.name == 'allocate_arm'
-
-
-@pytest.mark.parametrize('expression, accepted', [
-    ('repo / "working" / basename', True),
-    ('Path("working")', False), ('sys.path.insert(0, "working")', False),
-    ('repo / "tools" / basename', False),
-])
-def test_capture_output_exception_cannot_hide_private_inputs(expression, accepted):
-    tree = ast.parse('def allocate_arm(repo):\n    return ' + expression)
-    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
-    node = next(n for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str))
-    assert _capture_output_component('hfmodem/core/capture_identity.py', node, parents) is accepted
-    assert not _capture_output_component('hfmodem/core/other.py', node, parents)
-
-
 @pytest.mark.parametrize("dist", ["hfmodem", "hfhost", "creance"])
 def test_shipping_code_never_reaches_outside_its_distribution(dist):
     """Private archive paths must never be runtime dependencies. The installed
@@ -336,7 +322,6 @@ def test_shipping_code_never_reaches_outside_its_distribution(dist):
         if "tests" in f.relative_to(pkg).parts or rel.startswith(CREANCE_MODEM_CARVE_OUT):
             continue
         tree = ast.parse(f.read_text(encoding="utf-8"), filename=str(f))
-        parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
         for node in ast.walk(tree):
             # Any string literal naming either tree, not the quoted form of the
             # word: an audit inserted `sys.path.insert(0, "/…/hfmodem/working/vara")`
@@ -347,7 +332,7 @@ def test_shipping_code_never_reaches_outside_its_distribution(dist):
                 # The installed console includes these exact reviewed resources;
                 # packaging gates compare every bundled path and byte to its source.
                 operator_resource = _operator_resource(rel, node.value)
-                if ("working" in parts or "tools" in parts) and not operator_resource and not _capture_output_component(rel, node, parents):
+                if ("working" in parts or "tools" in parts) and not operator_resource:
                     offences.append(f"{f.relative_to(REPO)} names {node.value!r}")
             # And a bare import of either, which needs no sys.path line at all.
             elif isinstance(node, ast.Import):

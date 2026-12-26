@@ -192,9 +192,9 @@ def test_the_accepted_arm_is_an_outside_verdict_on_the_response(arms):
     """WW2MI's CMS read an answer to a challenge it had issued and offered mail.
 
     Every other check on `secure_login_response` is this end marking its own
-    work: the published vectors are the algorithm agreeing with the port it came
-    from, and the arms above are the transmitter agreeing with the responder. A
-    round trip that challenges itself would pass over a salt nobody else uses.
+    work: the published vectors are one calculation agreeing with another, and
+    the arms above are the transmitter agreeing with the responder. A round trip
+    that challenges itself would pass over a salt nobody else uses.
 
     This is the one that cannot. The challenge is the CMS's, the verdict is the
     CMS's, and what came back is `;PM:` and an `FC` proposal — the far end acting

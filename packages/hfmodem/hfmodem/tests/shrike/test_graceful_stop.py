@@ -215,5 +215,5 @@ def test_identified_stop_keeps_status_three_and_reports_unconfirmed_payload(
 
 def test_help_documents_local_stop_signal_and_status():
     help_text = onair.build_parser().format_help()
-    assert 'SIGUSR1' in help_text and 'exit 3 if identified' in help_text
+    assert 'SIGUSR1' in help_text and 'exit 3 on stop' in help_text
     assert 'no protocol disconnect' in help_text

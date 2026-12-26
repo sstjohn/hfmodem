@@ -18,10 +18,10 @@ from hfmodem.winlink.lzhuf import decompress
 from hfmodem.winlink.message import Attachment, Message, compose
 from hfmodem.winlink.receive import ReceivePolicy
 from hfmodem.winlink.session import sid_capabilities
-from .pat_peer import CACHE, PAT, PatPeer, frames
+from .pat_peer import CACHE, PAT, PAT_VERSION, PatPeer, frames
 
 pytestmark = [pytest.mark.pat,
-              pytest.mark.skipif(not PAT.is_file(), reason='run tools/pat_interop.py to install Pat v1.1.0'),
+              pytest.mark.skipif(not PAT.is_file(), reason='run tools/pat_interop.py to install Pat'),
               pytest.mark.skipif(sys.platform != 'darwin', reason='Pat harness uses macOS localhost sandbox')]
 
 
@@ -83,7 +83,7 @@ def verify_mail(peer, session, wire, sent, received):
         assert (peer.mailbox / 'sent' / f'{msg.mid}.b2f').exists()
         assert not (peer.mailbox / 'out' / f'{msg.mid}.b2f').exists()
     assert sid_capabilities(session.remote_sid) >= {'B2', 'F', 'H', 'M', '$'}
-    assert session.remote_sid.startswith('[Pat-1.1.0-')
+    assert session.remote_sid.startswith(f'[Pat-{PAT_VERSION[1:]}-')
     assert peer.events()[-1]['remote_sid'] == 'B2FHM$'
     assert peer.events()[-1]['remote_fw'] == [{'Proto': '', 'Addr': 'N1CALL'}]
     assert session.sid.encode() in wire.tx

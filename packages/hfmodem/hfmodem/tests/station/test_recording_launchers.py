@@ -53,7 +53,7 @@ if sys.argv[2] == 'onair_session':
     sys.modules['sounddevice'] = NS(rec=lambda n, **k: np.full((n, 1), .125, np.float32),
                   wait=lambda: None, stop=lambda: None)
     owner.is_busy = lambda *a: (False, [], -3.)
-    owner.level_range = lambda *a: (-30., -40.)
+    owner.level_range = lambda *a: (-30., -40., -35.)
     owner.scores = lambda *a: {'live_s': 5.}
     owner.listen(5, 'synthetic', root / 'sense.wav', policy='everything')
 else:
@@ -191,7 +191,7 @@ def test_python_session_child_destination_is_neutral_and_transcript_is_retained(
              shutdown=lambda: None, unkey=lambda *a: None)
     monkeypatch.setattr(launch, 'Cat', lambda *a, **kw: cat)
     monkeypatch.setattr(launch, 'listen', lambda *a, **kw: NS(
-        loud=1, quiet=1, judged=True, busy=False, margin=-10))
+        loud=1, quiet=1, band=1, judged=True, busy=False, margin=-10))
     monkeypatch.setattr(launch, 'receiver_fault', lambda *a, **kw: None)
     launched = []
 

@@ -10,7 +10,7 @@ bridge = corpora.harness("rig_client")
 
 
 class FakeLineKeyer:
-    def __init__(self, device, log):
+    def __init__(self, device, log, *args, **kwargs):
         self.device = device
         self.calls = []
         self.must_retire = False
@@ -43,8 +43,7 @@ class FakeLineKeyer:
 
 @pytest.fixture
 def rigs(monkeypatch):
-    monkeypatch.setattr(bridge, "LineKeyer", FakeLineKeyer)
-    monkeypatch.setattr(bridge, "_id_reminders_owed", lambda log: False)
+    monkeypatch.setattr("hfmodem.core.ptt.LineKeyer", FakeLineKeyer)
     monkeypatch.setattr(core_ptt, "drop_rts", lambda device, log: True)
 
     def no_cat(*args, **kwargs):
@@ -104,7 +103,7 @@ def test_line_state_reads_the_held_line_without_cat_or_open(rigs, monkeypatch, h
     def no_open(*args, **kwargs):
         raise AssertionError("opened a line to read its state")
 
-    monkeypatch.setattr(bridge, "LineKeyer", no_open)
+    monkeypatch.setattr("hfmodem.core.ptt.LineKeyer", no_open)
     monkeypatch.setattr(line, "arm", no_open)
     assert rig.line_held
     assert rig.line_state() is high
@@ -115,7 +114,7 @@ def test_line_state_without_a_held_line_is_unknown(rigs, monkeypatch):
     def no_open(*args, **kwargs):
         raise AssertionError("opened a line to read its state")
 
-    monkeypatch.setattr(bridge, "LineKeyer", no_open)
+    monkeypatch.setattr("hfmodem.core.ptt.LineKeyer", no_open)
     rig = rigs(armed=False, line_ptt=True, ptt_device="/dev/fake")
     assert not rig.line_held
     assert rig.line_state() is None
@@ -181,7 +180,7 @@ def test_arming_after_shutdown_refuses_without_reopening_a_line(rigs, monkeypatc
     def no_line(*args, **kwargs):
         raise AssertionError("opened a line after shutdown")
 
-    monkeypatch.setattr(bridge, "LineKeyer", no_line)
+    monkeypatch.setattr("hfmodem.core.ptt.LineKeyer", no_line)
     with pytest.raises(ValueError, match="taken down"):
         rig.armed = True
     assert rig.retired

@@ -38,7 +38,7 @@ class Stream:
         self.duplex = isinstance(kwargs.get('device'), tuple)
         self.output = []
 
-    def feed(self, block):
+    def feed(self, block, *, overflow=False):
         at = self.position / self.rate
         times = NS(currentTime=at, inputBufferAdcTime=at, outputBufferDacTime=at)
         status = NS(input_overflow=self.overflow, input_underflow=False,
@@ -97,8 +97,7 @@ def owner_factory(tools, monkeypatch, tmp_path):
     monkeypatch.setattr(wav, 'SEGMENT_SAMPLES', 60 * 48000)
     monkeypatch.setattr(capture, 'CARD_RATE_HZ', RATE)
     monkeypatch.setattr(wav, '_flac', lambda *a: (_ for _ in ()).throw(OSError('encoder unavailable')))
-    monkeypatch.setattr(wav, 'store_later', lambda *a: None)
-    monkeypatch.setattr(wav, 'store_detached', lambda *a: None)
+    monkeypatch.setattr(wav, 'store_detached', lambda *a, **k: None)
     monkeypatch.setitem(sys.modules, 'sounddevice', NS(
         InputStream=Stream, Stream=Stream, query_devices=lambda *a: {'max_output_channels': 1}))
     kestrel = importlib.import_module('kestrel_connect')
@@ -345,7 +344,6 @@ def test_station_capture_destination_does_not_select_policy(
     monkeypatch.setattr(process.devices, 'find_device', lambda *a, **kw: 'synthetic')
     st = process.Station(cfg)
     monkeypatch.setattr(st, 'validate_options', lambda: None)
-    monkeypatch.setattr(wav, 'store_later', lambda *a: None)
     monkeypatch.setattr(wav, '_flac', lambda *a: (_ for _ in ()).throw(OSError('encoder unavailable')))
     try:
         st.open_audio()
@@ -750,7 +748,7 @@ def test_production_owner_publishes_boundary_protocol_metadata(owner_factory, na
         contact_ended(source, 'owner retired')
     bounded(owner.close)
     assert rec.publish is not None
-    journal = rec.publish.__self__
+    journal = rec.publish.__self__.contact_log if name == 'station' else rec.publish.__self__
     assert len(journal.records) == len(protocols)
     assert {row['protocol'] for row in journal.records.values()} == set(protocols)
     for row in journal.records.values():

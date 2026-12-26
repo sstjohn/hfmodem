@@ -93,7 +93,7 @@ from typing import Callable, NamedTuple, Protocol
 
 import numpy as np
 
-from hfmodem.core import audio_io, gil, levels, rates, resample
+from hfmodem.core import audio_copy, audio_io, gil, levels, quiet, rates, resample, vox
 from hfmodem.core.audio_telemetry import Distribution
 from hfmodem.core.wasapi_stream import native_stream_format
 from hfmodem.core.audio_policy import StreamPolicy, negotiated, validate_buffer
@@ -130,6 +130,17 @@ _LATCH_REASONS = tuple((bit, name.replace("_", " ")) for name, bit in _XRUNS.ite
     (audio_io.NON_FINITE, "non-finite audio timestamp"),
     (audio_io.BACKSTEP, "audio timestamp backstep"),
     (audio_io.MUTED, "the output was muted"))
+
+
+def arm_notice(blocksize: int) -> int:
+    """Samples ahead of the delivered count that the card can still be given a burst.
+
+    Three blocks, or two of more than 512: PACTOR-3's answer ends about 54 ms
+    ahead of the key that follows it, which three blocks of 960 overrun. Two
+    leave a whole block to arm in, and the card refuses a burst that misses even
+    so rather than play it late.
+    """
+    return blocksize * (3 if blocksize <= 512 else 2)
 
 
 def _latch_reason(latched: int) -> str:
@@ -172,17 +183,31 @@ class BurstInvalidated(Exception):
 _HELD: dict[tuple[str, int], object] = {}
 
 
-def playback_callback(samples, *, submitted=None, complete=None, failed=None):
+def playback_callback(samples, *, submitted=None, complete=None, failed=None, transmit=True):
     """Callback playback with the same submitted(offset, PCM) hook as play_drained."""
     index = 0
+    lead = None
     def callback(out, frames, times, status):
-        nonlocal index
+        nonlocal index, lead
         import sounddevice as sd
         out.fill(0)
+        if transmit and vox.silent():
+            if failed is not None:
+                failed('unkeyed')
+            raise sd.CallbackAbort
         if status:
             if failed is not None:
                 failed(str(status))
             raise sd.CallbackAbort
+        if transmit and index == 0:
+            if lead is None:
+                lead = vox.lead(rates.CARD_RATE_HZ)
+            if lead is not None and len(lead):
+                n = min(frames, len(lead))
+                out[:n, 0], lead = lead[:n], lead[n:]
+                if n == frames:
+                    return
+                out, frames = out[n:], frames - n
         count = min(frames, len(samples) - index)
         if count:
             out[:count, 0] = samples[index:index + count]
@@ -209,6 +234,7 @@ def _play_out(stream, room: int, samplerate: float) -> None:
         time.sleep(0.001)
 
 
+@audio_copy.playing()
 def play_drained(samples: np.ndarray, samplerate: float, device, *, cancelled=None, marks=None,
                  submitted=None, uncertain=None, progress=None) -> None:
     """Play one transmission into `device`, returning once it has been emitted.
@@ -272,6 +298,11 @@ def play_drained(samples: np.ndarray, samplerate: float, device, *, cancelled=No
     block = np.ascontiguousarray(np.asarray(samples, dtype=np.float32))
     if block.ndim == 1:
         block = block.reshape(-1, 1)
+    if vox.silent():
+        block = np.zeros_like(block)
+        silenced = lambda: False
+    else:
+        silenced = vox.silent
     queued = 0
     def phase(name, operation):
         if progress is not None:
@@ -285,7 +316,10 @@ def play_drained(samples: np.ndarray, samplerate: float, device, *, cancelled=No
             submitted(offset, pcm)
 
     def write(stream):
-        if cancelled is None and marks is None and submitted is None and uncertain is None:
+        if (tone := vox.lead(samplerate)) is not None:
+            stream.write(np.repeat(tone[:, None], block.shape[1], axis=1))
+        if (cancelled is None and marks is None and submitted is None and uncertain is None
+                and vox._key is None):
             phase('playback', 'write')
             stream.write(block)
             submit(0, block[:, 0])
@@ -293,59 +327,57 @@ def play_drained(samples: np.ndarray, samplerate: float, device, *, cancelled=No
         offsets, callback = marks if marks is not None else ([], None)
         k, start, prefix = 0, 0, 0
         step = max(1, int(samplerate * .05))
-        dac_end = stream.time + stream.latency if marks is not None else 0.0
+        origin = 0.0
         def check_cancelled():
             if cancelled is not None and cancelled():
                 stream.abort()
                 raise InterruptedError('identification cancelled')
-        def enqueue(stop):
-            nonlocal dac_end
-            dac_start = dac_end
-            phase('playback', 'write')
-            underflow = stream.write(block[start:stop])
-            submit(prefix + start, block[start:stop, 0])
-            if underflow and uncertain is not None:
-                uncertain(prefix + start, stop - start)
-            if underflow and marks is not None:
-                raise BurstInvalidated('output underrun during marked playback')
-            dac_end = dac_start + (stop - start) / samplerate
-            return dac_start
+            if silenced():
+                stream.abort()
+                raise InterruptedError('transmit audio stopped: the radio was unkeyed')
+        def report():
+            nonlocal k
+            check_cancelled()
+            if not stream.active:
+                raise AudioError('output stream stopped during marked playback')
+            while k < len(offsets) and offsets[k] < start and stream.time >= origin + offsets[k] / samplerate:
+                callback(k)
+                k += 1
         if marks is not None and len(block):
             check_cancelled()
             padding = np.zeros((step, block.shape[1]), dtype=block.dtype)
+            origin = stream.time + stream.latency + step / samplerate
             phase('playback', 'padding write')
             underflow = stream.write(padding)
             if underflow and uncertain is not None:
                 uncertain(0, len(padding))
             prefix = step
             submit(0, padding[:, 0])
-            dac_end += step / samplerate
+            # Marks are read off the DAC clock between writes, each small enough to
+            # leave most of the ring playing: ALSA's holds 35-43 ms.
+            step = min(step, max(1, int(samplerate * .005)))
         while start < len(block):
             check_cancelled()
-            if k < len(offsets) and offsets[k] == start:
-                lead = min(step, max(1, int(stream.latency * samplerate)))
-                stop = min(start + lead, len(block))
-                if k + 1 < len(offsets):
-                    stop = min(stop, offsets[k + 1])
-                dac_start = enqueue(stop)
-                start = stop
-                phase('playback', 'DAC mark')
-                while True:
-                    check_cancelled()
-                    if not stream.active:
-                        raise AudioError('output stream stopped during marked playback')
-                    if stream.time >= dac_start:
-                        break
-                    time.sleep(_HOP_S)
-                check_cancelled()
-                callback(k)
-                k += 1
-                continue
             stop = min(start + step, len(block))
             if k < len(offsets):
-                stop = min(stop, offsets[k])
-            enqueue(stop)
+                phase('playback', 'DAC mark')
+                report()
+                while stream.write_available < stop - start:
+                    time.sleep(_HOP_S)
+                    report()
+            phase('playback', 'write')
+            underflow = stream.write(block[start:stop])
+            submit(prefix + start, block[start:stop, 0])
+            if underflow and uncertain is not None:
+                uncertain(prefix + start, stop - start)
+            if underflow and marks is not None:
+                # The ring ran dry, so this write is the next sound to reach the DAC.
+                origin = stream.time + stream.latency - start / samplerate
             start = stop
+        while k < len(offsets) and offsets[k] < start:
+            phase('playback', 'DAC mark')
+            report()
+            time.sleep(_HOP_S)
         check_cancelled()
 
     if (held := _HELD.get((str(device), block.shape[1]))) is not None:
@@ -367,6 +399,7 @@ def play_drained(samples: np.ndarray, samplerate: float, device, *, cancelled=No
             time.sleep(0.001)
         return
     phase('device start', 'open')
+    quiet.check()
     stream = sd.OutputStream(samplerate=int(samplerate), device=device,
                              channels=block.shape[1], dtype="float32")
     try:
@@ -455,6 +488,7 @@ def hold_output(device, samplerate: float, channels: int = 1) -> None:
     key = (str(device), channels)
     if key in _HELD:
         return
+    quiet.check()
     stream = sd.OutputStream(samplerate=int(samplerate), device=device,
                              channels=channels, dtype="float32")
     stream.start()
@@ -1132,6 +1166,8 @@ class StationAudio:
         self._dac: tuple[float, int] | None = None
         self._ahead: float | None = None
         self._stamp_shift: float | None = None
+        self._alsa_loss: rates.AlsaLoss | None = None
+        self._longest_fit = []
         self._floor_loss: rates.FloorLoss | None = None
         self._fit: list[tuple[float, int]] = []
         self._burst: tuple[np.ndarray, int] | None = None
@@ -1234,6 +1270,9 @@ class StationAudio:
         self.timestamp_limitation = timestamp_limitation(self.host_api)
         if self.trace is not None:
             self.trace.timestamp_limitation = self.timestamp_limitation
+            if self.host_api == 'ALSA':
+                self.trace.air_at = self.air_at
+        self._alsa_loss = None
         self._floor_loss = (rates.FloorLoss(self.blocksize, CARD_RATE_HZ)
                             if self.timestamp_limitation else None)
         if self.lat_provenance == "nominal":
@@ -1590,6 +1629,10 @@ class StationAudio:
             return self._stamp_shift
         return m - w0 if abs(w0 - current) < abs(m - current) else 0.0
 
+    @property
+    def pending_loss(self) -> int:
+        return self._alsa_loss.pending if self._alsa_loss is not None else 0
+
     def _block(self, n0, flags, stamps, entered, capture, sent) -> None:
         """Account for one block the card delivered, in order, whenever Python
         gets to it. `entered` is when its callback began; `sent` is what it
@@ -1652,7 +1695,19 @@ class StationAudio:
                 self._account(n0, frames, pcm, *sent)
 
         ahead = adc_time - n0 / CARD_RATE_HZ
-        if self._floor_loss is None:
+        silence = self._gap
+        if self.host_api == "ALSA":
+            if self._alsa_loss is None:
+                self._alsa_loss = rates.AlsaLoss(self.blocksize, CARD_RATE_HZ)
+            alsa = self._alsa_loss
+            lost = alsa.update(ahead, self._ahead, n0, frames, overflow, silence)
+            lost_at, silence = alsa.at, alsa.silence
+            if lost:
+                tail = rates.split_fit(self._fit, lost_at)
+                if len(self._fit) > len(self._longest_fit):
+                    self._longest_fit = self._fit
+                self._fit = tail
+        elif self._floor_loss is None:
             lost = rates.lost_step(ahead, self._ahead, self.blocksize, CARD_RATE_HZ)
             lost_at = n0
         else:
@@ -1670,19 +1725,23 @@ class StationAudio:
             self.estimated_lost += lost
             lost = 0
         if lost:
-            self.lost_at.append((lost_at, lost, self._gap))
+            if self._alsa_loss is not None:
+                self.air_at.append((lost_at, lost))
+                self.air_lost += lost
+            self.lost_at.append((lost_at, lost, silence))
         self.lost += lost
         own = self._current is not None and t.currentTime - self._current > frames / 2 / CARD_RATE_HZ
         self._own_cycles = self._own_cycles + 1 if own else 0
         self._current = t.currentTime
-        missing, self._step_counted = rates.missing_air(
-            n0, frames, lost, overflow, self._gap,
-            fs=CARD_RATE_HZ, host_api=self.host_api,
-            timestamp_limitation=self.timestamp_limitation,
-            own_cycles=self._own_cycles, step_counted=self._step_counted)
-        if missing:
-            self.air_at.append((n0, missing))
-            self.air_lost += missing
+        if self._alsa_loss is None:
+            missing, self._step_counted = rates.missing_air(
+                n0, frames, lost, overflow, self._gap,
+                fs=CARD_RATE_HZ, host_api=self.host_api,
+                timestamp_limitation=self.timestamp_limitation,
+                own_cycles=self._own_cycles, step_counted=self._step_counted)
+            if missing:
+                self.air_at.append((n0, missing))
+                self.air_lost += missing
         if lost:
             for lane in self._lanes:
                 if hasattr(lane, "fault"):
@@ -1872,7 +1931,8 @@ class StationAudio:
         When `timestamp_limitation` is set, this fits delivery timing, not the
         converter; the result is an estimate, regardless of loss or fit sigma.
         """
-        return rates.rate_fit(self._fit, CARD_RATE_HZ)
+        points = max(self._fit, getattr(self, '_longest_fit', ()), key=len)
+        return rates.rate_fit(points, CARD_RATE_HZ)
 
     @leased
     def wait_until(self, card_index: int, *, healthy: bool = False,
@@ -1933,7 +1993,7 @@ class StationAudio:
         `at` reaches the ADC. Returns the DAC capture index actually used;
         the on-air index is that index plus `tx_latency_n`.
 
-        The lead is the ADC->DAC offset plus a few blocks of notice — not
+        The lead is the ADC->DAC offset plus `arm_notice` — not
         `holdback`, which is a *reader's* constant and on this machine is 10986
         samples against an offset of 1152. A request that cannot be met is clamped
         forward and the real index returned, because a caller that records where it
@@ -1950,7 +2010,7 @@ class StationAudio:
         lead = self.lat or 0
         with self._lock:
             at, _ = self._arm(lambda frame, generation: self._io.arm(buf, frame, generation), at,
-                              lambda: self._frames() + lead + 3 * self.blocksize, lead)
+                              lambda: self._frames() + lead + arm_notice(self.blocksize), lead)
             self._tx_invalid = None
             self._reserved = False
             self._consumed = self._emitted = 0
@@ -1979,7 +2039,7 @@ class StationAudio:
                 raise exc
             return self._io.arm(buf, frame, generation)
         with self._lock:
-            actual, _ = self._arm(arm, at, lambda: self._frames() + lead + 3 * self.blocksize, lead)
+            actual, _ = self._arm(arm, at, lambda: self._frames() + lead + arm_notice(self.blocksize), lead)
             self._tx_invalid = None
             self._consumed = self._emitted = 0
             self._reserved = True
@@ -1999,7 +2059,7 @@ class StationAudio:
         lead = self.loop_lat
         with self._lock:
             at, feed = self._arm(lambda frame, generation: self._io.arm_feed(frame, generation, capacity),
-                                 at, lambda: self._frames() + lead + 3 * self.blocksize, lead)
+                                 at, lambda: self._frames() + lead + arm_notice(self.blocksize), lead)
             stream = TxStream(at, capacity, feed, self._generation)
             self._tx_invalid = None
             self._tx_stream = stream
@@ -2082,10 +2142,17 @@ class ReplayAudio:
     audio 32768× hot into every decoder, and `resample.from_card` scales by 32768
     again on the way to ARDOP's 12 kHz, so besra's lane saw nothing but rails. A
     decoder tuned against that is tuned against a signal no card produces.
+
+    With ``realtime`` the samples come no faster than a card's, for the modems
+    that time a contact by the wall clock.
     """
 
-    def __init__(self, samples: np.ndarray, *, blocksize: int = BLOCKSIZE) -> None:
+    def __init__(self, samples: np.ndarray, *, blocksize: int = BLOCKSIZE,
+                 realtime: bool = False) -> None:
         self.samples_in = _to_card_scale(samples)
+        self.realtime = realtime
+        self.ready: Callable[[], bool] | None = None
+        self._began: float | None = None
         self.blocksize = blocksize
         self.samples = 0
         self.holdback = 0        # a file has no blocks to hold back for
@@ -2121,17 +2188,47 @@ class ReplayAudio:
     def close(self) -> None:
         return None
 
-    def pump(self, blocks: int = 1) -> int:
+    def _ahead(self, target: int, now: float | None = None) -> float:
+        """Seconds until the card reaches target, on the shared replay clock."""
+        if not self.realtime:
+            return 0.0
+        if self.ready is not None and not self.ready():
+            self._began = None
+            return math.inf
+        if now is None:
+            now = time.monotonic()
+        if self._began is None:
+            self._began = now - self.samples / CARD_RATE_HZ
+        return self._began + target / CARD_RATE_HZ - now
+
+    def pump(self, blocks: int = 1, *, catch_up: bool = False) -> int:
+        """Extra blocks must already be due at the start of the tick."""
+        cutoff = time.monotonic() if catch_up and self.realtime else None
         sent = 0
-        with self._lock:
-            for _ in range(blocks):
+        while blocks > 0 or cutoff is not None:
+            with self._lock:
                 if self.exhausted():
                     break
                 # Past the tape's end the clock still runs for the burst in flight;
                 # a zero-length step there spins and starves its sender.
                 left = len(self.samples_in) - self._i
-                self._advance(self.samples + (min(self.blocksize, left) if left else self.blocksize))
-                sent += 1
+                target = self.samples + (min(self.blocksize, left) if left else self.blocksize)
+                ahead = self._ahead(target, cutoff if blocks <= 0 else None)
+                if ahead == math.inf or (blocks <= 0 and ahead > 0):
+                    break
+                blocks -= 1
+                if ahead <= 0:
+                    self._advance(target)
+                    sent += 1
+                    continue
+            time.sleep(ahead)
+            with self._lock:
+                # A transmitter waiting for its DAC may have advanced the same clock.
+                if self.samples < target and not self.exhausted():
+                    if self._ahead(target) > 0:
+                        break
+                    self._advance(target)
+                    sent += 1
         return sent
 
     def _advance(self, target):
@@ -2177,10 +2274,12 @@ class ReplayAudio:
                     return
                 if deadline is not None and time.monotonic() >= deadline:
                     raise BurstInvalidated("audio wait deadline expired")
-                # EOF ends reception, not the virtual transmit clock.
-                self._advance(min(card_index, self.samples + self.blocksize))
+                target = min(card_index, self.samples + self.blocksize)
+                ahead = self._ahead(target)
+                if ahead <= 0:
+                    self._advance(target)
             # Let the station poll lanes between blocks, outside the audio lock.
-            time.sleep(0)
+            time.sleep(min(max(ahead, 0), .005))
 
     def wait_until_dac(self, output_frame: int, *, healthy: bool = False,
                        deadline: float | None = None, cancelled=None) -> None:

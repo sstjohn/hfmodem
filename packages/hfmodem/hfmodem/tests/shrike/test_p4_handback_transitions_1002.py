@@ -27,10 +27,20 @@ def offer(entry, *, data='chirp', managed=False):
     m.keyed()
     m.observe(word('V27', T, responds_to=m.last.stream_sample), now=T+round(.3*FS))
     proposed = m.decide(T+round(.3*FS))
-    assert (proposed.kind, proposed.status, proposed.state) == (Kind.BODY, 0x40,
-                                                               State.ISS_HANDBACK)
+    assert (proposed.kind, proposed.status, proposed.state) == (
+        Kind.BODY, 0x40 if entry == 'irs-word' else 0x41, State.ISS_HANDBACK)
     m.keyed()
     return m, arq, m._hold_until
+
+
+def begins_mail(p, number, taken=True):
+    """The first ladder rung counts as 1; behind any other number the turn goes
+    on in counted packets, past 3 while the peer has taken nothing."""
+    number %= 4 if taken else 3
+    if number == 1:
+        return (p.kind, p.value, p.state) == (Kind.SHORT, 13, State.ISS_LADDER)
+    return (p.kind, p.status, p.payload, p.state) == (
+        Kind.NORMAL, number, MAIL[:40], State.ISS_DATA)
 
 
 def reply(m, name, *, provisional=False, read=.3):
@@ -125,7 +135,8 @@ def test_handback_entry_exit_mail_policy(entry, exit, eligible, managed):
                 assert p.kind == Kind.NORMAL and not p.payload
                 m.keyed()
                 p = m.decide(m.last.stream_sample+CYCLE-m.lead)
-            assert (p.kind, p.value, p.state) == (Kind.SHORT, 13, State.ISS_LADDER)
+            assert begins_mail(p, 1 + (entry == 'iss-idle') + exit.startswith('v27'),
+                               taken=not exit.startswith('v27'))
         else:
             assert (p.kind, p.payload, p.state) == (Kind.NORMAL, b'', State.ISS_HOLD)
             m.keyed()
@@ -199,7 +210,10 @@ def test_eligible_handback_mail_walks_entire_chirp_ladder(entry, exit):
     if exit == 'v27':
         m.keyed()
         p = m.decide(m.last.stream_sample+CYCLE-m.lead)
-    assert p.value == 13
+    number = 1 + (entry == 'iss-idle') + (exit == 'v27')
+    assert begins_mail(p, number, taken=exit != 'v27')
+    if number != 1:
+        return
     # k0003 1462.187, 1463.437: each answer differs from the word before it;
     # the same word again answers nothing (mon 4004.449, 4005.717). A plain
     # word takes the announcer v53 itself (row 1), so v52 announces the chirp
@@ -234,7 +248,8 @@ def test_keyed_speculative_idle_resolves_without_losing_mail_policy(entry, resol
     early = word('V27', at, partial=True, responds_to=offer_at)
     m.observe(early, now=at+round(.25*FS))
     speculative = m.decide(offer_at+CYCLE-m.lead)
-    assert (speculative.kind, speculative.status, speculative.payload) == (Kind.NORMAL, 0, b'')
+    idle = 1 + (entry == 'iss-idle')
+    assert (speculative.kind, speculative.status, speculative.payload) == (Kind.NORMAL, idle, b'')
     m.keyed()
     now = m.last.stream_sample+round(.05*FS)
     m.observe(word(resolved, at, outcome=Registered.CONFIRMED if resolved == 'V27'
@@ -242,7 +257,7 @@ def test_keyed_speculative_idle_resolves_without_losing_mail_policy(entry, resol
                    responds_to=offer_at), now=now)
     p = m.decide(now)
     if eligible:
-        assert (p.kind, p.value, p.state) == (Kind.SHORT, 13, State.ISS_LADDER)
+        assert begins_mail(p, idle + 1, taken=False)
     else:
         assert (p.kind, p.payload, p.state) == (Kind.NORMAL, b'', State.ISS_HOLD)
         m.keyed()
@@ -271,8 +286,11 @@ def test_counted_idle_ack_obeys_handback_mail_policy(entry, seed, ack, eligible)
         m.observe(ack_frame(at, b'', 0x40, kind=Kind.BODY), now=at)
         p = m.decide(at+round(m.t[Kind.BODY]*FS)-m.lead)
     assert arq._buffer_raw == len(MAIL)
-    if eligible:
-        assert (p.kind, p.value, p.state) == (Kind.SHORT, 13, State.ISS_LADDER)
+    if eligible and ack == 'word':
+        assert begins_mail(p, 2 + (entry == 'iss-idle'))
+    elif eligible:
+        # The peer's own body makes the mail a turn of ours again.
+        assert begins_mail(p, 1)
         # A plain take of v53 announces the chirp again a counter on (row 1);
         # the chirp follows only U27 to its announcer (rows 4/16).
         for value, answer in ((49, seed.upper()), (53, 'U27'), (52, seed.upper()), (None, 'U27')):
@@ -319,13 +337,14 @@ def test_refuted_speculative_v27_retries_offer_before_mail(entry, resolution, el
                    else Registered.CONTRADICTED, replaced=early.observation,
                    responds_to=offer_at), now=now)
     p = m.decide(now)
-    assert (p.kind, p.status, p.state) == (Kind.BODY, 0x40, State.ISS_HANDBACK)
+    again = int(entry == 'iss-idle')
+    assert (p.kind, p.status, p.state) == (Kind.BODY, 0x40 | again, State.ISS_HANDBACK)
     assert arq._buffer_raw == len(MAIL)
     assert m._hold_until == deadline
     m.keyed()
     p = reply(m, 'X27')
     if eligible:
-        assert (p.kind, p.value, p.state) == (Kind.SHORT, 13, State.ISS_LADDER)
+        assert begins_mail(p, (again + 1) % 4)
     else:
         # Class B / row 18 and standing rule (27e2193dd), N5TW 12-16 21:17Z:
         # the hold deadline was our own untaped close; probe and managed
@@ -353,7 +372,8 @@ def test_body_mode_retains_counted_continuation_and_mail_gate(entry, exit, eligi
                        responds_to=m.last.stream_sample), now=at+round(.3*FS))
         p = m.decide(at+round(.3*FS))
     if eligible:
-        assert (p.kind, p.status, p.payload) == (Kind.NORMAL, 1, MAIL[:40])
+        number = 1 + (entry == 'iss-idle') + (exit == 'counted-idle')
+        assert (p.kind, p.status, p.payload) == (Kind.NORMAL, number, MAIL[:40])
     else:
         while p.stream_sample <= deadline:
             assert (p.kind, p.payload, p.state) == (Kind.NORMAL, b'', State.ISS_HOLD)

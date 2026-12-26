@@ -30,9 +30,9 @@ def test_observed_prefix_passes_combined_status(status, acked):
 @pytest.mark.parametrize('status,data', [
     (0x80, b'\x01\x02\x01text'),
     (0x80, b'text'),
-    (0x84, PREFIX+b'text'),
+    (0x8c, PREFIX+b'text'),
     (0xa0, PREFIX+b'text'),
-    (0xe5, PREFIX+b'text'),
+    (0xed, PREFIX+b'text'),
 ])
 def test_other_extended_frames_stay_single_copy_only(status, data):
     h = BreakinHold(FS)

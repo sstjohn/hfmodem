@@ -60,7 +60,7 @@ def test_tone_symbols_preserve_results_and_band_timing():
     key = (2300, 6)
     row = tone.ROWS[key]
     frame = tone_tx.build_frame(bytes(row.frame_bytes - 3), 0, row, caller='N0CALL')
-    x = np.pad(tone_tx.synth_frame(frame, *key, VB6Rnd(3)), (2400, 2400))
+    x = np.pad(tone_tx.synth_frames([frame], *key, VB6Rnd(3)), (2400, 2400))
     plain = tone.decode_burst(x, key[0], key[1])
     frames = []
     observed = tone.decode_burst(x, key[0], key[1], on_symbols=frames.append)

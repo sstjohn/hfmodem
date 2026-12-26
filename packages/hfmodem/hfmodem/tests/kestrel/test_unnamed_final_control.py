@@ -46,7 +46,7 @@ def test_final_control_delivery_requires_named_chat_tail(monkeypatch, clock, rec
     monkeypatch.setattr(VA, '_burst_match', lambda *a: 0.0)
     monkeypatch.setattr(hs, '_soft_control_frame', lambda *a: named)
     monkeypatch.setattr(hs, '_ask_if_owed', lambda: None)
-    monkeypatch.setattr(hs, '_answer_early', lambda: 0)
+    monkeypatch.setattr(hs, '_answer_early', lambda *, query=False: 0)
     monkeypatch.setattr(hs, '_a_gap', lambda: True)
     releases = []
     monkeypatch.setattr(hs, '_release_turn', lambda *a, **k: releases.append(a) or True)

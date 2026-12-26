@@ -468,10 +468,15 @@ def test_a_new_window_preserves_recurring_content_authorized_resend(monkeypatch,
 
 
 def _recurring_window(monkeypatch, streamed, second, held, authorized):
-    from .receive_window_helpers import station, receive, query, arm_replay
+    from .receive_window_helpers import station, receive, query, arm_replay, refused_continue
     hs, io = station('2300', 'initiator')
     a, b = b'A' * 89, b'B' * 89
-    receive(hs, _window(a, b), 'stream' if streamed else 'bracket')
+    route = 'stream' if streamed else 'bracket'
+    if authorized:
+        with refused_continue(hs):
+            receive(hs, _window(a, b), route)
+    else:
+        receive(hs, _window(a, b), route)
     assert b''.join(io.host) == a + b
     if authorized:
         arm_replay(hs, io)
@@ -493,7 +498,7 @@ def _recurring_window(monkeypatch, streamed, second, held, authorized):
 
 @pytest.mark.parametrize('scenario', ['stream', 'bracket', 'equal', 'refused'])
 def test_full_window_repeat_after_aired_nak(scenario, peer_clock):
-    from .receive_window_helpers import station, receive, arm_replay
+    from .receive_window_helpers import station, receive, arm_replay, refused_continue
     hs, io = station('2300', 'initiator')
     a = b'A' * 89
     b = a if scenario == 'equal' else b'B' * 89
@@ -509,7 +514,8 @@ def test_full_window_repeat_after_aired_nak(scenario, peer_clock):
         io.tx_went_out = lambda: True
         assert hs._reack()
         assert hs._rx_window.A.kind == 'nak' and hs._rx_window.A.sent
-    receive(hs, _window(a, b), route)
+    with refused_continue(hs):
+        receive(hs, _window(a, b), route)
     assert b''.join(io.host) == a + b
     arm_replay(hs, io)
     receive(hs, _window(a, b), route)

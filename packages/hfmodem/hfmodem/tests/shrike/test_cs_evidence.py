@@ -171,9 +171,10 @@ def main() -> int:
     line = rxfront.cs_evidence(stub)
     check("a 40 ms two-tone stub is reported as energy", not _quiet(line), line)
     check("...not as a control signal", not _close(line), line)
-    check("...and is not attributed", "not attributed" in line, line)
-    check("...naming the two it cannot separate",
-          "interference" in line and "could not read" in line, line)
+    check("...saying it is too short or long for one",
+          line.endswith("energy at the FSK tones, not a control signal's length"), line)
+    check("...and naming no cause",
+          not [w for w in ("interference", "QRM", "peer") if w in line], line)
     # The other half of the same defect, and the older half: the quiet line used
     # to end "nobody answered here", which rules out the answer that arrived in
     # another mode or too weak to profile. Neither line may say who was there.

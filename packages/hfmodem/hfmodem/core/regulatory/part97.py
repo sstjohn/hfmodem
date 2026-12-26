@@ -140,6 +140,7 @@ class Part97:
 
     licence: Licence
     name: str = field(default="part97", init=False)
+    max_bandwidth_hz: float = field(default=MAX_BANDWIDTH_HZ, init=False)
 
     def __post_init__(self):
         object.__setattr__(self, "licence", Licence(self.licence))
@@ -149,9 +150,9 @@ class Part97:
         lo, hi = emission.span
         bw = emission.bandwidth_hz
 
-        if bw > MAX_BANDWIDTH_HZ:
+        if bw > self.max_bandwidth_hz:
             raise NotPermitted(
-                f"part97 bandwidth: {bw:.0f} Hz exceeds the {MAX_BANDWIDTH_HZ} Hz "
+                f"part97 bandwidth: {bw:.0f} Hz exceeds the {self.max_bandwidth_hz} Hz "
                 "profile ceiling.")
 
         segments = DATA_SEGMENTS[self.licence]

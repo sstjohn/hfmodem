@@ -478,7 +478,7 @@ def runtime(tools, monkeypatch, tmp_path):
             self.attachment_retired = True
 
     class Reporter:
-        def __init__(self, config):
+        def __init__(self):
             note('reporter-create')
 
         def status(self):
@@ -523,8 +523,7 @@ def runtime(tools, monkeypatch, tmp_path):
     monkeypatch.setattr(slots, 'SlotWatch', Watch)
     monkeypatch.setattr(launch, 'Host', Host)
     monkeypatch.setattr(launch, 'ContactLog', ContactLog)
-    monkeypatch.setattr(pskreporter, 'Config', lambda *args, **kwargs: None)
-    monkeypatch.setattr(pskreporter, 'Reporter', Reporter)
+    monkeypatch.setattr(pskreporter, 'reporter', lambda *args, **kwargs: Reporter())
 
     original_session = launch.Session
 

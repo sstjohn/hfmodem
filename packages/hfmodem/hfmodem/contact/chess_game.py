@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Offline correspondence chess, with no radio or HamPlay codec."""
+"""Correspondence chess: the rules, a game's record, and its files. Nothing here reaches the air."""
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -274,9 +274,12 @@ class Game:
             self.result = '1/2-1/2'
         return san
 
+    def can_claim_draw(self):
+        return self.result == '*' and (self.position.halfmove >= 100
+                                       or self._positions.count(self._positions[-1]) >= 3)
+
     def claim_draw(self):
-        if self.result != '*' or (self.position.halfmove < 100
-                                  and self._positions.count(self._positions[-1]) < 3):
+        if not self.can_claim_draw():
             raise ValueError('position does not permit a draw claim')
         self.result = '1/2-1/2'
 
@@ -301,6 +304,23 @@ class Game:
         for m in self.moves:
             if m['delivery'] in ('unknown', 'pending'):
                 m['delivery'] = 'acknowledged'
+
+    def undo(self):
+        """Take back the last half-move, and a result with it."""
+        if not self.moves:
+            raise ValueError('there is no move to take back')
+        kept = self.moves[:-1]
+        self.__init__(self.white, self.black, ident=self.id, initial=self.initial)
+        for move in kept:
+            self.move(move['uci'], expected_ply=len(self.moves))
+        self.moves = kept
+
+    def before(self, ply):
+        """The position before half-move `ply`, counted from 1."""
+        position = Position.from_fen(self.initial)
+        for move in self.moves[:ply - 1]:
+            position = position._push(move['uci'])
+        return position
 
     def pgn(self):
         escape = lambda text: text.replace('\\', '\\\\').replace('"', '\\"')

@@ -38,6 +38,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from hfmodem.shrike import pactor1, rxfront
 from hfmodem.shrike.onair import (BREAKIN_LEAD_S, FS, ISS_GUARD_CYCLES,
@@ -419,3 +420,23 @@ def test_a_peer_that_repeats_its_packet_is_still_guarded():
     with contextlib.redirect_stdout(io.StringIO()) as log:
         assert tx._refused(KB5LZK_FIRST_DATA, DATA_AIR_N, "P1 pkt#1 200Bd 0B BK")
     assert "CS3/break-in" in log.getvalue()
+
+
+@pytest.mark.parametrize("past_ms,refused", [(0, False), (6, False), (8, False), (9, True), (20, True)])
+@pytest.mark.parametrize("cycles", [0, 1])
+def test_a_control_read_up_against_our_key_ended_there(past_ms, refused, cycles):
+    """A decoded onset reads up to 6 ms late, so a control that ends that little
+    past the key which closed its window ended at the key. One that runs on
+    further, or was read in a slot we left empty, still holds us off."""
+    g = _MasterGrid(anchor=0, slot_n=SLOT_N, offset_n=round(0.185 * FS),
+                    packet_n=PACKET_N, cs_n=CS_N, d_max_n=round(0.130 * FS))
+    g.sending = True
+    key = 10 * SLOT_N
+    tx = RadioTx(None, transmit=False, outdir=Path("."), settle=SETTLE_S)
+    tx.tx_key_up = key - cycles * SLOT_N
+    at = key + round(past_ms * FS / 1000) - g.p1_cs_n
+    with contextlib.redirect_stdout(io.StringIO()):
+        _forecast_next_key(_Rx(at), tx, g, 0)
+    carrier = key + SLOT_N
+    refusal = g.key_refusal(carrier, round(SETTLE_S * FS) + PACKET_N)
+    assert (refusal is not None) == (past_ms > 0 and (refused or cycles > 0)), refusal

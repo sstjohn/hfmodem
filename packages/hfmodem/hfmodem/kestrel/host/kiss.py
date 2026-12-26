@@ -19,6 +19,7 @@ from collections import deque
 from dataclasses import dataclass, field
 
 from hfmodem.ax25 import kiss
+from hfmodem.core.hostio import one_listener
 from hfhost.waits import join
 
 from ..rx.beacon import ADVANCED_TEXT
@@ -45,7 +46,7 @@ class KissPort:
         self._log = log or (lambda *a: None)
         self._clock = clock
         self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        one_listener(self._listener)
         try:
             self._listener.bind((host, port))
             self._listener.listen(4)

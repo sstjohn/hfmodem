@@ -24,11 +24,11 @@ def test_public_outcomes_follow_facts_instead_of_editorial_labels():
     chat = copy.deepcopy(next(e for e in catalogue.load()['entries'] if e['activity']=='VARA chat'))
     chat['chat_exchange']['tx'] = []
     chat['outcome'].update(close=False, sent=0, received=0, delivered=0)
-    assert catalogue.public_outcome(chat) == 'VARA chat · remote text received'
+    assert catalogue.public_outcome(chat) == 'VARA chat · text received'
     chat['outcome']['received'] = 1
-    assert catalogue.public_outcome(chat) == 'VARA chat · remote text received · 1 received'
+    assert catalogue.public_outcome(chat) == 'VARA chat · text received · 1 message received'
     chat['chat_exchange']['rx'] = []
-    assert catalogue.public_outcome(chat) == '1 received'
+    assert catalogue.public_outcome(chat) == '1 message received'
     chat['outcome']['received'] = 0
     assert catalogue.public_outcome(chat) == ''
 

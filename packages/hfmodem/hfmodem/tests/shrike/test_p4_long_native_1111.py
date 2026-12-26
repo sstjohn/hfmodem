@@ -164,7 +164,10 @@ def test_valid_frames_stop_tier_and_identity(backend, monkeypatch, sl, sigma):
 
 @pytest.mark.parametrize('case', ['n9vc_0', 'n9vc_1', 've3kpg_0', 've3kpg_1', 'sf8', 'sl5_0', 'sl5_1'])
 def test_recordings_both_backends(backend, monkeypatch, case):
+    compared = False
+
     def checked(job, deadline):
+        nonlocal compared
         assert deadline is None
         shadow = engine.LongSearch(job.members, policy=job.policy, iterations=job.last_tier - 1)
         expected = run_python(shadow)
@@ -173,12 +176,15 @@ def test_recordings_both_backends(backend, monkeypatch, case):
         assert job.found == shadow.found
         assert tuple(job.outcomes) == expected.provenance
         assert job.calls == shadow.calls and job.positions == shadow.positions
+        compared = True
+
     monkeypatch.setattr(native, 'backend', checked)
     if case == 'sf8':
         reference.test_recorded_sf8_copies()
     elif case.startswith('sl5'):
         index = int(case[-1])
-        reference.test_recorded_sl5(index, [0x5a2c, 0x1bf8][index])
+        reference.test_recorded_sl5_under_noise(index, [0xa90c, 0x66e1][index])
+        assert compared
     else:
         reference.test_recorded_sf16(case)
 

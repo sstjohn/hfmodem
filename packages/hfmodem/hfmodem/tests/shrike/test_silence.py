@@ -538,8 +538,9 @@ def the_alternation_is_pactor_1s_rule_alone() -> None:
 # --------------------------------------------------------------------------
 # 6. the bound that actually closed the hold
 # --------------------------------------------------------------------------
-CEILING = 5
-"""A channel ceiling within reach of a test. The shipped one is
+CEILING = 3
+"""A channel ceiling within reach of a test: slots since the last byte, which the
+peer acknowledges just before our PACTOR-3 entry begins. The shipped one is
 `onair.HOLD_MAX_CYCLES` -- ten minutes of air, and 480 cycles of rendered PACTOR
 to reach."""
 
@@ -554,9 +555,8 @@ def the_ending_names_the_bound_that_closed_it() -> None:
 
     The two are different budgets with different owners. `--hold N` is the
     operator's, and it expires only when nothing has crossed the link for N
-    cycles; the ceiling is the channel's, it is what `_HoldBudget` calls the thing
-    that keeps a grant from becoming a lease, and against a peer that keeps
-    sending it is the ONLY one that can ever end the session. Printing the idle
+    cycles; the ceiling is the channel's, and it is the one that closes a granted
+    entry no byte ever crosses. Printing the idle
     number over that ending names a budget with nothing to do with it and leaves
     the one that closed the channel unmentioned -- the same defect the verdict
     line was rewritten to remove, one sentence over.
@@ -572,7 +572,8 @@ def the_ending_names_the_bound_that_closed_it() -> None:
     print(f"    {end}")
     held = [int(m) for m in re.findall(r"\[grid\] hold (\d+) slot", log)]
     check("the hold ends at the ceiling and not at the operator's number",
-          bool(held) and max(held) <= CEILING + onair.QRT_CYCLES + 1,
+          # The count starts with the byte acknowledged in hold cycle 1.
+          bool(held) and max(held) <= 1 + CEILING + onair.QRT_CYCLES + 1,
           f"{max(held) if held else 0} hold cycles run, --hold {OVER_HOLD}, "
           f"ceiling {CEILING}")
     check("...and the ending names the ceiling, in the grid slots it is kept "

@@ -21,10 +21,10 @@ existing daemon while still requiring the same CAT-port ownership claim.
 both accept these options and `--preview`.
 
 The collector claims the same per-CAT-port lock as the transmitting tools. It
-opens an input stream only, checks PTT is inactive before tuning, and checks the
-USB dial and passband readback. Its own rigctld uses a private local port and
-CAT PTT readback enabled (`ptt_type=RIG`); disabling it also disables the
-transmit-state query. The collector's command allowlist permits only frequency,
+opens an input stream only, and checks the USB dial and passband readback. Its own
+rigctld uses a private local port and has no PTT (`ptt_type=None`). With an
+existing daemon that can report PTT, it refuses to tune while the radio
+transmits. The collector's command allowlist permits only frequency,
 mode and PTT-state reads plus receive tuning, never PTT writes. Shutdown stops
 only that child. It does not change codec gain.
 
@@ -36,13 +36,11 @@ are not treated as completed sessions. The
 describes the feed's missing-grid and gateway reporting limitations.
 
 Ranking uses the last 24 hours of PACTOR sessions, a two-hour recency decay,
-distance to the farther endpoint and generation weighting.
-Reported PACTOR-4 sessions receive double weight.
-Both endpoints need usable coordinates within 4200 km by default. Distance is
-a heuristic, not a propagation forecast. Rankings retain supporting session
-times, modes, calls, distances and filter counts. Frequencies remain **exact
-centers**, never clusters spanning neighboring channels; USB dial = center −
-1500 Hz. Recent traffic is evidence of a candidate, not an ongoing session.
+distance to the farther endpoint and generation weighting. Reported PACTOR-4
+sessions receive double weight. Both endpoints need usable coordinates within
+4200 km by default. Rankings retain supporting session times, modes, calls,
+distances and filter counts. Frequencies remain **exact centers**, never clusters
+spanning neighboring channels; USB dial = center − 1500 Hz.
 
 Set `WINLINK_API_KEY`, or pass `--feed-file saved.json` with the
 feed's `PropagationRecords` object. No key is logged. `--centers 7103500 7102000`
@@ -66,35 +64,31 @@ an adjacent signal.
 
 P4 entry chirps use a separate blind two-lane header search, followed by the
 existing full-field CRC decoder. Partial strong headers earn only a candidate
-window. Robust P4 Chu headers remain **tentative**, even when well matched;
-two distinct candidates may extend an exchange with recent readable PACTOR
-evidence. Neither a spreading comb nor a header correlation is called a
-decoded ACK or a working mail connection. Header searches run near nominal
-frequency; they do not chase an off-channel chirp.
+window. Robust P4 Chu headers remain **tentative**, even when well matched; two
+distinct candidates may extend an exchange with recent readable PACTOR evidence.
+Header searches run near nominal frequency; they do not chase an off-channel
+chirp.
 
 The default quiet release is 120 seconds without accepted evidence, preserving
-more material following an upgrade. Override it with `--quiet`.
-Normal P4 payloads are not blindly acquired by this watch.
-A session can be cut short once it stops producing recognizable evidence.
-`--max-hold 1800` imposes an
-absolute limit on each visit and labels that ending as potentially incomplete.
-These thresholds need field calibration; the tests establish acceptance on
-specified recordings and synthetic cases, not universal RF performance.
+more material following an upgrade. Override it with `--quiet`. Normal P4
+payloads are not blindly acquired by this watch. A session can be cut short once
+it stops producing recognizable evidence. `--max-hold 1800` imposes an absolute
+limit on each visit and labels that ending as potentially incomplete. These
+thresholds come from recordings and synthetic cases and need field calibration.
 
 ## Artifacts and checks
 
-Each visit starts recording **before detection**, preserving the opening call
-and all audio up to its release. It writes sample-counted 48 kHz PCM16 WAVs in
+Each visit starts recording **before detection**, preserving the opening call and
+all audio up to its release. It writes sample-counted 48 kHz PCM16 WAVs in
 ten-minute segments, `session.json`, and `events.jsonl`. Metadata includes the
 center/dial, filter readback, wall time, sample counts, ADC gaps, audio status,
 detector drops, detector shutdown state and every hold/release reason. The run
-manifest also records collector source hashes and options. Decoder
-work runs in a separate process. A dead or overloaded detector is an explicit
-failure; it must not masquerade as a quiet channel. Audio captured before a
-failure is retained. Before an idle hop the collector keeps recording while
-the decoder finishes the proposed boundary, with a 12-second catch-up limit;
-a late setup result can cancel that hop. A visit is not a promise that both
-ends were audible.
+manifest also records collector source hashes and options. Decoder work runs in a
+separate process. A dead or overloaded detector is an explicit failure; it must
+not masquerade as a quiet channel. Audio captured before a failure is retained.
+Before an idle hop the collector keeps recording while the decoder finishes the
+proposed boundary, with a 12-second catch-up limit; a late setup result can
+cancel that hop.
 
 No recordings are silently discarded. Expect about 346 MB/hour, including idle
 visits. Collection stops at `--min-free-gb 2`, on Ctrl-C, or after `--visits N`.

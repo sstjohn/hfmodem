@@ -27,7 +27,7 @@ import re
 import numpy as np
 from scipy import signal
 
-from . import rup
+from . import comb, rup
 from .coding import crc16
 from .pchat_unproto import check_char, parse
 
@@ -157,10 +157,8 @@ def observe(samples, fs=rup.FS, *, first_sample=0, source='', epoch=0, max_candi
     z = rup._analytic(x, fs)
     c = signal.fftconvolve(z, rup._template(CHIPS).conj()[::-1], mode='valid')
     d = c[L:] * c[:-L].conj()
-    kernel = np.zeros(63 * L + 1)
-    kernel[::L] = SIGNS
-    numerator = signal.fftconvolve(d, kernel[::-1], mode='valid')
-    norm = signal.fftconvolve(abs(d), abs(kernel), mode='valid')
+    numerator = comb.correlate(d, SIGNS, L)
+    norm = comb.correlate(abs(d), rup.EVEN, L)
     quality = (abs(numerator) / np.maximum(norm, 1e-20))[:len(c) - (SHORTEST - 1) * L]
     peaks, _ = signal.find_peaks(np.r_[0, quality, 0], height=.3, distance=L)
     out, tried = [], []

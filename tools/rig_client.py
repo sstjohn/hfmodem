@@ -13,21 +13,15 @@ import sys
 import threading
 import time
 
-from hfmodem.core.config import ConfigError, require_supported_line_ptt, station_profile
-from hfmodem.core.ptt import LineKeyer, PttError, alarm_unconfirmed_unkey, drop_unheld_line
+from hfmodem.core import keying
+from hfmodem.core.keying import MAX_KEY_S, CatKeyer
+from hfmodem.core.ptt import CAT_DEVICE, drop_unheld_line
 from hfmodem.core.rig import FATAL_SIGNALS, RigError, arm_deadman
-
-# A VARA over is seconds long (the longest observed BW2300 DATA over is ~8.6 s), so
-# a continuous key beyond this is a stuck transmitter, not traffic.
-MAX_KEY_S = 25.0
 
 # Ordinary CAT is unsafe until the final OFF and owner cleanup have both completed.
 CAT_UNKEY_UNCONFIRMED = 8
 CAT_UNKEY_CONFIRMED_STATUSES = frozenset({0, 1, 2, 3, 4, 7})
 
-# What the rig's own meters say while keyed, read through rigctld beside the keying
-# line: radiated power in watts and ALC. Until 10-23 they were read only at rest,
-# where they say nothing, and power was an estimate.
 TX_METERS = ('RFPOWER_METER_WATTS', 'ALC')
 METER_PERIOD_S = 0.25
 # A key-down shorter than this ends inside the rig's power attack at the CAT read
@@ -36,175 +30,19 @@ METER_PERIOD_S = 0.25
 MIN_METERED_KEY_S = 0.5
 
 
-_ID_INTERVAL_S = 600.0            # identification reminder interval
 
 _DEADMAN_S = 2.0
 
 
-def _id_reminders_owed(log) -> bool:
-    """Whether the selected profile enables identification reminders.
-
-    Selecting `unregulated` disables this reminder. An absent or unreadable
-    station file keeps the reminder enabled.
-    """
-    try:
-        declared = station_profile()
-    except ConfigError as exc:
-        log(str(exc))
-        return True
-    return declared is None or declared.name != "unregulated"
-
-
-class _KestrelChecked:
-    """kestrel checks each emission against the station profile before it keys,
-    so the core policy's own check would only be a second copy of that one."""
-    name = "kestrel"
-
-    def check(self, emission, *, control, responding=False):
-        pass
-
-
-class CatKeyer:
-    """PTT through the station's CAT owner, under core Rig's CAT policy.
-
-    The same surface as `LineKeyer`. Evidence is the daemon's receipts, never RF:
-    an ON is submitted and the profile's settle passes before audio, and an OFF
-    counts only once accepted.
-    """
-
-    def __init__(self, driver, log, alarm=None):
-        from hfmodem.core.regulatory import Control, centred
-        from hfmodem.core.rig import Rig as CoreRig
-        self.driver = driver
-        self.device = getattr(driver, "endpoint", "CAT")
-        self._log = log
-        self._alarm = alarm or log
-        self.settle_s = driver.profile["settle"]
-        self.transport = driver.keying_line()
-        self.core = CoreRig(model=driver.profile_name, cat=driver, ptt=self.transport,
-                            profile=_KestrelChecked(), control=Control.LOCAL, transmit=True,
-                            max_key_s=min(MAX_KEY_S, driver.limits[0]),
-                            identity=driver.profile.get("identity", ""), identity_advisory=True)
-        self._emission = centred(0, 2750, technique="vara")
-        self._token = None
-        self._generation = None
-        self.cancelled = threading.Event()
-        self.core.stop_audio = self._stop_generation
-        self.driver.lost = self._lost
-        self.must_retire = False
-        self.released_low: bool | None = None
-
-    def _stop_generation(self, token) -> None:
-        if token.seq == self._generation:
-            self.cancelled.set()
-
-    def _lost(self, why) -> None:
-        self.cancelled.set()
-        self.must_retire = True
-        self.driver._unowned_loss(why)
-
-    def cut(self, why) -> None:
-        self.cancelled.set()
-        attempt = self.core.attempts.get(self._generation)
-        if attempt is not None:
-            self.core.record_truncation(attempt.token, why)
-
-    def _advise(self) -> None:
-        while self.core.advisories:
-            self._log(self.core.advisories.popleft())
-
-    def arm(self) -> None:
-        try:
-            self._log(str(self.core.arm(prove_ptt=False)))
-        except BaseException:
-            self.must_retire = True
-            self.hand_back()
-            raise
-        self._log(f"PTT is CAT on {self.device}; settle {self.settle_s:g} s before audio")
-
-    def key(self, on: bool, note: str = "") -> bool:
-        if not on:
-            return self.unkey()
-        if self.must_retire:
-            return False
-        self.cancelled = threading.Event()
-        self._generation = self.core._seq + 1
-        self.released_low = None
-        tag = f" ({note})" if note else ""
-        try:
-            token = self._token = self.core.key(self._emission, why=note or "kestrel", open=True)
-        except (RigError, PttError) as exc:
-            self._advise()
-            self._alarm(f"*** PTT ON REFUSED by CAT{tag}: {exc}; NOT TRANSMITTING ***")
-            if getattr(self.driver, "failure", None):
-                self.must_retire = True
-            return False
-        receipt = self.core.attempts[token.seq].on
-        submitted = receipt.submitted if receipt is not None else None
-        deadline = (submitted if submitted is not None else time.monotonic()) + self.settle_s
-        if receipt is not None:
-            receipt.wait(max(0.0, deadline - time.monotonic()))
-        time.sleep(max(0.0, deadline - time.monotonic()))
-        self._advise()
-        failure = self.core.attempt_failed(token) or getattr(self.driver, "failure", None)
-        if failure:
-            self._alarm(f"*** PTT ON NOT ACCEPTED by CAT{tag}: {failure}; NOT TRANSMITTING ***")
-            self.unkey()
-            return False
-        state = receipt.state if receipt is not None else "unsubmitted"
-        self._log(f"PTT ON -> CAT{tag}; daemon {state}, RF unknown")
-        return True
-
-    def confirm_on(self, *, wait: bool = False) -> bool:
-        from hfmodem.core.x6100_pc import ON_S
-        attempt = self.core.attempts.get(self._generation)
-        receipt = attempt.on if attempt is not None else None
-        if receipt is None:
-            return False
-        if wait and not receipt.done and receipt.submitted is not None:
-            receipt.wait(max(0.0, receipt.submitted + ON_S - time.monotonic()))
-        return (receipt.state == 'accepted' and not self.cancelled.is_set()
-                and not self.core.attempt_failed(attempt.token)
-                and not getattr(self.driver, 'failure', None))
-
-    def unkey(self) -> bool:
-        token, self._token = self._token, None
-        if token is None:
-            return not self.must_retire and not self.cancelled.is_set()
-        self.core._drain_cat()
-        self._advise()
-        attempt = self.core.attempts.get(token.seq)
-        off = attempt.off if attempt is not None else None
-        failure = self.core.attempt_failed(token) or getattr(self.driver, "failure", None)
-        if attempt is not None and (attempt.on is None or attempt.on.state != "accepted"):
-            failure = failure or "ON not accepted before OFF accounting completed"
-        if getattr(self.driver, "failure", None):
-            self.must_retire = True
-        if off is not None and off.state == "accepted":
-            self.released_low = True
-            self._log("PTT OFF -> CAT (daemon accepted; RF unknown)")
-            if failure or self.cancelled.is_set():
-                self._alarm(f"CAT burst failed: {failure or 'audio cut'}")
-                return False
-            return True
-        self.released_low = None
-        self.must_retire = True
-        alarm_unconfirmed_unkey(self._alarm, "PTT OFF NOT ACCEPTED by CAT")
-        return False
-
-    def hand_back(self) -> None:
-        try:
-            self.core.close()
-        finally:
-            self._advise()
-
-
 class Rig:
     def __init__(self, hostport: str | None, armed: bool, log,
-                 ptt_device: str | None = None, line_ptt: bool = False, cat=None):
+                 ptt_device: str | None = None, line_ptt: bool = False, cat=None,
+                 *, calibration_meters: bool = False):
         if armed and cat is None and not (line_ptt and ptt_device):
             raise ValueError("armed rig requires --line-ptt and --ptt-device")
         self.log = log
+        if ptt_device == CAT_DEVICE and cat is None:
+            hostport, cat = None, keying.station_cat(log)
         # The station's CAT owner, when CAT both tunes and keys this rig.
         self.cat = cat
         self._cat_closed = False
@@ -214,9 +52,6 @@ class Rig:
         self._keyer = None
         self.cat_on_submitted = False
         self._armed = False
-        self._first_key = None        # when this station first keyed
-        self._id_last = None          # last identification reminder
-        self._id_owed = _id_reminders_owed(log)
         self.addr = None
         if hostport:
             host, _, port = hostport.partition(":")
@@ -236,7 +71,7 @@ class Rig:
         self.armed = armed
         self._workers = [threading.Thread(target=self._watchdog, daemon=True)]
         # Meter reads while keyed are CAT polling, which a CAT-keyed rig never gets.
-        if self.addr is not None and cat is None:
+        if calibration_meters and self.addr is not None and cat is None:
             self._workers.append(threading.Thread(target=self._meter, daemon=True))
         for worker in self._workers:
             worker.start()
@@ -392,8 +227,7 @@ class Rig:
         elif on and self._keyer is None:
             if not self.ptt_device:
                 raise ValueError("armed rig requires --line-ptt and --ptt-device")
-            require_supported_line_ptt()
-            self._keyer = LineKeyer(self.ptt_device, self.log)
+            self._keyer = keying.keyer(self.ptt_device, self.log)
             self._keyer.arm()         # opens deasserted, announces the split
         self._armed = on
 
@@ -404,8 +238,6 @@ class Rig:
         if on and self._no_tx.is_set():
             self.log("PTT ON refused — this rig has been taken down")
             return False
-        if on:
-            self._note_identification_due()
         with self._lock:
             ok = self._key_locked(on, why)
             # A forced unkey can overtake key-up; the losing key must leave the line low.
@@ -413,24 +245,6 @@ class Rig:
                 self._key_locked(False, "overtaken by a forced unkey")
                 return False
         return ok
-
-    def _note_identification_due(self) -> None:
-        """Warn when this station has been transmitting for ten minutes.
-
-        The clock runs from this station's first key when reminders are enabled
-        by :func:`_id_reminders_owed`. This prints a reminder; the operator chooses
-        how to identify the station.
-        """
-        if not self._id_owed:
-            return
-        now = time.time()
-        if self._first_key is None:
-            self._first_key = self._id_last = now
-            return
-        if now - self._id_last >= _ID_INTERVAL_S:
-            self._id_last = now
-            self.log(f"*** {int((now - self._first_key) // 60)} min of transmitting: "
-                     "station identification reminder is due ***")
 
     def _key_locked(self, on: bool, why: str = "") -> bool:
         if not on:

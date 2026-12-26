@@ -18,21 +18,18 @@ from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as flights
 from hfmodem.tests.shrike.test_p4_body_t27_1215 import decode
-from hfmodem.tests.shrike.test_p4_k4msu_0528_1216 import COPIED
 from hfmodem.tests.shrike.test_p4_late_answer_1215 import n, pending_tape, read_word
 from hfmodem.tests.shrike.test_p4turn import FS, machine
 
 RECORD = 'onair-20261216T052459037329Z-04ab58a9-f352-4c85-8878-62d0e23884f4'
+CAPTURE = OPERATOR_DATA / 'captures' / RECORD
 
 
 @cache
 def recording():
-    capture = OPERATOR_DATA / 'captures' / RECORD
-    if not capture.exists():
-        capture = COPIED / RECORD
-    probe = json.loads(require_input(capture / 'p4-probe.json').read_text())
+    probe = json.loads(require_input(CAPTURE / 'p4-probe.json').read_text())
     with patch.object(arms, '_lane_tape', pending_tape):
-        return probe, arms.tape(capture), arms.tape(capture, 'submitted-tx.json')
+        return probe, arms.tape(CAPTURE), arms.tape(CAPTURE, 'submitted-tx.json')
 
 
 def emission(at):
@@ -328,7 +325,7 @@ def test_rule1_driver_services_the_70365_offer_after_a_read_crosses_planning():
         with patch.object(P4Turn, '__init__', seeded):
             return run(tx, stream, raster)
 
-    with patch.dict(flights.CAPTURES, {'ws0524': str(COPIED / RECORD)}), \
+    with patch.dict(flights.CAPTURES, {'ws0524': str(CAPTURE)}), \
             patch.dict(flights._cache, clear=True), \
             patch.object(flights, 'tape', lambda *args: audio.copy()), \
             patch.object(flights, 'own_transmissions', lambda *args: [
@@ -390,7 +387,7 @@ def test_row11_driver_keys_the_lower_form_on_the_provisional_refusal(at, kind, l
         with patch.object(P4Turn, '__init__', seeded):
             return run(tx, stream, raster)
 
-    with patch.dict(flights.CAPTURES, {'ws0524z': str(COPIED / RECORD)}), \
+    with patch.dict(flights.CAPTURES, {'ws0524z': str(CAPTURE)}), \
             patch.dict(flights._cache, clear=True), \
             patch.object(flights, 'tape', lambda *args: audio.copy()), \
             patch.object(flights, 'own_transmissions', lambda *args: [

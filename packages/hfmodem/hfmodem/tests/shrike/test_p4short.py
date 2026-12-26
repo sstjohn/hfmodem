@@ -2,22 +2,17 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Recorded normal-short packets; no synthetic transmitter as the sole judge."""
 import hashlib
-from pathlib import Path
 
 import numpy as np
 import pytest
 
-from hfmodem.shrike import p4frame, p4rx, p4short
+from hfmodem.shrike import p4frame, p4short
+from hfmodem.tests.shrike import corpora
 
 
 @pytest.fixture(scope='module')
 def recordings():
-    path = Path(__file__).parent / 'fixtures/sigidwiki/p4-short/audio.npz'
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == (
-        'a8d4bb98eff20c5fe75597d6759b0596f2f30039fbae0b95138e9242c5d102bf')
-    with np.load(path, allow_pickle=False) as source:
-        return [p4rx.audio_to_baseband(row.astype(float) / 32768, 28800)
-                for row in source['audio']]
+    return corpora.normal_shorts()
 
 
 def test_permutation_matches_independently_archived_constant():
@@ -28,14 +23,14 @@ def test_permutation_matches_independently_archived_constant():
 
 
 @pytest.mark.parametrize('index,crc,digest', [
-    (0, 0x6bd1, 'a64c362bf48fd8d166f1ad41b324946619a22974c3243d409843e40aea4eb3ed'),
-    (1, 0x2530, '27d73f734ba55584fbcb0aa751a0c32496b1dbf43e2d8b0319034c08ae85ea5e'),
+    (0, 0xca1a, '3c9c6295e801fcce991f7270b7fcc96faeb79103d031543cf5f06a9a334641e4'),
+    (1, 0xa6c2, '2cffc6d8f65ca7e6af8f2f1468a1e1f45389416200918c210bb4d99d66004a25'),
 ])
 def test_recorded_packets(recordings, index, crc, digest):
     frame = p4short.decode_body(recordings[index], first_training_start=2880)
     assert frame is not None
     assert frame.crc == crc
-    assert frame.status == p4frame.Status(index + 1, protocol=p4frame.ProtocolStatus.SPEED_UP)
+    assert frame.status == p4frame.Status(1 - index, protocol=p4frame.ProtocolStatus.CHANGEOVER)
     packet = frame.data + bytes([frame.status.byte]) + frame.crc.to_bytes(2, 'little')
     assert hashlib.sha256(packet).hexdigest() == digest
 
@@ -45,7 +40,7 @@ def test_frequency_and_gain(recordings, offset):
     original = recordings[0]
     shifted = original * (0.003 - 0.008j) * np.exp(2j * np.pi * offset * np.arange(len(original)) / 28800)
     got = p4short.decode_body(shifted, first_training_start=2880, frequency_offset=offset)
-    assert got is not None and got.crc == 0x6bd1
+    assert got is not None and got.crc == 0xca1a
 
 
 def test_rejects_wrong_geometry_and_missing_data(recordings):

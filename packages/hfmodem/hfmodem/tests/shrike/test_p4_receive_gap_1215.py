@@ -5,8 +5,6 @@ from dataclasses import replace
 from copy import deepcopy
 from functools import cache
 import json
-import os
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -18,27 +16,24 @@ from hfmodem.shrike.coding import crc16
 from hfmodem.shrike.p4credit import ReceiptContext, SourceReceipt
 from hfmodem.shrike.p4host import P4Host, P4StreamFailure, source_payload
 from hfmodem.shrike.p4observation import Kind, Registered, RegisteredObservation
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike.test_p4_late_answer_1215 import pending_tape
 from hfmodem.tests.shrike.test_p4_qam16_live_1003 import receiver, read_row
 from hfmodem.tests.shrike.test_p4turn import FS, machine
 from hfmodem.winlink import B2FSession, MailClient
 
-SCRATCH = FLIGHT_RECORDS
 RECORDS = {
-    'n5trs': ('flights-1216i', 'onair-20261216T220009837934Z-0d29fa44-40a1-4962-9fbb-41bd3bbc13e5'),
-    've3kpg': ('flights-1216e', 'onair-20261216T204254111341Z-a8a4d746-5071-40d2-88fb-2f7135c6a05d'),
+    'n5trs': 'onair-20261216T220009837934Z-0d29fa44-40a1-4962-9fbb-41bd3bbc13e5',
+    've3kpg': 'onair-20261216T204254111341Z-a8a4d746-5071-40d2-88fb-2f7135c6a05d',
 }
 GAP = 'P4 receive gap: c1 missing between c0 and c2; message incomplete'
 
 
 @cache
 def recording(name):
-    folder, record = RECORDS[name]
+    record = RECORDS[name]
     capture = OPERATOR_DATA / 'captures' / record
-    if not capture.exists():
-        capture = Path(os.environ.get('HFMODEM_GAPFIX_RECORDS', SCRATCH)) / folder / record
     probe = json.loads(require_input(capture / 'p4-probe.json').read_text())
     return capture, probe
 
@@ -122,7 +117,7 @@ def test_n5trs_c0_to_c2_stops_before_delivery_and_names_the_missing_packet(progr
 
 
 def test_ve3kpg_intact_fetch_delivers_each_counter_once_and_the_complete_message():
-    # Rows 6/7, rule 4 / VE3KPG 12-16 20:42:53Z: consecutive
+    # Rows 6/7, rule 4: consecutive
     # counters, same-counter recuts and duplicates preserve all of lorem test.
     client, host, delivered = mail_host('VE3KPG')
     duplicates = 0

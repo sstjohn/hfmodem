@@ -133,7 +133,7 @@ def test_revoked_tune_never_moves_fake_cat():
 def test_ident_uses_station_audio_geometry_power_and_captured_authority():
     item, events = attachment()
     audio = np.ones(4)
-    item.station.arbiter.identity = SimpleNamespace(burst=lambda: audio,
+    item.station.arbiter.identity = SimpleNamespace(hold=None, burst=lambda: audio,
         note_sent=lambda: pytest.fail('adapter bypassed arbiter completion accounting'))
     sent = []
     item.station.arbiter.submit_result = lambda req: sent.append(req) or TxResult('sent', 'committed', end=123)
@@ -151,7 +151,7 @@ def test_ident_uses_station_audio_geometry_power_and_captured_authority():
 
 def test_ident_returns_the_receipt_the_session_credits():
     item, events = attachment()
-    item.station.arbiter.identity = SimpleNamespace(burst=lambda: np.ones(4))
+    item.station.arbiter.identity = SimpleNamespace(hold=None, burst=lambda: np.ones(4))
     item.station.arbiter.submit_result = lambda req: TxResult('sent', 'committed', end=123)
     steps = item.identify('500', False)
     with pytest.raises(StopIteration) as done:
@@ -171,7 +171,7 @@ def test_ident_returns_the_receipt_the_session_credits():
                                   TxResult('invalidated', 'committed', end=123)])
 def test_ident_without_positive_completion_cannot_claim_success(result):
     item, events = attachment()
-    item.station.arbiter.identity = SimpleNamespace(burst=lambda: np.ones(4))
+    item.station.arbiter.identity = SimpleNamespace(hold=None, burst=lambda: np.ones(4))
     item.station.arbiter.submit_result = lambda req: result
     with pytest.raises(HostError, match='completion evidence'):
         for delay in item.identify('500', False):
@@ -193,7 +193,7 @@ def test_ident_preserves_peer_gap_and_bounded_channel_observation(monkeypatch, r
     monkeypatch.setattr(chat, 'time', SimpleNamespace(monotonic=lambda: clock.now))
     monkeypatch.setattr(chat, 'threading', SimpleNamespace(Event=Event, Thread=threading.Thread))
     item.runtime.transport.receiving = receiving
-    item.station.arbiter.identity = SimpleNamespace(burst=lambda: np.ones(4))
+    item.station.arbiter.identity = SimpleNamespace(hold=None, burst=lambda: np.ones(4))
     sent_at = []
     item.station.arbiter.submit_result = lambda req: sent_at.append(clock.now) or TxResult('sent', 'committed', end=123)
     for delay in item.identify('500', True):

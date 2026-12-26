@@ -12,11 +12,13 @@ loudly rather than delivering quietly wrong mail.
 from __future__ import annotations
 
 import re
+from types import SimpleNamespace
 
 import pytest
 
-from hfmodem.winlink import (B2FSession, MailClient, MailExchange, compose,
-                             load_outbound, summarize, write_inbox)
+from hfmodem.winlink import (B2FSession, MailClient, MailExchange, compose, compress,
+                             client as module, load_outbound, summarize, write_inbox)
+from hfmodem.winlink.client import _delivery
 from hfmodem.winlink.message import MessageError
 
 SOH, STX = 0x01, 0x02
@@ -69,6 +71,23 @@ def _pump(calling, answering, tamper=None, drop=None):
                 blob = tamper(blob)
             ans.on_link_data(blob)
     return cal, ans
+
+
+@pytest.mark.parametrize('interval', [0, 60])
+def test_mail_id_notice_is_once_and_never_writes(monkeypatch, interval):
+    now, sent, said = 0., [], []
+    monkeypatch.setattr(module.time, 'monotonic', lambda: now)
+    _, session, _ = _sessions(False)
+    client = MailClient(session, sent.append, reminder_s=interval, say=said.append)
+    now = 90.
+    client.link_up()
+    now += 59
+    client.poll()
+    assert not said
+    for now in (150., 151., 300.):
+        client.poll()
+    assert said == (['Identification is due and will follow at the end of the link.'] if interval else [])
+    assert not sent
 
 
 def test_clean_exchange_lands_the_message_byte_exact():
@@ -200,6 +219,50 @@ def test_outbound_report_requires_delivery_evidence(delivery):
         assert "remote reported:" not in report
 
 
+@pytest.mark.parametrize("ending,verdict", [
+    ("silent", "not confirmed"), ("closed", "not taken"), ("refused", "not taken")])
+@pytest.mark.parametrize("tail", [None, 17, 0])
+def test_accepted_mail_still_owed_at_link_end(tail, ending, verdict):
+    from hfmodem.tests.winlink.test_session import KC9GHZ, _mail
+
+    msg, _ = _mail()
+    s = B2FSession("W9SSJ", target="KC9GHZ", outbox=[msg])
+    s.feed(KC9GHZ)
+    body = s.feed(b"FS Y\r")
+    m, = s.proposals
+    prepared = _delivery(s, m)
+    assert prepared.startswith(f"prepared {msg.mid} — accepted FS Y, body prepared")
+    s.unconfirmed = body if tail is None else body[len(body)-tail:]
+    if s.unconfirmed:
+        s.peer_closed = ending == "closed"
+        s.remote_refusal = "*** Error check failed" if ending == "refused" else ""
+        said = "; remote reported: *** Error check failed" if ending == "refused" else ""
+        assert _delivery(s, m) == (f"{verdict} {msg.mid} — accepted (FS Y), "
+                                   f"{len(s.unconfirmed)} B of the body not acknowledged{said}")
+        s.remote_refusal = ""
+    else:
+        assert _delivery(s, m) == prepared
+    s.feed(b"FF\r")
+    assert m.confirmed and _delivery(s, m).startswith(f"prepared {msg.mid} — accepted FS Y")
+
+
+def test_a_partial_last_body_does_not_implicate_the_previous_message():
+    from hfmodem.tests.winlink.test_session import KC9GHZ, _mail
+
+    msg, _ = _mail()
+    other = compose("W9SSJ", "KC9GHZ", "second", "73", mid="SECOND")
+    s = B2FSession("W9SSJ", target="KC9GHZ", outbox=[msg, other])
+    s.feed(KC9GHZ)
+    bodies = s.feed(b"FS YY\r")
+    first, last = s.proposals
+    s.unconfirmed = bodies[-7:]
+    assert _delivery(s, first).startswith(f"prepared {msg.mid}")
+    assert _delivery(s, last).startswith("not confirmed SECOND")
+    s.unconfirmed = bodies[-(last.span[1]-last.span[0])-3:]
+    assert " 3 B of the body not" in _delivery(s, first)
+    assert f" {last.span[1]-last.span[0]} B of the body not" in _delivery(s, last)
+
+
 def test_summarize_carries_the_refusal_that_ended_the_session():
     """The guard that would have saved a rig slot. besra took KX8U's refusal
     off the air with a valid CRC and acknowledged every frame of it, and the
@@ -229,10 +292,9 @@ def test_summarize_never_claims_a_send_the_gateway_refused():
 
 def test_summarize_reports_our_own_close_the_way_it_reports_the_far_end_s():
     """B2F knows FQ was queued; only the transport can prove it was sent."""
-    from hfmodem.tests.winlink.test_session import _body_refused
-
-    s = _body_refused()
-    s.remote_ff = s.our_fq = True
+    _, s, answering = _sessions()
+    _pump(s, answering)
+    assert s.remote_ff and s.our_fq and s.proposals[0].confirmed
     line, = [ln for ln in summarize(s).splitlines()
              if ln.startswith("mail: prepared")]
     assert "far end FF received" in line and "our FQ queued" in line
@@ -432,3 +494,108 @@ def test_a_proposal_unkeyed_in_a_granted_turn_does_not_say_no_turn_was_granted()
     text = summarize(s)
     assert f"mail: not transmitted {msg.mid} — the proposal was never keyed: the turn granted ended first" in text
     assert "no turn was granted" not in text
+
+
+def test_summarize_escapes_the_failure():
+    session = B2FSession("W9SSJ", target="W1AW")
+    session.failure = "cannot save A\x1b[2J\nB"
+    first, *_ = summarize(session).split("\n")
+    assert "\x1b" not in first and first.endswith("B")
+
+
+ERROR = b"*** Error check failed on receiving B2 message. [bad stream] -"
+
+
+def _offering(count, clear=lambda: None):
+    session = B2FSession("W9SSJ", target="K4MSU", comment=False, outbox=[
+        compose("W9SSJ", "K4MSU", "mail", f"text {i}", mid=f"MAILNUMBER{i:02}")
+        for i in range(count)])
+    mail = MailClient(session, lambda data: None, clear)
+    mail.link_up()
+    mail.on_link_data(b"[WL2K-5.0-B2FWIHJM$]\rCMS via K4MSU >\r")
+    return mail
+
+
+def test_an_error_refuses_the_last_message_and_not_those_before_it(caplog):
+    mail = _offering(7)
+    mail.on_link_data(b"FS YYYYY\r")
+    mail.on_link_data(b"FF\r")
+    with caplog.at_level("INFO"):
+        mail.on_link_data(b"FS YY\r" + ERROR + b"\r")
+    said = [r.getMessage() for r in caplog.records]
+    assert [s for s in said if "outbox" in s] == [
+        f"mail: MAILNUMBER{i:02} was not confirmed; it stays in the outbox" for i in (5, 6)]
+    lines = [ln for ln in summarize(mail.session).splitlines() if "prepared MAIL" in ln]
+    assert ["far end FF received" in ln for ln in lines] == [True] * 5 + [False] * 2
+    assert ["remote reported" in ln for ln in lines] == [False] * 5 + [True] * 2
+
+
+def test_every_message_that_stays_is_named(caplog):
+    mail = _offering(7)
+    with caplog.at_level("INFO"):
+        mail.on_link_data(ERROR + b"\r")
+    said = [r.getMessage() for r in caplog.records]
+    assert [s for s in said if "outbox" in s] == [
+        f"mail: MAILNUMBER{i:02} was not sent; it stays in the outbox" for i in range(7)]
+
+
+def test_an_error_before_the_prompt_needs_no_line_end(monkeypatch):
+    clock = [100.]
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    mail = MailClient(B2FSession("W9SSJ", target="K4MSU"), lambda data: None)
+    mail.link_up()
+    mail.on_link_data(b"RMS Trimode 1.4.2.0\r*** Unknown client types are not allowed")
+    assert not mail.done
+    clock[0] += module.ERROR_QUIET_S
+    assert mail.done
+    assert mail.session.remote_refusal == "*** Unknown client types are not allowed"
+
+
+def test_a_refused_clear_withdraws(caplog):
+    withdrawn = []
+    mail = _offering(1, lambda: "FAILED ")
+    mail._withdraw = lambda: withdrawn.append(True)
+    mail.on_link_data(b"FS Y\r" + ERROR[:20])
+    mail.on_link_data(ERROR[20:])
+    assert withdrawn == [True]
+
+
+@pytest.mark.parametrize("cut", range(1, len(ERROR), 7))
+@pytest.mark.parametrize("ended", [True, False])
+@pytest.mark.parametrize("before", [0, 40, 200, 249, 250])
+def test_an_error_inside_an_open_message_is_read(monkeypatch, before, ended, cut):
+    """The gateway stops a block and speaks: its words fall in the block's count."""
+    clock = [100.]
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    mail = _offering(0)
+    text = _incompressible(900)
+    blob = compress(text)
+    offer = f"FC EM INCOMING0001 {len(text)} {len(blob)} 0"
+    total = -(sum(offer.encode()) + 13) & 0xFF
+    mail.on_link_data(f"{offer}\rF> {total:02X}\r".encode())
+    mail.on_link_data(b"\x01\x08Hello\x000\x00\x02\xfa" + blob[:250])
+    assert mail.session.in_flight == ("INCOMING0001", 250, len(blob))
+    said = b"\x02\xfa" + blob[250:250 + before] + ERROR + b"\r" * ended
+    at = 2 + before + cut
+    mail.on_link_data(said[:at])
+    mail.on_link_data(said[at:])
+    assert mail.done is ended
+    clock[0] += module.ERROR_QUIET_S
+    assert mail.done and mail.session.receive_failed
+    assert mail.session.remote_refusal == ERROR.decode()
+    assert mail.session.partial_block == blob[:250]
+    assert f"mail: peer said: {ERROR.decode()}" in summarize(mail.session)
+
+
+def test_one_word_and_a_long_silence_are_an_error_too(monkeypatch):
+    """A gateway's "connected to CMS" notice opens the same way, so it waits longer."""
+    clock = [100.]
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    cleared = []
+    mail = _offering(1, lambda: cleared.append(clock[0]))
+    mail.on_link_data(b"FS Y\r*** Timeout")
+    clock[0] += module.ERROR_WORD_QUIET_S - 1
+    assert not mail.done and not cleared
+    clock[0] += 1
+    assert mail.done and cleared == [clock[0]]
+    assert mail.session.remote_refusal == "*** Timeout"

@@ -85,6 +85,30 @@ def fsk_quality(mags: np.ndarray) -> int:
     return _clip(100.0 - _FSK_SLOPE * float(shortfall.mean()))
 
 
+def sent_fit(heard: np.ndarray, sent: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Each symbol's complex gain, and the power left on its tones once the signal is taken out.
+
+    Both are complex tone bins, tones on the second axis from the end. Fitting to
+    the frame as it was sent keeps the transmit filter's spread between symbols
+    out of the noise, and a gain for each symbol follows a fading path.
+    """
+    gain = (heard * sent.conj()).sum(axis=-2) / (np.abs(sent) ** 2).sum(axis=-2)
+    return gain, (np.abs(heard - gain[..., None, :] * sent) ** 2).sum(axis=-2)
+
+
+def fsk_sn_db(heard: np.ndarray, sent: np.ndarray) -> int:
+    """Signal to noise of 50 baud 4FSK in 3 kHz, whole dB, held to the -10..21 a PingAck carries."""
+    gain, left = sent_fit(heard, sent)
+    # One of the four tones' freedoms went to the gain; each bin is 50 Hz wide.
+    noise = float(left.mean()) / 3
+    signal = float((np.abs(gain) ** 2 * (np.abs(sent) ** 2).sum(axis=0)).mean()) - noise
+    if signal <= 0:
+        return -10
+    if noise <= 0:
+        return 21
+    return int(np.clip(round(10 * np.log10(signal / noise * 50 / 3000)), -10, 21))
+
+
 def psk_quality(dphase: np.ndarray, step_mrad: float) -> int:
     """How close a carrier's differential phases sit to the constellation grid.
 

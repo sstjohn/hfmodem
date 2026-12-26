@@ -45,8 +45,8 @@ def test_even_a_valid_duplicate_resets_consecutive_error_run(hold):
     packet(a, crc=False)
     io.emit()
     assert a._p3_rx_errors == 1
-    # The duplicate decodes, but the outstanding counter still owns its CS5.
-    assert io.emissions[-1] == arq.CS_NAK
+    # The sender stayed on counter 1 at the refused level.
+    assert io.emissions[-2:] == [arq.CS_REQUEST] * 2
     assert io.delivered == b'repeat'
 
 
@@ -167,12 +167,12 @@ def test_maxdown_remains_held_through_downshifts_to_sl1(hold):
     assert io.emissions[2:] == [arq.CS_NAK] * 4
     a.on_rx_packet(1, b'read', 1, True, protocol=spec.Protocol.PACTOR3)
     io.emit()
-    assert io.emissions[-1] == arq.CS_REQUEST
+    assert io.emissions[-1] == arq.CS_ACK
     assert io.delivered == b'read'
     assert a._p3_rx_errors == 0
     a.on_rx_packet(1, b'bad', 2, False, protocol=spec.Protocol.PACTOR3)
     io.emit()
-    assert io.emissions[-1] == arq.CS_REQUEST
+    assert io.emissions[-1] == arq.CS_ACK
 
 
 @pytest.mark.parametrize('transition', ['_give_link', '_take_link', '_enter_connected'])

@@ -4,8 +4,8 @@
 
 The runtime needs **13** distinct C2 permutation sizes:
 280, 348, 352, 704, 1056, 1160, 1408, 1656, 4140, 8280, 12420, 16560, 20700.
-Twelve permutations have matching CML recipes. **1160 does not yet have a
-recovered CML seed/history.** The 2484 table has a recovered recipe useful for
+Twelve permutations have matching CML recipes. **1160 is the column walk with
+[two position cycles](#the-1160-entry-table).** The 2484 table has a recovered recipe useful for
 understanding the 1656 session. It now serves the isolated, unpublished
 308-input codec (`p4half`), never the speed ladder or live receiver.
 
@@ -55,9 +55,10 @@ compiler/native subprocesses; it checks the completed cache's constructor
 identity, stage counts, digests and bijections instead. Generation itself runs
 as the separate offline command above. Never commit that cache.
 
-Lower sizes still build a deterministic column walk and apply position swaps.
+Lower sizes still build a deterministic column walk and apply position swaps,
+or for 1160 its two cycles.
 The thirteen **legacy** correction lists remain available as references,
-packed, compressed and hash-pinned resources. The five for SL6–10 are in the
+packed, compressed and hash-pinned resources. Those for 1160 and SL6–10 are in the
 repository and source distribution, not in wheels. Some large permutations need
 nearly N swaps, so “compact” refers to the representation, not a claim that
 every permutation differs at only a few positions. For `w = isqrt(N)`, the walk
@@ -68,16 +69,34 @@ bijection. The complete canonical digest is checked against `TABLE_SHA256`.
 A permutation relative to the walk can be decomposed into cycles; each cycle of
 length k needs k−1 transpositions. These compact correction swaps describe the
 final permutation. **They are not the accepted stochastic swaps in the original
-CML run.** In particular, representing 1160 this way does not solve its original
-seed, spread or earlier session calls. Packaged or cached higher profiles need no
+CML run.** Packaged or cached higher profiles need no
 compiler; lower profiles retain their compiler-free reconstruction.
+
+## The 1160-entry table
+
+Write 0…1159 in rows of 34 and read the columns top to bottom: the first four
+columns hold 35 entries, the others 34. Then move the entries at 24 positions
+in two cycles. The entry at each listed position goes to the next one listed,
+and the last goes to the first.
+
+```text
+0 1126 1058 1093 1123 1059 1089 1125 1158 1124 1 2
+1054 1127 1057 1122 1055 1092 1156 1088 1159 1090 1091 1056
+```
+
+| Check | Value |
+|---|---|
+| Entries 0–7 | 68, 1120, 34, 102, 136, 170, 204, 238 |
+| Entries 1152–1159 | 917, 951, 985, 1019, 32, 1087, 1154, 1051 |
+| SHA-256, unsigned 16-bit little-endian | `ab46bf3a863a8831fa5ad56ab8d57ea3b415af38139e8b3dccd1cb2355a8e621` |
+| SHA-256, unsigned 16-bit big-endian | `ef70548501a6bdb6adaeaa7886c72dc13872f4e91886d61000b2ec12b1fb639b` |
 
 ## Public runtime inputs
 
 [The runtime constructor](../../../packages/hfmodem/hfmodem/shrike/p4c2.py)
 contains both the compressed-resource hashes and canonical permutation hashes.
 The legacy resources below can reproduce the same permutations independently.
-The higher-profile runtime does not read them. Inflate with zlib; read each
+The runtime does not read those for 1160 and the higher profiles. Inflate with zlib; read each
 4-byte record as two
 unsigned little-endian 16-bit **position indices**; apply records in order to
 the base walk. Check indices, record count, bijection and canonical digest.
@@ -144,7 +163,7 @@ share a seed and continuous RNG state.
 |352|81|(352,17,7040)|
 |704|30|(704,24,14080)|
 |1056|82|(1056,28,21120)|
-|1160|—|**Unresolved; no recipe claimed**|
+|1160|—|[Column walk and two position cycles](#the-1160-entry-table)|
 |1408|79|(1408,33,28160)|
 |1656|99|(2484,38,49680) → (2484,40,49680) → (1656,32,33120)|
 |4140|88|(4140,40,82800)|
@@ -177,8 +196,8 @@ SHA-256 values. Its JSON record includes all stage proposal/accepted counts,
 source and actual binary hashes, the method and full recipe. A stored expected
 digest alone never sets `cml_proof: true`.
 
-`verify 1160` reports `unresolved_recipe` with `cml_proof: false` and exits 3.
-Runtime representation consistency is distinct from original-generator proof.
+`verify 1160` reports `no_cml_recipe` with `cml_proof: false` and exits 3:
+that table needs no constructor call.
 `verify --all-solved` explicitly requests all twelve solved runtime sizes; it
 may take hours or longer. Separate selectors with shared session prefixes
 currently recompute those prefixes. Do not confuse the tiny self-test with
@@ -234,4 +253,4 @@ lower-boundary case, ordinary accepted/rejected proposals, a continuous two-call
 session, zero-budget initialization, and incomplete-cap behavior. All three
 adapted modes must also agree on every stage's proposal/draw counts. These are
 small deterministic equivalence controls; they do not replace full selected
-runtime comparisons or prove an unrecovered 1160 recipe.
+runtime comparisons.

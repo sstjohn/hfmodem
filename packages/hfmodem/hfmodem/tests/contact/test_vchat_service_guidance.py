@@ -11,8 +11,7 @@ def test_service_offer_is_explained_without_sending_bbs_or_claiming_readiness():
     desk.receive(greeting)
     assert desk.kinds('rx')[-1]['text'] == greeting
     assert any('advertises: VMail, AI, BBS' in x for x in desk.said)
-    assert any('availability not yet checked' in x for x in desk.said)
-    assert any('does not announce auto-QSY readiness' in x for x in desk.said)
+    assert any('once this link moves off the calling frequency' in x for x in desk.said)
     assert desk.texts == before
     n = sum('advertises:' in x for x in desk.said)
     desk.receive('<S:VAB>')
@@ -37,7 +36,7 @@ def test_bbs_request_during_readiness_wait_warns_and_sends():
     before = list(desk.texts)
     desk.session.command('/bbs list')
     assert desk.texts == before + ['5 <BLR>']
-    assert any('Warning:' in line and 'settled' in line for line in desk.said)
+    assert any('Warning:' in line and 'another exchange' in line for line in desk.said)
 
 
 def test_service_hint_off_cf_and_per_contact():
@@ -63,17 +62,17 @@ def test_actual_loop_kf0rkc_wait_cancel_and_ready_snapshot():
     desk.session.command('/call KF0RKC')
     desk.tick()
     assert status_lines(desk)[1:] == [
-        'Operation: connecting: waiting for modem link establishment',
-        'Data: no pending text reported (not proof the peer read it)',
-        'Auto-answer: on; calls are answered (/auto off stops that)',
-        'No input needed; /stop cancels the attempt.']
+        'Operation: calling',
+        'Data: nothing waiting to send',
+        desk.session.auto_status(),
+        '/stop cancels']
     desk.hear('CONNECTED W9SSJ KF0RKC 500')
     desk.receive('Howdy from Colorful Colorado!! de KF0RKC <R-01> <S:VAB>')
     lines = status_lines(desk)
     assert '14105.000 kHz (calling frequency)' in lines[0]
-    assert 'modem link established' in lines[0]
-    assert 'waiting for peer auto-QSY readiness' in lines[1]
-    assert 'No input needed' in lines[4]
+    assert 'linked' in lines[0]
+    assert 'ready to move' in lines[1]
+    assert lines[4] == '/stop cancels'
     assert not any('<Q:' in t or '<BLR>' in t for t in desk.texts)
     before = len(desk.said)
     for _ in range(20):
@@ -82,8 +81,8 @@ def test_actual_loop_kf0rkc_wait_cancel_and_ready_snapshot():
     desk.session.command('/stop')
     desk.tick()
     assert status_lines(desk)[1] == (
-        'Operation: link established on the calling frequency; no exchange in progress')
-    assert any('Ready for optional chat' in x for x in desk.said)
+        'Operation: linked on the calling frequency, idling')
+    assert desk.said[-1] == '/qsy SLOT moves off it'
 
 
 def test_status_tracks_buffer_and_frame_without_keepalive_notice_spam():
@@ -92,14 +91,14 @@ def test_status_tracks_buffer_and_frame_without_keepalive_notice_spam():
     desk.host.data.respond = lambda data: None
     desk.session.command('hello')
     desk.tick()
-    assert 'fresh modem buffer report' in status_lines(desk)[2]
+    assert 'text queued' in status_lines(desk)[2]
     desk.hear('BUFFER 9', 'PTT ON')
     assert status_lines(desk)[2] == (
-        'Data: transmitting a modem frame; 9 bytes queued or awaiting modem acknowledgement')
+        'Data: transmitting; 9 bytes waiting')
     desk.hear('PTT OFF')
-    assert '9 bytes queued or awaiting modem acknowledgement' in status_lines(desk)[2]
+    assert '9 bytes waiting' in status_lines(desk)[2]
     desk.hear('BUFFER 0')
-    assert 'no pending text reported' in status_lines(desk)[2]
+    assert 'nothing waiting to send' in status_lines(desk)[2]
     start = len(desk.said)
     desk.hear('PTT ON')
     desk.hear('PTT OFF')
@@ -114,16 +113,16 @@ def test_status_bbs_wait_cancel_actual_dial_and_closing_composition():
     desk.tick()
     lines = status_lines(desk)
     assert '14106.500 kHz (slot 12)' in lines[0]
-    assert lines[1] == 'Operation: waiting for the peer BBS directory response'
+    assert lines[1] == 'Operation: waiting for the BBS list'
     desk.session.command('/stop')
     desk.tick()
-    assert 'no exchange in progress' in status_lines(desk)[1]
+    assert 'idling' in status_lines(desk)[1]
     desk.session.compose = ('subject', ['unsent body'])
     before = desk.session.compose
     status_lines(desk)
     assert desk.session.compose == before
     desk.session.command('/bye')
-    assert status_lines(desk)[1].startswith('Operation: closing:')
+    assert status_lines(desk)[1].startswith('Operation: closing the link')
 
 
 def test_early_services_replayed_only_for_current_link_and_unknown_ignored():
@@ -153,10 +152,10 @@ def test_normal_data_notices_snapshot_ignores_byte_count_changes_and_empty_ptt()
     desk.hear('PTT ON')
     desk.hear('PTT OFF')
     assert [x for x in desk.said[start:] if x.startswith('Data: ')] == [
-        'Data: text queued locally; waiting for a fresh modem buffer report',
-        'Data: transmitting a modem frame; 9 bytes queued or awaiting modem acknowledgement',
-        'Data: 7 bytes queued or awaiting modem acknowledgement',
-        'Data: no pending text reported (not proof the peer read it)']
+        'Data: text queued',
+        'Data: transmitting; 9 bytes waiting',
+        'Data: 7 bytes waiting',
+        'Data: nothing waiting to send']
 
 
 def test_vmail_input_and_application_ack_are_distinct_from_empty_buffer():
@@ -165,16 +164,16 @@ def test_vmail_input_and_application_ack_are_distinct_from_empty_buffer():
     desk.hear('CONNECTED W9SSJ KF0RKC 500')
     desk.session.command('/vmail send greetings')
     desk.session.command('hello')
-    assert 'waiting for your input' in status_lines(desk)[1]
+    assert 'composing VMail' in status_lines(desk)[1]
     before = desk.session.compose
     desk.session.command('/help')
     assert desk.session.compose == before
     desk.session.command('.')
     desk.tick()
     desk.hear('BUFFER 0')
-    assert 'peer VMail acknowledgement' in status_lines(desk)[1]
+    assert 'waiting for the VMail' in status_lines(desk)[1]
     desk.receive('<SMR>')
-    assert 'no exchange in progress' in status_lines(desk)[1]
+    assert 'idling' in status_lines(desk)[1]
 
 
 def test_status_tracks_real_qsy_delivery_acceptance_and_opening_waits():
@@ -200,8 +199,8 @@ def test_status_tracks_real_qsy_delivery_acceptance_and_opening_waits():
         for _ in range(10):
             desk.tick()
         line = status_lines(desk)[1]
-        assert {'delivery': 'invitation delivery', 'acceptance': 'peer acceptance',
-                'opening': 'opening signal report'}[phase] in line
+        assert {'delivery': 'sending the invitation', 'acceptance': 'to accept',
+                'opening': 'waiting for the signal report'}[phase] in line
         assert any('Operation: QSY' in x for x in desk.said)
 
 
@@ -214,7 +213,7 @@ def test_new_contact_does_not_inherit_old_vmail_ack_wait():
     desk.session.command('.')
     desk.hear('DISCONNECTED')
     desk.hear('CONNECTED W9SSJ N1CALL 500')
-    assert 'no exchange in progress' in status_lines(desk)[1]
+    assert 'idling' in status_lines(desk)[1]
 
 
 def test_fresh_buffer_evidence_survives_host_history_rotation():
@@ -225,4 +224,4 @@ def test_fresh_buffer_evidence_survives_host_history_rotation():
     desk.hear('BUFFER 0')
     for _ in range(4100):
         desk.host.client._line('IAMALIVE')
-    assert 'no pending text reported' in status_lines(desk)[2]
+    assert 'nothing waiting to send' in status_lines(desk)[2]

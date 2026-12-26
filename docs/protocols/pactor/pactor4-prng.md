@@ -4,8 +4,9 @@
 
 Coded Modulation Library (CML) recipes construct the second turbo component's
 input permutations for twelve of the thirteen runtime sizes. The
-1160-entry permutation is available exactly, but its original seed and call
-history remain unresolved.
+1160-entry permutation is the column walk with
+[two position cycles](pactor4-c2-derivation.md#the-1160-entry-table) and draws no
+random numbers here.
 
 This PRNG constructs fixed permutations; no seed is negotiated per packet.
 Wheel builds run the bundled constructor for SL6–10 and package the result, so
@@ -95,7 +96,6 @@ limit is an execution limit, not an alternative recipe.
 | 352 | 81 | (352, 17, 7040) |
 | 1656 | 99 | (2484, 38, 49680) → (2484, 40, 49680) → (1656, 32, 33120) |
 | 20700 | 51 | (8280, 55, 165600) → (12420, 65, 248400) → (20700, 85, 414000) |
-| 1160 | Unresolved | No original-generator recipe claimed |
 
 The first seed-99 output is discarded, but the call consumes random state. The second yields
 the 2484-entry permutation for the deliberately isolated `p4half` codec;
@@ -109,8 +109,8 @@ Lower-profile runtime permutations start from the column walk and apply stored
 position swaps. Those swaps encode the final permutation, not accepted CML
 proposals. For SL6–10 the constructor executes the seeded recipes above, for the wheel
 build or an offline cache; all thirteen published runtime sizes retain canonical
-hashes. The offline 2484 codec uses its two-call seed-99 recipe. Neither change
-resolves 1160's original history.
+hashes. The offline 2484 codec uses its two-call seed-99 recipe. The 1160
+table applies two position cycles instead of swaps.
 
 The convention is direct gather:
 `component2_input[j] = systematic[permutation[j]]`.
@@ -118,7 +118,7 @@ Canonical bytes are unsigned 16-bit little-endian entries in that order.
 Using the inverse permutation changes the turbo code.
 
 [Reproduction commands](pactor4-c2-derivation.md#reproduce-a-proof) distinguish
-complete entry-by-entry comparison, unresolved recipes and interrupted runs.
+complete entry-by-entry comparison and interrupted runs.
 The small self-test checks algorithm agreement; it does not rerun all twelve
 listed recipes or demonstrate radio interoperability.
 

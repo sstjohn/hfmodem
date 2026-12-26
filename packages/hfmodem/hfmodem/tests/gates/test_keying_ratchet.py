@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[5]
 P = "packages/hfmodem/hfmodem/"
 OWNERS = {P + name for name in (
-    "station/arbiter.py", "core/rig.py", "core/ptt.py",
+    "station/arbiter.py", "core/rig.py", "core/ptt.py", "core/keying.py", "core/generic_cat.py",
     "station/preflight.py", "station/process.py",
 )}
 MIGRATING = {

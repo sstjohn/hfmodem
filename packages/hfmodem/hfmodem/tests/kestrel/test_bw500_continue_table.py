@@ -209,7 +209,8 @@ def test_refused_answer_keeps_positive_ack_debt_until_retry():
     assert hs._answer_owed == VA._OWED_OVER and not hs._owed_block
     io.transmits = True
     assert hs._reack(recognized=True, query_start=hs._unkeyed_at + .1)
-    assert len(io.sent) == 1 and hs._positive_reacks == hs._since_progress == 1
+    assert len(io.sent) == 1 and hs._positive_reacks == hs._peer_replies == 1
+    assert hs._since_progress == 0
     _assert_short(io.sent[0], "K5FIT")
     assert not hs._owed_block
 

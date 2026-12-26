@@ -59,13 +59,7 @@ def whiten(data: bytes) -> bytes:
     """
     if not isinstance(data, bytes):
         raise TypeError("data must be bytes")
-    register = 0x00B770CD
-    result = bytearray()
-    for value in data:
-        result.append(value ^ (register & 255))
-        for _ in range(8):
-            register = (register >> 1) ^ (0x48000000 if register & 1 else 0)
-    return bytes(result)
+    return (int.from_bytes(data, 'little') ^ _whitening_mask(len(data))).to_bytes(len(data), 'little')
 
 
 def encode_field(data: bytes, status: Status) -> bytes:
@@ -89,9 +83,15 @@ class Frame:
     crc: int
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=64)
 def _whitening_mask(length):
-    return int.from_bytes(whiten(bytes(length)), 'little')
+    register = 0x00B770CD
+    stream = bytearray()
+    for _ in range(length):
+        stream.append(register & 255)
+        for _ in range(8):
+            register = (register >> 1) ^ (0x48000000 if register & 1 else 0)
+    return int.from_bytes(stream, 'little')
 
 
 def decode_field(field: bytes, *, data_bytes: int) -> Frame | None:

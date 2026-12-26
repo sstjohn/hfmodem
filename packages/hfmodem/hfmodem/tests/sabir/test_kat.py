@@ -49,12 +49,15 @@ def test_kat_control_block_images():
             "04030000000000000081000000070000000700000000000000ffffffffffffffff0000000000000000004838",
         wire.Beacon.build(_FULL, _CALLER, profile=1):
             "30000f0000f85731415720202020202020200100f1cc",
+        wire.Probe(wire.CALL, 'W1AW', 'K6XYZ', 0b111): "31118d44d50580004693048e20000007800000008224",
+        wire.Probe(wire.ANSWER, 'K6XYZ', 'W1AW', 0b101, -7, 2): "31124693048e20008d44d50580000005f9020000bf7b",
+        wire.Probe(wire.MOVE, 'W1AW', 'K6XYZ', 0b100, dial_hz=7_110_000): "31138d44d50580004693048e20000004006c7d70f349",
     }
     for block, expected in vec.items():
         assert block.pack().hex() == expected, type(block).__name__
         # every image is exactly one block and its CRC verifies
         buf = block.pack()
-        assert len(buf) == (wire.CONNECTIONLESS_BYTES if isinstance(block, wire.Beacon) else wire.BLOCK_BYTES)
+        assert len(buf) == (wire.CONNECTIONLESS_BYTES if isinstance(block, (wire.Beacon, wire.Probe)) else wire.BLOCK_BYTES)
         assert crc16(buf[:-2]) == int.from_bytes(buf[-2:], "big")
 
 

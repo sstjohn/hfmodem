@@ -108,7 +108,7 @@ def test_huffman_swapped_is_p1_text():
 def test_legacy_packet_serialization_does_not_gain_observation_fields():
     from dataclasses import asdict
     packet, = p1rx.decode_p1_packets(pactor1.packet_signal(b'legacy'))
-    assert set(asdict(packet)) == {'payload', 'status', 'header', 'baud', 'inverted', 'breakin', 'start'}
+    assert set(asdict(packet)) == {'payload', 'field', 'status', 'header', 'baud', 'inverted', 'breakin', 'start'}
 
 
 @pytest.mark.parametrize('baud', [100, 200])

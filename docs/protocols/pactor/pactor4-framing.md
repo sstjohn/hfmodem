@@ -14,12 +14,11 @@ implements this boundary without interpreting headers or advancing ARQ.
 - Packet whitening: state resets to `0x00B770CD` per packet,
   eight right-shift Galois steps per byte, feedback `0x48000000`, low-byte
   mask before advancing.
-- Normal-short and normal-long recorded coverage: 43- and 206-byte fields, four
-  CRC-valid frames from one recording.
-- Four retained 25-byte chirp fields in `tests/shrike/test_p4chirp.py`,
-  from `Pactor_IV_chirps.ogg`: the fixed normal-mode transform also yields
-  standard X-25 CRCs on all four. This was checked September 20, 2026, without
-  changing the seed, packet boundary, bit order or CRC convention.
+- Normal-short and normal-long recorded coverage: 43- and 206-byte fields, two
+  CRC-valid frames of each, from N9VC and VE3KPG.
+- Four recorded 25-byte chirp fields from VE3KPG in `tests/shrike/test_p4chirp.py`:
+  the fixed normal-mode transform also yields standard X-25 CRCs on all four, with
+  the same seed, packet boundary, bit order and CRC convention.
 
 ## Chirp correction
 
@@ -45,8 +44,7 @@ The historical constant remains available for analysis, never for encoding.
 Tests independently check the uncomplemented X-25 residue `0xf0b8`, exact
 re-encoding of all four recorded fields and single-bit error rejection.
 
-This establishes a consistent chirp framing rule against the retained recording,
-not remote acceptance of our entry waveform or a successful P4 mail session.
+This establishes a consistent chirp framing rule against the retained recording.
 Other stations and successful setup exchanges remain necessary interoperability
 evidence. Existing empty-field fill remains an explicitly inherited assumption.
 
@@ -59,13 +57,21 @@ these are an enumeration, not P3 independent control bits.
 `Status` represents the enumeration explicitly. An extended-status bit is
 reported but does not authorize stripping an unknown prefix. A CRC-valid
 `Frame.data` is a source-coded field, not automatically mail or application data.
-Every recorded extended frame has source mode 0 and starts with the exact
-prefix `01 01 01`: normal (WS8EOC 09-28, K4MSU), speed-up chirps, an empty
-changeover (WS8EOC 10-27) and a changeover carrying the CMS prompt (K0NTS
-11-02). The host admits that form for every protocol value except CLOSE,
-removes the three bytes while preserving the raw frame, and logs the prefix.
-Other extensions remain refused; their field meanings and general grammar
-remain unknown.
+The host recognizes the three-byte prefix `01 01 01` on normal, changeover
+and speed-up packets with E set. The prefix precedes the source-coded bits.
+The raw field and status together identify a repeat, including the prefix.
+
+Bits 2–4 select transparent bytes (0), Huffman (1/2), German PMC (4/5)
+or English PMC (6/7). The second mode of each pair swaps ASCII case. Each
+body, normal, long or chirp packet starts at the base tree. Read the bits
+low bit first through the last byte, dropping decoded IDLE symbols (0x1e).
+The final IDLE code can be partial. A literal 0x1e byte in the compressed
+field can contain text. The transmitter uses mode 0.
+
+The NC3Z robust-call fixture has four packets on one 1.25-second raster.
+The body (0x10) carries `7 <AWQ>~#`. The two following packets (0x11, 0x92)
+carry only IDLE after any prefix. The last (0x13) carries `6 <VW>~#`.
+The numbers count bytes after the space through `~#` in each chat record.
 
 The production receiver, turn machine and host implement entry,
 robust controls, connected ARQ and host delivery.
@@ -80,18 +86,15 @@ baseband, a supplied first-training impulse coordinate and frequency offset.
 It returns a frame only if exactly one of the two polarity interpretations
 passes CRC; it does not classify headers or deliver source-coded data as mail.
 
-The two Sigidwiki audio2 regression crops reproduce the independently established
-43-byte packet hashes and CRCs `6bd1` and `2530`. The receiver erases the last
-eight bits of each parity field. This evidence is limited to two packets from
-one station and one recording.
+Two recorded packets from N9VC decode to CRCs `ca1a` and `a6c2`. The receiver
+erases the last eight bits of each parity field.
 
 ## Normal-short transmission
 
 `p4shorttx.short_packet` renders 43 net bytes. The systematic field has five
 padding bits and three C1 termination bits from zero initial states. Recorded
-frames pass byte-exact round trips. The header array covers the retained
-variant; its full meaning remains unspecified. Rendering it does not prove
-acceptance of a new transmission.
+frames pass byte-exact round trips. The header array covers the retained variant;
+its full meaning remains unspecified.
 
 ## Normal-long reception and transmission
 
@@ -130,9 +133,8 @@ Short and long forms have different sizes even at the same speed level.
 The live receiver dispatches normal LONG SL5–10 with bounded decoding. Synthetic
 audio tests cover these paths. Recorded chirp, robust and normal packets provide
 form-specific checks; shared header assumptions do not establish on-air
-acceptance at every level. Robust LONG TX supports SL2/3 SF16 and SL4 SF8.
-The mail preset selects SL3. Local rendering and round trips do not prove peer
-acceptance or a complete mail session.
+acceptance at every level. Robust LONG TX supports SL2/3 SF16 and SL4 SF8. The
+mail preset selects SL3.
 
 ## Robust-mode transmission
 
@@ -152,9 +154,8 @@ user data or a callsign field.
 
 ### Two headers, alternating
 
-`p4robusttx.HEADER_DIBITS` holds A and B. A new value uses A; repeats can
-use B. Not every header meaning is specified. Local waveform checks alone
-do not establish peer acceptance.
+`p4robusttx.HEADER_DIBITS` holds A and B. A new value uses A; repeats can use B.
+Not every header meaning is specified.
 
 ## Experimental changeover and turn handling
 
@@ -177,7 +178,9 @@ spends a transmit attempt, and only a full accepted answer commits outgoing
 bytes. Each received data copy must pass CRC and source-stream acceptance
 before its own ACK deadline. Late bytes may be delivered, but cannot authorize
 an ACK to another copy. Transparent escaping and supervisor state survive
-packet boundaries; unsupported source modes terminate an attached application.
+packet boundaries. A reserved coding (3) or an unfinished run draws the
+unread-packet answer. The receiver records the status and keeps the pending
+source bytes and application session for the next copy.
 
 The optional `--p4-link` driver starts after the robust entry shorts.
 `--p4-data none|body|chirp|long` selects the data form and its ladder.

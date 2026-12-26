@@ -130,5 +130,5 @@ def face():
     spec.loader.exec_module(module)
     data = installed_data() if installed else root / 'operator-data'
     module.data_root = Path(os.environ.get('HFMODEM_DATA_DIR', data)).expanduser().resolve()
-    module.source_root = root
+    module.source_root, module.installed = root, installed
     return module

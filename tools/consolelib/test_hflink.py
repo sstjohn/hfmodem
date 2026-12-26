@@ -18,7 +18,8 @@ from hfmodem.bateleur.ale.modem import AleModem
 from hfmodem.bateleur.selcall import fsk
 from hfmodem.bateleur.selcall.host import SelcallHost
 from hfmodem.bateleur.selcall.modem import SelcallModem
-from hfmodem.core.rig import Cat as RigCat
+from hfmodem.core import levels, volume
+from hfmodem.core.cat import RigctldCat, YaesuCat
 
 
 @pytest.fixture
@@ -54,6 +55,29 @@ def args(source, *words, family='hflink'):
     return hflink.parser(family).parse_args(['station', '--config', str(source), *words, '--dry-run'])
 
 
+@pytest.fixture(params=[
+    ('ft891', 'tx_drive = 0.42', 0.42, 'station-toml'),
+    ('ft891', '', levels.TX_DRIVE, 'provisional-fallback'),
+    ('ftdx10', '', levels.TX_DRIVE, 'provisional-fallback'),
+    ('ft891', 'tx_level_dbfs = -30\ntx_level_power_w = 100', 'set by output volume at startup', 'volume'),
+])
+def drive_case(request, source, monkeypatch):
+    model, settings, drive, origin = request.param
+    table = '[audio.chains.ftdx10_usb]' if model == 'ftdx10' else '[audio]'
+    raw = source.read_text().replace('model = "ft891"', f'model = "{model}"')
+    source.write_text(raw.replace('[audio]', f'{table}\n{settings}'))
+    monkeypatch.setattr(volume, 'output_db', lambda *a, **kw: pytest.fail('dry run read output volume'))
+    return drive, origin
+
+
+def test_dry_run_drive(source, drive_case, capsys):
+    drive, origin = drive_case
+    assert hflink.run(['station', '--config', str(source), '--freq', '7102', '--no-sound', '--dry-run']) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan['tx_drive'] == drive
+    assert plan['drive_sources'] == {'tx_drive': origin}
+
+
 def test_plan_is_automatic_and_sounds_only_explicit_pilots(source):
     before = source.read_bytes()
     a = args(source, '--channels', '7102', '10145.5', '14109', '--pilot', '7102')
@@ -73,6 +97,16 @@ def test_dry_run_opens_no_station_or_log(source, monkeypatch, capsys):
     monkeypatch.setattr(hflink.OperatorStation, 'run', forbidden)
     assert hflink.run(['station', '--config', str(source), '--freq', '7102', '--no-sound', '--dry-run']) == 0
     assert json.loads(capsys.readouterr().out)['sounding'] == 'off'
+
+
+def test_dry_run_says_once_that_no_licence_class_is_set(source, capsys):
+    source.write_text(source.read_text().replace('licence = "extra"\n', ''))
+    hflink.config.warn_unlimited.cache_clear()
+    hflink.config.load(source)  # The console reads the file before its commands do.
+    assert hflink.run(['station', '--config', str(source), '--freq', '7102', '--no-sound', '--dry-run']) == 0
+    said = capsys.readouterr()
+    assert said.err.count('no emission limits applied') == 1
+    assert json.loads(said.out)['regulatory'] == 'unregulated'
 
 
 def test_execute_does_not_override_transmit_false(source):
@@ -229,23 +263,62 @@ def test_bad_retune_and_linked_channel_change_refuse():
         ctl.stay(0, 0)
 
 
-def test_operator_checks_usb_before_tuning_and_closes_bad_rig(source, monkeypatch):
-    a = args(source, '--freq', '7102', '--no-sound')
-    cfg, dials = hflink.configuration(a, 'hflink')
+class Serial(YaesuCat):
+    """The Yaesu driver over a radio that only answers reads."""
+    def __init__(self, mode):
+        super().__init__('/fake/cat')
+        self.replies = {'MD0': f'MD0{mode};'}
+
+    def exchange(self, command, prefix=None, **_):
+        assert command == prefix + ';'
+        return self.replies[prefix]
+
+
+class Daemon(RigctldCat):
+    def __init__(self, mode):
+        super().__init__()
+        self.reading = mode
+
+    def command(self, line, **_):
+        assert line == 'm'
+        return f'get_mode:\nMode: {self.reading}\nPassband: 3000\nRPRT 0'
+
+
+@pytest.mark.parametrize('driver,usb,lsb', ((Serial, 'C', '1'), (Serial, '2', '8'), (Daemon, 'PKTUSB', 'LSB')))
+@pytest.mark.parametrize('family', ('hflink', 'selcall'))
+def test_operator_checks_usb_before_tuning_with_any_cat(source, monkeypatch, driver, usb, lsb, family):
+    words = (('--freq', '7102', '--no-sound') if family == 'hflink'
+             else ('--freq', '7102', '--address', '1234'))
+    a = args(source, *words, family=family)
+    cfg, dials = hflink.configuration(a, family)
     calls = []
-    class Cat:
-        def command(self, word):
-            assert word == 'm'
-            return 'Mode: LSB\nPassband: 4000'
-        _field = staticmethod(RigCat._field)
-    rig = SimpleNamespace(cat=Cat(), tune=lambda hz: calls.append(('tune', hz)), close=lambda: calls.append('close'))
-    op = hflink.OperatorStation(cfg, output=hflink.Output(io.StringIO(), stream=io.StringIO()), args=a, dials=dials)
-    def open_rig(self, **kw):
-        self.rig = rig
-    monkeypatch.setattr(hflink.Station, 'open_rig', open_rig)
+    screen = io.StringIO()
+    op = hflink.OperatorStation(cfg, output=hflink.Output(io.StringIO(), stream=screen), args=a, dials=dials)
+    def rig(mode):
+        return SimpleNamespace(cat=driver(mode), tune=lambda hz: calls.append(('tune', hz)),
+                               close=lambda: calls.append('close'))
+    monkeypatch.setattr(hflink.Station, 'open_rig', lambda self, **kw: setattr(self, 'rig', rig(self.mode)))
+    op.mode = usb
+    op.open_rig()
+    assert calls == [('tune', 7103500)]
+    assert 'USB; filter unchanged' in screen.getvalue()
+    op.mode = lsb
     with pytest.raises(hflink.RigError, match='Set USB'):
         op.open_rig()
-    assert calls == ['close']
+    assert calls[1:] == ['close']
+
+
+def test_a_radio_that_cannot_report_its_mode_is_warned_about(source, monkeypatch):
+    a = args(source, '--address', '1234', family='selcall')
+    cfg, dials = hflink.configuration(a, 'selcall')
+    screen = io.StringIO()
+    op = hflink.OperatorStation(cfg, output=hflink.Output(io.StringIO(), stream=screen), args=a, dials=dials)
+    def silent():
+        raise hflink.RigError('no reply')
+    monkeypatch.setattr(hflink.Station, 'open_rig', lambda self, **kw: setattr(
+        self, 'rig', SimpleNamespace(cat=SimpleNamespace(mode_name=silent))))
+    op.open_rig()
+    assert 'mode not read (no reply); USB unverified' in screen.getvalue()
 
 
 def test_ready_failure_still_shuts_down_station(source, monkeypatch):

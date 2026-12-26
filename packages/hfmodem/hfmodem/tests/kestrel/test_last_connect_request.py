@@ -4,6 +4,7 @@
 import numpy as np
 import pytest
 
+from hfmodem.kestrel.vara import vara_frames as F, vara_mfsk as M
 from hfmodem.kestrel.vara.vara_arq import VaraState, VaraStationHandshake
 from hfmodem.tests.kestrel.test_session_retry import runtime
 from hfmodem.tests.kestrel.test_vara_connect import _IO
@@ -100,3 +101,25 @@ def test_refused_final_request_does_not_extend_the_attempt(mode):
     owner.step()
     assert modem.station.state != VaraState.CONNECTING
     assert modem.observer.closes == 1
+
+
+@pytest.mark.parametrize('bw', ['500', '2300', '2750'])
+@pytest.mark.parametrize('block', [480, 1024])
+def test_only_the_last_window_takes_an_answer_on_its_last_symbol(bw, block):
+    answer = np.pad(M.synth_burst('W9SSJ', F.connect_response(bw)), (24000, 0))[:-M.HOP // 4]
+
+    def station():
+        sent = []
+        hs = VaraStationHandshake(['W1AW'], _IO(sent), bw=bw)
+        hs.originate('W9SSJ', 'W1AW')
+        for at in range(0, len(answer), block):
+            hs.on_rx_stream(answer[at:at + block])
+        assert hs.connect_request_pending and len(sent) == 1
+        return hs, sent
+
+    hs, sent = station()
+    hs.retry_connect()
+    assert hs.answer_arriving and len(sent) == 1
+    hs, sent = station()
+    hs.on_rx_stream((), flush=True, final=True)
+    assert hs.connect_setup_pending and len(sent) == 2

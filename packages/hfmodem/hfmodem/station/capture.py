@@ -10,6 +10,7 @@ import uuid
 from hfhost.recordings import _session_holds
 from hfmodem.core import posix
 from hfmodem.core.rates import CARD_RATE_HZ
+from hfmodem.core.contact_end import REPORT_HINT, ended_badly
 from hfmodem.core.contactlog import ContactLog
 from hfmodem.core.recording import ContactBoundaries, RecordingSession, publish_policy, resolve_recording
 
@@ -83,6 +84,16 @@ def _rx_lane(index):
         return None
 
 
+def receive_lane(session):
+    """`(capture directory, rx lane source)` of the newest station capture in `session`, else None."""
+    found = [(index.stat().st_mtime, index.parent, rx) for index in Path(session).glob('capture-*/recording.json')
+             if (rx := _rx_lane(index))]
+    if not found:
+        return None
+    _, directory, rx = max(found, key=lambda each: each[0])
+    return directory, directory / rx['source']
+
+
 def receive_witness(arm_log, roots, *, slack_s=0.5):
     """`(rx lane source, TX records)` from the station capture an arm's transmissions fall inside.
 
@@ -115,6 +126,7 @@ class StationCapture:
         self.session = RecordingSession(selected.policy, self.directory, source=selected.source)
         self.contact_log = ContactLog(self.directory, protocol=None, application='Station',
                                       recording=self.session)
+        self.session.publish = self._publish
         self.rx = self.session.stream('rx', rate=CARD_RATE_HZ, clock='card')
         self.tx = self.session.stream('submitted-tx', rate=CARD_RATE_HZ, clock='dac')
         self.tx.row['source_anchor'] = dict(clock=self.rx.clock, sample=0, position=0)
@@ -124,6 +136,12 @@ class StationCapture:
         publish_policy(self.session)
         self._next = None
         self.missing = 0
+
+    def _publish(self, selected):
+        first = selected['id'] not in self.contact_log.records
+        self.contact_log.publish(selected)
+        if first and ended_badly(selected.get('reason')):
+            print(REPORT_HINT, flush=True)
 
     def positions(self):
         return {lane.clock: lane.position for lane in self.session.lanes.values()}

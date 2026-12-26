@@ -302,8 +302,8 @@ def main() -> int:
               all(v is not None for v in flags))
         check("...as a channel reading and not an occupied slot",
               not [v for v in flags if v is not None and v.occupied])
-        check("...and they say so as a CHANNEL READING",
-              all(v is not None and "CHANNEL READING" in v.line for v in flags))
+        check("...and they say so as a slot level",
+              all(v is not None and "ANSWER SLOT LEVEL" in v.line for v in flags))
         after = [lines[s] for s in AFTER]
         check("a window with nobody on the air is neither",
               not [v for v in after if v is not None and v.occupied],
@@ -314,8 +314,7 @@ def main() -> int:
     d = CAPTURES / present[0]
     line = next(v.line for v in _replay(d).values() if v and v.occupied)
     print(f"    {line}")
-    missing = [w for w in ("not a codeword", "not attributed", "link stays up",
-                           "dB over the quietest", "onset") if w not in line]
+    missing = [w for w in ("no reader took any of it", "link stays up", "dB over the quietest", "onset") if w not in line]
     check("it reports a level and an onset, names nobody, and keeps the link up",
           not missing, f"missing {missing}")
     check("...and it is not the control-signal line", "CONTROL SIGNAL" not in line)
@@ -364,9 +363,9 @@ def main() -> int:
             onair._report_answer_band(band, _Host(told), _Grid(True), seg, 0,
                                       D_MAX_N, read=False, seg_start=0)
     check("a window that was loud before it opened is a reading first",
-          log.getvalue().count("CHANNEL READING") == 1, log.getvalue())
+          log.getvalue().count("ANSWER SLOT LEVEL") == 1, log.getvalue())
     check("...and the cycle budget is told nothing about that one",
-          log.getvalue().index("CHANNEL READING")
+          log.getvalue().index("ANSWER SLOT LEVEL")
           < log.getvalue().index("ANSWER SLOT OCCUPIED"))
     check("...but the same reading again, in the same place, is an occupancy",
           log.getvalue().count("ANSWER SLOT OCCUPIED") == 1

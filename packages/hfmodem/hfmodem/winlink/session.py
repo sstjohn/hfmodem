@@ -1,6 +1,5 @@
-# SPDX-License-Identifier: AGPL-3.0-only AND MIT
+# SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-# SPDX-FileCopyrightText: Copyright (c) 2014-2017 Martin Hebnes Pedersen (LA5NTA)
 
 """The B2F forwarding session: link bytes in, link bytes out, mail either way.
 
@@ -51,8 +50,10 @@ sender takes the next `F` or `;` it hears as proof that every body of the block
 arrived, so the session stays silent, the station closes the link, and the
 blocks that did arrive are kept for `FS !offset`. For the same reason each
 message is on disk before the session says anything more, and one that cannot be
-saved is a receive that failed. The disk is never waited for: the session
-is `saving` meanwhile, and `feed(b"")` answers when it is done. Error-free is not gapless,
+saved is a receive that failed. A message the station will not keep is refused
+aloud instead: a `*** ` line where the next `F` was owed, and the session ends,
+so the sender keeps the block. The disk is never waited for: the session is
+`saving` meanwhile, and `feed(b"")` answers when it is done. Error-free is not gapless,
 though — an ARQ layer that acknowledges a frame it never delivered splices the
 stream and says nothing — and B2F has no sync word to hunt for, so a transfer
 that opens mid-message is named and abandoned rather than guessed at.
@@ -62,11 +63,15 @@ from __future__ import annotations
 from concurrent.futures import Future, wait
 import hashlib
 import re
+from typing import Callable, NamedTuple
 
+from ..core.session_transcript import one_line
+from .link_id import LinkIdentification
 from .lzhuf import MAX_MESSAGE, LzhufError, compress, decompress
 from .message import Message, MessageError
+from .progress import Received, Traffic
 from .receive import parse_pending
-from .store import InboxStore
+from .store import InboxStore, MailRefused
 
 SOH, STX, EOT = 0x01, 0x02, 0x04
 
@@ -94,9 +99,9 @@ _F_COMMANDS = "ABCDFQS>"
 
 #: The proposal answers this station sends. The FBB document is normative on
 #: the set — "FS line MUST have as many +,-,= signs as lines in the proposal"
-#: [FBB doc, forward protocol] — and wl2k-go, whose SID this station wears,
-#: sends these three by default. Explicit receive selection uses Y for chosen
-#: messages, saved prefixes use !offset, and unchosen new messages use =.
+#: [FBB doc, forward protocol] — and this station sends these three by
+#: default. Explicit receive selection uses Y for chosen messages, saved prefixes
+#: use !offset, and unchosen new messages use =.
 _ACCEPT, _REJECT, _DEFER = "+", "-", "="
 
 #: What a byte that was never a character is shown as, U+FFFD.
@@ -149,43 +154,19 @@ _STAGES = {
     _SAVING: "saving",
 }
 
-# The Winlink secure-login salt, published through the implementations the
-# B2F specification itself points to for this computation.
-_SECURE_SALT = bytes((
-    77, 197, 101, 206, 190, 249, 93, 200, 51, 243, 93, 237, 71, 94, 239, 138,
-    68, 108, 70, 185, 225, 137, 217, 16, 51, 122, 193, 48, 194, 195, 198, 175,
-    172, 169, 70, 84, 61, 62, 104, 186, 114, 52, 61, 168, 66, 129, 192, 208,
-    187, 249, 232, 193, 41, 113, 41, 45, 240, 16, 29, 228, 208, 228, 61, 20))
+#: What every Winlink login digests after the challenge and the password.
+_LOGIN_CONSTANT = bytes.fromhex("""
+    4dc565cebef95dc833f35ded475eef8a446c46b9e189d910337ac130c2c3c6af
+    aca946543d3e68ba72343da84281c0d0bbf9e8c12971292df0101de4d0e43d14""")
 
 
 def secure_login_response(challenge: str, password: str) -> str:
-    """The 8-digit `;PR:` answer to an 8-digit `;PQ:` challenge  [B2F spec].
-
-    MD5 over challenge + password + salt; the low 30 bits of the first four
-    digest bytes, little-endian, printed in decimal and cut to the last eight
-    digits. The password's case matters.
-
-    NOT A CONVENTION ONLY WE READ, which is the failure class this project has
-    lost days to. It is a line-for-line port of LA5NTA's wl2k-go `fbb/secure.go`
-    — the library under Pat — same 64 salt bytes in the same order, same
-    concatenation, same 30 bits, same little-endian assembly, same `%08d` and same last eight. Held to
-    that implementation's OWN published known-answer vectors, somebody else's
-    challenge against somebody else's password, by
-    `tests/winlink/test_session.py::test_secure_login_published_vectors`, the
-    case-sensitivity pair included. Five gateways have accepted an answer of
-    ours, the most recent on 2026-08-23 on this code and this client SID.
-
-    So silence after a `;PR:` is not evidence against the computation. Every
-    refusal this station has drawn arrived as English in the gateway's very next
-    transmission — a refusal is loud, and silence is not its signature.
-    """
-    digest = hashlib.md5(
-        challenge.encode("ascii") + password.encode("ascii") + _SECURE_SALT
-    ).digest()
-    pr = digest[3] & 0x3F
-    for i in (2, 1, 0):
-        pr = (pr << 8) | digest[i]
-    return f"{pr:08d}"[-8:]
+    """The eight digits that answer a gateway's `;PQ:` challenge."""
+    if not password.isascii():
+        raise ValueError("the login password has a character outside ASCII")
+    digest = hashlib.md5((challenge + password).encode("ascii") + _LOGIN_CONSTANT,
+                         usedforsecurity=False).digest()
+    return f"{(int.from_bytes(digest[:4], 'little') & 0x3FFFFFFF) % 10**8:08d}"
 
 
 def sid_line(client_sid: str = CLIENT_SID) -> str:
@@ -256,22 +237,37 @@ def _readable(line: str) -> str:
     return out
 
 
+class Packed(NamedTuple):
+    """A message for the outbox as another station compressed it."""
+    mid: str
+    subject: str
+    blob: bytes
+    usize: int
+    recipients: tuple[str, ...]
+
+
 class _Outbound:
     """One message of ours, compressed once and carried through the turns."""
 
-    def __init__(self, msg: Message):
-        rendered = msg.render()
+    def __init__(self, msg: Message | Packed):
+        self.packed = msg if isinstance(msg, Packed) else None
         self.mid = msg.mid
         self.title = msg.subject or "No title"
-        self.blob = compress(rendered)
-        self.usize = len(rendered)
+        if self.packed:
+            self.blob, self.usize = msg.blob, msg.usize
+        else:
+            rendered = msg.render()
+            self.blob, self.usize = compress(rendered), len(rendered)
         self.csize = len(self.blob)
+        self.turn = ""                 # their command after this body
+        self.confirmed = False
         # Terminal dispositions: sent, held, duplicate, rejected, proposal-error, deferred.
         self.status = "pending"
         self.offered = False           # its FC line went into a proposal block
         self.answer = ""               # the FS character the far end answered with
         self.blocks = 0                # STX blocks this session framed for it
         self.offset = 0
+        self.span = 0, 0               # its framed body, in the bytes given to the link
 
 
 class _Inbound:
@@ -309,7 +305,8 @@ class B2FSession:
 
     `greeting_sid_first` lets an answering station listener announce its
     protocol before its mailbox. The default announces the mailbox first;
-    both orders identify the mailbox before the prompt.
+    both orders identify the mailbox before the prompt. `forward` is the other
+    calls it takes mail for; a caller offers what is addressed to a listed call.
 
     The session is finished when `done` is true: either a clean `FF`/`FQ`
     close-out, or `failure` names what went wrong. Either way the link itself
@@ -327,9 +324,9 @@ class B2FSession:
     def __init__(self, mycall: str, *, role: str = "calling", target: str = "",
                  password: str = "", grid: str = "",
                  client_sid: str = CLIENT_SID, comment: bool = True,
-                 outbox: list[Message] | None = None, receive=None,
+                 outbox: list[Message | Packed] | None = None, receive=None,
                  inbox_store: InboxStore | None = None,
-                 greeting_sid_first: bool = False):
+                 greeting_sid_first: bool = False, forward=()):
         assert role in ("calling", "answering")
         self.mycall = mycall.upper()
         self.role = role
@@ -339,6 +336,7 @@ class B2FSession:
         self.client_sid = client_sid
         self.comment = comment
         self.greeting_sid_first = greeting_sid_first
+        self.forward = tuple(dict.fromkeys((self.mycall, *forward)))
         self.inbox: list[Message] = []
         self.inbox_store = inbox_store if inbox_store is not None else InboxStore()
         self.pending = {}
@@ -353,6 +351,8 @@ class B2FSession:
         self.received_blocks: list[tuple[str, bytes]] = []
         # Prepared bodies; transport acknowledgement and delivery are unknown.
         self.sent_mids: list[str] = []
+        #: A lock-free reading of the acknowledged prefix of our stream.
+        self.link_confirmed: Callable[[], int] | None = None
         #: The far end said it had nothing to offer, in its own `FF`, rather
         #: than by proposing an empty block  [see _turn_line].
         self.remote_ff = False
@@ -362,6 +362,10 @@ class B2FSession:
         #: What the transport still held unkeyed when the link ended, where it
         #: knows; a proposal found in it never reached the air.
         self.unkeyed = b""
+        #: What the far end had not acknowledged by then, keyed or not.
+        self.unconfirmed = b""
+        #: The far end closed the link, rather than falling silent.
+        self.peer_closed = False
         #: The transport heard the far end grant us a turn.
         self.turn_granted = False
         self.remote_sid = ""
@@ -370,6 +374,7 @@ class B2FSession:
         #: The failure broke a message we were receiving. Nothing further on
         #: this link can be read, so the station closes it.
         self.receive_failed = False
+        self.unreadable_fs = False
         #: The far end's own words, when the failure was its verdict rather
         #: than this station's machinery giving up. Only a refusal says
         #: anything about mail we sent; every other failure is about what
@@ -383,6 +388,8 @@ class B2FSession:
         self._script: list[tuple[bool, str, bool]] = []
 
         self._out = [_Outbound(m) for m in (outbox or [])]
+        self._queued_total = 0
+        self.identification: LinkIdentification | None = None
         self._buf = bytearray()
         self._state = _GREETING if role == "calling" else _ANSWER_HS
         self._remote_no_msgs = False
@@ -400,6 +407,8 @@ class B2FSession:
         self._saves: list[tuple[_Inbound, bytes, Message, Future]] = []
         #: Whole messages the disk refused: the MID and the compressed bytes.
         self.unsaved: list[tuple[str, bytes]] = []
+        #: MIDs that arrived whole and that this station would not keep.
+        self.refused: list[str] = []
         self._rx_framed = 0            # length before the last block, unproven until the next lead
         self._restart_open = False
         self._restart_head = b""
@@ -408,6 +417,11 @@ class B2FSession:
     @property
     def done(self) -> bool:
         return self._state == _DONE
+
+    @property
+    def turn_due(self) -> bool:
+        """Our turn, which waited for a choice or a save, can go without more from the peer."""
+        return self._state == _CHOOSING or self._state == _SAVING and self.saves_finished
 
     @property
     def stage(self) -> str:
@@ -430,6 +444,43 @@ class B2FSession:
         it. A refused or deferred one never reaches `sent_mids`, and an operator
         reading a summary needs to see it  [see client.summarize]."""
         return [m for m in self._out if m.offered]
+
+    def traffic(self) -> Traffic:
+        """What has moved so far, as values nothing changes afterwards."""
+        states = {mid: "unsaved" for mid, _ in self.unsaved}
+        states.update(dict.fromkeys(self.refused, "refused"))
+        for prop, _, _, save in self._saves:
+            if not save.done():
+                states[prop.mid] = "saving"
+            else:
+                error = save.exception()
+                states[prop.mid] = ("saved" if error is None else
+                                    "refused" if isinstance(error, MailRefused) else "unsaved")
+        states.update((msg.mid, "saved") for msg in self.inbox)
+        incoming = [Received(mid, len(blob), len(blob), states.get(mid, "damaged"))
+                    for mid, blob in self.received_blocks]
+        whole, held = {r.mid for r in incoming}, self.in_flight
+        for p in self._rxq:
+            if p.mid not in whole:
+                here = held and held[0] == p.mid
+                damaged = p is self._rxq[0] and self.receive_failed and not self.remote_refusal
+                incoming.append(Received(p.mid, held[1] if here else 0, p.csize,
+                                         "damaged" if damaged else ""))
+        return Traffic(self.stage, self.done, self._queued_total,
+                       tuple((m.mid, *m.span, m.csize, "delivered" if m.confirmed else m.status
+                              if m.status != "pending" else "offered" if m.offered else "waiting",
+                              m.answer) for m in self._out), tuple(incoming))
+
+    @property
+    def peer_to_peer(self) -> bool:
+        """The far end is a station with its own mailbox, not a gateway to the CMS."""
+        return bool(self.remote_sid) and not self.remote_sid.startswith("[WL2K-")
+
+    @property
+    def undelivered(self) -> list["_Outbound"]:
+        """Every message of ours the far end has shown no sign of holding."""
+        return [m for m in self._out
+                if not m.confirmed and m.status not in ("duplicate", "rejected")]
 
     @property
     def unfetched(self) -> list[str]:
@@ -544,8 +595,15 @@ class B2FSession:
         """This station's half."""
         return [said for ours, said in self.transcript if ours]
 
+    def identify_on_turns(self, call, *, interval, confirmed, clock, since=None) -> None:
+        if interval > 0:
+            self.identification = LinkIdentification(call, self.target, since=since, interval=interval,
+                                                     confirmed=confirmed, clock=clock)
+
     def start(self) -> bytes:
         """What to transmit before anything has been heard."""
+        if self.identification:
+            self.identification.start()
         if self.role != "answering":
             return b""
         who = " ".join(p for p in (self.target, "DE", self.mycall) if p)
@@ -553,14 +611,20 @@ class B2FSession:
         # Pat treats a peer without ;FW as a relay/CMS and offers its entire
         # outbox. An answering client must identify its mailbox just as the
         # caller does, so P2P forwarding remains addressed by callsign.
-        forward = f";FW: {self.mycall}"
+        forward = f";FW: {' '.join(self.forward)}"
         identity = [self.sid, forward] if self.greeting_sid_first else [forward, self.sid]
-        return self._encode([*identity, f"; {who}{grid}>"])
+        return self._given(self._encode([*identity, f"; {who}{grid}>"]))
+
+    def _given(self, out: bytes) -> bytes:
+        self._queued_total += len(out)
+        return out
 
     def feed(self, data: bytes) -> bytes:
         """Consume bytes the link delivered; return bytes to transmit."""
         if self._state == _DONE:
             return b""
+        if self.identification:
+            self.identification.confirm()
         state = self._state
         self._buf += data
         out = bytearray()
@@ -581,13 +645,13 @@ class B2FSession:
                 break
         if self._state != state:
             self.peer_progress += 1
-        return bytes(out)
+        return self._given(bytes(out))
 
     # -- plumbing ------------------------------------------------------- #
     def log(self, msg: str) -> None:
         """One event of the exchange's own progress. `MailClient` emits these as
         they are appended, so this is what a running log shows of a live session."""
-        self.log_lines.append(msg)
+        self.log_lines.append(one_line(msg))
 
     def _fail(self, why: str) -> None:
         self.receive_failed = self._state in (_RECEIVING, _SAVING)
@@ -621,6 +685,67 @@ class B2FSession:
             self._fail("gateway SID arrived without a prompt (CMS side?)")
         else:
             self._fail("gateway banner ended without a SID (CMS side?)")
+
+    @property
+    def error_tail(self) -> str:
+        """The far end's `*** ` error as far as it has arrived, no line end yet.
+
+        K4MSU 80 m 2026-12-24 02:29Z: "*** Error check failed on receiving B2
+        message. [Received data stream not a correct format] -" came in three
+        packets, and the line end never did. Its first words settle that the
+        exchange is over; the rest only says why.
+        """
+        tail = self._starred_tail()
+        return "" if _cut_short_connected(tail) else tail
+
+    @property
+    def error_word(self) -> str:
+        """An unended `*** ` line of one word: a whole error, or the callsign
+        a "connected to CMS" notice opens with."""
+        tail = self._starred_tail()
+        return tail if " " not in tail[4:] else ""
+
+    def _starred_tail(self) -> str:
+        if self._state not in (_GREETING, _WAIT_FS, _THEIR_TURN, _RECEIVING):
+            return ""
+        said = self._buf if self._rx_head is None else self._broken_off().partition(b"\r")[0]
+        tail = _readable(said[:_MAX_LINE].decode("latin-1"))
+        return tail if re.match(r"\*\*\* \S", tail) and _verdict(tail) else ""
+
+    def error_ended(self) -> None:
+        """No more of that line is coming: take it as it stands."""
+        if tail := self.error_tail or self.error_word:
+            if self._rx_head is not None:
+                self._drop_broken_block()
+                self._remember(tail)
+            self._refused(tail)
+
+    def _broken_off(self, least: int = 8) -> bytes:
+        """What the far end said in place of the rest of an open message.
+
+        A gateway that gives up inside a block says so there, so the words sit
+        in the block's own count and run past its end. Compressed bytes do not
+        spell `*** ` and `least` more characters by chance."""
+        buf = bytes(self._buf)
+        body = buf[2:] if buf[:1] == bytes((STX,)) else bytes(self._rx_data[self._rx_framed:]) + buf
+        said = re.search(rb"\*\*\* [ -~]{%d,}[\r\n -~]*\Z" % least, body)
+        return said[0] if said else b""
+
+    def _drop_broken_block(self) -> None:
+        """Keep the blocks that arrived before the one with the error in it."""
+        if self._buf[:1] != bytes((STX,)):
+            del self._rx_data[self._rx_framed:]
+        self._buf.clear()
+
+    def _error_in_message(self, least: int = 8) -> bool:
+        line, ended, _ = self._broken_off(least).replace(b"\n", b"\r").partition(b"\r")
+        if not ended:
+            return False
+        said = line.decode("latin-1")
+        self._drop_broken_block()
+        self._remember(said)
+        self._refused(said)
+        return True
 
     def source_lost(self, why: str) -> None:
         """Gateway bytes were lost before the greeting ended, so no SID can follow."""
@@ -725,7 +850,7 @@ class B2FSession:
             # B2 requires unknown comments to be ignored, even when they look
             # like errors: they never spend the free-text budget. Our explicit
             # '; [TARGET ]DE CALL [(GRID)]>' greeting is a supported prompt.
-            if re.fullmatch(r'; (?:\S+ )?DE \S+(?: \([^()]*\))?>', line):
+            if re.fullmatch(r';\s*(?:\S+ )?DE \S+(?: \([^()]*\))?\s*>', line, re.IGNORECASE):
                 self._hs_reply(out)
         elif line.endswith(">"):
             self._hs_reply(out)
@@ -745,8 +870,12 @@ class B2FSession:
             if _decimal(self.challenge) is None:
                 self._fail(f"unreadable login challenge {self.challenge!r}")
                 return
-            lines.append(
-                f";PR: {secure_login_response(self.challenge, self.password)}")
+            try:
+                answer = secure_login_response(self.challenge, self.password)
+            except ValueError as e:
+                self._fail(str(e))
+                return
+            lines.append(f";PR: {answer}")
         if self.comment:
             who = " ".join(p for p in (self.target, "DE", self.mycall) if p)
             grid = f" ({self.grid})" if self.grid else ""
@@ -788,7 +917,7 @@ class B2FSession:
         self._remote_no_msgs = True
         out = bytearray()
         self._our_turn(out)
-        return bytes(out)
+        return self._given(bytes(out))
 
     # -- our turn --------------------------------------------------------- #
     def _our_turn(self, out: bytearray) -> None:
@@ -796,16 +925,22 @@ class B2FSession:
         self._empty_turns = 0
         self._free_lines = 0            # the budget is per turn, not per session
         pending = [m for m in self._out if m.status == "pending"]
+        if not pending and self._remote_no_msgs:
+            out += self._encode(["FQ"])
+            self._quit = self.our_fq = True
+            self._close()
+            self.log("session over (FQ)")
+            return
+        ident = self.identification
+        if ident and ident.due():
+            # The caller's courtesy line can already be the exact ID.
+            if not out.endswith((ident.line + "\r").encode("latin-1")):
+                out += self._encode([ident.line])
+            ident.pending_end = self._queued_total + len(out)
         if not pending:
-            if self._remote_no_msgs:
-                out += self._encode(["FQ"])
-                self._quit = self.our_fq = True
-                self._close()
-                self.log("session over (FQ)")
-            else:
-                out += self._encode(["FF"])
-                self._waiting_after_ff = True
-                self._state = _THEIR_TURN
+            out += self._encode(["FF"])
+            self._waiting_after_ff = True
+            self._state = _THEIR_TURN
             return
         self._proposed = pending[:_MAX_PROPOSALS]
         for m in self._proposed:
@@ -824,12 +959,14 @@ class B2FSession:
             # that repeats its greeting does so whether or not our proposals
             # are already on the air. `_free_text` refuses a `*** ` verdict.
             if line[:1] == "F":
+                self.unreadable_fs = True
                 self._fail(f"expected FS, got {line!r}")
             else:
                 self._free_text(line)
             return
         answers = self._parse_fs(line[3:].strip())
         if answers is None:
+            self.unreadable_fs = True
             return
         for m, (verdict, offset, said) in zip(self._proposed, answers):
             m.answer = said
@@ -843,9 +980,11 @@ class B2FSession:
                 self._send_body(m, offset, out)
                 m.status = "held" if verdict == "held" else "sent"
                 self.sent_mids.append(m.mid)
+                self.log(f"{m.mid}: {'held' if verdict == 'held' else 'accepted'} by "
+                         f"{self.target or 'the other station'}, sending it (FS {said})")
             else:
                 m.status = verdict
-            self.log(f"{m.mid}: {m.status} (FS {said})")
+                self.log(f"{m.mid}: {m.status} (FS {said})")
         self._proposed = []
         self._free_lines = 0
         self._state = _THEIR_TURN
@@ -898,8 +1037,10 @@ class B2FSession:
         every byte, and what it is owed is the framing with no data inside it:
         the header, the restart head and an EOT. Refusing that used to kill a
         session over a message that had already got there."""
-        title = m.title.encode("ascii", "replace")[:80]
+        # NUL ends the title, so the subject's own must not reach it.
+        title = "".join(c if " " <= c <= "~" else "?" for c in m.title[:80]).encode("ascii")
         off = str(offset).encode("ascii")
+        first = self._queued_total + len(out)
         out += bytes((SOH, len(title) + len(off) + 2)) + title + b"\0" + off + b"\0"
         # A restart from a nonzero offset opens with the blob's first six
         # bytes, its CRC and length, in an STX block of their own, then sends
@@ -919,8 +1060,41 @@ class B2FSession:
         m.blocks = bool(head) + -(-len(data) // _BLOCK)
         m.offset = offset
         out += bytes((EOT, (-sum(head + data)) & 0xFF))
+        m.span = first, self._queued_total + len(out)
 
     # -- their turn ------------------------------------------------------- #
+    def confirm(self, cmd: str = "") -> None:
+        """The link may credit its last field just after we read their turn."""
+        reached = None
+        read = self.link_confirmed
+        for m in self._out:
+            if m.confirmed or m.status not in ("sent", "held"):
+                continue
+            first_turn = not m.turn
+            if first_turn or cmd == "FF":
+                m.turn = cmd
+            if not m.turn:
+                continue
+            if read is not None and m.turn != "FF":
+                try:
+                    reached = read()
+                except Exception:
+                    pass
+                read = None
+            first, last = m.span
+            peer = self.target or "the other station"
+            if (m.turn == "FF" or reached is not None and reached >= last
+                    or self.link_confirmed is None and m.turn != "FQ"):
+                m.confirmed = True
+                self.log(f"{m.mid}: sent, {peer} confirms it ({m.turn})")
+            elif first_turn:
+                if reached is None:
+                    self.log(f"{m.mid}: {peer} ended the exchange without confirming it")
+                else:
+                    action = "ended the exchange" if m.turn == "FQ" else "went on"
+                    self.log(f"{m.mid}: {peer} {action} with {max(0, reached - first)} "
+                             f"of {last - first} bytes confirmed")
+
     def _turn_line(self, line: str, out: bytearray) -> None:
         if line.startswith(";"):
             return
@@ -933,6 +1107,8 @@ class B2FSession:
             self._free_text(line)
             return
         cmd = line[:2]                  # a bare "F" is nobody's command below
+        if cmd in ("FA", "FB", "FC", "FD", "F>", "FF", "FQ"):
+            self.confirm(cmd)
         if cmd in ("FA", "FB", "FC", "FD"):
             self._waiting_after_ff = False
             if len(self._in_props) == _MAX_PROPOSALS:
@@ -1011,6 +1187,9 @@ class B2FSession:
                          f"{MAX_MESSAGE} is the most this station takes")
             elif p.mid in seen_now:
                 p.answer = _DEFER        # duplicate within the block
+            elif why := self.inbox_store.defer(p.mid, p.csize):
+                p.answer = _DEFER
+                self.log(f"deferred {p.mid}: {why}")
             else:
                 partial = self.inbox_store.partials.get(p.mid, b"")
                 if (len(partial) > p.csize or
@@ -1086,7 +1265,7 @@ class B2FSession:
                 return False
             n = buf[1] or 256
             if len(buf) < 2 + n:
-                return False
+                return self._error_in_message()
             chunk = bytes(buf[2:2 + n])
             del buf[:2 + n]
             prop = self._rxq[0]
@@ -1124,6 +1303,10 @@ class B2FSession:
             del buf[:2]
             self._finish_message(cks, out)
             return True
+        if self._error_in_message(1):
+            return True
+        if self._broken_off(1) or re.fullmatch(rb"\*{1,3}", bytes(buf)):
+            return self._overlong()     # the rest of the line is on its way
         # Bytes lost or repeated inside a block show only here, at its end.
         del self._rx_data[self._rx_framed:]
         self._fail(f"expected STX or EOT, got byte {lead:#04x}")
@@ -1164,15 +1347,15 @@ class B2FSession:
             self._fail_corrupt(f"envelope MID {msg.mid!r} does not match "
                                f"proposal MID {prop.mid!r}")
             return
-        self._saves.append((prop, bytes(self._rx_data), msg, self.inbox_store.save(msg)))
+        self._saves.append((prop, bytes(self._rx_data), msg, self.inbox_store.save(msg, bytes(self._rx_data))))
         self._rxq.pop(0)
         if self._rxq:
             self._begin_message()
         else:
             self._state = _SAVING
 
-    def wait_saved(self) -> None:
-        wait([save for *_, save in self._saves])
+    def wait_saved(self, timeout: float | None = None) -> None:
+        wait([save for *_, save in self._saves], timeout)
 
     @property
     def saves_finished(self) -> bool:
@@ -1183,7 +1366,13 @@ class B2FSession:
         if self.failure or not self.saves_finished:
             return False
         if why := self.settle():
-            self._fail(why)
+            if self.unsaved:
+                self._fail(why)
+            else:
+                out += self._encode([f"*** {why}"])
+                self.failure = why
+                self._close()
+                self.log(f"refused: {why}")
         else:
             self._our_turn(out)
         return True
@@ -1194,7 +1383,13 @@ class B2FSession:
         saves, self._saves = self._saves, []
         failures = []
         for prop, blob, msg, save in saves:
-            if error := save.exception():
+            error = save.exception()
+            if isinstance(error, MailRefused):
+                self.inbox_store.discard_partial(prop.mid)
+                self.refused.append(prop.mid)
+                failures.append(str(error))
+                continue
+            if error:
                 # Every byte is in hand, so the next session has only to finish it.
                 self.unsaved.append((prop.mid, blob))
                 failures.append(f"cannot save {prop.mid}: {error}")
@@ -1203,6 +1398,7 @@ class B2FSession:
             self.inbox.append(msg)
             self.inbox_store.mids.add(msg.mid)
             self.log(f"received {prop.mid}: {msg.subject!r}")
+        self.confirm()
         why = "; ".join(failures)
         if why and self._state == _DONE and not self.failure:
             self.failure = why

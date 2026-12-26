@@ -5,6 +5,8 @@
 simulated channels (``tests.bateleur.ale.ether``)."""
 from __future__ import annotations
 
+import numpy as np
+
 from hfmodem.tests.bateleur.ale import ether as E
 from hfmodem.bateleur.ale.controller import Config
 
@@ -160,6 +162,25 @@ def test_a_star_group_call_links_every_member_that_answers_in_its_slot():
             and sam.ctl.state == "linked")
     assert sam.ctl.linked == {"JOE", "BOB"}
     assert _linked_to(joe) == {"SAM"} and _linked_to(bob) == {"SAM"}
+
+
+def test_group_slots_are_the_standards_example():
+    """A.5.5.4.3.7: JOE calls BOB, EDGAR and SAMUEL. SAMUEL, named last, takes
+    slot 1, 14 Tw after the call; EDGAR 31 Tw; BOB 48; JOE acknowledges at 62."""
+    from hfmodem.bateleur.ale import words as W
+    from hfmodem.bateleur.ale.controller import Controller, Tw
+    from hfmodem.bateleur.ale.fsk import Received
+    group = ["BOB", "EDGAR", "SAMUEL"]
+    frame = W.parse(W.call(group, "JOE", scan_words=4))
+    starts = {}
+    for me in group:
+        c = Controller(Config([me], ["A"], scanning=False), tune=lambda ch: True, send=lambda ws: 1.0)
+        c._frame(Received(frame, [], 0, 0, 0.0, 20.0, 0.0), 100.4, 100.0)
+        starts[me] = round((c._respond_at - 100.0) / Tw)
+    assert starts == {"SAMUEL": 14, "EDGAR": 31, "BOB": 48}
+    joe = Controller(Config(["JOE"], ["A"], scanning=False), tune=lambda ch: True, send=lambda ws: 1.0)
+    joe._slots = group
+    assert round(joe._twrn() / Tw) == 62
 
 
 def test_a_group_member_that_is_not_heard_is_not_linked():
@@ -435,3 +456,125 @@ def test_ack_to_our_long_address_arrives_before_our_deadline():
     eth.run(25, until=lambda: _both_linked(caller, called))
     assert _both_linked(caller, called)
     assert "CALL_FAILED" not in _kinds(called)
+
+
+def test_a_caller_that_did_not_hear_the_answer_is_answered_on_its_next_channel():
+    eth = E.Ether(snr_db=10)
+    sam = eth.add(Config(["SAM"], CHANNELS[:2], listen_s=0.0))
+    joe = eth.add(Config(["JOE"], CHANNELS[:2], listen_s=0.0))
+    eth.reachable = lambda a, b, ch: not (a is joe and ch == 0)
+    eth.run(1.0)
+    sam.ctl.call("JOE", eth.now)
+    eth.run(30, until=lambda: _both_linked(sam, joe))
+    assert _both_linked(sam, joe) and sam.channel == joe.channel == 1
+    assert [e.channel for e in joe.ctl.events if e.kind == "CALLED"] == [0, 1]
+
+
+def test_answers_to_one_caller_on_one_channel_are_bounded():
+    from hfmodem.bateleur.ale import words as W
+    from hfmodem.bateleur.ale.controller import Controller
+    from hfmodem.bateleur.ale.fsk import Received
+    sent = []
+    joe = Controller(Config(["JOE"], ["A"], scanning=False), tune=lambda ch: True,
+                     send=lambda ws: sent.append(ws) or 1.0)
+    call = W.parse(W.call("JOE", "SAM"))
+    for i in range(6):
+        joe._frame(Received(call, [], 0, 0, 0.0, 20.0, 0.0), 8.0 * i, 8.0 * i)
+        joe.tick(8.0 * i + 7.9)
+    assert len(sent) == 3
+
+
+def test_a_station_that_sounds_this_is_stays_for_a_call():
+    """A.5.3.3: after TIS the station waits as for a reply; after TWAS it
+    scans on at once."""
+    from hfmodem.bateleur.ale import words as W
+    from hfmodem.bateleur.ale.controller import Tw
+    left = {}
+    for end in (W.TIS, W.TWAS):
+        eth = E.Ether(snr_db=10)
+        sam = eth.add(Config(["SAM"], CHANNELS[:3], listen_s=0.0))
+        eth.run(1.0)
+        ch = sam.channel
+        assert sam.ctl.sound(eth.now, terminator=end)
+        off = sam.tx_until
+        eth.run(20, until=lambda: sam.channel != ch)
+        left[end] = eth.now - off
+    assert left[W.TWAS] < 0.5 and left[W.TIS] >= 13 * Tw
+
+
+def test_a_frame_to_the_in_link_address_reaches_everyone_on_the_link():
+    """A.5.2.4.12: linked stations take "?@?" as their own, answer nothing,
+    and keep the link; ended TWAS, its sender has left. A station outside
+    the link neither hears it as a call nor can end the link with it."""
+    from hfmodem.bateleur.ale import words as W
+    eth, sam, joe = _pair(scanning=False, activity_s=14.0)
+    to_all = [W.word(W.TO, "?@?")] * 2
+    sam.ctl._transmit(to_all + W.amd_words("EARLY") + W.address_words("SAM", W.TIS), eth.now)
+    eth.run(5)
+    assert not joe.ctl.amd_log
+    sam.ctl.call("JOE", eth.now)
+    eth.run(10, until=lambda: _both_linked(sam, joe))
+    eth.run(4)
+    said = joe.tx_until
+    sam.ctl._transmit(to_all + W.amd_words("STILL HERE") + W.address_words("SAM", W.TIS), eth.now)
+    eth.run(8)
+    assert joe.ctl.amd_log == [("SAM", "STILL HERE")] and joe.tx_until == said
+    assert joe.ctl.state == "linked"
+    bob = eth.add(Config(["BOB"], CHANNELS[:1], scanning=False, listen_s=0.0))
+    bob.ctl._transmit(to_all + W.amd_words("NOT YOURS") + W.address_words("BOB", W.TWAS), eth.now)
+    eth.run(5)
+    assert joe.ctl.state == "linked" and len(joe.ctl.amd_log) == 1
+    sam.ctl._transmit(to_all + W.address_words("SAM", W.TWAS), eth.now)
+    eth.run(3)
+    assert joe.ctl.state == "available"
+
+
+def test_a_lost_leading_call_word_moves_no_ones_slot():
+    """A.5.5.4.3.4b, with each word of the leading call blanked in turn, after
+    a scanning call and without one."""
+    from hfmodem.bateleur.ale import fsk, words as W
+    from hfmodem.bateleur.ale.controller import Controller, Tw
+    group = ["BOB", "EDGAR", "SAMUEL"]
+    each = W.TRIPLE_BITS // 3 * fsk.SPS
+    noise = np.random.default_rng(1)
+    for scan in (0, 6):
+        for lost in range(scan, scan + 10):
+            audio = fsk.modulate(W.call(group, "JOE", scan_words=scan)).copy()
+            audio[lost * each:(lost + 1) * each] = 0
+            heard = noise.normal(0, 1e-3, audio.size + 8000)
+            heard[:audio.size] += audio
+            r, = [e for e in fsk.DualReceiver().push(heard) if isinstance(e, fsk.Received)]
+            slots = {}
+            for me in group:
+                c = Controller(Config([me], ["A"], scanning=False),
+                               tune=lambda ch: True, send=lambda ws: 1.0)
+                c._frame(r, 100.4, 100.0)
+                slots[me] = round((c._respond_at - 100.0) / Tw)
+            assert slots == {"SAMUEL": 14, "EDGAR": 31, "BOB": 48}, (scan, lost, r.frame.to)
+
+
+def test_an_in_link_frame_carries_data_and_comes_from_any_member():
+    """A.5.2.4.12: BOB, linked by JOE's group call, takes SAM's frames too,
+    and a data block, and answers neither."""
+    from hfmodem.bateleur.ale import words as W
+    from hfmodem.bateleur.ale.controller import Controller
+    from hfmodem.bateleur.ale.fsk import Received
+    sent = []
+    bob = Controller(Config(["BOB"], ["A"], scanning=False), tune=lambda ch: True,
+                     send=lambda ws: sent.append(ws) or 1.0)
+
+    def hear(ws, t):
+        bob._frame(Received(W.parse(ws), [], 0, 0, 0.0, 20.0, 0.0), t, t)
+    hear(W.call(["BOB", "SAM"], "JOE"), 0.0)
+    bob.tick(bob._respond_at)
+    assert len(sent) == 1
+    bob.tick(8.0)
+    hear(W.call(["BOB", "SAM"], "JOE"), 12.0)
+    assert bob.linked == {"JOE"} and len(sent) == 1
+    to_all = [W.word(W.TO, "?@?")] * 2
+    block, = W.dtm_blocks("DATA", arq=True)
+    hear(to_all + block + W.address_words("SAM", W.TIS), 20.0)
+    hear(to_all + W.amd_words("NOT YOURS") + W.address_words("EVE", W.TIS), 24.0)
+    assert [(e.peer, e.data) for e in bob.events if e.kind == "DTM"] == [("SAM", "DATA")]
+    hear(to_all + W.address_words("SAM", W.TWAS), 28.0)
+    assert bob.linked == {"JOE"} and not bob.amd_log and len(sent) == 1

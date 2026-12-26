@@ -79,12 +79,12 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from math import ceil, e
+from functools import lru_cache
+from math import gcd, lcm
 from typing import Any
 
 import numpy as np
-from scipy.fft import fft, ifft, next_fast_len
-from scipy.special import lambertw
+from scipy.fft import fft, ifft, next_fast_len, rfft
 
 from . import p3frame, placement, rx, spec
 
@@ -422,11 +422,15 @@ def path_for(sl: int, header: p3frame.PacketHeader | None) -> placement.Path:
     return dataclasses.replace(path, tones=header.tones(path.tones))
 
 
+FieldCheck = Callable[[bytes, np.ndarray], bool]
+
+
 def decode_at(audio: np.ndarray, start: int, sl: int, *,
               fs: int = FS, Z: dict | None = None,
               header: p3frame.PacketHeader | None = None,
               amplitude_limit: float | None = None,
-              amplitude_power: float = 1.0) -> P3Packet | None:
+              amplitude_power: float = 1.0,
+              check: FieldCheck | None = None) -> P3Packet | None:
     """One speed level, one alignment. `start` is the sample of grid row 0.
 
     `Z` is the per-tone baseband, already filtered. Passing it is not an
@@ -451,7 +455,10 @@ def decode_at(audio: np.ndarray, start: int, sl: int, *,
                       amplitude_limit=amplitude_limit, amplitude_power=amplitude_power)
         if chan is None:
             return None
-        field, ok = rx.decode_frame_softs(placement.deinterleave(chan, path), path)
+        softs = placement.deinterleave(chan, path)
+        field, ok = rx.decode_frame_softs(softs, path)
+        if ok and check is not None and not check(field, softs):
+            return None
     return dataclasses.replace(packet_of(field, path, start), phase_rotation=rot) if ok else None
 
 
@@ -1233,7 +1240,7 @@ class FieldMemory:
         self._copies.clear()
 
     def add(self, cells: dict[int, np.ndarray],
-            path: placement.Path) -> bytes | None:
+            path: placement.Path, *, check: FieldCheck | None = None) -> bytes | None:
         """Absorb one undecoded frame's softs; return the combined field, if any.
 
         `cells` maps clock offset -- 0 and +-`CONFIRM_STEP` -- to the frame's
@@ -1261,17 +1268,19 @@ class FieldMemory:
         if len(self._copies) < 2:
             return None
 
-        def at(off: int, copies: list | None = None) -> bytes | None:
-            comb = np.sum([c[off] for c in (copies or self._copies)], axis=0)
-            field, ok = rx.decode_frame_softs(
-                placement.deinterleave(comb, path), path)
-            return field if ok else None
+        def at(off: int, copies: list) -> tuple[bytes | None, np.ndarray]:
+            comb = np.sum([c[off] for c in copies], axis=0)
+            softs = placement.deinterleave(comb, path)
+            field, ok = rx.decode_frame_softs(softs, path)
+            return (field if ok else None), softs
 
-        field = at(0)
+        field, softs = at(0, self._copies)
         if field is None:
             return None
-        if not (any(at(off) == field for off in (-CONFIRM_STEP, CONFIRM_STEP))
-                or (len(self._copies) > 2 and at(0, self._copies[1:]) == field)):
+        if not (any(at(off, self._copies)[0] == field for off in (-CONFIRM_STEP, CONFIRM_STEP))
+                or (len(self._copies) > 2 and at(0, self._copies[1:])[0] == field)):
+            return None
+        if check is not None and not check(field, softs):
             return None
         self.clear()
         return field
@@ -1502,12 +1511,46 @@ class ProjectedMemory:
         return None
 
 
+class _GridTone:
+    """One tone's matched-filter output where a headed read looks: every
+    eighth-symbol, in the full convolution's coordinates. Any other sample
+    raises rather than reading as its neighbour."""
+
+    def __init__(self, values: np.ndarray, first: int, step: int, size: int):
+        self.values, self.first, self.step, self.size = values, first, step, size
+
+    def __getitem__(self, idx):
+        idx = np.asarray(idx, dtype=np.intp)
+        rows, off = np.divmod(idx - self.first, self.step)
+        if off.any() or np.any(idx < 0) or np.any(idx >= self.size):
+            raise IndexError('baseband sample was not prepared')
+        return self.values[rows]
+
+
+@lru_cache(maxsize=2)
+def _headed_spectrum(block: int, fs: int) -> np.ndarray:
+    """The matched filter's transform, advanced onto the eighth-symbol grid. One
+    listening window's length serves most cycles, and it takes 4 MB."""
+    pulse = rx._pulse(fs // 100)
+    step = fs // 800
+    spectrum = fft(pulse, block, workers=1)
+    spectrum *= np.exp(2j * np.pi * ((pulse.size - 1) // 2 % step)
+                       * np.fft.fftfreq(block)) / step
+    spectrum.flags.writeable = False
+    return spectrum.reshape(step, -1)
+
+
 class HeadedPreparation:
     """Signal-independent preparation for one headed scan's segment geometry.
 
-    A corrected and nominal hypothesis share oscillators and the filter spectrum,
-    never filtered samples, anchors, CRC results or combining decisions. Keeping
-    this object local to the paired read bounds residency to that snapshot.
+    A corrected and nominal hypothesis share the filter spectrum, never filtered
+    samples, anchors, CRC results or combining decisions. Keeping this object
+    local to the paired read bounds residency to that snapshot.
+
+    Anchors, fields and their confirmations all sit on one eighth-symbol grid, so
+    each tone is filtered as a shift of the segment's one spectrum, folded to
+    that grid before its inverse transform. The fold is exact; the pulse's
+    stopband is not deep enough to truncate instead.
     """
 
     def __init__(self, size: int, *, fs: int = FS):
@@ -1515,35 +1558,28 @@ class HeadedPreparation:
             raise ValueError('headed preparation needs a nonempty segment')
         self.size, self.fs = size, fs
         pulse = rx._pulse(fs // 100)
-        self.overlap = pulse.size - 1
-        # Minimise overlap-add FFT work per input sample, as oaconvolve does.
-        optimum = -self.overlap * lambertw(-1 / (2 * e * self.overlap), k=-1).real
-        block = next_fast_len(ceil(optimum))
-        self.block = (next_fast_len(size + self.overlap)
-                      if pulse.size >= size or block >= size else block)
-        self.step = self.block - self.overlap
-        self.spectrum = fft(pulse, self.block, workers=1)
-        self.spectrum.flags.writeable = False
-        self.carriers = tuple(rx.carrier(c, fs, 0, size) for c in range(spec.N_CHANNELS))
-        for carrier in self.carriers:
-            carrier.flags.writeable = False
+        self.extent = size + pulse.size - 1
+        self.step = fs // 800
+        self.first = (pulse.size - 1) // 2 % self.step
+        # Whole carrier periods make each tone's mix a shift by whole bins.
+        unit = lcm(self.step, fs // gcd(fs, int(spec.TONE_SPACING_HZ)))
+        self.block = unit * next_fast_len(-(-self.extent // unit))
+        self.shifts = [round(spec.channel_freq_hz(c) * self.block / fs)
+                       for c in range(spec.N_CHANNELS)]
+        self.spectrum = _headed_spectrum(self.block, fs)
 
     def baseband(self, audio: np.ndarray) -> dict:
         if audio.ndim != 1 or audio.size != self.size:
             raise ValueError('headed preparation segment changed')
-        count = (self.size + self.step - 1) // self.step
+        half = rfft(np.asarray(audio, float), self.block, workers=1)
+        spectrum = np.concatenate([half, half[(self.block - 1) // 2:0:-1].conj(),
+                                   half[:max(self.shifts)]])
         bank = {}
-        for cn, carrier in enumerate(self.carriers):
-            mixed = np.zeros(count * self.step, complex)
-            mixed[:self.size] = audio * carrier
-            blocks = fft(mixed.reshape(count, self.step), self.block, axis=-1, workers=1)
-            blocks *= self.spectrum
-            filtered = ifft(blocks, axis=-1, workers=1)
-            z = np.zeros(count * self.step + self.overlap, complex)
-            for i, values in enumerate(filtered):
-                start = i * self.step
-                z[start:start + self.block] += values
-            bank[cn] = z[:self.size + self.overlap]
+        for cn, shift in enumerate(self.shifts):
+            folded = np.einsum('ij,ij->j',
+                               spectrum[shift:shift + self.block].reshape(self.step, -1),
+                               self.spectrum)
+            bank[cn] = _GridTone(ifft(folded, workers=1), self.first, self.step, self.extent)
         return bank
 
 
@@ -1568,14 +1604,17 @@ def decode_headed(audio: np.ndarray, lo: int, hi: int, *,
     """
     sps = fs // 100
     scan = Scan()
-    pulse = rx._pulse(sps)
     seg = audio[lo:min(len(audio), hi + int(spec.CYCLE_LONG_S * fs))]
+    if not seg.size:
+        return scan, 0
+    # One transform spans the segment and one spectrum picks the level, so one
+    # bad sample would reach every row and hide every channel.
+    seg = np.nan_to_num(np.asarray(seg, float), nan=0., posinf=0., neginf=0.)
     if preparation is None:
-        Z = {cn: rx._baseband(seg, cn, fs, pulse) for cn in range(spec.N_CHANNELS)}
-    else:
-        if preparation.fs != fs:
-            raise ValueError('headed preparation sample rate changed')
-        Z = preparation.baseband(seg)
+        preparation = HeadedPreparation(seg.size, fs=fs)
+    elif preparation.fs != fs:
+        raise ValueError('headed preparation sample rate changed')
+    Z = preparation.baseband(seg)
     # The variable header anchors the narrow levels and the constant ones anchor
     # everything else. A packet wide enough for both is kept on the
     # sixteen-channel reading, which is the better-evidenced of the two; a

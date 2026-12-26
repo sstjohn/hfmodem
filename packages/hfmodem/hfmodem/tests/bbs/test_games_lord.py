@@ -5,6 +5,7 @@ from pathlib import Path
 import os
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -16,16 +17,16 @@ from .test_games import collect, guarded
 
 
 def context(**kwargs):
-    return replace(LordContext('a' * 32, 'ptc', 60, time.monotonic()+900, False, Presentation(), True), **kwargs)
+    return replace(LordContext('a' * 32, 'ptc', time.monotonic()+900, False, Presentation(), True), **kwargs)
 
 
-@pytest.mark.parametrize('remaining,expected', [(60,None),(59,None),(90,2),(84,2),(83.99,None),(144,3)])
+@pytest.mark.parametrize('remaining,expected', [(60,None),(83.99,None),(84,1),(144,2)])
 def test_admission_minute_boundaries(remaining,expected):
     if expected is None:
-        with pytest.raises(ValueError): minutes(remaining,60,1)
+        with pytest.raises(ValueError): minutes(remaining,1)
     else:
-        assert minutes(remaining,60,1) == expected
-        assert 60*expected-60+24 <= remaining
+        assert minutes(remaining,1) == expected
+        assert 60*expected+24 <= remaining
 
 
 def test_dropfile_environment_and_fixed_single_node_argv(tmp_path):
@@ -34,8 +35,8 @@ def test_dropfile_environment_and_fixed_single_node_argv(tmp_path):
     adapter.directory.mkdir()
     adapter._prepare()
     assert (adapter.directory/'door32.sys').read_bytes().split(b'\r\n') == [
-        b'2',b'0',b'0',b'hfmodem BBS',b'1',b'a'*32,b'a'*32,b'10',b'15',b'1',b'1',b'']
-    assert adapter.env['LORD_TIMEOUT'] == '60'
+        b'2',b'0',b'0',b'hfmodem BBS',b'1',b'a'*32,b'a'*32,b'10',b'28',b'1',b'1',b'']
+    assert adapter.env['LORD_TIMEOUT'] == '840'
     assert adapter.env['LORD_CLEAN_MODE'] == 'false'
     assert adapter.env['LORD_NO_IGMS_ALLOWED'] == 'true'
     assert adapter.env['LORD_RUNTIME_DIR'] == str(tmp_path/'world')
@@ -50,26 +51,117 @@ def test_late_prepare_refuses_instead_of_rounding_up(tmp_path):
     assert not (tmp_path/'door32.sys').exists()
 
 
-def test_editor_projection_independent_of_output_and_atomic_limits(tmp_path):
+class Door:
+    """The adapter with its worker's part played by the test."""
+
+    def __init__(self, tmp_path, monkeypatch, **kwargs):
+        self.now = 1000.0
+        monkeypatch.setattr('hfmodem.bbs.games.lord.time', SimpleNamespace(monotonic=lambda: self.now))
+        self.adapter = LordAdapter(tmp_path/'tree',tmp_path/'world',context(**kwargs))
+        self.shows('\x1b[!\x1b[6n')
+        assert self.typed() == b'\r'
+        self.shows('\r\nYour choice, warrior? [E]: ')
+
+    def shows(self, text, wait=1.0):
+        self.adapter.poll()
+        self.adapter._output(text)
+        self.settle(wait)
+
+    def settle(self, wait=1.0):
+        self.now += wait
+        self.adapter._idle()
+
+    def typed(self):
+        data = self.adapter._commands.get_nowait()
+        self.adapter._input_sent(data)
+        return data
+
+    @property
+    def quiet(self):
+        return self.adapter._commands.empty()
+
+    def events(self):
+        return [(event.kind, event.mode if event.kind=='prompt' else event.text) for event in self.adapter.poll()]
+
+
+def test_title_pictures_are_passed_and_the_menu_is_the_first_prompt(tmp_path,monkeypatch):
+    door = Door(tmp_path,monkeypatch)
+    assert door.events() == [('text','Your choice, warrior? [E]:\n'),('prompt','key')]
+    adapter = LordAdapter(tmp_path/'tree',tmp_path/'world',context())
+    adapter._output('\u2588\u2588 Press a key')
+    door.now += 1
+    adapter._idle()
+    assert adapter._commands.get_nowait() == b'\r' and adapter.poll() == []
+
+
+@pytest.mark.parametrize('text,mode',[
+    ('  Your choice?  [Y] : ','key'), ('You mean "Bravo"? [Y]  ','key'), ('Pick one.  (K,D,L) : ','key'),
+    ('Your command, Alpha? [13:55] : ','key'), ('  <MORE>','pause'), ('  <MORE>\r\n','pause'),
+    ('  Name: ','line'), (' >','line'), ('Deposit how much? ','line')])
+def test_prompts_are_read_from_the_line_at_the_cursor(tmp_path,monkeypatch,text,mode):
+    door = Door(tmp_path,monkeypatch)
+    door.shows('\r\n\r\n'+text)
+    assert door.events()[-1] == ('prompt',mode)
+
+
+def test_a_pause_inside_a_scene_is_not_a_prompt(tmp_path,monkeypatch):
+    door = Door(tmp_path,monkeypatch)
+    door.shows('\r\nThe dragon stirs',wait=.6)
+    assert door.events() == []
+    door.shows('.\r\n  <MORE>',wait=.2)
+    assert door.events()[-1] == ('prompt','pause')
+
+
+def test_a_line_is_typed_after_its_first_character_is_only_echoed(tmp_path,monkeypatch):
+    door = Door(tmp_path,monkeypatch)
+    door.shows('\r\n  Name: ')
+    assert door.adapter.submit('Alpha') and door.typed() == b'A'
+    door.shows('\x1b[0mA')
+    assert door.typed() == b'lpha'
+    door.shows('lpha')
+    assert door.typed() == b'\r'
+    door.shows('\r\nAlpha? [Y] : ')
+    assert ('prompt','key') in door.events()
+
+
+def test_a_key_that_acts_at_once_is_not_followed_by_enter(tmp_path,monkeypatch):
+    door = Door(tmp_path,monkeypatch)
+    door.shows('\r\n  Attack or run? ')
+    assert door.adapter.submit('attack') and door.typed() == b'a'
+    door.shows('a\r\nYou swing.\r\n  Attack or run? ')
+    events = door.events()
+    assert door.quiet and ('notice','LORD took one key only: a') in events and events[-1] == ('prompt','line')
+
+
+def test_a_line_the_door_ends_at_its_width_gets_no_enter(tmp_path,monkeypatch):
+    door = Door(tmp_path,monkeypatch)
+    door.shows('\r\n >')
+    assert door.adapter.submit('x'*76) and door.typed() == b'x'
+    door.shows('x')
+    assert door.typed() == b'x'*75
+    door.shows('x'*75+'\r\n >')
+    assert door.quiet and door.events()[-1] == ('prompt','line')
+
+
+def test_editor_projection_independent_of_output_and_atomic_limits(tmp_path,monkeypatch):
     assert project_input('café 😀 Straße') == 'cafe ? Strasse'
     for utf8 in (False,True):
-        adapter = LordAdapter(tmp_path/'tree',tmp_path/'world',context(utf8=utf8))
-        adapter._prompt('line')
+        door = Door(tmp_path,monkeypatch,utf8=utf8)
+        adapter = door.adapter
+        assert not adapter.submit('hello')
+        assert adapter.submit('') and door.typed() == b'\r'
+        door.shows('\r\n >')
         assert not adapter.submit('a\rB')
         assert not adapter.submit('\x1b[A')
         assert not adapter.submit('ß'*256)
-        assert adapter._commands.empty()
-        assert adapter.submit('café 😀 /literal')
-        assert adapter._commands.get_nowait() == b'cafe ? /literal\r'
-        assert any('cafe ? /literal' in e.text for e in adapter.poll() if e.kind=='notice')
-        adapter._prompt('key')
-        assert not adapter.submit('é')
-        assert not adapter.submit('hello','line')
-        assert adapter.submit('A') and adapter._commands.get_nowait() == b'A'
-        adapter._prompt('line')
-        assert adapter.submit('', 'pause') and adapter._commands.get_nowait()==b'\r'
-        adapter._prompt('pause')
-        assert adapter.submit('') and adapter._commands.get_nowait() == b'\r'
+        assert door.quiet
+        assert adapter.submit('café 😀 /literal','line') and door.typed() == b'cafe ? /literal'
+        assert ('notice','LORD editor substitution: cafe ? /literal') in door.events()
+        door.shows('cafe ? /literal')
+        assert door.typed() == b'\r'
+        door.shows('\r\n  <MORE>')
+        assert not adapter.submit('x','pause')
+        assert adapter.submit('') and door.typed() == b'\r'
 
 
 def test_input_and_output_codecs_are_independent(tmp_path):

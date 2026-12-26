@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Child-process setup shared by every decoder process: thread caps and low priority."""
+"""Child-process setup shared by every decoder process: its end with its owner, thread caps and low priority."""
 from __future__ import annotations
 
+import multiprocessing
 import os
+import signal
+import subprocess
+import sys
+import threading
 
 # A BLAS or OpenMP pool sizes itself when its library loads, which in a spawn child
 # is while the target is unpickled, before it runs: the cap has to be in the
@@ -26,6 +31,71 @@ def start_single_threaded(process):
                 del os.environ[name]
             else:
                 os.environ[name] = value
+
+
+def end_with_owner():
+    """End this process as soon as the one that started it is gone, however that ended.
+
+    A child holds both ends of a `multiprocessing` queue, so an owner that was killed
+    never reads there as end of file. The owner's sentinel does, on every system.
+    """
+    owner = multiprocessing.parent_process()
+    if owner is not None:
+        threading.Thread(target=_await_end, args=(owner,), name='owner-watch', daemon=True).start()
+
+
+def _await_end(owner):
+    owner.join()
+    # Nothing here may be waited for: a decode or a full queue can hold the main thread.
+    os._exit(0)
+
+
+# Its parent is the one process that can end a program without mistaking a reused pid for it.
+_KEEPER = """
+import os, subprocess, sys, threading
+program = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL)
+def end():
+    os.read(0, 1)
+    program.terminate()
+    try:
+        program.wait(5)
+    except subprocess.TimeoutExpired:
+        program.kill()
+threading.Thread(target=end, daemon=True).start()
+sys.exit(program.wait() and 1)
+"""
+
+
+def start_program_with_owner(argv, **streams):
+    """Start an outside program that ends when this process does, however that ends.
+
+    The process returned keeps the program and exits when the program does.
+    `end_program` ends both.
+    """
+    return subprocess.Popen([sys.executable, '-c', _KEEPER, *argv], stdin=subprocess.PIPE,
+                            start_new_session=True,     # a Ctrl-C is the owner's to act on
+                            creationflags=getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0), **streams)
+
+
+def end_program(keeper):
+    if keeper.stdin.closed:
+        return
+    keeper.stdin.close()
+    try:
+        keeper.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+    # One that exited has seen its program end. One that was killed or hangs has not, and the
+    # program still in its group, or the keeper itself, keeps the group's number from reuse.
+    if keeper.returncode is None or keeper.returncode < 0:
+        if os.name == 'nt':
+            keeper.kill()
+        else:
+            try:
+                os.killpg(keeper.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):     # macOS: all have ended, one unreaped
+                pass
+        keeper.wait(timeout=5)
 
 
 def lower_priority(increment):

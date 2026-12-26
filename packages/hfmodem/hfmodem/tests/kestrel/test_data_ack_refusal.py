@@ -22,6 +22,7 @@ def test_ack_declined_by_transport_is_retried_without_requesting_missing_data(la
     io.transmits = True
     assert hs._reack(recognized=True, query_start=hs._unkeyed_at + .1)
     assert len(io.sent) == 1
-    assert (hs._reacks if last else hs._positive_reacks) == hs._since_progress == 1
+    assert hs._peer_replies == 1 and hs._positive_reacks == int(not last)
+    assert hs._since_progress == hs._reacks == 0
     assert not hs._owed_block
     assert not any("tx NAK" in message for message in io.msgs)

@@ -304,7 +304,7 @@ def test_pactor_page_separates_mail_and_frame_counts():
                     frame_counts=dict(transmitted=20, received=17))
     with patch.object(exchange,'gaps',return_value=[]),patch.object(exchange,'staged',return_value=None):
         page=exchange.render(entry,manifest,replay_base='./')
-    assert 'Frame evidence · independent of playhead state' in page
+    assert 'Frame inspection</h2>' in page
     assert 'Whole-frame replay result' not in page
     assert 'Mail: 1 sent' in page
     assert '0 received' not in page

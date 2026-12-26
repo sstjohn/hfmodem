@@ -41,7 +41,8 @@ from hfhost.audio import FS, SAMPLE_WIDTH, AudioError, AudioSource, KiwiSource
 from hfmodem.core import wav
 import numpy as np
 
-from . import arm, claim, rigsource
+from . import arm, claim, rigsource, station
+from .games import Listening
 
 INTERRUPTED = 130
 CHANNEL_EVERY_S = 10.0
@@ -185,6 +186,9 @@ def validate(args):
                          '--freq and an arm carries its dial in its provenance.')
     if args.dial is not None and args.freq is not None:
         raise ValueError('--freq sets the dial and --dial names it; give one.')
+    if getattr(args, 'pskreporter', False):
+        if args.wav or args.arm or args.kiwi or args.dial is not None:
+            raise ValueError('--pskreporter tells what your own radio hears now, on the dial it reads.')
     if args.exhaustive and not args.wav:
         raise ValueError('--exhaustive reads a recording with no clock to keep; give --wav.')
     if args.device and (args.wav or args.arm or args.kiwi):
@@ -422,8 +426,7 @@ class Channel:
         from hfmodem.core import levels
         a = np.frombuffer(b''.join(self.frames), '<i2').astype(float) / 32768.0
         seconds = len(a) / FS
-        loud, quiet = self.busy.level_range(a)
-        fault = self.busy.receiver_fault(loud, quiet, seconds=seconds, device='')
+        fault = self.busy.receiver_fault(*self.busy.level_range(a), seconds=seconds, device='')
         s = self.busy.scores(a) if self.classify else None
         db = self.busy.occupancy_db(a)
         level = f'{np.median(db):.0f} dBFS' if db.size else '-inf dBFS'
@@ -435,34 +438,21 @@ class Channel:
         said += f'   dial {dial_khz(self.dial())}'
         if levels.railed_ppm(a) > 0:
             said += '   RAILED'
-        elif fault is not None and fault.kind == 'deaf':
-            said += '   DEAF'
-        elif fault is not None and self.muted(a, loud, quiet):
-            said += '   MUTED'
+        elif fault is not None:
+            said += '   DEAF' if fault.kind == 'deaf' else '   MUTED'
         if self.switches and len(self.switches.known) > 1:
             said += f'   {self.switches.status()}'
         return said
-
-    def muted(self, a, loud, quiet):
-        """Whether the input fell below the band it was hearing by a mute's depth.
-
-        Measured from the band, not from the loudest moment: a strong over raises
-        the top, and the receiver's AGC then dips by about what that over stood
-        above the band and climbs back over seconds. On the 2026-12-01 X6100 tape
-        an FT-891's requests stood 14 dB over a -32 dBFS band and left a 15 dB dip
-        behind each, which the loud-to-quiet spread read as a mute on every line.
-        """
-        band = float(np.median(self.busy.tenth_levels(a)))
-        return band - quiet - max(0.0, loud - band) >= self.busy.MUTE_DROP_DB
 
 
 class Cat:
     """The rig's dial, re-read off the audio loop: a CAT that has died under the
     tuner's RFI takes seconds to time out, and the card does not wait."""
 
-    def __init__(self, hz, descriptor):
-        self.hz, self.reading = hz, False
+    def __init__(self, hz, descriptor, told=None):
+        self.hz, self.reading, self.told = hz, False, told
         self.descriptor = descriptor
+        self.lock = threading.Lock()
 
     def __call__(self):
         if not self.reading:
@@ -471,8 +461,12 @@ class Cat:
         return self.hz
 
     def _read(self):
+        at = time.time()
         try:
-            self.hz = rigsource.read_dial(descriptor=self.descriptor).hz
+            with self.lock:
+                self.hz = rigsource.read_dial(descriptor=self.descriptor).hz
+            if self.told:
+                self.told(at, self.hz)
         finally:
             self.reading = False
 
@@ -579,6 +573,14 @@ def origin_of(rows):
     at = sorted(r['wall'] - r['t'] for r in rows
                 if isinstance(r.get('t'), (int, float)) and r.get('wall'))
     return at[len(at) // 2] if at else None
+
+
+def opened(provenance):
+    """The unix time a capture says it was opened, or None."""
+    try:
+        return datetime.fromisoformat(provenance['started_utc']).timestamp()
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def onset(d):
@@ -738,6 +740,12 @@ def report(args):
         live = not (args.wav or args.arm)
         directory = attached.root('analysis')
         origin = source.started() if args.arm else origin_of(then)
+        if args.wav and origin is None and {'ft8', 'wspr'} & {s.name for s in specs}:
+            origin = opened(own)
+            print('# this recording has no times in it: '
+                  + ('its slots are placed by when it was opened, to a second or two' if origin is not None
+                     else 'it is taken to begin with a slot'), flush=True)
+        specs = monitor_modes.timed(specs, live, origin)
         clock = ((lambda t, wall: wall) if live else
                  (lambda t, wall: origin + t) if origin is not None else (lambda t, wall: None))
         transcript = (held.enter_context(io.TextIOWrapper(attached_writer.reserve('transcript.txt').open()))
@@ -753,9 +761,27 @@ def report(args):
                 raise
         held.callback(close_events)
         ours = Ours(source, lines, events) if args.arm else None
-        dial = (Cat(dial_hz, descriptor) if described['kind'] == 'rig' and args.dial is None
+        from . import harrier
+        ours_live = described['kind'] == 'rig' and args.dial is None
+        dialled = None
+        playing = Listening(directory, lambda line: lines.say(tapped.heard_s, clock(tapped.heard_s, time.time()),
+                                                              'game', line))
+        if chosen in harrier.REPORTED and ours_live:
+            dialled = harrier.Monitored(held.enter_context(harrier.offering(
+                args.pskreporter, rigsource.station_config())), dial_hz)
+        dial = (Cat(dial_hz, descriptor, dialled and dialled.read) if ours_live
                 else (lambda: dial_hz))
         taps = [Channel(lines, dial, classify=not chosen, switches=switches)]
+        gain = None
+        if ours_live:
+            from . import rfgain
+            from hfmodem.core.rfgain import enabled
+            choice = enabled(rigsource.station_config(), getattr(args, 'rf_gain', None))
+            selection = station.default_selection()
+            if choice or rfgain.path(selection).exists():
+                gain = rfgain.Monitor(selection, descriptor, dial).start(held, choice)
+                if gain:
+                    taps.append(gain)
         recorder = None
         if live:
             recorder = Recorder(directory, writer=attached_writer, clock_id=attached_events.record['clock_id'], resolved=resolved)
@@ -770,6 +796,8 @@ def report(args):
             else f'{args.dispatch}, cap {args.cap}',
             dial_hz=dial_hz, device=device, argv=list(args.console_argv),
             git=arm.git_head(), started_utc=datetime.now(timezone.utc).isoformat())
+        if gain:
+            gain.record = provenance
         if captured:
             provenance['source']['capture'] = str(captured.resolve())
         if args.exhaustive:
@@ -794,6 +822,9 @@ def report(args):
             new = against(d) if against else False
             events(d, **({'in_live_run': not new} if against and against.counts(d) else {}))
             lines(d, new)
+            playing(d)
+            if dialled:
+                dialled.heard(d)
 
         with stopping() as (stop, caught):
             tapped = Tapped(source, taps, stop, args.minutes and args.minutes * 60)

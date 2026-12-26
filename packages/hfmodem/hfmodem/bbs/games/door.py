@@ -157,6 +157,9 @@ class ProcessAdapter:
         if text:
             self._emit(GameEvent("text", text=text))
 
+    def _idle(self) -> None:
+        """Called on every pass of the worker with nothing left to write."""
+
     def _capture_output(self, stream: str, data: bytes) -> None:
         pass
 
@@ -273,6 +276,8 @@ class ProcessAdapter:
                             self._prompt("unknown")
                     except BlockingIOError:
                         pass
+                if not pending:
+                    self._idle()
                 for key, _ in selector.select(.02):
                     if self._stop.is_set():
                         break

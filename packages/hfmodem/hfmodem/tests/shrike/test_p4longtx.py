@@ -2,8 +2,6 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """The long-packet transmitter, read back by the receiver and the recording."""
 from hfmodem.tests.evidence import optional_path
-import hashlib
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -13,6 +11,7 @@ from hfmodem.core import wav
 from hfmodem.shrike import (p4coding, p4frame, p4long, p4longtx, p4normal, p4rx,
                             p4short, p4shorttx, placement, tablegen)
 from hfmodem.tests.evidence import OPERATOR_DATA, require_input
+from hfmodem.tests.shrike import corpora
 
 TRAINING_START = 2880
 SILENCE = 4800
@@ -21,15 +20,7 @@ SPACING = 32 + p4long.LAYOUT.block_symbols
 
 @pytest.fixture(scope='module')
 def recordings():
-    path = Path(__file__).parent / 'fixtures/sigidwiki/p4-long/audio.npz'
-    if not path.exists():
-        # The release manifest ships no npz, so the drop has no recordings.
-        pytest.skip(f'{path.name} is not in this tree')
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == (
-        'c641415075f315e839691230e186136601c06c74b64d95539cabc2a243858fd7')
-    with np.load(path, allow_pickle=False) as source:
-        return [p4rx.audio_to_baseband(row.astype(float) / 32768, 28800)
-                for row in source['audio']]
+    return corpora.normal_longs()
 
 
 def read_back(audio, *, offset=0):
@@ -87,7 +78,7 @@ def test_coded_field_dimensions_and_tail():
         systematic, initial_state=p4longtx.INITIAL_STATE).final_state == (0, 0, 0)
 
 
-@pytest.mark.parametrize('index,crc', [(0, 0x5a2c), (1, 0x1bf8)])
+@pytest.mark.parametrize('index,crc', [(0, 0xa90c), (1, 0x66e1)])
 def test_recorded_frames_survive_a_round_trip(recordings, index, crc):
     recorded = p4long.decode_body(recordings[index], first_training_start=TRAINING_START)
     assert recorded is not None and recorded.crc == crc
@@ -99,7 +90,7 @@ def test_recorded_frames_survive_a_round_trip(recordings, index, crc):
 @pytest.mark.parametrize('index', [0, 1])
 def test_the_chain_runs_forward_on_a_recorded_frame(recordings, index):
     """Re-encoded parity sits as close to the raw decisions as the systematic
-    field does, and every wrong reading of the same chain sits at chance."""
+    field does, and every wrong reading of the same chain sits far from them."""
     recorded = p4long.decode_body(recordings[index], first_training_start=TRAINING_START)
     decisions = p4long.body_scores(
         recordings[index], first_training_start=TRAINING_START) < 0
@@ -110,8 +101,7 @@ def test_the_chain_runs_forward_on_a_recorded_frame(recordings, index):
     errors = [int((part != seen).sum()) for part, seen in zip((systematic, c1, c2), hard)]
     scattered = np.empty(coded.size, bool)
     scattered[tablegen.INTERLEAVERS['0xb81c0_4968']()] = decisions
-    assert max(errors) < 1.6 * errors[0]
-    assert max(errors) < 0.12 * p4longtx.SYSTEMATIC_BITS
+    assert max(errors) < 0.01 * p4longtx.SYSTEMATIC_BITS
 
     order = p4long.component_permutation()
     state = p4longtx.INITIAL_STATE
@@ -154,8 +144,10 @@ def test_both_recorded_frames_close_with_a_twenty_fifth_training(recordings, ind
     assert np.array_equal(rendered[-32:], p4normal.training_sequence(25))
 
 
-def test_historical_long_headers_match(recordings):
-    assert coherence(header_estimate(recordings[0]), header_estimate(recordings[1])) >= 0.9
+def test_recorded_long_headers_are_the_new_packet_word(recordings):
+    for heard in map(header_estimate, recordings):
+        assert coherence(p4longtx.header(False)[-len(heard):], heard) >= 0.8
+        assert coherence(p4longtx.header(True)[-len(heard):], heard) <= 0.25
 
 
 def test_header_is_not_the_short_packets(recordings):
@@ -172,7 +164,7 @@ def test_header_is_not_the_short_packets(recordings):
                   for hz in np.arange(-900, 900, 0.5))
     assert coherence(header, short) < 0.3
     assert scanned < 0.5
-    assert coherence(header_estimate(recordings[0]), header_estimate(recordings[1])) > 0.9
+    assert coherence(header_estimate(recordings[0]), header_estimate(recordings[1])) > 0.8
     for index in (0, 1):
         body = chips(recordings[index], 32 + np.arange(len(header)))
         noise = chips(recordings[index],

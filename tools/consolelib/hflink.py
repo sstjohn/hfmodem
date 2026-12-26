@@ -146,7 +146,7 @@ def plan(cfg, dials, args):
                 selcall_addresses=list(sel.addresses) if sel else [],
                 selcall_acknowledge=bool(sel and sel.acknowledge),
                 input=cfg.audio.input, output=cfg.audio.output,
-                tx_drive=cfg.audio.tx_drive, filter_hz=list(cfg.rig.filter_hz),
+                filter_hz=list(cfg.rig.filter_hz), **station.planned_drive(cfg),
                 max_key_s=cfg.rig.max_key_s,
                 summary_seconds=args.summary_seconds)
 
@@ -251,11 +251,14 @@ class OperatorStation(Station):
     def open_rig(self, **kw):
         super().open_rig(**kw)
         try:
-            reply = self.rig.cat.command('m')
-            mode = self.rig.cat._field(reply, 'Mode')
-            if mode not in ('USB', 'PKTUSB'):
-                raise RigError(f'HFLINK needs USB/PKTUSB; radio reports {mode!r}. Set USB on the rig.')
-            self.output.line('rig', f'{mode}, passband {self.rig.cat._field(reply, "Passband")} Hz; filter unchanged')
+            try:
+                mode = self.rig.cat.mode_name()
+            except RigError as exc:
+                self.output.line('rig', f'mode not read ({exc}); USB unverified')
+            else:
+                if mode not in ('USB', 'PKTUSB'):
+                    raise RigError(f'HFLINK needs USB/PKTUSB; radio reports {mode!r}. Set USB on the rig.')
+                self.output.line('rig', f'{mode}; filter unchanged')
             if self.dials:
                 self.rig.tune(self.dials[0] + band.DIAL_OFFSET_HZ)
         except BaseException:
@@ -363,7 +366,7 @@ def run(argv, *, family='hflink'):
     if description['pilot_khz']:
         print(f'Sounding pilots kHz: {description["pilot_khz"]}')
     cfg.require_audio('HFLINK station', input=True, output=True, drive=True)
-    if cfg.rig.ptt.backend != 'cat' and not cfg.rig.ptt.port:
+    if cfg.rig.ptt.backend not in ('cat', 'vox') and not cfg.rig.ptt.port:
         raise ValueError('HFLINK station needs the configured [rig.ptt] port')
     directory = args.log_dir
     if directory is None:

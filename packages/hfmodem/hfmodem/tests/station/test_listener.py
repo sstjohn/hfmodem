@@ -1,18 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from types import SimpleNamespace
 import threading
 
 import numpy as np
 import pytest
 
-from hfmodem.contact.chat_geometry import FORMS
+from hfmodem.contact.chat_geometry import FORMS, TransmitForm
 from hfmodem.contact.chat_channels import Channel
 from hfmodem.contact.chat_roam import builtin
 from hfmodem.contact.vchat import Heard
 from hfmodem.core.audio import Block
-from hfmodem.core.config import Listener as ListenerConfig
+from hfmodem.core.config import Listener as ListenerConfig, Station
+from hfmodem.core.regulatory import Control, profile
 from hfmodem.station.arbiter import Refused, TxArbiter
 from hfmodem.station.listener import Burst, Host, Listener, MODES
 
@@ -66,7 +68,7 @@ def listener(monkeypatch):
     rig = SimpleNamespace(hz=0)
     rig.dial = lambda: rig.hz
     station = SimpleNamespace(audio=audio, rig=rig,
-                              cfg=SimpleNamespace(declared_power_w=None, listener=ListenerConfig(3.)),
+                              cfg=SimpleNamespace(declared_power_w=None, listener=ListenerConfig(3.), station=Station()),
                               lanes={mode: SimpleNamespace(active=False) for mode in MODES})
     station.arbiter = Arbiter(audio, rig)
     commands = {mode: [] for mode in MODES}
@@ -84,7 +86,7 @@ def listener(monkeypatch):
     monkeypatch.setattr('hfmodem.station.listener.tune', tune)
     monkeypatch.setattr('hfmodem.station.listener.busy.is_busy', lambda *a, **kw: (False, [], -1.))
     warnings = []
-    item = Listener(station, hosts, warn=warnings.append, clock=lambda: 10.)
+    item = Listener(station, hosts, mycall='W9SSJ', warn=warnings.append, clock=lambda: 10.)
     item.commands, item.events, item.resets, item.warnings = commands, events, resets, warnings
     yield item
     item.close()
@@ -98,9 +100,13 @@ def test_enter_caps_every_modem_and_keeps_all_lanes_live(listener):
     channel = builtin('varac40')
     assert listener.enter(channel) == ()
     assert listener.station.rig.dial() == channel.calling_hz
-    assert listener.commands == {'vara': ['LISTEN OFF', 'BW500'],
+    assert listener.commands == {'vara': ['LISTEN OFF', 'BW500MAX2750'],
+                                 'aether': ['LISTEN OFF', 'BW500'],
                                  'pactor': ['CONTYPE 0', 'MYLEVEL 1'],
-                                 'ardop': ['LISTEN FALSE', 'ARQBW 500MAX']}
+                                 'ardop': ['LISTEN FALSE', 'ARQBW 500MAX'],
+                                 'mercury': ['LISTEN OFF', 'BW500'], 'data2g': ['LISTEN OFF', 'BW500'],
+                                 'js8': ['LISTEN FALSE'], 'rpr': ['LISTEN OFF', 'BW500'],
+                                 'sitor': ['LISTEN FALSE']}
     assert set(listener.resets) == set(MODES)
     assert not listener.station.arbiter.parked
     assert set(listener.station.lanes) == set(MODES)
@@ -110,8 +116,52 @@ def test_a_wide_channel_lifts_the_level_a_narrow_one_set(listener):
     listener.enter(builtin('vchat40'))
     assert listener.commands['pactor'][-1] == 'MYLEVEL 1'
     assert listener.enter(builtin('pchat40')) == ()
-    assert listener.commands['pactor'][-1] == 'MYLEVEL 3'
-    assert listener.caps == {'vara': 'BW2300', 'pactor': 3, 'ardop': '2000MAX'}
+    assert listener.commands['pactor'][-1] == 'MYLEVEL 4'
+    assert listener.caps == {'vara': 'BW2300', 'pactor': 4, 'ardop': '2000MAX', 'mercury': 'BW2300',
+                             'data2g': 'BW1200', 'aether': 'BW500', 'js8': 50, 'rpr': 'BW500', 'sitor': 500}
+
+
+@pytest.mark.parametrize('dial, control, power, limit', [
+    (7_103_000, 'automatic', None, 500), (7_103_000, 'local', None, 2750),
+    (7_102_000, 'automatic', None, 2750), (7_103_000, 'automatic', 9000., 2750)])
+def test_vara_answers_no_wider_than_the_band_rules_allow(listener, dial, control, power, limit):
+    """The automatic-control segment ends at 7105 kHz, where only the 500 Hz answer still fits;
+    a power refusal is no matter of width and leaves the setting."""
+    vars(listener.station.cfg).update(profile=profile('part97', licence='extra'), control=Control(control),
+                                      declared_power_w=power)
+    warnings = listener.enter(replace(builtin('pchat40'), dial_hz=dial, calling_hz=dial))
+    assert listener.commands['vara'][-1] == f'BW2300MAX{limit}' and listener.caps['vara'] == 'BW2300'
+    assert warnings == (() if limit == 2750 else (
+        'VARA answers up to 500 Hz here under the band rules. Calls stay at 2300 Hz.',))
+
+
+def test_vara_host_without_separate_answer_width_gets_the_call_width(listener):
+    def command(line):
+        listener.commands['vara'].append(line)
+        return 'WRONG' if 'MAX' in line else 'OK'
+    listener.hosts['vara'] = replace(listener.hosts['vara'], command=command)
+    listener.enter(builtin('pchat40'))
+    assert listener.commands['vara'][-2:] == ['BW2300MAX2750', 'BW2300']
+    vars(listener.station.cfg).update(profile=profile('part97', licence='extra'), control=Control('automatic'))
+    warnings = listener.enter(replace(builtin('pchat40'), dial_hz=7_103_000, calling_hz=7_103_000))
+    assert listener.commands['vara'][-2:] == ['BW2300MAX500', 'BW500']
+    assert listener.caps['vara'] == 'BW500'
+    assert warnings == ('VARA calls and answers at 500 Hz here under the band rules.',)
+    listener._tune(7_102_000, 500)
+    assert listener.commands['vara'][-2:] == ['BW2300MAX2750', 'BW2300']
+    assert listener.vara_call_width == 2300
+
+
+def test_a_slot_retune_changes_only_the_vara_answer_limit(listener):
+    vars(listener.station.cfg).update(profile=profile('part97', licence='extra'), control=Control('automatic'))
+    listener.vara_bandwidth = 2750
+    listener.enter(replace(builtin('vchat40'), dial_hz=7_102_000, calling_hz=7_102_000))
+    listener._tune(7_103_000, 500)
+    assert listener.vara_answer_max == 500
+    assert 'Calls stay at 2750 Hz' in listener.warnings[-1]
+    listener._tune(7_102_000, 500)
+    assert listener.commands['vara'][-3:] == ['BW2750MAX2750', 'BW2750MAX500', 'BW2750MAX2750']
+    assert listener.vara_answer_max == 2750
 
 
 @pytest.mark.parametrize('form', ['p1-unproto-200', 'vara-500-cq', '4FSK.500.100'])
@@ -130,6 +180,16 @@ def test_busy_test_uses_requested_extent_and_slot(listener, monkeypatch, form):
     assert (request.emission.audio_lo_hz, request.emission.audio_hi_hz) == expected
 
 
+def test_an_id_for_a_dial_already_left_neither_tunes_nor_keys(listener):
+    channel = builtin('pchat20')
+    listener.enter(channel)
+    form = TransmitForm('Morse ID', 'ident', 150, (-875, -725))
+    with pytest.raises(Refused, match='moved'):
+        listener.send(form, channel, 'hz:14117500', BURST, override=True)
+    assert listener.station.rig.dial() == 14_120_000
+    assert not listener.station.arbiter.requests
+
+
 def test_override_warns_before_keying_on_busy_extent(listener, monkeypatch):
     channel = builtin('varac40')
     monkeypatch.setattr('hfmodem.station.listener.busy.is_busy', lambda *a, **kw: (True, [], 4.))
@@ -141,13 +201,24 @@ def test_override_warns_before_keying_on_busy_extent(listener, monkeypatch):
     listener.warn = warning
     result = listener.send('p1-unproto-100', channel, 0, BURST, override=True)
     assert result.end == 1 and len(result.warnings) == 1
-    assert 'clear:' in result.warnings[0]
+    assert result.warnings[0] == 'heard something on 1325-1675 Hz, 4 dB over the busy level; sending anyway'
+
+
+@pytest.mark.parametrize('seconds, said', [
+    (1, "haven't listened on 1325-1675 Hz long enough yet; not sent"),
+    (4, 'the receiver is silent, so 1325-1675 Hz was not measured; not sent')])
+def test_a_channel_with_nothing_measured_says_why(listener, monkeypatch, seconds, said):
+    channel = builtin('varac40')
+    monkeypatch.setattr('hfmodem.station.listener.busy.is_busy', lambda *a, **kw: (True, [], 0.))
+    listener.enter(channel)
+    listener.station.audio.feed(np.zeros(48000 * seconds, np.float32))
+    assert listener.send('p1-unproto-100', channel, 0, BURST).warnings == (said,)
 
 
 def test_ceiling_warning_can_be_overridden(listener):
     result = listener.send('p4-wide', builtin('varac40'), 0, BURST, override=True)
     assert result.end == 1
-    assert any('ceiling:' in warning for warning in result.warnings)
+    assert any('Hz wide' in warning and warning.endswith('; sending anyway') for warning in result.warnings)
 
 
 def test_operator_can_tune_and_send_on_an_out_of_band_generated_slot_after_warning(listener, monkeypatch):
@@ -196,10 +267,19 @@ def test_all_hosts_feed_one_heard_book_with_mode_channel_slot_and_time(listener)
     for mode in MODES:
         listener.events[mode].append(('heard', Heard(42, 'K1ABC', 11, 500, None, 0)))
     listener.poll()
-    assert [entry.n for entry in listener.heard] == [1, 2, 3]
+    assert [entry.n for entry in listener.heard] == list(range(1, len(MODES) + 1))
     assert [entry.observation.protocol for entry in listener.heard] == list(MODES)
     assert all(entry.observation.channel == listener.channel.id and entry.slot == 11
                and entry.at == 10 for entry in listener.heard)
+
+
+def test_a_packet_beacon_is_listed_once_with_its_text_and_path(listener):
+    listener.enter(builtin('varac40'))
+    listener.events['rpr'] += [('ui', ('K1ABC-9', 'N0DIG', 'Hello')), ('ui', ('K1ABC-9', 'N0DIG*', 'Hello')),
+                               ('ui', ('N1ABC', '', 'QRV'))]
+    listener.poll()
+    assert [(e.call, e.via, e.beacon, e.observation.form, e.observation.frame_kind) for e in listener.heard] == [
+        ('K1ABC-9', 'N0DIG', True, 'via N0DIG: Hello', 'beacon'), ('N1ABC', '', True, 'QRV', 'beacon')]
 
 
 def test_capture_discards_gaps_retunes_and_stale_samples(listener):
@@ -212,3 +292,11 @@ def test_capture_discards_gaps_retunes_and_stale_samples(listener):
     assert len(listener._capture_audio()) == 100
     listener.enter(builtin('scl20'))
     assert len(listener._capture_audio()) == 0
+
+
+def test_others_a_modem_hears_make_the_channel_busy_for_every_mode(listener, monkeypatch):
+    monkeypatch.setattr('hfmodem.station.listener.busy.is_busy', lambda *a, **kw: (False, [], -1.))
+    form = FORMS['vara-2300']
+    assert listener.occupied(form) is None
+    listener.hosts['data2g'] = replace(listener.hosts['data2g'], others_on=lambda: True)
+    assert listener.occupied(form) == 0.

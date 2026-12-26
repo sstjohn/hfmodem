@@ -202,6 +202,29 @@ def test_live_receiver_reads_new_profile_headers_and_override(profile, override)
     assert event['rq' if override else 'a'] > .98
 
 
+@pytest.mark.parametrize('margin_db', [2, 20])
+@pytest.mark.parametrize('profile', range(6, 11))
+def test_driver_answers_a_higher_long_in_its_slot(monkeypatch, profile, margin_db):
+    from hfmodem.tests.shrike import test_p4_long_replay_1111 as replay
+    fs = 48000
+    data, status = source(profile)
+    status &= ~3
+    onsets = fs, fs+round(3.75*fs)
+    audio = np.zeros(round(9.5*fs))
+    for at, repeat in zip(onsets, (False, True)):
+        packet = p4longtx.long_packet(data, status, speedlevel=profile, repeat=repeat)
+        audio[at:at+len(packet)] += packet
+    # Es/N0 over an 1800 baud symbol of noise that is white to 24 kHz.
+    power = np.mean(packet**2)*10**(-(LOW_ESN0[profile]+margin_db)/10)*24000/1800
+    audio += np.random.default_rng(100+profile).normal(0, np.sqrt(power), len(audio))
+    monkeypatch.setattr(replay, '_capture_audio', lambda tape: .3*audio)
+    rows = [dict(id=at, onset_sample=at, tape='rendered', cfo_hz=.4) for at in onsets]
+    tx, _, received = replay.run_driver(rows[0], following=rows[1:], monkeypatch=monkeypatch)
+    heard = [r for r in tx.p4_probe.heard if r.get('data') == data.hex()]
+    assert heard and received
+    assert [e['word'] for e in tx.p4_probe.emissions] == ['X27', 'X27']
+
+
 def test_generated_runtime_does_not_read_legacy_swap_resources(monkeypatch):
     def forbidden(*args):
         raise AssertionError('higher profile read a stored swap table')

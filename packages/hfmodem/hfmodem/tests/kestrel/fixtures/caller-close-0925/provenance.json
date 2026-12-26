@@ -1,0 +1,11 @@
+{
+  "wi9yza-2750.flac": {
+    "source": "20260925-095511-W9SSJ-WI9YZA-bw2750-counter4096, a2b cable",
+    "source_sha256": "9924984cd12d2e7ce781d387a0ba810e0e4e6c702c9c0a201c0e9e2c9a7a7417",
+    "start_sample": 14241568,
+    "samples": 38160,
+    "sample_rate": 48000,
+    "sha256": "a7739262e6823866c078966c1dde8d9e1b4698cc769d7291d1ab92639d581ecb"
+  },
+  "classification": "BW2750 caller's close to WI9YZA, 16 symbols, 61/61, all 16 read. It stands 0.08 s behind the 11-symbol answer to the caller's 17-symbol release and is cut before the CW ident."
+}

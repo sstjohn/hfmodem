@@ -7,6 +7,7 @@ import re
 from hfmodem.core.band import AMATEUR_HF_BANDS
 from hfmodem.core.regulatory.part97 import DATA_SEGMENTS, Licence
 from hfmodem.core.tx_events import read_line
+from hfmodem.winlink import limit
 
 from .mail import send_flags
 from . import ardop, vara
@@ -32,8 +33,6 @@ PHONE_IMAGE = ((3_600_000, 4_000_000), (7_125_000, 7_300_000),
                (28_300_000, 29_700_000))
 AUTHORISED_WATTS = 50.0
 LEVELS = ardop.LEVELS
-# Level 0 carries about 300 bit/s; allow 20 minutes for connection and mail.
-MAIL_TIMEOUT_S = 1200
 MILESTONES = (
     ('cleared', CLEARED),
     ('keyed', re.compile(r'PTT ON|tx_event .*"outcome"\s*:\s*"sent"')),
@@ -45,8 +44,9 @@ MILESTONES = (
 
 
 def arguments(parser):
-    parser.add_argument('--mail-timeout', type=int, default=MAIL_TIMEOUT_S, metavar='S')
-    parser.add_argument('--mail-password-file', metavar='PATH')
+    parser.add_argument('--mail-timeout', type=limit.seconds, default=limit.MAIL_LIMIT_S, metavar='S', help=limit.HELP)
+    parser.add_argument('--mail-password-file', metavar='PATH',
+                        help='file holding the Winlink password; default WINLINK_PASSWORD, WINLINK_PASSWORD_FILE or ~/.winlink-pw, else asks')
 
 
 def head(mode, peer, args, name):
@@ -141,8 +141,8 @@ def warning(centre, licence):
 
 def licence(station):
     """The class the data segments are read for: the station's, or US General where it records none."""
-    return (Licence(station.regulatory_settings['licence']) if station and station.regulatory == 'part97'
-            else Licence.GENERAL)
+    named = station.regulatory_settings.get('licence') if station and station.regulatory == 'part97' else None
+    return Licence(named) if named else Licence.GENERAL
 
 
 PROFILE = Mode(name='rpr', launcher='rpr-mail', entry=('hfmodem.station.process', str(ONAIR.parent/'rpr_mail.py')),

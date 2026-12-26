@@ -231,7 +231,7 @@ def test_observation_keeps_keying_the_current_callsign_packet(tmp_path, monkeypa
         np.testing.assert_array_equal(audio, expected[n])
         assert f'[robust bridge] slot {n + 1}: P2 {name} (entry {entry}) ' in log
     assert not any('SL1 ENTRY' in what for _, what, _ in keyed)
-    assert 'P2 call packet never taken: 4 cycles' in log
+    assert 'K7ABC answered 4 of 4 callsign packets with P2 CS5 (entry 4), asking for it slower' in log
 
 
 def test_cs2_takes_callsign_packet_into_native_p2(tmp_path, monkeypatch):
@@ -246,4 +246,4 @@ def test_cs2_takes_callsign_packet_into_native_p2(tmp_path, monkeypatch):
     assert any(slot == 2 and what.startswith('P2 ') and ' pkt ' in what
                for slot, what, _ in keyed), log
     assert not any('SL1 ENTRY' in what for _, what, _ in keyed)
-    assert 'P2 call packet never taken' not in log
+    assert 'robust setup ended' not in log

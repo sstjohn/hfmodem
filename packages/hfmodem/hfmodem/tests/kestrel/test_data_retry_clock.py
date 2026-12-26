@@ -40,7 +40,9 @@ def test_lost_query_answers_repeat_the_query_to_a_finite_budget(clock):
     hs, io = pending()
     old = hs._tx_pending
     clock += VA._OVER_RETRY_S + .01
-    for n in range(1, VA._FINAL_QUERY_MAX + 1):
+    for n in range(1, VA._QUERY_MAX + 1):
+        if n == 11:
+            hs._took_idle_response()
         assert hs.query_intermediate_answer()
         assert hs._intermediate_query_attempts == n
         assert hs._tx_pending == old and hs._tx_retries == 0
@@ -48,15 +50,15 @@ def test_lost_query_answers_repeat_the_query_to_a_finite_budget(clock):
         clock += 4.51
     assert not hs.query_intermediate_answer()
     assert hs.state is VA.VaraState.CONNECTED and hs._tx_pending == old
-    assert len(io.sent) == 1 + VA._FINAL_QUERY_MAX
+    assert len(io.sent) == 1 + VA._QUERY_MAX
     for query in io.sent[1:]:
         np.testing.assert_array_equal(query, io.sent[1])
     for _ in range(3):
         clock += 4.51
         assert not hs.query_intermediate_answer()
-    assert len(io.sent) == 1 + VA._FINAL_QUERY_MAX
+    assert len(io.sent) == 1 + VA._QUERY_MAX
     assert hs._tx_pending == old and hs._tx_retries == 0
-    clock.now = hs._pending_answer_at + 59.9
+    clock.now = hs._peer_heard_at + 59.9
     hs.idle_keepalive()
     assert hs.state is VA.VaraState.CONNECTED
     clock += .2

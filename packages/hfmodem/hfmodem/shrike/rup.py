@@ -25,7 +25,9 @@ import time
 
 import numpy as np
 from scipy import signal
+from scipy.fft import fft, ifft, next_fast_len
 
+from . import comb
 from .coding import CODE_K9, crc16, viterbi_decode
 from .p4rx import RRC_TAPS
 from .pchat_unproto import BeaconTag, beacon_tag, check_char
@@ -36,6 +38,7 @@ L = 320
 SYMBOLS = 257
 PREFIX = np.unpackbits(np.frombuffer(bytes.fromhex('121d12e2121ded1d'), np.uint8))
 SIGNS = 1.0 - 2 * PREFIX
+EVEN = np.ones(len(SIGNS))
 PHASES = np.r_[1., np.cumprod(SIGNS)]
 ALPHABET = ' 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 NO_LOCATOR = 20250000
@@ -265,10 +268,8 @@ def observe(samples, fs=FS, *, first_sample=0, source='', epoch=0, max_candidate
     d = _moving(z[L:] * z[:-L].conj(), L)
     power = _moving(abs(z)**2, L)
     den = np.sqrt(np.maximum(power[L:] * power[:-L], 0))
-    kernel = np.zeros(63 * L + 1)
-    kernel[::L] = SIGNS
-    numerator = signal.fftconvolve(d, kernel[::-1], mode='valid')
-    scale = signal.fftconvolve(den, abs(kernel), mode='valid')
+    numerator = comb.correlate(d, SIGNS, L)
+    scale = comb.correlate(den, EVEN, L)
     score = abs(numerator) / np.maximum(scale, 1e-20)
     score = score[:len(z) - SYMBOLS * L + 1]
     candidates = []
@@ -277,12 +278,14 @@ def observe(samples, fs=FS, *, first_sample=0, source='', epoch=0, max_candidate
     # The shaped filter supplies processing gain when adjacent-chirp products
     # are noise dominated. Coarse carrier spacing exploits chirp delay/frequency
     # ambiguity; the coherent fit below resolves timing across symbol edges.
+    n = next_fast_len(len(z))
+    spectrum = fft(z, n)
     for coarse in range(-900, 901, 300):
         model = _template() * np.exp(2j * np.pi * coarse * np.arange(L) / RATE)
-        c = signal.fftconvolve(z, model.conj()[::-1], mode='valid')
+        c = ifft(spectrum * fft(model, n).conj())[:len(z) - L + 1]
         delta = c[L:] * c[:-L].conj()
-        num = signal.fftconvolve(delta, kernel[::-1], mode='valid')
-        norm = signal.fftconvolve(abs(delta), abs(kernel), mode='valid')
+        num = comb.correlate(delta, SIGNS, L)
+        norm = comb.correlate(abs(delta), EVEN, L)
         quality = (abs(num) / np.maximum(norm, 1e-20))[:len(score)]
         peaks, _ = signal.find_peaks(np.r_[0, quality, 0], height=.55, distance=L)
         candidates.extend((float(quality[i-1]), int(i-1), float(np.angle(num[i-1]))) for i in peaks)

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 export function compactOutcome(value){
- return value.replace(/(\d+) sent/g,'↑$1').replace(/(\d+) received/g,'↓$1')
+ return value.replace(/(\d+) (?:messages? )?sent/g,'↑$1').replace(/(\d+) (?:messages? )?received/g,'↓$1')
   .replaceAll('destination receipt confirmed','receipt✓')
   .replaceAll('link closed','closed').replaceAll('link dropped','dropped').replaceAll('No mail moved','no mail')
-  .replaceAll('VARA chat','chat').replaceAll('remote text received','rx✓').replaceAll('peer ARQ receipt','arq✓')
+  .replaceAll('VARA chat','chat').replaceAll('text both ways','text↑↓').replaceAll('text received','text↓').replaceAll('our text acknowledged','text↑')
   .replaceAll(' · ',' ');
 }
 

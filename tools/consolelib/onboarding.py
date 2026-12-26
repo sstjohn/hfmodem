@@ -18,7 +18,10 @@ import tempfile
 from hfmodem.core import hamlib
 from hfhost import executables, windows_hamlib, windows_tools
 
-from . import gateways, operator
+from hfmodem.core.config import line_conf
+from hfmodem.core.serialline import same_port
+
+from . import gateways, operator, radios
 
 
 def ask(label, default=None):
@@ -160,7 +163,9 @@ def audio_choices(kind, devices=None):
 
 
 def write_station(path, *, rig, call, grid, cat, ptt, audio_in, audio_out, licence,
-                  regulatory, because, drive, power, transmit, model=None, baud=None, ptt_line=None):
+                  regulatory, because, drive, power, transmit, pskreporter=False, radio=None, keying='rts'):
+    """`radio` is a generic rig's own facts: model, baud, mode, identity and, for a daemon
+    somebody else runs, its host and port."""
     from hfmodem.core import config
     if sys.platform == 'win32':
         from hfmodem.core.audio_endpoints import bind_endpoint, enumerate_endpoints
@@ -168,20 +173,26 @@ def write_station(path, *, rig, call, grid, cat, ptt, audio_in, audio_out, licen
         audio_in = bind_endpoint(audio_in, 'in', endpoints=endpoints)
         audio_out = bind_endpoint(audio_out, 'out', endpoints=endpoints)
     quote = json.dumps
-    backend = "cat" if rig == "generic" and ptt_line is None else "rts"
+    radio = dict(radio or {})
+    line = keying if keying in ('rts', 'dtr') else None
     body = ('schema = 1\n[station]\n' + f'mycall = {quote(call)}\ngrid = {quote(grid)}\n'
-            'control = "local"\n' + f'regulatory = {quote(regulatory)}\n'
+            'control = "local"\nid_mode = "mode"\n' + f'regulatory = {quote(regulatory)}\n'
             + (f'licence = {quote(licence)}\n' if regulatory == 'part97' else f'because = {quote(because)}\n')
             + f'transmit = {str(transmit).lower()}\n\n[rig]\nmodel = {quote(rig)}\n'
-            'centre_hz = 28150000\nmode = "PKTUSB"\n' + f'power_w = {power:g}\n'
-            f'[rig.ptt]\nbackend = {quote(backend)}\nport = {quote(ptt)}\n' + (f'line = {quote(ptt_line)}\n' if ptt_line is not None else '')
+            f'centre_hz = 28150000\nmode = {quote(radio.get("mode", "PKTUSB"))}\npower_w = {power:g}\n'
+            + ''.join(f'{key} = {quote(radio[key])}\n' for key in ('identity', 'host', 'port') if key in radio)
+            + ('# Low keeps a radio that keys from one of these lines in receive while the port is open.\n'
+               '# A radio with its CAT RTS menu on answers only with cat_rts = "high".\n'
+               f'cat_rts = {quote(radio.get("cat_rts", "low"))}\ncat_dtr = "low"\n' if rig == 'generic' and cat else '')
+            + f'[rig.ptt]\nbackend = {quote("rts" if line else keying)}\nport = {quote(ptt)}\n' + (f'line = {quote(line)}\n' if line else '')
             + f'\n[rig.profiles.{rig}]\ncat_port = {quote(cat)}\nptt_port = {quote(ptt)}\n'
             'calibration_status = "PROVISIONAL"\n'
-            + (f'model = {model}\nbaud = {baud}\n' if rig == 'generic' else '')
+            + (f'model = {radio["model"]}\nbaud = {radio["baud"]}\n' if rig == 'generic' else '')
             + f'\n[audio]\ninput = {quote(audio_in)}\noutput = {quote(audio_out)}\n'
             f'rate = 48000\ntx_drive = {drive:g}\n'
             + (f'\n[audio.chains.{"generic" if rig == "generic" else "ftdx10_usb"}]\ninput = {quote(audio_in)}\noutput = {quote(audio_out)}\n'
-               f'rate = 48000\ntx_drive = {drive:g}\ncalibration_status = "PROVISIONAL"\n' if rig in ('ftdx10', 'generic') else ''))
+               f'rate = 48000\ntx_drive = {drive:g}\ncalibration_status = "PROVISIONAL"\n' if rig in ('ftdx10', 'generic') else '')
+            + ('\n[pskreporter]\nreport = true\n' if pskreporter else ''))
     config.parse(__import__('tomllib').loads(body))
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix='.station-', dir=path.parent)
@@ -197,9 +208,12 @@ def write_station(path, *, rig, call, grid, cat, ptt, audio_in, audio_out, licen
 def setup_parser():
     parser = argparse.ArgumentParser(prog='hfmodem console setup', description='Set up a Hamlib radio. Nothing here transmits.')
     parser.add_argument('--rig', choices=('ftdx10', 'ft891', 'generic'), help='the radio')
-    parser.add_argument('--hamlib-model', type=int, help='Hamlib model number, for a generic radio')
+    parser.add_argument('--radio', help='maker and model as Hamlib lists them, such as "Icom IC-7300"')
+    parser.add_argument('--hamlib-model', type=int, help='Hamlib model number, in place of the name')
+    parser.add_argument('--rigctld', metavar='HOST:PORT', help='the rigctld that controls the radio, where you run one yourself')
     parser.add_argument('--cat-baud', type=int, help='CAT serial speed')
-    parser.add_argument('--ptt-line', choices=('rts', 'dtr'), help='the serial line that keys the radio')
+    parser.add_argument('--ptt', '--ptt-line', dest='ptt', choices=('cat', 'rts', 'dtr', 'vox'),
+                        help='what keys the radio: CAT, the RTS or DTR line of a serial port, or its VOX')
     for name, said in (('mycall', 'your callsign'), ('grid', 'your grid locator'),
                        ('cat-port', 'serial port for CAT'), ('ptt-port', 'serial port that keys the radio'),
                        ('audio-in', 'audio input from the radio'), ('audio-out', 'audio output to the radio')):
@@ -212,9 +226,115 @@ def setup_parser():
     parser.add_argument('--drive', type=float, default=0.25, help='initial audio drive, 0–1; verify ALC on your radio')
     parser.add_argument('--power', type=float, default=20, help='actual radio RF power in watts, for emission checks')
     parser.add_argument('--transmit', action='store_true', help='enable later explicit calls; setup itself never keys')
+    parser.add_argument('--pskreporter', action='store_true', help='always publish who this station hears on PSKReporter')
     parser.add_argument('--replace', action='store_true', help='replace the saved station')
     parser.add_argument('--install-system-deps', action='store_true', help='install missing radio tools (Windows: winget and a verified Hamlib download)')
     return parser
+
+
+def pick_radio(words=None):
+    """The radio in Hamlib's list that the operator names."""
+    known = radios.listed()
+    while True:
+        asked = words or ask('Maker and model, such as Icom IC-7300')
+        found = radios.find(asked, known)
+        if 0 < len(found) <= 20:
+            return choose('Your radio', [(str(radio), radio) for radio in found])
+        problem = (f'Hamlib lists no radio by {asked!r}.' if not found else
+                   f'{len(found)} radios match {asked!r}; add the model.')
+        if words:
+            raise ValueError(problem)
+        print(problem)
+
+
+def held(rts):
+    """Hamlib settings for a look at the dial: nothing keyed, DTR low and RTS as given."""
+    return 'ptt_type=None,' + line_conf(lines=dict(rts=rts == 'high', dtr=False))
+
+
+def serial_speed(model, port, speeds, rts_keys=False, line_keys=False):
+    """(speed, level of RTS) at which the radio answers, tried only after a yes. RTS is tried
+    high only after another, and never where it keys the radio."""
+    silent = ('Some radios, many Yaesu among them, answer CAT only while RTS is high: turn off CAT RTS, or '
+              'hardware handshake, in the radio\'s menu')
+    silent += '.' if rts_keys else ', or set [rig] cat_rts = "high" in the station file.'
+
+    def read(rts):
+        if found := radios.find_speed(model, port, speeds, held(rts)):
+            print(f'The radio is on {found[1] / 1000:.3f} kHz, CAT at {found[0]} baud'
+                  + (', with RTS high.' if rts == 'high' else '.'))
+            return found[0], rts
+    if sys.stdin.isatty():
+        print('Setup can read the dial to find the speed. It holds the RTS and DTR lines of the port low, but they '
+              'can rise for an instant each time the port opens. If the radio keys from one of them, it '
+              'transmits for that instant: turn that menu off first, or connect a dummy load.')
+        if ask('Read the dial now? (y/n)', 'n' if line_keys else 'y').lower() in ('y', 'yes'):
+            if found := read('low'):
+                return found
+            print('The radio did not answer. Check that it is on, that the cable is in, and that its menus '
+                  'put CAT on this port. ' + silent)
+            if not rts_keys:
+                print('Setup can also try once with RTS high. A radio with a menu that keys it from RTS would transmit '
+                      'for as long as that takes.')
+                if ask('RTS does not key this radio: try with it high? (y/n)', 'n').lower() in ('y', 'yes'):
+                    if found := read('high'):
+                        return found
+                    print('The radio did not answer with RTS high either.')
+        else:
+            print('Setup keeps RTS and DTR of the CAT port low. ' + silent)
+    return int(ask('CAT baud rate, from the radio\'s menu', str(speeds[0]))), 'low'
+
+
+def keying_port(line, cat=None):
+    return choose(f'Serial port whose {line.upper()} line keys the radio',
+                  [(f'{label}, the CAT port itself' if cat and same_port(port, cat) else label, port)
+                   for label, port in serial_choices()])
+
+
+def generic_radio(args):
+    """The rig's name, and for a radio without a profile of its own its facts, CAT port,
+    keying and PTT port."""
+    if args.hamlib_model is not None:
+        if args.hamlib_model <= 0:
+            raise ValueError('The Hamlib model number must be a positive integer.')
+        picked = next((r for r in radios.listed() if r.model == args.hamlib_model), None)
+        if picked is None:
+            raise ValueError(f'Hamlib lists no radio model {args.hamlib_model}.')
+    else:
+        picked = pick_radio(args.radio)
+        if args.rig is None and picked.model in radios.NAMED:
+            return radios.NAMED[picked.model], None, None, None, None
+    facts = radios.facts(picked.model)
+    known = dict(model=picked.model, mode=facts.mode, identity=picked.name)
+    for hint in radios.MENUS.get(picked.model, ()):
+        print('On the radio: ' + hint)
+    ways = ([('CAT command', 'cat')] if facts.cat_ptt else []) + [
+        ('RTS line of a serial port', 'rts'), ('DTR line of a serial port', 'dtr'), ("The radio's VOX", 'vox')]
+    interactive = args.hamlib_model is None and args.radio is None
+    keying = args.ptt or (choose('What keys the radio', ways) if interactive else ways[0][1])
+    ptt = args.ptt_port if keying in ('rts', 'dtr') else ''
+    if facts.network or args.rigctld:
+        if not args.rigctld:
+            print(f'{picked} is controlled over the network. Start Hamlib for it, with its address:\n'
+                  f'  rigctld -m {picked.model} -r ADDRESS')
+        address = args.rigctld or ask('Address of that rigctld', '127.0.0.1:4532')
+        host, _, port = address.rpartition(':')
+        if not host or not port.isdigit():
+            raise ValueError('Give the rigctld address as HOST:PORT.')
+        known.update(host=host, port=int(port), baud=args.cat_baud or 38400)
+        return 'generic', known, '', keying, ptt if ptt is not None else keying_port(keying)
+    cat = args.cat_port or choose('Radio control connection', serial_choices())
+    if ptt is None:
+        ptt = keying_port(keying, cat)
+    if args.cat_baud:
+        known['baud'] = args.cat_baud
+    else:
+        line_keys = bool(ptt) and same_port(ptt, cat)
+        known['baud'], known['cat_rts'] = serial_speed(picked.model, cat, facts.speeds or radios.SPEEDS,
+                                                       line_keys and keying == 'rts', line_keys)
+    if known['baud'] <= 0:
+        raise ValueError('The CAT baud rate must be a positive integer.')
+    return 'generic', known, cat, keying, ptt
 
 
 def setup(argv=None):
@@ -229,19 +349,16 @@ def setup(argv=None):
     if not 0 < args.drive <= 1 or not 0 < args.power <= 100:
         raise ValueError('Drive must be greater than zero and at most 1; radio power must be 1–100 W.')
     dependencies(args.install_system_deps)
-    rig = args.rig or choose('Your radio', [('Yaesu FTDX10 (USB audio)', 'ftdx10'),
-                                          ('Yaesu FT-891 (external sound card)', 'ft891'),
-                                          ('Other radio (Hamlib, unverified)', 'generic')])
-    model = baud = None
-    ptt_line = args.ptt_line if rig == 'generic' else args.ptt_line or 'rts'
+    radio = cat = keying = ptt = None
+    rig = args.rig or ('generic' if args.radio or args.hamlib_model is not None else
+                       choose('Your radio', [('Yaesu FTDX10 (USB audio)', 'ftdx10'),
+                                             ('Yaesu FT-891 (external sound card)', 'ft891'),
+                                             ('Another radio', 'generic')]))
     if rig == 'generic':
-        print('The generic profile is unverified for untested Hamlib rigs.')
-        model = args.hamlib_model if args.hamlib_model is not None else int(ask('Hamlib model number'))
-        baud = args.cat_baud if args.cat_baud is not None else int(ask('CAT baud rate'))
-        if args.rig is None and args.ptt_line is None:
-            ptt_line = choose('PTT method', [('CAT (default)', None), ('RTS (PACTOR only)', 'rts'), ('DTR (PACTOR only)', 'dtr')])
-        if model <= 0 or baud <= 0:
-            raise ValueError('Hamlib model number and CAT baud rate must be positive integers.')
+        rig, radio, cat, keying, ptt = generic_radio(args)
+    if rig != 'generic' and args.ptt in ('cat', 'vox'):
+        raise ValueError(f'{rig} is keyed by the RTS or DTR line of its second serial port.')
+    keying = keying or args.ptt or 'rts'
     call = (args.mycall or ask('Your callsign')).upper()
     grid = (args.grid if args.grid is not None else ask('Your grid square, if known (nearby gateways)', '')).upper()
     if not re.fullmatch(r'[A-Z0-9]+(?:/[A-Z0-9]+)?', call) or (grid and not re.fullmatch(r'[A-R]{2}\d{2}(?:[A-X]{2})?', grid)):
@@ -251,34 +368,44 @@ def setup(argv=None):
     licence = args.licence or (choose('Your licence', [(name.title(), name) for name in
                              ('technician', 'general', 'advanced', 'extra')]) if regulatory == 'part97' else None)
     because = args.because or (ask('How are your operating limits applied?') if regulatory == 'unregulated' else '')
-    cat = args.cat_port or choose('Radio USB control connection', serial_choices())
-    cat_keying = rig == "generic" and ptt_line is None
-    ptt = "" if cat_keying else args.ptt_port
-    if not ptt and not cat_keying:
+    if cat is None:
+        cat = args.cat_port or choose('Radio USB control connection', serial_choices())
+    if rig != 'generic':
+        ptt = args.ptt_port
+    if not ptt and rig != 'generic':
         from hfmodem.core.ptt import derive_ptt_port
         try:
             candidate = derive_ptt_port(cat)
         except ValueError:
             candidate = None
         ptt = candidate if candidate and Path(candidate).exists() else choose('Radio PTT connection',
-              [(label, port) for label, port in serial_choices() if port != cat])
-    if not cat_keying and ptt == cat:
+              [(label, port) for label, port in serial_choices() if not same_port(port, cat)])
+    if rig != 'generic' and same_port(ptt, cat):
         raise ValueError('Choose the separate PTT interface; the CAT connection cannot also be RTS PTT.')
-    if cat_keying:
-        print('CAT PTT uses your operator-managed rigctld; reserve it for this station and configure CAT PTT there.')
+    if keying == 'vox':
+        from hfmodem.core import vox
+        print(vox.ONCE + ' On the radio, set the shortest VOX delay.')
     audio_in = args.audio_in or choose('Radio sound card input', audio_choices('input'))
     audio_out = args.audio_out or choose('Radio sound card output', audio_choices('output'))
-    print(f'{rig.upper()} · {call} · {grid}\nControl: {cat} · PTT: {ptt}\nAudio: {audio_in} → {audio_out}\n'
-          f'Later mail calls will prepare the radio for DATA USB at {args.power:g} W.\n'
+    named = radio['identity'] if radio else rig.upper()
+    control = cat or f'rigctld at {radio["host"]}:{radio["port"]}'
+    print(f'{named} · {call} · {grid}\nControl: {control} · PTT: {f"{keying.upper()} {ptt}".rstrip()}\nAudio: {audio_in} → {audio_out}\n'
+          f'Later mail calls will prepare the radio for {radio["mode"] if radio else "DATA USB"} at {args.power:g} W.\n'
           'Initial audio drive is provisional; keep ALC out of compression during the first call.')
     transmit = args.transmit
     if not transmit and sys.stdin.isatty():
         transmit = ask('Enable later mail calls from this station? (y/n)', 'y').lower() in ('y', 'yes')
+    report = args.pskreporter
+    if not report and grid and sys.stdin.isatty():
+        report = ask('Tell the public map at pskreporter.info which stations you hear, with your callsign '
+                     'and grid square? (y/n)', 'n').lower() in ('y', 'yes')
     write_station(path, rig=rig, call=call, grid=grid, cat=cat, ptt=ptt, audio_in=audio_in,
                   audio_out=audio_out, licence=licence, regulatory=regulatory, because=because,
-                  drive=args.drive, power=args.power, transmit=transmit,
-                  model=model, baud=baud, ptt_line=ptt_line)
+                  drive=args.drive, power=args.power, transmit=transmit, pskreporter=report,
+                  radio=radio, keying=keying)
     print(f'Saved {path}. Setup has not transmitted.')
+    if transmit:
+        print('Run hfmodem console rig drive to measure the drive at operating power.')
     return 0
 
 
@@ -309,44 +436,22 @@ def eligible(peers, cfg, mode, band=None):
     return result
 
 
-def compose_mail(cfg, recipient, subject, body):
-    """Save a normal text message; no B2F knowledge is needed by the operator."""
-    from hfmodem.winlink.message import compose
+def compose_mail(recipient, subject, body):
+    """A normal text message, not kept anywhere yet; no B2F knowledge is needed by the operator."""
+    from . import mail
     if not recipient or any(c.isspace() for c in recipient) or not subject or any(c in subject for c in '\r\n'):
         raise ValueError('Enter one callsign or email address and a subject on one line.')
-    message = compose(cfg.station.mycall, recipient, subject, body)
-    directory = operator.data_root() / 'outbox'
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / (message.mid + '.b2f')
-    with path.open('xb') as stream:
-        stream.write(message.render())
-    print(f'Message saved: {subject} → {recipient}')
-    return path
+    message = mail.written(mail.envelope(recipient, '', subject, body))
+    if question := mail.lost(subject, body):
+        print(f'Winlink cannot carry these characters, which will arrive as question marks: {question}')
+    return message
 
 
-def answered(profile, call, path, mid, since):
-    """Whether the call flown since then holds the gateway's final word on this message.
-
-    A gateway that already holds it, or refuses it, has answered: sending again
-    changes nothing.
-    """
-    from logbook_view import link
-    from . import logbook
-    for record in logbook.records(profile, call=call):
-        if logbook.started(record) < since:
-            return False
-        log = Path(record.get('directory') or '') / 'arm.log'
-        if str(path) in record.get('command', ()) and log.is_file():
-            text = link.ANSI.sub('', log.read_text(encoding='utf-8', errors='replace'))
-            return (mid in link.mail(text)['sent'] or re.search(
-                rf'not transmitted {re.escape(mid)} — proposal (?:duplicate|rejected|format error)', text) is not None)
-    return False
-
-
-def resend_command(mode, args, path):
-    words = ['hfmodem', 'winlink', mode, *([args.peer] if args.peer else []),
+def resend_command(mode, args, peer):
+    channel = args.peer if args.peer and args.band else peer['id']
+    words = ['hfmodem', 'winlink', mode, channel,
              *(['--band', str(args.band)] if args.band else []),
-             *([f'--sid={args.sid}'] if args.sid else []), '--send', str(path)]
+             *([f'--sid={args.sid}'] if args.sid else []), '--send', 'again']
     return subprocess.list2cmdline(words) if sys.platform == 'win32' else shlex.join(words)
 
 
@@ -374,14 +479,14 @@ def inbox():
     return 0
 
 
-MAIL_MODEMS = [('PACTOR-3: the most gateways, and steady when signals are weak or fading', 'pactor'),
+MAIL_MODEMS = [('PACTOR: the most gateways, and steady when signals are weak or fading', 'pactor'),
                ('VARA HF: fast when signals are good, with fewer gateways', 'vara'),
                ('ARDOP: many gateways, usually slower; suits short messages', 'ardop')]
 
 
 def winlink_parser():
     parser = argparse.ArgumentParser(prog='hfmodem winlink', description='Set up, choose a gateway and exchange Winlink mail. Ctrl-C stops the session.')
-    parser.add_argument('mode', nargs='?', choices=('pactor', 'vara', 'ardop'), help='mail modem')
+    parser.add_argument('mode', nargs='?', choices=('pactor', 'vara', 'ardop', 'rpr'), help='mail modem')
     parser.add_argument('peer', nargs='?', help='gateway callsign or full channel ID')
     parser.add_argument('--band', type=int, help='only gateways on this band, in metres')
     parser.add_argument('--sid', default='', help='client name and version to announce; defaults to [station] client_sid')
@@ -390,7 +495,8 @@ def winlink_parser():
     parser.add_argument('--dry-run', action='store_true', help='preview the mail call without opening hardware')
     parser.add_argument('--execute', action='store_true', help='start the reviewed call without another prompt')
     parser.add_argument('--install-system-deps', action='store_true', help='install missing radio tools')
-    parser.add_argument('--send', type=Path, help='advanced: send a saved B2F message and also fetch mail')
+    parser.add_argument('--send', metavar='FILE|outbox|again',
+                        help='send a saved message, the outbox or the last unfinished mail and also fetch mail')
     parser.add_argument('--to', help='send a text message to this callsign or email address')
     parser.add_argument('--subject', help='subject for --to')
     parser.add_argument('--body', help='text for --to; otherwise ask interactively')
@@ -398,8 +504,48 @@ def winlink_parser():
     return parser
 
 
+RECEIVE_ONLY = 'Station is receive-only. Run hfmodem console setup --replace --transmit to enable explicit calls.'
+
+
+def call_words(mode, peer, send=None, client_sid=None):
+    """The console command for one mail call. Without a send it only receives."""
+    words = [mode, 'fly', peer['id'], '--sense', '--no-witness', '--prepare-radio']
+    if client_sid is not None:
+        words += [f'--mail-sid={client_sid}']
+    if mode in ('vara', 'ardop'):
+        words += ['--bw', str(peer['bw_hz'])]
+    if mode == 'vara':
+        words += ['--direction', 'tx' if send else 'rx']
+    return words + (['--send', str(send)] if send else [])
+
+
+def call_plan(cfg, mode, peer, send=None):
+    """What one mail call will do, for the operator to read before starting it."""
+    power = 'the RF power set on the radio' if cfg.declared_power_w is None else f'{cfg.declared_power_w:g} W RF power'
+    return [f'{mode.upper()} mail via {peer["call"]}, {peer["dial_hz"]/1000:.3f}kHz USB. '
+            + ('Send and receive.' if send else 'Receive mail.'),
+            f'The call will set DATA USB, the radio data-audio route, RTS PTT and {power}.',
+            *(['After connecting, ARDOP can wait about 20 seconds to learn whether the gateway has Burst, '
+               'its faster mode. That pause is normal.'] if mode == 'ardop' else [])]
+
+
+def needs_password():
+    """Ask for the Winlink password where the station has none. Whether it was asked for."""
+    from hfmodem.core import config
+    if os.environ.get(config.PASSWORD_ENV) or config.password_file():
+        return False
+    if not sys.stdin.isatty():
+        raise ValueError('A Winlink password is needed. Run interactively for the hidden prompt, or keep it in ~/.winlink-pw. Nothing was opened.')
+    password = getpass.getpass('Winlink password (hidden, not saved): ').strip()
+    if not password:
+        raise ValueError('No password entered; nothing was opened.')
+    os.environ.update({config.PASSWORD_ENV: password, config.PASSWORD_TYPED_ENV: '1'})
+    return True
+
+
 def winlink(argv=None):
     from hfmodem.core import config
+    from . import drafts, logbook, mail
     parser = winlink_parser()
     args = parser.parse_args(argv)
     if args.inbox:
@@ -413,16 +559,23 @@ def winlink(argv=None):
     if args.dry_run and args.execute:
         raise ValueError('Choose --dry-run or --execute.')
     client_sid = config.client_sid(args.sid, path=operator.station_file()) if args.sid else None
+    retry = mail.unfinished() if args.send == mail.AGAIN else None
     if not operator.station_file().is_file():
         setup(['--install-system-deps'] if args.install_system_deps else [])
     cfg = config.load(operator.station_file())
     mode = args.mode or choose('Mail modem', MAIL_MODEMS)
     from . import roster, modes
     profile = modes.resolve(mode)
-    if args.refresh or args.csv or not roster.peers(profile):
+    incoming = retry and retry['p2p'] and retry['mode'] == mode and retry['peer'].get('incoming')
+    if args.refresh or args.csv or not incoming and not roster.peers(profile):
         print('Loading the Winlink stations on the air now…')
         print('\n'.join(gateways.refresh([mode], csv_path=args.csv)))
-    candidates = eligible(roster.peers(profile), cfg, mode, args.band)
+    listed = roster.peers(profile)
+    if incoming:
+        listed = [retry['peer'], *(p for p in listed if p['id'] != retry['peer']['id'])]
+    candidates = eligible(listed, cfg, mode, args.band)
+    if retry and retry['p2p']:
+        candidates = [p for p in candidates if p['call'].upper() == retry['p2p']]
     if not args.band and not args.peer and sys.stdin.isatty() and candidates:
         bands = sorted({p['band_m'] for p in candidates}, reverse=True)
         band = choose('Band your antenna is ready for', [(f'{b} metres', b) for b in bands], default=bands.index(20) if 20 in bands else 0)
@@ -430,12 +583,16 @@ def winlink(argv=None):
     if args.peer:
         wanted = args.peer.upper()
         candidates = [p for p in candidates if wanted in (p['id'].upper(), p['call'].upper())]
+    if not candidates and retry and retry['p2p']:
+        raise ValueError(f'This message is for {retry["p2p"]}.')
     if not candidates:
         raise ValueError('No listed gateways fit your selected band, licence and operating hours. Try another band or refresh. '
-                         'The Technician profile offers HF data only on 10 m; propagation and gateway availability still matter.')
+                         'The Technician profile offers HF data only on 10 m.')
     peer = choose('Choose a gateway' + (' (nearest first)' if cfg.station.grid else ''), [(f'{p["call"]} · {p["band_m"]}m · '
                   f'{p["dial_hz"]/1000:.3f}kHz USB' + (f' · {p["qth"]}' if p.get('qth') else ''), p) for p in candidates[:12]])
-    send = args.send
+    if retry:
+        mail.retry_paths(retry, peer['call'])
+    send, message = args.send, None
     recipient = args.to
     if not send and not recipient and sys.stdin.isatty():
         action = choose('Mail task', [('Receive mail', 'receive'), ('Send a text message and receive mail', 'send')])
@@ -444,61 +601,52 @@ def winlink(argv=None):
     if recipient:
         subject = args.subject or ask('Subject')
         body = args.body if args.body is not None else ask('Message text')
-        send = compose_mail(cfg, recipient, subject, body)
-    words = [mode, 'fly', peer['id'], '--sense', '--no-witness', '--prepare-radio']
-    if client_sid is not None:
-        words += [f'--mail-sid={client_sid}']
-    if mode == 'pactor':
-        words += ['--p3-mail']
-    else:
-        words += ['--bw', str(peer['bw_hz'])]
-    if mode == 'vara':
-        words += ['--direction', 'tx' if send else 'rx']
-    if send:
-        words += ['--send', str(send)]
-    print(f'{mode.upper()} mail via {peer["call"]}, {peer["dial_hz"]/1000:.3f}kHz USB. '
-          + ('Send and receive.' if send else 'Receive mail.'))
+        message = compose_mail(recipient, subject, body)
+    summary, *expect = call_plan(cfg, mode, peer, send or message)
+    print(summary)
     if args.dry_run:
         from hfmodem.operator.bootstrap import console
-        return console(words + ['--dry-run'])
-    dependencies(args.install_system_deps)
-    print(f'The call will set DATA USB, the radio data-audio route, RTS PTT and {cfg.declared_power_w:g} W RF power.')
-    if mode == 'ardop':
-        print('After connecting, ARDOP can wait about 20 seconds to learn whether the gateway has Burst, '
-              'its faster mode. That pause is normal.')
-    if not args.execute and ask('Start this mail call? (y/n)', 'y').lower() not in ('y', 'yes'):
-        print('Cancelled; nothing transmitted.')
-        return 0
-    if not cfg.station.transmit:
-        # Explicitly enabling the saved station is a separate operator choice.
-        raise ValueError('Station is receive-only. Run hfmodem console setup --replace --transmit to enable explicit calls.')
-    prompted = False
-    if not os.environ.get(config.PASSWORD_ENV) and not os.environ.get('WINLINK_PASSWORD_FILE'):
-        if not sys.stdin.isatty():
-            raise ValueError('A Winlink password is needed. Run interactively for the hidden prompt, or supply WINLINK_PASSWORD_FILE. Nothing was opened.')
-        password = getpass.getpass('Winlink password (hidden, not saved): ').strip()
-        if not password:
-            raise ValueError('No password entered; nothing was opened.')
-        os.environ[config.PASSWORD_ENV] = password
-        del password
-        prompted = True
-    message = None
-    if send:
-        from hfmodem.winlink.message import Message, MessageError
+        with tempfile.TemporaryDirectory() as directory:
+            if message:
+                # The plan reads a file; the outbox gets the message only when a call is to send it.
+                send = Path(directory) / f'{message.mid}.b2f'
+                send.write_bytes(message.render())
+            return console(call_words(mode, peer, send, client_sid) + ['--dry-run'])
+    queued = None
+    try:
+        dependencies(args.install_system_deps)
+        print('\n'.join(expect))
+        if not args.execute and ask('Start this mail call? (y/n)', 'y').lower() not in ('y', 'yes'):
+            print('Cancelled; nothing transmitted.')
+            return 0
+        if not cfg.station.transmit:
+            # Explicitly enabling the saved station is a separate operator choice.
+            raise ValueError(RECEIVE_ONLY)
+        prompted = needs_password()
+        if message:
+            queued = mail.queue(message)
+    finally:
+        if message and queued is None:
+            draft = drafts.save(dict(to=recipient, cc='', subject=subject, body=body), [])
+            print(f'Your message is kept as a draft: hfmodem console wl mail new --draft {draft["id"]}')
+    if message:
+        send = queued
+        print(f'Message saved in the outbox: {message.subject} → {recipient}')
+    elif send and send not in (mail.OUTBOX, mail.AGAIN):
         send = Path(send).expanduser().resolve()
-        try:
-            message = Message.parse(send.read_bytes())
-        except (OSError, MessageError):
-            pass        # the call itself says what is wrong with the file
     since = datetime.now(timezone.utc)
+    guided = mail.GUIDED.set(True)
     try:
         from hfmodem.operator.bootstrap import console
-        result = console(words + ['--execute'])
+        result = console(call_words(mode, peer, send, client_sid) + ['--execute'])
         print('Read saved mail with: hfmodem winlink --inbox')
         return result
     finally:
+        mail.GUIDED.reset(guided)
         if prompted:
             os.environ.pop(config.PASSWORD_ENV, None)
-        if message and not answered(profile, peer['call'], send, message.mid, since):
-            print('The gateway did not confirm your message. This command resends the same message, '
-                  f"so it can't arrive twice:\n  {resend_command(mode, args, send)}")
+            os.environ.pop(config.PASSWORD_TYPED_ENV, None)
+        if send:
+            records = logbook.records(profile, call=peer['call'])
+            if records and logbook.started(records[0]) >= since and mail.pending(records[0]):
+                print(mail.UNCONFIRMED.format('This command') + f':\n  {resend_command(mode, args, peer)}')

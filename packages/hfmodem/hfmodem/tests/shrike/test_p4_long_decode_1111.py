@@ -13,6 +13,7 @@ from hfmodem.shrike import (p4coding, p4decode, p4frame, p4long, p4longtx,
                             p4longrates, p4robustc2, p4robustrx, p4rx,
                             p4sf8rx, session, p4longdecode as engine)
 from hfmodem.tests.evidence import CAPTURES, require_input
+from hfmodem.tests.shrike import corpora
 from hfmodem.tests.shrike.test_p4_robust_c2_target_1004 import FIXTURES as ROBUST_PANEL
 
 FX = Path(__file__).parent / 'fixtures'
@@ -404,13 +405,13 @@ def test_independent_normal_codewords(long_encoder, sl):
     assert np.array_equal(g.order, long_encoder.constants(sl).c2_order)
 
 
-@pytest.mark.parametrize('index,crc', [(0, 0x5a2c), (1, 0x1bf8)])
-def test_recorded_sl5(index, crc):
-    path = required(FX / 'sigidwiki/p4-long/audio.npz')
-    assert sha256(path.read_bytes()).hexdigest() == 'c641415075f315e839691230e186136601c06c74b64d95539cabc2a243858fd7'
-    with np.load(path, allow_pickle=False) as source:
-        baseband = p4rx.audio_to_baseband(source['audio'][index].astype(float) / 32768, 28800)
-    fields = p4long.body_scores(baseband, first_training_start=2880)
+@pytest.mark.parametrize('index,crc', [(0, 0xa90c), (1, 0x66e1)])
+def test_recorded_sl5_under_noise(index, crc):
+    baseband = corpora.normal_longs()[index]
+    noise = np.random.default_rng(1111 + index).normal(size=(2, baseband.size))
+    # Enough noise that the first tier does not finish the packet.
+    noisy = baseband + 2.5 * baseband.std() / np.sqrt(2) * (noise[0] + 1j * noise[1])
+    fields = p4long.body_scores(noisy, first_training_start=corpora.FIRST_TRAINING)
     old = p4long.decode_scores(fields)
     members = [engine.LongMember(engine.geometry(5), polarity * fields, polarity=polarity)
                for polarity in (1, -1)]

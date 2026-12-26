@@ -63,7 +63,7 @@ def test_owner_retune_runs_after_boundary_and_reports_actual_even_if_cancelled(c
     assert link.fenced == (cancel_at is not None)
 
 
-def test_band_change_fences_old_events_and_old_observation_revision():
+def test_a_band_change_fences_old_events_and_a_heard_station_waits_for_its_band():
     desk = Desk()
     se, link = desk.session, desk.session.link
     desk.hear('CQFRAME K7QB-2 500')
@@ -72,9 +72,10 @@ def test_band_change_fences_old_events_and_old_observation_revision():
     desk.do('/band 40')
     assert link.scope.channel_revision == scope.channel_revision + 1
     assert not link.accept(LinkEvent(scope, 'bytes', b'5 hello'))
-    desk.do('/band 20')
-    with pytest.raises(ValueError, match='revision'):
+    with pytest.raises(ValueError, match='band'):
         se.check_answer(entry.n, entry.observation_id, entry.revision)
+    desk.do('/band 20')
+    assert se.check_answer(entry.n, entry.observation_id, entry.revision) is entry
 
 
 def test_mutable_row_cannot_redirect_peer_slot_or_bandwidth():

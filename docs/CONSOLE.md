@@ -23,16 +23,14 @@ python3 -m pip install --pre hfmodem
 hfmodem winlink
 ```
 
-A virtual environment also works on Linux distributions that protect their
-system Python from pip installs. Live operation uses Hamlib (`rigctl` and
-`rigctld`), `flac` for recordings, and `nc` for launcher connections; Linux
-also needs the PortAudio system library. Setup checks the command-line tools and
-can offer to install missing tools through Homebrew or apt, with your consent.
-Homebrew supplies `hamlib` and `flac`, plus `netcat` if `nc` is missing. The apt
-packages are `libhamlib-utils`, `libportaudio2`, `flac` and `netcat-openbsd`.
-If Linux audio discovery reports missing PortAudio, install `libportaudio2` and rerun.
-Downloads and system dependencies determine installation time; a live exchange depends on the
-channel, gateway and propagation.
+A virtual environment also works on Linux distributions that protect their system
+Python from pip installs. Live operation uses Hamlib (`rigctl` and `rigctld`), `flac`
+for recordings, and `nc` for launcher connections; Linux also needs the PortAudio
+system library. Setup checks the command-line tools and can offer to install missing
+tools through Homebrew or apt, with your consent. Homebrew supplies `hamlib` and
+`flac`, plus `netcat` if `nc` is missing. The apt packages are `libhamlib-utils`,
+`libportaudio2`, `flac` and `netcat-openbsd`. If Linux audio discovery reports missing
+PortAudio, install `libportaudio2` and rerun.
 
 When no station is saved, `hfmodem winlink` starts guided setup. Choose the
 FTDX10, the FT-891 or another radio by its Hamlib model number (unverified), enter
@@ -43,7 +41,7 @@ microphone is never chosen for you. Confirm whether to enable later calls. Setup
 writes configuration and does not access the radio. Use the radio's Enhanced serial
 interface for CAT and its separate Standard interface for RTS PTT. Set CAT speed to
 38400 baud, which the current launcher expects. Set the rig's own PTT menu to match
-`[rig.ptt] line = "rts"` (default) or `"dtr"` (PACTOR-only).
+`[rig.ptt] line = "rts"` (default) or `"dtr"`.
 
 Next choose the mail modem:
 
@@ -71,7 +69,9 @@ FT-891 calls do not start an auxiliary witness recording by default.
 
 On ARDOP, the first message data can wait about 20 seconds after connecting while hfmodem
 learns whether the gateway has [Burst](protocols/ardop/22-BURST.md), its faster mode. The
-screen says when it is waiting.
+screen says when it is waiting. `hfmodem console ardop peers` shows the stations you have had a
+Burst link with. Add `--try-burst-more` to `ardop fly CHANNEL` at 500 Hz or wider to offer Burst up to
+five times on this call without adding the station to the list unless Burst connects.
 
 ## Subsequent calls and previews
 
@@ -88,15 +88,25 @@ hfmodem winlink pactor --refresh
 hfmodem winlink vara --dry-run
 ```
 
-The example selects 40 m. Choose the band and profile limits for your station;
-the operator remains responsible. A callsign narrows the gateway choices,
-`--band` narrows the band, and `--refresh` first brings the station list up to date. With saved setup, `--dry-run`
-previews without opening radio hardware or requiring Hamlib. Normal calls
-retain the final start prompt.
+The example selects 40 m. Choose the band and profile limits for your station. A
+callsign narrows the gateway choices, `--band` narrows the band, and `--refresh` first
+brings the station list up to date. With saved setup, `--dry-run` previews without
+opening radio hardware or requiring Hamlib. Normal calls retain the final start prompt.
 
-`Ctrl-C` stops a call and lets the launcher release PTT and finish recording.
-Read the transfer and teardown results: connecting to a gateway, transferring
-mail and confirmed destination delivery are different outcomes.
+`Ctrl-G` ends a mail call and closes its link: the frame on the air is finished, the
+mode's disconnect is sent and the station identifies. A message the gateway has not
+taken whole stays in the outbox. The call prints how long this may take when it
+starts. Pressed while still calling, it stops the calls. On ARDOP, VARA, Robust
+Packet, Mercury and Data2G the first `Ctrl-C` does the same. A second press of either key releases
+PTT at once. A modem that does not answer is ended by its launcher, within 8 seconds of
+the second press. `Ctrl-C` on PACTOR and in the other modes releases PTT at once. While a
+pounce waits for its channel, the first `Ctrl-C` ends it.
+
+On Windows there is no `Ctrl-G`, and on ARDOP and VARA the first `Ctrl-C` releases PTT at
+once.
+
+Read the transfer and teardown results. Mail the gateway has accepted may still be on its way to
+the recipient.
 
 ```sh
 hfmodem console setup --replace
@@ -104,6 +114,16 @@ hfmodem console peers refresh
 hfmodem console pactor peers
 hfmodem console log
 ```
+
+Setup finds a radio by its maker and model in Hamlib's list, reads the dial to find
+the CAT speed, and asks what keys it. The same in one line:
+
+```sh
+hfmodem console setup --radio 'Icom IC-7300' --ptt cat
+```
+
+[Use your own radio](YOUR-RADIO.md) covers setup, timing on a dummy load and sharing a
+profile.
 
 Rerun setup to change the station. The saved defaults are
 `~/.config/hfmodem/station.toml` and `~/.local/share/hfmodem`, respecting
@@ -129,6 +149,7 @@ still offers gateway selection and the final start confirmation, and receives
 mail in the same call. If the gateway does not confirm your message, the screen shows the command
 that resends the same message, so it can't arrive twice.
 `--inbox` reads saved received messages entirely offline.
+
 VARA chat VMail is a separate mail system; read it with `/vmail` in the chat console.
 
 `hfmodem console wl mail new` writes a message in your editor and queues it. `wl mail
@@ -136,6 +157,23 @@ list` shows the queue; `inbox`, `read`, `reply` and `forward` handle received ma
 `listen` answers P2P mail beside chat. A flight sends the queue with `--send outbox`.
 `--check` lists waiting mail, `--fetch MID` takes only the named messages and
 `--choose` asks at each batch.
+
+`hfmodem console rp` does the same for [RadioPost](console-radiopost.md), ordinary
+email between stations, over VARA, ARDOP or Aether HF, and answers PACTOR callers too.
+
+### How long a mail call may take
+
+A VARA, ARDOP, RPR, Mercury or Data2G mail call goes on for as long as the other station answers, up to 60 minutes.
+Every frame it sends counts, a request to repeat included, so a slow link has the time it needs.
+A station that answers for 7 minutes while no byte moves either way and the exchange stays at one
+stage has its call ended.
+The modem ends a link whose other station is gone, and a call that hears nothing for 600 seconds
+ends in any case. `--mail-timeout S` changes the 600 seconds. For ARDOP, RPR, Mercury and Data2G
+the same timeout applies while connecting and starts again when the link comes up.
+VARA has its own connect timeout.
+
+When the limit or the VARA link itself ends a call, the screen shows why, what was moving, how much was left, and which
+messages stay in the outbox.
 
 ## Advanced setup and checkout tools
 
@@ -159,6 +197,10 @@ zone is inferred. Upload requires `--upload` and its explicit confirmation.
 For legacy FT-891 launchers, export `CAT_PORT` and `PTT_PORT` to the actual
 serial devices. Set `HAMLIB_BIN` only if Hamlib is outside `PATH`. Operator data
 holds per-mode rosters, arm records, leases, campaigns and derived evidence.
+`hfmodem console data init` creates empty rosters and keeps existing ones.
+It also fetches the JS8 word list at a fixed revision and checks its hash.
+If the download fails, the command reports it and continues. Run it again to
+get the list. Data2G compression works offline.
 
 ## Stations to call
 
@@ -186,6 +228,128 @@ The lists are files named `peers.json`, one for each mode, in the operator data 
 `HFMODEM_DATA_DIR` if set, `operator-data` in a checkout, or `~/.local/share/hfmodem`
 for an installed hfmodem. A checkout or git worktree with no list copies the one from
 the main checkout or the installed folder.
+
+## Talking to a station
+
+```sh
+hfmodem console talk                 # who is around, newest first
+hfmodem console talk N0CALL          # call one and talk
+hfmodem console talk N0CALL --mode ardop --khz 7101
+```
+
+`console talk CALL` says in one line how it will call and waits for Enter. The
+mode, dial and bandwidth come from the last contact with that station, then from
+what was heard, then from the station lists. For a station nobody knows it asks
+once, `vara 7103.2` for example, and remembers the answer. `--now` skips Enter,
+and `--dry-run` prints the plan.
+
+Type a line and press Enter to send it. `/bye` says goodbye, ends the link,
+identifies and leaves. If the call is not answered, Enter tries the next way to
+reach the station, or the same one again. Nothing is called without Enter.
+If a link drops, each line the modem had not delivered is named. Once you are
+linked again, Enter sends those lines, except to a BBS, which could take them for
+commands.
+
+The other end can be any of these, in any mode `console chat` runs:
+
+| The other end | What it is sent |
+| --- | --- |
+| Plain text, or unknown | Lines of 72 characters at most, respelled in ASCII where that loses no letter |
+| A chat program | Its records and tags, once it has sent one |
+| A BBS or node | Each line whole, in ASCII; Enter alone sends an empty line |
+
+On a chat calling frequency a station is taken for a chat program until it types
+plain text, since those programs expect it. `/as plain`, `/as chat` or `/as terminal` corrects
+a wrong guess during a contact, and `--as` does so before one. What a station
+turned out to be is kept for next time in `stations.json` in the operator's data
+folder. A character the other end cannot show is respelled,
+and one with no spelling is reported.
+
+Type your callsign in the conversation to identify. The console never inserts
+it into your text. For optional prompts and the closing ID, see
+[Station identification](IDENTIFICATION.md).
+
+When both stations run hfmodem, `console talk N0CALL --find` looks for the other
+one first. It sends a 4.5-second probe on up to four frequencies where the station
+is known, twice on each, passing over any that is in use. The answer says how well
+each end hears the other, and the console picks the modem from that and calls:
+
+```text
+N0CALL hears you; ARDOP chosen: 6 dB, steady: shortest turns
+```
+
+The other station answers if it has `recognize` on, below. With auto-answer on, it answers
+probes addressed to its callsign with any SSID, at most three a minute to one station, and
+only on a clear frequency. That a station answered is remembered. Naming a frequency with
+`--khz` looks there alone. If the link drops after a successful search, Enter calls
+again without another search.
+
+`/move ardop` or `/move vara 7103.2` during a contact ends the link and calls back
+that way. With another hfmodem station `/move` alone probes and picks. Before a move
+to another frequency in the same band, a probe asks a station that answers probes to
+go there too. It goes only if it has `recognize` and `upgrade` on, its contact with you
+has just ended, its operator is not typing and its own limits allow the frequency.
+`/move` sends no farewell text. If the other station needs to tune by hand, agree on
+the frequency before moving. If the new way fails, the console calls once more on
+the way that worked. If the other station declines a change on the same frequency,
+the console tells you and calls back at once in the original mode.
+
+If the other station may have missed the disconnect, the console asks by a probe whether it
+is free, and without an answer waits until it must have given up: 80 s after VARA, 120 s
+after the others. `/stop` gives up the call. Lines the other station had not received go
+out on the next link.
+
+Two settings let hfmodem stations do this by themselves. Both are off until you turn them
+on, with `recognize = true` and `upgrade = true` under `[station]` in station.toml, or for
+one run with `--recognize` and `--upgrade` on `console chat`, `talk` or `bbs`. The flags win,
+`--no-recognize` and `--no-upgrade` too. `/status` shows which are on.
+
+**`--recognize`** puts a faint mark on your ARDOP connect bursts, which other programs do
+not notice, looks for it in what others send, and answers probes. The first `console talk`
+to a station known only by its mark sends one probe, and calls as usual if no answer comes.
+`mark = ["vara", "ardop"]` in station.toml puts the mark on VARA too. `hfmodem station`
+takes `--recognize` as well, and marks its connect bursts.
+
+**`--upgrade`** lets `console talk` pick the first modem by probing a station that answered
+before. If it no longer answers, the console forgets the mark and the earlier answer,
+then calls as usual. It leaves the modem alone for the rest of this talk.
+
+With both settings on at both ends, the caller can also change modem during the
+contact once that saves more time than the change takes, or when the modem in use no
+longer reads. It says so first, waits for a pause that is yours, and goes back to the
+modem that worked if the new one fails. If you enter a message long enough to be worth a
+change, it changes first and then sends the message. `/move auto off` keeps the modem, and
+`/move auto on` turns on `upgrade` for the session. Neither changes `recognize`.
+
+## Calling a BBS
+
+```sh
+hfmodem console bbs                  # the BBSes most worth trying now
+hfmodem console bbs K5DAT-1          # call one and use it from the terminal
+hfmodem console bbs K5DAT-1 --band 80 --dry-run
+```
+
+The list puts the nearer stations first on the band that suits the distance and
+the time of day, and shows each one's mode, bandwidth, USB dial, miles and last
+report. `--band`, `--mode` and `--best N` narrow or lengthen it, and `--refresh`
+brings the lists up to date first. A call goes the way of `console talk`: it
+waits for Enter and places one call. Listed hours and licence segments are shown as warnings.
+
+A packet BBS shares its modem port with a Winlink gateway. A refresh takes the
+BBS callsigns from the hub profiles at tprfn.net, once a day at most, and adds
+them to the VARA and ARDOP channels of the same station. The last report is the
+gateway's. The link is a terminal: lines go as typed, Enter alone sends an
+empty line, `/ex` ends a message, `B` signs off from most boards, and `/bye`
+disconnects. In `console chat`, `/call CALL vara terminal` makes the same kind of
+call on any dial.
+
+A chat BBS is a chat station that has sent this station its file list. It is
+called in VARA or PACTOR chat on the band's calling frequency, and `/bbs list` asks for its
+files. Stations your chat sessions heard in the last 48 hours are kept too;
+`console bbs --chat` lists them. `console peers refresh --spots` adds the chat
+stations PSKReporter heard in the last hour.
+
+To mark a BBS yourself, add `"bbs": "CALL"` to its channel in the station list.
 
 ## Your own list and dry runs
 
@@ -226,17 +390,146 @@ hfmodem console pactor campaign --band 40 --cycles 1 --pactor 3 --sense --no-wit
 hfmodem console log
 ```
 
+A PACTOR call is PACTOR-3 mail with long cycles and a confirmed close; add
+`--p4-mail` for PACTOR-4. See [Operating PACTOR-3](pactor3-operation.md).
 Use `--replace` on `data import-roster` to replace a nonempty roster deliberately.
 Empty peer listings and logbooks work; a flight without a matching peer refuses
 before opening hardware. Run each command's `--help` for supported mode options.
 `--sense` checks occupancy once. `--pounce SECONDS` waits for a clear channel.
 `--force` bypasses the occupancy decision and leaves the other checks in place.
 
-A flight or campaign requires exactly one of `--dry-run` or `--execute`.
-Review the printed frequency, rig, drive, source identity and complete command
-before using `--execute`. Named level presets describe launch parameters;
-verify actual RF output and audio linearity on your own station. An accepted
-command or a local decode does not establish delivery to the far end.
+A flight or campaign requires exactly one of `--dry-run` or `--execute`. Review the
+printed frequency, rig, drive, source identity and complete command before using
+`--execute`. Named level presets describe launch parameters; verify actual RF output
+and audio linearity on your own station.
+
+### Plans
+
+`console plan` decides who to call for a goal, and runs the result:
+
+```sh
+hfmodem console plan new --goal both --band 80 40 --minutes 60 --power 40
+hfmodem console plan show FILE
+hfmodem console plan run FILE
+```
+
+The goal is `send`, `receive`, `both`, `chat`, `sound`, or `reach`, which calls every
+listed station until each has answered or used its `--tries`. Tries count every
+call at a station, over all bands and modes. `plan new` ranks
+the open channels from past calls and writes a JSON file of ordered steps, each
+with its reason. It transmits nothing unless `--go` is given. Name the modes
+with `--with MODE`, followed by any of that mode's campaign options; options
+before the first `--with` go to every mode. For example, `--skip N0CALL --with
+pactor --pactor 3 --with ardop`.
+
+`plan run` makes each call as a campaign does and writes the result beside its
+step. It starts nothing new once the goal is met, the minutes are used or no
+step is left. After each result it may reorder the steps still waiting. It never
+adds a station, band or mode, or raises the power. `--as-written` keeps the
+file's order, and the file may be edited before or between runs. Interrupt a run
+to stop it, at any moment: a call under way is taken off the air first, and no
+other is made. Interrupting again does not cut that short. `plan run` on the same
+file goes on from there.
+
+Each result says whether the goal is met, partly met, stopped by the operator,
+failed or unknown. Mail counts as received once a gateway has sent all it
+offered and closed with nothing more.
+
+Mail that may have arrived is offered again with the same message ID and the
+same bytes, at most twice in one plan. After that the plan names it and leaves
+it to you. `--reoffers 1` or `0` on `plan new` lowers that limit; 0 turns it off.
+The recipient may get more than one copy. A gateway's answer that it already has
+the message counts as delivered, and later plans leave that message out, though
+it stays in the outbox. A message with no ID on record is not offered again.
+
+`--sound wspr` or `--sound ft8` on `plan new` first tries each band in the plan
+with a short signal, and lets the reports move the order of the calls. Try WSPR
+first: it sends once on each band and listens, about five minutes, and expects no
+reply. FT8 is quicker, about a minute and a half: it listens for one slot and then
+calls CQ twice. Nobody who answers the CQ is worked; the result names them.
+
+Each band is a step of its own: skip one before or while it is sounded and the others
+go on, and a pause waits before the next. After the last, the station is given back,
+and once receivers have had five minutes to send their reports, one question to
+PSKReporter covers all the bands. After WSPR,
+WSPRnet is asked once too, and once more a minute later if it can't be reached.
+Each question carries your callsign and nothing else about you. If a site doesn't
+answer, the result says so and the plan goes on.
+
+`--sound cw` and `--sound rtty` send `CQ CQ DE` and your callsign twice, in a clear part of the
+passband, for the skimmers of the [Reverse Beacon Network](https://reversebeacon.net). Its spots
+are read from a DX cluster node, from before the first call until 90 seconds after the last, logged in
+with your callsign and `[rbn] suffix`. [`[rbn] node`](CONFIG.md#reverse-beacon-network) names the node. If it can't be
+read, nothing is sent. A skimmer skips a station it has reported in the last ten
+minutes, so leave that long before you sound the same band again. CW goes out on every
+band from 160 to 10 m except 60, and RTTY on 80, 40, 30, 20, 15 and 10 m. These calls are for
+reports, not contacts: answers to them are not decoded.
+
+`--sound vara-chat`, `pactor-chat` and `ardop-chat` send one chat beacon on each band's calling
+frequency and listen there for a minute. The beacon waits for a clear channel, and the band is left
+if it has none in a minute. Auto-answer is off meanwhile. PSKReporter is asked who heard the VARA and
+PACTOR beacons. An ARDOP beacon shows whom you hear on its frequency.
+
+When a sounding ends, or is stopped, the dial, mode and power go back to what they were, unless the
+plan goes on to a contact.
+
+`plan new` prints what each sounding would send: the dial, the text, how often and how long, or
+why it sends nothing on a band.
+
+`--goal sound` sounds the bands and calls nobody. `--sound hear-ft8` and `--sound
+hear-wspr` only listen: the transmitter is never opened. Plans made in the next three
+hours weigh what a sounding found. `--pskreporter` tells PSKReporter whom the
+soundings hear, and `--no-pskreporter` does not; without either, the station file
+decides.
+
+One plan runs at a time. The station page's Sounding and Campaigns make and run the
+same plans, kept in `plans` in the data folder, and show on a map who heard you, whom
+you heard and which stations could be called. A run started there goes on when the
+page is closed, until its goal, its minutes or Stop. Pause waits before the next step,
+with the radio free; time spent paused does not count. A run also pauses by itself
+when the computer has slept or its clock was moved by more than 5 seconds; nothing is
+sent until you press Go on, and a band cut short is then sounded again. A run started in a terminal is
+shown there too, and can be paused and stopped from it. A start sends what the page
+shows at that moment: once a choice is changed, the button is off until the plan is
+made again. The page's map is part of
+hfmodem and is not fetched from anywhere.
+
+An FT8 band where nobody heard you counts against its stations only if PSKReporter
+had somebody listening there. The same goes for the VARA and PACTOR beacons, and for CW and
+RTTY where a skimmer reported anybody in that mode on the band. WSPR silence never counts against a band, because
+WSPRnet's page doesn't show who else was listening.
+WSPR needs the key limit and the power described under
+[sending](protocols/harrier/FT8-WSPR.md#sending); the plan's `--power` serves for
+every signal.
+
+Calls logged by another copy of the console can count too:
+
+```sh
+hfmodem console data import-calls FOLDER
+```
+
+It reads the session logs under the folder you name and keeps each call's
+station, mode, frequency, time, distance and result in `past-calls.json` in the
+console's own data folder. The source is only read. Importing it again adds only
+what is new. Chat contacts are left out.
+
+The ranking is a station's answer rate at about this hour of the day, starting
+from its calls in other modes and on other bands. `tools/plan_replay.py`
+measures it against a station's own log. On the log it was developed with, 168
+sessions of calls to Winlink gateways, this is how often each order put a
+station that answered above one that did not:
+
+| Order | Right |
+|---|---|
+| The planner | 77 % |
+| Plain answer rate in this mode on this band | 72 % |
+| The order of the station list | 58 % |
+| Chance | 50 % |
+
+So most of the gain is the plain answer rate. The rest adds about 5 points (1 to
+9), and nothing among stations in one mode on one band. The figures cover stations
+that were called, without soundings, and the model was chosen on this same log, so
+expect a little less elsewhere. Reports from soundings also move the order.
 
 `--power WATTS` sets the radio's RF power at the start of a flight in place of
 the preset's, and every flight and chat session lowers a radio found above
@@ -265,8 +558,9 @@ tools/console rpr peers --refresh
 
 RPR is a 500 Hz emission centred on 1500 Hz audio. Both the FT-891 and FTDX10
 use PKTUSB: dial = listed centre − 1500 Hz, without another rig offset.
-`peers` prints a warning at a channel whose centre ±255 Hz does not fit the
-data segments of the station's licence class. Do not use W9OTR's 28305.9 kHz listing.
+The roster keeps every listed channel and marks one whose centre ±255 Hz falls
+outside your licence class's data segments; refresh, `rpr peers` and the dry run show
+the warning. Do not use W9OTR's 28305.9 kHz listing.
 
 Preview each arm, then execute the chosen one:
 
@@ -279,21 +573,19 @@ tools/console rpr fly KO0OOO --band 20 --sense --dry-run
 tools/console rpr fly KO0OOO --band 20 --sense --execute
 ```
 
-W9OTR 80 m is centre 3598.5 kHz, dial 3597.0 kHz, listed 00–23 UTC.
-KO0OOO's 80 m channel is centre
-3589.0 kHz, dial 3587.5 kHz, listed 02–13 UTC; its 20 m channel is centre
-14110.0 kHz, dial 14108.5 kHz, listed 14–01 UTC. Hours are advertised
-availability, not proof that the gateway is listening now.
+W9OTR 80 m is centre 3598.5 kHz, dial 3597.0 kHz, listed 00–23 UTC. KO0OOO's 80 m
+channel is centre 3589.0 kHz, dial 3587.5 kHz, listed 02–13 UTC; its 20 m channel is
+centre 14110.0 kHz, dial 14108.5 kHz, listed 14–01 UTC. Hours are as advertised.
 
-RPR is slow: level 0 is 200 bit/s. The exchange timeout defaults to
-1200 seconds; use `--mail-timeout S` to change it. Console arms fetch by default;
+RPR is slow: level 0 is 200 bit/s. `--mail-timeout` counts
+[from the last frame heard](#how-long-a-mail-call-may-take). Console arms fetch by default;
 `--send FILE` or `--send delivery` also offers a message. The launcher accepts the
 same mail flags as ARDOP: repeatable `--mail-send FILE`, `--mail-fetch`,
 `--mail-to`, `--mail-subject`, `--mail-sid`, `--mail-out` and `--mail-timeout`.
 For example:
 
 ```sh
-tools/onair.sh rpr-mail W9OTR 3598500 --mail-fetch --mail-timeout 1200
+tools/onair.sh rpr-mail W9OTR 3598500 --mail-fetch
 ```
 
 Watch for transmit events, a frame from the gateway, `CONNECTED GW`,
@@ -330,7 +622,44 @@ hfmodem console release station.toml
 ```
 
 Attach leaves hardware unopened. Omit `--receive` to request transmit ownership,
-including its brief keying proof. See [station service](README-station.md).
+including its brief keying proof. Other console commands run beside the station
+service and borrow the radio from it when it has it. See
+[station service](README-station.md#other-sessions-beside-the-console).
+
+## Receiver gain
+
+Use `--rf-gain` on `fly`, `campaign`, `plan new`, `plan run`, `chat`, `station` or
+a local `monitor`. Use `--no-rf-gain` to override `[rig] auto_rf_gain = true`.
+The default is off.
+
+On an empty channel, aim for at least −34.9 dBFS in band and peaks at or
+below −12 dBFS. Two seconds suffice to confirm a good level before a call
+or to guide a monitor's first step on a band. If a change is needed before
+a call, allow up to seven more seconds for up to four steps of 10% of the
+range, with a fresh reading before each step. Forced calls and pounces skip
+this check.
+
+Chat and station can accept a good level after two seconds. A step needs
+three clear seconds, even when the noise is very faint. If a steady carrier
+clips the input for three seconds, gain can come down while the carrier
+is still there. In either case every modem must be idle. Reception continues
+during the check. The first signs of a call take priority between commands.
+Further steps need 30 seconds out of range and at least three minutes since
+the last check.
+
+If the input stays at one value or a very low level fails to rise after a
+step, check that the receiver is feeding the selected sound card. Chat and
+station give this reminder once.
+
+Gain stays fixed throughout a contact. Chat and station use live receive
+audio. Flights use the contact recording. The reply sets the next target on
+that band. It takes priority over the empty channel unless the input clips
+or peaks above −3 dBFS. After one reversal the gain stays put until a contact
+or band change.
+
+The original setting returns on exit or at the next start after an interruption.
+Turn the knob to take over. On a rig that rounds its reading, move more than
+one count to distinguish the change from rounding.
 
 ## Receive-only operation
 
@@ -353,6 +682,15 @@ match the receiver, including a 4 kHz voice filter if selected. New events avoid
 reusing a stale CAT frequency after manual retuning. See the
 [monitor guide](console-monitor.md) for waveform parameters and recordings.
 
+`console ardop monitor` and `console monitor` follow ARDOP Burst links of 500 to 2400 Hz from the
+call on: who calls whom, the text and mail lines with their sender, waveform, signal-to-noise ratio
+and speed, and the close. A slot watch in `console chat` reads those of 500 Hz. Compressed mail is
+listed by its title and size, and encrypted bytes by their number. A link that is already under way
+when you start listening is read from its next control word on. Only the call and its answer lead to
+the names of the stations, so without them the two are `station A` and `station B`; if the answer
+was heard and both stations are on your list of Burst stations or were heard earlier, the link has
+its names.
+
 `rsid` names the mode that a signal [announces](rsid.md), and `rtty qso --rsid`
 announces your CQs. `dsc` reads [maritime selective calls](protocols/bateleur/DSC.md).
 `wwv` prints the date and time from [WWV or WWVH](clock.md); `hfmodem clock` can set
@@ -363,6 +701,8 @@ For ALE scanning, sounding, manual calls and native text, follow the
 pages have different encoding, length and acknowledgement rules; the console
 reports them explicitly. The passive `ale monitor`
 and `selcall monitor` commands never transmit.
+
+For two-way SITOR-A radiotelex, use `console sitor-a station`, or `/call CALL sitor` in `console chat`; see [SITOR mode A](protocols/sitor/SITOR-A.md).
 
 ## Kestrel chat
 
@@ -378,12 +718,105 @@ Textual sessions Ctrl-C immediately invokes the launcher's emergency panic/unkey
 handler; Ctrl-Q waits for ordered teardown.
 After a hard exit (second panic or deadman), the terminal may need `reset`.
 
-`hfmodem console chat` runs VARA, PACTOR and ARDOP chat in one session, on one
-channel at a time, in the line console. `/channel ID` and `/band N [vara|pactor]`
-move; `vchat20` and `pchat20` name the built-in calling channels. `/cq`, `/beacon`
-and `/call CALL` take a mode name to send in; `/stop MODE` and `/restart MODE` stop
+## Mercury and Data2G Winlink
+
+`fly` carries Winlink mail over Mercury and Data2G as it does over VARA, ARDOP and
+PACTOR, with the same mail client, password, inbox and outbox. Once:
+
+```sh
+hfmodem console peers refresh     # the gateways
+```
+
+[Data2G](implementation/data2g/MODEM.md) reads and sends compressed mail at
+all 53 speeds. [Mercury](implementation/mercury/MODEM.md)
+includes all waveforms at 500, 2300 and 2750 Hz. If the 27-second MFSK500 waveform
+exceeds the rig’s keying limit, the console reports the required `max_key_s` setting.
+
+Either command sends a queued message and collects incoming mail.
+
+```sh
+hfmodem console mercury fly GATEWAY --band 80 --sense --send outbox --execute
+hfmodem console data2g fly GATEWAY --band 40 --sense --send outbox --execute
+```
+
+`--dry-run` in place of `--execute` shows the call without making it. The call goes
+out at the width in the station's entry, and `--bw` names another; the link then uses
+the narrower of the two ends' widths. `--force` calls at once, without listening first.
+`--mail-timeout S` sets how long to wait without hearing the other station (default 600 seconds).
+The count starts again when the link comes up and on each reply, including acknowledgements
+and idle bursts. The [mail call limits](#how-long-a-mail-call-may-take) also allow up to
+7 minutes of replies without mail progress and 60 minutes in all.
+
+Press `Ctrl-G` or `Ctrl-C` once to close the link and send the closing identification.
+Press either key again to stop at once. With `--choose`, use `Ctrl-C` so the terminal
+can read your selection. The records are kept under the operator data
+directory's `mercury/arms/` and `data2g/arms/`. With `program` set in the station file,
+`fly` runs [the original program](ORIGINAL-MODEMS.md).
+
+`hfmodem console chat` runs VARA, PACTOR, ARDOP, Mercury, Data2G, Aether HF, JS8, Robust
+Packet and SITOR-A chat in one session, on one channel at a time, in the line console. `/channel ID` and `/band N [vara|pactor|js8]`
+move; `vchat20`, `pchat20` and `js820` name the built-in calling channels. `/js8` sends
+JS8 lines and holds its settings: see [JS8](protocols/harrier/JS8.md#on-the-air). `/cq` and
+`/call CALL` take a mode name to send in, and `/beacon` one of VARA, PACTOR, ARDOP and
+Aether HF; `/stop MODE` and `/restart MODE` stop
 or start one protocol. `--mail` also answers P2P Winlink mail.
 `hfmodem console pactor chat` runs PACTOR chat alone.
+
+When the listener answers mail on VARA, ARDOP or PACTOR, chat names the caller
+and shows when they accept and confirm each message. Progress appears at each
+new step, after another quarter of a message or after a minute of progress.
+At the end you see the byte totals, what went, what came, what stayed in the
+outbox and how the call ended. Unfinished mail comes with a command to try again.
+
+A PACTOR call defaults to PACTOR-3. `/call CALL pactor p4` asks for PACTOR-4, and
+settles on PACTOR-3 with a station that has no PACTOR-4. Some stations never take up
+that request: call them again without `p4`. `robust` calls with the robust opening.
+
+`--longpath` calls a distant station in PACTOR-1 to PACTOR-4 on 1.4 s and 4.2 s
+cycles. It makes an ordinary call and cannot be combined with `--robust`.
+Use it beyond about 2,300 miles and up to about 13,000 miles. For PACTOR-4, use
+`/call CALL pactor p4 longpath` in chat or
+`hfmodem console pactor fly CALL --longpath --p4-mail` for mail.
+
+A call goes out at the channel's width, 500 Hz on the chat channels. A VARA, Mercury,
+Data2G or Aether HF call takes a width of its own at the end: `/call CALL mercury 2300`.
+Some wide stations answer only wide calls.
+
+### Robust Packet chat and BBS
+
+Robust Packet in `console chat` is experimental. It carries plain text lines, as
+any packet terminal does.
+
+```text
+/call N0CALL-1 rpr
+/call N0CALL-1 rpr via N0DIG,N1DIG-2
+```
+
+The first calls a station or its BBS by SSID; the second goes through digipeaters,
+in the order named. The call repeats until it is answered or the time runs out:
+90 seconds, and as much again for each digipeater.
+Type lines once connected; `/bye` ends the contact.
+
+A packet station that calls reads one line of greeting. `BBS` opens the board,
+and `B` or `BYE` leaves it and ends the contact. With `--bbs-answer`, or on an SSID
+given to the BBS, any line opens the board. Menus and pages are short, because the
+modem carries 200 or 600 bit/s.
+
+Beacons and other unconnected frames appear in `/heard` with their text and the
+digipeaters they came through; copies of one beacon within a minute are listed once.
+The console does not send packet beacons, broadcasts, CQs or APRS positions.
+
+### SITOR-A chat and BBS
+
+SITOR-A in `console chat` is experimental.
+
+```text
+/call N0CALL sitor
+```
+
+calls the station by the first letter and the last three of its callsign. It carries plain capitals at about six
+characters a second, takes turns by itself, and reaches the BBS and its games. See
+[SITOR mode A](protocols/sitor/SITOR-A.md#chat-and-the-bbs).
 
 ### VARA chat quickstart
 
@@ -436,18 +869,21 @@ chat. Change `--band 20` to your chosen band; 500 Hz is the default chat bandwid
 
 The session monitors the calling frequency, makes or answers contacts, and
 returns to monitoring when a contact ends. Bandwidths are 500, 2300 and 2750 Hz.
-`/answer N` uses the bandwidth advertised by the heard CQ.
+`--bw` sets the width for calls, CQ and beacons. The station answers all three
+widths on one dial, each at the caller's width. It checks the band rules after
+every tune. Where only 500 Hz answers are allowed, it reports wider callers
+and keeps your call setting. `/answer N` uses the width advertised in the CQ.
 
 | Command | Action |
 |---|---|
-| `/heard`, `/slots` | Show heard stations and channel activity |
+| `/heard`, `/slots` | Show heard stations, and what each watched slot carries and in which mode |
 | `/answer N` | Answer a heard CQ. On PACTOR, `p1` to `p4` after it caps the level, and `normal`, `robust` or `longpath` names the kind of call |
 | `/cq [SLOT] [repeat]` | Call CQ on a free slot, optionally repeating; in `console chat` a mode name may end the line |
-| `/call CALL [SLOT]`, `/call CALL cf` | Call a station on a slot or the calling frequency; takes the same PACTOR words as `/answer`. In `console chat`, `/call CALL MODE` names the mode and `/call CALL CHANNEL` moves there first |
+| `/call CALL [SLOT]`, `/call CALL cf` | Call a station on a slot or the calling frequency; takes the same PACTOR words as `/answer`. In `console chat`, `/call CALL MODE` names the mode, `/call CALL MODE 2300` its width in Hz too, and `/call CALL CHANNEL` moves there first |
 | `/channel ID` | In `console chat`, move to a channel, such as `vchat20` or `pchat40` |
-| `/mode [vara\|pactor\|ardop]` | Show or set the mode that `/cq`, `/beacon` and `/call` use when none is named. It holds until you change it or name a channel; `/status` shows it. A mode named on one line, as in `/beacon now ardop`, is for that line only |
+| `/mode [MODE]` | Show or set the mode that `/cq`, `/beacon` and `/call` use when none is named. It holds until you change it or name a channel; `/status` shows it. A mode named on one line, as in `/beacon now ardop`, is for that line only |
 | `/qsy SLOT` | Move this link to another slot |
-| `/band N [vara\|pactor]` | Move to a band's calling frequency; the mode name is for `console chat` |
+| `/band N [vara\|pactor\|js8]` | Move to a band's calling frequency; the mode name is for `console chat` |
 | `/follow TARGET` | Follow `all`, `cf`, a slot or dial kHz; `off` hides transcripts |
 | `/beacon [MINUTES]` | Set cadence; `now`, `force` and `off` control one-shot or repeating beacons |
 | `/beacon hop BANDS [every MINUTES]` | Rotate through a list of bands' calling frequencies, beaconing on arrival |
@@ -460,26 +896,32 @@ returns to monitoring when a contact ends. Bandwidths are 500, 2300 and 2750 Hz.
 | `/vmail park CALL SUBJECT`, `/vmail parked [N]`, `/vmail cancel N` | Hold mail here for a station, list it or cancel it |
 | `/vmail parking on\|off`, `/vmail relay on\|off`, `/vmail notify CALL` | Accept others' mail to hold, send notices of held mail, or announce it to one station |
 | `/tag TAG [value]`, `/clear` | Send a raw tag, or empty the transmit buffer |
-| `/chess new WHITE BLACK` and other `/chess` commands | Keep a correspondence chess game |
+| `/exact TEXT` | Send TEXT as it is, with no line end |
+| `/as plain`, `/as terminal`, `/as chat` | Say what the linked station runs, when the program took it for something else |
+| `/js8 CALL TEXT` | In `console chat`, send one line in JS8; `auto`, `heartbeat`, `speed`, `info`, `status` and `inbox` set up and show the JS8 station |
+| `/game`, `/game invite GAME [NUMBER]`, `/game accept [GAME]`, `/game decline`, `/game end` | Games with the connected station; see [Chess](CHAT-CHESS.md) and [Battleship](CHAT-BATTLESHIP.md) |
+| `/battleship`, `/battleship SQUARE` | Show a [Battleship](CHAT-BATTLESHIP.md) game, or shoot |
+| `/chess move MOVE` and other `/chess` commands | Play [chess](CHAT-CHESS.md) with the connected station, or on this one |
 | `/bbs list`, `/bbs get N` | List files and download a selected file with checksum and format validation |
 | `/bbs request N`, `/bbs capture` | Ask for a file offer without accepting it, or record the raw transfer |
 | `/bbs enter`, `/bbs term plain`, `/bbs term ansi16 80 24` | Open the linked station's board, and choose how it is shown |
 | `/bbs reload` | Read this station's board settings again |
-| `/bbs answer on`, `/bbs answer off` | Answer every caller into this station's BBS off a calling frequency; `--bbs-answer` sets it at launch |
+| `/bbs answer on`, `/bbs answer off` | Off a calling frequency, give the BBS to callers who type rather than run a chat or mail program; `--bbs-answer` sets it at launch |
 | `/home [HZ]` | Show or set the home dial, off the calling frequencies; `--dial` sets it at launch |
 | `/advertise BANDS [MODES] [every MINUTES] [dwell SECONDS]` | Advertising trips from home; `text TEXT`, `text default`, `status` and `off`; `--advertise` and `--advertise-text` at launch |
 | `/all cf`, `/all slot N`, then `/all [MODE] TEXT` | Choose the place, then broadcast to every station listening; `force` sends now, `status` shows it and `off` stops |
 | `/email send TO_EMAIL REPLY_EMAIL SUBJECT`, `/email status` | Send email through the linked station, or show how it is going |
 | `/inquire heard` | Request the connected peer’s last-heard list |
 | `/auto`, `/auto on`, `/auto off` | Say whether calls are answered, or answer them or none, in every mode. With it off, a contact already up goes on and answers to your own CQ are still taken; with `--mail`, calls to the mail callsign are still answered |
-| `/verbose on`, `/verbose off` | Show or hide transmit and receive diagnostics |
+| `/report` | Pack a contact that went wrong into a [report](REPORT.md) for the developers |
+| `/verbose on`, `/verbose off` | Show or hide a line for every burst sent and heard |
 | `/power [WATTS]` | Show or set RF power, held to the station clamp; set after the key drops if transmitting |
 | `/services [LETTERS]` | Show or set the services offered in every protocol's beacon letter and `<S:...>` opening, such as `/services V E B`; `--services VEB` sets them at launch |
 | `/monitor [MODE on\|off\|only]` | On a PACTOR channel, switch the calling-dial monitor's `p1`, `p2`, `p3`, `p4` or `robust` decoder; `/monitor all` restores them |
 | `/pskreporter [status\|off]` | Show PSKReporter reporting, or stop it |
 | `/status` | Show the current operation |
 | `/help [COMMAND]` | List the commands, or explain one, as in `/help beacon` |
-| `/bye [text]`, `/quit` | Close the contact or leave the session |
+| `/bye [text]`, `/quit` | Close the contact or leave the session. In VARA chat, a second `/bye` drops the link immediately |
 | `/stop` | Cancel the current operation; abort a connected link and discard unconfirmed text |
 | `/stop MODE`, `/restart MODE` | In `console chat`, stop one mode, or start one that has stopped |
 
@@ -495,15 +937,61 @@ a lead. ARDOP sends one FEC frame, as its beacon does, which holds about 36 byte
 of text (33 from a six-character call).
 
 Plain text goes to the connected peer. After a slot invitation is delivered,
-the inviter moves, sends `<TL>` there and waits 35 seconds for the partner's
-`<QSYR>`; without it, the inviter returns to the calling frequency and keeps
-the link. Passive following covers the current
-receive passband; activity outside it is missed. `/follow cf` returns to the
-calling frequency. Each chat session keeps its records in its own directory,
+the inviter moves, sends `<TL>` there and waits for the partner's `<QSYR>`: 35 seconds
+from the move and from each time it hears the partner there, 90 seconds in all.
+Without it, the inviter returns to the calling frequency and keeps the link.
+
+Once the invitation is out, the partner moves on its own clock, so the QSY runs to
+its end. A command that starts something else, such as `/bbs list` or
+`/vmail collect`, waits and runs after it. Text you type goes to the partner as
+usual, or in its turn when lines before it are still waiting. `/stop` and `/bye`
+end the link, and name any line that had not gone out.
+
+The slot monitor reads every slot that fits the receiver's passband, all at once.
+On a 500 Hz channel plan that is usually three or four slots, each read for VARA
+and ARDOP: beacons, CQs, IDs, connect requests, and the text of 500 Hz contacts.
+Its lines, `/slots` and `/heard` name the mode, as in `[slot 1 7104.250 kHz ARDOP]`.
+Slots 2 kHz and wider fit one at a time, so `/follow all` there follows the slot
+the radio is tuned to and says that only it fits. The receiver's filter decides, not
+the mode. `/follow cf` returns to the calling frequency.
+
+`/heard` also lists stations on your own channel in modes you aren't running.
+`/answer N` goes to where the station listens, wherever the radio is tuned: the
+frequency it was heard on, or the slot its CQ names. A CQ that names a slot your
+channel plan lacks is listed as `not in this plan`.
+
+The slot monitor rests during a contact in any mode and goes on after it. It reads
+the tuned slot first and takes the others as the computer has room. `/status` says
+which slots it is reading and which are waiting.
+
+One line, the bottom row of the terminal and shown the same way in the full-screen
+chat and the browser, says how the contact stands:
+
+    N1TEST on 7104.250 | our turn | sending 28 bytes, try 3 | quiet | last heard 4 s ago +24 dB
+
+It gives the station and dial, whose turn it is, what is under way, whether this
+station is transmitting, receiving or quiet, and when the other was last heard.
+`giving up in 15 s` counts down an unanswered call, or data a silent VARA station
+has not acknowledged, and `7 s behind` means the computer is reading audio that old.
+
+With `/verbose on` every burst on the air has a line, timed in UTC when it began:
+
+    10:02:31 > slot 1  data 28 bytes, try 2, 4.2 s
+    10:02:37 < slot 1  N1TEST: acknowledged, 0.6 s, +24 dB
+    10:02:44 < slot 1  heard, 1.9 s, +22 dB, not read
+    10:02:51 < slot 1  N1TEST: idle, 1.3 s, +24 dB; read 1.2 s late, not answered
+
+`>` is this station and `<` the channel. The level is over the noise between 1250
+and 1750 Hz. Idle traffic, acknowledgements and handed-over turns show once and
+are then counted. A packet that was encrypted on the air is marked `encrypted` and shown
+with its text. Three unread bursts in a row during a contact are reported
+with `/verbose` off as well. A `burst` record in `events.jsonl` holds each one.
+
+Each chat session keeps its records in its own directory,
 named for its UTC start, in `vara-chat/sessions` inside the data directory's
 `working` folder (`HFMODEM_DATA_DIR`); the console names it when it starts.
-`console.log` holds every status, heard and slot line the console shows,
-UTC-stamped; `events.jsonl` holds heard, slot,
+`console.log` holds every status, heard, burst and slot line,
+UTC-stamped, with `/verbose` on or off; `events.jsonl` holds heard, slot, burst,
 passband and link records, with the channel and available CQ frame behind each
 heard entry; `host.jsonl` holds the modem host's lines. A CQ marked `keyed on
 slot N, advertising slot M` was heard on slot N but advertises slot M, where
@@ -512,11 +1000,9 @@ slot N, advertising slot M` was heard on slot N but advertises slot M, where
 See [BBS files](VCHAT-BBS.md) for download limits, directory hosting and the
 distinction between validated downloads and raw research capture.
 
-Receive retry requests, successful retry reception, held outgoing bytes and local
-stall closure are shown even with `/verbose off`. The closing notice reports
-elapsed time without protocol progress, recovery requests sent and unacknowledged
-outgoing bytes. A transmitted request does not prove the peer received it;
-undecoded activity does not prove that a retry arrived.
+Receive retry requests, successful retry reception, held outgoing bytes and local stall
+closure are shown even with `/verbose off`. The closing notice reports elapsed time
+without protocol progress, recovery requests sent and unacknowledged outgoing bytes.
 
 In a BW500 chat initiated here, a pending receive retry can solicit up to two
 additional NAKs after at least 12 seconds since the previous request and sufficient
@@ -543,7 +1029,7 @@ TUNE control if needed), then name only bands that are ready.
 The first form cycles through the listed calling channels in order. The second
 chooses automatically within the list; `/beacon hop auto` considers all supported
 bands. Lists use band numbers, not arbitrary dial frequencies or QSO slots.
-In multimode `console chat`, `/beacon hop BANDS [vara|pactor|ardop] [every MINUTES]`
+In multimode `console chat`, `/beacon hop BANDS [vara|pactor|ardop|aether] [every MINUTES]`
 visits VARA and PACTOR calling channels and adds an ARDOP FEC beacon on each where
 placement permits it. `ardop` selects ARDOP beacons alone on both sets of channels;
 `vara` or `pactor` selects that protocol's channels and beacons alone. ARDOP must
@@ -625,7 +1111,7 @@ to seven days and is separate from slot occupancy. Every third choice, or every
 choice without activity evidence, explores the least recently monitored eligible
 band. The reason is printed before each move. This is a local activity heuristic;
 it uses no propagation forecast, and evidence is not saved across restarts. Only
-multimode `console chat --pskreporter` also asks PSKReporter who hears us.
+multimode `console chat`, when it reports to PSKReporter, also asks it who hears us.
 
 `/beacon MINUTES` returns to single-band beaconing. `/beacon off` and `/quit` cancel
 hopping; repeating beacons also expire after 24 hours.
@@ -636,7 +1122,8 @@ For example, `/vmail collect N0BBS` calls that station on its saved notice
 channel and uses the normal QSY exchange. If the notice is on another band,
 use `/band N` first. Without a saved notice, collection calls on the current
 band's calling frequency. Reception of a notice never starts a call by itself.
-On a linked station, `/vmail collect` uses that link. PACTOR collection proposes
+On a linked station, `/vmail collect` uses that link, and says so if mail has already
+come on it or if none comes within 90 seconds. PACTOR collection proposes
 `<QSYD>`, waits for `<QSYR>` (or ten silent seconds from an automatic peer), and
 moves down 2500 Hz before waiting for mail.
 Peer-initiated delivery after a PACTOR QSY also reaches the inbox. PACTOR VMail
@@ -652,24 +1139,24 @@ A message repeated by the same relay with the same author, recipient, subject,
 body and compose time (when it has one) is acknowledged without adding another
 inbox entry.
 
-Notices remain until `/vmail dismiss CALL`: receiving one message does not
-prove that the relay has no more mail. Dismissing a notice keeps downloaded
-VMails. Only complete supported text envelopes addressed to your station (or
-with the compact envelope's omitted destination) are accepted. Unsupported
-extensions, including urgent/attachment envelopes, remain in the session log
-without a success acknowledgement.
+Notices remain until `/vmail dismiss CALL`, because the relay may have more mail.
+Dismissing a notice keeps downloaded VMails. Only complete supported text envelopes
+addressed to your station (or with the compact envelope's omitted destination) are
+accepted. Unsupported extensions, including urgent/attachment envelopes, remain in the
+session log without a success acknowledgement.
 
 `/bbs list` requests a peer's directory. `/bbs offer N` selects an offer;
 `/bbs capture` explicitly records opaque transfer bytes. It does not produce a
 validated download. `/help bbs` lists every form.
 
-`/email send TO_EMAIL REPLY_EMAIL SUBJECT` starts an outbound email-gateway
-submission. Use `/email status` for its result and `/help email` for the workflow.
-Replies go to the external reply address; submission does not confirm delivery.
+`/email send TO_EMAIL REPLY_EMAIL SUBJECT` starts an outbound email-gateway submission.
+Use `/email status` for its result and `/help email` for the workflow. Replies go to
+the external reply address.
 
-Add `--pskreporter --loc GRID` at launch to publish validated CQ and beacon
-reception reports. Reporting is off by default. `/pskreporter status` shows its
-state; `/pskreporter off` stops it.
+With [`[pskreporter] report = true`](CONFIG.md#pskreporter) in the station file, a chat
+publishes the CQs and beacons it hears, and the JS8 stations, on PSKReporter. It says so when
+it begins. `--no-pskreporter` turns that off for one launch, and `--pskreporter` turns it on
+without the setting. `/pskreporter status` shows its state; `/pskreporter off` stops it.
 
 ## Voice and CW
 
@@ -683,7 +1170,9 @@ hfmodem console voice fly --waveform cw --dial 14.050 --cq --dry-run
 ```
 
 Dial frequencies here are MHz. Replace `--dry-run` with `--execute` for a
-supervised contact; Enter approves each transmitted over. Voice requires local
+supervised contact, on the radio's own frequency when `--dial` is omitted;
+Enter approves each transmitted over. The audio peak follows the station's
+transmit drive unless `--drive` or `[voice] drive` names one. Voice requires local
 speech models and a speech runtime. `hfmodem console voice test` uses the
 computer's microphone and speakers without the radio.
 
@@ -735,7 +1224,8 @@ when the codec volume changes.
 ## Advanced messages, witness and power options
 
 Winlink credentials come from `--mail-password-file PATH`, `WINLINK_PASSWORD`,
-`WINLINK_PASSWORD_FILE`, or an interactive hidden prompt. Unattended execution
+`WINLINK_PASSWORD_FILE`, the file `~/.winlink-pw`, or an interactive hidden prompt,
+in that order and in every mode; the call prints which one it used. Unattended execution
 without a credential refuses before the radio opens. The password is kept out
 of command-line values and saved transcripts. Never commit credential files.
 
@@ -750,6 +1240,11 @@ about 11.6 KB of lorem text (4.1 KB compressed), so the link can step up.
 bytes that B2F cannot compress; the body names the file, its size and its
 SHA-256. The size is bytes or KiB with a `k` suffix, 4k by default and at most
 64k.
+
+`--send outbox` offers the whole queue. [`--send again`](console-mail.md#sending-unfinished-mail-again)
+offers only the unfinished messages from the last call that has any, with their
+original IDs and bytes. Use `--dry-run` to see which messages will go.
+
 The arm freezes sender, recipient, MID and message hash so later configuration
 changes cannot alter the recorded message. Missing delivery configuration
 refuses during planning.
@@ -778,24 +1273,79 @@ An absent inventory reports no witness and a regular flight may continue.
 The Sabir one-way proof command requires a placed witness and refuses without
 one. The shipped Kiwi client requests uncompressed USB audio with fixed gain.
 
-Power control is optional and disabled until an explicit smartplug MAC and
-measured limits are configured. It supports the legacy TP-Link local protocol
-on port 9999. Every cached address is checked against the device MAC and,
-if configured, its alias. A carrier above the measured threshold refuses a
-power cycle; a quiet meter cannot prove PTT is released. Stop the transmitter
-before using a relay. These sample limits do not qualify your hardware.
+Power control is optional and disabled until an explicit smartplug MAC and measured
+limits are configured. It supports the legacy TP-Link local protocol on port 9999.
+Every cached address is checked against the device MAC and, if configured, its alias. A
+carrier above the measured threshold refuses a power cycle. Stop the transmitter before
+using a relay, whatever the meter reads, and measure the limits for your own hardware.
+
+## Following a call
+
+During a call the terminal has one line for each transmission (`→`) and each reception
+(`←`), and a last line with the state of the work:
+
+```text
+19:54:39 → over #2 data 89 bytes "Net report" to 162 of 332
+19:54:40 ← asks for a repeat
+19:54:44 → over #2 data 89 bytes, try 2
+19:54:49 ← acknowledged
+19:54:50 → gives the turn
+         == they send
+Sending 1 of 2 "Net report": 162/332 bytes confirmed, 48%, 420 B/min, 24 s left
+```
+
+PACTOR shows the signal name and its meaning, as in `CS4 asks for faster` or
+`Z27 asks for a repeat in another form` in PACTOR-4. For ARDOP, ARDOP Burst and
+VARA the screen says what a signal does, such as `asks for a repeat`, and gives
+the form of each data transmission:
+
+- ARDOP: modulation, symbol rate and width, as in
+  `data 4PSK 100 baud, 500 Hz, 114 bytes`.
+- Burst: format number and parts, modulation, code rate and width, as in
+  `data 4×12 16QAM 0.40, 500 Hz, 114 bytes`.
+- VARA: the record number, unless it is the one the link starts with, as in
+  `over #7 record 5 data 173 bytes`.
+
+In Burst, `← 11 of 12 received` means the other station has 11 parts of our last
+transmission. `11 of 12 parts read` at the end of a data line means we read 11
+parts of theirs.
+`1 part again, 21 new` means we repeat one missing part and send 21 more.
+`try 2` means all the parts are repeats. The count after the subject includes
+parts the other station already has and the bytes in this transmission.
+The progress line counts only bytes confirmed in order.
+
+The screen quotes text and identifies parts of a compressed message by its name.
+`heard something, not read` means the modem could not decode a signal. `==` marks
+a change of the link, `!!` a problem, and `×25` a signal that has come 25 times.
+
+The last line counts the bytes the other station has confirmed. A message it has accepted
+reads `Waiting to send ... none keyed yet` until its first byte goes out. After cleanup and any
+listening tail, the console shows the results together. If mail is unfinished,
+the last line gives the [retry command](console-mail.md#sending-unfinished-mail-again).
+Queued mail stays in the outbox. For a test message or a file outside the queue,
+the result says `not delivered`. Use `--send again` to offer the same message with
+the same ID.
+
+```text
+  result: sent "Net report" (TEST00000001), 332 bytes
+  result: stays in the outbox "Weather" (TEST00000002): accepted, and none of its 262 bytes were keyed
+  send again: tools/console vara fly K1ABC --band 40 --send again --execute
+```
+
+In a file or a pipe the state is a line of its own, written as the work moves on. The arm
+record keeps the complete log, and `ONAIR_VIEW=full` puts all of it on the terminal.
 
 ## Stop, records and replay
 
-`Ctrl-C` stops a flight and lets its launcher release PTT and finish recording.
+`Ctrl-C` stops a flight and lets its launcher release PTT and finish recording. A mail
+call closes its link first where the mode does that; see `Ctrl-G` above.
 A foreground HFLINK station also accepts `quit`. Read the teardown result:
 it reports whether cleanup succeeded. `hfmodem down` (`tools/onair.sh down` in a
 checkout) is the emergency cleanup command and remains usable without station
 identity settings. `CLEANUP COMPLETE` requires a PTT line read low or a CAT PTT
 readback of unkeyed. With neither reading, including bench and no-rig runs, cleanup
 reports `NOT CONFIRMED`, exits nonzero, and the console records incomplete cleanup.
-Complete diagnostic transcripts stay in arm records; the terminal normally
-shows milestones and refusals. `hfmodem console MODE status` and `hfmodem console log`
+Complete diagnostic transcripts stay in arm records. `hfmodem console MODE status` and `hfmodem console log`
 read saved evidence without touching the radio.
 
 The station service mounts the watch-only logbook and replay face at

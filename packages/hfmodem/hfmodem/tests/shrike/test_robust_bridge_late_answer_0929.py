@@ -56,7 +56,7 @@ def test_an_answer_read_before_an_overrun_keeps_its_own_slot(tmp_path, monkeypat
     assert jumped == [5], log
     bridge = [s for s, w, _ in keyed if 'ROBUST BRIDGE' in w]
     assert bridge == [8, 9, 10, 11], log
-    assert 'P2 call packet never taken: 4 cycles' in log, log
+    assert 'K7ABC answered 4 of 4 callsign packets with FSK entry 3, still answering the call itself' in log, log
     result = json.loads((tmp_path / 'out' / 'robust-bridge.json').read_text())
     assert result['answer']['entry'] == 3
     assert abs(result['answer']['phase'] - PHASE / FS) < .005

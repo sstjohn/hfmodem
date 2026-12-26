@@ -7,8 +7,10 @@ import json
 import io
 import os
 from pathlib import Path
+import queue
 import select
 import sys
+import threading
 import time
 
 from ..model import BusyError, Presentation
@@ -89,6 +91,51 @@ class _FDStreams:
             time.sleep(.01)
 
 
+class _ConsoleStreams(_FDStreams):
+    """The same for Windows, whose console and pipes have no nonblocking mode.
+
+    A thread waits for input. The raw streams carry a console's text as UTF-8,
+    where its descriptors would carry the console's own code page.
+    """
+    def __init__(self, incoming, outgoing):
+        self.incoming, self.outgoing = incoming, outgoing
+        self.input_fd, self.output_fd = self._fd(incoming), self._fd(outgoing)
+        self.flags = {}
+        self.arrived = queue.SimpleQueue()
+
+    def __enter__(self):
+        if self.output_fd is not None:
+            self.outgoing.flush()
+        if self.input_fd is not None:
+            threading.Thread(target=self._listen, name='bbs-local-input', daemon=True).start()
+        return self
+
+    def _listen(self):
+        data = None
+        while data != b'':
+            try:
+                data = self.incoming.buffer.raw.read(256)
+            except (OSError, ValueError):
+                data = b''
+            self.arrived.put(data)
+
+    def read(self):
+        if self.input_fd is None:
+            return super().read()
+        try:
+            return self.arrived.get_nowait()
+        except queue.Empty:
+            raise BlockingIOError from None
+
+    def write(self, data):
+        if self.output_fd is None:
+            return super().write(data)
+        return self.outgoing.buffer.raw.write(data)
+
+    def wait(self, *, reading, writing):
+        time.sleep(.01)
+
+
 def run(core, peer, *, incoming=None, outgoing=None, transcript=None, ansi=False):
     """Pump core deadlines while terminal input/output is incomplete or blocked.
 
@@ -105,7 +152,7 @@ def run(core, peer, *, incoming=None, outgoing=None, transcript=None, ansi=False
     """
     incoming = sys.stdin if incoming is None else incoming
     outgoing = sys.stdout if outgoing is None else outgoing
-    streams = _FDStreams(incoming, outgoing)
+    streams = (_ConsoleStreams if os.name == 'nt' else _FDStreams)(incoming, outgoing)
     presentation = Presentation('ansi16' if ansi else 'plain', page_bytes=2048, ansi_capable=ansi)
     evidence = readable = None
     sid = None

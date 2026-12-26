@@ -35,12 +35,12 @@ source changes or epoch changes are not joined. Incomplete messages stay
 incomplete. Station history is bounded. A station retains its latest P1 and
 RUP beacons together, with source, frequency and age.
 
-P1 application checks are labelled unverified even when the packet passes.
-RUP retains raw and reserved fields. A blank locator stays blank. X remains
-uninterpreted. Advertised services describe the beacon, not a verified service
-or an invitation to connect. Offset and SNR are approximate; filtering,
-fading and multipath affect them. A gap between P1 fragments leaves a partial
-message; a later complete beacon can still update the station.
+P1 application checks are labelled unverified even when the packet passes. RUP
+retains raw and reserved fields. A blank locator stays blank. X remains
+uninterpreted. Services are as the beacon advertises them. Offset and SNR are
+approximate; filtering, fading and multipath affect them. A gap between P1
+fragments leaves a partial message; a later complete beacon can still update
+the station.
 
 Recordings and software tests cover reception. Unproto text in P2, P3 and P4
 is not read.

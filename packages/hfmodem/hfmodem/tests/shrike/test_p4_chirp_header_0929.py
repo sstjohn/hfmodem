@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-from pathlib import Path
 from time import perf_counter
 
 import numpy as np
@@ -9,6 +8,7 @@ import pytest
 from scipy.signal import hilbert, resample_poly
 
 from hfmodem.shrike import p4chirp, p4chirprx
+from hfmodem.tests.shrike import corpora
 from hfmodem.tests.shrike.corpora import n9vc_0802
 
 FS = 48000
@@ -75,17 +75,15 @@ def test_header_never_depends_on_the_payload_or_expands_its_bracket():
 
 
 def test_both_recorded_header_markers_choose_a_crc_valid_placement():
-    path = Path(__file__).parent/'fixtures/sigidwiki/p4-chirps/audio.npz'
-    with np.load(path, allow_pickle=False) as fixture:
-        rows, fs = fixture['audio'], int(fixture['fs'])
-    for row, marker in zip(rows, (9, 9, 8, 8)):
+    fs, rows, notes = corpora.chirps()
+    for row, marker in zip(rows, notes['marker']):
         at = round(.1*fs)
         audio = np.r_[np.zeros(at), row, np.zeros(round(.05*fs))]
         header = p4chirprx.acquire_header(audio[:at+round(.260*fs)], fs=fs,
-            nominal_sample=at+round(.025*fs), frequency_offset=-242.4)
+            nominal_sample=at+round(.025*fs), frequency_offset=corpora.CHIRPS_CFO)
         assert header is not None and header.marker == marker
         result = p4chirprx.decode_packet(audio, fs=fs, start_sample=header.start_sample,
-                                       frequency_offset=-242.4)
+                                       frequency_offset=corpora.CHIRPS_CFO)
         assert result is not None and result.marker == marker
 
 

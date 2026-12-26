@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """D1: o0802, 2206, 2153 and 2213, plus bounded scripted continuations."""
-from hfmodem.tests.evidence import optional_path as evidence_path
 from dataclasses import replace
 from functools import lru_cache
 import json
@@ -13,7 +12,7 @@ import numpy as np
 import pytest
 from scipy.signal import hilbert
 
-from hfmodem.tests.evidence import CAPTURES, require_input
+from hfmodem.tests.evidence import CAPTURES, own_code, require_input
 from hfmodem.core import wav
 from hfmodem.shrike import onair, p4chirp, p4chirprx, p4oracle, p4robusttx, p4words
 from hfmodem.shrike.p4receiver import P4Receiver
@@ -56,17 +55,18 @@ def admitted(m):
 
 
 @pytest.mark.parametrize('name', [None, 'Z27'])
-def test_o0802_unanswered_walk_has_one_b_then_steps(name):
+def test_o0802_refusal_walks_and_silence_holds_the_current_short(name):
     m, _ = ladder()
     sent = [m.last]
     for _ in range(4):
         sent.append(silence(m) if name is None else answer(m, name))
-    assert [(p.value, p.header) for p in sent] == [(13, 'A'), (13, 'B'), (49, 'A'), (49, 'B'), (53, 'A')]
-    # Copies of a robust short alternate A and B (K4MSU-80 12-11 11.308,
-    # 12.558: v38/B twice running drew no greeting).
-    for header in 'BAB':
+    # K4MSU-80 12-19 22:43Z keeps the silent rung, 12-11 05:57Z keeps B.
+    values = [13]*5 if name is None else [13, 13, 49, 49, 53]
+    headers = 'ABBBB' if name is None else 'ABABA'
+    assert [(p.value, p.header) for p in sent] == list(zip(values, headers))
+    for _ in range(3):
         p = silence(m)
-        assert (p.value, p.header) == (53, header)
+        assert (p.value, p.header) == (values[-1], 'B')
     for p in sent:
         audio = p4robusttx.robust_short(p.value, p.header)
         r = p4oracle.robust_at(audio, FS, 0, 0)
@@ -100,13 +100,13 @@ def test_a_plain_take_of_the_final_value_announces_the_chirp_a_counter_on():
 
 # The word that took v49 heard again leaves v53 unread (mon 4005.717).
 @pytest.mark.parametrize('name', ['V27', 'Z27'])
-def test_final_value_rejects_other_words_and_alternates_its_header(name):
+def test_o0802_final_value_repeats_on_b_for_held_or_refusing_words(name):
     m, _ = ladder()
     answer(m, 'X27')
     answer(m, 'V27')
-    for header in 'BAB':
+    for _ in range(3):
         p = answer(m, name)
-        assert (p.kind, p.value, p.header) == (Kind.SHORT, 53, header)
+        assert (p.kind, p.value, p.header) == (Kind.SHORT, 53, 'B')
 
 
 def test_row06_chirp_counter_payload_repeat_and_slot_are_independent():
@@ -267,7 +267,7 @@ def replay(monkeypatch, arm, *, witness=False):
     capture = CAPTURES/f'onair-0930-{arm}'
     require_input(capture/'stream.flac')
     require_input(capture/'p4-probe.json')
-    require_input(evidence_path('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py'))
+    require_input(own_code('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py'))
     probe = json.loads((capture/'p4-probe.json').read_text())
     opening = probe['emissions'][0]
     request = next(e for e in probe['emissions'] if e.get('status') == 0x40)
@@ -325,7 +325,7 @@ def replay(monkeypatch, arm, *, witness=False):
     monkeypatch.setattr(sys, 'argv', ['drive.py', str(capture/'stream.flac'),
         str(opening['audio_start'] % SHORT), str(opening['audio_start']), '1',
         str(opening['audio_end']/FS), '65'])
-    runpy.run_path(str(evidence_path('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py')), run_name='__main__')
+    runpy.run_path(str(own_code('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py')), run_name='__main__')
     return sent, turns[0]
 
 
@@ -333,7 +333,11 @@ def test_2153_witness_u27_admits_crc_valid_data_in_driver(monkeypatch):
     key = P4Turn.keyed
     sent, tx = replay(monkeypatch, '2153', witness=True)
     shorts = [p for p in sent if p.kind == Kind.SHORT and p.value in (13, 49, 53)]
-    assert [(p.value, p.header) for p in shorts[:5]] == [(13, 'A'), (13, 'B'), (49, 'A'), (49, 'B'), (53, 'A')]
+    # 2153: no word behind the first five v13s. K4MSU-80 12-20 06:32Z
+    # holds the short through silence, 12-11 05:57Z repeats on B.
+    assert [(p.stream_sample, p.value, p.header) for p in shorts] == [
+        (1200757+i*SHORT, value, header) for i, (value, header) in enumerate(
+            zip([13]*6 + [49]*2 + [53]*4, 'ABBBBBABABBB'))]
     first = next(p for p in sent if p.kind == Kind.CHIRP)
     # BODY readiness permits c0 before the ladder; fixed tape then admits
     # earlier with X27. Neither that key nor the old witness key is universal.
@@ -343,11 +347,7 @@ def test_2153_witness_u27_admits_crc_valid_data_in_driver(monkeypatch):
     events = tx.p4_probe.link_events
     assert not [e for e in events if e['event'] == 'Refused'
                 and e['kind'] == Kind.BODY and e['reason'] == 'waveform not prepared']
-    # The unanswered c0 gives way to v13 a slot after it (o0802
-    # 1716.160-1717.410), so the gateway's T27, flown behind our next key,
-    # now answers the v53 repeat. A plain word takes that short alone (rows
-    # 1/16, KB2PCN-8 12-19 14:50Z): v52 announces the chirp again one counter
-    # on, and the tape's held T27 leaves the A/B walk to key it.
+    # 2153: X27 takes v53/B, Z27 repeats the c2 announcer.
     walk = sent[:sent.index(first)][-3:]
     assert [(p.kind, p.value, p.header) for p in walk] == [
         (Kind.SHORT, 53, 'B'), (Kind.SHORT, 52, 'A'), (Kind.SHORT, 52, 'B')]

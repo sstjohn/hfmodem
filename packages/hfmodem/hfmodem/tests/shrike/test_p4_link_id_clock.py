@@ -56,12 +56,15 @@ def test_long_arm_closes_and_finishes_real_cw_before_id_deadline(tmp_path, monke
     tx.sessrx.p4.note_emission(Emission(Kind.NORMAL, Role.ISS, origin, .758))
     keyed = P4Turn.keyed
     observe = P4Turn.observe
-    refreshed = False
+    refreshed, receiver = False, {}
 
     def peer(m, at=None):
         sent = keyed(m, at)
-        name = ('V27' if sent.status == 0x20 or sent.value == 37 else
-                'V27' if sent.kind == Kind.NORMAL and sent.status & 1 else 'X27')
+        # A changed word takes a packet; the word held over a copy does not.
+        packet = sent.kind, sent.status, sent.value
+        if packet != receiver.get('packet'):
+            receiver['word'] = 'V27' if receiver.get('word') == 'X27' else 'X27'
+        receiver['packet'], name = packet, receiver['word']
         wave = p4robusttx.robust_word(name)
         start = sent.stream_sample+round(.920*FS)
         stream.audio[start:start+len(wave)] = wave
@@ -99,7 +102,7 @@ def test_long_arm_closes_and_finishes_real_cw_before_id_deadline(tmp_path, monke
     if refresh:
         assert clocks[-1]['deadline_sample'] > clocks[0]['deadline_sample']+300*FS
         assert stream.pos > clocks[0]['deadline_sample']
-    close = [e for e in probe.emissions if e.get('status') == 0x20]
+    close = [e for e in probe.emissions if e.get('status', 0) & 0x60 == 0x20]
     assert close and any(e.get('value') == 37 for e in probe.emissions)
     assert probe.reason == 'close acknowledged'
     assert not any(e['event'] == 'Refused' for e in probe.link_events)

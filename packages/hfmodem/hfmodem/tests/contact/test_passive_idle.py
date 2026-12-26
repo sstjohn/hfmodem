@@ -11,6 +11,7 @@ from hfmodem.contact import passive as P
 from hfmodem.contact.passive import IdleReplies
 from hfmodem.contact import slots as S
 from hfmodem.kestrel.vara import vara_frames as VF, vara_mfsk as MK
+from hfmodem.tests.slot_audio import slot_audio
 
 
 @pytest.mark.parametrize('center,expected', [(2250, ['W9SSJ']), (1500, [])])
@@ -22,11 +23,12 @@ def test_recorded_k9aho_idle_is_on_old_cf_after_local_move(center, expected):
     with wave.open(str(audio), 'rb') as w:
         assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (1,2,S.FS)
         x = np.frombuffer(w.readframes(w.getnframes()),dtype='<i2').astype(float)/32768
-    reader, mixer, found = IdleReplies(), S.Mixer(center), []
+    reader, found = IdleReplies(), []
     # The cut ends 0.7 s after the reply; the next search is up to a second on.
     x = np.r_[x, np.zeros(S.FS)]
+    y = slot_audio(x, center)
     for at in range(0,len(x),4800):
-        found += reader.feed(mixer(x[at:at+4800]), ['W9SSJ'])
+        found += reader.feed(y[at:at+4800], ['W9SSJ'])
     assert found == expected
 
 
@@ -38,10 +40,11 @@ def test_recorded_k5cg_two_tone_frame1_is_visible_on_old_cf(center, expected):
     assert hashlib.sha256(f.read_bytes()).hexdigest() == provenance['wave_sha256']
     with wave.open(str(f), 'rb') as w:
         x = np.frombuffer(w.readframes(w.getnframes()),dtype='<i2').astype(float)/32768
-    reader, mixer, found = IdleReplies(), S.Mixer(center), []
+    reader, found = IdleReplies(), []
     x = np.r_[x, np.zeros(S.FS)]
+    y = slot_audio(x, center)
     for at in range(0, len(x), 4800):
-        found += reader.feed(mixer(x[at:at+4800]), ['W9SSJ'])
+        found += reader.feed(y[at:at+4800], ['W9SSJ'])
     assert found == expected
 
 

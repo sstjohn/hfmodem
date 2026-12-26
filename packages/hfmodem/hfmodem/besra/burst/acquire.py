@@ -38,19 +38,28 @@ class Correlator:
         steps = int(np.ceil(REACH_HZ / (_BIN * step_bins)))
         self.shifts = np.arange(-steps, steps + 1) * step_bins
         self.offsets = self.shifts * _BIN
-        spectrum = np.conj(np.fft.fft(template, FFT))
-        self._bank = np.stack([np.roll(spectrum, s) for s in self.shifts]).astype(np.complex64)
+        # Audio comes a few hundred samples at a time, which a shorter transform holds.
+        # It cannot be coarser than the step between offsets.
+        self._banks = {}
+        size = max(FFT // step_bins, 2 << int(np.log2(len(template))))
+        while size <= FFT:
+            spectrum = np.conj(np.fft.fft(template, size))
+            self._banks[size] = np.stack([np.roll(spectrum, s * size // FFT)
+                                          for s in self.shifts]).astype(np.complex64)
+            size *= 2
 
     def run(self, x: np.ndarray, start: int) -> np.ndarray:
         count = len(x) - self.length + 1
         if count <= 0:
             return np.empty((len(self.shifts), 0), dtype=np.complex64)
-        hop = FFT - self.length + 1
+        size = next((n for n in self._banks if n >= len(x)), FFT)
+        bank = self._banks[size]
+        hop = size - self.length + 1
         out = np.empty((len(self.shifts), count), dtype=np.complex64)
         for at in range(0, count, hop):
-            block = np.fft.fft(x[at:at + FFT], FFT).astype(np.complex64)
-            block[FFT // 2:] = 0
-            piece = np.fft.ifft(block * self._bank, axis=1)
+            block = np.fft.fft(x[at:at + size], size).astype(np.complex64)
+            block[size // 2:] = 0
+            piece = np.fft.ifft(block * bank, axis=1)
             take = min(hop, count - at)
             out[:, at:at + take] = piece[:, :take]
         return out
@@ -71,6 +80,7 @@ class Heading:
     fmt: Format
     value: int
     quality: float
+    faint: bool = False         # to be believed only if the word behind it reads
 
 
 def _shapes(long: tuple[int, ...]):
@@ -151,24 +161,26 @@ class HeadingFinder:
             if hi - lo < SYMBOL // 4:
                 continue
             pairs = np.flatnonzero(signs[::2])
-            terms, loose = [], 0.
+            terms, sides = [], []
             for j in pairs:
                 a, b = 2 * j * SYMBOL, (2 * j + 1) * SYMBOL
                 first, second = slice(lo + a, hi + a, stride), slice(lo + b, hi + b, stride)
                 scale = np.maximum(mean[:, first], floor) + np.maximum(mean[:, second], floor)
-                joint = (signs[2 * j] * self._c[:, first]
-                         + signs[2 * j + 1] * self._c[:, second] * phase)
+                joint = (self._c[:, first]
+                         + self._c[:, second] * (int(signs[2 * j] * signs[2 * j + 1]) * phase))
                 terms.append((joint.real ** 2 + joint.imag ** 2) / scale)
-                loose = loose + (power[:, first] + power[:, second]) / scale
+                sides.append((first, second, scale))
             total = sum(terms)
             count = len(pairs)
             limit = erlang_threshold(count, 3e-6 if name == ('H', 1) else 3e-8)
             best = total.max(axis=0)
             for at in np.flatnonzero(best > limit):
                 row = int(total[:, at].argmax())
-                if count > 1 and (
-                        np.median([t[row, at] for t in terms]) < .45 * best[at] / count
-                        or best[at] - count < 1.5 * (loose[row, at] - count)):
+                if count > 1 and np.median([t[row, at] for t in terms]) < .45 * best[at] / count:
+                    continue
+                loose = sum((power[row, first][at] + power[row, second][at]) / scale[row, at]
+                            for first, second, scale in sides)
+                if count > 1 and best[at] - count < 1.5 * (loose - count):
                     continue
                 start = lo + int(at) * stride
                 if count > 1 and not self._stands_out(power, start, row, signs):
@@ -297,27 +309,29 @@ class HeadingFinder:
         y = self._cells(audio, base, start, hz, 24)
         signs = np.array([-1 if LONG_MASK[fid] >> r & 1 else 1 for r in range(24)])[:, None]
         known = y * signs * training(self.session, y.shape[1]).conj()
-        if not _smooth(known):
+        faint = not _smooth(known)
+        # A fade within the heading spoils its sum long before it spoils a control word.
+        if faint and not (format_at(fid, self.width).control and _smooth(known, .035, .6)):
             return None
         turn = np.angle(np.sum(known[:-1].conj() * known[1:]))
         return Heading(start, hz + turn / (2 * np.pi * SYMBOL / SAMPLE_RATE),
-                       format_at(fid, self.width), 0, score)
+                       format_at(fid, self.width), 0, score, faint)
 
 
-def _smooth(known: np.ndarray) -> bool:
+def _smooth(known: np.ndarray, whole_share: float = .125, near_share: float = .7) -> bool:
     turn = np.angle(np.sum(known[:-1].conj() * known[1:]))
     steady = known * np.exp(-1j * turn * np.arange(len(known)))[:, None]
     whole = np.abs(steady.mean(axis=0)) ** 2
     scatter = steady.var(axis=0).mean()
     noise = scatter / len(steady)
     signal = whole.mean() - noise
-    if signal < scatter / 8:
+    if signal < whole_share * scatter:
         return False
     delay = np.abs(np.fft.ifft(steady.mean(axis=0), 256)) ** 2
     span = 40
     ring = np.r_[delay[-span:], delay[:span]]
     near = np.convolve(ring, np.ones(span), mode='valid').max() * 256 / known.shape[1]
-    return near - noise * span / 256 > .7 * signal
+    return near - noise * span / 256 > near_share * signal
 
 
 def hadamard(values: np.ndarray) -> np.ndarray:

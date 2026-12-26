@@ -65,17 +65,38 @@ OCCUPIED_HZ = {
     ("vara", "500"): (1080.0, 1870.0),
     ("vara", "2300"): (610.0, 2405.0),
     ("vara", "2750"): (315.0, 2530.0),
+    # Mercury: every waveform a contact of each width may key, whole bursts of random
+    # payloads by Welch PSD at 30 Hz resolution, 26 dB below the mean density in the band.
+    ("mercury", "500"): (1065.0, 1940.0),
+    ("mercury", "2300"): (265.0, 2670.0),
+    ("mercury", "2750"): (70.0, 2865.0),
+    # The original program, the same way: its filters are wider, and at 500 it
+    # also sends its 1.9 kHz control frame.
+    ("mercury-program", "500"): (535.0, 2485.0),
+    ("mercury-program", "2300"): (55.0, 2830.0),
+    ("mercury-program", "2750"): (50.0, 2940.0),
     ("ardop", "200"): (1375.0, 1625.0),      # 4FSK 1425-1575 at 50 Bd
     ("ardop", "500"): (1250.0, 1750.0),
     ("ardop", "1000"): (1000.0, 2000.0),
     ("ardop", "2000"): (500.0, 2500.0),
     ("ardop", "2400"): (300.0, 2700.0),
+    # Every Data2G mode each bandwidth admits: Welch PSD at 30 Hz, -26 dB.
+    ("data2g", "500"): (1190.0, 1855.0),
+    ("data2g", "1200"): (840.0, 2210.0),
+    ("data2g", "2300"): (240.0, 2805.0),
+    # Aether HF, every frame kind of each width with random payloads, measured as Mercury's
+    # are: 1130..1870 Hz and 225..2770 Hz.
+    ("aether", "500"): (1125.0, 1875.0),
+    ("aether", "2300"): (220.0, 2775.0),
     # Sabir's 56-carrier gears centered at 1500 Hz, including shaped skirts.
     # A 32-payload sweep per gear measures 147.9..2852.1 Hz at -26 dB;
     # rounded outward with margin. Carrier endpoints alone are insufficient.
     ("sabir", ""): (140.0, 2860.0),
     # Converted Robust Packet bursts, both levels and limiter settings, 48 cases.
     ("rpr", ""): (1247.0, 1755.0),
+    # JS8's lowest tone runs from 500 to 2500 Hz, and a signal from 3 tone spacings below it
+    # to 10 above. The lane states each emission's own extent; this is the reach of them all.
+    ("js8", ""): (400.0, 2815.0),
     ("rpr", "500"): (1247.0, 1755.0),
     # Serial and parallel bateleur waveforms, including 39-tone's pilot.
     # Welch PSD at 30 Hz resolution bandwidth, -26 dB below its peak;
@@ -88,6 +109,13 @@ OCCUPIED_HZ = {
     ("selcall", ""): (1530.0, 2040.0),
     # Maritime DSC, the same way: every format measures 1443.6..1954.9 Hz.
     ("dsc", ""): (1440.0, 1960.0),
+    # HFDL, the same way: every rate measures 284.2..2595.7 Hz.
+    ("hfdl", ""): (280.0, 2600.0),
+    # Aviation SELCAL: its lowest and highest tones, the same way.
+    ("air-selcal", ""): (275.0, 1595.0),
+    # SITOR-A, 1615/1785 Hz FSK at 100 Bd: its shortest burst, a single 70 ms
+    # signal, measures 1397.5..2001.0 Hz at -26 dB over all 35 signals.
+    ("sitor", ""): (1395.0, 2005.0),
     ("bateleur", "3200"): (350.0, 3140.0),
 }
 

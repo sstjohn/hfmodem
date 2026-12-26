@@ -669,7 +669,7 @@ def test_the_changeover_blackout_is_reported_from_our_last_transmitted_sample(
     assert f"+{guard + 0.04:.2f} s after our last transmitted sample" in line, line
     assert f"the cursor stands at +{guard:.2f}" in line, line
     assert f"+{kc.PEER_ANSWERS_FROM_S:.2f} s" in line, line
-    assert "not a detected peer reply" in line
+    assert "observation window" in line
 
 
 # Two-millisecond levels off `logs/onair/20260911T042115Z-W9SSJ-KC9GHZ.wav` at
@@ -1020,3 +1020,16 @@ def test_the_handshake_reads_a_bracketed_session_frame_as_itself(kind):
             VF.handshake_tones(_CALLED, kind)))):
         hs.on_rx_audio(p)
     assert not any("not an MFSK handshake burst" in m for m in seen), seen
+
+
+def test_a_long_reception_keeps_only_its_own_audio():
+    from hfmodem.kestrel.monitor import SEG_FRAME, Segmenter
+    segmenter = Segmenter()
+    rng = np.random.default_rng(1)
+    segmenter.push(rng.normal(0, 1e-4, 48000))
+    for _ in range(80):
+        segmenter.push(rng.normal(0, .1, 4800))
+    assert segmenter.inb
+    owners = {id(a): a for a in (f if f.base is None else f.base for f in segmenter.acc)}
+    assert sum(a.nbytes for a in owners.values()) == len(segmenter.acc) * SEG_FRAME * 8
+    assert len(segmenter.buf) < SEG_FRAME

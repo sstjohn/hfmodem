@@ -176,6 +176,7 @@ def test_initial_final_ack_cursor_excludes_refused_and_nonfinal_responses(bw):
     station.io = NS(received_over_acknowledged=lambda: events.append('fence'), log=lambda text: None)
     station._owe_nothing = lambda: None
     station.bw = bw
+    station._rx_read = (4, None)
     station._chat_profile, station._link_high_speed = True, False
     station._ask_owed = True
     station._txq = [b'queued']

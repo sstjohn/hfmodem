@@ -20,6 +20,7 @@ export function radioMode(e, protocol, bw=null) {
   if(localTx(e)&&e.modulation)return `${p}${e.level!=null?` · ${p==='VARA'?'L':'SL'}${e.level}`:''} · ${e.modulation}${e.carrier_count?` · ${e.carrier_count} carriers`:''}${e.symbol_rate?` · ${e.symbol_rate} Bd/carrier`:''} · transmitter record`;
   if(p==='ARDOP')return `ARDOP${e.status==='header candidate'?' · candidate':''} · ${e.modulation||e.stage||s}${e.carrier_count?` · ${e.carrier_count} carriers`:''}${e.symbol_rate?` · ${e.symbol_rate} Bd/carrier`:''}`;
   if(p==='PACTOR-4' && e.stage)return `PACTOR-4 · ${e.stage}`;
+  if((e.status||'').startsWith('control pattern matched'))return `${p} · control`;
   if (!good(e)) return localTx(e)?'Local TX · waveform not decoded':'Unconfirmed signal';
   if (/P3 SL|PACTOR-3/.test(s+' '+p) && e.level != null)
     return `PACTOR-3 · SL${e.level} · ${e.stage?.includes('BPSK')?'DBPSK':'DQPSK'}${e.carrier_hz?.length?` · ${e.carrier_hz.length} carriers`:''} · 100 Bd/carrier`;
@@ -53,7 +54,7 @@ export function linkState(events,time,protocol,selected=null,bw=null) {
   // Decoded frames are known at their end. Selection explicitly inspects a whole frame.
   const host=events.filter(e=>localTx(e)&&txStart(e)<=time).map(e=>({...e,t0:txStart(e),t1:txStart(e),kind:e.transmit_label||e.kind,status:'logged PTT interval',frame_type:'observation',direction:'tx'}));
   const available=events.filter(e=>(e.available_at_s ?? e.t1 ?? Infinity)<=time || e===selected).concat(host).sort((a,b)=>a.t1-b.t1);
-  let phase='No link evidence yet',rank=0,evidence=null;
+  let phase='Waiting for a call or data',rank=0,evidence=null;
   const last={tx:null,rx:null};
   for (const e of available) {
     if (good(e) && e.direction in last) last[e.direction]=e;
@@ -63,7 +64,7 @@ export function linkState(events,time,protocol,selected=null,bw=null) {
   const transmitting=events.find(e=>localTx(e)&&txStart(e)<=time&&time<(txEnd(e)??Infinity));
   const active=selected || transmitting || events.filter(e=>e.t0<=time && time<(e.t1 ?? Infinity)).sort((a,b)=>Number(!!b.symbols)-Number(!!a.symbols))[0];
   const direction=active&&(localTx(active)?'tx':active.direction);
-  const activity=active?(direction==='tx'?'Caller transmitting':direction==='rx'?'Called station received':'Signal · direction uncertain'):'Between observed transmissions';
+  const activity=active?(direction==='tx'?'Caller transmitting':direction==='rx'?'Called station received':'Signal · direction uncertain'):'Between listed packets';
   return {phase,activity,active,last,evidence,mode:active?radioMode(active,protocol,bw):'No current packet',age:evidence?Math.max(0,time-evidence.t1):null};
 }
 
@@ -86,12 +87,11 @@ export function exchangeNote(events,time) {
     const start=entries[0].t0;
     const replies=past.filter(e=>e.t0>=start&&e.direction==='rx'&&good(e));
     const data=replies.filter(e=>e.frame_type==='data');
-    return `${entries.length} entry transmission${entries.length===1?'':'s'} observed. ${data.length?`${data.length} peer data frame${data.length===1?'':'s'} decoded.`:replies.length?`${replies.length} peer control repl${replies.length===1?'y':'ies'} decoded; no peer data decoded yet.`:'No peer reply decoded since entry began.'}`;
+    return `${entries.length} entry packet${entries.length===1?'':'s'}. ${data.length?`${data.length} peer data frame${data.length===1?'':'s'} decoded.`:replies.length?`${replies.length} peer control repl${replies.length===1?'y':'ies'} decoded; no data decoded yet.`:'No reply decoded yet.'}`;
   }
   const last=past.filter(good).at(-1);
-  if(last?.status?.startsWith('CRC pass after'))return 'This frame needed combined evidence from retransmissions.';
-  if(last?.direction==='tx')return 'Local transmit audio is available. A clean local constellation does not show what reached the peer.';
-  return 'Compare the same packet across recordings to separate transmitted audio from receiver conditions.';
+  if(last?.status?.startsWith('CRC pass after'))return 'Read by combining repeats of this frame.';
+  return '';
 }
 
 // Evidence categories describe the check that ran, never application delivery.
@@ -112,6 +112,8 @@ export function directionLabel(e,manifest={}) {
   if(e.direction==='rx')return `RX · ${peer||manifest.call||'other station'}${/assumed/.test(e.attribution||'')?' (assumed)':''}`;
   return 'Unattributed signal';
 }
+// Control signals carry no CRC, so their names are the whole result.
+export function resultLabel(e){return (e.status||'').startsWith('control pattern matched')?'':e.kind==='unknown'&&e.status==='classified burst'?'not decoded':e.status||'';}
 export function playbackSummary(events,time) {
   const completed=events.filter(e=>evidenceAvailable(e,time));
   const inbound=completed.filter(e=>e.direction==='rx'&&!localTx(e));
@@ -166,14 +168,14 @@ export function exchangeRows(events,time,whole=false) {
     const repeat=key?prior.get(key):null;if(key)prior.set(key,e);
     return {event:e,direction,identified,ready,repeat,
       active:e.t0<=time&&time<(e.t1??Infinity),future:e.t0>time,
-      label:identified?e.kind:direction==='tx'?(e.transmit_label||'Local transmission'):'Signal · identification pending',
-      result:identified?e.status:direction==='tx'?'Local TX recorded':'Decode pending'};
+      label:identified?e.kind:direction==='tx'?(e.transmit_label||'Local transmission'):'Signal · decode pending',
+      result:identified?resultLabel(e):direction==='tx'?'Local TX recorded':''};
   });
 }
 export function packetAnatomy(event,time) {
   if(!event)return {parts:[],current:null,progress:null};
   const duration=event.t1==null?null:Math.max(0,event.t1-event.t0);
-  const raw=event.anatomy?.length?event.anatomy:[{start_s:0,end_s:duration,label:event.evidence_type==='ptt'?'Recorded keying interval':'Packet interval',basis:'Section boundaries were not retained in this replay.'}];
+  const raw=event.anatomy?.length?event.anatomy:[{start_s:0,end_s:duration,label:event.evidence_type==='ptt'?'Recorded keying interval':'Packet interval',basis:'Whole packet.'}];
   const parts=raw.map(p=>({...p,start_s:Math.max(0,p.start_s),end_s:p.end_s==null?duration:Math.min(duration??Infinity,p.end_s)})).filter(p=>p.end_s==null||p.end_s>p.start_s);
   const position=Math.round((time-event.t0)*1e9)/1e9;
   return {parts,current:parts.find(p=>p.start_s<=position&&(p.end_s==null||position<p.end_s))||null,progress:packetProgress(event,time)};

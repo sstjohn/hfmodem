@@ -33,7 +33,7 @@ import numpy as np
 from scipy.fft import next_fast_len
 from scipy.signal import hilbert
 
-from . import tablegen
+from . import differential, tablegen
 from .. import banks
 from .observation import CaptureContext, LocatedFrame
 from .symbols import SymbolFrame
@@ -401,17 +401,71 @@ def _points(cells: np.ndarray, r: OfdmRecord, start: int, f: int) -> tuple[np.nd
     return out, confirm
 
 
+@banks.cached
+def _step_rows(r: OfdmRecord) -> np.ndarray:
+    # The repeat cells fall in different rows on each carrier.
+    kind, _ = r.layout
+    return np.nonzero(kind.T == DATA)[1]
+
+
+def _psk_noise(z: np.ndarray, nearest: np.ndarray, r: OfdmRecord) -> np.ndarray:
+    """Differential noise power per data step, in channel fill order."""
+    rows = _step_rows(r)
+    radius = np.abs(z)
+    counts = np.bincount(rows)
+    level = np.bincount(rows, radius) / np.maximum(1, counts)
+    # An impulse or a gain step can dominate the frame power used for
+    # equalization. Normalize loud outliers locally and the rest together
+    # so ordinary fades and noise-only intervals retain their depth.
+    active = level[counts > 0]
+    centre = max(np.median(active), 1e-6)
+    limit = centre + max(0.5 * centre, 6 * np.median(np.abs(active - centre)))
+    scale = 1.
+    scattered = False
+    if level.max() > limit:
+        reference = np.where(level > limit, level, centre)
+        scale = reference[rows]
+        z = z / scale
+        radius = radius / scale
+        level = level / reference
+        # A gain change preserves agreement across carriers. Broadband
+        # static leaves large differences even after normalization.
+        spread = np.bincount(rows, (radius - level[rows]) ** 2) / np.maximum(1, counts)
+        scattered = spread > max(0.1, 8 * np.median(spread[counts > 0]))
+
+    # For consecutive steps AB and BC, the difference in radii is
+    # |B| (|A| - |C|). With unit mean cell power its variance estimates
+    # one cell's noise even when the nearest PSK phase folds large errors.
+    radial = 2 * np.mean(np.diff(radius.reshape(r.carriers, -1), axis=1) ** 2, axis=1)
+    angular = differential.noise_power(z.reshape(r.carriers, -1), nearest.reshape(r.carriers, -1))
+    noise = np.maximum(radial, angular)
+
+    # A slow fade can leave readable steps even 10 dB below unit power.
+    # Only erase rows near the noise floor across the band.
+    typical = np.median(noise)
+    cutoff = min(0.1, 2 * typical)
+    weak = ((level < cutoff) | scattered)[rows]
+    # Keep the surviving nearest-neighbour metrics below saturation in
+    # proportion to the erased fraction. Adjacent points are 2 sin(pi/M) apart.
+    gap_floor = weak.mean() * 2 * np.sin(np.pi / len(r.lut)) ** 2
+    floor = max(gap_floor, 0.75 * typical, 1e-6)
+    per_step = np.repeat(np.maximum(noise, floor), len(z) // r.carriers)
+    return np.where(weak, np.inf, per_step * scale)
+
+
 def _llr(z: np.ndarray, r: OfdmRecord) -> tuple[np.ndarray, np.ndarray, float]:
     """Max-log per-bit LLRs (positive for zero), MSB first; the hard labels; and
     the points' SNR in dB."""
-    dist = np.abs(z[:, None] - r.lut[None]) ** 2
-    near = dist.min(1)
-    sig2 = max(float(near.mean()), 1e-6)
+    dist = np.abs(z[None] - r.lut[:, None]) ** 2
+    hard = dist.argmin(0)
+    sig2 = max(float(dist.min(0).mean()), 1e-6)
+    noise = sig2 if r.qam else _psk_noise(z, r.lut[hard], r)[:, None]
     labels = np.arange(2 ** r.bpc)
-    llr = np.stack([(np.where((labels >> (r.bpc - 1 - i)) & 1, dist, np.inf).min(1)
-                     - np.where((labels >> (r.bpc - 1 - i)) & 1, np.inf, dist).min(1))
-                    for i in range(r.bpc)], 1) / sig2
-    hard = dist.argmin(1)
+    llr = np.empty((len(z), r.bpc))
+    for i in range(r.bpc):
+        one = (labels & (1 << (r.bpc - 1 - i))) != 0
+        llr[:, i] = dist[one].min(0) - dist[~one].min(0)
+    llr /= noise
     snr = 10 * np.log10(np.mean(np.abs(r.lut[hard]) ** 2) / sig2)
     # a differential step carries the noise of two cells
     return llr.ravel(), hard, snr + (0.0 if r.qam else 3.01)
@@ -429,7 +483,7 @@ class Quality:
 @dataclass(frozen=True)
 class OfdmResult:
     level: int | None
-    frames: tuple[bytes, ...]  # CRC-clean frames in burst order: payload | control | CRC
+    frames: tuple[bytes, ...]  # accepted frames in burst order: payload | control | CRC
     quality: Quality
     end: int | None = None
     observations: tuple[LocatedFrame, ...] = ()
@@ -472,19 +526,30 @@ def _read(pts: list, r: OfdmRecord, cfo: float, verdicts=None, *,
     for ordinal, (z, _) in enumerate(pts):
         llr, hard, snr = _llr(z, r)
         frame = decode_frame(llr, r)
-        snrs.append(snr)
         bits += r.coded
         valid = check(frame)
+        if valid:
+            got = ((hard[:, None] >> np.arange(r.bpc - 1, -1, -1)) & 1).ravel()
+            sent = onair(frame, r)
+            wrong = int(np.count_nonzero(got != sent))
+            # A CRC coincidence on a control burst can disagree with over a
+            # third of the bits. Allow half the redundant bits (random hard
+            # decisions in an erasure) plus eight percentage points.
+            valid = wrong <= (r.coded - r.n_info) // 2 + 8 * r.coded // 100
+            if valid:
+                frames.append(frame)
+                errors += wrong
+                if not r.qam:
+                    labels = sent.reshape(-1, r.bpc) @ (1 << np.arange(r.bpc)[::-1])
+                    evm = differential.phase_error(z, r.lut[labels], carriers=r.carriers)
+                    snr = 3.01 - 10 * np.log10(max(evm, 1e-6))
         base = origin + (start + frame_rows(r, ordinal).start) * SYM
         observations.append(LocatedFrame(ordinal,
             context.origin(base, base + r.nsym(1) * SYM, r.level, r.bw),
             frame[:-2] if valid else None))
+        snrs.append(snr)
         if verdicts is not None:
             verdicts.append((valid, snr))
-        if valid:
-            frames.append(frame)
-            got = ((hard[:, None] >> np.arange(r.bpc - 1, -1, -1)) & 1).ravel()
-            errors += int((got != onair(frame, r)).sum())
     return OfdmResult(r.level, tuple(frames),
                       Quality(float(np.mean(snrs)), errors if frames else None, bits, cfo),
                       observations=tuple(observations))
@@ -498,7 +563,7 @@ def decode_burst(audio: np.ndarray, bw: int, level: int | None = None, *,
     The class (PSK or QAM, one or two frames) and the burst's first symbol are
     found payload-blind; each row of the class is then confirmed on its own gap
     cells before it costs a turbo pass, ``level`` first when it names one, and
-    the first row whose frames come out CRC-clean is the read."""
+    the first row with a plausible CRC-clean frame is the read."""
     cells, cfo, origin = _cell_grid(audio)
     lock = locate(cells, bw)
     if lock is None:

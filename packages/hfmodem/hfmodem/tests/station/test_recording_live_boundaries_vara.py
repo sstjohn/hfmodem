@@ -170,12 +170,13 @@ def test_application_refusal_or_shutdown_cannot_erase_source_contact(
     else:
         app = Session.__new__(Session)
         app.link = NS(fenced=False)
-        app.contact, app.intent = None, None
+        app.contact, app.intent, app.peer = None, None, PEER
         app.verbose, app.auto = False, False
         app._closing = application == 'vchat-shutdown'
+        app._closing_dial, app.outgoing = None, False
         app._quitting = app._force_close = False
         app.client = NS(send_command=lambda command: seen.append((command, len(owner.starts))))
-        app._farewell = lambda: iter(())
+        app._farewell, app.say = lambda: iter(()), lambda text: None
         app._run = lambda steps: seen.append(('farewell', len(owner.starts)))
         if application == 'vchat-rejection':
             io.connected = lambda *args: app._begin()

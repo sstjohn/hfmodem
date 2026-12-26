@@ -19,6 +19,12 @@ class ContactOwner:
         with self._lock:
             return self._token
 
+    @property
+    def other(self):
+        """The other protocol that has the station, if one has."""
+        held = self.arbiter.last_contact_protocol if self.arbiter is not None else None
+        return held if held != self.protocol else None
+
     def admit(self, *, receive_epoch=None, authority=None, fence=None):
         if self.arbiter is None:
             return False
@@ -31,11 +37,11 @@ class ContactOwner:
             self._token = token
             return True
 
-    def release_if(self, idle):
+    def release_if(self, idle, **closing):
         with self._lock:
             if self._token is not None and idle():
-                self.arbiter.release_contact(self.protocol, self._token)
+                self.arbiter.release_contact(self.protocol, self._token, **closing)
                 self._token = None
 
-    def close(self):
-        self.release_if(lambda: True)
+    def close(self, **closing):
+        self.release_if(lambda: True, **closing)

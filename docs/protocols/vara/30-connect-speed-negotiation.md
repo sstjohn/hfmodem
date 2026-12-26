@@ -39,13 +39,10 @@ corrupted-tone and noisy requests: all 12 cases are in
 `accept-500-2` are case names: `offered_level` and the measured tones, not the
 name, determine which speed was tested.
 
-These are setup-interoperability tests; they do not establish
-live KD7UHR mail delivery or later DATA speed negotiation.
+These are setup-interoperability tests.
 
-September 9 recordings established that a damaged request changes the
-response position. They did **not** establish rejection semantics: our own caller
-ignored those positions, and no caller had been seen to answer them. That circular
-inference caused Kestrel to discard valid lower-speed offers.
+September 9 recordings established that a damaged request changes the response
+position. Those positions are valid lower-speed offers, not rejections.
 
 ## Setup formats
 

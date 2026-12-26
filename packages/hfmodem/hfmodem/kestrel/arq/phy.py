@@ -666,7 +666,8 @@ def _tone_burst(x: np.ndarray, bw, host: int, *, frames: int = 1) -> bool:
     loudest span stands eight deviations over the power around it, each quarter
     of it three and a decibel  [see _TONE_SPAN_FLOOR], which a short MFSK
     control burst does not and noise, searched over every span, reaches 6.5
-    and 2.6; and the sixteen symbols behind it, 0.17 s, are back at that
+    and 2.6; most of its sixteenths clear the decibel too, which two queries
+    astride the quarters' edges do not; and the sixteen symbols behind it, 0.17 s, are back at that
     power, or the burst is still arriving."""
     row = _tone.ROWS[int(bw), host]
     n, span = len(x) // _tone.H, -(-_row_samples(row, frames) // _tone.H)
@@ -684,13 +685,15 @@ def _tone_burst(x: np.ndarray, bw, host: int, *, frames: int = 1) -> bool:
     around = np.concatenate([p[:at], p[at + span:]])
     floor = around.mean()
     dev = 1 / np.sqrt(band.sum())             # one symbol's power, relative
-    quarters = np.array([q.mean() for q in np.array_split(p[at:at + span], 4)])
+    quarters, sixteenths = (np.array([q.mean() for q in np.array_split(p[at:at + span], k)])
+                            for k in (4, 16))
     # Ratios to the floor, as products: over digital silence the
     # floor is 0 and a burst stands clear of it by any margin. The floor is
     # measured too, and behind a short lead only on a few symbols.
     return (quarters.mean() > floor * (1 + 8 * dev * np.sqrt(1 / span + 1 / len(around)))
             and quarters.min() > floor * (1 + max(3 * dev * np.sqrt(4 / span + 1 / len(around)),
                                                   _TONE_SPAN_FLOOR))
+            and np.median(sixteenths) > floor * (1 + _TONE_SPAN_FLOOR)
             and after.mean() <= floor * (1 + 3 * dev / np.sqrt(tail)))
 
 
@@ -1024,8 +1027,7 @@ def render_level(bodies, bw, host: int, lead: _tx2300.VB6Rnd) -> np.ndarray:
     owns the row, its lead off the session's stream. Each body is whole as
     :func:`vara_body` lays it out — payload, the short end keyed to the
     session's caller, then the per-frame field, which is the frame's control
-    byte — and takes its CRC here. Two bodies make the double over a QAM row
-    carries."""
+    byte — and takes its CRC here. Two bodies make one over of two frames."""
     if refusal := uncovered(bw, host, "TX"):
         raise ValueError(refusal)
     family = _family(bw, host)
@@ -1036,8 +1038,7 @@ def render_level(bodies, bw, host: int, lead: _tx2300.VB6Rnd) -> np.ndarray:
         raise ValueError(f"a BW{bw} level {host} body is {FRAME_BYTES[str(bw)][host] - 2} bytes")
     frames = [bytes(b) + crc16_genibus(bytes(b)).to_bytes(2, "big") for b in bodies]
     if family[1] is _tone_tx:
-        (frame,) = frames
-        return _tone_tx.synth_frame(frame, int(bw), host, lead)
+        return _tone_tx.synth_frames(frames, int(bw), host, lead)
     return _ofdm_tx.render(frames, int(bw), host, lead)
 
 

@@ -30,7 +30,7 @@ def advisory_line(*, load_sampler=None, cpu_sampler=None):
     except Exception:
         pass
     return (f"LOAD ADVISORY: load average (1/5/15 min)={load}; "
-            f"logical CPUs={cpus}; advisory only, no timing guarantee.")
+            f"logical CPUs={cpus}.")
 
 
 def emit_load_advisory(*, load_sampler=None, cpu_sampler=None, stream=None):

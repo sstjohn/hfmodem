@@ -15,15 +15,16 @@ The existing `ale monitor` and `selcall monitor` commands remain passive.
 
 ## Automatic HFLINK station
 
-Use your station file with the correct rig, `[rig] cat = "rigctld"` and its
-endpoint, a separate RTS PTT port, callsign, audio devices and drive.
+Use your station file with the correct rig, its CAT and PTT settings,
+callsign, audio devices and drive. Any `[rig] cat` driver that can tune works.
 `HFMODEM_STATION` selects that file; `--config FILE` overrides its path. Select
 the FTDX10 with `HFMODEM_RIG=ftdx10` or `--rig ftdx10`. The console uses the
 existing shared transmitter, callsign identification, emission checks and
-shutdown path. It claims the same locks as console flights and monitors. It does
-not start rigctld for you.
+shutdown path. It claims the same locks as console flights and monitors. With
+`cat = "rigctld"`, start rigctld first.
 
-Set USB or PKTUSB on the radio before starting. The console checks the sideband,
+Set USB or PKTUSB on the radio before starting. The console checks the sideband
+where the radio reports it, and warns where it does not. It
 preserves the filter, and accepts a 4 kHz receive passband. This does not widen
 the ALE or selcall transmitted waveform. Frequencies below are **USB dial
 frequencies in kHz**, including below 10 MHz.
@@ -43,15 +44,16 @@ sounds on its own; the source file is unchanged. Only the ALE lane is enabled
 for this session, regardless of the file's other enabled protocols.
 
 The channels and pilots are explicit so an old saved list cannot unexpectedly
-choose where you sound. Verify them against the
-[HFLINK channel plan](https://hflink.com/channels/) before operating. The
-published HFN data channels include 7102, 10145.5 and 14109 kHz. The plan is
-not a report of present activity. HFL calling/voice channels and HFN
-mobile/portable stations use `--no-sound` instead of `--pilot`.
+choose where you sound. Verify them against the [HFLINK channel
+plan](https://hflink.com/channels/) before operating. The published HFN data
+channels include 7102, 10145.5 and 14109 kHz. HFL calling/voice channels and
+HFN mobile/portable stations use `--no-sound` instead of `--pilot`.
 
 Pilots must be members of the scan list. The HFLINK preset uses 15-second
-scanning call preambles, TWAS sounds, hourly sounding and a six-minute link
-idle timeout. The first scheduled sounds are staggered through the first hour,
+scanning call preambles, hourly sounding and a six-minute link idle timeout. A
+sound normally ends TIS, which invites a call that the station then stays to
+hear; `sound_invites = false` under `[protocols.ale]` ends it TWAS, which asks
+others not to call, and the station scans on. The first scheduled sounds are staggered through the first hour,
 then each pilot is due hourly. A busy channel defers a scheduled sound. Link
 activity holds the channel; scanning resumes after hangup or idle expiry.
 See [HFLINK sounding](https://hflink.com/sounding/).
@@ -117,13 +119,13 @@ For a peer supporting ALE data messages, `dtm ADDRESS text` and
 split text into protocol blocks and acknowledge/retry them. Incoming text
 prints as `DTM` or `DBM`; `DTM SENT`/`DBM SENT` report completed ARQ. Both ends
 need matching support, so start with AMD. They are tested between hfmodem
-stations; see [ALE](implementation/bateleur/ALE.md).
+stations, and the DTM block and its check agree with a recording of another
+station; see [ALE](implementation/bateleur/ALE.md).
 
 `OK` means the modem accepted the command. `TX complete` means the burst
-finished. Neither proves the peer received an AMD or page: request a text
-reply. A completed ALE link proves the handshake, while DTM/DBM ARQ has its
-own completion/failure events. All commands and terminal messages use printable
-ASCII on one line.
+finished. Ask for a text reply to know that an AMD or page arrived. A completed
+ALE link proves the handshake, while DTM/DBM ARQ has its own completion/failure
+events. All commands and terminal messages use printable ASCII on one line.
 
 ## Selcall and paging
 
@@ -153,11 +155,10 @@ quit
 
 `call 5678` also works in a selcall-only session. Pages permit **1–32 printable
 ASCII characters**, uppercased on transmission. Received pages show sender,
-recipient and text. Calls to one of your IDs are marked `MINE`; calls to
-other IDs still appear. `ack ADDRESS` sends the implemented acknowledgment
-call. Add `--acknowledge` to opt into automatic acknowledgments of individual
-calls requesting them. This is the implemented acknowledgment-call format,
-not a claim of compatibility with every radio's proprietary revertive tone.
+recipient and text. Calls to one of your IDs are marked `MINE`; calls to other
+IDs still appear. `ack ADDRESS` sends the implemented acknowledgment call. Add
+`--acknowledge` to opt into automatic acknowledgments of individual calls
+requesting them. Some radios answer with a proprietary revertive tone instead.
 See [selcall formats and evidence](protocols/bateleur/SELCALL.md).
 
 You can enable both lanes on **one held ALE channel** with, for example,

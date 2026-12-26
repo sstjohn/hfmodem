@@ -427,7 +427,7 @@ def test_invalid_ptt_line_is_refused():
         config.parse(raw, environ={})
 
 
-@pytest.mark.parametrize("line", [None, "rts"])
+@pytest.mark.parametrize("line", [None, "rts", "dtr"])
 def test_station_constructs_configured_ptt_line(monkeypatch, line):
     from hfmodem.station import process
     raw = station()
@@ -438,11 +438,11 @@ def test_station_constructs_configured_ptt_line(monkeypatch, line):
     seen = []
     class Constructed(Exception):
         pass
-    def construct(port):
-        seen.append((port, "rts"))
+    def construct(port, line):
+        seen.append((port, line))
         raise Constructed
     monkeypatch.setattr(process, "cat_driver", lambda cfg: type("Driver", (), {"close": lambda self: None})())
-    monkeypatch.setattr(process, "RtsPtt", construct)
+    monkeypatch.setattr("hfmodem.core.ptt.RtsPtt", construct)
     runtime = process.Station(cfg)
     with pytest.raises(Constructed):
         runtime.open_rig()
@@ -536,10 +536,9 @@ def test_generic_explicit_line_selects_line_backend():
     assert cfg.resolved_profile["ptt_backend"] == "rts"
 
 
-@pytest.mark.parametrize("backend,refuses", [("cat", False), ("rts", True)])
-def test_station_generic_ptt_method_boundary(monkeypatch, backend, refuses):
+@pytest.mark.parametrize("backend", ["cat", "rts", "vox"])
+def test_generic_station_opens_with_every_keying_way(monkeypatch, backend):
     from hfmodem.station import process
-    from hfmodem.core.rig import RigError
     raw = station()
     raw["station"].update(transmit=True, mycall="W1TEST")
     raw["rig"] = {"model": "generic", "ptt": {"backend": backend},
@@ -550,7 +549,7 @@ def test_station_generic_ptt_method_boundary(monkeypatch, backend, refuses):
     def driver(cfg):
         raise Boundary
     monkeypatch.setattr(process, "cat_driver", driver)
-    with pytest.raises(RigError if refuses else Boundary):
+    with pytest.raises(Boundary):
         process.Station(cfg).open_rig()
 
 
@@ -562,9 +561,28 @@ def test_generic_line_port_reaches_launcher_profile():
     assert cfg.resolved_profile['ptt_type'] == 'DTR'
 
 
-@pytest.mark.parametrize('name,refuses', [('ft891', False), ('generic', True)])
-def test_missing_station_line_guard_keeps_selected_rig(tmp_path, monkeypatch, name, refuses):
-    from contextlib import nullcontext
-    monkeypatch.setenv(config.STATION_ENV, str(tmp_path / 'missing.toml'))
-    with pytest.raises(config.ConfigError, match='Line PTT') if refuses else nullcontext():
-        config.require_supported_line_ptt(rig_name=name)
+def generic(ptt, **profile):
+    raw = station()
+    raw['rig'] = {'model': 'generic', 'ptt': ptt, 'profiles': {'generic': {'model': 3073, **profile}}}
+    return raw
+
+
+@pytest.mark.parametrize('line', ['rts', 'dtr'])
+def test_a_line_on_the_cat_port_is_keyed_by_hamlib(line):
+    cfg = config.parse(generic({'line': line, 'port': '/fixture/cat'}, cat_port='/fixture/cat'), environ={})
+    assert (cfg.rig.ptt.backend, cfg.rig.ptt.port) == ('cat', '')
+    assert (cfg.resolved_profile['ptt_backend'], cfg.resolved_profile['ptt_type']) == ('cat', line.upper())
+    assert not cfg.resolved_profile.get('ptt_port')
+
+
+def test_vox_keys_without_a_port():
+    cfg = config.parse(generic({'backend': 'vox', 'port': '/fixture/line', 'settle_s': .15}), environ={})
+    assert (cfg.rig.ptt.backend, cfg.rig.ptt.port, cfg.rig.ptt.settle_s) == ('vox', '', .15)
+    assert cfg.resolved_profile['settle'] == .15
+
+
+def test_vox_is_for_a_generic_rig():
+    raw = station()
+    raw['rig'] = {'model': 'ft891', 'ptt': {'backend': 'vox'}}
+    with pytest.raises(config.ConfigError, match='generic'):
+        config.parse(raw, environ={})

@@ -35,7 +35,8 @@ def enhance(text, home, *, shortcuts=True):
     # No sequence or hidden destination is advertised here.
     policy = f'<a href="{home}accessibility/">Accessibility</a>'
     if f'href="{home}accessibility/"' not in text:
-        text = text.replace('</footer>', policy + '</footer>', 1)
+        separator = ' · ' if re.search(r'[^>\s]\s*</footer>', text) else ''
+        text = text.replace('</footer>', separator + policy + '</footer>', 1)
     if shortcuts:
         preferences = ('<details class="keyboard-preferences"><summary>Keyboard preferences</summary>'
                        '<label><input id="letter-shortcuts" type="checkbox" checked> '

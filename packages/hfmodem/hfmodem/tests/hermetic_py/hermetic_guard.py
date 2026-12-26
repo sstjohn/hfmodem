@@ -43,6 +43,7 @@ Catches:
   owned rigctld registers its endpoint for its own lifetime (POSIX: the exec
   carries the manifest lock; Windows: a manifest keyed to the created process).
   An absent listener is allowed.
+- Looking up a public reception-reporting service is always refused.
 
 Does not cover:
 - Deliberate bypass of Python hooks/wrappers, saved unwrapped callables, or raw
@@ -73,6 +74,8 @@ TEST_DEVICES = re.compile(r"/dev/(null|zero|urandom|ptmx|std(in|out|err)|fd/\d+)
 SERIAL = re.compile(r"/dev/(?:tty[^\s\"',;]*|cu\.[^\s\"',;]*|pts/[^\s\"',;]+)|(?:\\\\[.?]\\)?COM\d+:?", re.I)
 PORTS = {4532, 8300, 8301, 8515}
 RIGCTLD = 4532
+#: Public reception services, which tests answer for themselves.
+REPORTING = ("pskreporter.info", "wsprnet.org", "reversebeacon.net", "nc7j.com")
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 CLAIM = re.compile(r"/(private/)?tmp/hfmodem-rig-[^/]*\.claim$")
 if os.name == "posix":
@@ -748,7 +751,7 @@ def _hamlib_endpoints(words, environment=None, *, daemon=False, cwd=None):
     conf = {}
     # These exact settings affect timing and low modem lines, never endpoints.
     cat_settings = {'write_delay': '0', 'timeout': '1250', 'retry': '0',
-                    'timeout_retry': '0', 'rts_state': 'OFF', 'dtr_state': 'OFF'}
+                    'timeout_retry': '0', 'serial_handshake': 'None', 'rts_state': 'OFF', 'dtr_state': 'OFF'}
     for letter, value in options:
         if letter != 'C':
             continue
@@ -937,6 +940,8 @@ def guard(event, args):
             trip('opaque native launch refused: os.system')
     elif event == "socket.bind" and isinstance(args[1], tuple) and args[1][1:2] == (RIGCTLD,):
         trip("bind to 4532 refused: the operator's station port")
+    elif event == "socket.getaddrinfo" and str(args[0]).rstrip(".").lower().endswith(REPORTING):
+        trip(f"looked up {args[0]}")
     elif event == "socket.connect" and isinstance(args[1], tuple) and args[1][1:2] and args[1][1] in PORTS:
         host, port = args[1][:2]
         if port == RIGCTLD:

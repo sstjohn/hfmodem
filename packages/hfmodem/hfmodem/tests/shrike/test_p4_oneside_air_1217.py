@@ -5,34 +5,30 @@ from unittest.mock import patch
 
 import pytest
 
-from hfmodem.tests.evidence import FLIGHT_RECORDS
 from hfmodem.shrike.p4turn import ISS_TURN, Kind
 from hfmodem.tests.shrike import test_p4_flights_1912 as december
 from hfmodem.tests.shrike import test_p4_mornfix2_1217 as morning
 from hfmodem.tests.shrike.test_p4turn import FS
 
-SCRATCH = FLIGHT_RECORDS
 
-
-@pytest.mark.parametrize('name,record,copied,start,end', [
+@pytest.mark.parametrize('name,record,start,end', [
     ('oneside-air-0524', 'onair-20261216T052459037329Z-04ab58a9-f352-4c85-8878-62d0e23884f4',
-     'flights-0525', 30., 46.),
+     30., 46.),
     ('oneside-air-0048', 'onair-20261216T004807995134Z-ff447d40-b496-464b-9a77-caa82b513855',
-     'flights-0525', 116., 122.),
+     116., 122.),
     ('oneside-air-0048', 'onair-20261216T004807995134Z-ff447d40-b496-464b-9a77-caa82b513855',
-     'flights-0525', 72., 83.),
+     72., 83.),
     ('oneside-air-0526', 'onair-20261217T052620986096Z-616ee8e1-fb39-4cf3-ab58-145864b38a03',
-     'flights-1217a', 107., 115.),
+     107., 115.),
 ])
 @pytest.mark.parametrize('read_window', [.004, .060])
 def test_passive_packet_capture_preserves_every_owned_sender_slot(
-        name, record, copied, start, end, read_window):
+        name, record, start, end, read_window):
     # Rule 1 / rows 2/7: optional packet listening beside the ISS word
     # clock cannot move an armed key to a later planning due. These three
     # WS8EOC tapes exposed 34.441-44.441, 118.784 and 109.437/110.687
     # refusals. This uses declared reader costs, not the latency model.
-    with (patch.dict(morning.RECORDS, {name: record}),
-          patch.object(morning, 'COPIED', SCRATCH / copied)):
+    with patch.dict(morning.RECORDS, {name: record}):
         probe = morning.replay(name, read_window=read_window, read_partial=.015,
                                capture_lag=.008)
     keys = [e for e in probe.link_events if e['event'] == 'Keyed']

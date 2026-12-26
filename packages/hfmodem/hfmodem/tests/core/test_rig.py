@@ -237,7 +237,10 @@ def test_the_watchdog_brings_the_key_down_and_retires_the_rig(fake):
 def test_a_clean_unkey_cancels_the_watchdog(fake):
     ptt = FakePtt()
     r = make(fake, ptt=ptt, max_key_s=0.2)
-    r.unkey(r.key(burst(), why="test", duration_s=0.01))
+    token = r.key(burst(), why="test", duration_s=0.01)
+    assert 0 < r.key_left_s <= 0.2
+    r.unkey(token)
+    assert r.key_left_s is None
     time.sleep(0.4)
     assert not r.retired, "the watchdog fired after a clean unkey"
 
@@ -571,7 +574,7 @@ def test_arm_refuses_the_wrong_radio(fake):
     fake.model = "Icom IC-7300"
     r = Rig(model="ft891", cat=Cat("127.0.0.1", fake.port), ptt=FakePtt(),
             profile=BENCH, control=Control.LOCAL, mycall="N0CALL", transmit=True)
-    with pytest.raises(RigError, match="wrong radio"):
+    with pytest.raises(RigError, match="configured for"):
         r.arm(prove_ptt=False)
 
 
@@ -1215,7 +1218,7 @@ def test_failed_own_arm_rolls_back_open_resources(fake):
     fake.model = "wrong rig"
     rig, line = full(fake)
     try:
-        with pytest.raises(RigError, match="wrong radio"):
+        with pytest.raises(RigError, match="configured for"):
             rig.arm()
     finally:
         assert rig.close() is True
@@ -1444,6 +1447,7 @@ def test_deadman_exit_status_preserves_settled_default(monkeypatch, status):
     assert exits == [0 if status is None else 8]
 
 
+@pytest.mark.posix_only('elsewhere the native backstop ends the process that outlives its deadline')
 def test_the_off_main_thread_deadman_keeps_its_budget_through_a_forward_step(monkeypatch):
     exits = []
     monkeypatch.setattr(rig_module.os, "_exit", lambda status: exits.append(time.monotonic()))

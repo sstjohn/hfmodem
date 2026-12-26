@@ -5,13 +5,11 @@
 import contextlib
 from functools import wraps
 import os
-import select
 import signal
-import sys
 import threading
 import time
 
-from hfmodem.core import cwid
+from hfmodem.core import cwid, goodbye
 
 
 class QrtStop(BaseException):
@@ -95,7 +93,7 @@ class OperatorQrt:
                 with contextlib.suppress(OSError):
                     os.set_blocking(1, False)
                     os.write(1, b'QRT not confirmed in 30 s; stopped locally\n')
-            os._exit(3)
+            os._exit(goodbye.STUCK)
 
     def signal(self, _signum, _frame):
         if self.signals_done.is_set():
@@ -154,62 +152,28 @@ def flight_interrupt(tx, call, *, stdin=None):
     qrt = OperatorQrt(tx, call)
     tx._operator_qrt = qrt
     previous = signal.signal(signal.SIGUSR2, qrt.signal)
-    stop = threading.Event()
-    reader = None
-    fd = saved = None
-    stdin = sys.stdin if stdin is None else stdin
 
-    def restore():
-        if saved is not None:
-            import termios
-            with contextlib.suppress(OSError, termios.error):
-                termios.tcsetattr(fd, termios.TCSANOW, saved)
+    def press():
+        if qrt.requested:
+            qrt.request()
+        else:
+            os.kill(os.getpid(), signal.SIGUSR2)
+            while not qrt.requested and not qrt.signals_done.wait(.005):
+                pass
 
-    def read():
-        while not stop.is_set():
-            try:
-                ready, _, _ = select.select([fd], [], [], .05)
-                if ready:
-                    data = os.read(fd, 64)
-                    if not data:
-                        return
-                    for char in data:
-                        if char == 7:
-                            if qrt.requested:
-                                qrt.request()
-                            else:
-                                os.kill(os.getpid(), signal.SIGUSR2)
-                                while not qrt.requested and not stop.wait(.005):
-                                    pass
-            except OSError:
-                return
-
-    qrt.restore_terminal = restore
     try:
-        print('Ctrl-G: QRT (clean close, 30 s max)', flush=True)
-        if stdin.isatty():
-            import termios
-            fd = stdin.fileno()
-            saved = termios.tcgetattr(fd)
-            changed = termios.tcgetattr(fd)
-            changed[3] = (changed[3] & ~(termios.ICANON | termios.ECHO)) | termios.ISIG
-            changed[6][termios.VMIN], changed[6][termios.VTIME] = 1, 0
-            termios.tcsetattr(fd, termios.TCSANOW, changed)
-            reader = threading.Thread(target=read, name='operator-qrt-input', daemon=True)
-            reader.start()
-        yield qrt
+        print(goodbye.announcement(qrt.seconds, interrupt_closes=False), flush=True)
+        with goodbye.keys(press, stdin=stdin) as qrt.restore_terminal:
+            try:
+                yield qrt
+            finally:
+                qrt.signals_done.set()
     finally:
         qrt.signals_done.set()
-        stop.set()
         try:
-            if reader is not None:
-                reader.join(.2)
+            if qrt.watchdog is not None:
+                qrt.signals_stopped.wait()
         finally:
-            try:
-                restore()
-                if qrt.watchdog is not None:
-                    qrt.signals_stopped.wait()
-            finally:
-                signal.signal(signal.SIGUSR2, previous)
-                tx._operator_qrt = None
-                qrt.finished.set()
+            signal.signal(signal.SIGUSR2, previous)
+            tx._operator_qrt = None
+            qrt.finished.set()

@@ -27,7 +27,7 @@ from types import SimpleNamespace
 
 from hfmodem.contact.pchat import Transmissions
 from hfmodem.shrike import pactor1, pactor2, rxfront
-from hfmodem.shrike.arq import IRS, ISS, State
+from hfmodem.shrike.arq import CS_BREAKIN, IRS, ISS, State
 from hfmodem.shrike.ptc import PtcHost
 from hfmodem.shrike.spec import Protocol
 from hfmodem.shrike.station_runtime import _apply_level
@@ -144,3 +144,5 @@ def test_a_p2_iss_reads_the_peers_break_in_at_its_own_level():
     assert host.arq.role is ISS
     host.arq.speed_level = 2
     assert host.p2_changeover_level == 2
+    host.on_rx_event(cs_event(CS_BREAKIN, Protocol.PACTOR2))
+    assert host.arq.role is IRS and host.p2_changeover_level == 2

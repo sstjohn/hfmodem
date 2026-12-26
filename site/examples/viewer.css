@@ -35,3 +35,7 @@
 #ladder .future { opacity:1; border-style:dashed; }
 
 #waterfall-peaks { max-height:300px; overflow:auto; font:12px/1.6 ui-monospace,monospace; white-space:pre-wrap; }
+
+#linkProgress { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:12px 18px; margin-top:16px; }
+#linkProgress[hidden] { display:none; }
+#linkProgress progress { display:block; width:100%; height:8px; margin-top:6px; accent-color:var(--accent); }

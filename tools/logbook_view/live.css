@@ -1,0 +1,69 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) */
+#chatPage { flex:1; min-height:0; display:flex; flex-direction:column; }
+#chatPage[hidden], #chatPage [hidden] { display:none!important; }
+#chatPage .sides { display:flex; gap:6px; padding:8px 20px 0; }
+#chatPage .sides button, #liveText button { font:13px var(--sans); color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:3px; padding:5px 10px; cursor:pointer; }
+#chatPage .sides [aria-pressed=true] { color:var(--accent); border-color:var(--accent); background:var(--accent-bg); }
+#liveText { flex:1; min-height:0; display:flex; flex-direction:column; }
+#liveText button:hover:enabled { border-color:var(--accent); }
+#liveText button:disabled { opacity:.45; cursor:default; }
+#liveText :is(input, textarea) { font:14px var(--sans); color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:3px; padding:5px 8px; }
+#liveText .row { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; }
+#liveText small { color:var(--muted); }
+#liveText .told { padding:8px 20px; color:var(--accent); }
+#liveText .told.note { color:var(--muted); }
+#liveText .told:empty, #liveText .run.away { display:none; }
+#liveText .run { margin:16px 20px; }
+#liveText .start { padding:20px; display:grid; gap:14px; }
+#liveText .session { flex:1; min-height:0; display:flex; flex-direction:column; }
+#liveText .state { padding:10px 20px; border-bottom:1px solid var(--line); display:flex; flex-wrap:wrap; gap:4px 20px; align-items:baseline; }
+#liveText .state b { font-size:15px; }
+#liveText .state b.sending { color:var(--accent); }
+#liveText .state span { color:var(--muted); font:12px/1.9 var(--mono); flex:1; }
+#liveText .air { padding:6px 20px; border-bottom:1px solid var(--line); font:13px/1.5 var(--mono); overflow-wrap:anywhere; }
+#liveText .air[hidden] { display:none; }
+#liveText .tuning { padding:8px 20px; border-bottom:1px solid var(--line); display:grid; gap:4px; }
+#liveText .tuning input { width:6em; }
+#liveText .paper { flex:1; min-height:8em; overflow:auto; padding:10px 20px; overflow-wrap:anywhere; }
+#liveText .paper div { font:15px/1.5 var(--mono); white-space:pre-wrap; padding:1px 0 1px 10px; border-left:3px solid transparent; }
+#liveText .paper time { color:var(--muted); font-size:12px; margin-right:10px; }
+#liveText .paper small { color:var(--accent); font-size:12px; margin-right:10px; }
+#liveText .paper .tx { border-color:var(--accent); background:var(--accent-bg); }
+#liveText .paper .dim { color:var(--muted); }
+#liveText .paper :is(.note, .alarm) { font:12px/1.7 var(--sans); color:var(--muted); }
+#liveText .paper .alarm { color:var(--accent); font-weight:bold; }
+#liveText .paper .call { font:inherit; padding:0; border:0; background:none; text-decoration:underline; text-underline-offset:.2em; }
+#liveText .paper .call:hover { color:var(--accent); }
+#liveText .exchanges { padding:10px 20px 0; border-top:1px solid var(--line); }
+#liveText .say { padding:8px 20px; display:grid; gap:8px; }
+#liveText .say textarea { width:100%; resize:vertical; font:16px/1.4 var(--mono); }
+#liveText .say .missed { font:14px var(--mono); color:var(--accent); overflow-wrap:anywhere; }
+#liveText .say .missed:empty { display:none; }
+#liveText .say .go:enabled { font-weight:bold; }
+#liveText .ending:not(:empty) ~ span { display:none; }
+#liveText .ending { font-variant-numeric:tabular-nums; }
+#liveText .stop { border-color:var(--accent); color:var(--accent); font-weight:bold; }
+#liveText .more { padding:0 20px 12px; display:grid; gap:8px; }
+#liveText summary { cursor:pointer; font-size:13px; }
+#liveText details[open] > .row, #liveText .editing > * { margin-top:6px; }
+#liveText .editing textarea { width:100%; font:13px/1.5 var(--mono); }
+#liveText [aria-pressed=true] { color:var(--accent); border-color:var(--accent); background:var(--accent-bg); }
+@media not all and (hover:hover) and (pointer:fine) { #liveText .keys { display:none; } }
+@media (max-width:760px) {
+  #chatPage .sides { padding:6px 16px 0; }
+  #chatPage .sides button { flex:1; min-height:36px; }
+  #liveText { overflow:auto; }
+  #liveText .session { flex:1 0 auto; }
+  #liveText .state { padding:6px 16px; gap:0 14px; }
+  #liveText .say { position:sticky; top:var(--pushed, 0); bottom:var(--covered, 0); z-index:2; background:var(--bg); border-block:1px solid var(--line); }
+  #liveText .say textarea { height:3.6em; resize:none; }
+  #liveText .exchanges { padding-block:8px; }
+  #liveText.typing .tuning { display:none; }
+  #liveText.typing .paper { flex-basis:7em; height:7em; }
+  #liveText .exchanges, #liveText .tuning, #liveText .say, #liveText .told { padding-inline:16px; }
+  #liveText .paper { flex:1 0 11em; height:11em; padding:8px 16px; }
+  #liveText :is(button, select, input):not(.call) { min-height:36px; }
+  #liveText .more { padding:8px 16px 12px; }
+  #liveText .say .go, #liveText .say .go ~ button { flex:1; min-height:44px; }
+}

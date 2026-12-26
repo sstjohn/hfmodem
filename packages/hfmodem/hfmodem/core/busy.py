@@ -177,6 +177,8 @@ _BASE_HZ = 700.0               # width of the tone score's local baseline
 # spanned 38-63 dB. The threshold sits in the empty gap.
 DEAF_DBFS = -50.0
 MUTE_DROP_DB = 25.0
+# A muted input is at -75 dBFS or less. A quiet receiver, its volume low, is above this.
+MUTE_DBFS = -65.0
 # Below this the tone estimate is too noisy to trust. It was 4.0 until the pounce
 # window went to 3 s, which no 4 s floor can ever judge: at 2.5 the empty control
 # reads clear on 10 of 10 three-second windows, and at 2.0 the live gateway
@@ -420,13 +422,14 @@ def is_busy(audio: np.ndarray, fs: int = FS,
 
 # -- the receiver itself, which is a different question ----------------------
 
-def level_range(audio: np.ndarray, fs: int = FS) -> tuple[float, float]:
-    """Loudest and quietest 100 ms of a window, in dBFS.
+def level_range(audio: np.ndarray, fs: int = FS) -> tuple[float, float, float]:
+    """Loudest, quietest and middle 100 ms of a window, in dBFS.
 
-    The two numbers `receiver_fault` reads, and both ends of the range matter: a
-    floor held across the whole window is an input that is not hearing the radio
-    at all, while a floor reached only in places is another transmitter muting
-    it — which is a difference a mean over the window erases.
+    The three numbers `receiver_fault` reads. A floor held across the whole window
+    is an input that is not hearing the radio at all, while a floor reached only in
+    places is another transmitter muting it — which is a difference a mean over the
+    window erases. The middle one is the band the input was hearing for most of it,
+    and is a level that was measured, not a mean of two.
 
     A window with no samples in it at all is the device that opened and delivered
     nothing, and its level is the floor: the mean of an empty slice is nan, and
@@ -435,8 +438,8 @@ def level_range(audio: np.ndarray, fs: int = FS) -> tuple[float, float]:
     """
     db = tenth_levels(audio, fs)
     if db.size == 0:
-        return -np.inf, -np.inf
-    return float(db.max()), float(db.min())
+        return -np.inf, -np.inf, -np.inf
+    return float(db.max()), float(db.min()), float(np.sort(db)[(db.size - 1) // 2])
 
 
 def tenth_levels(audio: np.ndarray, fs: int = FS) -> np.ndarray:
@@ -458,7 +461,20 @@ class ReceiverFault:
     reason: str             #: the operator's line, and the only wording for it
 
 
-def receiver_fault(loud_dbfs: float, quiet_dbfs: float, *, seconds: float,
+def _dropped_out(loud: float, quiet: float, band: float) -> bool:
+    """Whether the input fell from the radio's audio to the codec's floor.
+
+    A strong signal over a steady band makes as wide a range as a mute, but its quiet
+    end is the band. So the fall is measured from the band, whatever else is in the
+    window. A window muted for most of its length has the mute for its middle level;
+    a level below MUTE_DBFS then shows it.
+    """
+    if quiet >= DEAF_DBFS or loud - quiet < MUTE_DROP_DB:
+        return False
+    return quiet < MUTE_DBFS or band - quiet >= MUTE_DROP_DB
+
+
+def receiver_fault(loud_dbfs: float, quiet_dbfs: float, band_dbfs: float, *, seconds: float,
                    device) -> ReceiverFault | None:
     """Whether this receiver can be trusted at all, or None if it can.
 
@@ -483,13 +499,13 @@ def receiver_fault(loud_dbfs: float, quiet_dbfs: float, *, seconds: float,
             f"— that is the codec noise floor, not a quiet band. Every channel will "
             f"read busy and no gateway could be heard answering one of them. Check "
             f"the rig is on, its volume up, and its audio reaching {device!r}. "
-            f"--force does not make a deaf receiver hear."))
-    if loud_dbfs - quiet_dbfs >= MUTE_DROP_DB:
+            f"--force does not override this."))
+    if _dropped_out(loud_dbfs, quiet_dbfs, band_dbfs):
         return ReceiverFault("intermittent", (
             f"RECEIVER INTERMITTENT: the input collapses "
             f"{loud_dbfs - quiet_dbfs:.0f} dB (to {quiet_dbfs:.0f} dBFS) inside the "
             f"{seconds:.0f} s window — something else is keying this rig. A "
             f"transmitting radio mutes its own receive audio, so a gateway "
-            f"answering during one of those gaps is simply not heard. --force "
-            f"weighs a judgement about the band, and this is not one."))
+            f"answering during one of those gaps is not heard. --force "
+            f"does not override this."))
     return None

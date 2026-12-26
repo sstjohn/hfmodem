@@ -241,7 +241,7 @@ def test_ordinary_disconnect_waits_for_host_and_physical_unkey_before_return():
     assert d.session.beacon == 15
     assert d.session._operator_phase()[0] == 'settling'
     d.session.command('/status')
-    assert any('waiting for the keying line to settle' in line for line in d.said)
+    assert any('waiting for the transmitter to unkey' in line for line in d.said)
     d.hear('PTT OFF')
     assert d.flow.state is v.State.CONNECTED, 'physical HIGH still defers return'
     assert d.session._operator_phase()[0] == 'settling'

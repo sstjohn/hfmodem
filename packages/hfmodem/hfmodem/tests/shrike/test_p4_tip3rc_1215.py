@@ -15,8 +15,8 @@ def test_row26_first_granted_short_keeps_the_still_keyable_slot():
     shorts = [e for e in flight.keys(probe, 39.5) if e['kind'] == Kind.SHORT]
     assert [(e['at'], e['value'], e['header']) for e in shorts[:2]] == [
         (1952898, 13, 'A'), (2012898, 13, 'B')]
-    # Rows 2/3/46: the next unchanged V27 still owes v13/B; preserving the
-    # first key must not take that rung. The empty turn walks no further.
-    assert [(e['value'], e['header']) for e in shorts] == [(13, 'A'), (13, 'B'), (13, 'A')]
+    # VE3KPG-80 12-24 06:18Z holds the idle short. K4MSU-80 12-11 05:57Z keeps B.
+    assert [(e['at'], e['value'], e['header']) for e in shorts] == [
+        (1952898 + i*flight.CYCLE, 13, 'B' if i else 'A') for i in range(30)]
     assert not flight.empty_slots(probe)
     assert not [e for e in probe.link_events if e['event'] == 'Refused']

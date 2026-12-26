@@ -74,10 +74,12 @@ def irs(first):
     return fsm, io
 
 
-def replay(rows, *, breakin_after=None):
+def replay(rows, *, breakin_after=None, speed_up_after=None):
     """Our words for the recorded packets: the packet's line for an answer it
     drew, the transmit line for what a cycle keyed on its own."""
     fsm, io = irs(next(r for r in rows if r[0] == 'rx'))
+    if speed_up_after is not None:
+        fsm.cfg.p3_speed_up_after = speed_up_after
     words, refuse = [], False
 
     def answered(line, before):
@@ -148,13 +150,18 @@ def test_k4msu_044429_a_refused_cs6_is_acknowledged_and_waits_two_packets():
 
 # -- WS8EOC 154425Z: an honoured CS6, then the end of the peer's turn -------
 
-def test_ws8eoc_154425_an_honoured_cs6_switches_the_cycle_and_the_run_climbs():
+@pytest.mark.parametrize('speed_up_after,climb', [
+    (3, [(269, 'ACK'), (293, 'CS4')]),  # as flown
+    (None, [(269, 'CS4'), (293, 'ACK')]),
+])
+def test_ws8eoc_154425_an_honoured_cs6_switches_the_cycle_and_the_run_climbs(
+        speed_up_after, climb):
     """:222 short seq 1 with bit 5, CS6 at :229, long seq 2 at :245, then the
     run of three long packets draws CS4 at :301 as flown."""
     rows = recorded('20261121T154425Z', 222, 301)
     assert answers(flown(rows)) == ['CS6', 'ACK', 'ACK', 'CS4']
-    words, fsm, _ = replay(rows)
-    assert words == [(222, 'CS6'), (245, 'ACK'), (269, 'ACK'), (293, 'CS4')]
+    words, fsm, _ = replay(rows, speed_up_after=speed_up_after)
+    assert words == [(222, 'CS6'), (245, 'ACK'), *climb]
     assert fsm.cycle_long and fsm.cycle_request is None
 
 

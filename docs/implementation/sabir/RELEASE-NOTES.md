@@ -10,10 +10,9 @@ negotiation, bidirectional selective ARQ, retransmission and recovery, mandatory
 record integrity, and unacknowledged fragmented objects. Host applications use
 a single framed CBOR connection. No VARA host adapter is provided.
 
-Deterministic tests and audio-channel simulations exercise the protocol.
-[ONAIR.md](ONAIR.md) covers beacon reception, station integration and
-the two-station session test. Simulated throughput includes only
-the overhead stated for each measurement and is not a measured RF link rate.
+Deterministic tests and audio-channel simulations exercise the protocol. [ONAIR.md](ONAIR.md) covers
+beacon reception, station integration and the two-station session test. Simulated throughput
+includes only the overhead stated for each measurement.
 
 Run the Sabir tests with:
 

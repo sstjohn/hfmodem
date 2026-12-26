@@ -53,6 +53,9 @@ puts the code ahead of the rendered file, centred on 1800 Hz.
 | SITOR-B | 42 (`AMTOR-FEC`) | No |
 | PACTOR-1 unproto | 34 (`PACTOR1-FEC`) | No |
 
+PACTOR-1 unproto itself is sent through the [PTC host's `U` command](pactor-unproto.md),
+without a code.
+
 These have no code: PACTOR in ARQ and PACTOR-2, 3 and 4; VARA; ARDOP; sabir; Robust
 Packet; HF selcall; the STANAG waveforms; and the other MIL-STD-188-110 waveforms and
 character formats. NAVTEX has none of its own.

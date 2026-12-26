@@ -23,7 +23,7 @@ from scipy.io import wavfile
 from scipy.signal import hilbert, resample_poly
 
 from hfmodem.core import wav
-from hfmodem.shrike import compress, onair, p4frame, p4host, p4turn
+from hfmodem.shrike import compress, onair, p4frame, p4host, p4oracle, p4turn
 from hfmodem.shrike.p4budget import LongDeadline
 from hfmodem.shrike.p4receiver import Clock, Expect, Kind, P4Receiver, Registered
 from hfmodem.tests import native as native_helpers
@@ -98,7 +98,7 @@ def _fresh(at, cfo, fs):
     return rx
 
 
-def replay_tape(tape, *, budgeted=False):
+def replay_tape(tape, *, budgeted=False, head_first=True):
     """Replay chains in order and return every outcome, including exceptions.
 
     As in census/live_replay.py, persistent state spans consecutive copies and
@@ -130,6 +130,8 @@ def replay_tape(tape, *, budgeted=False):
                 return clip[origin - base:at + round(seconds * fs) - base]
             event_start = len(rx.live_events)
             rx.read_partial(through(.845), origin, deadline=at + round(.845 * fs))
+            if head_first:
+                rx.prepare_long_head(through(p4oracle.LONG_HEAD_S), origin)
             rx.prepare_sf8(through(3.230), origin)
             final_started = monotonic()
             if budgeted:
@@ -207,9 +209,10 @@ def replay_report(results):
         seconds=sum(r['seconds'] for r in results), results=results)
 
 
+@pytest.mark.parametrize('head_first', [True, False], ids=['head-first', 'one-stage'])
 @pytest.mark.parametrize('tape', TAPES)
-def test_recorded_long_identities_through_real_receiver(tape):
-    results = replay_tape(tape)
+def test_recorded_long_identities_through_real_receiver(tape, head_first):
+    results = replay_tape(tape, head_first=head_first)
     failures = [r for r in results if not r['passed']]
     assert not failures, json.dumps(replay_report(results), indent=2)
 

@@ -10,6 +10,7 @@ from copy import deepcopy
 import hashlib
 import importlib.util
 import json
+import shutil
 from unittest.mock import patch
 
 import pytest
@@ -18,13 +19,15 @@ import numpy as np
 from hfmodem.tests.float_reference import (
     Fingerprint, RTOL, fingerprint, assert_fingerprint, assert_fingerprint_values,
 )
-from hfmodem.tests.evidence import CAPTURES
-from hfmodem.tests.shrike.r2_replay import ROOT, BoundaryError, FS, digest
+from hfmodem.tests.evidence import CAPTURES, own_code
+from hfmodem.tests.shrike import corpora
+from hfmodem.tests.shrike.r2_replay import BoundaryError, FS
 
 PATH = evidence_path('data/evidence/fde2041ccb2375244f9a86637297c9c9108c33a7702813d15d4e88f49916c9eb/receive_forms_replay.py')
-if not (PATH).exists():
+SCRIPT = own_code(PATH)
+if not SCRIPT.exists():
     pytest.skip('mapped replay input is unavailable', allow_module_level=True)
-spec = importlib.util.spec_from_file_location('receive_forms_replay', PATH)
+spec = importlib.util.spec_from_file_location('receive_forms_replay', SCRIPT)
 replay = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(replay)
 
@@ -76,7 +79,7 @@ def test_live_twins_compare_every_sample_even_when_projections_match():
     assert trace(changed) != trace(reference)
 
 
-def test_manifest_and_full_inputs(monkeypatch):
+def test_manifest_and_full_inputs(monkeypatch, tmp_path):
     m = replay.manifest()
     assert m['sets'] == replay.SETS
     assert len(m['fixtures']) == 20
@@ -97,8 +100,6 @@ def test_manifest_and_full_inputs(monkeypatch):
         assert tape.contract['opening']['headers'] == ['A','A']
         assert tape.contract['source']['artifacts'] or arm.startswith('0927-')
         assert tape.contract['metadata']['first_stream_sample'] == 0
-    primitive = 'packages/hfmodem/hfmodem/tests/shrike/fixtures/sigidwiki/p4-long/audio.npz'
-    assert digest(ROOT/primitive) == m['primitives'][primitive] == 'c641415075f315e839691230e186136601c06c74b64d95539cabc2a243858fd7'
     assert m['fixtures']['1001-0336']['options']['p4-answer-offset'] == '0.908'
     assert m['fixtures']['1001-0336']['options']['tx-latency-ms'] == '0.0'
     assert m['fixtures']['1001-0336']['lead_samples'] == 2132
@@ -143,8 +144,14 @@ def test_manifest_and_full_inputs(monkeypatch):
     assert [r['onset'] for r in rows] == [3107734+60000*k for k in range(16)]
 
 
-    normals,crcs = replay.normal_long_evidence()
-    assert crcs == [0x5a2c,0x1bf8]
+    # The replay reads its two reference packets from a path it holds itself.
+    primitive, = m['primitives']
+    (tmp_path / primitive).parent.mkdir(parents=True)
+    shutil.copy(corpora.FIXTURES / f'{corpora.LONGS}.npz', tmp_path / primitive)
+    with monkeypatch.context() as moved:
+        moved.setattr(replay, 'ROOT', tmp_path)
+        normals,crcs = replay.normal_long_evidence()
+    assert crcs == [0xa90c,0x66e1]
     assert [r['score'] for r in normals] == pytest.approx([.191,.252,.482,.475,.302],abs=.001)
     assert [r['status'] for r in normals] == [None,None,3,3,None]
     assert normals[-1]['score']>.30  # work gate cannot imply CRC acceptance
@@ -603,7 +610,7 @@ def test_reader_diagnostic_expansion_only_at_miss_log(monkeypatch, capsys):
                 elif event == 'return':
                     depth -= 1
             if code is nested['over'] and event == 'call':
-                if frame.f_locals['silent'] == 0:
+                if frame.f_locals['receiver'].silent_cycles == 0:
                     assert len(expansions) == cycle_expansions
                     successful.append(frame.f_locals['onset'])
                 cycle_expansions = len(expansions)
@@ -624,10 +631,10 @@ def test_reader_diagnostic_expansion_only_at_miss_log(monkeypatch, capsys):
             expansions.append(rows)
             return rows
 
-        def missed(onset, silent, expectation, rows, coherence):
-            assert silent > 0 and depth == 0
+        def missed(onset, silence, expectation, rows, coherence):
+            assert not silence.startswith('0/') and depth == 0
             assert len(expansions) == len(misses)+1 and rows is expansions[-1]
-            text = miss(onset, silent, expectation, rows, coherence)
+            text = miss(onset, silence, expectation, rows, coherence)
             misses.append(text)
             return text
 
@@ -659,10 +666,19 @@ def test_reader_diagnostic_expansion_only_at_miss_log(monkeypatch, capsys):
         assert successful and depth == 0 and all(coverage.values())
 
 
+@pytest.fixture
+def declared_time(monkeypatch):
+    """An acquisition replay charges its stages itself: what the host computer
+    does meanwhile is no part of it."""
+    import time
+    from hfmodem.shrike import p4receiver
+    monkeypatch.setattr(p4receiver, 'monotonic', time.thread_time)
+
+
 @pytest.mark.parametrize('arm,begin,end,cfo', [
     ('1001-1009',44,49,.9), ('1001-1027',44,49,.32),
     ('1001-1059',110,115,.93)])
-def test_scan_duration_and_reuse(arm, begin, end, cfo, monkeypatch):
+def test_scan_duration_and_reuse(arm, begin, end, cfo, monkeypatch, declared_time):
     from hfmodem.shrike import p4oracle
     calls = []
     scan = p4oracle.word_scan
@@ -690,7 +706,7 @@ def test_scan_duration_and_reuse(arm, begin, end, cfo, monkeypatch):
 @pytest.mark.parametrize('candidate',[False,True])
 @pytest.mark.parametrize('arm,first', [('0929-1857',26.594),
     ('0929-2034',40.345),('0929-2253',24.100)])
-def test_scan_actual_off_raster_words(arm, first, candidate):
+def test_scan_actual_off_raster_words(arm, first, candidate, declared_time):
     from hfmodem.shrike.p4receiver import Registered
     begin,end = round((first-.9)*FS),round((first+13.6)*FS)
     legacy,_ = replay.acquisition_replay(arm,begin,end,scan='legacy')
@@ -758,6 +774,70 @@ def test_scan_edge_horizon_generations_and_masks(monkeypatch):
     assert calls[-1][3] and not rx.observations
 
 
+class ScanHost:
+    """A receiver whose scans take the processor and wall time given here."""
+
+    def __init__(self, monkeypatch, *, waits, cost_s=.02, hits=()):
+        from hfmodem.shrike import p4oracle, p4receiver
+        self.wall = self.cpu = 0.
+        self.ran, self.late = [], 0
+        waits = iter(waits)
+
+        def scan(audio, fs, *a, **kw):
+            self.cpu += cost_s
+            self.wall += cost_s+next(waits, 0.)
+            self.ran.append(kw['origin'])
+            return list(hits) if len(self.ran) == 1 else []
+        monkeypatch.setattr(p4oracle, 'word_scan', scan)
+        monkeypatch.setattr(p4receiver, 'monotonic', lambda: self.wall)
+        monkeypatch.setattr(p4receiver, 'thread_time', lambda: self.cpu)
+        self.rx = p4receiver.P4Receiver(FS, admitted=True, scan='incremental')
+
+    def run(self, seconds, slack_s):
+        """Idle dispatches as audio arrives, each up to its next event."""
+        step = FS//4
+        for stop in range(step, round(seconds*FS)+1, step):
+            self.rx.read_window(np.zeros(min(stop, 6*FS)), max(0, stop-6*FS))
+            self.wall = max(self.wall, stop/FS)
+            due = self.wall+slack_s
+            self.rx.scan_idle(now=round(self.wall*FS), next_event=round(due*FS))
+            self.late += self.wall > due+1e-6
+        return [e for e in self.rx.live_events if e['event'] == 'acquisition coverage lost']
+
+
+@pytest.mark.parametrize('pause_s', [.3, 1.])
+def test_scan_resumes_after_a_pause_without_losing_audio(monkeypatch, pause_s):
+    host = ScanHost(monkeypatch, waits=[0., pause_s])
+    assert host.run(30, .25) == []
+    assert host.late == 1
+    assert host.ran == list(range(0, 19200*len(host.ran), 19200))
+    assert host.ran[-1] > 27*FS
+
+
+def test_scan_leaves_short_slots_alone_while_the_computer_stalls(monkeypatch):
+    host = ScanHost(monkeypatch, waits=[.2]*1000)
+    host.run(30, .1)
+    # The first is unforeseen; it is asked again only once the wait has faded.
+    assert 2 <= len(host.ran) <= 7 and host.late == len(host.ran)
+    resumed = ScanHost(monkeypatch, waits=[.2]*2)
+    resumed.run(30, .1)
+    assert resumed.late == 2 and len(resumed.ran) > 30
+
+
+def test_a_late_scan_leaves_its_words_for_the_next_dispatch(monkeypatch):
+    from hfmodem.shrike import p4oracle
+    from hfmodem.shrike.p4observation import Kind, Observation
+    word = Observation(Kind.WORD, FS, 0, 4800, 4800, .240, 0., .9, word='Z27', score=.99)
+    host = ScanHost(monkeypatch, waits=[.4], hits=[word])
+    monkeypatch.setattr(p4oracle, '_extent', lambda *a, **kw: .244)
+    rx = host.rx
+    rx.read_window(np.zeros(2*FS), 0)
+    assert rx.scan_idle(now=2*FS, next_event=2*FS+FS//4) == []
+    assert rx._scan_pending and not rx.observations
+    rx.scan_idle(now=8*FS, next_event=8*FS+FS//4)
+    assert [o.word for o in rx.observations] == ['Z27'] and not rx._scan_pending
+
+
 def test_scan_overrun_reports_exact_interval(monkeypatch):
     import numpy as np
     from hfmodem.shrike import p4oracle
@@ -786,7 +866,7 @@ def test_scan_overrun_reports_exact_interval(monkeypatch):
 
 
 @pytest.mark.parametrize('onset', [.390,.400,.410,.790,.800,.810,.990])
-def test_scan_boundary_words_are_physical_hits(onset):
+def test_scan_boundary_words_are_physical_hits(onset, declared_time):
     import numpy as np
     from hfmodem.shrike.p4receiver import P4Receiver
     # In-memory placement of the recorded 2253 V27, crossing the .400 grid
@@ -900,7 +980,7 @@ def test_scan_disarms_after_successful_placement(monkeypatch, packet, pending):
     assert not [e for e in rx.live_events if e['event'] == 'acquisition coverage lost']
 
 
-def test_scan_0121_free_carrier_alias_matches_legacy():
+def test_scan_0121_free_carrier_alias_matches_legacy(declared_time):
     begin,end=round(13.851*FS),round(20.251*FS)
     old,_=replay.acquisition_replay('0929-0121',begin,end,scan='legacy',cfo=115.6)
     rx,_=replay.acquisition_replay('0929-0121',begin,end,cfo=115.6)

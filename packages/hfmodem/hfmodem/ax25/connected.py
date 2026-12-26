@@ -5,7 +5,15 @@
 Implements SABM (AX.25 2.0), implicit REJ, RR/RNR, cumulative acknowledgement,
 and DISC/UA. Optional explicit-path repeating uses AX.25 2.2 section 3.12.4;
 it has separate bounded output and earns no connected-host credit.
-Extended sequencing and DAMA are not advertised. Sources: TAPR AX.25 2.2
+Extended sequencing and DAMA are not advertised.
+
+AX.25 2.2 is followed here except in these cases. A SABM on a link that has
+carried data and had it acknowledged is a new call: the old contact ends, and the
+caller's next SABM starts another. Until then it is the same call repeated: it gets
+UA again unless its next frame shows it heard the first, and what it was sent goes
+out again under the same numbers. A second UA is ignored; answering
+it with another SABM keeps two crossed setups crossing. A link that stays busy
+(RNR) with data waiting is closed after `busy_limit`. Sources: TAPR AX.25 2.2
 sections 3, 4 and 6 and the SCS Tracker 1.7
 F/N/O/@I/@T2/@T3 descriptions. Only the runtime owner calls these methods.
 
@@ -54,6 +62,8 @@ class Connection:
                  can_accept=lambda: True, clock=time.monotonic):
         address(mycall)
         self.mycall, self.remote, self.via = mycall, '', ()
+        #: Other calls answered here, and the call this connection goes by.
+        self.aliases, self.local = (), mycall
         self.transmit, self.state_changed = transmit, state_changed
         self.receive, self.confirmed, self.can_accept = receive, confirmed, can_accept
         self.clock = clock
@@ -62,9 +72,12 @@ class Connection:
         self.listen = True
         self.window, self.paclen, self.retry_limit = 2, 128, 10
         self.max_info = 256
-        self.rtt, self.t2, self.t3, self.ipoll = 5.0, 1.5, 180.0, 60
+        self.t2, self.t3, self.ipoll = 1.5, 180.0, 60
+        #: Round trip expected of a direct path; `srt` is the present contact's running estimate.
+        self.rtt = 5.0
+        self.busy_limit = 600.0
         self.buffer_limit = 65536
-        self.accepted = self.delivered = self.discarded = 0
+        self.accepted = self.delivered = self.discarded = self.frames_heard = 0
         self.last_unconfirmed = b''
         self.retired = deque(maxlen=16)
         self.generation = 0
@@ -81,6 +94,16 @@ class Connection:
         self._polling = False
         self._transmitting = False
         self._transmit_started = None
+        self._busy_at, self._heard = None, False
+        self._answered_at, self._answer_due = 0., None
+
+    @property
+    def rtt(self):
+        return self._rtt
+
+    @rtt.setter
+    def rtt(self, seconds):
+        self._rtt, self.srt = seconds, seconds * (len(self.via) + 1)
 
     @property
     def pending_bytes(self):
@@ -97,7 +120,7 @@ class Connection:
     def _state(self, state, reason=''):
         self.state = state
         if state is State.CONNECTED:
-            contact_established(self, 'rpr', self.mycall, self.remote,
+            contact_established(self, 'rpr', self.local, self.remote,
                                 generation=self.generation)
         elif state is State.DISCONNECTED:
             contact_ended(self, 'disconnect' if reason in
@@ -106,7 +129,7 @@ class Connection:
 
     def _fresh(self):
         self.generation += 1
-        self.accepted = self.delivered = self.discarded = 0
+        self.accepted = self.delivered = self.discarded = self.frames_heard = 0
         self.last_unconfirmed = b''
         self.pending.clear()
         self.offered.clear()
@@ -116,7 +139,8 @@ class Connection:
         self.peer_busy = self.local_busy = self._reject = self._close = False
         self._deadline = self._ack_at = None
         self._last_activity = self.clock()
-        self._polling = False
+        self._polling, self._busy_at, self._heard = False, None, False
+        self._answered_at, self._answer_due = self.clock(), None
 
     def connect(self, remote, via=()):
         if self.active:
@@ -129,7 +153,8 @@ class Connection:
         if not self.admit_contact():
             raise ValueError('STATION CHANNEL OWNER BUSY')
         self._fresh()
-        self.remote, self.via = remote, tuple(via)
+        self.local, self.remote, self.via = self.mycall, remote, tuple(via)
+        self.srt = self.rtt * (len(via) + 1)     # every digipeater sends each frame again
         self._state(State.CONNECTING)
         self._control(SABM | 0x10, True)
 
@@ -191,19 +216,19 @@ class Connection:
             raise ValueError('UI payload exceeds packet length')
         self.controls.append((ui_frame(self.mycall, destination, bytes(payload), tuple(via)), False))
 
-    def _frame(self, control, command, payload=b'', *, remote=None, via=None):
-        calls = (remote or self.remote, self.mycall, *(self.via if via is None else via))
+    def _frame(self, control, command, payload=b'', *, local=None, remote=None, via=None):
+        calls = (remote or self.remote, local or self.local, *(self.via if via is None else via))
         addresses = tuple(address(call, last=i == len(calls) - 1,
                                   flag=(command if i == 0 else not command if i == 1 else False))
                           for i, call in enumerate(calls))
         return Frame(addresses, control, 0xF0 if control & 1 == 0 else None, payload).encode()
 
-    def _control(self, control, command=False, *, remote=None, via=None):
+    def _control(self, control, command=False, *, local=None, remote=None, via=None):
         if len(self.controls) >= 32:
             self.abort('AX.25 control output overflow')
             return
         waits = command and bool(control & 0x10)
-        item = (self._frame(control, command, remote=remote, via=via), waits)
+        item = (self._frame(control, command, local=local, remote=remote, via=via), waits)
         if item not in self.controls:
             self.controls.append(item)
 
@@ -227,13 +252,13 @@ class Connection:
         for _ in range(count):
             frame = self.offered.popleft()
             if not frame.retried:
-                self.rtt = max(.1, .875 * self.rtt + .125 * (now - frame.sent_at))
+                self.srt = max(.1, .875 * self.srt + .125 * (now - frame.sent_at))
             self.delivered += len(frame.payload)
             self.confirmed(frame.payload)
         if count:
-            self.retries = 0
+            self.retries, self._busy_at = 0, None
             self._retry.clear()
-            self._deadline = now + 2 * self.rtt if self.offered or self._polling else None
+            self._deadline = now + 2 * self.srt if self.offered or self._polling else None
         return True
 
     def on_frame(self, raw):
@@ -245,7 +270,7 @@ class Connection:
         self._repeat(frame)
         # An unfinished path cannot reach the local endpoint merely because a
         # copy was decoded before its next repeater.
-        if dest != self.mycall or any(not a[6] & 0x80 for a in frame.addresses[2:]):
+        if dest not in (self.mycall, *self.aliases) or any(not a[6] & 0x80 for a in frame.addresses[2:]):
             return
         command = bool(frame.addresses[0][6] & 0x80) and not frame.addresses[1][6] & 0x80
         response = not frame.addresses[0][6] & 0x80 and bool(frame.addresses[1][6] & 0x80)
@@ -257,37 +282,43 @@ class Connection:
         kind = control & 0xEF
         route = tuple(callsign(a) for a in reversed(frame.addresses[2:]))
         if kind in (SABM, 0x6F):
-            same = self.active and source == self.remote
+            same = self.active and (source, dest) == (self.remote, self.local)
             duplicate_setup = (same and self.state is State.CONNECTED
-                               and self.vs == self.vr == self.accepted == 0)
+                               and not self._heard and self.delivered == 0)
             if kind == SABM and command and duplicate_setup:
-                self._control(UA | int(pf) << 4)
+                # Its call was repeated before our UA arrived, or because it never did.
+                # Only the second needs another, so the first gets time to show.
+                self._answer_due = self._answered_at + 2 * self.rtt * (len(self.via) + 1)
                 return
             if kind == SABM and command and same and self.state is State.CONNECTED:
-                # A reset after traffic is an explicit failed contact. Do not
-                # rebind accepted bytes or hide loss behind a zero frame count.
-                # A subsequent setup waits for the host's old output to drain.
+                # Do not rebind accepted bytes or hide loss behind a zero frame count.
+                # The caller's repeat finds the host done with the old contact. A DM
+                # here would tell it the station is refusing.
                 self._finish('peer reset after contact traffic')
-                self._control(DM | int(pf) << 4, remote=source, via=route)
+                if not self.listen or not self.can_accept():
+                    self._control(DM | int(pf) << 4, local=dest, remote=source, via=route)
                 return
             eligible = (self.listen or same and self.state is State.CONNECTING) and self.can_accept()
             if kind != SABM or not command or not eligible:
                 if command:
-                    self._control(DM | int(pf) << 4, remote=source, via=route)
+                    self._control(DM | int(pf) << 4, local=dest, remote=source, via=route)
                 return
-            if self.active and source != self.remote:
-                self._control(DM | int(pf) << 4, remote=source, via=route)
+            if self.active and not same:
+                self._control(DM | int(pf) << 4, local=dest, remote=source, via=route)
                 return
             self._fresh()
-            self.remote, self.via = source, route
+            self.local, self.remote, self.via = dest, source, route
+            self.srt = self.rtt * (len(route) + 1)
             self._control(UA | int(pf) << 4)
+            self._answered_at = self.clock()
             self._state(State.CONNECTED)
             return
-        if source != self.remote or self.state is State.DISCONNECTED:
+        if (source, dest) != (self.remote, self.local) or self.state is State.DISCONNECTED:
             if command and pf:
-                self._control(DM | 0x10, remote=source, via=route)
+                self._control(DM | 0x10, local=dest, remote=source, via=route)
             return
-        self._last_activity = self.clock()
+        self._last_activity, self._answer_due = self.clock(), None
+        self.frames_heard += 1
         if kind == UA and response and pf:
             if self.state is State.CONNECTING:
                 self.controls.clear()
@@ -313,7 +344,7 @@ class Connection:
             if response and pf and self._polling:
                 self._polling = False
                 self.retries = 0
-                self._deadline = self.clock() + 2 * self.rtt if self.offered else None
+                self._deadline = self.clock() + 2 * self.srt if self.offered else None
         if control & 1 == 0:
             if not command or frame.pid != 0xF0 or len(frame.info) > self.max_info:
                 return
@@ -322,6 +353,7 @@ class Connection:
                 self._rr(pf)
             elif ns == self.vr:
                 self.vr = (self.vr + 1) % 8
+                self._heard = True
                 self._reject = False
                 self.receive(frame.info)
                 if pf:
@@ -393,6 +425,22 @@ class Connection:
         if self._transmitting:
             return
         now = self.clock()
+        if self._answer_due is not None and now >= self._answer_due and self.state is State.CONNECTED:
+            self.controls.clear()
+            self._retry = deque(x.sequence for x in self.offered)
+            self.vs = len(self.offered)          # numbered from zero, as they went out
+            self.retries, self.peer_busy = 0, False
+            self._deadline, self._polling = None, False
+            self._answered_at, self._answer_due = now, None
+            self._control(UA | 0x10)
+        if self.state is State.CONNECTED and self.peer_busy and self.pending_bytes:
+            if self._busy_at is None:
+                self._busy_at = now
+            elif now - self._busy_at >= self.busy_limit:
+                self._finish('peer stayed busy')
+                self._control(DM)
+        else:
+            self._busy_at = None
         if self._ack_at is not None and now >= self._ack_at:
             self._rr()
         if self._deadline is not None and now >= self._deadline:
@@ -418,7 +466,7 @@ class Connection:
                 self.controls.popleft()
                 self._last_activity = now
                 if waits:
-                    self._deadline = now + min(120, 2 * self.rtt * 2 ** min(self.retries, 5))
+                    self._deadline = now + min(120, 2 * self.srt * 2 ** min(self.retries, 5))
             return
         if self.state is not State.CONNECTED or self.peer_busy:
             self._send_repeat()
@@ -432,7 +480,7 @@ class Connection:
             if self.transmit(self._frame(frame.sequence << 1 | self.vr << 5, True, frame.payload)):
                 frame.retried = True
                 self._retry.popleft()
-                self._deadline = now + 2 * self.rtt
+                self._deadline = now + 2 * self.srt
             return
         if self.pending and len(self.offered) < self.window:
             blob = self.pending[0]
@@ -443,7 +491,7 @@ class Connection:
                 self.offered.append(Offered(self.vs, blob, now))
                 self.vs = (self.vs + 1) % 8
                 if self._deadline is None:
-                    self._deadline = now + 2 * self.rtt
+                    self._deadline = now + 2 * self.srt
                 self._ack_at = None     # N(R) piggybacks the pending ACK
                 self._last_activity = now
             return

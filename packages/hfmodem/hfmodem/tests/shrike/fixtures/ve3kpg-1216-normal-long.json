@@ -1,0 +1,26 @@
+{
+  "file": "ve3kpg-1216-normal-long.npz",
+  "source": "VE3KPG 40 m, 2026-12-16 20:42 UTC, this station's own 48 kHz receive stream, onair-20261216T204254111341Z",
+  "source_rate": 48000,
+  "source_start": [
+    5791891,
+    5971891
+  ],
+  "resample": [
+    3,
+    5
+  ],
+  "rate": 28800,
+  "cut_start": [
+    5432,
+    5432
+  ],
+  "samples": 98048,
+  "first_training_start": 2880,
+  "frequency_shift_hz": -0.9,
+  "crc": [
+    "a90c",
+    "66e1"
+  ],
+  "sha256": "891a5c2b3d65df5a23d786f700ffefba9a78e7cd5d97dc0aea0932270c1e40c2"
+}

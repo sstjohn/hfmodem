@@ -41,6 +41,13 @@ check_dist() {
     return "$failed"
 }
 
+# auditwheel refuses a wheel that needs newer system symbols than its tag promises.
+audit_linux() {
+    local wheels=("$1"/*-linux_*.whl)
+    auditwheel repair --plat "$HFMODEM_WHEEL_PLATFORM" --only-plat --wheel-dir "$1" "${wheels[@]}"
+    rm "${wheels[@]}"
+}
+
 smoke() (
     local dist=$1 scratch venv_python
     dist=$(cd "$dist" && pwd)
@@ -170,6 +177,7 @@ case "$command" in
         for p in hfhost hfmodem creance; do
             if [[ $p == hfmodem && ${HFMODEM_WHEEL_PROFILE:-pure} == native ]]; then
                 HFMODEM_NATIVE=1 HFMODEM_PURE=0 "$PYTHON" -m build "packages/$p" --outdir "$dist/$p"
+                [[ ${HFMODEM_WHEEL_PLATFORM:-} != manylinux_* ]] || audit_linux "$dist/$p"
             else
                 HFMODEM_PURE=1 "$PYTHON" -m build "packages/$p" --outdir "$dist/$p"
             fi

@@ -233,7 +233,7 @@ def test_lanes_drain_while_the_idle_dial_waits_on_rigctld(radio):  # noqa: F811
     st = Station.__new__(Station)
     st.rig, st.arbiter, st.lanes = rig, TxArbiter(NS(samples=0), rig), {}
     st._stop, st._poll_stop = threading.Event(), threading.Event()
-    st.audio, st.replay, st.state = NS(breathe=lambda: None), None, 'owning'
+    st.audio, st.replay, st.overheard, st.state = NS(breathe=lambda: None), None, None, 'owning'
     ticks = []
     st._tick = lambda: ticks.append(None) or st._poll_stop.wait(.01)
     poll = threading.Thread(target=st._poll, daemon=True)

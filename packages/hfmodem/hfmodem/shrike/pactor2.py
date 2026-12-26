@@ -339,8 +339,8 @@ def channel_buffer(lanes: list[np.ndarray], start: int, path: Path) -> np.ndarra
     """Per-tone soft-bit lanes -> the decoder's channel-order buffer.
 
     `channel_index = (symbol * n_tones + tone_rank) * bits_per_cell + j`, and
-    **`tone_rank` 0 is the upper carrier**. The reference-vector comparison
-    on three frames is described in pactor2.md section 5.12.
+    **`tone_rank` 0 is the upper carrier**. The comparison on
+    recorded packets is described in pactor2.md section 5.12.
 
     **`j` runs the cell's bits LEAST SIGNIFICANT FIRST**, against `soft_bits`,
     which returns them most significant first. Also measured: reversing this axis

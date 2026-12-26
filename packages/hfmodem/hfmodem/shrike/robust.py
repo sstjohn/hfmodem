@@ -7,6 +7,7 @@ FSK onset is only a search hint, and no prediction is a measured P3 answer.
 `hear_caller` is the called side's read of the same exchange.
 """
 from dataclasses import dataclass, field
+from functools import cached_property
 import numpy as np
 from . import compress, p1rx, p2rx, p3acquire, pactor2, placement, spec
 
@@ -16,6 +17,10 @@ OBSERVED = {1: 'CS2', 4: 'CS5'}
 
 P2_ENTRIES = (*p1rx.ROBUST_P2_ENTRIES, *OBSERVED)
 """Heard bridge words, including observation-only P2 CS2 and CS5."""
+
+BRIDGE_ENTRIES = {1: P2_ENTRIES, 2: (0, 6, 7, 4)}
+"""A confirmed entry 7 ends a counter-1 call and grants a counter-2 call.
+Only counter 1 takes CS2 as an acknowledgement."""
 
 
 @dataclass(frozen=True)
@@ -29,11 +34,10 @@ class Control:
 
 def _exact(audio, at: int, radius: int, fs: int, preferred_swap: bool,
            lower: int | None, shortest: int = p2rx.CS_BITS,
-           sense: int = 1) -> list[tuple] | None:
+           sense: int = 1, entries: tuple = P2_ENTRIES) -> list[tuple] | None:
     """Exact unique words over the bracket, each alignment read at the longest
     prefix the audio holds of at least `shortest` bits; None if none holds it."""
     z = p2rx.bin_phasors(audio, fs)
-    entries = P2_ENTRIES
     table = p2rx.cs_table(True)[list(entries)]
     frame = round(at / fs * p2rx.ACQ_RATE) + p2rx.CS_FRAME_LAG
     slack = round(radius / fs * p2rx.ACQ_RATE)
@@ -61,7 +65,8 @@ def _exact(audio, at: int, radius: int, fs: int, preferred_swap: bool,
 
 def acquire(audio, at: int, *, radius: int, fs: int = 48000,
             preferred_swap: bool = False, lower: int | None = None,
-            bits: int = p2rx.CS_BITS, sense: int = 1) -> Control | None:
+            bits: int = p2rx.CS_BITS, sense: int = 1,
+            entries: tuple = P2_ENTRIES) -> Control | None:
     """Read heard P2 words over one bounded bracket, sharing its transform.
 
     `at` and the returned instant name the upper virtual lane's reference,
@@ -69,7 +74,7 @@ def acquire(audio, at: int, *, radius: int, fs: int = 48000,
     alignment nearest the prediction; its ordinary +/-2.5 ms tolerance is
     included by the caller.
     """
-    candidates = _exact(audio, at, radius, fs, preferred_swap, lower, bits, sense)
+    candidates = _exact(audio, at, radius, fs, preferred_swap, lower, bits, sense, entries)
     if not candidates:
         return None
     *_, swap, entry, found, n = min(candidates, key=lambda c: (c[4] in OBSERVED, c))
@@ -87,10 +92,8 @@ endpoint, 55-57 ms ahead of the key, tape F's CS1 holds 19-20 bits; N5TW
 (20 m, 12-19 17:17Z), whose robust answer came at d = 125 ms, put its CS1
 20 ms later and the read's end at B+1183.6 ms held 17 of them, so 36 openings
 went unanswered at 18. Over `P2_BRACKET` the noise false-accept union bound
-per acquisition is 20 alignments x 2 arrangements x 4 words (CS1, CS2,
-entry 6, CS5) x 2^-17 = 160 / 2^17 (about 0.0012207), under the 0.0012512
-that 18 bits over the earlier 41 alignments gave. Tracked reads search fewer
-alignments."""
+per acquisition is 20 alignments x 2 arrangements x at most 5 words
+(`BRIDGE_ENTRIES`) x 2^-17 = 200 / 2^17. Tracked reads search fewer alignments."""
 
 P2_BRACKET = (-10, 9)
 """Acquisition alignments, 1.25 ms each, around FSK-20 ms: FSK-32.5..-8.75 ms.
@@ -105,7 +108,8 @@ def _bracket(fs: int) -> tuple[int, int]:
 
 
 def read_p2(audio, at: int, fs: int = 48000, *, offset_hz: float = 0.0,
-            bits: int = p2rx.CS_BITS, sense: int = 1) -> list[Control] | None:
+            bits: int = p2rx.CS_BITS, sense: int = 1,
+            entries: tuple = P2_ENTRIES) -> list[Control] | None:
     """Every exact heard P2 word in Bridge.read's acquisition bracket, nearest
     the predicted reference first.
 
@@ -122,7 +126,7 @@ def read_p2(audio, at: int, fs: int = 48000, *, offset_hz: float = 0.0,
         x = p3acquire.compensate(x, offset_hz)
     reference = at - lo - round(.020 * fs)
     radius, lower = _bracket(fs)
-    found = _exact(x, reference, radius, fs, False, lower, bits, sense)
+    found = _exact(x, reference, radius, fs, False, lower, bits, sense, entries)
     if found is None:
         return None
     return [Control(entry, lo + at_, swap, bits=n) for *_, swap, entry, at_, n
@@ -198,6 +202,18 @@ def read_held_prefix(audio, at: int, fs: int = 48000, *, entry: int,
     return None
 
 
+def leading_idles(payload: bytes, status: int) -> int:
+    """Count up to two IDLEs at the start of a robust callsign field."""
+    if not status & spec.STATUS_TYPE:
+        return min(2, len(payload) - len(payload.lstrip(bytes([spec.IDLE]))))
+    # Each coded IDLE occupies 15 bits, least significant bit first.
+    if len(payload) >= 4 and payload[:3] == b'\x0f\x8f\x87' and payload[3] & 0x3f == 0x07:
+        return 2
+    if len(payload) >= 2 and payload[0] == 0x0f and payload[1] & 0x7f == 0x0f:
+        return 1
+    return 0
+
+
 @dataclass
 class Bridge:
     mycall: str
@@ -220,6 +236,9 @@ class Bridge:
     swap_offset: bool = False
     dropped: bool = False
     packets: dict = field(default_factory=dict, repr=False)
+    #: We match our counter to the request prefix at both levels.
+    #: One IDLE asks for PACTOR-3, two for PACTOR-4.
+    counter: int = 1
 
     def prepare(self) -> None:
         """Render both arrangements: alignment aliases share their waveform."""
@@ -230,7 +249,7 @@ class Bridge:
         for swapped in (False, True):
             audio = pactor2.data_burst(data, path, swapped=swapped, k=self.marker)
             audio.flags.writeable = False
-            self.packets[swapped] = (audio, f'P2 ROBUST BRIDGE counter=1{note}'
+            self.packets[swapped] = (audio, f'P2 ROBUST BRIDGE counter={self.counter}{note}'
                 f' field={data.hex()} marker={self.marker} swap={int(swapped)}')
 
     @property
@@ -257,33 +276,41 @@ class Bridge:
         return (self.mycall.lower() + '\r').encode('ascii')
 
     @property
+    def _plain(self) -> bytes:
+        return bytes([spec.IDLE]) * self.counter + self.line
+
+    @cached_property
+    def _level2(self) -> tuple[bytes, int]:
+        if self.text == 'pmc':
+            n = pactor2.PATHS[1].crc_bytes - 3
+            try:
+                coded = compress.pmc(self.line.decode('ascii'), field_bytes=n, leading_idles=self.counter)
+            except compress.PmcCapacityError:
+                # Two IDLEs and an eight-character call with CR fit in 11 plain bytes.
+                pass
+            else:
+                return coded, spec.status_byte(self.counter, spec.DataType.PMC_ENGLISH)
+        return self._plain, self.counter
+
+    @property
     def payload(self) -> bytes:
-        n = self.path.crc_bytes - 3
-        if self.slow:
-            # NC3Z's level-1 announcement (7120 kHz, 2026-12-11 00:33Z) is
-            # ASCII behind two IDLEs, `1e1e6e6333`, and the rest of its line
-            # rides the next counter; a level-1 field holds no callsign line.
-            return (bytes([spec.IDLE]) * 2 + self.line)[:n]
-        if self.text == 'ascii':
-            return self.line
-        return compress.pmc(self.line.decode('ascii'), field_bytes=n)
+        return self._plain[:self.path.crc_bytes - 3] if self.slow else self._level2[0]
 
     @property
     def tail(self) -> bytes:
         """The part of the line the callsign packet leaves to the next counter."""
-        return self.line[len(self.payload) - 2:] if self.slow else b''
+        return self.line[len(self.payload) - self.counter:] if self.slow else b''
 
     @property
     def status(self) -> int:
-        return 0x19 if self.text == 'pmc' and not self.slow else 0x01
+        return self.counter if self.slow else self._level2[1]
 
     @property
     def marker(self) -> int:
-        """K4MCK's SL2 callsign packet has k=2 and NC3Z's level-1 one k=0: flag 0
-        on the first packet, which `inverted` gives at counter 1. The general
-        phase is unresolved."""
-        flag = (self.status & 1) ^ (self.marker_flag == 'inverted')
-        return pactor2.marker_index(self.path.level, False, flag)
+        """K4MCK's SL2 callsign packet at counter 1 and KJ5XF's at counter 2 have
+        k=2, and NC3Z's level-1 one k=0: flag 0 on the first packet, whatever
+        its counter. The general phase is unresolved."""
+        return pactor2.marker_index(self.path.level, False, self.marker_flag != 'inverted')
 
     def read(self, audio, origin: int, boundary: int, slot: int) -> tuple[bool, str]:
         """Consume this keyed cycle once. Return (confirmed grant, report)."""
@@ -309,7 +336,8 @@ class Bridge:
         radius, lower = _bracket(self.fs) if acquiring else (round(.0025*self.fs), None)
         got = acquire(x, at, radius=radius, fs=self.fs,
                       preferred_swap=bool((self.cycles-1)%2 ^ self.swap_offset),
-                      lower=lower, bits=P2_PREFIX_BITS, sense=1)
+                      lower=lower, bits=P2_PREFIX_BITS, sense=1,
+                      entries=BRIDGE_ENTRIES[self.counter])
         grant = False
         if got is not None and got.entry not in OBSERVED:
             measured = origin+lo+got.at-boundary
@@ -319,7 +347,7 @@ class Bridge:
                 self.phase = measured
             self.candidate = (slot, measured)
             self.silent = 0
-            grant = got.entry == 6 and self.phase is not None
+            grant = (got.entry == 6 or got.entry == 7 and self.counter == 2) and self.phase is not None
         else:
             # The held answer is read where the first one was measured, in the
             # polarity the slot's parity gives it: a peer still answering in FSK

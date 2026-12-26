@@ -157,8 +157,8 @@ def our_over(io):
 
 # -- kestrel closes: the peer's ack of the last over -------------------------
 
-@pytest.mark.parametrize('name', ['noise09-answerer', 'noise055-answerer'])
-def test_peers_ack_of_our_last_over_is_read_and_the_close_goes_on(name):
+@pytest.mark.parametrize('name,ack_block', [('noise09-answerer', 2140), ('noise055-answerer', 2137)])
+def test_peers_ack_of_our_last_over_is_read_and_the_close_goes_on(name, ack_block):
     """The peer's frame-1 ack follows our 4.12 s over by 0.3 s (its PTT 74.33-74.82
     at 0.9, transcript time). b8996e08b read none of its eleven repeats; the
     farewell's drain timed out at 30 s and the peer closed on its own 90 s later."""
@@ -168,6 +168,7 @@ def test_peers_ack_of_our_last_over_is_read_and_the_close_goes_on(name):
     assert client.farewell, io.logs
     over = our_over(io)
     assert client.drained_at is not None and client.drained_at - (over + 4.12) < 1.2, (over, io.logs[-8:])
+    assert round((client.drained_at - CUT_START) * M.FS) == ack_block * BLOCK
     assert any('read on their weaker carriers' in m for _, m in io.logs)
     assert any('asked WI9YZA for the turn to close in' in m for _, m in io.logs), io.logs[-8:]
 
@@ -262,19 +263,21 @@ def test_the_clean_call_closes_on_peers_receiver_disconnect():
 def test_peers_connected_ack_is_read_under_noise(rms):
     """The peer's connected-ack is its frame-1 control burst (43.2-43.7 s on the
     cut). Read by its preamble alone it needs four pairs exact; under the injected
-    noise it is read on its weaker carriers, 0.1 s past its last symbol."""
+    noise it is read on its weaker carriers as the burst ends."""
     hs, io = caller()
     x = audio('clean-caller')
     x = np.clip(x + band_noise(len(x), rms), -1, 1)
     client = Caller()
     replay(hs, x, 52.0, connect_at=35.85, host=client)
     assert client.connected_at is not None and 43.7 <= client.connected_at <= 44.2, io.logs[-6:]
+    assert round((client.connected_at - CUT_START) * M.FS) == 644 * BLOCK
     assert any('connected-ack on the receive stream, read on its weaker carriers' in m
                for _, m in io.logs)
     # The peer's frame-1 poll behind our confirm (46.2-46.7) is the same kind of
     # frame; its grant answers the recorded kestrel's request, not ours.
     polls = [t for t, m in io.logs if 'rx control-burst poll from WI9YZA' in m]
     assert polls and 46.7 <= polls[0] <= 47.3, io.logs[-6:]
+    assert round((polls[0] - CUT_START) * M.FS) == 788 * BLOCK
 
 
 # -- af547a830: the frames the first fix left -----------------------------------

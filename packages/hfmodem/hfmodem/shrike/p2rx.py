@@ -283,7 +283,7 @@ def bin_phasors(audio: np.ndarray, fs: int = FS_DEFAULT, *,
     window = tablegen.acq_window()
     nfft = window.size
     x = np.asarray(audio, dtype=float)
-    if fs != fs_i:
+    if x.size and fs != fs_i:
         # Whole ratios decimate; interpolating instead costs a third of the
         # correlator's output on real audio, because linear interpolation is a
         # poor anti-alias filter and the codeword lives in the phase.
@@ -292,6 +292,8 @@ def bin_phasors(audio: np.ndarray, fs: int = FS_DEFAULT, *,
         else:
             m = int(round(len(x) * fs_i / fs))
             x = np.interp(np.linspace(0, len(x) - 1, m), np.arange(len(x)), x)
+    if not x.size:
+        return np.zeros((0, nfft), dtype=complex)
     n = np.arange(len(x))
     bb = x * np.exp(-2j * np.pi * ACQ_LO_HZ * n / fs_i)
     dec = np.convolve(bb, tablegen.acq_lowpass())[:len(x)][decim - 1::decim]
@@ -1065,7 +1067,7 @@ def control_signal_at(audio: np.ndarray, at: int, fs: int = FS_DEFAULT, *,
                       bin_pair: int = CENTRE_BIN_PAIR, swapped: bool = False,
                       entries: tuple[int, ...] = tuple(range(6)),
                       reach: tuple[int, int] | None = None, sense: int = 1,
-                      entry_tail: bool = False
+                      entry_tail: bool = False, nominal_word: int | None = None
                       ) -> tuple[int, int, int] | None:
     """The codeword whose reference pulse the caller predicts at sample `at`.
 
@@ -1086,7 +1088,9 @@ def control_signal_at(audio: np.ndarray, at: int, fs: int = FS_DEFAULT, *,
     `hunt_control_signals` slides the codewords over a whole bitstream and is an
     analysis tool; a read takes the span the cycle can put an answer in.
     With `entry_tail`, the caller limits references to those supported by
-    `CS_ENTRY_READ_AFTER_S`.
+    `CS_ENTRY_READ_AFTER_S`. If the turnaround estimate excludes the nominal
+    pulse by at most one symbol, `nominal_word` permits that word alone at
+    that pulse, with both lanes exact and only if the ordinary read misses.
     """
     phasors = bin_phasors(audio, fs, tail_frames=CS_ENTRY_TAIL_FRAMES if entry_tail else 0)
     frame = int(round(at / fs * ACQ_RATE)) + CS_FRAME_LAG
@@ -1101,12 +1105,22 @@ def control_signal_at(audio: np.ndarray, at: int, fs: int = FS_DEFAULT, *,
         return None
     # Every offset at once: one at a time costs a silent reply window 14 ms in
     # front of the next key.
-    at_frame = np.arange(lo, hi + 1)
+    extra = (nominal_word is not None and nominal_word in entries
+             and -FRAMES_PER_SYMBOL <= early < 0 and frame >= LANE_LEAD_FRAMES)
+    at_frame = np.arange(lo - int(extra), hi + 1)
+    if extra:
+        at_frame[0] = frame
     lanes = np.stack([_cs_differentials(z[(at_frame - lead)[:, None] + pulses, b])
                       for b, lead in zip(lane_tones(bin_pair, swapped ^ (sense < 0)),
                                          (0, LANE_LEAD_FRAMES))], axis=1)
     held, soft, forty, twenty = _cs_distances(lanes, table)
     soft = np.where(held[:, None] & (forty <= CS_MAX_BIT_ERRORS), soft, np.inf)
+    if extra:
+        column = entries.index(nominal_word)
+        if (forty[0, column] == 0 and soft[0, column] <= CS_MAX_DISTANCE
+                and not np.any(soft[1:] <= CS_MAX_DISTANCE)):
+            return nominal_word, 0, at
+        soft, twenty, at_frame = soft[1:], twenty[1:], at_frame[1:]
     j = np.argmin(soft, axis=1)
     nearest = soft[np.arange(len(j)), j]
     d = at_frame - frame

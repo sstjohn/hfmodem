@@ -58,8 +58,9 @@ reaching a marker. STANAG 4285 is built to the published text.
 The 39-tone receiver has decoded published recordings
 ([TONE39.md](../../protocols/bateleur/TONE39.md)).
 [SELCALL.md](../../protocols/bateleur/SELCALL.md) records three published
-selcall decodes, and [ALE.md](ALE.md#interoperability-evidence) lists the ALE checks.
-The transmitters are tested against this receiver.
+selcall decodes. [ALE.md](ALE.md#interoperability-evidence) lists what LinuxALE,
+openALE and other stations' signals show for ALE.
+The other transmitters are tested against this receiver.
 
 The 4285 Annex A tables were cross-checked against hcab14's published decoder.
 These readings come from the published text; the last column names a recording that
@@ -217,6 +218,20 @@ The receiver:
      nothing about the channel's shape and is used for a frame only when it
      is clearly better.
 4. Compute max-log soft decisions, deinterleave, and run a soft Viterbi decoder.
+5. For 188-110, judge every 0.2 s whether the signal is there: from the Walsh
+   patterns at 75 bit/s, from the probes at the other rates. While it is away,
+   the frequency and timing loops run on at their average rates, what is
+   received goes to the decoder as erasures after the first second, and
+   decoded bytes are kept back. They are delivered in their places when the
+   signal returns, and dropped if it stays away for 10 s or another
+   transmission begins, in any waveform the modem is listening for. A message
+   without an EOM ends at the last interleaver block the signal was there for
+   two thirds of. A STANAG 5066 node does not wait: it may answer a second or
+   so after the signal goes.
+
+In simulation at 75, 600 and 2400 bit/s, with up to 100 ppm of clock error, the
+receiver picks the signal up again after fades of up to about 9 s. The bytes
+sent during a fade are lost, with their interleaver blocks.
 
 `patheq.py` and `phy.py` describe the equalizer choices.
 

@@ -4,7 +4,7 @@
 
 Recorded controls remain recorded; matching ACKs are a labeled synthetic model.
 """
-from hfmodem.tests.evidence import optional_path as evidence_path
+from hfmodem.tests.evidence import own_code
 from pathlib import Path
 from functools import partial
 import json
@@ -13,7 +13,7 @@ import sys
 import pytest
 
 ROOT = Path(__file__).resolve().parents[5]
-BENCH = evidence_path('data/evidence/d984e6b7cdaac09a28fc66518c2e87d17cb0ae8e299edf2d3afc0da35e11f3ac')
+BENCH = own_code('data/evidence/d984e6b7cdaac09a28fc66518c2e87d17cb0ae8e299edf2d3afc0da35e11f3ac')
 if not all((BENCH / name).is_file() for name in ("waveform_gate.py", "readers.py")):
     pytest.skip("private waveform bench is absent from this distribution", allow_module_level=True)
 sys.path.insert(0, str(BENCH))

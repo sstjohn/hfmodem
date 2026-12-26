@@ -3,7 +3,7 @@
 
 """The audio callback's own account of itself.
 
-`rates.lost_step` says a block was captured and never handed over. It cannot say
+The loss counter says a block was captured and never handed over. It cannot say
 what the callback thread was doing when that happened, and a finished recording
 cannot either -- the hole is the one thing not in it. So this records, from
 inside the callback, the six facts the counter is a function of: when Python
@@ -52,6 +52,7 @@ class CallbackTrace:
                  timestamp_limitation: str | None = None) -> None:
         self.blocksize, self.fs = blocksize, fs
         self.timestamp_limitation = timestamp_limitation
+        self.air_at = None
         self.n = 0
         self.dropped = 0          # callbacks past `capacity`, recorded nowhere
         self.t_in = np.zeros(capacity)     # monotonic, at callback entry
@@ -184,7 +185,10 @@ class CallbackTrace:
         return self.adc[:i] - self.n0[:i] / self.fs
 
     def losses(self) -> np.ndarray:
-        """Indices of the callbacks `lost_step` charges a loss to."""
+        """The ALSA stream supplies its journal since raw excursions include jitter."""
+        if self.air_at is not None:
+            indices = np.searchsorted(self.n0[:self.n], [at for at, _ in self.air_at])
+            return indices[indices < self.n]
         if self.timestamp_limitation:
             return np.empty(0, dtype=np.int64)
         return self.excursions()
@@ -198,6 +202,8 @@ class CallbackTrace:
         return np.nonzero(step > self.blocksize / 2 / self.fs)[0]
 
     def lost_samples(self) -> int:
+        if self.air_at is not None:
+            return sum(n for at, n in self.air_at if self.n and at <= self.n0[self.n - 1])
         return 0 if self.timestamp_limitation else self._excursion_samples()
 
     def estimated_lost_samples(self) -> int:
@@ -230,7 +236,9 @@ class CallbackTrace:
             stall_stacks=np.array([s[3] for s in self.stalls], dtype=str),
             **(dict(timestamp_limitation=self.timestamp_limitation,
                     estimated_lost_samples=self.estimated_lost_samples(),
-                    lost_samples=self.lost_samples()) if self.timestamp_limitation else {}))
+                    lost_samples=self.lost_samples()) if self.timestamp_limitation else {}),
+            **(dict(loss_indices=self.losses(), lost_samples=self.lost_samples())
+               if self.air_at is not None else {}))
         return path
 
     def report(self) -> str:

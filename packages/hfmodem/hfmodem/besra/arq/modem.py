@@ -25,6 +25,7 @@ ways over the same core:
 
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
 import logging
 import queue
 import threading
@@ -33,6 +34,7 @@ from collections import deque
 
 import numpy as np
 
+from ..burst import cipher as CIPHER
 from ..burst.stream import KEYING_S
 from ..frame import callsign, frame as F
 from ..host import protocol as P
@@ -40,18 +42,24 @@ from ..host.modem_core import ModemCore, ModemObserver, TransmitRefused
 from ..phy import modulator
 from ..phy.cwid import render_cwid
 from ..phy.demodulator import SAMPLE_RATE, DecodedFrame, Demodulator
-from .session import ArqSession, peer_quality
+from .session import ArqSession, _is_data, peer_quality
 
 log = logging.getLogger(__name__)
 
-# Counted from the first transmission after the last ID, as ardopcf counts it.
-# The ID still waits for a turn of ours, so it falls due a minute early to land
-# inside the ten-minute identification rule.
+# Unattended links count from the first transmission after the last ID.
 ID_INTERVAL_S = 540.0
+#: An identification is not put off past this long after the last one, less the time to send it.
+ID_LIMIT_S = 600.0 - 10.0
+
+PING, PINGACK = 0x3E, 0x3D
+#: Seconds between the end of a ping and the next: room for a turnaround and a PingAck.
+PING_INTERVAL_S = 2.0
 
 
+from hfmodem.core import mark
 from hfmodem.core.recording import contact_established, contact_ended
 from hfhost.waits import join
+from hfmodem.core.hostio import report_over
 
 
 class _ObserverAdapter:
@@ -65,6 +73,11 @@ class _ObserverAdapter:
         self.modem = modem
 
     def newstate(self, state: str) -> None:
+        if self.modem is not None:
+            if state == P.ArdopState.DISC:
+                self.modem._use_bandwidth(*self.modem._arqbw)
+            else:
+                self.modem._settled = None
         self._obs.modem_newstate(state)
 
     def connected(self, remote: str, bw: int) -> None:
@@ -79,6 +92,9 @@ class _ObserverAdapter:
         if self.modem is not None:
             reason = getattr(self.modem._session, '_recording_reason', 'link interrupted')
             contact_ended(self.modem, reason)
+            report_over(self._obs, reason in ('disconnect', 'disc_timeout'),
+                        len(self.modem._session.last_unconfirmed))
+            self.modem.ended = reason
         self._obs.modem_disconnected()
 
     def data_received(self, kind: str, blob: bytes) -> None:
@@ -96,8 +112,11 @@ class _ObserverAdapter:
     def status(self, text: str) -> None:
         self._obs.modem_status(text)
 
+    def rejected(self, remote: str, busy: bool) -> None:
+        self._obs.modem_rejected(remote, busy)
 
-class _TransmissionRetired(ConnectionAbortedError):
+
+class TransmissionRetired(ConnectionAbortedError):
     pass
 
 
@@ -115,14 +134,19 @@ class BesraModem(ModemCore):
                  leader_ms: int = modulator.DEFAULT_LEADER_MS,
                  threaded: bool = False, burst: bool = True) -> None:
         self.burst = burst
+        #: `burst.known.Known`, which keeps the stations that Burst links were made with.
+        self.burst_known = None
+        #: Whether ConReq and ConAck carry the mark of `core.mark`.
+        self.marked = False
         self._burst = None
         self._start_threaded = threaded    # host server drives live; sim drives passively
         self._mycall = ""
         self._myaux = ()
+        self._session: ArqSession | None = None
         self._gridsquare = ""
-        self._bandwidth = min(bandwidth, 2000)
-        self._burst_wide = bandwidth == 2400
-        self._bw_forced = False
+        self._arqbw = (bandwidth, False)
+        self._call_bandwidth = None
+        self._use_bandwidth(*self._arqbw)
         self._listen = False
         self._protocolmode = "ARQ"
         self._timeout_s = timeout_s
@@ -132,24 +156,44 @@ class BesraModem(ModemCore):
         self._drivelevel = 100
         self._autobreak = True
         self._cwid = 'FALSE'
+        self.attended = False
+        self.automatic_id = True
         self._closing_id = None
+        #: When the ID owed since an abort may go out, and whose. Unlike `_closing_id` it
+        #: holds nothing up: a call may go ahead of it, and the call's own ID then does.
+        self._owed_id = None
+        self._fskonly = False
+        self._monitor = True
+        self._pingack = True
+        self._ping = None
+        self._settled = None
         self._fec = None
         self._fec_even = True
         self._fec_last = None
         self._fec_last_at = float("-inf")
         self._tx_bandwidth = None
         self._unidentified_since = None
+        self._unidentified_as = None
+        self._last_sent = ''
+        self._id_given_up = None
 
         self._observer: ModemObserver | None = None
         self.retired = deque(maxlen=16)
         self.last_payload_status = None
-        self._session: ArqSession | None = None
         self._demod = Demodulator(expect_session=self.expected_session,
                                   rx_epoch=self.rx_epoch)
         self._clock = 0.0
         self.audio_out = None            # set by the air / device: called with int16 samples
+        self.emitting_call = None
+        #: The frame going out, for the operator's display.
+        self.emitting = {}
+        #: Told of each ARDOP Burst transmission received, for the same display.
+        self.burst_heard = lambda name: None
         self.receive_poll = None         # live capture: drain RX before polling timers
         self.may_answer = lambda: True
+        self.answer_cipher_modes = 'none'
+        self.regulatory = ''             # the station's emission profile, for its notices
+        self.may_identify = lambda: True
         self.longest_key_s = KEYING_S    # what the transmitter's own limit admits
 
         self._lock = threading.RLock()
@@ -157,6 +201,9 @@ class BesraModem(ModemCore):
         self._pump: threading.Thread | None = None
         self._running = False
         self._generation = 0
+        self._holds = 0
+        self._id_refusal = None
+        self._holds_lock = threading.Lock()
 
     # -- ModemCore lifecycle ----------------------------------------------
 
@@ -166,6 +213,7 @@ class BesraModem(ModemCore):
         self._generation += 1
         self._rx_q = queue.Queue()
         self._observer = observer
+        self.ended = None                    # why the last contact ended
         self._session = ArqSession(
             self._mycall, transport=self, observer=_ObserverAdapter(observer, self),
             bandwidth=self._bandwidth, bandwidth_forced=self._bw_forced,
@@ -173,10 +221,13 @@ class BesraModem(ModemCore):
             listen=self._listen, identify=self._identify_on_close)
         self._session.myaux = self._myaux
         self._session.burst_wide = self._burst_wide
-        if self.burst:
-            from ..burst.link import BurstLink
-            self._burst = BurstLink(self)
-            self._session.burst = self._burst
+        self._session.answer_cipher_modes = self.answer_cipher_modes
+        self._session.regulatory = self.regulatory
+        CIPHER.provider()                    # loading one can take seconds, so not in a call
+        self._session.accept_caller = getattr(observer, 'modem_accept_caller', self._session.accept_caller)
+        self._session.peer_idle = getattr(observer, 'modem_peer_idle', self._session.peer_idle)
+        self._session.fsk_only = self._fskonly
+        self._attach_burst()
         self._session.tick(self._clock)      # publishes the initial NEWSTATE DISC
         self._session.autobreak = self._autobreak
         if self._start_threaded if threaded is None else threaded:
@@ -190,8 +241,9 @@ class BesraModem(ModemCore):
         self._running = False
         self._generation += 1
         with self._lock:
-            self._closing_id = None
+            self._closing_id = self._owed_id = self._id_refusal = None
             self._fec = None
+            self._ping = None
             if self._session is not None:
                 self._session.abort()
                 session = self._session
@@ -233,11 +285,35 @@ class BesraModem(ModemCore):
         with self._lock:
             return self._session.queued if self._session else 0
 
+    @property
+    def confirmed(self) -> int:
+        """Bytes of this link's payload the peer has acknowledged, read without the lock."""
+        session = self._session
+        return session.confirmed_total if session else 0
+
+    @property
+    def in_flight(self) -> int:
+        """Bytes keyed and not yet acknowledged, read without the lock."""
+        session = self._session
+        if session is None:
+            return 0
+        burst = session.burst
+        return session._in_process or (burst.in_flight if burst is not None else 0)
+
+    @property
+    def heard(self) -> int:
+        """Frames of this link heard from the peer, read without the lock."""
+        session = self._session
+        return session.heard if session else 0
+
     def expected_session(self) -> int | None:
         """The ARQ session id the demodulator should treat as corroborating a bare
         control frame right now (`ArqSession.expected_session`), or None. A method
         rather than a property so it can be handed to a `Demodulator` as its
-        `expect_session` callable — the radio backend's decoder polls it live."""
+        `expect_session` callable — the radio backend's decoder polls it live. While
+        pinging it is the unconnected session, which a PingAck carries."""
+        if self._ping is not None:
+            return 0xFF
         s = self._session
         return s.expected_session if s is not None else None
 
@@ -254,18 +330,35 @@ class BesraModem(ModemCore):
             if self._session is not None and self._session.state != P.ArdopState.DISC:
                 raise ValueError('burst setting requires an idle modem')
             self.burst = bool(on)
-            self._burst = None
-            if self.burst and self._session is not None:
-                from ..burst.link import BurstLink
-                self._burst = BurstLink(self)
+            self._attach_burst()
+
+    def _attach_burst(self):
+        self._burst = None
+        if self._session is None:
+            return
+        if self.burst and not self._fskonly:
+            from ..burst.link import BurstLink
+            self._burst = BurstLink(self)
+        self._session.burst = self._burst
+
+    def set_fskonly(self, on: bool) -> None:
+        with self._lock:
+            if self._session is not None and self._session.state != P.ArdopState.DISC:
+                raise ValueError('setting requires an idle modem')
+            self._fskonly = on
             if self._session is not None:
-                self._session.burst = self._burst
+                self._session.fsk_only = on
+            self._attach_burst()
 
     def set_mycall(self, call: str) -> None:
         # The host sets MYCALL after start(), so push it into the live session.
         with self._lock:
-            if self._closing_id is not None:
+            if self._closing_id is not None and not self.quiet:
                 raise ValueError('closing identification is pending')
+            self.restore_mycall(call)
+
+    def restore_mycall(self, call: str) -> None:
+        with self._lock:
             self._mycall = call
             if self._session is not None:
                 self._session.mycall = call
@@ -283,19 +376,39 @@ class BesraModem(ModemCore):
                 self._session.listen = on and self._protocolmode == "ARQ"
 
     def set_protocolmode(self, mode: str) -> None:
-        with self._lock:
+        with self.transmit_hold() if mode == "RXO" else nullcontext(), self._lock:
             self._protocolmode = mode
+            if mode == "RXO":
+                self._go_quiet()
             if self._session is not None:
                 self._session.listen = self._listen and mode == "ARQ"
 
     def set_codec(self, on: bool) -> None:
-        with self._lock:
-            if (not on and (self._closing_id is not None or self._session is not None
-                    and (self._session.state != P.ArdopState.DISC or self._session.queued))):
-                raise ValueError("CODEC stop requires an idle lane with an empty queue")
+        with nullcontext() if on else self.transmit_hold(), self._lock:
             self._codec_online = on
+            if not on:
+                self._go_quiet()
             if self._observer is not None:
                 self._observer.modem_newstate(self.state)
+
+    def _go_quiet(self):
+        self._fec = self._ping = None      # an identification still due waits for the resume
+        if self._burst is not None:
+            self._burst.silenced = True
+        if self._session is not None and self._session.state != P.ArdopState.DISC:
+            self._session.abort()
+            self._owe_identification()
+
+    def hold_transmit(self, on: bool) -> None:
+        with self._holds_lock:
+            self._holds += 1 if on else -1
+        if on and (burst := self._burst) is not None:
+            burst.silenced = True
+
+    @property
+    def transmit_held(self) -> bool:
+        """A command that ends all sending is waiting: what plays the frame cuts it short."""
+        return self._holds > 0
 
     def set_drivelevel(self, level: int) -> None:
         if not 0 <= level <= 100:
@@ -335,15 +448,87 @@ class BesraModem(ModemCore):
         with self._lock:
             self._cwid = mode
 
+    settles = True
+
+    def when_settled(self, tell) -> None:
+        with self._lock:
+            self._settled = tell
+
+    def _tell_settled(self):
+        if (self._settled is None or self.state != P.ArdopState.DISC or self._ping is not None
+                or self.identification_pending or self._owed_id is not None
+                or self._burst is not None and self._burst.keys_next):
+            return
+        tell, self._settled = self._settled, None
+        tell()
+
     @property
     def identification_pending(self):
         return self._closing_id is not None
 
     @property
+    def owes_identification(self) -> bool:
+        return self.identification_pending or self._owed_id is not None
+
+    @property
+    def identification_holds_channel(self) -> bool:
+        """Not during a pause, nor between tries of one the station refused."""
+        if self.quiet:
+            return False
+        if self._owed_id is not None:
+            return self._burst is None or not self._burst.abort_waits
+        return self._closing_id is not None and self._id_refusal is None
+
+    @property
+    def quiet(self) -> bool:
+        return self._protocolmode == "RXO" or not self._codec_online
+
+    @property
     def emission_bandwidth(self):
         return self._tx_bandwidth or self._bandwidth
 
+    @property
+    def pinging(self) -> bool:
+        return self._ping is not None
+
+    def ping(self, target, repeats):
+        with self._lock:
+            self._require_auxiliary_idle()
+            payload = callsign.pack_callsign(self._mycall) + callsign.pack_callsign(target)
+            self._ping = dict(payload=payload, left=repeats, due=self._clock)
+            self._ping_tick(self._clock)
+
+    def _ping_tick(self, now):
+        ping = self._ping
+        if now < ping['due']:
+            return
+        if not ping['left'] or self._session.state != P.ArdopState.DISC:
+            self._ping = None
+            return
+        ping['left'] -= 1
+        ping['due'] = now + self._send_probe(PING, ping['payload']) + PING_INTERVAL_S
+
+    def _send_probe(self, frame_type, payload):
+        # A ping goes out with twice the set leader.
+        leader_ms = self._leader_ms * (2 if frame_type == PING else 1)
+        self._tx_bandwidth = 200
+        try:
+            return self.send(frame_type, payload, 0xFF, leader_ms=leader_ms)
+        finally:
+            self._tx_bandwidth = None
+
+    def _heard_ping(self, frame):
+        ours = frame.target in (self._mycall, *self._myaux)
+        if ours or self._monitor:
+            self._observer.modem_ping(frame.caller, frame.target, frame.sn_db, frame.quality)
+        if ours and self._pingack and self._session.listen and not self.identification_pending:
+            answer = bytes([(frame.sn_db + 10) << 3 | max(0, (frame.quality - 30) // 10) & 7])
+            self._send_probe(PINGACK, answer * 3)
+            self._observer.modem_pingreply()
+
     def _require_auxiliary_idle(self):
+        if self._protocolmode == "RXO":
+            raise ValueError('Not from mode RXO')
         if (not self._codec_online or self.state != P.ArdopState.DISC
                 or self.identification_pending):
             raise ValueError('unconnected transmission requires an idle online lane')
@@ -357,6 +542,7 @@ class BesraModem(ModemCore):
                 return
             self._require_auxiliary_idle()
             fd = next(fd for fd in F.FRAMES.values() if fd.name == mode + '.E')
+            self._settled = None
             self._fec = dict(frame=fd, repeats=repeats, identify=identify,
                              due=self._clock, payload=None, left=0)
             self._observer.modem_newstate(self.state)
@@ -408,25 +594,90 @@ class BesraModem(ModemCore):
         # the ARQ bandwidth is 200. Declare it before the station sink is called.
         self._tx_bandwidth = max(self._bandwidth, 500 if cwid != 'FALSE' else 200)
         try:
-            duration = self._emit_samples(samples, label='IDFrame' +
-                                          (' + CWID' if cwid != 'FALSE' else ''))
+            label = 'IDFrame' + (' + CWID' if cwid != 'FALSE' else '')
+            duration = self._emit_samples(samples, identifies=call, label=label)
         finally:
             self._tx_bandwidth = None
-        self._unidentified_since = None
+        if self._owed_id is not None and self._owed_id[1][0] == call:
+            self._owed_id = None
         if self._observer is not None:
             self._observer.modem_data_received('IDF', f' {call}:[{grid}] '.encode('ascii'))
         return duration
 
-    def _identify_on_close(self, reason):
-        identity = (self._mycall, self._gridsquare, self._cwid)
+    def _send_closing_identification(self):
+        """Send the identification due. Cut short or refused, it stays due; a
+        transmitter that failed is reported and not tried again."""
+        _, identity = self._closing_id
+        try:
+            self._send_identification(*identity)
+        except TransmissionRetired:
+            raise
+        except TransmitRefused as exc:
+            self._closing_id = (self._clock + 5, identity)
+            if str(exc) != self._id_refusal and self._observer is not None:
+                self._observer.modem_refused(f'closing identification not sent: {exc}')
+            self._id_refusal = str(exc)
+        except BaseException:
+            self._closing_id = self._id_refusal = None
+            self._id_given_up = self._unidentified_since
+            raise
+        else:
+            self._closing_id = self._id_refusal = None
+
+    def _identify_on_close(self, reason, after=5.):
+        if not self.automatic_id and self._cwid == 'FALSE':
+            return
+        identity = self._identity
         if reason == 'peer_disc':
             # END precedes the caller's immediate ID. The supplied Windows
             # implementation schedules its own final ID five seconds later.
             # Physical channel/timing qualification remains a separate gate;
             # the station arbiter enforces ownership, not channel occupancy.
-            self._closing_id = (self._clock + 5, identity)
+            self._closing_id = (min(self._clock + after, self._id_limit), identity)
         else:
-            self._send_identification(*identity)
+            try:
+                self._send_identification(*identity)
+            except TransmissionRetired:
+                self._closing_id = (self._clock, identity)      # cut short, so still due
+                raise
+
+    @property
+    def ended_calling(self) -> bool:
+        """Whether the last thing sent was a connect request, which carries both callsigns."""
+        return self._last_sent.startswith(('ConReq', 'BurstReq'))
+
+    @property
+    def _identity(self):
+        return self._mycall, self._gridsquare, self._cwid
+
+    def _owe_identification(self, after=5., identity=None):
+        """After an abort, for what has gone out since the last ID. Each goodbye repeated to a
+        Burst peer, given with the ``identity`` of its contact, puts the ID off again."""
+        if not self.automatic_id and self._cwid == 'FALSE':
+            return
+        if (self._unidentified_since in (None, self._id_given_up) or self._closing_id is not None
+                or self._owed_id is not None and identity is None):
+            return
+        self._owed_id = self._clock + after, identity or self._unidentified_as
+
+    def forgive_identification(self):
+        """The channel is another one now: what went out on the last is not identified here."""
+        with self._lock:
+            self._closing_id = self._owed_id = self._id_refusal = None
+            self._unidentified_since = self._id_given_up = None
+
+    def _owed_id_due(self, now) -> bool:
+        if (self._owed_id is None or now < self._owed_id[0] or self.quiet
+                or self.state != P.ArdopState.DISC or self._ping is not None):
+            return False
+        # Admission comes last: it takes the station.
+        return (self._burst is None or self._burst.clear_for_id(
+            now, self._owed_id[0], self._id_limit)) and self.may_identify()
+
+    @property
+    def _id_limit(self) -> float:
+        return float('inf') if self._unidentified_since is None else (
+            self._unidentified_since + ID_LIMIT_S)
 
     def two_tone_test(self):
         with self._lock:
@@ -452,18 +703,34 @@ class BesraModem(ModemCore):
         # ARQBW arrives after start() too, so push it into the live session —
         # otherwise the next ConReq goes out at whatever the modem was built
         # with, and the host's setting is a stored number that governs nothing.
+        with self._lock:
+            self._arqbw = (hz, forced)
+            self._use_bandwidth(hz, forced)
+
+    @contextmanager
+    def _at_call_bandwidth(self):
+        """An outgoing call's CALLBW, until the contact it opens is over."""
+        if self._call_bandwidth is not None and self._session.state == P.ArdopState.DISC:
+            self._use_bandwidth(*self._call_bandwidth)
+        try:
+            yield
+        finally:
+            if self._session.state == P.ArdopState.DISC:
+                self._use_bandwidth(*self._arqbw)
+
+    def _use_bandwidth(self, hz: int, forced: bool) -> None:
         self._bandwidth = min(hz, 2000)
         self._burst_wide = hz == 2400
         self._bw_forced = forced
-        with self._lock:
-            if self._session is not None:
-                self._session.bandwidth = self._bandwidth
-                self._session.burst_wide = self._burst_wide
-                self._session.bandwidth_forced = forced
+        if self._session is not None:
+            self._session.bandwidth = self._bandwidth
+            self._session.burst_wide = self._burst_wide
+            self._session.bandwidth_forced = forced
 
     # -- ModemCore session verbs ------------------------------------------
 
-    def connect(self, target: str, repeats: int = 10) -> None:
+    def connect(self, target: str, repeats: int = 10, *, burst_only: bool = False,
+                 try_burst_more: bool = False) -> None:
         with self._lock:
             if not self._codec_online:
                 raise ValueError("codec is offline")
@@ -472,12 +739,19 @@ class BesraModem(ModemCore):
             if self._protocolmode != "ARQ":
                 raise ValueError("protocol mode is not ARQ")
             if self.identification_pending:
-                raise ValueError('closing identification is pending')
+                raise ValueError('waiting for end-of-call identification')
             if self._session is None:
                 raise ValueError('modem session is not running')
-            if self._burst is not None and self._session.state == P.ArdopState.DISC:
+            self._ping = None
+            if self._burst is not None and self._session.idle:
                 self._burst.caller = True
-            self._session.connect(target, repeats)
+            try:
+                with self._at_call_bandwidth():
+                    self._session.connect(target, repeats, burst_only=burst_only,
+                                          try_burst_more=try_burst_more)
+            finally:
+                if self._burst is not None and self._session.idle:
+                    self._burst.caller = False
 
     def burst_connect(self, target: str, repeats: int = 5) -> None:
         with self._lock:
@@ -487,7 +761,9 @@ class BesraModem(ModemCore):
             if self._protocolmode != "ARQ":
                 raise ValueError("protocol mode is not ARQ")
             if self._session.burst_can_call(target):
-                self._session.burst_call(target, repeats)
+                self._ping = None
+                with self._at_call_bandwidth():
+                    self._session.burst_call(target, repeats)
             else:
                 self.connect(target, repeats)
 
@@ -514,73 +790,146 @@ class BesraModem(ModemCore):
                 return
             self._session.purge()
 
-    def disconnect(self) -> None:
+    def restore_buffer(self) -> None:
         with self._lock:
-            if self._session is None:
-                return
-            self._session.disconnect()
+            if self._session is not None and self._session.purged:
+                self.transmit(self._session.purged)
 
-    def abort(self) -> None:
+    def forget_purged(self) -> None:
+        with self._lock:
+            if self._session is not None:
+                self._session.purged = b''
+
+    @property
+    def close_acknowledged(self) -> bool:
+        return self._session is not None and self._session.close_acknowledged
+
+    def disconnect(self, discard: bool = False) -> None:
+        with self._lock:
+            if self._session is not None:
+                self._session.disconnect(discard=discard)
+
+    def abort(self, silent: bool = False) -> None:
+        """End the contact at once. A Burst peer is told, unless ``silent``. An identification
+        owed follows once the channel is free."""
         with self._lock:
             self._fec = None
-            closing, self._closing_id = self._closing_id, None
-            if closing is not None:
+            self._ping = None
+            if (self._closing_id is not None and not (self.quiet or self.transmit_held)
+                    and self.may_identify()):
                 # The contact already ended; abort cuts short only the wait
                 # before its closing ID, never the ID itself.
                 try:
-                    self._send_identification(*closing[1])
-                except TransmitRefused as exc:
-                    if self._observer is not None:
-                        self._observer.modem_refused(f'closing identification not sent: {exc}')
+                    self._send_closing_identification()
+                except TransmissionRetired:
+                    pass
                 except Exception as exc:
                     if self._observer is not None:
                         self._observer.modem_fault(f'closing identification failed: {exc}')
             if self._session is None:
                 return
+            if self._burst is not None and (silent or self.quiet or self.transmit_held):
+                self._burst.silenced = True
+            elif self._burst is not None:
+                try:
+                    self._burst.hang_up()
+                except TransmissionRetired:
+                    pass
+                except Exception as exc:
+                    if self._observer is not None:
+                        self._observer.modem_fault(f'abort not sent: {exc}')
             self._session.abort()
+            self._owe_identification()
 
     # -- the ARQ session's Transport: render a frame into the audio link ---
 
-    def send(self, frame_type: int, payload: bytes, session_id: int) -> float:
+    def send(self, frame_type: int, payload: bytes, session_id: int, *,
+             leader_ms: int | None = None) -> float:
         identification_duration = 0.0
-        if (self.connected and (frame_type == 0x24 or F.FRAMES[frame_type].k >= 16)
-                and self._id_due()):
-            # Insert periodic identification only on an ISS-owned transmit
-            # turn, never between a received data frame and its timely ACK.
-            identification_duration = self._send_identification(
-                self._mycall, self._gridsquare, self._cwid)
+        data = _is_data(frame_type)
+        if self.connected and data and self._id_due():
+            identification_duration = self._send_identification(self._mycall, self._gridsquare, 'FALSE')
+        self._report_speed(frame_type, 'TX')
         # ConReq/Ping/ID (unconnected frames) go out with Session ID 0xFF; both
         # ends re-derive the real session from the callsigns (spec §2.1).
         wire_session = 0xFF if F.FRAMES[frame_type].forces_session else session_id
         samples = modulator.render_frame(frame_type, payload=payload,
                                          session_id=wire_session,
-                                         leader_ms=self._leader_ms,
+                                         leader_ms=self._leader_ms if leader_ms is None else leader_ms,
                                          trailer_ms=self._trailer_ms)
-        return identification_duration + self._emit_samples(samples, label=F.FRAMES[frame_type].name)
+        # The caller's own ConAck, like the answerer's to the last bit, stays plain: were the
+        # caller to hear itself, it would take its mark for the answerer's.
+        if self.marked and (0x31 <= frame_type <= 0x38
+                            or 0x39 <= frame_type <= 0x3C and self.state == P.ArdopState.IRS):
+            samples = mark.put(samples, SAMPLE_RATE).round().clip(-32768, 32767).astype('<i2')
+        caller = (callsign.unpack_callsign(payload[:6])
+                  if 0x31 <= frame_type <= 0x38 or frame_type == PING else None)
+        return identification_duration + self._emit_samples(
+            samples, label=F.FRAMES[frame_type].name, payload_bytes=len(payload),
+            position=self.confirmed if data else None, identifies=caller)
+
+    def _report_speed(self, frame_type, way):
+        name, dot, parity = F.FRAMES[frame_type].name.rpartition('.')
+        if dot and self.connected:
+            size = 'S' if name.endswith('S') else 'N'
+            self._observer.modem_speed(f'1/{size}/{name.split(".")[1]} {way} {name}')
 
     def _id_due(self) -> bool:
-        return (self._unidentified_since is not None
+        return ((self.automatic_id or self._cwid != 'FALSE') and not self.attended
+                and self._unidentified_since is not None
                 and self._clock - self._unidentified_since >= ID_INTERVAL_S)
 
-    def _emit_samples(self, samples, *, label=''):
+    def _emit_samples(self, samples, *, label='', payload_bytes=None, attempt=None, position=None,
+                      identifies=None):
+        if self.quiet:
+            return 0.0
+        if self.transmit_held:
+            raise TransmissionRetired('ARDOP transmission stopped by the host')
         if self._drivelevel != 100:
             samples = np.rint(samples.astype(float) * self._drivelevel / 100).astype("<i2")
         else:
             samples = np.asarray(samples, dtype='<i2')
+        if payload_bytes and position is not None:
+            stream = self._burst.stream if label.startswith('Burst.') and self._burst else None
+            if stream is not None:
+                log.info("payload %d bytes at %d repeated=%d new=%d:%d try=%d", payload_bytes, position,
+                         stream.repeated, stream.new_from, stream.sent, attempt)
+            else:
+                log.info("payload %d bytes at %d", payload_bytes, position)
         log.info("TX %s %.2fs", label, len(samples) / SAMPLE_RATE)
+        self.emitting = dict(packet_kind=label, payload_bytes=payload_bytes, attempt=attempt)
         obs = self._observer
         generation = self._generation
-        if self._unidentified_since is None:
+        since = self._unidentified_since
+        # Repeating END for a lost answer belongs to the contact already identified.
+        if label == 'END' and self.state == P.ArdopState.DISC and since is None:
+            self.emitting['closing_repeat'] = True
+        elif since is None:
             self._unidentified_since = self._clock
+        self._unidentified_as = self._identity
         try:
             if obs is not None:
                 obs.modem_ptt(True)
             if generation != self._generation:
-                raise _TransmissionRetired('ARDOP transmission cancelled before submission')
+                raise TransmissionRetired('ARDOP transmission cancelled before submission')
             if self.audio_out is not None:
-                self.audio_out(samples)
+                self.emitting_call = identifies
+                try:
+                    self.audio_out(samples)
+                except Exception as exc:
+                    if self.transmit_held:
+                        raise TransmissionRetired('ARDOP transmission stopped by the host') from exc
+                    raise
+                finally:
+                    self.emitting_call = None
             if generation != self._generation:
-                raise _TransmissionRetired('ARDOP transmission retired during submission')
+                raise TransmissionRetired('ARDOP transmission retired during submission')
+            self._id_given_up, self._last_sent = None, label
+            if identifies:
+                self._unidentified_since = None
+        except TransmitRefused:
+            self._unidentified_since = since        # nothing went out
+            raise
         finally:
             if obs is not None:
                 obs.modem_ptt(False)
@@ -666,18 +1015,29 @@ class BesraModem(ModemCore):
                 if self._fec is not None:
                     continue
                 fd = F.FRAMES.get(frame.type)
+                if (self._ping is not None and frame.type == PINGACK and frame.ok
+                        and frame.session_id == 0xFF):
+                    self._ping = None
+                    self._observer.modem_pingack(frame.pingack_sn_db, frame.pingack_quality)
+                    continue
                 if self._session.state == P.ArdopState.DISC and frame.session_id == 0xFF:
+                    if frame.type == PING:
+                        if frame.ok:
+                            self._heard_ping(frame)
+                        continue
                     if frame.type == 0x30 and frame.ok:
                         self._fec_last = None
-                        self._observer.modem_data_received('IDF',
-                            f' {frame.caller}:[{frame.grid or "NO-GS"}] '.encode('ascii'))
+                        if self._monitor:
+                            self._observer.modem_data_received('IDF',
+                                f' {frame.caller}:[{frame.grid or "NO-GS"}] '.encode('ascii'))
                         continue
                     if fd is not None and fd.has_crc and not frame.header_only:
                         if self._fec_last is not None and frame.type != self._fec_last[0]:
                             self._fec_last = None
                         if frame.ok:
                             identity = (frame.type, frame.payload)
-                            if identity != self._fec_last or self._clock - self._fec_last_at > 30:
+                            if (self._monitor or self._protocolmode == 'FEC') and (
+                                    identity != self._fec_last or self._clock - self._fec_last_at > 30):
                                 self._observer.modem_data_received('FEC', frame.payload)
                             self._fec_last = identity
                             self._fec_last_at = self._clock
@@ -687,6 +1047,8 @@ class BesraModem(ModemCore):
                     # accepting another call during its closing identification.
                     if frame.type != 0x29:
                         continue
+                if frame.ok and frame.session_id == self._session.expected_session:
+                    self._report_speed(frame.type, 'RX')
                 self._session.on_receive(frame.type, self._frame_payload(frame),
                                          frame.session_id, frame.ok, frame.quality,
                                          header_only=frame.header_only)
@@ -694,6 +1056,7 @@ class BesraModem(ModemCore):
     def tick(self, now: float) -> None:
         self._clock = now
         with self._lock:
+            self._tell_settled()
             if self.receive_poll is not None:
                 # Waiting for the receive lock may itself make IDLE due.
                 if self._running:
@@ -711,19 +1074,19 @@ class BesraModem(ModemCore):
                 if self._fec is not None:
                     self._fec_tick(now)
                     return
-                if self._closing_id is not None:
-                    due, identity = self._closing_id
-                    if now < due:
+                if self._ping is not None:
+                    self._ping_tick(now)
+                if self._owed_id_due(now):
+                    self._closing_id, self._owed_id = self._owed_id, None
+                if self._closing_id is not None and not self.quiet:
+                    if (now < self._closing_id[0] or not self.may_identify()
+                            or now < self._id_limit and self._burst is not None
+                            and self._burst.peer_lingers(now)):
                         if self._burst is not None and self._burst.keys_next:
                             self._burst.tick(now)
                         return
-                    try:
-                        self._send_identification(*identity)
-                    finally:
-                        self._closing_id = None
+                    self._send_closing_identification()
                     return
-                if self._id_due():
-                    self._session.request_break_on_idle()
                 self._session.tick(now)
 
     def _run(self) -> None:
@@ -737,7 +1100,7 @@ class BesraModem(ModemCore):
             if samples is not None:
                 try:
                     self.receive_audio(samples)
-                except _TransmissionRetired:
+                except TransmissionRetired:
                     pass
                 except Exception as exc:  # a malformed burst must not kill the pump
                     obs = self._observer
@@ -747,12 +1110,12 @@ class BesraModem(ModemCore):
                 break
             try:
                 self.tick(time.monotonic() - self._t0)
-            except _TransmissionRetired:
+            except TransmissionRetired:
                 pass
             except Exception as exc:
                 # Failed timed/closing submissions retire the contact, but
                 # must not silently kill the standalone core's only pump.
-                self.abort()
+                self.abort(silent=True)
                 obs = self._observer
                 if obs is not None:
                     obs.modem_fault(f'timing/transmit error: {exc}')

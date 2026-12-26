@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 import numpy as np
-from numpy.lib.stride_tricks import as_strided
+from numpy.lib.stride_tricks import as_strided, sliding_window_view
 from scipy.fft import fft, ifft, irfft, next_fast_len, rfft
 from scipy.signal import fftconvolve, hilbert, resample_poly
 
@@ -123,6 +123,63 @@ def _carrier(hz: float, n: int, block: int = 1024) -> np.ndarray:
     w = -2j * np.pi * hz / FS
     blocks = np.exp(w * block * np.arange(-(-n // block)))
     return np.outer(blocks, np.exp(w * np.arange(block))).ravel()[:n]
+
+
+# Mix the two tones in eighth-symbol blocks. The same pulse and six phase
+# sequences serve both arrangements, which differ only in relative delay.
+_ORDER_STEP = SPS // 8
+_ORDER_RADIUS = 10  # 12.5 ms covers the start error plus either stagger.
+_ORDER_LAGS = np.arange(-_ORDER_RADIUS, _ORDER_RADIUS + 1, dtype=float)
+_ORDER_PULSE = rx._pulse(8)
+_ORDER_SPAN = spec.CS_BITS_PER_TONE * 8
+_ORDER_BLOCKS = _ORDER_SPAN + 2 * _ORDER_RADIUS + len(_ORDER_PULSE)
+_ORDER_FREQ = np.array([spec.channel_freq_hz(c) for c in spec.VH_CHANNELS])
+_ORDER_MIX = np.exp(-2j * np.pi / FS * np.outer(np.arange(_ORDER_STEP), _ORDER_FREQ))
+_ORDER_CLOCK = -2j * np.pi * _ORDER_STEP / FS * np.arange(_ORDER_BLOCKS)[:, None]
+_ORDER_TURN = np.exp(_ORDER_CLOCK * _ORDER_FREQ)
+_ORDER_SIGNS = np.column_stack((np.ones(len(rx._CS_TABLE)),
+                                np.cumprod(1. - 2. * rx._CS_TABLE, axis=1)))
+
+
+def control_swapped(audio: np.ndarray, start: int, offset_hz: float,
+                    cs: int) -> bool | None:
+    """Which tone leads a decoded word near `start`: False for 5, True for 12."""
+    if start < 0 or start + spec.CS_BITS_PER_TONE * SPS > len(audio):
+        return None
+    lo = start - (_ORDER_RADIUS + len(_ORDER_PULSE) // 2) * _ORDER_STEP - _ORDER_STEP // 2
+    hi = lo + _ORDER_BLOCKS * _ORDER_STEP
+    x = audio[max(0, lo):hi]
+    if lo < 0 or hi > len(audio):
+        x = np.pad(x, (max(0, -lo), max(0, hi - len(audio))))
+    base = (x.reshape(-1, _ORDER_STEP) @ _ORDER_MIX) * _ORDER_TURN
+    base *= np.exp(_ORDER_CLOCK * offset_hz)
+    z = np.array([np.correlate(tone, _ORDER_PULSE) for tone in base.T])
+    symbols = sliding_window_view(z, _ORDER_SPAN + 1, axis=1)[:, :, ::8]
+    # Both clocks must carry the same residual rotation, including the
+    # diagonal control convention. Fit it once across the known word.
+    power = np.abs(np.fft.fft(symbols * _ORDER_SIGNS[cs], n=64, axis=2)) ** 2
+    maxima = power.max(axis=1)
+    rotation = maxima.sum(axis=0).argmax()
+    peak = power[:, :, rotation]
+    ch5, ch12 = peak.argmax(axis=1)
+    gap = abs(ch5 - ch12)
+    if not 1 <= gap <= 6:
+        return None
+    height = maxima[:, rotation]
+    z5, z12 = symbols[0, ch5], symbols[1, ch12]
+    e5 = len(z5) * np.vdot(z5, z5).real
+    e12 = len(z12) * np.vdot(z12, z12).real
+    clean = height[0] > .70 * e5 and height[1] > .70 * e12
+    if not clean and (gap < 3 or height[0] <= .35 * e5 or height[1] <= .35 * e12):
+        return None
+    # Multipath can flatten the tops and compress the stagger. Accept a
+    # narrow lead only if both tones are clean and their lobe centers agree.
+    weight = np.maximum(peak - .5 * height[:, None], 0.)
+    t5, t12 = (weight @ _ORDER_LAGS) / weight.sum(axis=1)
+    lead = t5 - t12 if ch12 < ch5 else t12 - t5
+    if lead <= (.75 if clean else 2.):
+        return None
+    return bool(ch12 < ch5)
 
 
 def packet_offset(audio: np.ndarray, ev: rxfront.Event) -> float | None:

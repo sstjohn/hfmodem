@@ -10,8 +10,6 @@ start, reads the recorded tape behind it as the hold loop does, and checks
 where the next keying goes. Where nothing answers, the peer is still sending
 its long packet and the long spacing stands.
 """
-import ast
-import inspect
 from types import SimpleNamespace
 
 import numpy as np
@@ -223,41 +221,16 @@ def test_short_cycle_changeover_retry_is_unchanged(tmp_path, capsys):
 
 
 def hold_window(s, tx, live, g, slot):
-    """Run the hold loop's own statements for the window behind a keying:
-    the listen from the top-of-cycle scan on, the bridge, the held read and
-    the long slot's second stage. A replay of the whole driver cannot reach
-    this state: its cold receiver reads none of the peer's long SL2 frames,
-    and without the stint's packet/control pair the changeover is not placed.
-    """
-    tree = ast.parse(inspect.getsource(onair._drive_session))
-    listen = next(node for node in ast.walk(tree) if isinstance(node, ast.If)
-                  and any(isinstance(child, ast.Assign)
-                          and any(isinstance(t, ast.Name) and t.id == 'win'
-                                  for t in child.targets) for child in node.body))
-    start = next(i for i, node in enumerate(listen.body)
-                 if any(isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
-                        and child.func.id == '_scan_previous_window'
-                        for child in ast.walk(node)))
-    parent = next(node for node in ast.walk(tree)
-                  if isinstance(getattr(node, 'body', None), list)
-                  and any(child is listen for child in node.body))
-    body = parent.body[parent.body.index(listen) + 1:]
-    upto = next(i for i, node in enumerate(body) if isinstance(node, ast.If)
-                and isinstance(node.test, ast.Compare)
-                and getattr(node.test.left, 'id', None) == 'long_slot')
-    code = ast.Module(body=listen.body[start:] + body[:upto + 1], type_ignores=[])
+    """Start at the logged changeover, which needs the preceding packet/control pair."""
     nxt = g.next_slot(slot)
     tx.aim(g, nxt)
     s.rx.new_cycle()
     s.host.arq.begin_receive_opportunity()
-    scope = dict(vars(onair), live=live, raster=g, tx=tx, host=s.host, sessrx=s.rx,
-                 slot=nxt, boundary=tx.boundary, key_at=tx.key_instant(g, nxt),
-                 whole=live.audio[:0], prev_start=live.pos, settle_n=SETTLE_N,
-                 flowing=False, quiet=False, listen=False, long_slot=None, long_crc=None,
-                 p2_prefix=live.audio[:0], p2_origin=live.pos,
-                 args=SimpleNamespace(replay=False))
-    exec(compile(code, onair.__file__, 'exec'), scope)
-    return scope
+    return onair._read_hold(
+        live, g, tx, s.host, s.rx, nxt, tx.boundary, tx.key_instant(g, nxt),
+        live.audio[:0], live.pos, SETTLE_N, prefix=live.audio[:0], prefix_at=live.pos,
+        flowing=False, quiet=False, listen=False, args=SimpleNamespace(replay=False),
+        h=1, final_listen=False)
 
 
 def test_hold_loop_keys_the_k4spb_retry_one_short_cycle_on(tmp_path, capsys):
@@ -265,12 +238,12 @@ def test_hold_loop_keys_the_k4spb_retry_one_short_cycle_on(tmp_path, capsys):
     # slot 31 (L436).
     s, tx, live, g, slot, pulse = scene(tmp_path, '0522-tx19')
     capsys.readouterr()
-    scope = hold_window(s, tx, live, g, slot)
+    read = hold_window(s, tx, live, g, slot)
     said = capsys.readouterr().out
-    assert scope['long_slot'] == 31 and scope['slot'] == 29
+    assert read.long_slot == 31 and read.slot == 29
     assert tx.slots_used == [28, 29] and RETRY in said
     assert tx.tx_audio_start + min(tx.tx_pulse_offsets) == pulse + CYCLE
-    assert scope['key_at'] == tx.key_instant(g, 29) and not g.cycle_long
+    assert read.key_at == tx.key_instant(g, 29) and not g.cycle_long
 
 
 def test_hold_loop_keeps_the_k4msu_long_slot_when_nothing_answers(tmp_path, capsys):
@@ -278,17 +251,17 @@ def test_hold_loop_keeps_the_k4msu_long_slot_when_nothing_answers(tmp_path, caps
     # the key; the retry flown at slot 33 (L442).
     s, tx, live, g, slot, pulse = scene(tmp_path, '0517-tx19')
     capsys.readouterr()
-    scope = hold_window(s, tx, live, g, slot)
+    read = hold_window(s, tx, live, g, slot)
     said = capsys.readouterr().out
-    assert scope['long_slot'] == 33 and scope['slot'] == 33 and tx.slot == 33
+    assert read.long_slot == 33 and read.slot == 33 and tx.slot == 33
     assert tx.slots_used == [30] and g.cycle_long
-    assert scope['boundary'] == tx.boundary == g.boundary(33)
-    assert scope['key_at'] == tx.key_instant(g, 33)
+    assert read.boundary == tx.boundary == g.boundary(33)
+    assert read.key_at == tx.key_instant(g, 33)
     # One window from our audio end on, through both interior boundaries to
     # the long key's read, short of it by the capture holdback as on trunk.
-    end = scope['seg_start'] + scope['whole'].size
-    assert scope['seg_start'] <= g._p3_keyed_reply[2]
-    assert scope['key_at'] - onair._prekey_lead(live, SETTLE_N) - live.holdback - 128 <= end
+    end = read.seg_start + read.whole.size
+    assert read.seg_start <= g._p3_keyed_reply[2]
+    assert read.key_at - onair._prekey_lead(live, SETTLE_N) - live.holdback - 128 <= end
     assert 'answers our changeover one short cycle on' not in said
 
 

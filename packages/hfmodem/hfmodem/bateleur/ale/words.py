@@ -145,7 +145,7 @@ def address_of(texts: list[str]) -> str:
     return a.rstrip("@")
 
 
-ALLCALL, ANYCALL, NULL = "@?@", "@@?", "@@@"
+ALLCALL, ANYCALL, NULL, IN_LINK = "@?@", "@@?", "@@@", "?@?"
 
 
 def is_allcall(a: str) -> bool:
@@ -331,6 +331,11 @@ def crc16(bits) -> int:
     return r ^ 0xFFFF
 
 
+def crc_words(ws: list[int]) -> int:
+    """A.5.6.1's check over whole 24-bit words, preambles included."""
+    return crc16([(w >> (23 - k)) & 1 for w in ws for k in range(24)])
+
+
 def crc_word(fcs: int) -> int:
     """CMD CRC (table A-XVII): "x" to "{", the FCS's top two bits being the
     first character's last two, X15 in W9 through X0 in W24."""
@@ -406,9 +411,8 @@ def dtm_blocks(data: bytes | str, *, ascii: bool | None = None, arq: bool = Fals
     block, so a receiver knows it has the whole of it. KD2 is the message's,
     KD1 alternates block to block starting at ``kd1``. ``ascii`` defaults to
     whether ``data`` is a str: 7-bit characters, stuffed with DEL; bytes go
-    as binary bits, stuffed with ones. The CRC covers these 21-bit fields,
-    excluding command and preamble bits. This reading is unverified against
-    a foreign implementation and does not reproduce figure A-48; see ALE.md."""
+    as binary bits, stuffed with ones. The CRC covers the 24-bit words from
+    the CMD DTM to the last data word, preambles included (A.5.6.1)."""
     if not 1 <= max_words <= DTM_EXTENDED_MAX:
         raise ValueError("DTM max_words must be 1 to 351")
     ascii = isinstance(data, str) if ascii is None else ascii
@@ -431,8 +435,8 @@ def dtm_blocks(data: bytes | str, *, ascii: bool | None = None, arq: bool = Fals
             m = len(chunk) - 21 * (p - 1) + 10
             dc = 32 * m + p
             chunk = chunk + [1] * (21 * p - len(chunk))    # DEL, or ones
-        blocks.append([dtm_word(dc, arq=arq, ascii=ascii, kd2=kd2, kd1=seq)]
-                      + _data_words(chunk) + [crc_word(crc16(chunk))])
+        ws = [dtm_word(dc, arq=arq, ascii=ascii, kd2=kd2, kd1=seq)] + _data_words(chunk)
+        blocks.append(ws + [crc_word(crc_words(ws))])
         seq ^= 1
     return blocks
 
@@ -461,6 +465,9 @@ class Dtm:
     damaged: list[int] = field(default_factory=list)   # their indices read badly
     crc: int | None = None                             # the FCS sent
     bits: int = 0
+    #: The message words the CRC covers ahead of the data: the CMD DTM, after
+    #: whatever followed the calling cycle or the last CMD CRC (A.5.6.1).
+    head: list[int] = field(default_factory=list)
 
     @property
     def ascii(self) -> bool:
@@ -482,8 +489,8 @@ class Dtm:
     def ok(self) -> bool:
         if self.crc is None or len(self.words) * 21 < self.bits:
             return False
-        full = [(w >> (20 - i)) & 1 for w in self.words for i in range(21)]
-        return crc16(full) == self.crc
+        data = [word(REP if k % 2 else DATA, bits=w) for k, w in enumerate(self.words)]
+        return crc_words(self.head + data) == self.crc
 
     @property
     def data(self) -> bytes | str:
@@ -499,7 +506,8 @@ class Dtm:
               for i, (w, o) in enumerate(zip(self.words, other.words))]
         bad = [i for i in self.damaged if i in other.damaged]
         crc = self.crc if self.crc is not None else other.crc
-        return Dtm(self.kind, self.kd4, self.kd3, self.kd2, self.kd1, ws, bad, crc, self.bits)
+        return Dtm(self.kind, self.kd4, self.kd3, self.kd2, self.kd1, ws, bad, crc, self.bits,
+                   self.head)
 
 
 # --------------------------------------------------------------------------
@@ -692,14 +700,14 @@ def leading_call(called: list[str]) -> list[int]:
 def scanning_call(called: list[str], n: int) -> list[int]:
     """``n`` words of first address words (A.5.2.5.1). One address (or a net)
     repeats its first word in TO; a group rotates its members' different
-    first words, at most five, alternating THRU and REP (A.5.5.4.3.1).
-    This group reading is unverified against a foreign implementation;
-    ALE.md describes the required group-call recording."""
+    first words, at most five, alternating THRU and REP (A.5.5.4.3.1)."""
     if n <= 0:
         return []
     firsts = list(dict.fromkeys(address_words(a, TO)[0] for a in called))
     if len(called) == 1:
         return [firsts[0]] * n
+    if len(firsts) == 1:                      # figure A-15: one word, THRU alone
+        return [with_preamble(firsts[0], THRU)] * n
     return [with_preamble(firsts[k % len(firsts)], THRU if k % 2 == 0 else REP)
             for k in range(n)]
 
@@ -759,11 +767,18 @@ class Frame:
         return self.terminator >= 0 and bool(self.caller)
 
 
-def _calling_cycle(cc: list[int]) -> tuple[list[str], bool]:
-    """The calling cycle's words -> (addresses called, in order; whether it had
-    a scanning call). A REP straight after a TO starts another address (a
+def _calling_cycle(cc: list[int], slots: list[int | None]) -> tuple[list[str], bool]:
+    """The calling cycle's words, and its word slots with None for each word
+    not read -> (addresses called, in order; whether it had a scanning call). A REP straight after a TO starts another address (a
     group's leading call); after a DATA it continues the address; after THRU
     it is another first word of a group's scanning call."""
+    # A gap among repetitions of one TO can fit several copies of a
+    # longer list. A group scanning call would start with THRU.
+    if preamble_of(cc[0]) == TO and all(w == cc[0] for w in cc):
+        return [address_of([chars_of(cc[0])])], len(slots) > 2
+    led = _leading_call(slots)
+    if led is not None:
+        return led[0], len(slots) > 2 * led[1]
     inst: list[list[str]] = []
     scan: list[str] = []
     cur: list[str] | None = None
@@ -789,30 +804,73 @@ def _calling_cycle(cc: list[int]) -> tuple[list[str], bool]:
     if cur is not None:
         inst.append(cur)
     addrs = [address_of(x) for x in inst]
-    # The leading call is the whole list twice: find it from the end.
-    for k in range(1, len(addrs) // 2 + 1):
-        if addrs[-2 * k:-k] == addrs[-k:]:
-            return addrs[-k:], bool(scan) or len(addrs) > 2 * k
-    # A word missed: every address once, a scanning call's first-word-only
-    # instances dropped where the whole address was read.
-    out = []
-    for a in addrs:
-        if a not in out and not any(b != a and b.startswith(a) and len(a) == 3 for b in addrs):
-            out.append(a)
+    # A word missed in both copies of the list. An address's place is that of
+    # its last appearance (A.5.5.4.3.4b), and a first word alone is taken for
+    # the address read whole elsewhere.
+    whole = [next((b for b in addrs if b != a and b.startswith(a) and len(a) == 3), a)
+             for a in addrs]
+    out: list[str] = []
+    for a in reversed(whole):
+        if a not in out:
+            out.insert(0, a)
     return out, bool(scan) or len(addrs) > len(out)
 
 
-def parse(ws: list[int], damaged: set[int] | None = None) -> Frame:
+def _leading_call(slots: list[int | None]) -> tuple[list[str], int] | None:
+    """The addresses of a leading call, from the calling cycle's word slots
+    (None: a word not read), and the slots one copy of the list takes. The
+    list is sent twice and ends the cycle, so each copy fills the other's
+    gaps. None where the slots do not settle it."""
+    def same(a: int, b: int) -> bool:
+        pa, pb = preamble_of(a), preamble_of(b)
+        return a & 0x1FFFFF == b & 0x1FFFFF and (pa == pb or {pa, pb} == {TO, REP})
+    for n in range(1, len(slots)):
+        last = slots[-n:]
+        first = ([None] * n + slots[:-n])[-n:]
+        pairs = [(a, b) for a, b in zip(first, last) if a is not None and b is not None]
+        if not pairs or not all(same(a, b) for a, b in pairs) \
+                or any(a is None and b is None for a, b in zip(first, last)):
+            continue
+        inst: list[list[str]] = []
+        extending = False                      # after DATA, REP goes on with an address
+        for a, b in zip(first, last):
+            ps = {preamble_of(w) for w in (a, b) if w is not None}
+            t = chars_of(b if b is not None else a)
+            if DATA in ps or (ps == {REP} and extending):
+                if not inst:
+                    break
+                inst[-1].append(t)
+                extending = DATA in ps
+            elif ps <= {TO, REP}:
+                inst.append([t])
+                extending = False
+            else:
+                break
+        else:
+            return [address_of(x) for x in inst], n
+    return None
+
+
+def parse(ws: list[int], damaged: set[int] | None = None,
+          at: list[int] | None = None) -> Frame:
     """A received frame's words (one per redundant word, in order) -> what it
     says. Words outside A.5.2.5's valid sequences are dropped, not trusted.
     ``damaged``: indices of words the receiver could not decode, which only a
-    DTM data block carries (its CRC judges them)."""
+    DTM data block carries (its CRC judges them). ``at``: the word slot each
+    was read in, where slots between them went unread."""
     damaged = damaged or set()
     f = Frame(words=len(ws))
     # The calling cycle runs to the first FROM, CMD, TIS or TWAS.
     start = next((i for i, w in enumerate(ws)
                   if preamble_of(w) in (FROM, CMD, TIS, TWAS)), len(ws))
-    f.to, f.scanning = _calling_cycle(ws[:start]) if start else ([], False)
+    if start:
+        at = at or list(range(len(ws)))
+        end = max(at[start - 1] + 1, at[start] if start < len(ws) else 0)
+        slots: list[int | None] = [None] * (end - at[0])
+        for w, k in zip(ws[:start], at):
+            if slots[k - at[0]] is None:
+                slots[k - at[0]] = w
+        f.to, f.scanning = _calling_cycle(ws[:start], slots)
     amd: list[str] | None = None
     skip_data = False
     last_pre = -1
@@ -841,6 +899,7 @@ def parse(ws: list[int], damaged: set[int] | None = None) -> Frame:
                 blk = Dtm(d["kind"], d["kd4"], d["kd3"], d["kd2"], d["kd1"], bits=d["bits"])
                 if d["words"]:
                     n = d["words"]
+                    blk.head = ws[checked_from:i + 1]
                     blk.words = [x & 0x1FFFFF for x in ws[i + 1:i + 1 + n]]
                     blk.damaged = [k for k in range(n) if i + 1 + k in damaged]
                     j = i + 1 + n
@@ -874,8 +933,7 @@ def parse(ws: list[int], damaged: set[int] | None = None) -> Frame:
                 last_pre = CMD
                 continue
             if is_crc(w):
-                bits = [(x >> (23 - k)) & 1 for x in ws[checked_from:i] for k in range(24)]
-                f.crc_ok = crc16(bits) == (w & 0xFFFF) and (f.crc_ok is not False)
+                f.crc_ok = crc_words(ws[checked_from:i]) == (w & 0xFFFF) and (f.crc_ok is not False)
                 checked_from = i + 1
                 last_pre = CMD
                 continue

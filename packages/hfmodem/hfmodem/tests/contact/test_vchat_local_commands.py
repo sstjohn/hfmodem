@@ -31,7 +31,7 @@ def test_heard_lists_while_a_close_is_in_progress():
 @pytest.mark.parametrize('line, said', [
     ('/slots', 'slot monitor off'),
     ('/vmail', 'no VMails'),
-    ('/vmail pending', 'No parked-mail notices saved for this callsign'),
+    ('/vmail pending', 'no mail notices'),
     ('/beacon hop status', 'Beacon hopping: off'),
     ('/verbose on', 'verbose on: '),
     ('/follow off', 'follow off'),
@@ -61,7 +61,7 @@ def test_link_and_transmit_commands_still_wait_for_the_close(line):
     desk = closing()
     texts = desk.texts[:]
     desk.session.command(line)
-    assert desk.said[-1] == 'closing; /stop aborts without waiting for delivery'
+    assert desk.said[-1] == 'closing; /stop or /bye again drops the link now'
     assert desk.texts == texts and 'CLEANTXBUFFER' not in desk.sent
     desk.session.quit()
 
@@ -88,7 +88,7 @@ def test_heard_while_the_remote_bbs_owns_the_conversation():
     assert desk.said[-1].startswith('  1  K7QB')
     desk.session.command('hello')
     assert desk.texts[-1] == '6 hello\n'
-    assert any('Warning:' in line and 'returning control' in line for line in desk.said)
+    assert any('Warning:' in line and 'takes the link back' in line for line in desk.said)
 
 
 def test_status_says_when_auto_answer_is_off():
@@ -171,7 +171,7 @@ def test_caller_bbs_list_replaces_readiness_wait_with_warning_and_request():
     assert desk.flow.qsy_phase.startswith('waiting for peer auto-QSY readiness')
     desk.session.command('/bbs list')
     assert desk.texts[-1] == '5 <BLR>'
-    assert any('Warning:' in line and 'settled' in line for line in desk.said)
+    assert any('Warning:' in line and 'another exchange is under way' in line for line in desk.said)
     assert not desk.kinds('error')
     assert desk.flow.dial == v.CALLING_HZ[20]
 
@@ -181,7 +181,7 @@ def test_stop_cancels_bbs_wait_without_repeating_the_sent_request():
     desk.hear('SN -5.0', 'CONNECTED KB6CIO W9SSJ 500')
     desk.session.command('/bbs list')
     desk.session.command('/stop')
-    assert desk.legacy_said[-1] == 'BBS wait cancelled; the queued request may still be delivered'
+    assert desk.legacy_said[-1] == 'BBS wait cancelled; the request may still go out'
     assert desk.host.client.connected
     desk.receive('<QSYF>000014107250</QSYF>')
     desk.receive('<TL>')
@@ -215,5 +215,5 @@ def test_tactical_identity_keeps_status_and_collection_available():
     desk.session.command('/status')
     assert any('VMail parking on' in line and '0 pending' in line for line in desk.said)
     desk.session.command('/vmail pending')
-    assert any('No parked-mail notices saved' in line for line in desk.said)
+    assert any('no mail notices' in line for line in desk.said)
     assert not desk.kinds('error')

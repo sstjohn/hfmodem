@@ -261,9 +261,11 @@ def test_the_stream_route_keys_nothing_on_band_audio(session):
 @corpora.requires_multiframe_session
 def test_a_repeat_of_one_over_after_aired_nak(brackets):
     from .receive_answer_helpers import arm_replay
+    from .receive_window_helpers import refused_continue
     hs, io = _station()
     hs._peer_over_state, hs._peer_run_500 = (4, 0x99), 6
-    hs.on_rx_audio(brackets[2][0])
+    with refused_continue(hs):
+        hs.on_rx_audio(brackets[2][0])
     delivered = b''.join(io.host)
     assert len(delivered) == 86
     arm_replay(hs)

@@ -108,9 +108,10 @@ def ws8eoc_1433(as_flown, seconds=126):
     sf8 = P4Receiver._sf8_long
 
     def unread(receiver, *args, **kwargs):
-        # On air the 0x40 long at 84.107 was read after its answer slot: the
-        # copy is heard and placed there, and no read of it completes in time.
-        if not (as_flown and abs(receiver.clock.next_due - n(84.107)) < n(.02)):
+        # The flight heard and placed each of these longs, and read none
+        # before the 0x40 at 121.607. A replay that reads the copy at 87.857
+        # asks for the turn at 91.282, where the flight keyed U27.
+        if not (as_flown and any(abs(receiver.clock.next_due - n(at)) < n(.02) for at in LONGS)):
             return sf8(receiver, *args, **kwargs)
         jobs = dict(receiver._long_jobs)
         with patch.object(receiver, '_advance_long', lambda job: None):

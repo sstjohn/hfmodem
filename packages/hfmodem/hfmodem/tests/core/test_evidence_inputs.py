@@ -11,6 +11,29 @@ import pytest
 from hfmodem.tests import evidence
 
 
+def test_own_code_prefers_worktree_without_redirecting_recordings(tmp_path, monkeypatch):
+    tree, record = tmp_path / "tree", tmp_path / "record"
+    monkeypatch.setattr(evidence, "TREE", tree)
+    monkeypatch.setattr(evidence, "RECORD", record)
+    data = record / "operator-data"
+    data.mkdir(parents=True)
+    monkeypatch.setenv("HFMODEM_DATA_DIR", str(data))
+    ident = "a" * 64
+    citation = Path("data/evidence") / ident
+    (data / "evidence-map.json").write_text(json.dumps({
+        "schema": 1, "entries": {ident: {"location": str(record / "working")}},
+    }))
+    for root in (tree, record):
+        (root / "working").mkdir(parents=True)
+        (root / "working/replay.py").touch()
+        (root / "working/clip.flac").touch()
+    (record / "working/helper.py").touch()
+
+    assert evidence.own_code(citation / "replay.py") == tree / "working/replay.py"
+    assert evidence.own_code(citation / "helper.py") == record / "working/helper.py"
+    assert evidence.optional_path(citation / "clip.flac") == record / "working/clip.flac"
+
+
 @pytest.mark.parametrize('name', ['p3_established_stall_1205', 'p3_tail_ff_1205'])
 @pytest.mark.parametrize('missing', [False, True])
 def test_private_p3_replay_skips_only_absent_input(monkeypatch, name, missing):
@@ -85,3 +108,39 @@ def test_present_public_evidence_keeps_integrity_failures(tmp_path, monkeypatch,
                "hash": "SHA-256 mismatch", "ambiguous": "exactly one row"}[damage]
     with pytest.raises(AssertionError, match=message):
         evidence.checked_record(path, manifest)
+
+
+@pytest.fixture
+def flight_roots(tmp_path, monkeypatch):
+    monkeypatch.setattr(evidence, 'OPERATOR_DATA', tmp_path / 'operator-data')
+    monkeypatch.setattr(evidence, 'WORKING', tmp_path / 'working')
+    return evidence.OPERATOR_DATA / 'working', evidence.WORKING
+
+
+@pytest.mark.parametrize('operator', [True, False])
+def test_flight_log_prefers_operator_data(flight_roots, operator):
+    primary, legacy = flight_roots
+    log = legacy / 'onair-old' / 'pactor-a.log'
+    log.parent.mkdir(parents=True)
+    log.touch()
+    primary.mkdir(parents=True)
+    if operator:
+        log = primary / 'onair-new' / 'pactor-b.log'
+        log.parent.mkdir()
+        log.touch()
+    assert evidence.flight_log('pactor-*.log') == log
+
+
+def test_flight_log_absent(flight_roots):
+    with pytest.raises(pytest.skip.Exception, match='unavailable recording input'):
+        evidence.flight_log('pactor-*.log')
+
+
+@pytest.mark.parametrize('index', [0, 1])
+def test_flight_log_ambiguous(flight_roots, index):
+    for folder in ('onair-a', 'onair-b'):
+        directory = flight_roots[index] / folder
+        directory.mkdir(parents=True)
+        (directory / 'pactor-a.log').touch()
+    with pytest.raises(ValueError):
+        evidence.flight_log('pactor-*.log')

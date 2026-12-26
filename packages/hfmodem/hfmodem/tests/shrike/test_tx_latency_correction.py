@@ -288,25 +288,75 @@ def test_generic_p1_bootstrap_budget(settle, fits):
 
 
 @pytest.mark.parametrize("backend", ["rts", "cat"])
-@pytest.mark.parametrize("settle,refused", [(.035, False), (.080, False), (.081, True)])
-def test_generic_p1_answer_settle_gate(tmp_path, monkeypatch, settle, refused, backend):
+@pytest.mark.parametrize("settle,late", [(.035, False), (.080, False), (.081, True), (.100, True)])
+def test_generic_p1_answer_settle_is_said_and_not_refused(tmp_path, monkeypatch, capsys, settle, late, backend):
     from hfmodem.core import config
     from hfmodem.core.rigs import RIGS
     monkeypatch.delenv(config.STATION_ENV, raising=False)
     monkeypatch.setenv("HFMODEM_RIG", "generic")
-    refused = refused and backend == "rts"
     monkeypatch.setitem(RIGS, "generic", {**RIGS["generic"], "settle": settle,
                                          "ptt_backend": backend})
     args = onair.build_parser().parse_args([
         "--answer", "1", "--mycall", "W1TEST",
         "--outdir", str(tmp_path / "answer")])
     args.rig = "generic"
-    class ReachedBudget(Exception):
-        pass
-    def reached(*args, **kwargs):
-        raise ReachedBudget
-    monkeypatch.setattr(onair, "_budget", reached)
-    with pytest.raises(SystemExit if refused else ReachedBudget) as result:
-        onair._run(args)
-    if refused:
-        assert "cannot answer a call" in str(result.value)
+    started = object()
+    monkeypatch.setattr(onair, "_drive_session", lambda *a, **kw: started)
+    assert onair._run(args) is started
+    lines = capsys.readouterr().out.splitlines()
+    if backend == "cat":
+        assert lines.count("!! PTT settle exceeds the call-answer target; CAT timing advisory") == int(late)
+        cycle = "!! no nominal readable band; requested mode retained; CAT timing advisory"
+        assert lines.count(cycle) == int(settle == .100)
+        return
+    lead = f"!! This radio takes {settle * 1e3:.0f} ms to switch to transmit"
+    advice = ("Use the radio's shortest transmit delay. "
+              "If it switches faster, write its time in [rig.ptt] settle_s.")
+    answer = (f"{lead}; PACTOR allows 80 ms. Our answers start late, "
+              f"and some callers will miss the start. {advice}")
+    cycle = (f"{lead}, too long for a PACTOR call. The other station's answer can be cut off, "
+             f"so it may answer and not be read. {advice}")
+    expected = [answer] if late else []
+    if settle == .100:
+        expected.append(cycle)
+    assert [line for line in lines if line.startswith("!! This radio takes")] == expected
+
+
+def test_listed_p1_answer_warns_once_and_starts(tmp_path, monkeypatch, capsys):
+    from hfmodem.core import config
+    from hfmodem.core.rigs import RIGS
+    monkeypatch.delenv(config.STATION_ENV, raising=False)
+    monkeypatch.setenv("HFMODEM_RIG", "ft891")
+    monkeypatch.setitem(RIGS["ft891"], "settle", .100)
+    args = onair.build_parser().parse_args([
+        "--rig", "ft891", "--answer", "1", "--mycall", "W1TEST",
+        "--outdir", str(tmp_path / "answer")])
+    started = object()
+    monkeypatch.setattr(onair, "_drive_session", lambda *a, **kw: started)
+    assert onair._run(args) is started
+    warning = ("!! Yaesu FT-891 takes 100 ms to switch to transmit; PACTOR allows 80 ms. "
+               "Our answers start late, and some callers will miss the start. "
+               "Use the radio's shortest transmit delay.")
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if line.startswith("!! Yaesu FT-891 takes")] == [warning]
+
+
+def test_slow_line_ptt_starts_the_first_call_promptly(tmp_path, monkeypatch):
+    from hfmodem.tests.shrike.test_connect_tail import session
+    monkeypatch.setenv("HFMODEM_RIG", "ft891")
+    monkeypatch.setitem(onair.RIGS["ft891"], "settle", .100)
+    keys = session(tmp_path, monkeypatch)
+    first = next(start for what, start, _ in keys if what.startswith("connect->"))
+    assert 0 <= first < 10 * FS
+
+
+@pytest.mark.parametrize("settle,tr_switch,default", [(.081, None, .095), (.100, .070, .110), (.081, .110, .120)])
+@pytest.mark.parametrize("residual_n", [0, 240])
+def test_slow_line_ptt_answers_at_its_default_csdelay_only(tmp_path, settle, tr_switch, default, residual_n):
+    timing = {} if tr_switch is None else {"tr_switch_s": tr_switch}
+    tx = onair.RadioTx(transmit=False, outdir=tmp_path, settle=settle, **timing)
+    assert tx.validate_host_answer(residual_n) == default
+    for step in (-1, 1):
+        tx.set_host_control("CSDELAY", round(default * 200) + step)
+        with pytest.raises(ValueError, match="CSDelay"):
+            tx.validate_host_answer(residual_n)

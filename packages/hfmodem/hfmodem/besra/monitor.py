@@ -26,12 +26,16 @@ import math
 import signal
 import sys
 import time
+from collections import deque
 from pathlib import Path
 
 import numpy as np
 
 from ..core import wav
 from ..core.rates import CARD_RATE_HZ, to_native
+from ..core.resample import FirDecimator
+from .burst.known import Known
+from .burst.monitor import BurstMonitor
 from .frame import frame as F
 from .phy.demodulator import SAMPLE_RATE, DecodedFrame, Demodulator
 
@@ -74,13 +78,26 @@ def _render(frame: DecodedFrame) -> str:
 _TAIL = np.zeros(4800, dtype="<i2")
 
 
-def _decode_capture(demod: Demodulator, samples: np.ndarray, base_s: float) -> None:
+def _heard_call(burst: BurstMonitor, frame: DecodedFrame, at: int) -> None:
+    if frame.ok and frame.caller and frame.target:
+        burst.called(frame.caller, frame.target, at)
+    elif frame.ok and frame.caller:
+        burst.on_dial(frame.caller)
+
+
+def _decode_capture(demod: Demodulator, burst: BurstMonitor, samples: np.ndarray,
+                    base_s: float) -> None:
     """Decode the whole capture in one pass — the demodulator locates every frame
     by its leader — and print one line per frame, timestamped at the frame's own
     position in the stream so nothing is dropped or clipped by pre-segmentation."""
     au = np.concatenate([samples, _TAIL]) if samples.size else samples
+    lines = []
     for f in demod.decode(au):
-        print(f"{base_s + f.offset / SAMPLE_RATE:8.2f}  {_render(f)}", flush=True)
+        _heard_call(burst, f, int(base_s * SAMPLE_RATE + f.offset))
+        lines.append((base_s + f.offset / SAMPLE_RATE, _render(f)))
+    lines += [(told.at / SAMPLE_RATE, told.text) for told in burst.feed(samples)]
+    for at, text in sorted(lines, key=lambda line: line[0]):
+        print(f"{at:8.2f}  {text}", flush=True)
 
 
 _HEARTBEAT_S = 10.0
@@ -131,6 +148,8 @@ class LiveMonitor:
         from .radio import RollingDecoder
         self._rate = CARD_RATE_HZ
         self._rolling = RollingDecoder(demod, None, on_observed=self._report)
+        self._burst = BurstMonitor(stations=Known().stations())
+        self._decimate = FirDecimator(self._rate, SAMPLE_RATE)
         self._source = source
         self._path = Path(wav_path)
         from ..core.recording import RecordingSession, resolve_recording
@@ -141,6 +160,8 @@ class LiveMonitor:
 
         self._t0 = time.time()
         self._n = self._acquired = 0
+        self._late = False
+        self._queued: deque[np.ndarray] = deque()
         self.level = _Level()
         self._since_hb = _Level()
 
@@ -149,25 +170,52 @@ class LiveMonitor:
         return self._rolling.funnel.frames
 
     def push(self, block: np.ndarray) -> None:
-        """The sound-card callback. Queue only — never decode on the audio thread."""
+        """Record and meter every block, including any left undecoded at close."""
         for start in range(0, len(block), self._rate):
             pcm = block[start:start + self._rate]
             self.lane.push(self._acquired, pcm)
+            self.level.add(pcm)
+            self._queued.append(pcm)
             self._acquired += len(pcm)
-        self._rolling.push(block)
 
     def pump(self) -> None:
-        au = self._rolling.pump()
-        if au.size:
-            self.level.add(au)
+        end, deadline = self._acquired, time.monotonic() + .5
+        skipped = 0
+        while self._n < end:
+            if self._acquired - self._n >= 10 * self._rate:
+                self._late = True
+            until = min(end, self._n + self._rate)
+            while self._n < until:
+                pcm = self._queued.popleft()
+                self._rolling.push(pcm)
+                self._n += len(pcm)
+            au = self._rolling.pump()
             self._since_hb.add(au)
-            self._n += au.size
-        if self._since_hb.n >= _HEARTBEAT_S * self._rate:
-            self._heartbeat()
+            if self._since_hb.n >= _HEARTBEAT_S * self._rate:
+                self._heartbeat()
+            native = self._decimate.push(au)
+            if self._late:
+                self._burst.skip(len(native))
+                skipped += len(native)
+                self._late = self._acquired - self._n > self._rate
+            else:
+                for told in self._burst.feed(32768 * native):
+                    print(f"{self._stamp(told.at)}  {told.text}", flush=True)
+            if time.monotonic() >= deadline:
+                break
+        if skipped:
+            print(f"# falling behind, skipped {skipped / SAMPLE_RATE:.1f} s of Burst", flush=True)
 
     def close(self) -> None:
-        self.pump()                              # whatever the last cadence left queued
-        self._rolling.flush()                    # the tail the step cadence never reached
+        left = self._acquired - self._n
+        if left > self._rate:
+            print(f"# stopping, {left / self._rate:.1f} s not decoded", flush=True)
+            self._queued.clear()
+            self._n = self._acquired
+        else:
+            self.pump()
+            self._rolling.flush()
+
         def publish_levels():
             self._path.with_suffix('.json').write_text(json.dumps(self._sidecar(), indent=2) + '\n')
         self.session.after_pending(publish_levels)
@@ -178,6 +226,7 @@ class LiveMonitor:
               f"# {self._rolling.funnel}", flush=True)
 
     def _report(self, pos: int, frame: DecodedFrame) -> None:
+        _heard_call(self._burst, frame, pos)
         print(f"{self._stamp(pos)}  {_render(frame)}", flush=True)
 
     def _heartbeat(self) -> None:
@@ -278,7 +327,10 @@ def main() -> int:
         resolve_recording(args.recording, record=args.record)
         _live(demod, args.device, args.record or Path(
             time.strftime("besra-monitor-%Y%m%d-%H%M%SZ.wav", time.gmtime())))
-    elif args.stdin:
+        return 0
+
+    burst = BurstMonitor(stations=Known().stations())
+    if args.stdin:
         win = int(args.chunk * SAMPLE_RATE)
         base = 0.0
         buf = np.empty(0, dtype="<i2")
@@ -288,13 +340,14 @@ def main() -> int:
                 break
             buf = np.concatenate([buf, np.frombuffer(raw, dtype="<i2")])
             if len(buf) >= win:
-                _decode_capture(demod, buf, base)
+                _decode_capture(demod, burst, buf, base)
                 base += len(buf) / SAMPLE_RATE
                 buf = np.empty(0, dtype="<i2")
+        buf = np.concatenate([buf, _TAIL])
         if len(buf):
-            _decode_capture(demod, buf, base)
+            _decode_capture(demod, burst, buf, base)
     else:
-        _decode_capture(demod, _load_wav(args.wav), 0.0)
+        _decode_capture(demod, burst, np.concatenate([_load_wav(args.wav), _TAIL]), 0.0)
     return 0
 
 

@@ -15,153 +15,117 @@ here rather than at the several hundred places that print. The launcher's own
 stage asks `-t 1` first, because the console runs it down a pipe and writes that
 pipe to the `arm.log` every analysis reads.
 
-THE CUT IS MEANING AGAINST TELEMETRY, not exception against routine. Four things
-belong on a screen:
+THE SCREEN IS THE CONTACT, ONE LINE FOR EACH EVENT. `hfmodem.contact.overs` turns
+a modem's log into what was sent and what was heard; `P4Link`, here, does it for a
+PACTOR-4 link. Beside those stand three more kinds of line:
 
-    operational   what we keyed and what came back, as it happens
-    explanatory   why the arm did that -- why it stayed on the air, why it
-                  would not place a changeover
-    failures      a deadline missed, a frame skipped, a refusal, a teardown
-    unexplained   a burst nobody can attribute, an occupied answer slot: the
-                  observations that turn into findings later
+    the work      the message on the way and how much of it the far end has
+    problems      a slot missed, samples lost, a transmitter that will not unkey,
+                  an identification still owed
+    the frame     what the arm is, the power, the channel and level checks, how
+                  it ended
 
-What is left is telemetry: callback tables, sample indices, the per-burst
-arithmetic that sits inside a tolerance the arm already judged it against, and
-the measurements that only mean anything in aggregate. Those keep their place in
-the transcript, where the sweeps read them.
+Everything else is for the transcript: rig menus and readbacks, claims, the keying
+line, callback tables, sample positions, the arithmetic behind a key, the witness
+receiver's comings and goings. `LOG_ONLY` names it, and a line that reports a
+problem is shown whatever else it matches. A line nobody has named is shown.
 
-A REPEATED EXPLANATION IS STATED ONCE AND THEN COUNTED. The reasoning earns its
-line; the sixtieth copy of it does not. `PTT LEAD SHORT` fired on 60 of 60
-bursts of one session and is a property of this rig, not of that contact. So a
-tagged line prints the first time its wording appears, again on a widening
-ladder as it recurs, and once more in a tally at the end. Change the wording --
-go off the air, come back on -- and it is a new explanation and prints again.
+A repeated explanation is stated once and then counted on a widening ladder.
 
-A STATE TRANSITION IS NOT A REASON THAT REPEATS. The grid reverses ten times in a
-session and the operator watches every one of them: which way the turn went, and
-when, is the contact itself and not a count of it. Those never collapse.
-
-WHAT IS NOT DONE HERE. The arm prints an `off-grid` figure every cycle and it is
-large as often as it is small, because a mode change and a hushed cycle both
-move the instant it is measured against. A threshold invented out here would
-fire on a third of all cycles or on none. The arm already turns that same
-measurement into a verdict against the budget it alone knows -- SLOT n IS GONE
-when the overrun cost the carrier, SLOT n IS KEPT when the reader forgave it --
-and those are what reach the screen. A tolerance belongs beside the measurement,
-not in a filter downstream of it.
-
-A P4 LINK IS READ BACK AS OVERS. Its driver prints a decision, a read, a cycle
-cost and a detail row for every 1.25 s, and each is a timing the transcript
-needs and the operator does not. `P4Link` takes those lines and says, per over,
-what the peer sent and what we keyed: two lines with a stream time on each,
-the decoded bytes in full, the counters that stand between the link and its
-next state, and a line of its own for each state that changed.
-
-`ONAIR_VIEW=full` shows every line, for a session spent watching the timing
-itself rather than the contact.
+`ONAIR_VIEW=full` shows every line.
 """
 from __future__ import annotations
 
 import ast
 from collections import Counter
+from contextlib import contextmanager
 import json
 import os
 import re
+import shutil
 import sys
+import threading
+import time
+import unicodedata
 
-from hfmodem.shrike.p4turn import LADDER_MEANING
+from hfmodem.contact.air import P4_WORDS
+from hfmodem.contact.overs import LADDER, Overs, PROGRESS, STREAM, is_text, readable, word
+from hfmodem.core import console
+from hfmodem.shrike.p4turn import LADDER_MEANING, sender_reaction
 
-#: Measurement with no meaning in one cycle. The transcript keeps all of it.
-TELEMETRY = re.compile(
-    r"\[p\d timing\]"                                   # sixteen callback tuples
-    r"|\[ack\] P\d (?:pulse centers|key-dataend)"
-    r"|\[p\d\] follow RX "
-    r"|\[grid\] (?:hold \d+ )?slot \d+"                 # boundary, capture, off-grid
-    r"|\[grid\] RF started "                            # per-burst key arithmetic
-    r"|\[grid\] d [\d.]+ ms @ sample "
-    r"|\[grid\] the peer's raster re-read "
-    r"|\[grid\] P\d receive position from CRC-valid "
-    r"|\[predict\] .* -- clear$"                        # the prediction that held
-    r"|^resolved args: "
-    r"|^\s*\[capture loss detail\] "
-    # A VARA over costs four lines before the over itself: the keying line up and
-    # down, the callback records behind them, and the post-transmit cursor where
-    # it found its interval. The two `post-TX level check:` wordings are not here
-    # -- a check that found no interval at all means the receiver never muted and
-    # our own emission is in the capture, which is the anomaly, not the reading.
-    r"|^PTT (?:ON|OFF) -> line"
-    r"|^timing event="
-    r"|^tx_event "
-    r"|post-TX level threshold from \+"
-    # Two facts about the machine, said where the loss figure is so that a
-    # regression has both on one row. Neither is ever a verdict  [core.rates].
-    r"|^\s*host: \d+ s since boot"
-    # The clock line carries its own: a shortfall past one blocksize says THE
-    # STREAM IS SPLICED here and nowhere else, and xruns count on this line too.
-    # Only the all-zero, unspliced reading is a measurement.
-    r"|capture clock: \d+ samples \([\d.]+ s\), 0 xruns, 0 TX underruns,"
-    r".* -- and no loss we can see"
-)
+STAMP = r"^\s*(?:!! )?(?:\d{4}-\d\d-\d\d[ T][\d:,.]+Z? (?:INFO )?)?"
+#: What the transcript keeps and the screen leaves out.
+LOG_ONLY = re.compile(STAMP + r"(?:" + r"|".join((
+    # the rig, the codec and the claim, before and after
+    r"codec (?:input|in |out )", r"tap gain ", r"rig (?:reads|meters:|identified|dial|FTDX)", r"other functions on:",
+    r"receive and transmit are on the dial", r"VFO \d", r"menu:", r"RFPOWER reads", r"dial [\d.]+(?:,| verified)",
+    r"(?:VFO-A|AGC \S+|IPO|\S+-U|width \d+|roofing filter \d+|IF shift \S+ Hz) verified", r"the launcher loads ",
+    r"TX witness:", r"CAT_PORT=", r"Recording: ", r"tree: ", r"CLAIM (?:INHERITED|PENDING|ADMITTED|CLOSED|MUTEX)",
+    r"CAT (?:/dev|COM|ok|note:)", r"rigctld?[ :]", r"delegated rigctld", r"before the gate:", r"judging ", r"argv:",
+    r"resolved args:", r"power set to", r"tuned ", r"TX drive ", r"besra on ", r"recording (?:everything|receive audio)",
+    r"recorded \d+s of", r"captures:", r"session stream:", r"witness: ", r"pid \d+ -- SIG", r"occupancy (?:check|decision)",
+    r"caller ready;", r"PTT is the keying line", r"PTT not keyed at arm", r"PTT line ownership verified",
+    r"keying line (?:reads LOW|reads low|handed back . reads LOW)", r"PTT (?:ON|OFF)(?: -> |$)", r"PTT off\.$", r"PTT LINE low",
+    r"force unkey \(", r"CLEANUP COMPLETE", r"confirmed down", r"receiver rms .* -> LIVE", r"receiver readback:",
+    r"Winlink password: from", r"\S+ ended \d+s ago", r"NO TAP:", r"channel is free -- one more", r"\d+s +[-+][\d.]+ dB ",
+    r"burst [\d.]+/[\d.]+, shape ", r"the window this rests on", r"native: ", r"cycle budget:", r"P1 control signals sent",
+    r"P3 (?:reply clock:|control profile:|adaptation:|changeover:|ENTRY DELAY|readers warmed)", r"P1 DRIVE ", r"MAIL ARM:", r"P3 (?:MAIL|close|bounded)[: ]", r"P3 MAIL ",
+    r"SHORT CYCLE PREFERRED", r"NO ENTRY PACKET WILL", r"PACTOR-2 maximum:", r"capture ring:", r"master grid:", r"\*\* P3 ENTRY",
+    r"P4 identification: closing (?:CW|unproto) ID present", r"captures written", r"session recording everything", r"-- session summary --",
+    r"keyed \d+ of \d+ cycles", r"PTT lead:", r"connect candidates:", r"control signals decoded", r"[\d.]+  \S+(?:  \(PACTOR.*)?$",
+    r"packet counters sent:", r"transmit cadence:",
+    r"Announcement:", r"RETRY BUDGETS:", r"--no-p3-fallback:", r"QRM GUARD(?! OFF)", r"EXPERIMENTAL P4",
+    r"\[(?:machine|p4 decode budget|robust \w+)\]", r"clocks:", r"caller grid:", r"rpr: mail in process", r"cycle \d+: state",
+    # measurement
+    r"\[(?:p\d(?: \w+)?|ack|grid|predict|clear|entry|timing|status|speed|traffic|host|capture loss detail)\]",
+    r"tx_event ", r"timing event=", r"post-TX level threshold", r"TX METERS", r"host: \d+ s since boot", r"capture clock: (?!.*(?:shortfall|SPLICED)).* 0 xruns, 0 TX underruns",
+    r"RX funnel", r"rate ", r"QUEUE BREAK", r"CALLING \S+ ENDED",
+    r"ARQ CONNECTION ESTABLISHED", r"\[(?:IDLE|DISC|IRStoISS|ISStoIRS|FECSend|QUIET)\]", r"RX candidate",
+    r"!! KEYED INTO ITS BOUNDARY", r"SLOT \d+ IS KEPT",
+    # a VARA over in more words than its own line
+    r"(?:queued|delivered) \d+ (?:payload )?bytes", r"answered the last over", r"turn released to", r"bracketed burst is not",
+    r"continue tail measured", r"resending the link-setup at once", r"\S+ continued at frame", r"\S+'s (?:answer|close|carriers) ",
+    r"input live from \+", r"port settled after", r"no rigctld was running", r"daemon keys nothing",
+    r"re-acknowledging over", r"a block of that window went unread",
+    r"intermediate query \d+/", r"NAK recovery repacketized", r"answering again for over", r"saved positive answer identified",
+    r"\S+'s over due at level \d+ was not read", r"link-recovery (?:received|requested)",
+    r"capture delivery: .* 0 missing samples", r"no answer . resending", r"closing the session \(", r"close keyed to ",
+    r"disconnecting from", r"our quit was answered", r"INITIATING ARQ DISCONNECT", r"BURST-(?:SELECTION|STREAM) ",
+    r"\S+ (?:is still keying|has been keying for) ", r"session-responder-idle named inside", r"originating: ",
+    r"-- channel \S+ .*no stations identified", r"\[ *[\d.]+\] ",
+    # the mail session, which the lines of the contact and the progress line say
+    r"mail: (?:stage|banner|remote SID|peer (?:said|sent)|we (?:said|queued)|announcing as|--mail-wait|received |nothing moved|session over|handshake|remote closed)",
+    r"mail: (?:prepared |sent )", r"mail: \S+ -> \S+ (?:. connecting|over the held)", r"\[buffered during link\]",
+    # the witness receiver
+    r"WITNESS(?: \w+)*:", r"(?:[Rr]ecording )?witness unavailable here", r"above stands on its own", r"stands on its own, and",
+    r"the whole lag table is:", r"\S+python\S* \S+witness_align",
+)) + r")")
 
-#: A failure the arm judged against a budget only it knows, printed inside a line
-#: the rest of which is telemetry. It comes back out.
-FAILURES = re.compile(r"PTT LEAD SHORT|SLOT \d+ IS (?:GONE|KEPT)")
+#: What the other station answered about one of our messages, or that it now has it.
+OUR_MAIL = re.compile(STAMP + r"(mail: [A-Z0-9]{12}: .*)")
+#: A problem. It is shown whatever else its line says.
+PROBLEM = re.compile(
+    r"\*\*\* |NOT CONFIRMED|NOT ADMITTED|REFUSED|\bwarning:|\bWARNING|unverified \(|still (?:keyed|HIGH)|reads HIGH|"
+    r"stuck|CAPTURE LOSS: the input lost [1-9]|THE STREAM IS SPLICED|delivery shortfall.*missing|failed to |SLOT \d+ IS GONE|OFF THE AIR|LATE TO THE KEY|TOO QUIET|CLIPPING|DEAF\b.*Raise|"
+    r"peer said: (?:[Ll]ogin failed|[Ii]nvalid login)|max retries|the goodbye went unanswered|no decodable traffic|unsupported ->|budget exhausted|closed locally|"
+    r"(?:PTT|CAT) .*(?:fail|error|refus|did not)")
+#: The other station's words, in a line that only the log needs: the contact's own line quotes them.
+PEER_TEXT = re.compile(STAMP + r"(?:\[traffic\] .*\bhex=|\[host\] [rt]x data |mail: (?:banner|peer said): .*\*\*\* \S+ Connected to )")
+#: Said by the arm with `!!`, and not a problem: the reply went out where it was due.
+SETTLED = re.compile(r"KEYED INTO ITS BOUNDARY|P3 REPLY CLOCK|CHANGEOVER ON THE HELD GRID|P3 ACK GUARD|!! ANSWER SLOT|GRID MOVED BACK|lost 0 samples|"
+                     r"P2 call packet never taken|was decided [\d.]+ ms past")
 
-#: A state transition prints every time, because the count of them is not the
-#: point: which way the turn went, and when, is the contact. A session reverses
-#: the grid ten times and the operator watches every one.
-TRANSITIONS = re.compile(
-    r"GRID REVERSED"
-    r"|TURNAROUND ACQUIRED"
-    r"|receive window released"
-    r"|keying PACTOR-\d at"
-)
+#: A reason, or a condition marked with `!!`, stated once per wording and then counted.
+RECURRING = re.compile(r"^\s*(?:\[\w[\w ]*\]|!!|\*\*\* )|CAPTURE LOSS")
 
-#: A reason, or a condition the arm marked with `!!`. Both repeat, and neither is
-#: worth sixty lines: stated once per wording, then counted. `!! RX 4% SATURATED`
-#: fired 102 times in one mail arm, and the operator lowers the gain once.
-#: `[host]` and `[status]` are not here -- they are the contact itself, and every
-#: one of them prints.
-#:
-#: VARA has no tags, so its recurring explanations are named by their wording. A
-#: responder-idle train ran fifteen deep in one fetch and every copy said the same
-#: thing -- the peer is still in its window -- with a different two-decimal offset
-#: on it; the continue-class per-over response says which burst it chose, and why,
-#: on every intermediate over of a delivery. The reason is worth a line and the
-#: train is worth a count.
-#:
-#: Two neighbours of theirs are deliberately absent. `tx per-over response --
-#: 11-symbol control burst` ends a delivery and `answered the last over` moves the
-#: turn: those are transitions, and so is every keying of ours. They print.
-RECURRING = re.compile(
-    r"^\s*(?:\[(?:grid|ack|predict|clear|entry|timing|p\d)\]|!!)"
-    r"|^\s*rx session-responder(?:-over)?-idle — "
-    r"|^\s*session-responder-idle named inside "
-    r"|^\s*tx per-over response — (?:generated|captured) "
-    r"|^\s*-- channel \S+ .*; no stations identified yet --"
-    r"|^\s*\S+ (?:is still keying|has been keying for) ")
-
-#: A GAUGE, WHOSE VALUE IS THE CONTACT. The reference columns a wideband over
-#: decoded on are how fast this link is running: 24 of 24 falling to 21 is
-#: interference arriving and 21 back to 24 is it leaving, and an operator watching
-#: a link wants both. A run at one value is not a third event, so the change
-#: prints -- the arm's own line, unaltered -- and the run under it is counted like
-#: any repeated reason. The value stays in the count's wording, because which
-#: value it sat at is the whole of what the count says.
-#:
-#: Only the plain base-record reading is a gauge. `at record N`, `(N in this
-#: window)`, a body we keyed and a burst that will not decode are each the decoder
-#: with something else to say, and each prints every time.
-TRAJECTORY = re.compile(
-    r"rx wideband frame: (\d+)/\d+ reference columns, CRC clean, not a connect"
-    r" — a DATA over of this session$")
-
-#: Where a recurring explanation says so again. Often enough that a fault still
-#: running is visible within a few cycles of starting, sparse enough that the
-#: hundredth copy costs two lines rather than a screen.
-LADDER = frozenset((5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000))
+#: What is wrong inside a line whose other half is measurement.
+FAILURES = re.compile(r"SLOT \d+ IS GONE")
 
 _NUMBER = re.compile(r"\d+")
+
+
+def problem(line: str):
+    return None if PEER_TEXT.match(line) else PROBLEM.search(line)
 
 
 def diagnostic(line: str) -> str:
@@ -172,15 +136,6 @@ def diagnostic(line: str) -> str:
 def wording(line: str) -> str:
     """Group repeated diagnostics without their changing numbers."""
     return _NUMBER.sub("#", diagnostic(line))
-
-
-def counted(line: str) -> str:
-    """The key a repeat is counted under, which for a gauge keeps the value that
-    moved: a run at 21 of 24 columns and a run at 24 say opposite things, and a
-    count that had stripped the number would say neither.
-    """
-    moved = TRAJECTORY.search(line)
-    return wording(line).replace("#", moved.group(1), 1) if moved else wording(line)
 
 
 P4_BEGINS = re.compile(r"\[p4 (?:probe|link|experiment)\]|^\s*TX\[\d+\] P4 ")
@@ -197,7 +152,7 @@ P4_RECEIVED = re.compile(r"\[p4 received\]")
 P4_DECISION = re.compile(
     r"\[p4 decision\] (\w+) peer=([\d.]+) expect=(\w+) key=(\S+) reason=(.+?); margin=([-\d.]+)ms")
 P4_OVER = re.compile(r"\[p4 over\] at [\d.]+ (.*)")
-P4_SILENT = re.compile(r"\[p4 link\] no live packet at ([\d.]+); silent (\d+/\d+)")
+P4_SILENT = re.compile(r"\[p4 link\] no live packet at ([\d.]+); silent (\d+/(?:\d+|-))")
 P4_UNREAD = re.compile(r"\[p4 link\] BREAKIN_UNREAD (\d+) ")
 P4_DETAIL = re.compile(r"\[p4 detail\] (.+?) at ([\d.]+)(.*)")
 P4_TX = re.compile(r"^\s*TX\[\d+\] P4 (?:LINK )?(.+?)\s+\([\d.]+s\)\s+--")
@@ -218,9 +173,32 @@ COMPOSED = re.compile(r"^mail: we (?:said|queued): (.*)")
 CARRIER_JUMP_HZ = 6.0
 
 
-def readable(data: bytes) -> str:
-    return ''.join('␍' if b == 13 else '␊' if b == 10 else chr(b) if 32 <= b < 127
-                   else f'\\x{b:02x}' for b in data)
+def brief(line: str) -> str:
+    """A long explanation's first sentence; the transcript has the rest. What is wrong is
+    never in the part left out."""
+    cut = re.match(r"(.{40,150}?)(?:\. | \(|; | -- |, so ).{40,}", line)
+    if not cut or PROBLEM.search(line) and not PROBLEM.search(cut[1]):
+        return line
+    return OnScreen(cut[1] + ("\n" if line.endswith("\n") else ""))
+
+
+#: What a PACTOR-4 link is doing in each state.
+P4_STATES = dict(ISS_LADDER='link setup', ISS_HOLD='our turn, nothing to send', ISS_HANDBACK='we give the turn',
+                 ISS_GRANT='we take the turn', IRS_BREAKIN='we ask for the turn',
+                 ISS_DATA_ACK='answer too weak to trust; sending it again')
+
+
+def p4_state(state):
+    return P4_STATES.get(state) or ('closing' if state.endswith('CLOSE') else 'we send' if state.startswith('ISS')
+                                    else 'they send' if state.startswith('IRS') else state)
+
+
+class OnScreen(str):
+    """A line made for the screen from lines the transcript already has."""
+
+
+class Status(OnScreen):
+    """The state of the work, kept on the last row of a terminal."""
 
 
 def _fields(text: str) -> dict:
@@ -246,6 +224,10 @@ class P4Link:
         self.failure = None
         self.unmeasured_controls = {}
         self.echoed = []
+        self.words = {}             # each way's last word, for what the next one means
+        self.packets = [(0., None)] # our last packets, and the one the peer's last word answered
+        self.answered_packet = None
+        self.carried = lambda data, way: f'"{readable(data)}"'
 
     @staticmethod
     def _fresh():
@@ -298,6 +280,7 @@ class P4Link:
             self.ours.update(status=int(keyed.group(2), 16), payload=payload)
             self.ours.setdefault('at', float(keyed.group(5)))
             self.keyed_text += payload.decode('latin-1')
+            self.packets = [*self.packets[-2:], (self.ours['at'], (self.ours['status'], payload))]
             return shown, False
         refused = P4_REFUSED.search(line)
         if refused:
@@ -333,6 +316,10 @@ class P4Link:
         shown, self.held = shown + self.held, []
         return shown
 
+    def forget(self):
+        """Drop the over that waits for the rest of its facts, and keep the link."""
+        self.cycle, self.ours = self._fresh(), None
+
     def _after(self, line):
         if P4_QUIET.search(line) or P4_CYCLE.search(line) or P4_RECEIVED.search(line):
             return [], False
@@ -355,7 +342,13 @@ class P4Link:
         return bool(at) and float(at.group(1)) > decision['peer'] + 1.
 
     def _open(self):
-        return any(self.cycle.values())
+        return any(value for key, value in self.cycle.items() if key != 'heard') or any(
+            not self._early(heard) for heard in self.cycle['heard'])
+
+    @staticmethod
+    def _early(heard):
+        """A first reading, which the end of the burst confirms or not."""
+        return not (heard.get('word') or heard.get('short') or heard.get('frame'))
 
     def _collect(self, line):
         cycle = self.cycle
@@ -449,14 +442,13 @@ class P4Link:
     def _changed(heard, line):
         if not line:
             return None
-        text = line.rsplit('\n', 1)[-1]
+        # A word is said once and the packet behind it once; a fault is said when it is found.
+        part = 'fault' if heard.get('source_reason') else 'packet' if heard.get('status') is not None else 'word'
         said = heard.setdefault('_said', set())
-        if any(old == text or old.startswith(text + ' (')
-               or text.endswith(')') and old.startswith(text[:-1] + ', ')
-               for old in said):
+        if part in said:
             return None
-        said.add(text)
-        heard['_shown'] = text
+        said.add(part)
+        heard['_shown'] = line
         return line
 
     def _echo_received(self):
@@ -481,12 +473,14 @@ class P4Link:
         cycle, ours = self.cycle, self.ours
         if not (force or self._open()):
             return []
+        waiting = [] if force or cycle['over'] or cycle['decision'] else list(filter(self._early, cycle['heard']))
         silent = cycle['silent']
         beside = next((h for h in cycle['heard'] if silent and abs(h['at'] - silent[0]) < .1
                        and h.get('status') is None), None)
         if beside:
             beside['silent'], silent = silent[1], None
-        heard = [(h['at'], self._peer(h), h) for h in sorted(cycle['heard'], key=lambda h: h['at'])]
+        heard = [(h['at'], self._peer(h), h) for h in sorted(cycle['heard'], key=lambda h: h['at'])
+                 if h not in waiting]
         decision, over = cycle['decision'], cycle['over'] or {}
         onset = decision['peer'] if decision else None
         at_onset = next((h for h in cycle['heard'] if onset is not None and abs(h['at'] - onset) < .1
@@ -516,14 +510,15 @@ class P4Link:
             n = decision['missed_slots']
             lines.append(f"         !! reply schedule skipped {n} {'slot' if n == 1 else 'slots'}")
         state = over.get('state') or (decision and decision['state'])
-        if state and state != self.state and state != 'DOWN':
-            was = f" (was {self.state})" if self.state else ''
-            lines.append(f"         == {state}{was}")
-            self.state = state
+        if state and state != 'DOWN' and (does := p4_state(state)) != self.state:
+            if (self.state, does) != (P4_STATES['ISS_DATA_ACK'], 'we send'):
+                lines.append(f"         == {does}")
+            self.state = does
         out = [line + '\n' for line in lines]
         if cycle['heard'] or decision:
             out, self.held = out + self.held, []
         self.cycle, self.ours = self._fresh(), None
+        self.cycle['heard'] = waiting
         return out
 
     def _peer(self, heard):
@@ -538,23 +533,28 @@ class P4Link:
         heard['_carrier_seen'] = True
         status = heard.get('status')
         if status is not None:
-            word = f"{heard['word']} + " if heard.get('word') else ''
+            word = f"{heard['word']} + " if heard.get('word') and heard.get('_said') != {'word'} else ''
             hdr = f" hdr {heard['hdr']}" if heard.get('hdr') else ''
             head = f"{word}{heard['frame']} c{status & 3} 0x{status:02x}{hdr} CRC ok"
             data = heard.get('data')
             identity = (heard['frame'], status, data) if data is not None else None
-            text = f' "{readable(data)}"' if data is not None else ''
+            text = f' {self._text(data, "in")}' if data else ''
             said = self._peer_repeat(heard, identity, f"{heard['frame']} c{status & 3}")
             if said:
                 prefix = readable(data)
-                text = f' "{prefix[:24]}…"' if len(prefix) > 24 else text
+                text = f' "{prefix[:24]}…"' if len(prefix) > 24 and is_text(data) else text
                 said = f" ({said}, identical)"
             line = at + head + text + said
             self.frames[heard['at']] = status
+            self.words.pop('in', None)
         elif heard.get('word') or heard.get('short'):
             name = heard.get('word') or f"short {heard['short']}"
             said = self._peer_repeat(heard, ('word', name.split('/')[0]), name.split('/')[0])
             extra = [s for s in (ladder_meaning(heard.get('short')), said, heard.get('progress')) if s]
+            if heard.get('word'):
+                if '_word' not in heard:
+                    heard['_word'] = self._answer(name, heard['at'])
+                name += heard['_word']
             line = at + name + (f" ({', '.join(extra)})" if extra else '')
         elif heard['kinds'] - {'word', 'short'}:
             kind = sorted(heard['kinds'] - {'word', 'short'})[0]
@@ -587,6 +587,23 @@ class P4Link:
                 self.answered = True
                 lines.append("         == probe answered\n")
         return ''.join(lines) + line
+
+    def _answer(self, name, at):
+        """The peer's word. The same word to a second copy of a packet is the same answer."""
+        packet = next((said for keyed, said in reversed(self.packets) if keyed < at), None)
+        again = packet is not None and packet == self.answered_packet and name == self.words.get('in')
+        self.answered_packet = packet
+        return ' acknowledged' if again and name in ('X27', 'V27') else self._word('in', name)
+
+    def _word(self, way, name):
+        """What a word does, given the word before it."""
+        if not re.fullmatch('[T-Z]27', name):
+            return ' asks for the turn' if name == 'BREAKIN' else ''
+        last, self.words[way] = self.words.get(way), name
+        return ' ' + word(last, name)
+
+    def _text(self, data, way):
+        return self.carried(data, way) or '(idle)'
 
     def _peer_repeat(self, heard, identity, label):
         if '_repeat' not in heard:
@@ -621,10 +638,10 @@ class P4Link:
         label = ours['label']
         if 'status' in ours:
             status, payload = ours['status'], ours['payload']
-            text = f' "{readable(payload)}"' if payload else ' (empty)'
+            text = f' {self._text(payload, "out")}' if payload else ' (empty)'
             return at + f"{label.split()[0]} c{status & 3} 0x{status:02x}{text}"
-        word = label.startswith('word ')
-        label = (label[5:] if word else
+        spoken = label.startswith('word ')
+        label = (label[5:] if spoken else
                  re.sub(r"^short (\d+)$", r"short v\1",
                         re.sub(r"v=(\d+) hdr=(\w)", r"v\1/\2",
                                label.replace('PROBE ROBUST', 'probe robust')
@@ -636,31 +653,35 @@ class P4Link:
         unmeasured = next((row for at, row in self.unmeasured_controls.items()
                            if target_at is not None and abs(at-target_at) < .1
                            and row['word'] == label), None)
-        if word and unmeasured:
+        if spoken and unmeasured:
             control = f"v{unmeasured['value']}/{unmeasured['header']}"
             held = f"; held from {target_at:.2f}" if over and over.get('slot_accepted') == 'false' else ''
             return at + label + f" (no recorded stock answer for {control}; guessing{held})"
-        acked = ' (repeat request)' if word and purpose == 'repeat-request' else ''
-        if word and over and over.get('slot_accepted') == 'false':
+        if not spoken:
+            meaning = ladder_meaning(label.removeprefix('short ')) if label.startswith('short ') else None
+            return at + label + (f' {meaning}' if meaning else '')
+        # An answer to a packet acknowledges it, again when the packet came again.
+        does = P4_WORDS[sender_reaction(None, label)] if re.fullmatch('[T-Z]27', label) else ''
+        target = ''
+        if purpose == 'repeat-request':
+            does = 'asks for a repeat'
+        elif over and over.get('slot_accepted') == 'false':
             if over.get('held_status') is not None:
                 target = f"c{int(over['held_status']) & 3}"
             elif over.get('held_control') is not None:
                 target = f"v{over['held_control']}"
-            else:
-                target = None
-            acked = (f" (ack held {target} of {float(over['held_at']):.2f}; current slot unread)"
-                     if target else ' (bootstrap seed; current slot unread)')
-        if word and not acked and at_onset:
-            acked = (f" (ack c{at_onset['status'] & 3})" if at_onset.get('status') is not None
-                     else f" (ack {at_onset.get('word') or at_onset.get('short')})"
-                     if at_onset.get('word') or at_onset.get('short') else '')
-        elif word and not acked:
+            target = (f"held {target} of {float(over['held_at']):.2f}; current slot unread"
+                      if target else 'bootstrap seed; current slot unread')
+        elif at_onset:
+            target = (f"c{at_onset['status'] & 3}" if at_onset.get('status') is not None
+                      else at_onset.get('word') or at_onset.get('short') or '')
+        else:
             earlier = next((d['at'] for d in details if d['event'] in ('acked-repeat', 'normal-answer')), None)
             status = next((s for t, s in self.frames.items()
                            if earlier is not None and abs(t - earlier) < .1), None)
             if status is not None:
-                acked = f" (ack c{status & 3} of {earlier:.2f})"
-        return at + label + acked
+                target = f"c{status & 3} of {earlier:.2f}"
+        return at + label + (f' {does}' if does else '') + (f' ({target})' if target else '')
 
     @staticmethod
     def _counters(over, keyed):
@@ -705,44 +726,229 @@ class P4Link:
 class View:
     """One arm's terminal. `feed` a line, take the lines to print; `close` at EOF."""
 
-    def __init__(self):
+    def __init__(self, clock=time.time, *, results=None):
+        self.results = results
         self.said = Counter()
-        self.at = {}
         self.latest = {}
+        self.told = set()
         self.p4 = P4Link()
+        self.overs = Overs(clock)
+        self.p4.carried = self.overs.mail.carried
+        self.p4_said = None
+        self.late = False           # a key was missed, and its reason has been said
+
+    def _guard(self, render, *lines):
+        try:
+            return render(*lines)
+        except Exception:
+            # The launcher's log must go on being read, whatever one line of it holds. What
+            # waits for more facts goes: it may be what failed, and would fail again.
+            self.p4.forget()
+            self.overs.forget()
+            return lines
 
     def feed(self, line: str):
+        return self._guard(self._feed, line)
+
+    def _feed(self, line):
         if os.environ.get("ONAIR_VIEW") == "full":
             return (line,)
+        if progress := PROGRESS.match(line):
+            return (Status(f"  {progress[1]}\n"),)
+        if line.startswith('  result: '):
+            clear = (*map(OnScreen, self.overs.flush()), Status())
+            if self.results is None:
+                return (*clear, line)
+            self.results.append(line)
+            return clear
+        if STREAM.match(line):
+            return tuple(map(OnScreen, self.overs.feed(line)))
+        was = self.p4.active
         shown, leave = self.p4.feed(line)
-        return (*shown, *(self._line(line) if leave else ()))
+        before = list(map(OnScreen, self.overs.flush())) if self.p4.active and not was else []
+        shown = [*before, *self._settled(shown)]
+        if leave:
+            overs = None if self.p4.active and not self.p4.ended else self.overs.feed(line)
+            if overs is None:
+                overs = self._line(line)
+                if overs and line.startswith('mail: ') and not self.p4.active:
+                    shown += map(OnScreen, self.overs.flush())
+            else:
+                overs = map(OnScreen, overs)
+            shown += overs
+        return tuple(shown)
+
+    def _settled(self, shown):
+        out = []
+        for line in shown:
+            if line != self.p4_said and not (LOG_ONLY.match(line) and not problem(line)):
+                out.append(line)
+            self.p4_said = line
+        return out
 
     def _line(self, line: str):
-        if TRANSITIONS.search(line):
-            return (line,)
-        if TELEMETRY.search(line) and not FAILURES.search(line):
+        if not line.strip():
             return ()
-        moved = TRAJECTORY.search(line)
-        if not (moved or RECURRING.match(line)):
-            return (line,)
-        gauge, reason = wording(line), counted(line)
-        self.latest[reason] = diagnostic(line)
-        if moved and self.at.get(gauge) != reason:
-            self.at[gauge] = reason
-            self.said[reason] += 1
-            return (line,)
+        if ours := OUR_MAIL.match(line):
+            return (OnScreen(f"         == {ours[1]}\n"),)
+        wrong = problem(line)
+        if not wrong and (LOG_ONLY.match(line) or SETTLED.search(line)):
+            return ()
+        if not (wrong or RECURRING.search(line)):
+            if line in self.told:
+                return ()
+            self.told.add(line)
+            return (brief(line) if re.match(r"\s*(?:session ended|verdict|\*\* LINK DOWN|link-recovery)", line) else line,)
+        line = line.replace('!!!!', '!!')
+        if "LATE TO THE KEY" in line:
+            self.late = True
+        elif FAILURES.search(line) and self.late:
+            self.late = False
+            return ()
+        reason = wording(line)
+        self.latest[reason] = brief(diagnostic(line))
         said = self.said[reason] = self.said[reason] + 1
         if said == 1:
-            return (line,)
+            return (brief(line),)
         return (f"    ... x{said}: {self.latest[reason]}\n",) if said in LADDER else ()
 
     def close(self):
-        pending = self.p4.close()
+        return self._guard(self._pending) + self._guard(self._summary)
+
+    def _pending(self):
+        return (*self._settled(self.p4.close()), *map(OnScreen, self.overs.flush()))
+
+    def _summary(self):
         again = sorted(((n, w) for w, n in self.said.items() if n > 1), reverse=True)
         if not again:
-            return tuple(pending)
-        return (*pending, "  said once above; latest values below; the transcript holds every copy:\n",
+            return ()
+        return ("  said once above; latest values below; the transcript holds every copy:\n",
                 *(f"    x{n:<5} {self.latest[w]}\n" for n, w in again))
+
+
+#: A file or pipe has no last row: there the state is a line of its own when the step
+#: changes, when this much more of a message has gone, or after this long.
+STATUS_PERCENT, STATUS_S = 10, 30.
+
+
+class Terminal:
+    """A terminal on which lines scroll above a last row that is kept up to date.
+
+    A thread of its own writes. Whoever prints goes on at once, so a terminal that has
+    stopped (Ctrl-S, a full pipe) holds up neither the log nor the arm; when it runs
+    again it gets every line, and of the states only the newest.
+    """
+
+    def __init__(self, out, writer=None):
+        self.out = out
+        self._writer = writer or console.Console()
+        self._stream = console.ConsoleStream(self._writer, out)
+        try:
+            self._live = out.isatty()
+        except (AttributeError, ValueError):
+            self._live = False
+        self._part, self._lock = '', threading.Lock()
+        self._state = self._painted = ''
+        self._due = False
+        self._last = (None, 0, 0.)
+
+    def write(self, text):
+        if isinstance(text, Status):
+            self._keep(text)
+        else:
+            with self._lock:
+                self._part += text
+                whole, end, self._part = self._part.rpartition('\n')
+                if end:
+                    self._writer.put(self._stream, lambda: self._above(whole + end))
+        return len(text)
+
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+
+    def flush(self):
+        """A prompt has no line end."""
+        with self._lock:
+            if part := self._part:
+                self._part = ''
+                self._writer.put(self._stream, lambda: self._above(part))
+
+    def _keep(self, state):
+        if not self._live:
+            if not state:
+                return
+            step, percent = re.sub(r'\d+/.*', '', state), int((re.search(r'(\d+)%', state) or [0, 0])[1])
+            before, had, at = self._last
+            now = time.monotonic()
+            if step == before and abs(percent - had) < STATUS_PERCENT and now - at < STATUS_S:
+                return
+            self._last = step, percent, now
+            self._writer.put(self._stream, str(state))
+            return
+        self._state = state.strip()
+        if not self._due:
+            self._due = True
+            self._writer.put(self._stream, self._repaint)
+
+    # -- on the writer's thread
+
+    def _erase(self):
+        painted, self._painted = self._painted, ''
+        return '\r' + ' ' * columns(painted) + '\r' if painted else ''
+
+    def _above(self, text):
+        gone = self._erase()
+        return gone + text + (self._row() if gone and text.endswith('\n') else '')
+
+    def _row(self):
+        self._painted = fitted(self._state, shutil.get_terminal_size().columns - 1)
+        return self._painted
+
+    def _repaint(self):
+        self._due = False
+        return self._erase() + self._row()
+
+    def close(self):
+        self.flush()
+        if self._painted or self._due:
+            self._writer.put(self._stream, lambda: self._erase() + (self._row() and self._painted + '\n'))
+        self._writer.close((), console.DRAIN_S)
+
+    def __getattr__(self, name):
+        return getattr(self.out, name)
+
+
+def columns(text):
+    return sum(2 if unicodedata.east_asian_width(c) in 'WF' else 1 for c in text)
+
+
+def fitted(state, width):
+    """The state on one row, a long message name giving way first."""
+    def cut(text, room):
+        if columns(text) <= room:
+            return text
+        while text and columns(text) >= room:
+            text = text[:-1]
+        return text + '…'
+    if (over := columns(state) - width) > 0 and (name := re.search(r'"(.+)"', state)):
+        state = state[:name.start(1)] + cut(name[1], max(8, columns(name[1]) - over)) + state[name.end(1):]
+    return cut(state, width)
+
+
+@contextmanager
+def terminal():
+    """Give what is printed inside to a `Terminal`."""
+    saved = sys.stdout, sys.stderr
+    writer = console.Console()
+    out, err = Terminal(saved[0], writer), Terminal(saved[1], writer)
+    sys.stdout, sys.stderr = out, err
+    try:
+        yield out
+    finally:
+        sys.stdout, sys.stderr = saved
+        err.flush()
+        out.close()
 
 
 def main() -> int:
@@ -752,21 +958,14 @@ def main() -> int:
     may carry anything: the bytes that go out are the bytes that came in.
     """
     sys.stdin.reconfigure(errors="surrogateescape")
-    sys.stdout.reconfigure(errors="surrogateescape", line_buffering=True)
-    view, out = View(), sys.stdout
-    # A closed terminal stops the writing and not the reading: `tee` is upstream,
-    # and it loses the arm the moment this end stops draining it.
-    for line in sys.stdin:
-        for shown in view.feed(line):
-            try:
-                out.write(shown)
-            except OSError:
-                return 0
-    for shown in view.close():
-        try:
-            out.write(shown)
-        except OSError:
-            break
+    sys.stdout.reconfigure(errors="surrogateescape")
+    # A stopped or closed terminal stops the writing and not the reading: `tee` is
+    # upstream, and it loses the arm the moment this end stops draining it.
+    view = View()
+    with terminal() as out:
+        for line in sys.stdin:
+            out.writelines(view.feed(line))
+        out.writelines(view.close())
     return 0
 
 

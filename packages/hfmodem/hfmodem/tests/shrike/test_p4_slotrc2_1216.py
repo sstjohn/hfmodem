@@ -208,8 +208,6 @@ def test_w05_delayed_take_keys_on_the_recovered_body_slot_and_keeps_its_repeat_w
             return run(tx, stream, raster)
 
     capture = OPERATOR_DATA/'captures'/w05.RECORD
-    if not capture.exists():
-        capture = w05.COPIED/w05.RECORD
     with patch.dict(flights.CAPTURES, {'slotrc2-w05': str(capture)}), \
             patch.object(flights, 'tape', lambda *args: audio.copy()), \
             patch.object(flights, 'own_transmissions', lambda *args: monitor_spans(recorded)), \

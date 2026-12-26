@@ -297,7 +297,7 @@ def test_email_invalid_content_refuses_but_repeat_generation_warns():
     assert desk.session.email.draft is before
     _, composed = execute(port, action)
     assert composed.state == 'done'
-    assert any('one email per link' in line for line in desk.said)
+    assert any('an email already went on this link' in line for line in desk.said)
 
 
 def test_received_mail_refreshes_collection_notice_count_without_a_read_action():

@@ -141,7 +141,10 @@ def test_bounded_bridge_orders(tmp_path, monkeypatch, entries, force, p3slot):
     p3 = [(s,w) for s,w,n in keyed if 'ENTRY' in w]
     if p3slot is None:
         assert not p3, log
-        assert 'P2 call packet never taken: 4 cycles' in log
+        if entries.count(None) > 2:
+            assert f'nothing was read from K7ABC after {entries.count(None)} of 4 callsign packets' in log
+        else:
+            assert f'K7ABC answered {entries.count(0)} of 4 callsign packets with P2 CS1 (entry 0)' in log
     else:
         assert p3 and p3[0][0] == p3slot, log
         assert ('FORCED P3 ENTRY (no entry 6)' in log) == (force is not None)
@@ -378,4 +381,4 @@ def test_k9_opening_does_not_count_as_a_callsign_slot(tmp_path, monkeypatch):
                for _, w in p2[36:])
     assert ['swap=1' in w for _, w in p2[36:]] == [False, True, False, True]
     assert not any('SL1 ENTRY' in w for _, w, _ in keyed)
-    assert 'P2 call packet never taken: 4 cycles' in log
+    assert 'K7ABC answered 4 of 4 callsign packets with P2 CS1 (entry 0), asking for it again' in log

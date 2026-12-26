@@ -123,11 +123,11 @@ def lanes_thread(card, link, work_s):
         while time.perf_counter() < end:
             pass
     station = SimpleNamespace(_poll_stop=threading.Event(), _stop=threading.Event(),
-        audio=card, rig=Keyer(), replay=None, capture=None, state='ready',
+        audio=card, rig=Keyer(), replay=None, capture=None, overheard=None, state='ready',
         lanes={'pactor': link, 'busy': SimpleNamespace(poll=busy)},
-        diagnostics=SimpleNamespace(drain=lambda **kw: None), arbiter=None,
+        diagnostics=SimpleNamespace(drain=lambda **kw: None), arbiter=None, _receiver=None,
         _identify_if_due=lambda: None, _report_advisories=lambda: None, failures=[],
-        _contact_held_said=float('-inf'))
+        _contact_held_said=float('-inf'), _automatic_drive=lambda: False)
     station._tick = lambda: Station._tick(station)
     station._poll_failed = station.failures.append
     return station, threading.Thread(target=Station._poll, args=(station,),

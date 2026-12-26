@@ -142,7 +142,8 @@ def test_both_external_station_endpoints_use_shared_gate(monkeypatch, managed):
     monkeypatch.setattr(hosts, '_managed_secret', lambda p: bytes(32))
     owner = runtime(Modem())
     station = SimpleNamespace(lanes={'vara': SimpleNamespace(runtime=owner)},
-                               rig=object(), arbiter=object())
+                               rig=object(), arbiter=object(),
+                               cfg=SimpleNamespace(station=SimpleNamespace(mycall=None)))
     config = SimpleNamespace(host='vara-managed' if managed else 'vara',
                               port=0, cmd_port=0, data_port=0, kiss_port=0, high_speed=False)
     endpoint = hosts._build_one('vara', config, station).server

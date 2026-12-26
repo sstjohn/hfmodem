@@ -94,8 +94,7 @@ def _partition_run(partition, reverse, *, exchange):
 
     class Endpoint(arq.StreamLinkModem):
         def __init__(self, channel, callsign):
-            super().__init__(arq.ArqConfig(callsign=callsign, turnaround_s=0, deflate=False,
-                                         id_interval_s=497500 / FS),
+            super().__init__(arq.ArqConfig(callsign=callsign, turnaround_s=0, deflate=False),
                              session_id_factory=lambda: 1)
             self.channel = channel
 
@@ -129,6 +128,7 @@ def _partition_run(partition, reverse, *, exchange):
                 block -= count
     assert a._samples == b._samples == _PARTITION_SAMPLES
     assert bytes(b.delivered) == b"x"
+    assert not a.fsm.stats["ids"] and not b.fsm.stats["ids"]
     assert (a.fsm.state, b.fsm.state) == (arq.SessionState.DISCONNECTED, arq.SessionState.LISTENING)
     assert not any(m.tx_pending or m.observe().rx_pending for m in (a, b))
     return air, (trace, a.observe().events, b.observe().events, a.fsm.stats, b.fsm.stats)

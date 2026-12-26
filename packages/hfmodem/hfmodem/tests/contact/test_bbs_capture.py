@@ -3,6 +3,7 @@
 """Real Client single-pump and Session over fake command/data sockets."""
 import pytest
 from hfmodem.contact import vchat as v
+from hfmodem.contact.filetransfer import ANSWER_SECONDS
 from hfmodem.tests.contact.test_vchat import Desk
 
 LIST = '<BL:weather.txt|2026-10-24|100>'
@@ -150,7 +151,7 @@ def test_offer_failure_never_sends_readiness(tmp_path, kind):
     elif kind == 'wrong-name':
         d.receive(OFFER.replace('weather.txt', 'other.txt'))
     elif kind == 'timeout':
-        d.session.files.recorder.deadline = d.host.client.clock()
+        d.host.now += ANSWER_SECONDS + 1
         d.tick()
     elif kind == 'stop':
         d.session.command('/stop')

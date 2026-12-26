@@ -36,6 +36,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 
+from hfmodem.core import quiet
 from hfmodem.core.operations import OperationGate
 from hfmodem.core.ptt import PttError
 from hfmodem.core.rig import RigError
@@ -106,6 +107,7 @@ class I2cBus:
     """
 
     def __init__(self, path: str = I2C_DEVICE) -> None:
+        quiet.check(PttError)
         self.path = path
         if stat.S_ISSOCK(os.stat(path).st_mode):
             self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -153,6 +155,10 @@ class Register12:
         self._lock = threading.Lock()
 
     def write(self, on: bool) -> bool:
+        if on:
+            quiet.check(PttError)
+        if self.bus is None:
+            return False
         word = self.rx_word | MODEM if on else self.rx_word
         with self._lock:
             begin = time.monotonic_ns()
@@ -427,6 +433,9 @@ class X6100Cat:
     def set_freq(self, hz: int) -> None:
         raise RigError("the X6100 is tuned in its GUI before the GUI steps aside")
 
+    def mode_name(self) -> str:
+        raise RigError("the X6100's mode is set in its GUI, which has stepped aside")
+
     def set_mode(self, mode: str, width_hz: int = 0) -> bool:
         raise RigError("the X6100's mode is set in its GUI before the GUI steps aside")
 
@@ -472,4 +481,4 @@ def onboard(dial_hz: int, *, i2c: str | None = None) -> X6100Cat:
     radio for `run.sh`, and nothing here supplies one.
     """
     link = guard_link()
-    return X6100Cat(link, Register12(link.rx_word, I2cBus(i2c or I2C_DEVICE)), dial_hz=dial_hz)
+    return X6100Cat(link, Register12(link.rx_word, None if quiet.on() else I2cBus(i2c or I2C_DEVICE)), dial_hz=dial_hz)

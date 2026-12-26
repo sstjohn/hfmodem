@@ -91,7 +91,7 @@ def trace(entry, manifest):
                 rail, mark = rails['tx'], 't'
             else:
                 rail = rails['rx']
-                mark = ('v' if 'CRC pass' in status else 'f' if 'failed' in status
+                mark = ('v' if 'CRC pass' in status or 'read with the repeat' in status else 'f' if 'failed' in status
                         else 'c' if 'control' in status else 's')
             first = min(cells - 1, int(event['t0'] // TRACE_CELL_S))
             last = min(cells - 1, int((event.get('t1') or event['t0']) // TRACE_CELL_S))
@@ -256,7 +256,7 @@ def empty_manifest(entry):
     audio = next((config.audio_url(a['path']) for a in entry['assets']
                   if a.get('store')=='audio' and a['path'].endswith('.mp3')), None)
     return dict(schema=1, arm=entry['id'], call=entry['peer'], caller=entry['local'], called=entry['peer'],
-                protocol='PACTOR' if entry['mode'].startswith('PACTOR') else entry['mode'].upper(),
+                protocol=catalogue.link_protocol(entry['mode']).upper(),
                 started_utc=entry['started_utc'], duration_s=entry.get('duration_s', 0), bw_hz=0,
                 clock='Seconds from the recording first sample, separate from the session start.',
                 timing='No frame clock has been measured.',
@@ -307,7 +307,7 @@ def render(entry, manifest, *, replay_base, supplement='', banner=''):
         timing = esc(entry['spoken_transcript'].get('timing_note',''))
         transcript = '<details id="transcript"><summary>Spoken transcript</summary><p>'+clock+' · '+timing+'</p><pre tabindex="0">'+esc(entry['spoken_transcript']['text'])+'</pre></details>'
     elif transcript:
-        title = 'Session evidence · derived summary' if entry.get('session_summary') else 'Session transcript · logged application evidence'
+        title = 'Session summary' if entry.get('session_summary') else 'Session transcript'
         evidence = '<pre tabindex="0">'+esc(transcript)+'</pre>'
         if facts_only:
             transcript = '<section class="panel" id="transcript"><h2>'+title+'</h2>'+evidence+'</section>'
@@ -316,10 +316,12 @@ def render(entry, manifest, *, replay_base, supplement='', banner=''):
     else:
         transcript = ''
     columns = ['Start s','End s','Direction','Frame','Result','Evidence','Payload bytes']
-    table = '<section id="evidence-tables" tabindex="-1"><h2>Frame data table</h2><a href="/">Return to ledger</a><div class="table-wrap" tabindex="0" role="region" aria-label="All frame timing and decoded evidence"><table role="table"><caption>All retained observations · recording seconds</caption><thead role="rowgroup"><tr role="row">'+''.join(f'<th role="columnheader" scope="col">{v}</th>' for v in columns)+'</tr></thead><tbody role="rowgroup">'
+    table = '<section id="evidence-tables" tabindex="-1"><h2>Frame data table</h2><a href="/">Return to ledger</a><div class="table-wrap" tabindex="0" role="region" aria-label="All frame timing and decoded evidence"><table role="table"><caption>Times are recording seconds</caption><thead role="rowgroup"><tr role="row">'+''.join(f'<th role="columnheader" scope="col">{v}</th>' for v in columns)+'</tr></thead><tbody role="rowgroup">'
     for event in events:
         cells = [f"{event['t0']:.3f}", f"{event['t1']:.3f}" if event.get('t1') is not None else 'Open',
-                 event.get('direction','unknown'), event.get('observation_label', event.get('kind','')), event.get('status',''),
+                 event.get('direction','unknown'), event.get('observation_label', event.get('kind','')),
+                 ('no CRC' if event.get('status','').startswith('control pattern matched') else event.get('status',''))
+                 + (' · ' + event['summary'] if event.get('summary') else ''),
                  event.get('identity_provenance',event.get('origin','')) + (': '+event['not_identified_reason'] if event.get('not_identified_reason') else ''),
                  ' '.join(p.get('hex','') for p in event.get('payloads',[]))]
         table += '<tr role="row">'+''.join(('<th role="rowheader" scope="row">'+esc(v)+'</th>') if i==3 else f'<td role="cell" data-label="{columns[i]}">'+esc(v)+'</td>' for i,v in enumerate(cells))+'</tr>'
@@ -328,7 +330,7 @@ def render(entry, manifest, *, replay_base, supplement='', banner=''):
     table = table+'</tbody></table></div></section>' if events else ''
     unmapped=manifest.get('live_evidence',{}).get('unmapped_decisions',[])
     if unmapped:
-        table+='<section><h2>Live decodes without recording alignment</h2><p>These original receiver records have no established position on this recording.</p><ul>'
+        table+='<section><h2>Live decodes not placed on the recording</h2><ul>'
         for record in unmapped:
             table+=f'<li>Peer → us · {esc(record["kind"])} · CRC {esc(record.get("crc_verdict","not reported"))} · log line {record["line"]}: {esc(record["reason"])}</li>'
         table+='</ul></section>'
@@ -336,13 +338,13 @@ def render(entry, manifest, *, replay_base, supplement='', banner=''):
               'replay-base':replay_base, 'public-outcome':outcome,
               'live-received':entry.get('outcome', {}).get('received', 0), 'entry-heading':heading,
               'entry-transcript':transcript, 'entry-supplement':(transcript if facts_only else '')+table+supplement,
-              'audio-description':('Speech and radio noise.' if entry['mode']=='Voice' else 'Modem tones and radio noise; timed events identify activity, sender and decode results.')}
+              'audio-description':('Speech and radio noise.' if entry['mode']=='Voice' else 'Modem tones and radio noise.')}
     action = 'Play audio' if has_audio else 'Playback'
     jumps = f'<a href="#transport">{action}</a><a href="#evidence-tables">Data tables</a>'
     text = TEMPLATE.read_text().replace('<!--inspector-links-->', '' if facts_only else jumps)
     if facts_only:
         text = re.sub(r'<!--inspector-start-->.*?<!--inspector-end-->', '', text, flags=re.S)
-        text = text.replace('<script type="module" src="/js/examples/viewer.js?v=contact-spectrum"></script>', '')
+        text = text.replace('<script type="module" src="/js/examples/viewer.js?v=burst"></script>', '')
     elif not has_audio:
         for section in ('listening-controls', 'audio-player'):
             text = re.sub(r'<!--'+section+r'-start-->.*?<!--'+section+r'-end-->', '', text, flags=re.S)
@@ -459,7 +461,7 @@ def apply_contact_senders(events, manifest, entry, text='', log_sha256=None):
     from two_party_senders import attribute
     if text and log_sha256 != entry.get('transcript_sha256'):
         text, log_sha256 = '', None
-    protocol = 'PACTOR' if entry['mode'].startswith('PACTOR') else entry['mode']
+    protocol = catalogue.link_protocol(entry['mode'])
     if not manifest.get('local_role') and entry.get('local') and entry.get('peer'):
         for role, other in (('caller', 'called'), ('called', 'caller')):
             if manifest.get(role) == entry['local'] and manifest.get(other) == entry['peer']:
@@ -518,7 +520,7 @@ def apply_contact_senders(events, manifest, entry, text='', log_sha256=None):
 
 def apply_capture_senders(events, manifest, entry, source_root):
     """Attribute rig-receive frames from the capture's submitted-transmit lane."""
-    if (entry['mode'] not in ('ARDOP', 'PACTOR-1', 'PACTOR-3', 'PACTOR-4') or manifest.get('sender_attribution')
+    if (entry['mode'] not in ('ARDOP', 'ARDOP Burst', 'PACTOR-1', 'PACTOR-3', 'PACTOR-4') or manifest.get('sender_attribution')
             or manifest.get('recording', {}).get('kind') != 'rig rx'
             or not any(e.get('direction') == 'observed' for e in events)):
         return None
@@ -846,18 +848,20 @@ def build_one(entry, source_root, output):
     if entry['mode']=='Voice':
         measured_audio(entry,path,target)
         return
-    protocol = 'pactor' if entry['mode'].startswith('PACTOR') else entry['mode'].lower()
+    protocol = catalogue.link_protocol(entry['mode']).lower()
     decode_path = recording_clock(path)
     kind = 'sdr witness' if entry.get('audio_kind')=='remote witness' else entry.get('audio_kind','rig rx')
     text = transcript.read_text(errors='replace') if transcript else ''
     try:
-        bw = vara_bandwidth(text) if protocol=='vara' else None
+        # A chat session's own contact event states the bandwidth its transcript omits.
+        bw = (entry['bandwidth_hz'] if entry.get('chat_exchange') and not re.search(r'\bBW', text)
+              else vara_bandwidth(text)) if protocol=='vara' else None
     except ValueError as error:
         measured_audio(entry,path,target,reason=str(error))
         return
     item = dict(id=entry['id'], protocol=protocol, call=entry['peer'], started_utc=entry['started_utc'],
-                audio=[dict(kind=kind, url='/file/'+str(decode_path))], transcript='/file/'+str(transcript) if transcript else None,
-                bw_hz=bw if protocol=='vara' else 2400 if protocol=='pactor' else 2000,
+                local_role=entry.get('local_role', 'caller'), audio=[dict(kind=kind, url='/file/'+str(decode_path))], transcript='/file/'+str(transcript) if transcript else None,
+                bw_hz=bw if protocol=='vara' else 2400 if protocol=='pactor' else entry.get('bandwidth_hz', 2000),
                 dial_hz=entry.get('dial_hz'), centre_hz=entry.get('centre_hz'), band_m=int(entry['band'].split()[0]),
                 reached=['connect'], mail=entry['outcome'], summary=entry['label'])
     if protocol=='vara' and entry.get('replay'):
@@ -894,7 +898,7 @@ def main():
     parser.add_argument('--catalogue', type=Path, help='Read-only curation snapshot; never updates the catalogue')
     parser.add_argument('--output', type=Path, default=cache_root())
     parser.add_argument('--entry', action='append')
-    parser.add_argument('--mode', choices=('VARA','PACTOR-1','PACTOR-3','PACTOR-4','ARDOP','Voice'))
+    parser.add_argument('--mode', choices=('VARA','PACTOR-1','PACTOR-3','PACTOR-4','ARDOP','ARDOP Burst','Voice'))
     parser.add_argument('--site-output', type=Path, help='Refresh the preview after representatives and each ten entries')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--overwrite', action='store_true')

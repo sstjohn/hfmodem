@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Include the reviewed operator tools and the generated C2 tables in distributions."""
+"""Include the reviewed operator tools and the generated modem tables in distributions."""
 from pathlib import Path
 import os
 import platform
@@ -17,6 +17,9 @@ from setuptools.command.sdist import sdist
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
+# hfmodem/operator would shadow the standard library's operator if hfmodem/ led sys.path from the start.
+RUN = ("import operator, runpy, sys; sys.path.insert(0, 'hfmodem'); name = sys.argv.pop(1); "
+       "runpy.run_module(name, run_name='__main__', alter_sys=True)")
 
 
 def operator_source():
@@ -45,13 +48,31 @@ def copy_operator(destination):
 class OperatorBuild(build_py):
     def run(self):
         super().run()
+        root = HERE if self.editable_mode else Path(self.build_lib).resolve()
+        subprocess.run([sys.executable, HERE / 'hfmodem/goshawk/opening.py',
+                        root / 'hfmodem/goshawk/_opening.py'], check=True)
         resources = Path(self.build_lib) / 'hfmodem/_operator'
         if resources.exists():
             shutil.rmtree(resources)
         copy_operator(resources)
-        # An editable install reads the checkout, where build-native.sh puts them.
         if not self.editable_mode:
+            self.package_t1()
+            subprocess.run([sys.executable, '-c', RUN, 'osprey.coding', root / 'hfmodem/osprey/graphs.dat'],
+                           cwd=HERE, check=True)
+            subprocess.run([sys.executable, '-c', RUN, 'goshawk.measure', root / 'hfmodem/goshawk/tables.json'],
+                           cwd=HERE, check=True)
             self.package_c2_tables()
+            subprocess.run([sys.executable, str(HERE / 'hfmodem/kite/patterns.py'),
+                            str(self.patterns_path)], check=True)
+
+    @property
+    def patterns_path(self):
+        return Path(self.build_lib) / 'hfmodem/kite/patterns.bin'
+
+    def package_t1(self):
+        target = Path(self.build_lib).resolve() / 'hfmodem/osprey/T1.json'
+        subprocess.run([sys.executable, '-c', RUN, 'osprey.t1', str(target)],
+                       cwd=HERE, check=True)
 
     def package_c2_tables(self):
         assets = Path(self.build_lib).resolve() / 'hfmodem/shrike/assets'
@@ -71,7 +92,15 @@ class OperatorBuild(build_py):
             raise RuntimeError('required PACTOR-4 SL6-10 C2 tables were not generated or did not validate')
 
     def get_outputs(self, include_bytecode=1):
-        return super().get_outputs(include_bytecode) + [str(p) for p in
+        outputs = super().get_outputs(include_bytecode)
+        opening = str(Path(self.build_lib) / 'hfmodem/goshawk/_opening.py')
+        if not self.editable_mode:
+            outputs += [str(self.patterns_path), *(str(Path(self.build_lib) / 'hfmodem' / name)
+                                                   for name in ('osprey/T1.json', 'osprey/graphs.dat',
+                                                                'goshawk/tables.json'))]
+        if opening not in outputs:
+            outputs.append(opening)
+        return outputs + [str(p) for p in
             (Path(self.build_lib) / 'hfmodem/_operator').rglob('*') if p.is_file()] + [
             str(p) for p in (Path(self.build_lib) / 'hfmodem/shrike/assets').glob('c2-*.table.z')]
 

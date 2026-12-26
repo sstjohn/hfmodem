@@ -57,6 +57,8 @@ def parser():
     p.add_argument('--log', default=str(ADIF), metavar='FILE', help='the ADIF QSO log')
     p.add_argument('--kiwi', nargs='?', const='', metavar='HOST',
                    help='place a KiwiSDR witness, preferring HOST when one is named')
+    p.add_argument('--page', action='store_true',
+                   help="no terminal: the station console's Chat page has the session, under Live text")
     p.add_argument('--dry-run', action='store_true', help='print the plan and stop')
     return p
 
@@ -80,6 +82,7 @@ def plan(args, now):
                '--session', str(directory)]
     command += ['--contest', args.contest] if args.contest else []
     command += ['--rsid'] * args.rsid
+    command += ['--page'] * args.page
     env = dict(CAT_PORT=selection.CAT_PORT, PTT_PORT=selection.PTT_PORT,
                HFMODEM_STATION=os.environ.get(config.STATION_ENV)
                               or str(station.ROOT / 'station.toml'))

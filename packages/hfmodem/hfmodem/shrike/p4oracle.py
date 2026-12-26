@@ -47,10 +47,10 @@ from functools import lru_cache
 from math import gcd
 from typing import NamedTuple
 import numpy as np
-from scipy.fft import fft, ifft, next_fast_len
-from scipy.signal import fftconvolve, get_window
+from scipy.fft import next_fast_len
+from scipy.signal import get_window
 
-from . import (p1rx, p4frame, p4normal, p4robusttx, p4rx, p4short, p4shortlevels,
+from . import (comb, p1rx, p4frame, p4normal, p4robusttx, p4rx, p4short, p4shortlevels,
                p4shorttx, p4sig, p4words, pactor1, rxfront, spec)
 
 #: The passband and power-frame grid `rxfront` measures occupancy on. A burst is
@@ -506,22 +506,12 @@ _SYMBOL_N = p4sig.SPREAD_FACTOR * p4rx.SAMPLES_PER_CHIP
 _SPREAD_TAPS = np.zeros(_SYMBOL_N, complex)
 _SPREAD_TAPS[::p4rx.SAMPLES_PER_CHIP] = p4sig.SPREAD16
 _SPREAD_KERNEL = _SPREAD_TAPS[::-1].conj() / _SPREAD_ENERGY
+_SPREAD_CODE = p4sig.SPREAD16.conj() / _SPREAD_ENERGY
 
 
-def _step_kernel(word: np.ndarray) -> np.ndarray:
-    kernel = np.zeros(_SYMBOL_N * (word.size - 2) + 1, complex)
-    kernel[::_SYMBOL_N] = (word[1:] * word[:-1].conj()).conj()
-    return kernel[::-1]
-
-
-_STEP_KERNELS = {name: _step_kernel(word) for name, word in p4words.BANK.items()
-                 if word.size >= p4robusttx.CS_SYMBOLS}
-
-
-@lru_cache(maxsize=8)
-def _step_spectra(n):
-    """Fixed word kernels at a bounded set of padded transform lengths."""
-    return tuple((kernel.size, fft(kernel, n)) for kernel in _STEP_KERNELS.values())
+#: What each bank word's symbols turn by, one step to the next.
+_WORD_STEPS = {name: (word[1:] * word[:-1].conj()).conj() for name, word in p4words.BANK.items()
+               if word.size >= p4robusttx.CS_SYMBOLS}
 
 
 def _word_scan(audio, fs: int = 48000, cfo_hz: float | None = None, *, work=None) -> list[dict]:
@@ -540,22 +530,23 @@ def _word_scan(audio, fs: int = 48000, cfo_hz: float | None = None, *, work=None
     centre = cfo_hz or 0.0
     best = np.zeros(chips.size)
     lock = np.zeros(chips.size)
-    step_size = chips.size - _SYMBOL_N
-    n = next_fast_len(step_size + max(k.size for k in _STEP_KERNELS.values()) - 1)
-    spectra = _step_spectra(n)
     carriers = centre + np.arange(-WORD_SCAN_HZ, WORD_SCAN_HZ + 1e-9, WORD_SCAN_STEP_HZ)
+    chip_turns = np.arange(p4sig.SPREAD_FACTOR) * p4rx.SAMPLES_PER_CHIP / p4rx.SAMPLE_RATE
+    # One transform of the chips serves every carrier: tuning the spreading code
+    # instead leaves each symbol a phase whose step to the next is constant.
+    tuned = comb.correlations(
+        np.pad(chips, (0, _SYMBOL_N - p4rx.SAMPLES_PER_CHIP)),
+        (_SPREAD_CODE * np.exp(-2j * np.pi * cfo * chip_turns) for cfo in carriers),
+        p4rx.SAMPLES_PER_CHIP)
     for cfo in carriers:
         if work is not None and not work.checkpoint('detect'):
             return []
-        symbols = fftconvolve(chips * np.exp(-2j * np.pi * cfo * turns),
-                              _SPREAD_KERNEL)[_SYMBOL_N - 1:]
+        symbols = next(tuned)
         steps = symbols[_SYMBOL_N:] * symbols[:-_SYMBOL_N].conj()
         steps = np.divide(steps, np.abs(steps), out=np.zeros_like(steps),
                           where=np.abs(steps) > 0)
-        # Each carrier has one step input shared by every word template.
-        transformed = fft(steps, n)
-        for kernel_size, spectrum in spectra:
-            summed = ifft(transformed * spectrum)[kernel_size - 1:step_size]
+        steps *= np.exp(-2j * np.pi * cfo * _SYMBOL_N / p4rx.SAMPLE_RATE)
+        for summed in comb.correlations(steps, _WORD_STEPS.values(), _SYMBOL_N):
             coherence = np.abs(summed) / (p4robusttx.CS_SYMBOLS - 1)
             better = coherence > best[:coherence.size]
             best[:coherence.size][better] = coherence[better]
@@ -577,7 +568,7 @@ def _word_scan(audio, fs: int = 48000, cfo_hz: float | None = None, *, work=None
         grid = spots[:, None] + p4rx.SAMPLES_PER_CHIP * np.arange(p4sig.SPREAD_FACTOR)
         heard = (chips[grid] * np.exp(-2j * np.pi * cfo * turns[grid])) @ _SPREAD_CONJ
         name, score = p4words.match(heard)
-        if name not in _STEP_KERNELS:
+        if name not in _WORD_STEPS:
             continue
         _, slide, residual = p4words.correlate(p4words.BANK[name], heard)
         cfo += residual
@@ -1106,13 +1097,32 @@ def _despread_window(audio, fs, cfo_hz):
 @lru_cache(maxsize=16)
 def _despread_samples(samples, dtype, fs, cfo_hz):
     z = p4rx.audio_to_baseband(np.frombuffer(samples, dtype), fs)
-    tuned = z * np.exp(-2j * np.pi * cfo_hz * np.arange(len(z)) / p4rx.SAMPLE_RATE)
-    chips = p4rx.matched_filter(tuned)[p4rx.MATCHED_DELAY : len(z) + p4rx.MATCHED_DELAY]
-    convolve = p4rx.convolver(len(chips))
-    spread = convolve(chips, _SPREAD_KERNEL)[_SYMBOL_N - 1 :]
-    power = convolve(abs(chips) ** 2, abs(_SPREAD_TAPS[::-1]) ** 2)[_SYMBOL_N - 1 :]
+    spread, power = _despread_matched(_tuned_matched(z, cfo_hz), len(z))
     spread.flags.writeable = power.flags.writeable = False
-    return spread, power, len(chips)
+    return spread, power, len(z)
+
+
+@lru_cache(maxsize=16)
+def _placed_ranks(samples, dtype, fs, cfo_hz, starts, count):
+    """The mean despread fraction of `count` symbols from each start."""
+    spread, power, _ = _despread_samples(samples, dtype, fs, cfo_hz)
+    ranks = _sample_fractions(spread, power)[
+        np.arange(starts)[:, None] + _SYMBOL_N * np.arange(count)].mean(axis=1)
+    ranks.flags.writeable = False
+    return ranks
+
+
+def _tuned_matched(z, cfo_hz):
+    return p4rx.matched_filter(
+        z * np.exp(-2j * np.pi * cfo_hz * np.arange(len(z)) / p4rx.SAMPLE_RATE))
+
+
+def _despread_matched(matched, size, begin=0):
+    """Spread symbols and their chip power at each start from `begin` on."""
+    chips = matched[begin + p4rx.MATCHED_DELAY : size + p4rx.MATCHED_DELAY]
+    convolve = p4rx.convolver(len(chips))
+    return (convolve(chips, _SPREAD_KERNEL)[_SYMBOL_N - 1 :],
+            convolve(abs(chips) ** 2, abs(_SPREAD_TAPS[::-1]) ** 2)[_SYMBOL_N - 1 :])
 
 
 def _despread_fraction(symbols, power, floor):
@@ -1202,17 +1212,61 @@ def _prefix_sums(starts, fraction):
 LONG_PREFIX_S = 3.2275
 
 
-def prepare_despread_long(audio, fs, onset_s, cfo_hz):
+LONG_HEAD_S = 2.900
+"""How much of a long is prepared while the rest is still arriving. A computer
+eight times slower than the one that takes 14 ms for it is done by 3.230."""
+
+LONG_HEAD_OVERLAP_S = .200
+
+
+def _long_prefix_window(fs, onset_s):
     lo = round((onset_s-.035)*fs)
     hi = round((onset_s+LONG_PREFIX_S)*fs)
-    if lo < 0 or hi > len(audio):
-        return None
     # Pre-roll up to a length that transforms quickly: 156720 has a factor of 653.
     early = next_fast_len(hi-lo)-(hi-lo)
     if early > lo or early*p4rx.SAMPLE_RATE % fs:
         early = 0
+    return lo, hi, early
+
+
+def begin_despread_long(audio, fs, onset_s, cfo_hz):
+    """The part of `prepare_despread_long` the first `LONG_HEAD_S` allow."""
+    lo, _, early = _long_prefix_window(fs, onset_s)
+    hi = round((onset_s+LONG_HEAD_S)*fs)
+    if lo < 0 or hi > len(audio):
+        return None
     lo -= early
-    spread, power, size = _despread_window(audio[lo:hi], fs, cfo_hz)
+    z = p4rx.audio_to_baseband(audio[lo:hi], fs)
+    matched = _tuned_matched(z, cfo_hz)
+    spread, power = _despread_matched(matched, len(z))
+    return dict(lo=lo, end=hi, cfo=cfo_hz, z=z, matched=matched, spread=spread, power=power)
+
+
+def _continue_despread(audio, fs, head, lo, hi):
+    if head is None or head['lo'] != lo:
+        return None
+    begin = head['end']-round(LONG_HEAD_OVERLAP_S*fs)
+    offset, off_grid = divmod((begin-lo)*p4rx.SAMPLE_RATE, fs)
+    joined = None if off_grid else p4rx.splice_baseband(head['z'], audio[begin:hi], fs, offset)
+    if joined is None:
+        return None
+    z, join = joined
+    matched = p4rx.continue_matched(z, head['cfo'], head['matched'], join)
+    known = join-p4rx.MATCHED_DELAY-_SYMBOL_N+1
+    spread, power = _despread_matched(matched, len(z), known)
+    return (np.concatenate((head['spread'][:known], spread)),
+            np.concatenate((head['power'][:known], power)), len(z))
+
+
+def prepare_despread_long(audio, fs, onset_s, cfo_hz, *, head=None):
+    """A long's first 352 spread symbols; `head` is `begin_despread_long`'s
+    share of them, `lo` and `end` in this audio's samples."""
+    lo, hi, early = _long_prefix_window(fs, onset_s)
+    if lo < 0 or hi > len(audio):
+        return None
+    lo -= early
+    spread, power, size = (_continue_despread(audio, fs, head, lo, hi)
+                           or _despread_window(audio[lo:hi], fs, cfo_hz))
     starts = early*p4rx.SAMPLE_RATE//fs+np.arange(round(.070*p4rx.SAMPLE_RATE)+1)
     if starts[-1]+_SYMBOL_N*352 > size:
         return None
@@ -1322,7 +1376,18 @@ def robust_at(audio, fs, onset_s, cfo_hz):
     ahead of the header ties with the packet's last: KJ5XF's v9 of 2026-12-11
     15:51:54Z ranked one symbol early and read no field. Where the best
     placement carries no codeword, its whole-symbol neighbours are asked."""
-    best, *around = _symbol_placements(audio, fs, onset_s, cfo_hz, 85, .035, 3)
+    lo = max(0, round((onset_s - .035) * fs))
+    hi = min(len(audio), round((onset_s + 85 / p4words.SYMBOL_RATE + .035) * fs))
+    x = np.ascontiguousarray(audio[lo:max(lo, hi)])
+    read = dict(_robust_samples(x.tobytes(), x.dtype.str, fs, cfo_hz))
+    if read['first_chip'] is not None:
+        read['first_chip'] += lo
+    return read
+
+
+@lru_cache(maxsize=16)
+def _robust_samples(samples, dtype, fs, cfo_hz):
+    best, *around = _symbol_placements(np.frombuffer(samples, dtype), fs, .035, cfo_hz, 85, .035, 3)
     fraction, symbols, first = best
     field = robust_symbols(symbols, 85)
     if fraction >= ROBUST_FRACTION_KNEE and field['p4_value'] is None:
@@ -1366,7 +1431,9 @@ def word_at(
     else:
         carrier = float(cfo_hz)
         # All sample phases in the small onset bracket, with one carrier.
-        spread, power, size = _despread_window(seg, fs, carrier)
+        window = np.ascontiguousarray(seg)
+        window = window.tobytes(), window.dtype.str, fs, carrier
+        spread, power, size = _despread_samples(*window)
         count = 20 if provisional else 27
         span = count * _SYMBOL_N
         if size < span:
@@ -1375,7 +1442,7 @@ def word_at(
             min(size - span + 1, round(2 * slack_s * p4rx.SAMPLE_RATE) + 1)
         )
         indices = starts[:, None] + _SYMBOL_N * np.arange(count)
-        ranks = _sample_fractions(spread, power)[indices].mean(axis=1)
+        ranks = _placed_ranks(*window, len(starts), count).copy()
         recovery_ranks = ranks.copy() if reacquire else None
 
         def recover():

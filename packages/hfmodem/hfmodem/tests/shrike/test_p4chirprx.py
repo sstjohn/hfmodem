@@ -1,30 +1,25 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-from pathlib import Path
-
 import numpy as np
 import pytest
 from scipy.signal import hilbert, resample_poly
 
 from hfmodem.shrike import p4chirp, p4chirprx, p4frame
+from hfmodem.tests.shrike import corpora
 from hfmodem.tests.shrike.test_p4chirp import REAL_FIELDS
 
 
 def test_recorded_dragon_chirps():
-    path = Path(__file__).parent / 'fixtures/sigidwiki/p4-chirps/audio.npz'
-    if not path.exists():
-        pytest.skip(f"{path} is absent")
-    with np.load(path, allow_pickle=False) as fixture:
-        rows = fixture['audio']
-        fs = int(fixture['fs'])
+    fs, rows, notes = corpora.chirps()
+    cfo = corpora.CHIRPS_CFO
     for index, audio in enumerate(rows):
-        result = p4chirprx.decode_packet(audio, fs=fs, frequency_offset=-242.4)
+        result = p4chirprx.decode_packet(audio, fs=fs, frequency_offset=cfo)
         assert result is not None
-        assert result.marker == (9, 9, 8, 8)[index]
-        assert result.rank0_upper == (False, False, True, True)[index]
+        assert result.marker == notes['marker'][index]
+        assert result.rank0_upper == notes['rank0_upper'][index]
         assert p4frame.encode_field(result.frame.data, result.frame.status) == REAL_FIELDS[index]
-        assert p4chirprx.decode_packet(audio[:-1], fs=fs, frequency_offset=-242.4) is None
-        assert p4chirprx.decode_packet(audio, fs=fs, frequency_offset=0) is None
+        assert p4chirprx.decode_packet(audio[:-1], fs=fs, frequency_offset=cfo) is None
+        assert p4chirprx.decode_packet(audio, fs=fs, frequency_offset=cfo + 240) is None
 
 
 @pytest.mark.parametrize('fs', [8000, 12000, 48000])

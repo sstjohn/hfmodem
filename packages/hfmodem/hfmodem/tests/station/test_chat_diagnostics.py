@@ -8,7 +8,7 @@ from hfmodem.contact import chat_state as s
 from hfmodem.contact.chat_session import SessionAdapter
 from hfmodem.kestrel.host.audio_runtime import AudioHostRuntime
 from hfmodem.kestrel.host.station_runtime import StationTransport
-from hfmodem.station.diagnostics import Diagnostics
+from hfmodem.station.diagnostics import Diagnostics, LostAudio
 from hfmodem.station.process import Station
 from hfmodem.tests.contact.test_vchat import Desk
 
@@ -79,6 +79,18 @@ def test_runtime_credit_uses_captured_modem_authority_and_station_route():
     assert len(notes) == 2
 
 
+def test_an_answer_withheld_for_its_age_reaches_the_session_record():
+    router, desk = Diagnostics(), Desk()
+    router.subscribe(('chat', 7), desk.session.diagnostic)
+    station = SimpleNamespace(arbiter=None, audio=SimpleNamespace(samples=0), diagnostics=router)
+    transport = StationTransport(SimpleNamespace(station=station))
+    transport._claimant = SimpleNamespace(authority=('chat', 7))
+    transport.answer_late('session-responder-idle', 'N1TEST', .3804, .28)
+    router.drain()
+    assert desk.kinds('answer_late') == [dict(kind='answer_late', frame='session-responder-idle',
+                                              peer='N1TEST', late_ms=380, receive_delay_ms=280)]
+
+
 def test_tagged_meter_and_arbiter_observations_reach_controller_notices():
     desk = Desk()
     port = SessionAdapter(desk.session)
@@ -119,3 +131,47 @@ def test_attachment_drop_count_survives_producer_during_owner_reporting(monkeypa
     attachment._ready([], 0)
     assert notes == [('first', {}), ('dropped', {'count': 1}),
                      ('next', {}), ('dropped', {'count': 1})]
+
+
+def test_lost_audio_is_one_line_a_minute_with_what_each_mode_lost():
+    now = [100.]
+    lanes = {name: SimpleNamespace(lost_audio=48000) for name in ('vara', 'pactor', 'ardop')}
+    lost = LostAudio(SimpleNamespace(lanes=lanes), clock=lambda: now[0])
+    assert lost.notice() is None        # What was lost before the chat opened is not its news.
+    lanes['vara'].lost_audio += 100800
+    assert lost.notice() == 'This computer fell behind and lost received audio: VARA 2.1 s'
+    lanes['vara'].lost_audio += 48000
+    lanes['ardop'].lost_audio += 24000
+    lanes['pactor'].lost_audio += 480
+    now[0] += 59
+    assert lost.notice() is None
+    now[0] += 1
+    assert lost.notice() == ('This computer fell behind and lost received audio: '
+                             'VARA 1.0 s (3.1 s in all), ARDOP 0.5 s')
+    now[0] += 60
+    assert lost.notice() is None
+    lanes['pactor'].lost_audio += 4800
+    assert lost.notice() == 'This computer fell behind and lost received audio: PACTOR 0.1 s'
+
+
+def test_lost_audio_reaches_the_console_and_the_browser_chat(monkeypatch):
+    from hfmodem.station import chat
+    desk = Desk()
+    port = SessionAdapter(desk.session)
+    notes = []
+    port.on_event = lambda payload, *rest: notes.append(payload)
+    lane = SimpleNamespace(lost_audio=0)
+    station = SimpleNamespace(lanes={'vara': lane})
+    attachment = chat.Attachment(SimpleNamespace(station=station, fence=lambda: True))
+    attachment._initializing, attachment._cleaning = False, True
+    attachment.runtime = SimpleNamespace(failure=None)
+    attachment.session = desk.session
+    attachment.lost_audio = LostAudio(station)
+    monkeypatch.setattr(chat.select, 'select', lambda *args: ([], [], []))
+    lane.lost_audio = 100800
+    attachment._ready([], 0)
+    attachment._ready([], 0)
+    port._flush()
+    line = 'This computer fell behind and lost received audio: VARA 2.1 s'
+    assert desk.said.count(line) == 1
+    assert [note.text for note in notes if isinstance(note, s.Notice)].count(line) == 1

@@ -13,9 +13,9 @@ def test_a_recovery_budget_keeps_pending_data_until_no_decode_loss(kind):
     h.turn = A._TURN_OURS
     h.send(b'last' if kind == 'final' else bytes(range(200)))
     pending = h._tx_pending
-    h._final_query_attempts = A._FINAL_QUERY_MAX
+    h._final_query_attempts = A._QUERY_MAX
     h._intermediate_query_attempts = h._query_budget()
-    h._answer_queries = h._answer_query_budget()
+    h._answer_queries = h._query_budget()
     h._answer_query_at = _Clock.t + 1
     h._tx_retries = A._OVER_RETRY_MAX
     if kind == 'answerer':
@@ -46,7 +46,7 @@ def test_idle_answers_keep_a_spent_data_wait_link_alive_without_delivery_progres
     h, io = _station('2300')
     h.turn = A._TURN_OURS
     h.send(b'last')
-    h._final_query_attempts = A._FINAL_QUERY_MAX
+    h._final_query_attempts = A._QUERY_MAX
     pending, progress = h._tx_pending, h.progress
     for _ in range(6):
         _Clock.t += 30

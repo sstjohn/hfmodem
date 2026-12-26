@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+import ctypes
 import hashlib
 import os
 from dataclasses import replace
@@ -8,6 +9,28 @@ import pytest
 
 from hfmodem.contact import bbs
 from hfmodem.contact.bbs import ExportError, HostCatalog, Limits
+
+
+WINDOWS = pytest.mark.skipif(os.name != 'nt', reason='Windows directory handles and junctions')
+
+
+def junction(link, target):
+    import _winapi
+    _winapi.CreateJunction(str(target), str(link))
+
+
+@pytest.fixture
+def symlinks(tmp_path):
+    """Whether this account may create one, which Windows grants separately."""
+    probe = tmp_path / 'probe'
+    try:
+        probe.symlink_to(tmp_path / 'nothing')
+    except OSError:
+        if os.name != 'nt':
+            raise
+        return False
+    probe.unlink()
+    return True
 
 
 @pytest.fixture
@@ -133,37 +156,56 @@ def test_unsafe_requests_rejected(tmp_path, host, name):
         host.read_file(name)
 
 
-def test_only_flat_safe_single_link_regular_files(tmp_path, host):
+def test_only_flat_safe_single_link_regular_files(tmp_path, host, symlinks):
     root = tmp_path / 'share'
     root.mkdir()
     secret = tmp_path / 'secret'
     secret.write_bytes(b'private')
-    (root / 'symlink').symlink_to(secret)
+    links = ['hardlink', 'subdir']
+    if symlinks:
+        links.append('symlink')
+        (root / 'symlink').symlink_to(secret)
     os.link(secret, root / 'hardlink')
     (root / '.hidden').write_bytes(b'hidden')
     (root / 'subdir').mkdir()
     (root / 'subdir' / 'nested').write_bytes(b'nested')
-    os.mkfifo(root / 'fifo')
+    if os.name == 'nt':
+        links.append('junction')
+        junction(root / 'junction', root / 'subdir')
+        for name, attribute in [('unseen', 0x2), ('system', 0x4)]:
+            links.append(name)
+            (root / name).write_bytes(b'hidden')
+            assert ctypes.windll.kernel32.SetFileAttributesW(str(root / name), attribute)
+    else:
+        links.append('fifo')
+        os.mkfifo(root / 'fifo')
     (root / 'z.txt').write_bytes(b'z')
     (root / 'a.txt').write_bytes(b'a')
     host.enable(root)
     assert [e.name for e in host.list_files()] == ['a.txt', 'z.txt']
-    for name in ['symlink', 'hardlink', 'subdir', 'fifo']:
+    for name in links:
         with pytest.raises(ExportError):
             host.read_file(name)
 
 
-def test_symlink_root_and_failed_reconfiguration_disable(tmp_path, host):
+@pytest.mark.parametrize('link', ['symlink', pytest.param('junction', marks=WINDOWS)])
+def test_link_root_and_failed_reconfiguration_disable(tmp_path, host, symlinks, link):
     root = tmp_path / 'root'
     root.mkdir()
     alias = tmp_path / 'alias'
-    alias.symlink_to(root, target_is_directory=True)
+    if link == 'junction':
+        junction(alias, root)
+    elif symlinks:
+        alias.symlink_to(root, target_is_directory=True)
+    else:
+        pytest.skip('this account may not create symlinks')
     host.enable(root)
     with pytest.raises(ExportError):
         host.enable(alias)
     assert not host.status().enabled
 
 
+@pytest.mark.posix_only('Windows refuses to move an exported root')
 def test_replaced_root_never_serves_old_or_new_files(tmp_path, host):
     root = tmp_path / 'root'
     root.mkdir()
@@ -213,6 +255,65 @@ def test_allowlist_is_current_claimed_identity_exact_not_authentication(tmp_path
             host.read_file('x', peer)
 
 
+@WINDOWS
+def test_an_exported_root_cannot_be_moved_until_it_is_disabled(tmp_path, host):
+    above = tmp_path / 'above'
+    root = above / 'root'
+    root.mkdir(parents=True)
+    (root / 'x').write_bytes(b'x')
+    host.enable(root)
+    for held in [root, above]:
+        with pytest.raises(PermissionError):
+            held.rename(tmp_path / 'moved')
+    assert host.read_file('x').data == b'x'
+    host.disable()
+    above.rename(tmp_path / 'moved')
+
+
+@WINDOWS
+def test_a_root_a_junction_took_over_is_refused(tmp_path, host):
+    root, other = tmp_path / 'root', tmp_path / 'other'
+    root.mkdir()
+    other.mkdir()
+    (other / 'x').write_bytes(b'private')
+    host.enable(root)
+    host._root = tmp_path / 'alias'
+    junction(host._root, other)
+    assert not host.usable
+    with pytest.raises(ExportError):
+        host.read_file('x')
+
+
+@WINDOWS
+def test_a_device_name_is_only_ever_a_file(tmp_path, host):
+    (tmp_path / 'x').write_bytes(b'x')
+    host.enable(tmp_path)
+    fd = bbs.bbs_windows.open_file(host._fd, 'x')
+    os.close(fd)
+    with pytest.raises(FileNotFoundError):
+        bbs.bbs_windows.open_file(host._fd, 'NUL')
+
+
+@WINDOWS
+def test_a_junction_swapped_in_for_a_file_is_refused(tmp_path, host, monkeypatch):
+    root, secret = tmp_path / 'root', tmp_path / 'secret'
+    root.mkdir()
+    secret.mkdir()
+    (root / 'x').write_bytes(b'public')
+    host.enable(root)
+    original = bbs.bbs_windows.open_file
+
+    def swapped(fd, name):
+        (root / name).unlink()
+        junction(root / name, secret)
+        return original(fd, name)
+
+    monkeypatch.setattr(bbs.bbs_windows, 'open_file', swapped)
+    with pytest.raises(ExportError, match='changed'):
+        host.read_file('x')
+
+
+@pytest.mark.posix_only('swaps the file inside os.open; Windows swaps a junction in above')
 def test_symlink_swap_between_catalog_and_open_is_refused(tmp_path, host, monkeypatch):
     root = tmp_path / 'root'
     root.mkdir()

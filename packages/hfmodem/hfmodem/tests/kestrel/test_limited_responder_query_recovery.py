@@ -217,7 +217,7 @@ def receiver(h):
 
 
 def on_air(x):
-    return np.r_[np.zeros(4800), x, np.zeros(4800)]
+    return np.r_[np.zeros(4800), x, np.zeros(7200 if len(x) == A._ANSWER_MIN else 4800)]
 
 
 def test_two_kestrels_recover_lost_second_ack_once_without_duplicate_delivery():
@@ -270,8 +270,8 @@ def test_limited_caller_queries_repeat_saved_answer_or_request_missing_over(read
 
 
 @pytest.mark.parametrize('phase', [0, 1])
-def test_high_speed_caller_retains_missing_over_queries_after_direct_nak(monkeypatch, phase):
-    from .test_answer_query_recovery import caller_owing, keyed
+def test_high_speed_caller_answers_a_prompt_query_after_a_direct_nak_by_its_phase(monkeypatch, phase):
+    from .test_answer_query_recovery import caller_answer, caller_owing, keyed
     c, ci = caller_owing(monkeypatch)
     monkeypatch.setattr(c, '_peer_data_over', A.VaraStationHandshake._peer_data_over.__get__(c))
     c._delivery_read = True
@@ -280,17 +280,18 @@ def test_high_speed_caller_retains_missing_over_queries_after_direct_nak(monkeyp
     assert c._peer_answered == 1
     sent = len(ci.sent)
     feed(c, on_air(M.synth_tone_pairs(F.answer_query(c.called, '500', phase))))
-    assert len(ci.sent) == sent + 1 and keyed(ci, c.called, F.SESSION_OVER_NAK_SHORT), ci.msgs
-    # Explicit missing-DATA evidence retains the VARA HF NAK even for the saved
-    # ACK's phase; Xara's phase-only receiver would replay that ACK instead.
-    assert c._peer_answered == 1
-    assert not c._rx_window.trusted
+    # A prompt query with the saved answer's phase names the over already read.
+    form = F.SESSION_OVER_NAK_SHORT if phase else caller_answer(c._rx_window.A.step)
+    assert len(ci.sent) == sent + 1 and keyed(ci, c.called, form), ci.msgs
+    assert c._peer_answered == phase
+    assert c._rx_window.T is None
+    assert c._rx_window.trusted == (not phase)
 
 
 def test_nak_requested_duplicate_data_owns_a_new_query_phase(monkeypatch):
     """DESIGN §5: a NAK of an unread attempt after K leaves the peer at S, so
     the DATA it draws is new even when equal to K byte for byte. DESIGN §6:
-    the NAK's first keying flips the phase, and that DATA opens the next."""
+    the retry follows the phase named in the query."""
     from .test_answer_query_recovery import caller_owing, keyed
     c, ci = caller_owing(monkeypatch, high_speed=False)
     delivered = ci.host.copy()
@@ -300,7 +301,7 @@ def test_nak_requested_duplicate_data_owns_a_new_query_phase(monkeypatch):
     assert c._peer_answered == 1 and c._rx_window.T is None
     # caller_owing's DATA stub returns K's CRC-clean body again.
     assert c._answer_data_over([])
-    assert ci.host == delivered * 2 and c._peer_received_phase == 0
+    assert ci.host == delivered * 2 and c._peer_received_phase == 1
     feed(c, on_air(M.synth_tone_pairs(F.answer_query(c.called, '500', 1))))
     assert keyed(ci, c.called, F.SESSION_OVER_RESPONSE), ci.msgs
     assert ci.host == delivered * 2
@@ -360,7 +361,7 @@ def test_two_kestrels_ack_recovery_nak_keeps_saved_over_phase():
     assert len(ci.sent) == sent + 1, ci.msgs
     hear(h, ci)
     assert h.payload_ledger.confirmed == len(b''.join(ci.host)) == 9, hi.msgs
-    assert c._peer_received_phase == 0
+    assert c._peer_received_phase == 1
 
 
 def missing_high_over(*, high_speed):
@@ -572,7 +573,9 @@ def test_data_and_query_events_survive_repeat_requests_and_refused_answers():
     assert c._answer_data_over(on_air(hi.sent[-1]))
     delivered = ci.host.copy()
     assert c._rx_window.alt == 1 and c._peer_answered == 0
-    for phase in (1, 0):
+    # Each phase-zero query puts the following retry in phase one.
+    phase = 1
+    for _ in range(2):
         c._owe_unread_over()
         assert c._rx_window.A.phase == phase and not c._rx_window.A.sent
         for went in (False, True, True):
@@ -839,3 +842,30 @@ def test_high_speed_lost_acks_frame11_then_frame12_queries_repeat_them_once(bw, 
     hear_with_tail(h, ci)
     assert b''.join(ci.host) == payload[:h.payload_ledger.confirmed], ci.msgs
     assert h.payload_ledger.confirmed > confirmed
+
+
+@pytest.mark.parametrize('case', ['fresh', 'stale', 'unsolicited', 'short', 'refused'])
+def test_bw500_query_credit_needs_a_fresh_long_request_and_sent_grant(case):
+    h, io = pending(final=True)
+    if case != 'unsolicited':
+        query(h, io, 11)
+    if case == 'stale':
+        _Clock.t += 3
+    if case == 'refused':
+        io.tx_went_out = lambda: False
+    kind = F.SESSION_TURN_REQUEST_SHORT if case == 'short' else F.SESSION_TURN_REQUEST
+    wave = M.synth_burst(h.caller, F.for_bw(kind, '500'))
+    feed(h, np.r_[np.zeros(4800), wave, np.zeros(24000)])
+    assert h.payload_ledger.confirmed == (9 if case == 'fresh' else 0), io.msgs
+    assert (h._tx_pending is None) == (case == 'fresh')
+
+
+def test_full_query_for_an_erased_first_over_before_any_answer():
+    h, io = pending(payload=b'x' * 86)
+    c, ci = receiver(h)
+    assert c._first_over_owed() and c._rx_window.A is None
+    signal = M.synth_burst(c.called, F.for_bw(F.SESSION_RESPONDER_IDLE, c.bw))
+    feed(c, np.r_[np.zeros(M.FS), signal, np.zeros(7200)])
+    assert not ci.host and len(ci.sent) == 1, ci.msgs
+    assert c._rx_window.A.kind == 'nak' and c._rx_window.A.sent
+    np.testing.assert_array_equal(ci.sent[0], M.synth_burst(c.called, F.for_bw(F.SESSION_OVER_NAK, c.bw)))

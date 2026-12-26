@@ -13,6 +13,7 @@ import tempfile
 import time
 from types import MappingProxyType
 
+from ..core.session_transcript import Said
 from ..kestrel.broadcast import Broadcast, encode_ui
 from . import mail_storage
 from .mail_storage import durable_mkdir
@@ -54,7 +55,7 @@ def validate_content(subject, body, *, local=False):
     if not isinstance(subject, str) or not isinstance(body, str):
         raise ValueError('VMail subject and body must be text')
     if (local and not subject) or any(c in subject for c in '<>\r\n') or any(c in body for c in '<>'):
-        raise ValueError('A VMail needs a one-line subject; no evidenced escaping for < or >')
+        raise ValueError('A VMail needs a one-line subject, and no < or > in it or its text')
     normalized = body.replace('\r\n', '\n').replace('\r', '\n').replace('\n', '\r\n')
     from .vchat import VMAIL_MAX
     if len(subject) + len(normalized) > VMAIL_MAX:
@@ -530,12 +531,12 @@ class MailParking:
     def summary(self):
         s = self.session
         if not self.store.available:
-            return f'VMail parking unavailable: {self.store.error}; no new custody or outgoing notices'
+            return f'VMail queue unavailable: {self.store.error}'
         settings = self.store.settings
         try:
             count = len(self.store.pending(s.client.mycall, snapshot=False))
         except (OSError, ValueError) as error:
-            return f'VMail parking unavailable: {error}; no new custody or outgoing notices'
+            return f'VMail queue unavailable: {error}'
         return (f'VMail parking {"on" if settings["parking"] else "off"}; '
               f'relay notices {"on" if settings["relay"] else "off"}; {count} pending; '
               f'expiry {settings["expiry_days"]} days; limits '
@@ -563,7 +564,7 @@ class MailParking:
             return
         reply('SMR')
         s.say(f'Parked VMail {record["id"]} for {record["to"]}: '
-              + ('already in durable custody' if duplicate else 'durable custody accepted; not delivered'))
+              + ('already queued' if duplicate else 'queued, not delivered yet'))
         s.emit('vmail_parked', id=record['id'], duplicate=duplicate, recipient=record['to'])
 
     def start_delivery(self):
@@ -578,7 +579,7 @@ class MailParking:
                 self._deliver(opening=True)
             except (OSError, ValueError, HostError) as error:
                 self.stopped = c.link_generation
-                s.say(f'VMail forwarding stopped; custody retained: {error}')
+                s.say(f'VMail forwarding stopped; kept in the queue: {error}')
 
     def _outcome(self, n, ack, reason):
         s = self.session
@@ -590,7 +591,7 @@ class MailParking:
             if ack != 'SMR':
                 self.stopped = s.client.link_generation
             if s.mail_ack.kind != 'direct' or ack != 'SMR':
-                s.say(f'VMail {n}: {"delivered (SMR)" if ack == "SMR" else ack + "; custody retained"}')
+                s.say(f'VMail {n}: {"delivered (SMR)" if ack == "SMR" else ack + "; kept in the queue"}')
 
     def _send(self, row, *, compact=False):
         from .vchat import HostError, VMail
@@ -635,7 +636,7 @@ class MailParking:
         from .chat_services import warn
         s = self.session
         if s.bbs.owned or s.parking.active or s.email.draft is not None:
-            warn(s, 'VMail normally waits for other mail or service exchanges')
+            warn(s, 'other mail or another exchange is under way')
         if preflight:
             s.mail_ack.check(operator=True)
 
@@ -674,7 +675,7 @@ class MailParking:
             self.draft = dict(owner=parking_address(c.mycall), recipient=target, subject=subject,
                               composed=datetime.fromtimestamp(self.store.clock(), timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),
                               lines=[])
-            s.say(f'Local VMail for {target}; . saves to the queue without transmitting; /stop drops draft')
+            s.say(f'Local VMail for {target}; . saves it to the queue, /stop drops it')
         elif args[:1] == ['parked']:
             rows = ([self.store.get(int(args[1]))] if len(args) == 2 else self.store.records)
             if len(args) > 2:
@@ -686,10 +687,10 @@ class MailParking:
                       f'{row["state"]}; attempts {row["attempts"]}; received {row["received_utc"]}; '
                       f'expires {_utc(row["expires_unix"])}; notice {row["notification"]}; error {row["last_error"]}')
                 if len(args) == 2:
-                    s.say('composed: ' + (row['composed_utc'] + ' UTC (sender-declared)' if row['composed_utc']
+                    s.say('composed: ' + (row['composed_utc'] + ' UTC' if row['composed_utc']
                                           else row['estimated_composed_utc'] + ' (local receive-time estimate; original unknown)'))
-                    s.say('subject: ' + row['subject'])
-                    s.say(row['body'])
+                    s.say(Said('subject: ', row['subject']))
+                    s.say(Said('', row['body']))
             if not rows:
                 s.say('No locally parked VMails')
         elif args[:1] == ['cancel'] and len(args) == 2:
@@ -699,7 +700,7 @@ class MailParking:
             self.store.cancel(row['id'])
             if not self.store.pending(c.mycall, row['to']):
                 self.candidates.pop(row['to'], None)
-            s.say(f'VMail {row["id"]} cancellation recorded; RF already sent cannot be recalled')
+            s.say(f'VMail {row["id"]} cancelled')
         else:
             return False
         return True
@@ -712,7 +713,7 @@ class MailParking:
                                        via=d['owner'], subject=d['subject'], body='\r\n'.join(d['lines']),
                                        composed=d['composed'], origin='local')
             self.draft = None
-            s.say(f'VMail {row["id"]} queued locally for {row["to"]}; no RF sent')
+            s.say(f'VMail {row["id"]} queued for {row["to"]}')
         elif line.startswith('/'):
             raise ValueError('Local VMail draft active; . saves or /stop drops it')
         else:

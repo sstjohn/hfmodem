@@ -19,7 +19,12 @@ from hfmodem.station.mail import ArdopLoopback, ArdopMail
 from hfmodem.winlink import B2FSession, MailClient, MailExchange, compose
 
 
-def test_a_message_crosses_the_air_byte_exact_both_ways():
+@pytest.mark.parametrize('burst', [False, True])
+@pytest.mark.parametrize('attended', [False, True])
+def test_a_message_crosses_the_air_byte_exact_both_ways(monkeypatch, burst, attended):
+    from hfmodem.besra.arq import modem
+    from hfmodem.besra.sim.air import StepAir
+    monkeypatch.setattr(modem, 'ID_INTERVAL_S', .5)
     out = compose("W9SSJ", "SMTP:op@example.net", "ardop loopback proof",
                   b"a message carried over besra's modulated air.\r\n")
     back = compose("K7ABC", "W9SSJ", "return mail",
@@ -27,6 +32,26 @@ def test_a_message_crosses_the_air_byte_exact_both_ways():
     session = B2FSession("W9SSJ", role="calling", target="K7ABC",
                          outbox=[out])
     t = ArdopLoopback("W9SSJ", "K7ABC", rms_outbox=[back])
+    # StepAir delivers a whole turn between ticks. Let an ID fall due between turns.
+    t.air = StepAir(tick_step=modem.ID_INTERVAL_S)
+    run = t.air.run
+    t.air.run = lambda max_time: run(t.air.clock + max_time, quiet_ticks=300)
+    traffic, data = [], []
+    def watch(end):
+        emit = end._emit_samples
+        def sending(samples, *, label, **about):
+            if about.get('position') is not None:
+                data.append(len(traffic))
+                if burst:
+                    assert end._burst.stream.answering
+            traffic.append((end, end.connected, label))
+            return emit(samples, label=label, **about)
+        end._emit_samples = sending
+        end.set_burst(burst)
+        end.set_cwid(True)
+        end.attended = attended
+    watch(t.modem)
+    watch(t.far)
     report = MailExchange(session, t, max_steps=300).run()
 
     assert session.done and not session.failure, report
@@ -36,6 +61,17 @@ def test_a_message_crosses_the_air_byte_exact_both_ways():
     assert "closed" in report
     # And the link came down afterwards, whatever the session thought.
     assert not t.modem.connected and not t.far.connected
+    assert any(label.startswith('Burst') for _, _, label in traffic) == burst
+    periodic = [i for i, (_, up, label) in enumerate(traffic) if up and label.startswith('IDFrame')]
+    assert len(data) >= 2
+    assert not periodic if attended or burst else len(periodic) >= 2
+    for i in periodic:
+        end, _, label = traffic[i]
+        assert label == 'IDFrame' and traffic[i+1][:2] == (end, True)
+        assert i+1 in data and not traffic[i+1][2].startswith('IDFrame')
+    for end in (t.modem, t.far):
+        assert [label for side, up, label in traffic if side is end and not up
+                and label.startswith('IDFrame')] == ['IDFrame + CWID']
 
 
 def test_only_arq_payload_feeds_the_session():
@@ -133,7 +169,10 @@ class _WiredModem:
         if reply:
             self.obs.modem_data_received("ARQ", reply)
 
-    def disconnect(self):
+    def disconnect(self, *, discard=False):
+        if discard:
+            self.purge_buffer()
+        self.close_acknowledged = True
         self.connected = False
         self.obs.modem_disconnected()
 
@@ -165,7 +204,79 @@ def test_run_mail_carries_an_exchange_over_the_live_observer_seam(tmp_path, caps
     assert len(written) == 1 and written[0].read_bytes() == back.render()
 
 
-def test_a_run_that_never_linked_still_says_how_it_ended(tmp_path, capsys):
+class _SlowModem(_WiredModem):
+    """A link that carries `chunk` bytes at a time, `wait` seconds apart, and may stop."""
+
+    def __init__(self, rms, *, wait=.25, chunk=60, stops_after=None):
+        super().__init__(rms)
+        self.wait, self.chunk, self.stops_after = wait, chunk, stops_after
+        self.confirmed = 0
+        self.out, self.back = bytearray(), bytearray()
+
+    def connect(self, target, repeats=5):
+        import threading
+        self.connected = True
+        self.obs.modem_connected(target, 500)
+        self.back += self.rms.start()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def transmit(self, blob):
+        self.out += blob
+
+    def _run(self):
+        import time
+        while self.connected:
+            time.sleep(self.wait)
+            if self.back:
+                blob, self.back = bytes(self.back[:self.chunk]), self.back[self.chunk:]
+                self.obs.modem_data_received("ARQ", blob)
+            elif self.out and (self.stops_after is None or self.confirmed < self.stops_after):
+                blob = bytes(self.out[:self.chunk])
+                del self.out[:len(blob)]
+                self.confirmed += len(blob)
+                self.back += self.rms.feed(blob)
+            else:
+                self.back += self.rms.feed(b"")
+
+
+def _outgoing(tmp_path):
+    ours = compose("W9SSJ", "K7ABC", "slow link", bytes(range(256)) * 2, mid="OWN000000001")
+    path = tmp_path / "ours.b2f"
+    path.write_bytes(ours.render())
+    return ours, [str(path)]
+
+
+def test_a_slow_exchange_outlasts_the_mail_limit(tmp_path, capsys):
+    import time
+
+    from hfmodem.besra.host import run_server
+    ours, send = _outgoing(tmp_path)
+    rms = B2FSession("K7ABC", role="answering", target="W9SSJ")
+    began = time.monotonic()
+    rc = run_server._run_mail(_mail_args(tmp_path, mail_send=send, mail_timeout=1.5),
+                              _SlowModem(rms))
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert time.monotonic() - began > 3
+    assert [m.render() for m in rms.inbox] == [ours.render()]
+
+
+def test_a_link_that_stops_moving_is_ended_and_the_message_stays(tmp_path, capsys):
+    from hfmodem.besra.host import run_server
+    _, send = _outgoing(tmp_path)
+    rms = B2FSession("K7ABC", role="answering", target="W9SSJ")
+    rc = run_server._run_mail(_mail_args(tmp_path, mail_send=send, mail_timeout=1.0),
+                              _SlowModem(rms, wait=.05, stops_after=250))
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "mail: nothing heard from K7ABC for 1 s — closing the link (sending, " in out
+    assert "mail: OWN000000001 stays in the outbox: K7ABC had accepted it (FS " in out
+    assert "session ended: nothing heard from K7ABC for 1 s and the link was closed" in out
+    assert "CMS" not in out
+
+
+@pytest.mark.parametrize('try_burst_more', [False, True])
+def test_a_run_that_never_linked_still_says_how_it_ended(tmp_path, capsys, try_burst_more):
     """The two ARDOP arms of the 2026-08-20 slot ended here — six connect
     requests, no answer — and printed no verdict in the shape every PACTOR arm
     of the same slot printed one. `mail: NO LINK` is the moment; `session
@@ -173,10 +284,11 @@ def test_a_run_that_never_linked_still_says_how_it_ended(tmp_path, capsys):
     from hfmodem.besra.host import run_server
 
     class _Deaf(_WiredModem):
-        def connect(self, target, repeats=5):
+        def connect(self, target, repeats=5, **options):
+            assert options == ({'try_burst_more': True} if try_burst_more else {})
             self.obs.modem_status(f"CONNECT TO {target} FAILED!")
 
-    rc = run_server._run_mail(_mail_args(tmp_path, mail_timeout=1.0),
+    rc = run_server._run_mail(_mail_args(tmp_path, mail_timeout=1.0, try_burst_more=try_burst_more),
                               _Deaf(B2FSession("K7ABC", role="answering",
                                                target="W9SSJ")))
     out = capsys.readouterr().out
@@ -291,11 +403,11 @@ class _Wired(_WiredModem):
         self.audio_out(render_frame(0x50, bytes(range(64)), session_id=1).astype(np.float32))
         super().connect(target, repeats)
 
-    def disconnect(self):
+    def disconnect(self, **kw):
         self.events.append("disconnect")
         if self.fail:
             raise RuntimeError("modem fault")
-        super().disconnect()
+        super().disconnect(**kw)
 
     def stop(self):
         self.events.append("stop")
@@ -303,6 +415,9 @@ class _Wired(_WiredModem):
             raise RuntimeError("modem stop failed")
 
     def status(self, text):
+        pass
+
+    def rejected(self, remote, busy):
         pass
 
     fail = False
@@ -337,7 +452,7 @@ def _closing(monkeypatch, tmp_path, *flags, played=None, interrupt=False, fail=F
     if diagnostics is not None:
         diagnostics.update(link=link, edges=edges, events=events)
 
-    def play(audio, fs, device):
+    def play(audio, fs, device, **_):
         if first_failure is not None and "stop" not in events:
             raise first_failure
         if interrupt and "stop" in events:
@@ -406,6 +521,13 @@ def test_an_ardop_mail_run_identifies_straight_after_the_modem_stops(monkeypatch
     assert events.index("disconnect") < events.index("stop")
 
 
+def test_ardop_mail_closes_in_cw_even_after_a_native_id(monkeypatch, tmp_path):
+    monkeypatch.setattr(_Wired, 'last_identified_call', 'W9SSJ', raising=False)
+    events = _closing(monkeypatch, tmp_path)
+    assert events.index('disconnect') < events.index('stop')
+    assert events[events.index('stop') + 1:] == [('play', _id_samples())]
+
+
 def test_the_closing_id_is_logged_like_every_other_burst(monkeypatch, tmp_path, caplog):
     """Rig proof 11-05: ardop-mail's closing CW ID keyed 3.7 s with no line
     in the transcript naming it, where each ConReq had its `TX` line."""
@@ -424,6 +546,13 @@ def test_the_closing_id_is_logged_like_every_other_burst(monkeypatch, tmp_path, 
 def test_cwid_optional_leaves_identification_to_ardop(monkeypatch, tmp_path):
     events = _closing(monkeypatch, tmp_path, "--cwid-optional")
     assert events[-1] == "stop"
+
+
+@pytest.mark.parametrize('flags, morse', [((), False), (('--mycall=TACTIC', '--idcall=K1ABC'), True)])
+def test_a_call_nobody_answered_has_named_us_already(monkeypatch, tmp_path, flags, morse):
+    monkeypatch.setattr(_WiredModem, 'ended_calling', True, raising=False)
+    events = _closing(monkeypatch, tmp_path, *flags)
+    assert (events[-1] != 'stop') is morse
 
 
 @pytest.mark.parametrize('optional', [False, True])
@@ -477,6 +606,15 @@ def test_a_run_that_fails_after_keying_says_identify_by_hand(monkeypatch, tmp_pa
     assert capsys.readouterr().out.count("send W9SSJ by hand") == 1
 
 
+def test_a_run_that_never_keyed_owes_no_identification(monkeypatch, tmp_path, capsys):
+    from hfmodem.besra.host import run_server
+    monkeypatch.setattr(run_server, "_run_mail", lambda args, modem: 1)
+    diagnostics = {}
+    _closing(monkeypatch, tmp_path, diagnostics=diagnostics)
+    assert "key" not in diagnostics["edges"] and not diagnostics["link"].key_attempted
+    assert "IDENTIFICATION" not in capsys.readouterr().out
+
+
 def test_an_identification_that_does_not_play_says_identify_by_hand(
         monkeypatch, capsys):
     from hfmodem.besra import radio
@@ -493,6 +631,21 @@ def test_an_identification_that_does_not_play_says_identify_by_hand(
     run_server._identify(link, "W9SSJ", 500)
     assert link.bursts_sent == 1
     assert "send W9SSJ by hand" in capsys.readouterr().out
+
+
+def test_standalone_id_keys_even_when_the_channel_stays_busy(capsys):
+    from hfmodem.besra.host import run_server
+    from types import SimpleNamespace
+    link = SimpleNamespace()
+    link.bursts_sent, link.burst_level = 1, (.3, .6)
+    link._rx = SimpleNamespace(response_pending=True)
+    sent = []
+    def transmit(*args, **kwargs):
+        sent.append(True)
+        link.bursts_sent += 1
+    link._transmit = transmit
+    run_server._identify(link, "W9SSJ", 500)
+    assert sent == [True] and "send W9SSJ by hand" not in capsys.readouterr().out
 
 
 def test_the_closing_id_sounds_at_the_channel_centre_and_the_data_level(
@@ -586,3 +739,131 @@ def test_an_ardop_session_with_only_refused_keys_warns_without_keying_id(
     out = capsys.readouterr().out
     assert "no completed data burst for identification level" in out
     assert out.count("send W9SSJ by hand") == 1
+
+
+def test_a_gateway_error_empties_the_queue_and_the_link_closes(monkeypatch):
+    """The error of K4MSU 80 m 2026-12-24 02:29Z, no line end, before a queued body."""
+    from types import SimpleNamespace
+    from hfmodem.winlink import client as mail_client
+
+    clock = [100.]
+    monkeypatch.setattr(mail_client, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    error = ("*** Error check failed on receiving B2 message. "
+             "[Received data stream not a correct format] -")
+    text = np.random.default_rng(3).integers(0, 256, 3000, np.uint8).tobytes()
+    session = B2FSession("W9SSJ", role="calling", target="K7ABC",
+                         outbox=[compose("W9SSJ", "K7ABC", "mail", text)])
+    t = ArdopLoopback("W9SSJ", "K7ABC")
+    mail = MailClient(session, t.modem.transmit, t.modem.purge_buffer)
+    body = []
+
+    class Gateway(MailClient):
+        """Accepts, and refuses in the same turn."""
+
+        accepted = False
+
+        def _queue(self, tx):
+            self.accepted |= tx.startswith(b"FS ")
+            super()._queue(tx + error.encode() if tx.startswith(b"FS ") else tx)
+
+        def on_link_data(self, blob):
+            body.append(blob) if self.accepted else super().on_link_data(blob)
+
+    t.modem.start(ArdopMail(mail))
+    t.far.start(ArdopMail(Gateway(t.rms, t.far.transmit)))
+    t.air.join(t.modem)
+    t.air.join(t.far)
+    assert t.connect()
+    for _ in range(80):
+        if session.error_tail == error:
+            break
+        t.air.run(max_time=t.air.clock + 5, quiet_ticks=400)
+    assert session.sent_mids and session.error_tail == error and not mail.done
+    t.air.run(max_time=t.air.clock + 60, quiet_ticks=400)
+    assert not body
+    clock[0] += mail_client.ERROR_QUIET_S
+    assert mail.done and session.remote_refusal == error
+    t.modem.disconnect()
+    t.air.run(max_time=t.air.clock + 60, quiet_ticks=400)
+    assert not t.modem.connected and not t.far.connected
+    t.modem.stop()
+    t.far.stop()
+
+
+@pytest.mark.parametrize('burst', [False, True])
+def test_burst_only_mail_starts_on_agreement_or_closes_unused(tmp_path, capsys, burst):
+    from hfmodem.besra.host import run_server
+    from hfmodem.besra.burst.known import Known
+
+    message = compose("W9SSJ", "K7ABC", "outbound", b"mail over Burst.\r\n")
+    path = tmp_path / 'send.b2f'
+    path.write_bytes(message.render())
+    call = ArdopLoopback("W9SSJ", "K7ABC", bandwidth=2000)
+    call.modem.burst_known = Known(tmp_path / 'burst.json')
+    call.modem.burst_known.keep("K7ABC")
+    call.far.set_burst(burst)
+    call.far.start(ArdopMail(MailClient(call.rms, call.far.transmit)))
+    call.air.join(call.modem)
+    call.air.join(call.far)
+
+    class Pump:
+        def __getattr__(self, name):
+            return getattr(call.modem, name)
+
+        @property
+        def connected(self):
+            call.air.run(max_time=call.air.clock + 10, quiet_ticks=1000)
+            return call.modem.connected
+
+    args = _mail_args(tmp_path, burst_only=True, mail_send=[str(path)], mail_timeout=60)
+    result = run_server._run_mail(args, Pump())
+    out = capsys.readouterr().out
+    assert call.modem.ended == 'disconnect' and call.far.ended == 'disconnect'
+    assert 'Continuing with standard ARDOP' not in out
+    if burst:
+        assert result == 0 and 'BURST-STREAM CONNECTED' in out
+        assert [m.render() for m in call.rms.inbox] == [message.render()]
+    else:
+        assert result == 1 and 'session ended: Burst unavailable, no mail exchanged' in out.splitlines()
+        assert 'K7ABC has Burst; asking again (5 of 5)' in out
+        assert not call.rms.inbox and call.modem.last_payload_status['accepted'] == 0
+        assert path.read_bytes() == message.render()
+
+
+def test_burst_only_waits_for_the_modems_disconnect_and_id(monkeypatch, tmp_path, capsys):
+    from types import SimpleNamespace
+    from hfmodem.besra.host import run_server
+
+    class NoBurst(_WiredModem):
+        confirmed = in_flight = 0
+
+        def connect(self, target, *, burst_only):
+            assert burst_only
+            self.connected = True
+            self.obs.modem_connected(target, 500)
+            self.obs.modem_status('BURST-SELECTION REQUIRED')
+
+        def disconnect(self, *, discard=False):
+            pytest.fail('Burst selection already started the disconnect')
+
+    modem = NoBurst(None)
+
+    def advance(seconds):
+        modem.identification_holds_channel = modem.connected
+        modem.connected = False
+
+    monkeypatch.setattr(run_server, 'time', SimpleNamespace(sleep=advance))
+    assert run_server._run_mail(_mail_args(tmp_path, burst_only=True), modem) == 1
+    assert not modem.connected and not modem.identification_holds_channel
+    assert 'session ended: Burst unavailable, no mail exchanged' in capsys.readouterr().out.splitlines()
+
+
+@pytest.mark.parametrize('extra', [['--bandwidth', '200'], ['--no-burst']])
+def test_try_burst_more_needs_burst_and_500_hz(monkeypatch, capsys, extra):
+    from hfmodem.besra.host import run_server
+
+    monkeypatch.setattr('sys.argv', ['ardop', '--modem', 'besra', '--call', 'K7ABC',
+                                    '--try-burst-more', *extra])
+    assert run_server.main() == 2
+    error = capsys.readouterr().err.splitlines()
+    assert len(error) == 1 and '--try-burst-more' in error[0] and '500 Hz' in error[0]

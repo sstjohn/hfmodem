@@ -52,6 +52,10 @@ class Acknowledgement:
     due: tuple
 
 
+#: How long a timer the station declined waits for more audio, in samples.
+DECLINED_RETRY = 480
+
+
 class _Observer:
     def __init__(self, owner):
         self.owner = owner
@@ -135,6 +139,7 @@ class StagedHostRuntime:
         self._operation = self._tx = self._tail = None
         self._generation = 0
         self._rx_end = self._skip_before = 0
+        self._declined = {}
         self._segmenter = Segmenter()
         self.transport = _Transport(self)
         self._ui = UIChannel(self._segmenter, self.transport.receive_context)
@@ -261,6 +266,7 @@ class StagedHostRuntime:
         if self._tail is not None and sample > self._tail[0]:
             raise ValueError('dispatch the unkey deadline before advancing beyond it')
         self.sample, self._stage = sample, 0
+        self._declined = {name: at for name, at in self._declined.items() if at > sample}
         return self._ack('COMPLETE')
 
     def complete_tx(self, token, sample, outcome):
@@ -392,6 +398,8 @@ class StagedHostRuntime:
         return self._ordered(events)
 
     def _ordered(self, events):
+        events = [replace(event, sample=max(event.sample, self._declined.get(event.timer_id, 0)))
+                  for event in events]
         return tuple(sorted(events, key=lambda event: (
             event.sample, self.stages.index(event.stage), event.timer_id)))
 
@@ -425,7 +433,7 @@ class StagedHostRuntime:
                                  lambda _: self.modem._poll(timers=False, close=False)))
             if self._operation is None and due == tuple(event for event in self.events()
                     if event.stage == 'TIMERS' and event.sample <= sample):
-                raise RuntimeError(f'native timer did not quiesce: {due}')
+                self._declined.update((event.timer_id, sample + DECLINED_RETRY) for event in due)
         else:
             raise RuntimeError('native timer dispatch exceeded its quiescence bound')
         return self._ack('TIMERS')

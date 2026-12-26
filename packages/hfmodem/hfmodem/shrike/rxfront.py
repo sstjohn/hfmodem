@@ -43,12 +43,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from typing import Iterator, NamedTuple
+from typing import Callable, Iterator, NamedTuple
 
 import numpy as np
 from scipy.ndimage import maximum_filter1d
 
-from . import p1rx, p2rx, p3frame, p3rx, pactor2, placement, rx, session, spec
+from . import coding, p1rx, p2rx, p3frame, p3rx, pactor1, pactor2, placement, rx, session, spec
+from .cipher import Field
 
 FS = rx.FS_DEFAULT
 SPS = rx.SPS_DEFAULT
@@ -335,6 +336,8 @@ class Event:
     the one it expects our own transmission in that cycle to arrive in
     (docs/protocols/pactor/pactor1-data-packets.md §7). None where nothing read a shift."""
     packet: tuple | None = None            # (sl, status, payload: bytes, crc_ok)
+    field: bytes | None = None
+    """A PACTOR-1 packet's data field as sent, fill and all."""
     breakin: bool = False
     """This packet is a CHANGEOVER packet -- CS3 as its head -- so the station that
     decodes it is being told to stop sending and read the rest of it."""
@@ -357,6 +360,35 @@ class Event:
     is on -- the link's, whatever this end last commanded or assumed."""
     combined: bool = False
     monitor: object | None = None
+
+    def counted_field(self) -> tuple[bytes, Field]:
+        """A packet's data field as sent, and its form. The decoders have taken
+        the fill off, and here it is put back; PACTOR-1's field is kept whole,
+        because its fill is taken out wherever it stands."""
+        speed, status, text, _ = self.packet
+        breakin, long = bool(self.breakin), bool(self.cycle_long) and not self.breakin
+        if self.protocol == spec.Protocol.PACTOR1:
+            sizes = pactor1.BREAKIN_FIELD if breakin else pactor1.DATA_FIELD
+            field = self.field
+            if field is None:
+                baud = self.baud or (100 if len(text) <= sizes[100] else 200)
+                field = spec.filled(text, sizes[baud], status)
+            speed = 2 if len(field) == sizes[200] else 1
+        else:
+            if self.protocol == spec.Protocol.PACTOR2:
+                if breakin and self.information is not None:
+                    # A changeover body's size tells its level; `packet` always says 1.
+                    speed = next(n for n in range(1, 5) if
+                                 pactor2.changeover_path(n).crc_bytes == len(self.information) + 2)
+                path = (pactor2.changeover_path(speed) if breakin
+                        else (pactor2.PATHS_LONG if long else pactor2.PATHS)[speed - 1])
+            else:
+                path = (placement.CHANGEOVER if breakin
+                        else (placement.LONG_PATHS if long else placement.SPEED_PATHS)[speed])
+                speed = 1 if breakin else speed
+            field = (spec.filled(text, path.crc_bytes - 3, status) if self.information is None
+                     else self.information[:-1])
+        return field, Field(int(self.protocol[-1]), speed, long, breakin, status)
 
 
 def load_wav(path: str) -> np.ndarray:
@@ -852,9 +884,7 @@ def cs_evidence(seg: np.ndarray) -> str:
         return f"{head}, {n} burst(s) of control-signal length -- CLOSE, keep this capture"
     if run_ms < P1_ENERGY_MIN_MS:
         return f"{head} -- nothing at the FSK tones above the band noise"
-    return (f"{head} -- energy at the FSK tones, not a control signal's length; "
-            f"not attributed (a burst we could not read and interference "
-            f"read alike here)")
+    return (f"{head} -- energy at the FSK tones, not a control signal's length")
 
 
 def _half_height(xs: np.ndarray, lo: int, hi: int) -> tuple[int, int]:
@@ -1623,7 +1653,7 @@ def _p1_packet_event(p, start: int | None, *, t: float | None = None,
                  f"status=0x{p.status:02x} "
                  f"(cnt={p.packet_count} type={p.data_type}{flags})  "
                  f"{len(p.payload)}B {p.payload[:24]!r}  [CRC-VALID{tag}]",
-                 protocol="PACTOR-1", packet=(0, p.status, p.payload, True),
+                 protocol="PACTOR-1", packet=(0, p.status, p.payload, True), field=p.field,
                  breakin=p.breakin, start=start, baud=p.baud)
 
 
@@ -2001,9 +2031,7 @@ def decode_events(audio: np.ndarray, hop_s: float = 0.5,
         yield Event(fr.t, "detect",
                     f"PACTOR-2 frame marker, {fr.path.name}, correlation "
                     f"{fr.score:.2f} -- arms at {p2rx.MARKER_ARM} of a "
-                    f"noiseless 1.00, a published codeword on both carriers, so "
-                    f"this one DOES name the protocol; the field behind it is "
-                    f"read by p2rx, not here",
+                    f"noiseless 1.00, a published codeword on both carriers",
                     protocol="PACTOR-2")
 
     for hi in range(0, len(audio), hop):
@@ -2210,9 +2238,7 @@ def decode_events(audio: np.ndarray, hop_s: float = 0.5,
             # so the detector is not free-running; it needs a strong carrier near
             # 1500 Hz, and a watched channel is exactly where one lives.
             yield Event(hi / FS, "fsk",
-                        "energy at both FSK tones (1400/1600 Hz) -- shape only, "
-                        "no callsign, and a strong carrier near 1500 Hz reads "
-                        "the same")
+                        "energy at both FSK tones (1400/1600 Hz), not read")
             continue
         pr = _p1_reply(seg) if p2mark is None else None
         if pr is not None and hi / FS - last_fsk > 0.5:
@@ -2226,8 +2252,7 @@ def decode_events(audio: np.ndarray, hop_s: float = 0.5,
             yield Event(hi / FS, "p1reply",
                         f"1400/1600 Hz burst {pr.ms:.0f} ms, weaker tone "
                         f"+{pr.weaker_tone_db:.1f} dB over guard, concurrency "
-                        f"{pr.concurrency:.2f} -- shape only, not decoded, not "
-                        f"attributed (VARA and 500 Hz ARQ look the same)")
+                        f"{pr.concurrency:.2f}, not read")
             continue
         p2 = _p2_present(sp) if p2mark is None and not p1_marker_veto else None
         if p2 is not None and hi / FS - last_p2 > 1.0:
@@ -2249,9 +2274,8 @@ def decode_events(audio: np.ndarray, hop_s: float = 0.5,
             yield Event(hi / FS, "detect",
                         f"carrier pair {p2.f_lo:.0f}/{p2.f_hi:.0f} Hz "
                         f"+{p2.excess_db:.1f} dB over guard, concurrency "
-                        f"{p2.concurrency:.2f}, balance {p2.balance:.2f} -- "
-                        f"shape only, no protocol named (PACTOR-1 at 200 Bd, "
-                        f"PACTOR-2 and PACTOR-3 all read like this)",
+                        f"{p2.concurrency:.2f}, balance {p2.balance:.2f}, "
+                        f"not read, mode unknown",
                         protocol="PACTOR-2")
 
 
@@ -2478,6 +2502,23 @@ def projected_cells(audio, at, level, long_cycle, rotation=0.0, *, shifts=p3rx.S
     return cells, paths[False]
 
 
+_SL3_TAPS = rx.HEADER_CODE._taps()
+
+
+def _short_code_matches(field: bytes, softs: np.ndarray) -> bool:
+    """Check the unpunctured SL3 codeword against the actual carrier decisions.
+
+    Even a wrong interleaver gets the best Viterbi path. In the long-body
+    sweep it matched up to 88.1% of hard decisions, against at least 90% for
+    the recorded weak shorts. Exclude the sender-dependent flush.
+    """
+    bits = coding.bytes_to_bits(coding.whiten(field), msb_first=False)
+    hard = (softs[:2 * bits.size] < 0).reshape(-1, 2)
+    errors = sum(np.count_nonzero((np.convolve(bits, taps)[:bits.size] & 1) != hard[:, i])
+                 for i, taps in enumerate(_SL3_TAPS))
+    return errors <= .11 * hard.size
+
+
 class SyncedRx:
     """In-session receiver: demodulate the frame that is DUE, where it is due.
 
@@ -2521,7 +2562,9 @@ class SyncedRx:
     MAX_MISSES = 2
 
     def __init__(self, track_symbols: int = TRACK_SYMBOLS,
-                 memory: "p3rx.FieldMemory | None" = None):
+                 memory: "p3rx.FieldMemory | None" = None, *,
+                 short_control: Callable[[bytes, int | None, bool], bool] | None = None):
+        self.short_control = short_control
         self.track_symbols = track_symbols
         self.packet_at: int | None = None
         self.packet_level: int | None = None
@@ -2798,8 +2841,23 @@ class SyncedRx:
         Z = _sampled_baseband(audio, probe.tones, idx)
         return p3rx.header_of(Z, starts, probe)
 
+    def _short_check(self, field: bytes, softs: np.ndarray, row: int | None = None) -> bool:
+        status = field[-3]
+        if (status & spec.STATUS_TYPE) >> 2 == spec.DataType.RESERVED:
+            return False
+        if not _short_code_matches(field, softs):
+            return False
+        if not status & (spec.STATUS_QRT | spec.STATUS_CHANGEOVER):
+            return True
+        # A sender may put QRT on its last text or keep asking for long, but
+        # neither is usual: such a goodbye has to be read twice.
+        plain = not status & spec.STATUS_QRT or not (
+            status & (spec.STATUS_CHANGEOVER | spec.STATUS_LONG_CYCLE)
+            or spec.field_payload(field[:-3], status))
+        return self.short_control(field, row, plain) if self.short_control else plain
+
     def wideband_packet_at(self, audio: np.ndarray, at: int, *,
-                           allow_short_fallback: bool = False,
+                           allow_short_fallback: bool = False, row: int | None = None,
                            can_decode=None, prepared: _EarlySL3 | None = None) -> tuple["Event | None", bool]:
         """One header-selected short SL3 frame at a retained peer clock.
 
@@ -2815,9 +2873,9 @@ class SyncedRx:
         `allow_short_fallback` permits one short SL3 hypothesis when that
         header falls below its gate. Its data row is the caller's retained
         clock, not the weak header's position or cycle bits; the field refines
-        rotation, and then the CRC decides -- once on each physical carrier
-        order, the block being too weak to name it, and once more on the sum of
-        this cycle's softs with the repeats behind them. A credible long or
+        rotation. Both orders and the sum with prior copies require a CRC
+        and codeword agreement. `row` is the absolute row zero for distinguishing
+        a repeated control from a second read of one burst. A credible long or
         other-level header still excludes this fallback. No alignment, level or
         frequency ladder is opened, and the clock does not move. A failed weak
         hypothesis does not claim header ownership or change receiver state.
@@ -2826,13 +2884,16 @@ class SyncedRx:
         before the sparse body work. The caller retains its transmit-admission
         guard: permission to attempt a CRC is not permission to key late.
         """
+        def check(field, softs):
+            return self._short_check(field, softs, row)
+
         ev, owned, trial = self._wideband_trial(
-            audio, at, allow_short_fallback=allow_short_fallback,
+            audio, at, allow_short_fallback=allow_short_fallback, check=check,
             can_decode=can_decode, prepared=prepared)
         if trial is None:
             return None, owned
         if ev is None:
-            return (None, True) if owned else (self._wideband_combined(*trial), False)
+            return (None, True) if owned else (self._wideband_combined(*trial, check=check), False)
         return self.take_wideband(ev, trial[3]), True
 
     def wideband_packet_early(self, audio: np.ndarray, at: int, *,
@@ -2855,7 +2916,8 @@ class SyncedRx:
 
     def _wideband_trial(self, audio: np.ndarray, at: int, *,
                         allow_short_fallback: bool = False, can_decode=None,
-                        prepared: _EarlySL3 | None = None, keep: bool = True):
+                        prepared: _EarlySL3 | None = None, keep: bool = True,
+                        check: p3rx.FieldCheck | None = None):
         probe = placement.SPEED_PATHS[3]
         lead = p3frame.DATA_OFFSET * SPS
         span = _frame_span(probe)
@@ -2880,8 +2942,6 @@ class SyncedRx:
             if (narrow is not None and narrow.fit >= p3rx.VH_FIT
                     and (3 not in narrow.levels or narrow.long_cycle)):
                 return None, False, None
-            # This is a declared short-SL3 hypothesis, not a lowered header
-            # gate. Only its body CRC may turn it into a delivered packet.
             header = p3frame.PacketHeader(
                 at - lead, 4 | int(header.swapped), header.fit,
                 rot=header.rot, carrier_swapped=header.swapped)
@@ -2914,21 +2974,22 @@ class SyncedRx:
         near = (self.rotation if fallback and self.rotation is not None
                 else header.rot)
         rot, _ = p3rx.field_rotation(Z, start, path, near)
-        # BOTH ARRANGEMENTS, one CRC each and no new gate. The block's own
+        # BOTH ARRANGEMENTS, one CRC each. The block's own
         # reading of the swap is all a below-gate hypothesis has, and at fit
         # 0.65-0.78 it is wrong about half the time -- which is once an ARQ
         # cycle against a gateway that alternates, as K0NTS's did on
         # 2026-09-15 while its field decoded offline on the other order. The
         # tone SET is closed under the swap, so the second trial re-reads no
         # baseband and moves no clock: the same instants in the other cell
-        # order, with the CRC still the only acceptor.
+        # order.
         heads = [replace(header, rot=rot)]
         if fallback:
             heads.append(replace(header, rot=rot,
                                  carrier_swapped=not header.swapped))
         order = ""
+        proof = (check or self._short_check) if fallback else None
         for h in heads:
-            packet = p3rx.decode_at(audio, start, sl, Z=Z, header=h)
+            packet = p3rx.decode_at(audio, start, sl, Z=Z, header=h, check=proof)
             if packet is not None:
                 order = " swapped" if h.swapped else " home"
                 break
@@ -2940,7 +3001,7 @@ class SyncedRx:
 
     def _wideband_combined(self, audio: np.ndarray, start: int,
                            path: "placement.Path", rot: float,
-                           Z: dict) -> "Event | None":
+                           Z: dict, *, check: p3rx.FieldCheck | None = None) -> "Event | None":
         """This cycle's failed softs, summed with the repeats behind them.
 
         A COPY THAT FAILS IS STILL EVIDENCE, and discarding it was the whole of
@@ -2948,16 +3009,14 @@ class SyncedRx:
         seconds, every copy reached this CRC and none of them passed it alone,
         while the sum of the same copies -- the arm's own windows, its own
         clock, its own carrier order, nothing else changed -- decodes twice.
-        `FieldMemory` keys on the geometry and corroborates its own accept, so
-        a hypothesis that was never credible enough to deliver a packet is
-        still safe to add to: a wrong arrangement is a wrong cell order, and
-        what refuses it is the same CRC that refused the copy.
+        The same field check applies to the corroborated sum before a
+        success can clear the memory.
         """
         cells = {off: p3rx._cells(audio, start + off, path, rot, fs=FS, Z=Z)
                  for off in (-p3rx.CONFIRM_STEP, 0, p3rx.CONFIRM_STEP)}
         if any(c is None for c in cells.values()):
             return None
-        field = self.memory.add(cells, path)
+        field = self.memory.add(cells, path, check=check or self._short_check)
         if field is None:
             return None
         self.packet_level, self.rotation = path.speed_level, rot
@@ -3209,12 +3268,14 @@ class SyncedRx:
             # but let the CRC choose either physical order. WS8EOC 2026-09-11
             # has one such header among 35 otherwise readable repeated frames.
             headers.append(p3frame.PacketHeader(0, 0, 0.0, carrier_swapped=True))
+
         def attempt(start, trial_header, path, Z, from_field):
             h = trial_header
             if from_field:
                 rot, _ = p3rx.field_rotation(Z, start, path, h.rot, fs=FS)
                 h = replace(h, rot=rot)
-            p = p3rx.decode_at(audio, start, sl, fs=FS, Z=Z, header=h)
+            proof = self._short_check if sl == 3 and header is None and not path.long_cycle else None
+            p = p3rx.decode_at(audio, start, sl, fs=FS, Z=Z, header=h, check=proof)
             if p is None:
                 return None
             if from_field or (header is not None and trial_header is header):
@@ -3360,7 +3421,10 @@ class SyncedRx:
                  for off in (-p3rx.CONFIRM_STEP, 0, p3rx.CONFIRM_STEP)}
         if any(c is None for c in cells.values()):
             return None
-        field = self.memory.add(cells, path)
+        weak_short = (path.speed_level == 3 and not path.long_cycle
+                      and header.fit < p3rx.anchor_gate(path))
+        field = (self.memory.add(cells, path, check=self._short_check) if weak_short
+                 else self.memory.add(cells, path))
         if field is None:
             return None
         self.rotation = rot

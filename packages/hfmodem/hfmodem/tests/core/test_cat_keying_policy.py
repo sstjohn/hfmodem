@@ -32,7 +32,7 @@ class Clock:
 
 class Timer:
     def __init__(self, seconds, function, args=()):
-        self.seconds, self.function, self.args = seconds, function, args
+        self.interval, self.function, self.args = seconds, function, args
         self.cancelled = False
 
     def start(self):
@@ -123,6 +123,11 @@ class Line:
         self.released = True
 
 
+no_windows_cat = pytest.mark.posix_only('Windows refuses a CAT key-up that no native deadman gates')
+pending_off_gates = pytest.mark.posix_only(
+    'on Windows a key waits for the OFF before it: test_windows_key_lease')
+
+
 @pytest.fixture
 def radio(monkeypatch):
     monkeypatch.setattr(module, 'Timer', Timer)
@@ -143,6 +148,7 @@ def key(rig, **kwargs):
     return rig.key(centred(rig._dial_hz or 7100000, 500), why='test', duration_s=.96, **kwargs)
 
 
+@pending_off_gates
 @pytest.mark.parametrize('sense', [None, True])
 def test_pending_receipts_and_cached_sense_do_not_gate_next_key(radio, sense):
     rig, cat, line, clock = radio
@@ -167,6 +173,7 @@ def test_pending_receipts_and_cached_sense_do_not_gate_next_key(radio, sense):
     rig.unkey(next_token)
 
 
+@pending_off_gates
 @pytest.mark.parametrize('outcome', ['negative', 'transport_error', 'expired', 'unknown'])
 def test_failed_on_is_attempt_local_and_never_panics(radio, outcome):
     rig, cat, line, clock = radio
@@ -188,7 +195,7 @@ def test_off_accounting_keeps_cleanup_protection_until_terminal(radio, outcome):
     token = key(rig)
     rig.unkey(token)
     timer = rig.attempts[1].cleanup_timer
-    assert timer.seconds == 3 and cat._intervals
+    assert timer.interval == 3 and cat._intervals
     line.receipts[1, False].update(outcome, 'test evidence')
     assert timer.cancelled and not cat._intervals
     state = outcome if outcome in ('accepted', 'expired') else 'failed'
@@ -199,6 +206,7 @@ def test_off_accounting_keeps_cleanup_protection_until_terminal(radio, outcome):
     assert line.edges == [(1, True), (1, False)]
 
 
+@pending_off_gates
 def test_missing_off_expires_only_at_three_second_timer_and_next_key_works(radio):
     rig, cat, line, clock = radio
     first = key(rig)
@@ -241,6 +249,7 @@ def test_attended_caps_run_from_submission_without_watchdog_slack(radio, kind, c
     rig.unkey(token)
 
 
+@pending_off_gates
 def test_failed_write_cleans_attempt_without_retirement(radio):
     rig, cat, line, clock = radio
     line.fail_on = True
@@ -417,6 +426,7 @@ def test_line_backend_still_panics_on_high_after_unkey(radio, monkeypatch):
     rig.ptt = async_line
 
 
+@pending_off_gates
 def test_unkey_overtaking_submit_never_rearms_watchdog_or_clears_new_key(radio, monkeypatch):
     rig, cat, line, clock = radio
     submit = line.submit
@@ -436,6 +446,7 @@ def test_unkey_overtaking_submit_never_rearms_watchdog_or_clears_new_key(radio, 
     assert line.edges.count((1, False)) == 1
 
 
+@pending_off_gates
 def test_negative_on_returned_at_submission_is_failed_attempt_not_retirement(radio):
     rig, cat, line, clock = radio
     line.on_outcome = 'negative'
@@ -447,6 +458,7 @@ def test_negative_on_returned_at_submission_is_failed_attempt_not_retirement(rad
     rig.unkey(second)
 
 
+@pending_off_gates
 def test_off_write_failure_fences_only_the_attempt(radio):
     rig, cat, line, clock = radio
     first = key(rig)
@@ -625,6 +637,7 @@ def test_thousands_of_cat_attempts_prune_after_off_accounting_and_ignore_late_ha
     assert first.seq not in rig.attempts
 
 
+@pending_off_gates
 def test_old_cat_attempt_stays_until_its_off_accounting_finishes(radio):
     rig, cat, line, clock = radio
     first = key(rig)
@@ -682,6 +695,7 @@ def daemon_outcome(cat, receipt, state):
                       provenance='daemon evidence only; RF unknown'))
 
 
+@no_windows_cat
 @pytest.mark.parametrize('outcome', ['negative', 'unknown', 'transport_error', 'expired'])
 def test_real_line_off_retries_are_bounded_and_report_exhaustion(real_radio, outcome):
     rig, cat, line, clock, warnings = real_radio
@@ -692,7 +706,7 @@ def test_real_line_off_retries_are_bounded_and_report_exhaustion(real_radio, out
     for index in range(3):
         receipt, timer = attempt.off, attempt.cleanup_timer
         receipts.append(receipt)
-        assert timer.seconds == 3.
+        assert timer.interval == 3.
         if outcome == 'expired':
             clock.now += 3.
             timer.fire()
@@ -718,6 +732,7 @@ def test_real_line_off_retries_are_bounded_and_report_exhaustion(real_radio, out
     assert any('no further OFF writes' in text for text in warnings)
 
 
+@no_windows_cat
 def test_real_line_accepted_retry_preserves_failed_transmission_accounting(real_radio):
     rig, cat, line, clock, warnings = real_radio
     token = key(rig)
@@ -747,6 +762,7 @@ def test_real_line_accepted_retry_preserves_failed_transmission_accounting(real_
     arb.close()
 
 
+@no_windows_cat
 def test_real_line_helper_attempts_beyond_main_cap_are_evidence_only(real_radio):
     rig, cat, line, clock, warnings = real_radio
     token = key(rig)
@@ -775,6 +791,7 @@ def test_real_line_helper_attempts_beyond_main_cap_are_evidence_only(real_radio)
     assert [m['attempt'] for m in posts if not m['on']] == [0, 1, 2]
 
 
+@no_windows_cat
 @pytest.mark.parametrize('error', [RuntimeError, KeyboardInterrupt])
 @pytest.mark.parametrize('seam', ['submit', 'handoff'])
 def test_real_line_unexpected_key_exception_cleans_up_and_next_key_succeeds(real_radio, monkeypatch, error, seam):
@@ -829,6 +846,7 @@ def test_key_setup_interrupt_releases_protection_and_next_key_works(radio, monke
     assert not cat._intervals
 
 
+@no_windows_cat
 def test_main_cleanup_timer_precedes_helper_tick_through_real_line(real_radio):
     rig, cat, line, clock, warnings = real_radio
     events, writes = [], []
@@ -872,6 +890,7 @@ def test_main_cleanup_timer_precedes_helper_tick_through_real_line(real_radio):
     assert not scheduler.closing and cat.failure is None
 
 
+@no_windows_cat
 @pytest.mark.parametrize('accepted_attempt', [0, 2, 3, 102])
 def test_late_off_acceptance_updates_cache_without_success_credit(real_radio, accepted_attempt):
     rig, cat, line, clock, warnings = real_radio
@@ -906,6 +925,7 @@ def test_late_off_acceptance_updates_cache_without_success_credit(real_radio, ac
     assert posted_keys(cat) == posts
 
 
+@no_windows_cat
 @pytest.mark.parametrize('accepted_attempt', [0, 3])
 def test_late_old_off_acceptance_cannot_change_new_generation(real_radio, accepted_attempt):
     rig, cat, line, clock, warnings = real_radio
@@ -925,6 +945,7 @@ def test_late_old_off_acceptance_cannot_change_new_generation(real_radio, accept
     rig.unkey(second)
 
 
+@no_windows_cat
 def test_late_off_evidence_prunes_after_failed_receipts_finish_accounting(real_radio):
     rig, cat, line, clock, warnings = real_radio
     first = key(rig)
@@ -949,6 +970,7 @@ def test_late_off_evidence_prunes_after_failed_receipts_finish_accounting(real_r
     assert len(line._late_off) <= 2
 
 
+@no_windows_cat
 def test_off_timer_expiring_during_acceptance_dispatch_keeps_late_evidence(real_radio, monkeypatch):
     rig, cat, line, clock, warnings = real_radio
     token = key(rig)
@@ -969,6 +991,7 @@ def test_off_timer_expiring_during_acceptance_dispatch_keeps_late_evidence(real_
     assert 'Transmission 1: OFF accepted late (attempt 0), RF state unknown' in warnings
 
 
+@no_windows_cat
 @pytest.mark.parametrize('held', ['outbox', 'receipt', 'keyed_event', 'receipt_event', 'accounted_event', 'watchdog_event'])
 def test_real_line_drain_reenters_interrupted_thread_locks(monkeypatch, held):
     rig, cat, line, clock, warnings = make_real_radio(monkeypatch)
@@ -1007,6 +1030,7 @@ def test_real_line_drain_reenters_interrupted_thread_locks(monkeypatch, held):
 
 
 
+@no_windows_cat
 def test_real_line_retry_keeps_helpers_original_accounting_deadline(real_radio):
     rig, cat, line, clock, warnings = real_radio
     token = key(rig)
@@ -1017,12 +1041,13 @@ def test_real_line_retry_keeps_helpers_original_accounting_deadline(real_radio):
                       submitted_ns=int((clock() - 2.) * 1e9), detail='', raw='', provenance='daemon evidence'))
     first.update('negative', 'injected first OFF failure')
     assert attempt.off is not first
-    assert attempt.cleanup_timer.seconds == 1.
+    assert attempt.cleanup_timer.interval == 1.
     daemon_outcome(cat, attempt.off, 'accepted')
     assert attempt.accounted and rig.attempt_failed(token) and not cat._intervals
 
 
 
+@no_windows_cat
 def test_real_line_old_off_retry_does_not_unkey_new_generation(real_radio):
     rig, cat, line, clock, warnings = real_radio
     first = key(rig)

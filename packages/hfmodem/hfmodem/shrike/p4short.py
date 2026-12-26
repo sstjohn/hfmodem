@@ -123,7 +123,7 @@ _LONG_TRAIN = np.array([p4normal.training_sequence(k + 1) for k in range(25)])
 _LONG_POS = 128 + 16 * (239 * np.arange(25)[:, None] + _TT)
 _LONG_EXP = _LONG_TRAIN[:, _TT].conj()
 _LONG_ROT = {n: np.exp(-2j * np.pi * _LONG_POS[:n].ravel()[:, None] * _RES / 28800)
-             for n in (5, 24, 25)}
+             for n in (5, 20, 24, 25)}
 
 
 def complete(z, first_training_start):

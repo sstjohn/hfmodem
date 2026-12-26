@@ -12,7 +12,7 @@ how long an idle link is kept.
   TWAS, which no one answers. A net call is the amateur CQ: HFN on data
   channels, HFL on voice ones.
 - A call, and a sound, runs 15 seconds; a tune time of 3 seconds.
-- Sounds end TWAS, not TIS; a base station sounds each hour on its pilot
+- Sounds end TIS, and the station stays for a call; a base station sounds each hour on its pilot
   channels, a mobile or portable one not at all. No LQA exchange.
 - A link with no traffic is let go after six minutes.
 
@@ -42,8 +42,7 @@ def config(callsign: str, channels: list[str], *, base: bool = False,
     c = Config(addresses=[me], channels=list(channels),
                nets={n: (me, 1) for n in NETS},
                call_s=CALL_S, tune_s=TUNE_S, activity_s=LINK_IDLE_S,
-               sound_s=SOUND_S if base else 0.0, sound_channels=pilot_channels,
-               sound_terminator=W.TWAS)
+               sound_s=SOUND_S if base else 0.0, sound_channels=pilot_channels)
     for k, v in kw.items():
         setattr(c, k, v)
     return c

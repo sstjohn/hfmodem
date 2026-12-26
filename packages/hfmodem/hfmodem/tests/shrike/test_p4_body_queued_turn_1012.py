@@ -77,24 +77,27 @@ def test_ordinary_hold_keyed_ack_then_queue_acks_the_repeat_again(explicit, mana
 @pytest.mark.parametrize('kind,status,expected', [(Kind.LONG,0x42,'X27'),(Kind.CHIRP,0x41,'X27')])
 @pytest.mark.parametrize('managed', [False, True])
 @pytest.mark.parametrize('explicit', [False, True])
-def test_constructor_hold_long_phase_survives_empty_body(kind,status,expected,managed,explicit):
+def test_an_empty_request_behind_a_long_is_answered_in_its_own_slot(kind,status,expected,managed,explicit):
     m,a,rx,delivered = context(managed=managed,explicit=explicit)
     a.on_host_data(b'ready')
     r,now = feed(m,rx,kind,AT,status,b'peer\r')
     p=m.decide(now)
     assert (p.kind,p.word,p.state,p.stream_sample)==(Kind.WORD,expected,State.IRS_ANSWER,KEY)
     key_answer(m,rx,p)
-    phase,held,epoch=m.peer_phase,m._held_answer,m._receive_epoch
     assert m._long_peer_open() and not m.sends_data
+    # K4MSU 2026-12-17 14:29Z: V27 answers the 0x40 body at 97.806 s, behind a
+    # long, in the body's own slot at 98.731 s and every 3.75 s from there.
     at=KEY+60000
     r,now=feed(m,rx,Kind.BODY,at,0x40,b'')
-    assert m.peer_phase is phase and r.responds_to is None
+    assert r.responds_to is None
+    phase=m.peer_phase
+    assert (phase.kind,phase.onset,phase.cycle)==(Kind.BODY,at,CYCLE)
     p=m.decide(now)
-    assert (p.kind,p.word,p.state,p.stream_sample)==(Kind.WORD,expected,State.IRS_ANSWER,KEY+CYCLE)
-    assert p.accepted_target==held.onset and not p.current_slot_accepted
-    assert p.receive_epoch==held.answer.receive_epoch and p.source_root==held.answer.source_root
+    assert (p.kind,p.word,p.state,p.stream_sample)==(
+        Kind.WORD,'V27',State.IRS_ANSWER,at+round(m.t[Kind.BODY]*FS))
+    assert p.accepted_target==at and p.current_slot_accepted
     key_answer(m,rx,p)
-    assert m.peer_phase is phase and m._receive_epoch==epoch
+    assert m.peer_phase is phase
     assert m.peer_watch is None and m.breakins==m.grants==0
     assert bytes(a._outbuf)==b'ready' and not m.outbox.inflight and a.tx_acked_bytes==0
     assert delivered==[b'peer\r'] and not any(e['event']=='turn' for e in m.link_events)

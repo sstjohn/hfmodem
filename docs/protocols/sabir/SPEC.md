@@ -104,12 +104,12 @@ the preamble requires a wider filter than the 24-carrier allocation alone.
 The centered placement adds a half-bin frequency translation; the receiver
 removes that known translation before FFT processing.
 
-The pilot lattice trades payload cells against time and frequency sampling of
-the channel. Standard even-carrier tracks repeat every 80 ms and the interleaved
+The pilot lattice trades payload cells against time and frequency sampling of the
+channel. Standard even-carrier tracks repeat every 80 ms and the interleaved
 tracks are 93.75 Hz apart. The sparse lattice doubles that time interval; it
-assumes slower channel variation. These intervals describe sampling geometry,
-not guaranteed channel limits. Pilot amplitude equals constellation RMS;
-constant pilots simplify channel estimation but contribute to crest factor.
+assumes slower channel variation. These intervals describe sampling geometry.
+Pilot amplitude equals constellation RMS; constant pilots simplify channel
+estimation but contribute to crest factor.
 
 The code rates use separate QC-LDPC matrices because retransmission uses Chase
 combining, not incremental parity. Quasi-cyclic structure permits shift/XOR
@@ -474,7 +474,7 @@ length is ever inferred from undecoded audio.
 | 5 | DISC | 10 | CAPS |
 
 Type 11 is DATAGRAM (§8), connectionless and 22 bytes. Type 48 is the presence
-beacon. Other unassigned types are ignored; the block-type registry is §6.1. Types 0x00 and
+beacon, and type 49 the channel probe ([SOUNDING.md](SOUNDING.md)). Other unassigned types are ignored; the block-type registry is §6.1. Types 0x00 and
 0xFF are invalid on receive, as is any session block whose byte 1 is not wire version 3 or
 whose 64-bit session identifier is zero. The reference logs a CRC-clean CONNECT or CONNECT_ACK
 of another wire version instead of answering it, so the mismatch has a name on the listening
@@ -1125,9 +1125,8 @@ fragment count to 65535, pending objects to 32, and retention to 600 seconds; it
 charges per-fragment metadata against that budget and evicts the oldest
 incomplete object when it must. Completion deduplication is bounded and expires.
 Applications may set smaller limits. Conflicting metadata, or a duplicate
-fragment with different contents, cannot contribute to a completion. An 8 MiB
-format limit is not a claim that any profile can broadcast an object that large
-inside the retention window.
+fragment with different contents, cannot contribute to a completion. The format
+limit is 8 MiB; the retention window can be shorter than such a broadcast.
 
 Service 0 is opaque application bytes; service 1 is the propagation record
 below. Every other value is an application service with an opaque payload: no
@@ -1154,9 +1153,9 @@ for it in airtime.
 
 ## 9. Station profile settings
 
-Local settings determine advertised bandwidth, identification cadence and
-compression policy. The reference ARQ defaults to a 2750 Hz profile class and
-an identification interval of 540 seconds. A configured width below 1500 Hz
+Local settings determine advertised bandwidth and compression policy.
+The reference ARQ defaults to a 2750 Hz profile class. It carries the station
+call in DISC and DISC_ACK and sends no timed ID. A configured width below 1500 Hz
 excludes the wider DATA profiles; narrow DATA profiles must be explicitly
 advertised. Configuration is subject to the operator's applicable
 operating rules.

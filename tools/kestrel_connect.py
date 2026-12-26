@@ -9,9 +9,7 @@ half-duplex audio transport keyed on the PTT line. Run it at the rig once the
 antenna is tuned; it reports whether the gateway answered and where it stalled.
 
 Every attempt records what it heard, to a timestamped WAV under ``logs/onair``
-(``--record`` elsewhere, ``--no-record`` not at all). An attempt nobody recorded
-cannot be diagnosed afterwards, and every advance this receive chain has made came
-out of a recording.
+(``--record`` elsewhere, ``--no-record`` not at all).
 
     # against a real gateway on the rig:
     python3 tools/kestrel_connect.py --gateway W9XYZ --mycall MYCALL \
@@ -47,7 +45,8 @@ from vara_monitor import (GATEWAY_LIST, SEG_FRAME, Segmenter, Session, classify,
 from rig_client import (CAT_UNKEY_CONFIRMED_STATUSES, CAT_UNKEY_UNCONFIRMED,
                         Rig, _install_unkey_handlers)
 
-from hfmodem.core import audio_io, band, config, cwid, identification, levels, rates
+from hfmodem.core import (audio_copy, audio_io, band, config, console, cwid, goodbye, identification, keying,
+                          levels, rates)
 from hfmodem.core.audio import (WARM_S, drop_output, hold_output, host_api_name, play_drained,
                                 timestamp_limitation, warm_output)
 from hfmodem.core.busy import (DEAF_DBFS, MUTE_DROP_DB, POUNCE_WINDOW_S, level_range,
@@ -56,7 +55,7 @@ from hfmodem.core.busy import is_busy as _is_busy
 from hfmodem.core.occupied import FILTER_HZ, clipped, occupied_hz
 from hfmodem.core.ptt import PttError, arming_refusal
 from hfmodem.core.rig import RigError
-from hfmodem.core.rigs import RIGS, mode_passband, resolve_rig
+from hfmodem.core.rigs import mode_passband, resolve_rig
 from hfmodem.kestrel import banks
 from hfmodem.kestrel.host import table_bank
 from hfmodem.kestrel.host.busy_gate import BandGate
@@ -74,7 +73,8 @@ from hfmodem.kestrel.vara.vara_arq import (
 )
 from hfmodem.kestrel.vara import vara_frames as VF
 from hfmodem.kestrel.vara import vara_mfsk as MK
-from hfmodem.winlink import CLIENT_SID, progress_to_stdout
+from hfmodem.winlink import CLIENT_SID, MAIL_LIMIT_S, MailLimit, MailMeter, progress_to_stdout
+from hfmodem.winlink.limit import HELP as MAIL_LIMIT_HELP, seconds as mail_seconds
 
 _ROOT = Path(__file__).resolve().parents[1]
 FS = 48000
@@ -445,7 +445,7 @@ class _PlaybackWatch:
         return (f'{phase} ({operation}) stalled for {elapsed:.2f} s; '
                 f'capture pump delivered {share:.0%} of real time during that phase; '
                 + (f'native capture advanced {native:.0%}; ' if native is not None else '') +
-                f'{queued} output samples submitted (not measured device delivery)')
+                f'{queued} output samples submitted')
 
 
 def _bounded(budget_s: float, *calls, cancelled=None, delivered=None, playback=None) -> None:
@@ -850,10 +850,34 @@ class Recorder:
             self.path = self.session.directory / self.rx.row['source']
         self._enqueue_lock = threading.Lock()
         self._closed = False
+        self._held = deque()
+        self._holes = deque()
+        self._shift = self._written_shift = self._end = 0
 
     def positions(self):
         from hfmodem.core.recording import lane_positions
-        return lane_positions(self.session)
+        if not self._end:
+            return lane_positions(self.session)
+        return lane_positions(self.session, {self.rx.clock: self.position,
+                                             self.tx.clock: self.tx.position})
+
+    def write_alsa(self, frame, n0, source_start, timing, detector, step):
+        """Hold only recording, so an eventual gap precedes its original PCM."""
+        if step:
+            self._holes.append((detector.at, step))
+            self._shift += step
+        self._end = source_start + len(frame)
+        self._held.append((n0, source_start - self._shift, frame, timing))
+        # Bound catch-up on the receive path to one extra block per callback.
+        self._release(detector.first_pending, 2)
+
+    def _release(self, limit, count):
+        while self._held and count and (limit is None or self._held[0][0] < limit):
+            at, first, frame, timing = self._held.popleft()
+            while self._holes and self._holes[0][0] <= at:
+                self._written_shift += self._holes.popleft()[1]
+            self.write(frame, first + self._written_shift, timing=timing)
+            count -= 1
 
     def write(self, frame, first_sample=None, *, times=None, overflow=False, captured_at=None, missing=0, timing=None):
         """A callback block carries `captured_at`; its `times` is None where stamps carry no converter time."""
@@ -871,7 +895,7 @@ class Recorder:
 
     @property
     def position(self):
-        return self.rx.position
+        return max(self._end, self.rx.position)
 
     def after_pending(self, action):
         from concurrent.futures import Future
@@ -894,6 +918,7 @@ class Recorder:
             if self._closed:
                 return
             self._closed = True
+        self._release(None, len(self._held))
         self.boundaries.close_owner(self.positions(), 'VARA owner closed')
         try:
             self.session.close()
@@ -1055,6 +1080,7 @@ class AudioVaraIO(_MailSeam, VaraIO):
         self._tx_key_confirmed = False
         self._tx_key_sample = None
         self._cat_completed = []
+        self.key_attempted = False         # asked the rig to transmit, whatever came of it
         self.bursts_sent = 0               # played under a key-up the rig confirmed
         self.burst_level: tuple[float, float] | None = None   # (sounding RMS, peak drive)
         self._trace_timing_enabled = trace_timing
@@ -1106,7 +1132,9 @@ class AudioVaraIO(_MailSeam, VaraIO):
         self._stream, self._native = audio_io.open_stream(
             sd, self._io, self._fallback_rx, duplex=False,
             device=rx_device, channels=1, samplerate=FS, dtype="float32")
-        self.timestamp_limitation = timestamp_limitation(host_api_name(self._stream))
+        host_api = host_api_name(self._stream)
+        self.timestamp_limitation = timestamp_limitation(host_api)
+        self._alsa = host_api == 'ALSA'
         self._stamps = not self.timestamp_limitation
         # The recording's own timebase, taken where the recording is written:
         # PortAudio can lose 293 ms of an arm with `input_overflow` false on
@@ -1209,20 +1237,28 @@ class AudioVaraIO(_MailSeam, VaraIO):
             self.xruns += 1
         self._ring_lost += missing
         ahead = t.inputBufferAdcTime - (n0 + self._ring_lost) / FS
-        step = rates.lost_step(ahead, self._ahead, frames, FS)
+        clock = self._capture_clock
+        if self._alsa:
+            if clock.alsa_loss is None:
+                clock.alsa_loss = rates.AlsaLoss(frames, FS)
+            step = clock.alsa_loss.update(ahead, self._ahead, n0, frames, status.input_overflow)
+        else:
+            step = rates.lost_step(ahead, self._ahead, frames, FS)
         if self.timestamp_limitation:
             self.estimated_lost += step
         else:
             self.lost += step
         self.lost += missing
         self._ahead = ahead
-        clock = self._capture_clock
         if clock.origin is None:
             clock.position = max(clock.position, n0)
         source_before = clock.position
-        clock.push_adc(indata[:, 0], t if self._stamps else None,
-                       overflow=overflow,
-                       captured_at=self._paced[0], missing=missing)
+        if self._alsa:
+            clock.push_adc(indata[:, 0], t, measured=True,
+                           captured_at=self._paced[0], missing=missing + step)
+        else:
+            clock.push_adc(indata[:, 0], t if self._stamps else None,
+                           overflow=overflow, captured_at=self._paced[0], missing=missing)
         source_start = clock.position - frames
         gap = source_start - source_before
         self._capture_source_end = clock.position
@@ -1230,7 +1266,10 @@ class AudioVaraIO(_MailSeam, VaraIO):
             self._fit.append((t.inputBufferAdcTime, n0))
         if frame is not None:
             if self.rec is not None:
-                self.rec.write(frame, source_start, timing=clock.timing())
+                if self._alsa:
+                    self.rec.write_alsa(frame, n0, source_start, clock.timing(), clock.alsa_loss, step)
+                else:
+                    self.rec.write(frame, source_start, timing=clock.timing())
             with self._lock:
                 stale = tuned != self.tune_epoch
                 if stale:
@@ -1260,7 +1299,11 @@ class AudioVaraIO(_MailSeam, VaraIO):
                         self._heard_shift.gap(0)
                     return
                 if gap or overflow:
-                    self._capture_gaps.append((n0, source_start))
+                    if self._alsa and step and not missing:
+                        at = clock.alsa_loss.at
+                        self._capture_gaps.append((at, source_start - (n0 - at)))
+                    else:
+                        self._capture_gaps.append((n0, source_start))
                 self._buf.append(frame)
 
     def clock_report(self) -> str:
@@ -1603,6 +1646,7 @@ class AudioVaraIO(_MailSeam, VaraIO):
         if self._trace_timing_enabled and on:
             self._timing_key_seq += 1
         if on:
+            self.key_attempted = True
             self._tx_key_confirmed = False
             self._cat_completed = []
             self._tx_key_sample = None
@@ -1918,12 +1962,12 @@ class AudioVaraIO(_MailSeam, VaraIO):
         back = np.flatnonzero(np.convolve(live, np.ones(run, int), "valid") == run)
         if len(back) and not back[0]:
             print("  post-TX level check: no below-threshold interval detected "
-                  "at the start; this is not a detected peer reply", flush=True)
+                  "at the start", flush=True)
             return
         if not len(back):
             print(f"  post-TX level check: no sustained threshold crossing within "
                   f"{n * f / FS:.2f} s (the cursor stands at "
-                  f"+{self._gap_lead / FS:.2f}); this does not classify a peer reply",
+                  f"+{self._gap_lead / FS:.2f})",
                   flush=True)
             return
         else:
@@ -1936,7 +1980,7 @@ class AudioVaraIO(_MailSeam, VaraIO):
         print(f"  post-TX level threshold from +{blind:.2f} s after our last transmitted sample "
               f"(the cursor stands at +{self._gap_lead / FS:.2f}); reference reply "
               f"timing +{PEER_ANSWERS_FROM_S:.2f} s, observation window "
-              f"{GAP_WINDOW / FS:.1f} s — this is not a detected peer reply", flush=True)
+              f"{GAP_WINDOW / FS:.1f} s", flush=True)
 
     def pending(self) -> None:
         print("  (responder PENDING)")
@@ -1947,6 +1991,10 @@ class AudioVaraIO(_MailSeam, VaraIO):
             self._diagnostic('link_recovery', state=state, text=text)
         if msg.startswith('rx '):
             self._diagnostic('rx_protocol', text=msg[3:])
+        elif msg.startswith('turn granted '):
+            self._diagnostic('rx_protocol', text=msg)
+        elif (self._tx_metadata or {}).get('packet_kind') == 'session-control':
+            self._diagnostic('tx_protocol', text=msg)
         # The traffic classifier labels every burst; a bracket the handshake could
         # not read is not a finding on a live band. The second clause here used to
         # name the disconnect-request specifically, because a 17-symbol noise
@@ -1982,7 +2030,7 @@ class AudioVaraIO(_MailSeam, VaraIO):
                                           FS, occupied_hz("vara", bw))
         return busy, margin
 
-    def rx_level_range(self, secs: float) -> tuple[float, float]:
+    def rx_level_range(self, secs: float) -> tuple[float, float, float]:
         """`core.busy.level_range` over the last ``secs`` of RX audio.
 
         Both ends matter, which is why the measurement is shared: a floor across
@@ -2085,6 +2133,11 @@ class AudioVaraIO(_MailSeam, VaraIO):
                 starts.append(self.burst_start)
             report('segmented', min(starts) - RECEIVE_BACKWARD_REACH)
 
+    @property
+    def behind_s(self):
+        """How much captured audio the modem has yet to read."""
+        return 0. if self._rx_end is None else max(0, self._capture_source_end - self._rx_end) / FS
+
     def next_rx_burst(self, timeout: float, hs=None):
         """Wait for the responder's next keyed burst after the last TX, or None.
 
@@ -2165,7 +2218,7 @@ class AudioVaraIO(_MailSeam, VaraIO):
                 def activity(block):
                     self._band.push(block)
                     if hs is not None:
-                        hs.io.channel_activity(self.channel_active(hs.bw))
+                        hs.io.channel_activity(self.channel_active(getattr(hs.io, 'busy_width', hs.bw)))
                 bursts = self._ui_channel.push(fresh, sink=self.cq_sink,
                     ui=True, activity=activity)
                 anchor = getattr(self._seg, 'capture_start', 0)
@@ -2208,6 +2261,7 @@ class _DryIO(_MailSeam, VaraIO):
 
     def __init__(self):
         self.connected_info = None
+        self.key_attempted = False
         self.bursts_sent = 0
         self.burst_level = None
 
@@ -2226,8 +2280,8 @@ class _DryIO(_MailSeam, VaraIO):
     def channel_busy(self, secs: float, bw: str = "") -> tuple[bool, float]:
         return False, -99.0
 
-    def rx_level_range(self, secs: float) -> tuple[float, float]:
-        return -30.0, -40.0             # alive, and not being keyed over
+    def rx_level_range(self, secs: float) -> tuple[float, float, float]:
+        return -30.0, -40.0, -35.0             # alive, and not being keyed over
 
     def next_rx_burst(self, timeout: float, hs=None):
         time.sleep(min(timeout, 0.05))
@@ -2241,6 +2295,15 @@ class _DryIO(_MailSeam, VaraIO):
 KA_DEFER_MAX_S = SEG_MAX_S
 
 
+#: What a VARA close needs once the exchange has stopped: the burst, and the wait for a clear channel.
+CLOSE_S = 6.
+
+
+def _leaving(io):
+    """Whether the operator has asked to leave this call."""
+    return getattr(io, "leaving", goodbye.STAY)
+
+
 def _hear(hs, io, burst):
     start = getattr(io, 'burst_start', None)
     if start is None:
@@ -2251,7 +2314,11 @@ def _hear(hs, io, burst):
 
 def mail_session(hs: VaraStationHandshake, io, client, timeout: float,
                  keepalive_s: float = 10.0) -> bool:
-    """Pump the held link until the B2F exchange closes or the clock runs out.
+    """Pump the held link until the B2F exchange closes or the peer falls silent.
+
+    ``timeout`` counts from the last frame heard from the peer, a query's answer
+    or a NAK included  [winlink.limit]. What the call was doing when it ends
+    there is printed here.
 
     The gateway speaks first — its SID greeting arrives as an ordinary DATA
     over, is delivered through the mail seam, and everything the session
@@ -2276,7 +2343,10 @@ def mail_session(hs: VaraStationHandshake, io, client, timeout: float,
     channel is keyed waits for it, up to ``KA_DEFER_MAX_S``, and the deadline it
     waited past is not moved by the waiting.
     """
-    deadline = time.time() + timeout
+    ledger = getattr(hs, "payload_ledger", None)
+    limit = MailLimit(MailMeter(client, lambda: getattr(ledger, "confirmed", 0)), timeout,
+                      heard=lambda: getattr(hs, "peer_heard_at", 0.),
+                      clock=lambda: time.time())
     watch = getattr(io, "progress", NO_PROGRESS)
     seen, next_ka = (hs.progress, hs.idle_keyed), time.time() + keepalive_s
     query_due_in = getattr(hs, "intermediate_query_due_in", lambda: None)
@@ -2285,10 +2355,21 @@ def mail_session(hs: VaraStationHandshake, io, client, timeout: float,
     request_due_in = getattr(hs, "final_request_due_in", lambda: None)
     service_request = getattr(hs, "service_final_request", lambda: False)
 
+    leaving, left = _leaving(io), False
+
     def unfinished():
         return not client.done or getattr(hs, "data_pending", False)
 
-    while time.time() < deadline:
+    while (remaining := limit.left()) > 0:
+        if leaving.requested and unfinished():
+            if not left:
+                left = True
+                print("  mail: operator QRT — closing the link", flush=True)
+                client.leave()
+                hs.send_no_more()
+            # Behind the answer to our last over, and not across one of the gateway's.
+            if leaving.overdue or not (io.receiving or hs.data_pending):
+                return False
         if getattr(getattr(client, "session", None), "failure", ""):
             return False
         # An answered FQ closes the link on its own.
@@ -2299,9 +2380,13 @@ def mail_session(hs: VaraStationHandshake, io, client, timeout: float,
             # The link layer has given the session up — overs that would not
             # decode, to their budget  [vara_arq._undecoded_over].
             # Without a link this loop keys nothing, so staying in it spends the
-            # rest of the mail timeout in silence and reports "out of time".
+            # rest of the mail limit in silence and reports a stall.
             print("  mail abandoned — the link layer closed the session",
                   flush=True)
+            if getattr(client, "session", None) is not None:
+                why = getattr(hs, "ended_because", "")
+                print(limit.report(f"this station closed the link to {limit.peer}: {why}" if why
+                                   else f"{limit.peer} closed the link"), flush=True)
             return False
         if io.rig is not None and io.rig.retired:
             print("  mail abandoned — the transmitter has been taken down",
@@ -2316,7 +2401,7 @@ def mail_session(hs: VaraStationHandshake, io, client, timeout: float,
         # A solicited intermediate answer and an unacknowledged over each have
         # their own measured deadline; neither may wait for the ordinary
         # ten-second keepalive cadence, nor be quantised by a one-second poll.
-        poll_s = min(1.0, deadline - time.time(), next_ka - time.time())
+        poll_s = min(1.0, remaining, next_ka - time.time())
         for delay in (query_due_in(), retry_due_in(), poll_due_in()):
             if delay is not None:
                 poll_s = min(poll_s, delay)
@@ -2363,11 +2448,16 @@ def mail_session(hs: VaraStationHandshake, io, client, timeout: float,
                 io.receiving and time.time() < next_ka + KA_DEFER_MAX_S):
             hs.idle_keepalive()
             seen, next_ka = (hs.progress, hs.idle_keyed), time.time() + keepalive_s
-    return (hs.state is VaraState.CONNECTED and not unfinished()
-            and not getattr(getattr(client, "session", None), "failure", ""))
+    if (hs.state is VaraState.CONNECTED and not unfinished()
+            and not getattr(getattr(client, "session", None), "failure", "")):
+        return True
+    if hs.state is VaraState.CONNECTED and getattr(client, "session", None) is not None:
+        if not client.session.failure:
+            print(limit.report(), flush=True)
+    return False
 
 
-def attach_mail(args, hs: VaraStationHandshake, io):
+def attach_mail(args, hs: VaraStationHandshake, io, *, identity=None):
     """Build the mail client on the transport, or (None, None) without flags.
 
     The two wires this makes — payload deliveries routed to the client through
@@ -2378,7 +2468,7 @@ def attach_mail(args, hs: VaraStationHandshake, io):
     if not (args.mail_send or args.mail_fetch):
         return None, None
     from hfmodem.winlink.receive import session_options
-    from hfmodem.winlink import B2FSession, MailClient, load_outbound
+    from hfmodem.winlink import B2FSession, MailClient, MailScreen, load_outbound
     outbox = [load_outbound(p, args.mycall, to=args.mail_to,
                             subject=args.mail_subject)
               for p in (args.mail_send or [])]
@@ -2387,8 +2477,15 @@ def attach_mail(args, hs: VaraStationHandshake, io):
                          grid=config.grid(), comment=False,
                          client_sid=config.client_sid(args.mail_sid),
                          **session_options(args))
-    mail = MailClient(session, hs.send, hs.clean_tx_buffer)
+    station = config.mail_station()
+    if station.id_in_mail:
+        identity = identity or identification.resolve(args.mycall, getattr(args, "idcall", None))
+        session.identify_on_turns(identity.cw_call, interval=station.id_interval_s, clock=time.monotonic,
+                                  confirmed=lambda: hs.payload_ledger.confirmed)
+    mail = MailClient(session, hs.send, hs.clean_tx_buffer, hs.withdraw_tx_buffer,
+                      reminder_s=config.mail_reminder_s(station))
     io.client = mail
+    MailScreen(mail, lambda: hs.payload_ledger.confirmed, lambda: hs.keyed_bytes).start()
     print(f"mail: announcing as {session.sid}", flush=True)
     return mail, session
 
@@ -2446,6 +2543,8 @@ def wait_clear_channel(io, bw: str, listen_first: float, force: bool,
           f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} "
           f"(window {seconds:g}s, wait budget {budget:g}s)", flush=True)
     while True:
+        if _leaving(io).requested:
+            return False
         # Do not accept a shortened window just because the budget is ending.
         if budget and time.monotonic() - started + seconds > budget:
             print(f"  no clear channel after {time.monotonic() - started:.3f}s "
@@ -2455,7 +2554,10 @@ def wait_clear_channel(io, bw: str, listen_first: float, force: bool,
         busy, margin = io.channel_busy(seconds, bw)
         fault = receiver_fault(*io.rx_level_range(seconds),
                                seconds=seconds, device=io.rx_device)
-        if fault is not None:
+        if fault is not None and force and fault.kind == "intermittent":
+            print("  !! the receive level fell to the codec floor while listening: something else "
+                  "may be keying this rig. --force: calling anyway", flush=True)
+        elif fault is not None:
             print(f"  {fault.reason}", flush=True)
             return False
         clear = 0 if busy else clear + 1
@@ -2469,6 +2571,8 @@ def wait_clear_channel(io, bw: str, listen_first: float, force: bool,
         if budget and time.monotonic() - started > budget:
             print(f"  occupancy wait exceeded its {budget:g}s budget", flush=True)
             raise ChannelWaitExpired
+        if _leaving(io).requested:
+            return False
         if force or (not busy and (not budget or clear >= 3)):
             if busy:
                 print("  --force: calling anyway over an occupant", flush=True)
@@ -2524,6 +2628,7 @@ def connect(gateway: str, mycall: str, bw: str, io: AudioVaraIO,
     session = Session()
     if not wait_clear_channel(io, bw, listen_first, force, pounce_wait):
         return False
+    _leaving(io).begin()
     print(f"originating: {mycall} -> {gateway} (BW{bw}) — up to {max_cr} requests "
           f"of {CR_BURST_S:.2f} s, {cr_interval:.1f} s apart", flush=True)
     cr_count = 1 if hs.originate(gateway) else 0         # CR #1, if it went out
@@ -2532,8 +2637,19 @@ def connect(gateway: str, mycall: str, bw: str, io: AudioVaraIO,
     ls_count, next_ls = 0, 0.0
     t0 = time.time()
     deadline = t0 + timeout
+    step = hs.step
+    leaving = _leaving(io)
     while hs.state != VaraState.CONNECTED and time.time() < deadline:
+        # Past the link-setup the gateway may hold a link, which is closed like any other.
+        if leaving.requested and (leaving.overdue or hs.step != _I_LINKSETUP_SENT):
+            break
         watch.link(hs)
+        # A peer that has just answered a request gets the whole time again; the
+        # budgets of requests, setups and restarts still end the attempt.
+        if hs.step != step:
+            if hs.step == _I_LINKSETUP_SENT:
+                deadline = time.time() + timeout
+            step = hs.step
         if io.rig is not None and io.rig.retired:
             print("  attempt abandoned — the transmitter has been taken down",
                   flush=True)
@@ -2579,7 +2695,7 @@ def connect(gateway: str, mycall: str, bw: str, io: AudioVaraIO,
         # cadence inside a 65 s attempt. The clock is the deferred transmission's
         # own due time, so waiting for the channel does not move it.
         due = next_cr if hs.step == _I_CR_SENT else next_ls
-        if (burst is not None or io.receiving) and (
+        if (burst is not None or io.receiving or hs.answer_arriving) and (
                 not due or time.time() < due + KA_DEFER_MAX_S):
             continue
         # no connect-response yet -> resend the CR on cadence
@@ -2620,12 +2736,29 @@ def connect(gateway: str, mycall: str, bw: str, io: AudioVaraIO,
     return hs.state == VaraState.CONNECTED
 
 
+def wait_for_peer_id(io, cancelled=None):
+    """Keep the receive gate moving until the closer's Morse has finished."""
+    until = time.monotonic() + identification.IDENT_WAIT_S
+    finish = None
+    while (now := time.monotonic()) < until:
+        if cancelled is not None and cancelled.is_set():
+            return
+        burst = io.next_rx_burst(timeout=min(.05, until - now))
+        if burst is not None or io.receiving:
+            now = time.monotonic()
+            if finish is None:
+                finish = now + keying.MAX_KEY_S
+            until = min(finish, now + identification.ID_QUIET_S)
+
+
 def identify(io, mycall: str, bw: str, say=partial(print, flush=True), *, cancelled=None) -> bool:
-    """Our callsign in CW straight after the session, whatever the session frames
-    carried: the tail of our own transmission, so it senses no channel."""
+    """Key the closing CW after the session."""
     with cwid.confirming(mycall, say):
         if io.burst_level is None:
             raise ValueError("no completed data burst for identification level")
+        if getattr(getattr(io, 'hs', None), 'state', None) in (
+                VaraState.CONNECTING, VaraState.CONNECTED, VaraState.DISCONNECTING):
+            raise ValueError("the link has not closed")
         audio = cwid.audio(mycall.upper(), fs=FS, tone_hz=sum(occupied_hz("vara", bw)) / 2)
         drive = levels.drive_for_rms(audio, *io.burst_level)
         before = io.bursts_sent
@@ -2660,9 +2793,9 @@ def close_verdict(closed: bool, gateway: str) -> str:
     """
     if closed:
         return (f"DISCONNECTED: clean close — local session ended; close sent to "
-                f"{gateway.upper()}, peer receipt unconfirmed")
+                f"{gateway.upper()}")
     return (f"NOT DISCONNECTED: local close to {gateway.upper()} did not complete; "
-            "peer state is unknown and may persist until its inactivity timeout.")
+            "the peer may hold the link until its inactivity timeout.")
 
 
 def build_parser():
@@ -2792,9 +2925,8 @@ def build_parser():
                          f"else {CLIENT_SID}")
     ap.add_argument("--mail-out", default="logs/mail",
                     help="where received messages are written")
-    ap.add_argument("--mail-timeout", type=float, default=600.0,
-                    help="seconds for the mail exchange after the connect "
-                         "(default 600)")
+    ap.add_argument("--mail-timeout", type=mail_seconds, default=MAIL_LIMIT_S,
+                    help=MAIL_LIMIT_HELP)
     ap.add_argument("--dry-run", action="store_true",
                     help="no audio, no rig, nothing keyed: run the whole "
                          "flag-to-loop wiring radiolessly and report the stage "
@@ -2822,7 +2954,8 @@ def build_parser():
     ap.add_argument("--over-continue-after", choices=OVER_CONTINUE_ANSWERS,
                     type=_over_continue, default=None,
                     help="the same choice for every delivery after the turn "
-                         "has been ours and gone back; unset, `short`. A "
+                         "has been ours and gone back; unset, `burst` at 500 Hz "
+                         "and `short` at the wide bandwidths. A "
                          "responder re-keys 1.37-1.43 s after its unkey in "
                          "that phase, close behind the 1.366 s `generated` "
                          "frame. `short` and `burst` both end early; `short` "
@@ -2834,6 +2967,7 @@ def build_parser():
     return ap
 
 
+@console.off_thread
 def main() -> int:
     ap = build_parser()
     args = ap.parse_args()
@@ -3012,6 +3146,7 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
                   f"not answering CAT. Check the rig is on and the daemon owns "
                   f"its port; nothing keyed.")
             return PREKEY_REFUSED
+        audio_copy.dial_hz = int(dial)
         if args.arm:
             # never key a radio you cannot name — the same gate the bridge applies
             if not args.expect_model:
@@ -3022,9 +3157,10 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
             print(f"  rig identified as {model} — arming")
         if args.freq:
             want = int(args.freq * 1000)
+            radio = keying.profile(resolve_rig())
             try:
                 rig.set_freq(want)
-                rig.set_mode("PKTUSB", mode_passband(RIGS[resolve_rig()], FILTER_HZ))
+                rig.set_mode(radio["mode"], mode_passband(radio, FILTER_HZ))
                 st = rig.state()
             except (OSError, RigError) as e:
                 print(f"TUNE FAILED: {owner} went away while "
@@ -3038,8 +3174,8 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
             # a rig reporting one hertz off would refuse here and pass there.
             # Twenty hertz cannot reach another channel: they are 500 apart.
             if (abs(st["frequency_hz"] - want) > band.QSY_TOLERANCE_HZ
-                    or st["mode"] != "PKTUSB"):
-                print(f"TUNE DID NOT TAKE: asked for {want} Hz PKTUSB, rig reads "
+                    or st["mode"] != radio["mode"]):
+                print(f"TUNE DID NOT TAKE: asked for {want} Hz {radio['mode']}, rig reads "
                       f"back {st['frequency_hz']} Hz {st['mode']} — not keying a "
                       f"radio on the wrong frequency.")
                 return PREKEY_REFUSED
@@ -3047,7 +3183,8 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
                 print(f"TUNE DID NOT TAKE: {narrow} — not keying a radio that "
                       f"cuts the emission down on its way out.")
                 return PREKEY_REFUSED
-            print(f"tuned {args.freq} kHz dial, PKTUSB / {st['passband_hz']} Hz")
+            audio_copy.dial_hz = want
+            print(f"tuned {args.freq} kHz dial, {radio['mode']} / {st['passband_hz']} Hz")
         if not args.arm:
             print("  NOT ARMED — pass --arm to key the transmitter", flush=True)
     elif args.freq and not args.dry_run:
@@ -3084,9 +3221,12 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
                                   regulatory=config.regulatory())
     identified = False
     id_owed = (identity.closing_required("vara", optional=args.cwid_optional) and not args.dry_run
-               and rig is not None and args.arm)
-    with progress_to_stdout():
-        mail, session = attach_mail(args, hs, io)
+               and rig is not None and args.arm and identification.identifies(config.id_mode()))
+    reserve = goodbye.CLEANUP_S + CLOSE_S + cwid.duration(identity.cw_call)
+    with progress_to_stdout(), goodbye.flight(
+            reserve=reserve, waiting=args.pounce_wait > 0 and not args.force,
+            stuck=CAT_UNKEY_UNCONFIRMED if args.cat_ptt else goodbye.STUCK) as io.leaving:
+        mail, session = attach_mail(args, hs, io, identity=identity)
         try:
             ok = connect(args.gateway, args.mycall, args.bw, io, args.timeout,
                          calls=calls, cr_interval=args.cr_interval,
@@ -3102,28 +3242,35 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
                 # over a failed KY4RY exchange on 2026-08-14 for exactly this, and
                 # the exit code below has always known better -- it reads
                 # `session.done and not session.failure`. Say what it says.
-                if session is not None and session.failure:
+                if io.leaving.requested and not done:
+                    print("  mail: the operator closed the link before the exchange finished",
+                          flush=True)
+                elif session is not None and session.failure:
                     print(f"  mail: exchange failed -- {session.failure}", flush=True)
                 elif not done and hs.state is not VaraState.CONNECTED:
-                    # "out of time" would name the clock for a session the link layer
-                    # ended, which is the one thing here that is not the clock's doing.
                     print("  mail: the link closed before the exchange finished",
                           flush=True)
-                else:
-                    print("  mail: exchange complete" if done
-                          else "  mail: out of time", flush=True)
+                elif done:
+                    print("  mail: exchange complete", flush=True)
             closed = False
             if ok:
                 print("  closing the session (one disconnect burst)", flush=True)
                 closed = disconnect_session(hs, io)
+            if not ok:
+                # An unanswered attempt can exhaust its retries in CONNECTING.
+                io.hs = None
+                io.leaving.outcome = goodbye.NOT_LINKED
+            elif closed:
+                io.leaving.outcome = goodbye.CLOSED
             identified = True
-            if id_owed:
+            if id_owed and io.key_attempted:
+                if getattr(hs, '_closed_by_peer', False) and hs.closed_in_order:
+                    wait_for_peer_id(io)
                 identify(io, identity.cw_call, args.bw)
         except ChannelWaitExpired:
             return 3  # Same terminal wait-budget status as the shell gate.
         except AudioWedged as wedged:
-            print(f"\n{wedged}. The attempt ends here and says nothing about "
-                  f"{args.gateway.upper()} or the band.", flush=True)
+            print(f"\n{wedged}. The attempt ends here.", flush=True)
             return 1
         except ChannelBusy:
             # Refused ahead of key-down, so there is no verdict to print below: this
@@ -3154,8 +3301,8 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
                     raise unwinding
                 raise
             finally:
-                # Every flown session owes its ID, even if its first burst failed.
-                if not identified and id_owed:
+                # Every session that keyed owes its ID, even if its first burst failed.
+                if not identified and id_owed and io.key_attempted:
                     cwid.unsent(identity.cw_call, "the attempt ended before its closing ID")
     # "No response" is a claim about the gateway and the band, and an attempt that
     # lost its transmitter cannot make one. `connect` breaks out of its loop the
@@ -3167,10 +3314,10 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
     if ok:
         print(f"\nCONNECTED to {args.gateway}")
         print(close_verdict(closed, args.gateway), flush=True)
+    elif io.leaving.requested:
+        print("\nNOT connected — the operator stopped the call", flush=True)
     elif rig is not None and rig.retired:
-        print(f"\nNOT connected — the transmitter has been taken down. This attempt "
-              f"ended on its own rig and says nothing about {args.gateway.upper()} "
-              f"or the band.")
+        print("\nNOT connected — the transmitter has been taken down.")
     else:
         print("\nNOT connected (no/!=expected response)")
         if hs.answers:
@@ -3190,13 +3337,12 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
               f"{a.preamble} preamble tones exact, {a.heard} payload tones read, "
               f"and the payload matches the connect-response tone sequence for a callsign that "
               f"is not {args.gateway.upper()} and is not on the panel "
-              f"(nearest {a.best_call} at {a.best_tones}). Somebody transmitted; "
-              f"the recording is the evidence.", flush=True)
+              f"(nearest {a.best_call} at {a.best_tones}).", flush=True)
     if mail is not None:
-        from hfmodem.winlink import summarize, write_inbox
+        from hfmodem.winlink import say_written, summarize, write_inbox
+        mail.screen.finish()
         print(summarize(session), flush=True)
-        for p in write_inbox(session, args.mail_out):
-            print(f"mail: wrote {p}", flush=True)
+        say_written(write_inbox(session, args.mail_out))
         sent_all = len(session.sent_mids) == len(args.mail_send or [])
         return 0 if ok and done and not session.failure and sent_all else 1
     return 0 if ok else 1

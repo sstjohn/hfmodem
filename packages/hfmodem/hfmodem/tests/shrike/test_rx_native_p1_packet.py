@@ -23,7 +23,7 @@ def receive_build():
 BOUNDS = dict(hard=0.00046617338816714584, onset=1.1329358604950018e-05,
               prefix=1.0825562759020274e-05, floor=1.384748861266078e-06,
               eye=2.3698503306404714e-07)
-FIELDS = ('payload', 'status', 'header', 'baud', 'inverted', 'breakin', 'start')
+FIELDS = ('payload', 'status', 'header', 'baud', 'inverted', 'breakin', 'start', 'field')
 NATIVE = dict(backend=rx_native.NATIVE_P1, allow_unadmitted=True)
 
 

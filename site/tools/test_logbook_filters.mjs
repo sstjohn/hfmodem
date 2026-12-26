@@ -58,7 +58,8 @@ test('compact ledger outcomes retain established counts and receipts',()=>{
   ['3 received · link closed','↓3 closed'],
   ['link closed','closed'],
   ['1 sent · destination receipt confirmed · link dropped','↑1 receipt✓ dropped'],
-  ['VARA chat · remote text received · peer ARQ receipt','chat rx✓ arq✓'],
+  ['VARA chat · text both ways','chat text↑↓'],
+  ['VARA chat · text received · 2 messages received','chat text↓ ↓2'],
   ['unfamiliar retained fact','unfamiliar retained fact']
  ])assert.equal(compactOutcome(full),compact);
 });

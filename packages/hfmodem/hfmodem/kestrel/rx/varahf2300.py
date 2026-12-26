@@ -874,7 +874,9 @@ def decode_window(audio: np.ndarray, level: int, least: int = 0, *,
             continue
         samples = np.pad(x[max(0, at):at + span], (max(0, -at), 0))
         mag = _band_mag(samples, level, r.ncols)
-        if _guard_scores(mag, level)[0][0] < 16:
+        # A faded frame ahead still has to be reported: the one behind it must not
+        # pass for the whole burst. Elsewhere than on a frame at most 9 match.
+        if _guard_scores(mag, level)[0][0] < (10 if at < start else 16):
             continue
         frame = frame_at(mag, level)
         frame.onset = at

@@ -159,6 +159,7 @@ class CQDetector:
             kind: header for kind, header in self.bank.headers.items()
             if (bool(self.bank.cq_readings) if kind == 'cq'
                 else self.bank.covers(500, 2 if kind == 'beacon' else int(kind[-1])))}
+        self._variants = {}
         self.ui_header = ui_header
         self.ui_deadline = ui_deadline
         self.sample_rate = float(sample_rate)
@@ -361,6 +362,20 @@ class CQDetector:
             self._span_events = {i: events for i, events in self._span_events.items() if i in live_ids}
         return results
 
+    def _layouts(self, ui, center):
+        """Every header at each sign and shift, with its bins and the band they lie in."""
+        variants = [(kind, sign, shift) for kind in self._headers if ui or not kind.startswith('ui')
+                    for sign in (1, -1) for shift in SHIFTS]
+        width = max((np.ptp(self._headers[kind]) + 1 for kind, _, _ in variants), default=0)
+        bins, band = [], []
+        for kind, sign, shift in variants:
+            header = self._headers[kind]
+            # Its last tone again fills the row of a narrower band.
+            tones = np.minimum(header.min() + np.arange(width), header.max())
+            bins.append((center + sign * (header - 64) + shift) % SYMBOL)
+            band.append((center + sign * (tones - 64) + shift) % SYMBOL)
+        return variants, np.array(bins), np.array(band)
+
     def _search(self):
         at = self._scan - self._base
         frames = np.lib.stride_tricks.sliding_window_view(self._buffer[at:], SYMBOL)[::HOP]
@@ -374,21 +389,17 @@ class CQDetector:
         count = len(power) - SEARCH_HISTORY
         if count <= 0:
             return
-        center = 0 if self._iq else 64
-        variants = [(kind, sign, shift) for kind in self._headers
-                    if self._ui_enabled or not kind.startswith('ui')
-                    for sign in (1, -1) for shift in SHIFTS]
+        key = self._ui_enabled, 0 if self._iq else 64
+        if key not in self._variants:
+            self._variants[key] = self._layouts(*key)
+        variants, bins, band = self._variants[key]
         if not variants:
             return
-        scores = []
-        indices = np.arange(count)[:, None] + 4 * np.arange(32)
-        for kind, sign, shift in variants:
-            header = self._headers[kind]
-            bins = (center + sign * (header - 64) + shift) % SYMBOL
-            band = (center + sign * (np.arange(header.min(), header.max() + 1) - 64) + shift) % SYMBOL
-            peak = np.maximum(power[:, band].max(1), 1e-30)
-            scores.append((power[indices, bins] / peak[indices]).sum(1))
-        scores = np.asarray(scores)
+        peak = np.maximum(power[:, band].max(2), 1e-30)
+        scores = np.zeros((len(variants), count))
+        for symbol in range(32):
+            rows = slice(4 * symbol, 4 * symbol + count)
+            scores += (power[rows][:, bins[:, symbol]] / peak[rows]).T
         best = scores.argmax(0)
         hits = np.flatnonzero(scores[best, np.arange(count)] >= HEADER_MIN)
         for group in np.split(hits, np.flatnonzero(np.diff(hits) > 4) + 1):

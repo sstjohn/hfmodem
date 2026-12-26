@@ -219,13 +219,10 @@ def tally(campaign, keys, flown):
         if faulted := [key for key in untried if stopped[key]]:
             yield ('    rig fault    ' + ', '.join(faulted)
                    + ' -- the radio stopped answering CAT before anything was keyed, so '
-                     'the channel was never read. Neither in use nor silent.')
+                     'the channel was never read.')
     if untried and not any(attempts.values()) and not any(stopped.values()):
         yield ('  NOTHING WAS ATTEMPTED AT ALL. Every channel read busy on every '
-               'pass. Scanning finds an opening far more often than waiting on one '
-               'dial, but it cannot invent one, and a threshold that is wrong just '
-               'returns wrong answers faster. --force is the operator saying the '
-               'channel is clear.')
+               'pass. --force calls anyway.')
 
 
 def recoveries(campaign):
@@ -244,7 +241,7 @@ def recoveries(campaign):
     yield f'\n## Rig faults and mains recoveries ({len(said)})'
     yield ('The ATU hunts whenever the end-fed wire moves -- a breeze, ice -- and its RFI '
            'takes the radio\'s CAT interface down. Only mains brings it back. Nothing was '
-           'keyed at any of these; none of them is a reading of the band.')
+           'keyed at any of these.')
     for one in said:
         yield (f'  {one.get("at", "?")[:19]}Z  {one.get("peer_id", "?")}  '
                f'{one.get("centre_hz", "?")} Hz  '
@@ -294,8 +291,8 @@ def wanted(station, worked):
     keyed = sum(1 for flight in station.flown if flight.keyed)
     if station.rung == INTERRUPTED:
         said = [f'{len(station.flown)} pass(es) ended on a rig fault before anything was '
-                'keyed, so the channel was never read and nothing here is a reading of the '
-                'band -- it is worth calling again on the next pass']
+                'keyed, so the channel was never read -- it is worth calling again on the '
+                'next pass']
     elif station.rung == NEVER_KEYED:
         said = [f'{len(station.flown)} pass(es) found the channel in use and moved on, so '
                 'nothing was keyed and it had no chance to answer -- --force is the '

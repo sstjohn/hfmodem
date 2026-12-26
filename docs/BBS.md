@@ -4,36 +4,52 @@
 
 The station includes optional classic bulletin-board functionality: boards,
 messages and a few text games, reachable over the radio entrances.
-The radio entrance accepts VARA, PACTOR and ARDOP chat links.
+The radio entrance accepts callers in every connected mode: VARA, PACTOR, ARDOP,
+Mercury, Data2G, Aether HF, JS8, Robust Packet and SITOR-A.
 
 On a calling channel, type `BBS` to arrange a move before entering. A chat
 client exchanges the counted records and QSY tags. A plain modem terminal gets
 a frequency in kHz USB dial and a request to type `OK` (`YES`, `QSY` or `GO`
 also work, including in a short line). After the countdown message is delivered,
 both stations wait ten seconds, retune and keep the ARQ link. Send any text on
-the new dial to confirm arrival; the BBS menu then opens. No acceptance within
+the new dial to confirm arrival, as the invitation asks; the BBS menu then opens. No acceptance within
 60 seconds leaves both stations on the calling dial. Failed arrival returns
 our station to the calling dial and sends a plain explanation.
 
 On a clear non-calling dial selected with `/channel`, a saved channel, `--dial`
 or `/band N`, callers enter directly with `BBS`, then `PLAY zork` when that
-game is installed. Automatic answering works there on all three protocols.
+game is installed. Automatic answering works there on every protocol.
 Beacons that carry services advertise the configured BBS. The channel table
 determines whether the dial is a calling channel, regardless of the link mode.
 
-To answer every caller straight into the board, park the multimode console on a
-clear dial with `--bbs-answer`:
+To answer callers with the board, park the multimode console on a clear dial with
+`--bbs-answer`:
 
 ```sh
 hfmodem console chat --band 20 --dial 14110000 --bbs-answer
 ```
 
-VARA, PACTOR and ARDOP callers reach the same board, with its messages, games
-and players, whether they send chat-client records or type at a plain terminal.
-The menu opens once the link settles; the caller types nothing first. Typing at
-the console takes the link back for ordinary chat. `/bbs answer off` leaves
+Callers in every mode reach the same board, with its messages, games
+and players. Chat programs on VARA, PACTOR and ARDOP can also list and download the
+station's files with a checksum; see [Chat BBS files](VCHAT-BBS.md). A caller at a plain terminal gets a prompt, or simply types: the
+menu opens and the line is their first command. A chat client opens chat, and
+its user types `BBS`; `CHAT` leaves the board again. After three entries in
+a row that it does not recognise, the board says goodbye and ends the contact. The
+second is answered with a warning. A command that the board refuses does not count. To open the menu for
+everyone at once, give the board an SSID, `1 = "bbs"` under
+[`[listener.services]`](CONFIG.md). Typing at the console takes the link back
+for ordinary chat. `/bbs answer off` leaves
 entry to the caller's `BBS`, and `/bbs answer on` resumes. On a calling channel
 callers still type `BBS` and move off first.
+
+A Robust Packet caller gets the board as plain lines ending in CR, with no tags or
+control codes and pages of at most 240 bytes. `B` or `BYE` ends the contact from the
+menus and from the greeting. While they write a message or play a game, those words
+go to the message or the game.
+
+A SITOR-A caller gets lines of 69 characters, games included. Telex has no
+underscore and shows a hyphen for it, so `AREA local-news` also opens an area
+named `local_news`. Don't name two areas that differ only in that.
 
 The board can also go and find its callers. `--advertise "40 20 every 30"`, or
 `/advertise` at the console, sends the station on advertising trips from its home

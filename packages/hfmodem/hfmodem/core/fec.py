@@ -7,8 +7,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
+import os
 
 import numpy as np
+
+try:
+    from . import _dsp
+except ImportError:
+    _dsp = None
+
 
 @dataclass(frozen=True)
 class ConvCode:
@@ -93,6 +100,12 @@ def _branch_index(code: ConvCode) -> np.ndarray:
     return np.concatenate([2 * (a0_0 < 0) + (a0_1 < 0), 2 * (a1_0 < 0) + (a1_1 < 0)])
 
 
+@lru_cache(maxsize=None)
+def _branch_pairs(code: ConvCode) -> np.ndarray:
+    """`_branch_index` as the native decoder reads it: one row a predecessor."""
+    return np.ascontiguousarray(_branch_index(code).reshape(-1, 2), dtype=np.uint8)
+
+
 _SIGN0 = np.array([1.0, 1.0, -1.0, -1.0])
 _SIGN1 = np.array([1.0, -1.0, 1.0, -1.0])
 
@@ -116,6 +129,12 @@ def viterbi_decode(soft: np.ndarray, code: ConvCode, terminated: bool = True,
     if soft.size % 2:
         raise ValueError("expected an even number of coded soft values")
     n_steps = soft.size // 2
+    bounded = np.abs(soft).sum() < 1e300
+    if (bounded and 3 <= K <= 9 and hasattr(_dsp, 'viterbi')
+            and os.environ.get('HFMODEM_NATIVE') != '0'):
+        bits = np.empty(n_steps, np.uint8)
+        _dsp.viterbi(np.ascontiguousarray(soft.reshape(-1)), _branch_pairs(code), pinned, bits)
+        return bits[:n_steps - (K - 1)] if terminated else bits
 
     # Every branch metric is one of four signed sums per step, formed exactly as
     # amplitude * r0 + amplitude * r1, then laid out as cand[t, p, j, b]: the
@@ -134,7 +153,7 @@ def viterbi_decode(soft: np.ndarray, code: ConvCode, terminated: bool = True,
     # While every metric stays finite, the larger candidate is the one
     # `cand1 > cand0` picks, up to the sign of a zero, which no later sum or
     # comparison can see. NaN or overflow needs the comparison itself.
-    select = np.maximum if np.abs(soft).sum() < 1e300 else _select_unless_greater
+    select = np.maximum if bounded else _select_unless_greater
     by_pred, by_state = metric.reshape(2, half, 1), metric.reshape(half, 2)
     for c, c0, c1 in zip(cand, cand[:, 0], cand[:, 1]):
         np.add(by_pred, c, out=c)

@@ -164,9 +164,9 @@ def _open(path, role):
     return open_handle(path, access, share, disposition)
 
 
-def open_handle(path, access, share, disposition=OPEN_EXISTING):
+def open_handle(path, access, share, disposition=OPEN_EXISTING, *, flags=0):
     h = _api().CreateFileW(os.fspath(path), access, share, None, disposition,
-                           0x80 | 0x00200000, None)
+                           0x80 | 0x00200000 | flags, None)
     if h == INVALID_HANDLE_VALUE:
         raise C.WinError(C.get_last_error())
     return h

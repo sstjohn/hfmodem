@@ -44,6 +44,7 @@ from enum import Enum
 from typing import Protocol
 
 from .. import crc
+from ..burst import cipher as CIPHER
 from ..frame import callsign
 from ..frame import frame as F
 from ..host import protocol as P
@@ -67,6 +68,7 @@ class Observer(Protocol):
     def pending(self, cancel: bool = False) -> None: ...
     def target(self, call: str) -> None: ...
     def status(self, text: str) -> None: ...
+    def rejected(self, remote: str, busy: bool) -> None: ...
 
 
 # -- frame-type lookups from the catalog -------------------------------------
@@ -78,11 +80,15 @@ def _type_of(name: str) -> int:
     raise KeyError(name)
 
 
+#: Bytes the host may leave queued.
+HOST_BUFFER_LIMIT = 65536
+
 BREAK = _type_of("BREAK")
 IDLE = _type_of("IDLE")
 DISC = _type_of("DISC")
 END = _type_of("END")
 CONREJ_BW = _type_of("ConRejBW")
+CONREJ_BUSY = _type_of("ConRejBusy")
 
 _CONREQ_MAX = {200: "ConReq200M", 500: "ConReq500M", 1000: "ConReq1000M", 2000: "ConReq2000M"}
 _CONREQ_FORCED = {200: "ConReq200F", 500: "ConReq500F", 1000: "ConReq1000F", 2000: "ConReq2000F"}
@@ -326,6 +332,7 @@ class _Sub(Enum):
     IRS_DATA = 5       # callee receiving data
     IRS_FROM_ISS = 6   # new IRS after a role swap, first data completes it
     BURST_CALL = 7
+    CALL_HELD = 8      # caller whose payload cipher has yet to say whether to call
 
 
 #: The handshake legs of `_state == ISS`/`IRS` that precede a peer's ConAck or
@@ -334,7 +341,8 @@ class _Sub(Enum):
 #: WITH` fire only on the transition out of these subs (`_rx_iss`/`_rx_irs`).
 #: `connected` must read False through them, or a caller that never hears a ConAck
 #: reports itself linked from the moment it keys its first ConReq.
-_PRECONNECT_SUBS = (_Sub.ISS_CONREQ, _Sub.ISS_CONACK, _Sub.IRS_CONACK, _Sub.BURST_CALL)
+_PRECONNECT_SUBS = (_Sub.ISS_CONREQ, _Sub.ISS_CONACK, _Sub.IRS_CONACK, _Sub.BURST_CALL,
+                    _Sub.CALL_HELD)
 
 
 class ArqSession:
@@ -348,7 +356,16 @@ class ArqSession:
                  listen: bool = False,
                  identify: Callable[[str], None] | None = None) -> None:
         self.burst = None
+        self._try_burst_more = False
+        self._burst_only = False
         self.burst_wide = False
+        self.answer_cipher_modes = "none"
+        self.regulatory = ""
+        self.cipher: CIPHER.LinkCipher | None = None
+        #: What was last discarded unsent, for the host's RESTOREBUFFER.
+        self.purged = b""
+        self._held_call: Callable[[], None] | None = None
+        self._clear_told = self._data_held = False
         self.mycall = mycall
         self.myaux: tuple[str, ...] = ()
         self._tx = transport
@@ -356,11 +373,15 @@ class ArqSession:
         # The production modem supplies the IDFrame/CW producer. Frame-only
         # consumers can omit it without adding DSP to this state machine.
         self._identify = identify
+        #: Told of each IDLE read from the peer: it holds the turn with nothing to send.
+        self.peer_idle = lambda: None
         self.bandwidth = bandwidth           # ARQBW ceiling or required width
         self.bandwidth_forced = bandwidth_forced
         self._timeout_s = timeout_s
         self.listen = listen
+        self.accept_caller = lambda caller, target: True
         self.autobreak = True
+        self.fsk_only = False
 
         self._state = P.ArdopState.DISC
         self._sub = _Sub.NONE
@@ -373,14 +394,17 @@ class ArqSession:
         # outbound / stop-and-wait bookkeeping (ISS side)
         self._outbound = bytearray()
         self.accepted_total = self.confirmed_total = self.discarded_total = 0
+        self.heard = 0          # frames of this session from the peer, whatever they said
         self.broadcast_total = 0
         self.last_unconfirmed = b""
         self.retired = deque(maxlen=16)
         self._retired_totals = (0, 0, 0)
         self._tearing_down = False
         self._ending_contact = False
+        self.close_acknowledged = False
         self._close_requested = False
-        self.host_buffer_limit = 65536
+        self._disconnect_due = None
+        self.host_buffer_limit = HOST_BUFFER_LIMIT
         self._tx_even = True                 # next new data frame's even/odd parity
         self._last_data_type = -1            # data frame currently outstanding
         self._in_process = 0                 # bytes of _outbound in that frame
@@ -406,7 +430,6 @@ class ArqSession:
         self._stint_delivered = False        # ...and whether one reached the application
         self._last_acked_type = -1           # last data frame we ACKed
         self._break_requested = False       # host request awaiting an ISS response slot
-        self._break_on_idle = False         # modem's ID turn: taken only on the peer's IDLE
         self._heard_once = -1                # bare control awaiting its corroborating repeat
         # Decode quality of the last frame that had a body to grade — the reference's
         # `intLastRcvdFrameQuality`. Bare control frames carry no body, so the previous
@@ -443,7 +466,8 @@ class ArqSession:
 
     @property
     def connected(self) -> bool:
-        return self._state in P.CONNECTED_STATES and self._sub not in _PRECONNECT_SUBS
+        return (not self._ending_contact and self._state in P.CONNECTED_STATES
+                and self._sub not in _PRECONNECT_SUBS)
 
     @property
     def expected_session(self) -> int | None:
@@ -479,6 +503,8 @@ class ArqSession:
 
     def _set_state(self, state: str) -> None:
         if state != self._state:
+            if self._state == P.ArdopState.DISC:
+                self.close_acknowledged = False
             self._state = state
             if state in (P.ArdopState.IRS, P.ArdopState.DISC):
                 self._rx_epoch += 1
@@ -486,10 +512,16 @@ class ArqSession:
 
     # -- host verbs --------------------------------------------------------
 
-    def connect(self, target: str, repeats: int = 10) -> None:
+    def connect(self, target: str, repeats: int = 10, *, burst_only: bool = False,
+                 try_burst_more: bool = False) -> None:
         """Become the caller: fire the first ConReq and await ConAck."""
         if self._state != P.ArdopState.DISC:
             raise ValueError('contact already active')
+        self._placing(_canon_call(target), lambda: self._connect(target, repeats, burst_only, try_burst_more))
+
+    def _connect(self, target: str, repeats: int, burst_only: bool, try_burst_more: bool) -> None:
+        self._try_burst_more = try_burst_more
+        self._burst_only = burst_only
         self._remote = _canon_call(target)
         self._session = crc.session_id(_canon_call(self.mycall), self._remote)
         self._session_bw = self.bandwidth
@@ -509,6 +541,87 @@ class ArqSession:
         # only ~0.25 s to hear a 0.70 s ConAck — the next ConReq keyed over it.
         dur = self._tx.send(self._conreq_type, payload, self._session)
         self._next_conreq = self._now + dur + self._connect_interval
+
+    def _placing(self, target: str, call: Callable[[], None]) -> None:
+        """Place ``call`` if the payload cipher admits it; ValueError if not. One that takes
+        long to say is waited for in `tick`."""
+        self._open_cipher(CIPHER.LinkContext(self.canonical_mycall, target, True))
+        if self.cipher is not None:
+            self.cipher.wait()
+            if self.cipher.terms is None:
+                self._remote, self._held_call = target, call
+                self._sub = _Sub.CALL_HELD
+                self._set_state(P.ArdopState.ISS)
+                self._progress()
+                return
+            self._check_call(target)
+        call()
+
+    def _check_call(self, target: str) -> None:
+        terms = self.cipher.terms
+        why = terms.refusal
+        if terms.required and (self.bandwidth < 500 or self.bandwidth_forced
+                               or not self.burst_can_call(target)):
+            why = "encryption is required and needs ARDOP Burst, which this call cannot use"
+        if why is not None:
+            self.cipher.release()
+            self.cipher = None
+            raise ValueError(f"call to {target} not placed: {why}")
+
+    def _tick_held_call(self) -> None:
+        if self.cipher.terms is None:
+            return
+        call, self._held_call = self._held_call, None
+        try:
+            self._check_call(self._remote)
+            call()
+        except ValueError as exc:
+            self._obs.status(f"{CIPHER.NOTICE}{exc}")
+            self._teardown(notify=False)
+
+    def _open_cipher(self, link: CIPHER.LinkContext) -> None:
+        if self.cipher is not None and self.cipher.link == link and not self.idle:
+            return                          # a call that is repeated
+        if self.cipher is not None:
+            self.cipher.release()
+        provider = CIPHER.provider()
+        self.cipher = provider and CIPHER.LinkCipher(provider, link, self.answer_cipher_modes)
+
+    def _answer_cipher(self) -> None:
+        self._open_cipher(CIPHER.LinkContext(self._remote, self._target, False))
+
+    def cipher_terms(self) -> CIPHER.Terms | None:
+        """What this station wants of the link in progress; None while the provider is asked."""
+        if self.cipher is not None:
+            return self.cipher.terms
+        caller = self.burst is not None and self.burst.caller
+        return CIPHER.Terms(CIPHER.LinkContext(self.canonical_mycall, self._remote, True) if caller
+                            else CIPHER.LinkContext(self._remote, self._target, False))
+
+    def _legacy_allowed(self) -> bool:
+        """Whether legacy ARDOP, which has no encryption, may carry this link. If not, it ends,
+        unless the provider has yet to say."""
+        if self._burst_only:
+            if not self._disc_repeating:
+                self._obs.status("BURST-SELECTION REQUIRED")
+                self._close_requested = True
+                self._begin_disconnect()
+            return False
+        terms = self.cipher_terms()
+        if terms is None:
+            return False
+        if not (terms.mode or terms.refusal) or self._clear_told and not terms.required:
+            return True
+        if not (terms.required or terms.refusal):
+            self._clear_told = True
+            self._obs.status(CIPHER.NOTICE + terms.legacy())
+            return True
+        if not self._disc_repeating:
+            self._obs.status(f"{CIPHER.NOTICE}ending the link with {self._remote}: " + (
+                terms.refusal or "encryption is required, and this is an older ARDOP link"))
+            self._close_requested = True
+            self._begin_disconnect()
+        return False
 
     def queue_data(self, data: bytes) -> None:
         if not data:
@@ -546,11 +659,6 @@ class ArqSession:
         if self._state == P.ArdopState.IRS and self._sub == _Sub.IRS_DATA:
             self._break_requested = True
 
-    def request_break_on_idle(self) -> None:
-        """Take a turn at the peer's next IDLE, never mid-transfer."""
-        if self._state == P.ArdopState.IRS and self._sub == _Sub.IRS_DATA:
-            self._break_on_idle = True
-
     def purge(self) -> None:
         """Empty the outbound queue, leaving the link alone (host PURGEBUFFER).
 
@@ -559,15 +667,36 @@ class ArqSession:
         past data the peer never received."""
         if self.burst is not None and self.burst.phase == 'open':
             self._in_process = self.burst.in_flight
-        self.discarded_total += len(self._outbound) - self._in_process
+        purged = bytes(self._outbound[self._in_process:])
+        self.purged = purged or self.purged
+        self.discarded_total += len(purged)
         del self._outbound[self._in_process:]
         self._obs.buffer(len(self._outbound))
 
-    def disconnect(self) -> None:
-        """Graceful close: DISC (retried up to 5×) awaiting END."""
+    def disconnect(self, *, discard: bool = False) -> None:
+        """A cancelled transfer yields its next turn to DISC."""
         if self._state == P.ArdopState.DISC:
             return
+        if self._held_call is not None:
+            self._teardown(notify=False)
+            return
         self._close_requested = True
+        if self._disconnect_due is not None or self._disc_repeating:
+            return
+        if discard and self.connected:
+            # A reply gives us the turn sooner. In silence take the repeat slot.
+            self._disconnect_due = (self._next_data_repeat if self._in_process
+                                    else self._now + self._data_interval)
+            if self.burst is not None and self.burst.phase == 'open':
+                self.burst.stream.cancel()
+            elif self.burst is not None and self.burst.phase == 'offering':
+                self._disconnect_due = max(self._disconnect_due, self.burst.cancel_offer())
+            self.discarded_total += len(self._outbound)
+            self._outbound.clear()
+            self._in_process = 0
+            self._last_data_type = -1
+            self._obs.buffer(0)
+            return
         if self._outbound:
             return
         if self.burst is not None:
@@ -607,6 +736,10 @@ class ArqSession:
     def tick(self, now: float) -> None:
         self._now = now
 
+        if self._held_call is not None:
+            self._tick_held_call()
+            return
+
         if self.burst is not None and self.burst.tick(now):
             return
 
@@ -621,6 +754,18 @@ class ArqSession:
         if self._disc_repeating:
             self._tick_disc()
             return
+        if self._disconnect_due is not None:
+            if now >= self._disconnect_due:
+                self._begin_disconnect()
+            return
+        if self.connected and (self.burst is None or self.burst.phase in ('legacy', 'left')):
+            if self._legacy_allowed():
+                held, self._data_held = self._data_held, False
+                if held and self._state == P.ArdopState.ISS and self._sub == _Sub.ISS_DATA:
+                    self._send_data()
+                    return
+            elif self._disc_repeating:
+                return
         if self._close_requested and not self._outbound:
             self._begin_disconnect()
             return
@@ -629,11 +774,9 @@ class ArqSession:
             self._obs.status(f"ARQ Timeout from Protocol State: {self._state}")
             self._progress()
             try:
-                if self._identify is not None:
-                    self._identify('timeout')
                 self._tx.send(DISC, b"", self._session)
             finally:
-                self._teardown(notify=True)
+                self._end_contact('timeout')
             return
 
         # Repeat an outstanding DATA frame until it is ACKed: a lost DATA or lost
@@ -693,6 +836,10 @@ class ArqSession:
         # station that has never connected is party to nothing.
         if not fd.forces_session and session_id != self._session:
             return
+        if self._disconnect_due is not None and (header_only or frame_type not in (DISC, END)):
+            if not fd.forces_session and not self._disc_repeating:
+                self._begin_disconnect()
+            return
         # A header-only frame's type is read off ten tones and corroborated by
         # nothing else (`Demodulator._scan_header`): it is evidence that a frame
         # arrived and no evidence of which one. So it may ask for that frame again
@@ -732,11 +879,16 @@ class ArqSession:
         # which is how a gateway gets told the path is better than it is and
         # gearshifts into modes we cannot read. A guess is not a grade either, and
         # its own reading goes to the NAK it draws instead.
-        if quality is not None and not fd.forces_session:
-            self._rx_quality = quality
+        if not fd.forces_session:
+            self.heard += 1
+            if quality is not None:
+                self._rx_quality = quality
         if (self.burst is not None and self.burst.phase in ('offering', 'leaving')
                 and ok and (frame_type in (BREAK, IDLE) or _is_data(frame_type))):
             self.burst.interrupted()
+            if self._burst_only:
+                self._legacy_allowed()
+                return
         handler = {
             P.ArdopState.DISC: self._rx_disc,
             P.ArdopState.ISS: self._rx_iss,
@@ -762,7 +914,7 @@ class ArqSession:
         self._obs.pending()
         caller = callsign.unpack_callsign(payload[0:6])
         target = callsign.unpack_callsign(payload[6:12])
-        if target != self.mycall and target not in self.myaux:
+        if (target != self.mycall and target not in self.myaux) or not self.accept_caller(caller, target):
             self._obs.pending(cancel=True)
             return
         self._obs.target(target)
@@ -775,10 +927,12 @@ class ArqSession:
         self._session = crc.session_id(caller, target)
         if reply is None:
             self._obs.status(f"ARQ CONNECTION FROM {caller} REJECTED, INCOMPATIBLE BW")
+            self._obs.rejected(caller, False)
             self._obs.pending(cancel=True)
             self._tx.send(CONREJ_BW, b"", self._session)
             return
         self._session_bw = _CONACK_BW[reply]
+        self._answer_cipher()
         self._sub = _Sub.IRS_CONACK
         self._reset_rate()
         self._reset_stint()
@@ -813,8 +967,11 @@ class ArqSession:
                 self._progress()
                 dur = self._tx.send(ft, bytes([_LEADER_TENS]) * 3, self._session)
                 self._arm_conack(dur)
-            elif ok and ft == CONREJ_BW:
-                self._obs.status(f"ARQ CONNECTION REJECTED BY {self._remote}, INCOMPATIBLE BW")
+            elif ok and ft in (CONREJ_BW, CONREJ_BUSY):
+                busy = ft == CONREJ_BUSY
+                self._obs.status(f"ARQ CONNECTION REJECTED BY {self._remote}, "
+                                 + ("REMOTE STATION BUSY" if busy else "INCOMPATIBLE BW"))
+                self._obs.rejected(self._remote, busy)
                 self._teardown(notify=False)
             return
 
@@ -901,8 +1058,9 @@ class ArqSession:
                 # The peer has nothing outstanding, so what it sends next is new.
                 self._last_rx_type = self._last_acked_type = -1
                 self._forget_payload()
+            self.peer_idle()
             # This IDLE opens the response slot for automatic or manual turnover.
-            if (self._outbound and self.autobreak) or self._break_requested or self._break_on_idle:
+            if (self._outbound and self.autobreak) or self._break_requested:
                 self._begin_break()
             else:
                 # Answering the chirp is not progress: the peer has said its piece
@@ -981,6 +1139,9 @@ class ArqSession:
             return
         if self.burst is not None and self.burst.phase in ('offering', 'leaving', 'open'):
             return
+        self._data_held = not self._legacy_allowed()
+        if self._data_held:
+            return
         ft = self._data_type()
         cap = F.FRAMES[ft].net_payload
         self._in_process = min(cap, len(self._outbound))
@@ -1053,6 +1214,8 @@ class ArqSession:
             held = f"the bar is {threshold}"
         elif tail <= one_frame:
             held = f"the {tail} B tail already fits one {one_frame} B frame"
+        elif self.fsk_only and F.FRAMES[ladder[nxt][0]].mod is not F.Mod.FSK4:
+            held = f"{_mode_name(ladder[nxt][0])} is not FSK"
         elif nxt in self._rungs_tried and nxt not in self._rungs_worked \
                 and self._acks_at_rung < _ACKS_TO_RETRY_RUNG:
             held = (f"{_mode_name(ladder[nxt][0])} failed when reached, "
@@ -1130,7 +1293,6 @@ class ArqSession:
         self._last_rx_type = -1
         self._last_acked_type = -1
         self._break_requested = False
-        self._break_on_idle = False
         self._heard_once = -1
         self._stint_delivered = False
         self._unrepaired = 0
@@ -1286,6 +1448,8 @@ class ArqSession:
         return False
 
     def receive_burst_data(self, payload: bytes) -> None:
+        if self._disconnect_due is not None:
+            return
         self._progress()
         self._obs.data_received("ARQ", payload)
 
@@ -1304,6 +1468,9 @@ class ArqSession:
             raise ValueError('contact already active')
         if self.burst is None:
             raise ValueError('burst is off')
+        self._placing(_canon_call(target), lambda: self._burst_call(target, repeats))
+
+    def _burst_call(self, target: str, repeats: int) -> None:
         self._remote = _canon_call(target)
         self._session = crc.session_id(self.canonical_mycall, self._remote)
         self._session_bw = self.bandwidth
@@ -1314,6 +1481,7 @@ class ArqSession:
         self._remote, self._target = caller, target
         self._session = crc.session_id(caller, target)
         self._session_bw = bandwidth
+        self._answer_cipher()
         self._begin_burst(P.ArdopState.IRS)
 
     def _begin_burst(self, state: str) -> None:
@@ -1333,6 +1501,8 @@ class ArqSession:
             self._obs.connected(self._remote, self._session_bw)
 
     def _receive_data(self, ft: int, payload: bytes, ok: bool) -> None:
+        if ok and not self._legacy_allowed():
+            return
         # A manual BREAK replaces the ACK/NAK of a not-yet-ACKed frame (rule
         # 3.4), leaving its bytes at the old ISS. Answer a repeat of an accepted
         # payload instead, so a lost ACK cannot make the peer replay delivered
@@ -1374,7 +1544,6 @@ class ArqSession:
 
     def _begin_break(self) -> None:
         self._break_requested = False
-        self._break_on_idle = False
         self._set_state(P.ArdopState.IRStoISS)
         self._obs.status("QUEUE BREAK new Protocol State IRStoISS")
         self._progress()
@@ -1521,13 +1690,14 @@ class ArqSession:
         if self._ending_contact:
             return
         self._ending_contact = True
-        self._recording_reason = ('disconnect' if reason in ('peer_disc', 'peer_end') else reason)
+        self.close_acknowledged = reason in ('peer_disc', 'peer_end')
+        self._recording_reason = 'disconnect' if self.close_acknowledged else reason
         try:
             if self._identify is not None:
                 self._identify(reason)
         finally:
             # A refused identification cannot leave a retired contact or its
-            # unconfirmed originals live. ABORT itself never transmits an ID.
+            # unconfirmed originals live. ABORT keys none itself; the modem's follows it.
             try:
                 self._teardown(notify=True)
             finally:
@@ -1538,9 +1708,17 @@ class ArqSession:
             self.burst.reset()
             self.burst.caller = False
         self._disc_repeating = False
+        self._try_burst_more = False
+        self._burst_only = False
         self._close_requested = False
+        self._disconnect_due = None
+        if self.cipher is not None:
+            self.cipher.release()
+        self.cipher = self._held_call = None
+        self._clear_told = self._data_held = False
         self._sub = _Sub.NONE
         original = bytes(self._outbound)
+        self.purged = original or self.purged
         self.discarded_total += len(self._outbound)
         totals = self.accepted_total, self.confirmed_total, self.discarded_total
         # An attachment may abort once on loss and again while stopping. Keep

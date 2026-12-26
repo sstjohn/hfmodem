@@ -132,9 +132,9 @@ submitted records; a partially acknowledged compressed record is interpolated.
 connection. `compression_ratio` includes record headers and integrity trailers,
 so it can exceed one. Neither metric is a prediction of future throughput.
 
-PeerObserved reports a decoded presence beacon. No automatic modem switching
-or gateway discovery policy is implemented by this interface. PhysicalState
-is modem telemetry; its presence does not prove an RF transmission.
+PeerObserved reports a decoded presence beacon. No automatic modem switching or
+gateway discovery policy is implemented by this interface. PhysicalState is
+modem telemetry.
 
 ## 4. Record and object delivery
 

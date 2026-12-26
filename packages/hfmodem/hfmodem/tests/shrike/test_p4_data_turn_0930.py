@@ -315,11 +315,9 @@ def test_2327_recording_then_real_b2f_round_trip(monkeypatch, fs_reply):
             # Answer its rungs as row 19, k0003 1483.060-1488.061,
             # rather than relying on retry exhaustion to reach the offer.
             place(answer, stock.word('V27' if turn._heard == 'X27' else 'X27', cfo=peer_cfo))
-        elif p.kind == Kind.BODY and p.status == 0x20:
-            # Row 48: the close body draws X27.
-            place(answer, stock.word('X27', cfo=peer_cfo))
-        elif p.kind == Kind.SHORT and p.value == 37:
-            place(answer, stock.word('V27', cfo=peer_cfo))
+        elif p.state == State.ISS_CLOSE:
+            # Rows 48/49: a changed word takes the close body, then v37.
+            place(answer, stock.word('V27' if turn._heard == 'X27' else 'X27', cfo=peer_cfo))
         return p
     monkeypatch.setattr(P4Turn, 'keyed', peer)
     # WS8EOC's c3 at 114.753 ends "WS8EOC >" and padding; the flight keyed

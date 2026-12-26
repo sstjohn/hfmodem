@@ -20,6 +20,7 @@ def test_logged_report_terminal_level_is_not_displayed(sample, report, marker):
     assert S.phy.vara_payload(body, body_len=len(body)) == report.encode()
     monitor = object.__new__(S.SlotMonitor)
     monitor.samples, monitor.mycall, monitor.calls, monitor._cqs = S.FS, 'W9SSJ', [], {}
+    monitor._evidence = {}
     monitor.heard = lambda call: None
     ev = S._Evidence()
     frame = FrameResult(0, (), 0, 1., True,
@@ -45,7 +46,7 @@ def test_unknown_caller_tight_terminal_delimiter_is_not_payload(marker):
 
 def test_logged_bytes_alone_remain_unresolved_without_a_frame_marker():
     text, detail = S.payload_text(bytes.fromhex(SAMPLES[0]['payload_hex']))
-    assert text is None and 'not resolved' in detail
+    assert text is None and 'not plain text' in detail
 
 
 @pytest.mark.parametrize('value', [0, 18, 255])

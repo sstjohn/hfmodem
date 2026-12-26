@@ -85,10 +85,10 @@ def _specs(tmp_path, script, *extra):
     return tracker, modems
 
 
-def _run(tmp_path, script, seconds, cap=12):
+def _run(tmp_path, script, seconds, cap=12, **kw):
     out: "queue.Queue[Detection]" = queue.Queue()
     tracker, modems = _specs(tmp_path, script)
-    fan = Channelizer(WINDOW, tracker, modems, out, cap=cap, lossy=False)
+    fan = Channelizer(WINDOW, tracker, modems, out, cap=cap, lossy=False, **kw)
     fan.start()
     frame = bytes(2 * FRAME)
     for t0 in range(0, int(seconds * FS), FRAME):
@@ -122,6 +122,26 @@ def test_a_track_gets_every_modem_its_width_admits_on_the_grid(tmp_path):
         "--centre 2000 --bw 2600",
         "--centre 2000 --bw 2800"}
     assert fan.seen == 3 and fan.denied() == []
+
+
+def test_a_track_the_whole_band_decoder_reads_gets_no_pactor4_instance_beside_it(tmp_path):
+    script = [_track(4.0, 1, t_start=3.0, centre=2012.0, bw=2300.0, label="2k-multicarrier"),
+              _track(4.0, 2, t_start=3.0, centre=2605.0, bw=2300.0, label="2k-multicarrier"),
+              _track(9.0, 1, "track-end", t_start=3.0, centre=2012.0, bw=2300.0),
+              _track(9.0, 2, "track-end", t_start=3.0, centre=2605.0, bw=2300.0)]
+    fan, _ = _run(tmp_path, script, 12.0, whole_band=True)
+    assert [s.name for s in fan.started if s.name.startswith("p4")] == ["p4#2"]
+
+
+def test_one_pactor4_packet_is_one_frame_at_any_carrier():
+    from dataclasses import replace
+    from creance.monitor.channelizer import same_frame
+
+    whole = Detection(t=9.05, modem="p4", protocol="PACTOR-4", kind="P4-FRAME", grade=CONFIRMED,
+                      offset_hz=4.0, packet=["2", 0x60, "4e35", True])
+    assert same_frame(whole, replace(whole, t=9.2, offset_hz=1241.0))
+    assert not same_frame(whole, replace(whole, packet=["2", 0x61, "4e35", True]))
+    assert not same_frame(whole, replace(whole, t=13.2))
 
 
 def test_a_track_that_widens_gets_the_wide_search_beside_the_narrow(tmp_path):
@@ -396,6 +416,27 @@ def test_text_merge_keeps_distinct_records_and_prefers_the_track_twin(protocol, 
     if station:
         assert summary['protocols'][protocol]['stations'][0]['call'] == 'Q'
         assert summary['protocols'][protocol]['stations'][0]['role'] == 'sender'
+
+
+@pytest.mark.parametrize('whole_first', [True, False])
+def test_a_pactor4_packet_is_said_where_the_whole_band_places_it(whole_first):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from creance.monitor.aggregate import _Merge
+
+    band = SimpleNamespace(spec=SimpleNamespace(name='p4'), paused=False, decoded_s=0)
+    merge = _Merge(SimpleNamespace(decoded_s=100, place=lambda d: d), [band])
+    whole = Detection(t=10, modem='p4', protocol='PACTOR-4', kind='P4-FRAME', grade=CONFIRMED,
+                      packet=['2', 0x60, 'aa', True], offset_hz=3, via='whole-band')
+    skirt = replace(whole, t=10.004, offset_hz=1353, via='per-track', track=2)
+    pair = [whole, skirt] if whole_first else [skirt, whole]
+    assert merge.take(pair[0]) + merge.take(pair[1]) == []
+    assert merge.release(False) == [whole]
+
+    alone = replace(skirt, t=20)
+    assert merge.take(alone) == merge.release(False) == []
+    band.decoded_s = 21
+    assert merge.release(False) == [alone]
 
 
 @pytest.mark.parametrize('track, via', [(None, 'whole-band'), (2, 'per-track')])
@@ -787,3 +828,7 @@ def test_live_track_starting_mid_sitor_never_confirms_rtty(monkeypatch):
     records = _run_lanner_retirement_emission(high, monkeypatch)
     assert any(r.modem == 'lanner' and r.protocol == 'RTTY' for r in records)
     assert all(r.grade == TENTATIVE for r in records if r.modem == 'lanner' and r.protocol == 'RTTY')
+
+
+def test_a_pass_that_ends_before_any_audio_stops_cleanly(tmp_path):
+    assert _run(tmp_path, [], 0)[1] == []

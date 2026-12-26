@@ -148,7 +148,7 @@ def test_query_budget_and_refused_query_preserve_pending(monkeypatch):
     assert hs._final_query_attempts == 0 and hs._final_query_for is None
     assert hs._since_progress == 0
     io.tx_went_out = lambda: True
-    for n in range(VA._FINAL_QUERY_MAX):
+    for n in range(VA._QUERY_MAX):
         hs._retry_data_over(final_query=True)
         assert hs._final_query_attempts == n + 1
         assert hs._tx_pending == original

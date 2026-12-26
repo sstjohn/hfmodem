@@ -73,7 +73,8 @@ class SpanResolved:
 
 
 class UISpanLedger:
-    """Serial owner-thread ledger; origins below result_floor classify STALE.
+    """Serial owner-thread ledger; below result_floor an origin that any span
+    heard could have reached classifies STALE.
 
     A route may retain results for at most route_retention input samples. The
     enforced floor makes a result older than that bound unusable even if its
@@ -96,6 +97,8 @@ class UISpanLedger:
     def publish(self, span):
         if span.tune_epoch != self.tune_epoch:
             return
+        self._reach = max(self._reach, span.header_origin
+                          + round(MAX_HORIZON * span.sample_rate / 48000))
         if span.id in self._retired:
             return
         if span.classification_end < self._floor:
@@ -146,14 +149,12 @@ class UISpanLedger:
     def classify(self, frame_origin):
         if frame_origin.tune_epoch != self.tune_epoch:
             return CLEAR
-        # UI bodies are BW500, so no retired span can have covered a wide frame.
-        if frame_origin.bandwidth_hz != 500:
+        # Only a BW500 frame at a UI body's level can lie in a span.
+        if frame_origin.bandwidth_hz != 500 or frame_origin.level not in PERIOD:
             return CLEAR
         origin = frame_origin.training_origin
         if origin < self._floor:
-            return STALE
-        if frame_origin.level not in PERIOD:
-            return CLEAR
+            return STALE if origin < self._reach else CLEAR
         for span in self._spans.values():
             if span.level != frame_origin.level or origin >= span.classification_end:
                 continue
@@ -184,5 +185,5 @@ class UISpanLedger:
         self._spans = {}
         self._frontiers = {}
         self._retired = {}
-        self._floor = float('-inf')
+        self._floor = self._reach = float('-inf')
         self._input_clock = 0

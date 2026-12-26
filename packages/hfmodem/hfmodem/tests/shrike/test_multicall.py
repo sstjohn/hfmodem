@@ -103,7 +103,7 @@ def test_idle_acquisition_uses_aliases_and_retires_when_the_list_changes(monkeyp
     host._command('MYAUX W9SSJ-10,N0MAIL')
     host.arq.on_host_listen(True)
     host._owner = SimpleNamespace(connect_pending=False)
-    arbiter = SimpleNamespace(identity=SimpleNamespace(due=False), receive_boundary=(0,),
+    arbiter = SimpleNamespace(identity=SimpleNamespace(due=False), id_first=False, receive_boundary=(0,),
                               transmit_history=lambda: SimpleNamespace(sequence=0))
     contacts = []
     runtime = SimpleNamespace(host=host, _stop=Event(), _service=lambda: None,
@@ -128,19 +128,19 @@ def test_station_contact_uses_the_acquired_alias(monkeypatch, tmp_path):
     host = PtcHost(mycall=CALLS[0])
     host._owner = SimpleNamespace(contact=nullcontext)
     called = (0, p1rx.Connect('Normal', 'W9SSJ-10', False, 0.0, 0))
-    identity = SimpleNamespace(mycall=CALLS[0], begin=lambda: None)
+    identity = SimpleNamespace(mycall=CALLS[0], mode='mode', begin=lambda: None)
     runtime = SimpleNamespace(host=host, _answer_timing_ready=lambda: True,
         contact=SimpleNamespace(admit=lambda **kw: True, release_if=lambda predicate: None),
         _port=SimpleNamespace(channel_epoch=0, pin_dial=lambda: None),
         _retained=0, recovery_root=tmp_path,
-        link=SimpleNamespace(station=SimpleNamespace(arbiter=SimpleNamespace(identity=identity))),
+        link=SimpleNamespace(station=SimpleNamespace(arbiter=SimpleNamespace(identity=identity, drive=1.))),
         tx=SimpleNamespace(p1_status_bits45=0, sessrx=None),
         _timing_plan=lambda: None, _identified=lambda port: None, _retire_port=lambda: None)
     observed = []
     monkeypatch.setattr(station_runtime, '_apply_level', lambda *args: None)
     def drive(args, **kwargs):
-        observed.append(args.mycall)
+        observed.append((args.mycall, args.id_mode))
         assert kwargs['called'] is called
     monkeypatch.setattr(onair, '_drive_session', drive)
     station_runtime.StationPtcRuntime._contact(runtime, called)
-    assert observed == ['W9SSJ-10']
+    assert observed == [('W9SSJ-10', 'mode')]

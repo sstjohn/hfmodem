@@ -17,7 +17,7 @@ def test_band_change_keeps_beacon_schedule_and_scopes_heard_history():
     due = desk.session._beacon_due
     setup = []
     desk.session.band_tuner = lambda dial: setup.append((dial, desk.armed[-1], desk.sent[-1]))
-    watch = SimpleNamespace(retune=lambda *args: setup.append(args), table=lambda: ([], 0), poll=lambda: [])
+    watch = SimpleNamespace(retune=lambda dial, plan=None: plan and setup.append((dial, plan.calling_hz)), table=lambda: ([], 0), poll=lambda: [])
     desk.session.slots = watch
     desk.session.following = 1
     desk.session._transcripts = {1: ['old']}
@@ -70,7 +70,7 @@ def test_failed_band_setup_stays_disarmed_until_complete_retry():
     assert desk.tunes == [] and desk.armed[-1] is False
     for command in ['/auto on', '/call K7QB', '/cq 1']:
         desk.session.command(command)
-        assert desk.said[-1].startswith('error: band setup unverified')
+        assert desk.said[-1].startswith('error: the rig is not confirmed on this band')
         assert desk.armed[-1] is False
     setup = []
     desk.session.band_tuner = setup.append

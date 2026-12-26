@@ -8,15 +8,18 @@ import numpy as np
 import pytest
 
 from hfmodem.kestrel.host.station_runtime import StationVaraRuntime
-from hfmodem.station.arbiter import Refused, TxArbiter, TxRequest
+from hfmodem.station.arbiter import Identity, Refused, TxArbiter, TxRequest
 from hfmodem.station.contact import ContactOwner
 from hfmodem.station.link import KestrelLink
 from .test_vara_host_modem import Observer
 
 
 def bench(*, due=True, attended=True):
+    identity = Identity('W9SSJ')
+    if due:
+        identity.end()
     arb = TxArbiter(SimpleNamespace(samples=0), SimpleNamespace(line_state='low'),
-                    identity=SimpleNamespace(due=due),
+                    identity=identity,
                     attended=lambda sid: attended and sid == 'chat')
     return arb
 

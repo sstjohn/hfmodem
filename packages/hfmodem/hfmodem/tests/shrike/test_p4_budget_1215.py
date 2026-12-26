@@ -5,7 +5,6 @@ import json
 from dataclasses import replace
 from functools import cache
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -14,6 +13,7 @@ import pytest
 from hfhost.recordings import extents
 from hfmodem.shrike import onair, p4chirprx, p4frame, p4oracle, p4robustlongtx, p4robustrx
 from hfmodem.shrike.p4observation import Registered, RegisteredObservation
+from hfmodem.shrike.p4receiver import P4Receiver
 from hfmodem.shrike.p4turn import Kind, State
 from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as flights
@@ -265,15 +265,15 @@ def test_exhausted_hold_changed_word_commits_once_and_twenty_second_silence_uses
     assert again.status == 0x41 and arq.tx_acked_bytes == len(TAIL)
 
     m, arq = exhausted_1535()
-    receiver = SimpleNamespace(live_onsets=[], live_events=[])
+    receiver = P4Receiver(FS, admitted=True)
     boundary = m._peer_emission_at + 20 * FS
-    # Audit #6-8 / QUIET: the stock sixteen no-decode cycles bind even
-    # before the old twenty-second recent-carrier exemption expires.
+    # Sixteen no-decode cycles bind a peer never read, even while its
+    # carrier is recent.
     assert m.peer_recent(boundary - 1)
-    assert not onair._p4_peer_silent(m, receiver, 15, boundary - 1)
-    assert onair._p4_peer_silent(m, receiver, 16, boundary - 1)
-    assert not onair._p4_peer_silent(m, receiver, 15, boundary)
-    assert onair._p4_peer_silent(m, receiver, 16, boundary)
+    for at in (boundary - 1, boundary):
+        for silent in (15, 16):
+            receiver.restart_silence(silent)
+            assert onair._p4_peer_silent(m, receiver, at) == (silent == 16)
     m._next = None
     m._repeat(boundary)
     # Class B / row 2, K4MSU 15:35Z and standing rule: the former

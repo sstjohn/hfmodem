@@ -530,11 +530,9 @@ def test_recording_pin_fails_with_previous_transmit_option_gate(monkeypatch):
     result, calls, delivered = recorded(monkeypatch)
     assert not calls
     assert not [row for row in result['heard'] if row['kind'] == 'chirp']
-    # Row 34, onair-1003-1110: the disabled decoder loses the chirp
-    # heads, so its sixteenth undecoded slot ends the link inside the final
-    # chirp (stock MAXErr; K4MSU-40 12-17 14:27Z), before it can be read.
-    # An independent enabled reader must still acquire that recorded head.
-    assert result['reason'] == NO_DECODE_REASON
+    # Row 34, onair-1003-1110: the disabled decoder never reads the chirps.
+    # An independent enabled reader must still acquire the last one's head.
+    assert result['reason'] == 'session ceiling'
     onset = 2148862
     audio = onair.session.load_wav(str(CAPTURES / 'onair-1003-1110/stream.flac'), support.FS)
     rx = P4Receiver(support.FS, admitted=True, chirp=True)

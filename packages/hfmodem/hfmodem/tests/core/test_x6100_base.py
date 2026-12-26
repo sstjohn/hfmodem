@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+pytest.importorskip('fcntl', reason='POSIX only: the X6100 is reached through its own Linux')
+
 from hfmodem.tests.timing import within
 
 from hfhost.testing.clock_steps import STEP_S, step_backward, step_forward

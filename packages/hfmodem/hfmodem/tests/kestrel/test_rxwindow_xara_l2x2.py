@@ -31,6 +31,7 @@ import pytest
 from hfmodem.kestrel.arq import phy
 from hfmodem.kestrel.tx import varahf2300_tx as TX
 from hfmodem.kestrel.vara import vara_arq as A, vara_frames as VF, vara_mfsk as MK
+from .receive_window_helpers import fixed_rate_prefix
 from .test_rxwindow_adapter import TraceIO
 
 
@@ -102,7 +103,7 @@ def prefix(hs, sink, tape, now):
     """Six singles, then complete doubles, establish the trace's hold history."""
     _, size, offset, start, *_ = tape
     data = stream(size)
-    for at in range(0, offset, 22):
+    for at in fixed_rate_prefix(hs, range(0, offset, 22)):
         held = at >= 132 and (at - 132) % 44 == 0
         decoded(hs, raw_frame(data[at:at + 22]), start - (offset - at) / 4, now, hold=held)
     assert b''.join(sink.host) == data[:offset]

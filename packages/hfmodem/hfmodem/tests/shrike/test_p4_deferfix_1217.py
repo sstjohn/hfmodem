@@ -14,16 +14,15 @@ from hfmodem.shrike.p4receiver import (
     Clock, Emission, Expect, Kind, P4Receiver, Registered, RegisteredObservation, Role,
 )
 from hfmodem.shrike.p4turn import CYCLE, P4Turn, Proposal, State
-from hfmodem.tests.evidence import FLIGHT_RECORDS, require_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as flights
 from hfmodem.tests.shrike.test_p4_longgrid2_1215 import lane
 from hfmodem.tests.shrike.test_p4turn import FS, machine
 
 
-COPIED = FLIGHT_RECORDS / 'flights-1217b'
 RECORD = 'onair-20261217T141447592261Z-6434edbb-acf5-49c9-b250-5155dcb9fda5'
-CAPTURE = COPIED / RECORD
+CAPTURE = OPERATOR_DATA / 'captures' / RECORD
 LATE = 22663441
 UNREAD = 22843444
 DUE = LATE + round(7.175 * FS)
@@ -283,7 +282,7 @@ def test_flight_unread_long_slot_repeats_t27_instead_of_deferred_x27():
 def test_flight_cancelled_c3_console_line_has_no_stale_defer_time(tools):
     from consolelib.view import P4Link
 
-    log = require_input(CAPTURE / (
+    log = require_input(OPERATOR_DATA / 'working' / RECORD / (
         'pactor-p4-bench-ws8eoc-80-force-20261217T141447Z-p4-mail-replica--'
         '6434edbb-acf5-49c9-b250-5155dcb9fda5.log')).read_text()
     start = log.index('    [p4 link] long - new at 370.905')
@@ -293,9 +292,7 @@ def test_flight_cancelled_c3_console_line_has_no_stale_defer_time(tools):
     out = ''.join(s for line in log[start:log.index('\n', end)+1].splitlines(keepends=True)
                   if not line.startswith('[transcript ')
                   for s in view.feed(line)[0]) + ''.join(view.close())
-    cancelled, = [line for line in out.splitlines()
-                  if '← long c3' in line and 'cancelled' in line]
-    assert 'deferred answer cancelled: different packet' in cancelled
-    assert 'answer deferred to' not in cancelled
-    assert not any('← long c3' in line and 'answer deferred to 378.08' in line
-                   for line in out.splitlines())
+    received, = [line for line in out.splitlines() if '← long c3' in line]
+    assert 'deferred' not in received and '378.08' not in received
+    answer, = [line for line in out.splitlines() if '378.08' in line]
+    assert '→ X27 acknowledged' in answer

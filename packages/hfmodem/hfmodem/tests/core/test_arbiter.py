@@ -10,18 +10,21 @@ from __future__ import annotations
 
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from hfmodem.core import config
-from hfmodem.core.audio import BurstInvalidated, ReplayAudio, TxStream
+from hfmodem.contact.chat_channels import MODES
+from hfmodem.core import config, cwid
+from hfmodem.core.identification import identifies
+from hfmodem.core.audio import BurstInvalidated, ReplayAudio, TxStream, arm_notice
 from hfmodem.core.operations import LeaseTimeout, ResourceClosed
 from hfmodem.core.regulatory import Control, Unregulated, centred
 from hfmodem.core.rig import Cat, Rig
 from hfmodem.station.arbiter import LIVE, Identity, MissedIndex, Refused, TxArbiter, TxRequest, longest_burst_s, RequestState
+from hfmodem.station.link import LINKS
 from hfmodem.station.process import Station
 from hfmodem.tests.core.fakerig import FakePtt
 from hfmodem.tests.core.test_rig import SocketPairRig
@@ -620,6 +623,37 @@ def background(fn):
 def joined(thread):
     thread.join(40)
     assert not thread.is_alive()
+
+
+@pytest.mark.parametrize('quiet', ['CODEC FALSE', 'PROTOCOLMODE RXO'])
+@pytest.mark.parametrize('start', ['ARQCALL K7ABC 5', 'PING K7ABC 5'])
+def test_a_host_silencing_ardop_unkeys_within_the_frame(bench, quiet, start):
+    from hfmodem.besra.host.server import HostServer
+    from hfmodem.station.link import BesraLink
+    bench.rig.dial = lambda: 7_100_000
+    station = SimpleNamespace(audio=bench.audio, rig=bench.rig, arbiter=bench,
+                              cfg=SimpleNamespace(declared_power_w=1, rig=SimpleNamespace(
+                                  power_w=1, max_key_s=30., ptt=SimpleNamespace(settle_s=0))))
+    link = BesraLink(station)
+    host = HostServer(link.modem, control_port=0, data_port=0, quiet=True)
+    events = []
+    host._send_cmd = events.append
+    link.modem.start(host)
+    bench.audio.wait_gate = threading.Event()
+    try:
+        host._dispatch('MYCALL W9SSJ')
+        thread, _ = background(lambda: host._dispatch(start))
+        assert bench.audio.wait_entered.wait(20) and bench.rig.keyed
+        host._dispatch(quiet)
+        joined(thread)
+        assert not bench.rig.keyed and not bench.audio.wait_gate.is_set()
+        assert quiet.replace(' ', ' now ') in events
+        time.sleep(.3)
+        assert [call[0] for call in bench.rig.calls].count('key') == 1
+        assert not link.modem.active
+    finally:
+        bench.audio.wait_gate.set()
+        link.stop()
 
 
 def lease_of(arb, **kw):
@@ -1496,6 +1530,47 @@ def test_attended_non_x6100_ceiling_truncates_once_and_next_key_works(bench, pro
     assert [call[0] for call in bench.rig.calls] == ["key", "unkey", "key", "unkey"]
 
 
+@pytest.mark.parametrize("fault", ["ceiling", "heartbeat", "halt", "station"])
+def test_a_lease_under_a_shared_authority_ends_alone(bench, fault):
+    authority = bench.authority("human")
+    lease = bench.lease(protocol="voice", emission=centred(7_100_000, 500), authority=authority)
+    lease.shares_authority = True
+    with suppress(BurstInvalidated), lease:
+        with bench._admit:
+            if fault == "ceiling":
+                lease._flight.key_started -= 1000
+            elif fault == "heartbeat":
+                lease._touched -= 1000
+        if fault == "halt":
+            lease.halt("stopped")
+        elif fault == "station":
+            bench.audio.bad = True
+        bench._wake.set()
+        assert lease._flight.drained.wait(20)
+        assert [call[0] for call in bench.rig.calls] == ["key", "unkey"] and lease.state == "halted"
+    if fault == "station":
+        assert bench.authority("human") != authority
+        return
+    with bench.lease(protocol="vara", emission=centred(7_100_000, 500), authority=authority) as other:
+        assert bench.rig.keyed
+        other.end()
+    # A stop from the operator still ends whatever such a lease was keyed under.
+    with suppress(BurstInvalidated):
+        with bench.lease(protocol="voice", emission=centred(7_100_000, 500), authority=authority) as lease:
+            lease.shares_authority = True
+            bench.stop("human")
+            assert lease._flight.drained.wait(20) and bench.authority("human") != authority
+
+
+def test_a_lease_can_lower_the_attended_ceiling_and_never_raise_it(bench):
+    bench._attended = lambda session: session == "human"
+    for own, cap in (8., 8.), (500., 180):
+        lease = bench.lease(protocol="voice", emission=centred(7_100_000, 500), authority=bench.authority("human"))
+        lease.longest_s = own
+        with lease:
+            assert lease.ceiling_s == bench.rig.calls[-1][2]["key_limit_s"] == cap
+
+
 def test_arbiter_takes_the_rigs_resolved_attended_caps(bench):
     bench.rig.voice_max_key_s, bench.rig.tune_max_key_s = 60.0, 20.0
     arb = TxArbiter(bench.audio, bench.rig)
@@ -1589,6 +1664,741 @@ def test_two_ids_due_back_to_back_submit_once(arb, monkeypatch, tmp_path):
     assert len(arb.audio.transmitted) == 1 and not arb.identity.due
 
 
+def test_the_id_interval_does_not_interrupt_a_contact(bench):
+    now = 0
+    identity = bench.identity = Identity('N0CALL', interval_s=80, clock=lambda: now)
+    identity.begin()
+    bench.submit(req(protocol='pactor'))
+    for now in (80, 8000):
+        assert not identity.due and not identity.station_owes and not bench.id_first
+        bench.submit(req(protocol='pactor'))
+    identity.end()
+    assert identity.due and identity.station_owes and bench.id_first
+
+
+def test_a_carried_id_waits_for_the_end_of_pactor(bench):
+    now = 0
+    identity = bench.identity = Identity('N0CALL', interval_s=80, clock=lambda: now)
+    bench.answer_before_id = True
+    identity.end()
+    token = bench.claim_contact('pactor')
+    assert token is not None and identity.carried
+    now = 160
+    assert not bench.identify_if_free(centred(7_100_000, 500))
+    assert not identity.due
+    bench.submit(req(protocol='pactor'))
+    identity.end()
+    assert identity.due and not identity.carried
+    bench.release_contact('pactor', token)
+
+
+@pytest.mark.parametrize('closing', [False, True])
+def test_an_id_already_started_gives_way_to_pactor(bench, closing):
+    now = 0
+    bench.identity = Identity('N0CALL', interval_s=80, clock=lambda: now)
+    bench.answer_before_id = True
+    bench.identity.note_transmitted()
+    now = 80
+    proceed, failures = threading.Event(), []
+
+    def emission():
+        assert proceed.wait(5)
+        return centred(7_100_000, 500)
+
+    assert bench.identify_if_free(emission, done=failures.append)
+    token = bench.claim_contact('pactor')
+    if closing:
+        bench.identity.end(hold=object())
+    proceed.set()
+    joined(bench._errand)
+    assert token is not None and isinstance(failures[0], Refused)
+    assert not bench.rig.calls
+    bench.release_contact('pactor', token)
+    assert bench.identity.due
+
+
+def test_without_a_contact_the_station_identifies_at_the_interval(bench):
+    now = 0
+    identity = bench.identity = Identity('N0CALL', interval_s=80, clock=lambda: now)
+    bench.submit(req(protocol='vara'))
+    now = 79
+    assert not identity.due
+    now = 80
+    assert identity.due and bench.identify_if_free(centred(7_100_000, 500))
+    joined(bench._errand)
+    assert 'ident' in bench.last_sent and not identity.owed
+
+
+@pytest.mark.parametrize('protocol, followup', [
+    ('vara', None), ('sitor', None), ('ardop', None), ('ardop', 'vara')])
+def test_the_station_identifies_once_after_a_long_contact(bench, protocol, followup):
+    now = 0
+    identity = bench.identity = Identity('N0CALL', interval_s=80, clock=lambda: now)
+    token = bench.claim_contact(protocol)
+    bench.submit(req(protocol=protocol))
+    now = 81
+    assert not identity.due and not bench.id_first
+    assert not bench.identify_if_free(centred(7_100_000, 500))
+    bench.submit(req(protocol=protocol))
+    assert bench.sent == 2
+    bench.release_contact(protocol, token)
+    if protocol == 'ardop':
+        assert identity.owed and not identity.due
+        if followup:
+            token = bench.claim_contact(followup)
+            bench.release_contact(followup, token)
+        else:
+            now += 49
+            assert not identity.due
+            now += 1
+    assert identity.station_owes and bench.id_first
+    assert bench.identify_if_free(centred(7_100_000, 500))
+    joined(bench._errand)
+    now += 80
+    assert not bench.identify_if_free(centred(7_100_000, 500))
+    assert bench.sent == 3 and 'ident' in bench.last_sent and not identity.owed
+
+
+@pytest.mark.parametrize('protocol, peer', [
+    ('vara', 'retries'), ('vara', 'quiet'), ('vara', 'continuous'),
+    ('ardop', 'retries'), ('ardop', 'quiet')])
+@pytest.mark.parametrize('mode', [None, 'cw'])
+def test_closing_cw_leaves_the_peer_its_retries(rig, tmp_path, monkeypatch, protocol, peer, mode):
+    from hfmodem.besra.arq.session import DISC
+    from hfmodem.besra.phy.modulator import render_frame
+    from hfmodem.core.resample import to_card
+    from hfmodem.kestrel.vara import vara_frames, vara_mfsk
+
+    monkeypatch.setenv('HFMODEM_DATA_DIR', str(tmp_path))
+    station = Station(config.StationConfig(station=config.Station(), rig=config.Rig(power_w=10),
+                                           audio=config.Audio(), protocols={}))
+    fs = 48000
+    grace = 50 if protocol == 'ardop' else 0
+    air = np.random.default_rng(7).normal(0, .005, (grace + 14) * fs).astype(np.float32)
+    release = 2 * fs
+    due = release + grace * fs
+    earliest = latest = due
+    if peer == 'retries':
+        if protocol == 'vara':
+            burst = vara_mfsk.synth_tone_pairs(vara_frames.idle_answer('N0CALL', '500')[0])
+            gap = 4.5
+        else:
+            burst = to_card(render_frame(DISC), 12000)
+            gap = 2
+        for start in (due - fs // 4, due + 2 * fs):
+            air[start:start + len(burst)] += burst
+        earliest = start + len(burst) + round(gap * fs)
+        latest = earliest + fs // 4
+    elif peer == 'continuous':
+        carrier = air[due - fs // 2:]
+        carrier += .3 * np.sin(2 * np.pi * 1500 * np.arange(len(carrier)) / fs)
+        earliest = latest = due + 8 * fs
+
+    card = station.audio = ReplayAudio(air, blocksize=fs // 20)
+    station.rig = rig
+    settings = {} if mode is None else {'mode': mode}
+    identity = Identity('N0CALL', clock=lambda: card.samples / fs, **settings)
+    arb = station.arbiter = TxArbiter(card, rig, identity=identity)
+    try:
+        token = arb.claim_contact(protocol)
+        assert token is not None
+        if protocol == 'vara' and peer == 'quiet':
+            close = vara_mfsk.synth_burst('K1ABC', vara_frames.SESSION_DISCONNECT_REQ)
+            arb.submit(req(audio=close, at=release - len(close)))
+        else:
+            arb.submit(req(protocol=protocol))
+            card.wait_until(release)
+        arb.release_contact(protocol, token)
+        while card.samples <= latest:
+            station._identify_if_due()
+            if card.samples < earliest:
+                assert arb._errand is None
+            if arb._errand is not None:
+                joined(arb._errand)
+                break
+            card.pump()
+        assert len(card.transmitted) == 2
+        at, audio = card.transmitted[-1]
+        assert earliest <= at <= latest
+        assert arb.last_sent['ident'] == at + len(audio) and not identity.owed
+        station._identify_if_due()
+        assert arb.sent == 2 and rig.ptt.calls.count('assert up') == 2
+    finally:
+        arb.close()
+
+
+@pytest.mark.parametrize('peer', ['local', 'silent', 'late', 'carrier'])
+def test_vara_closing_id_order(rig, tmp_path, monkeypatch, peer):
+    monkeypatch.setenv('HFMODEM_DATA_DIR', str(tmp_path))
+    station = Station(config.StationConfig(station=config.Station(), rig=config.Rig(power_w=10),
+                                           audio=config.Audio(), protocols={}))
+    fs = 48000
+    release = 2 * fs
+    rig.max_key_s = 10.
+    air = np.random.default_rng(7).normal(0, .005, 28 * fs).astype(np.float32)
+    start = release + round(7.9 * fs)
+    earliest = latest = release + 8 * fs
+    if peer == 'late':
+        morse = cwid.audio('K7ABC')
+        air[start:start + len(morse)] += morse
+        earliest = start + len(morse)
+        latest = earliest + fs
+    elif peer == 'carrier':
+        carrier = air[start:]
+        carrier += .3 * np.sin(2 * np.pi * 1500 * np.arange(len(carrier)) / fs)
+        earliest = start + 10 * fs
+        latest = earliest + fs // 5
+    elif peer == 'local':
+        air[fs:release] += .3 * np.sin(2 * np.pi * 1500 * np.arange(fs) / fs)
+        earliest = latest = release
+    card = station.audio = ReplayAudio(air, blocksize=fs // 20)
+    station.rig = rig
+    identity = Identity('N0CALL', clock=lambda: card.samples / fs)
+    arb = station.arbiter = TxArbiter(card, rig, identity=identity)
+    try:
+        token = arb.claim_contact('vara')
+        arb.submit(req(protocol='vara'))
+        while card.samples < release:
+            card.pump()
+            station._identify_if_due()
+        arb.release_contact('vara', token, peer_closed=peer != 'local')
+        while card.samples <= latest:
+            station._identify_if_due()
+            if arb._errand is not None:
+                joined(arb._errand)
+                break
+            assert not arb.id_first
+            card.pump()
+        assert len(card.transmitted) == 2
+        assert earliest <= card.transmitted[-1][0] <= latest
+        assert not identity.owed
+    finally:
+        arb.close()
+
+
+def test_only_a_contact_that_keyed_brings_the_id_forward(bench):
+    now = 0
+    identity = bench.identity = Identity('N0CALL', interval_s=80, clock=lambda: now)
+    bench.submit(req())
+    for protocol in ('vara', 'ardop'):
+        token = bench.claim_contact(protocol)
+        now += 10
+        bench.release_contact(protocol, token)
+        assert identity.owed and not identity.due
+    now = 80
+    assert identity.due
+    identity.note_sent()
+    token = bench.claim_contact('vara')
+    bench.submit(req())
+    bench.release_contact('vara', token)
+    assert identity.station_owes
+
+
+def test_a_caller_can_interrupt_the_wait_for_a_peer_id(arb):
+    identity = arb.identity = Identity('N0CALL')
+    token = arb.claim_contact('vara')
+    arb.submit(req(protocol='vara'))
+    arb.release_contact('vara', token, peer_closed=True)
+    assert identity.due and not arb.id_first
+    token = arb.claim_contact('vara')
+    assert token is not None and not identity.due
+    arb.submit(req(protocol='vara'))
+    arb.release_contact('vara', token, peer_closed=False)
+    assert identity.due and arb.id_first
+
+
+def test_an_unkeyed_contact_preserves_the_earlier_ids_slot(bench):
+    identity = bench.identity = Identity('N0CALL')
+    hold = object()
+    identity.end(hold=hold)
+    bench.answer_before_id = True
+    token = bench.claim_contact('vara')
+    bench.release_contact('vara', token)
+    assert identity.station_owes and identity.hold is hold
+
+
+def test_an_attended_contact_leaves_its_id_to_the_session(bench):
+    bench._attended = lambda session: session in (None, 'human')
+    identity = bench.identity = Identity('N0CALL', interval_s=80)
+    authority = bench.authority('human')
+    token = bench.claim_contact('vara', authority=authority)
+    bench.submit(req(authority=authority))
+    bench.release_contact('vara', token)
+    assert not identity.due
+    identity._last -= identity.interval_s
+    assert identity.due and not identity.station_owes
+    assert not bench.identify_if_free(centred(7_100_000, 500))
+
+
+@pytest.fixture
+def link_station(bench):
+    bench.rig.dial = lambda: 7_100_000
+    rig = SimpleNamespace(max_key_s=30., ptt=SimpleNamespace(settle_s=0))
+    cfg = SimpleNamespace(declared_power_w=1, rig=rig, protocols={})
+    return SimpleNamespace(audio=bench.audio, rig=bench.rig, arbiter=bench, cfg=cfg)
+
+
+def test_an_unkeyed_aether_contact_leaves_the_clock_alone(bench, link_station):
+    from hfmodem.station.link import AetherLink
+
+    identity = bench.identity = Identity('N0CALL')
+    runtime = AetherLink(link_station).runtime
+    assert runtime.contact.admit()
+    runtime._release()
+    assert bench.contact is None and not identity.owed
+
+
+@pytest.mark.parametrize('source', ['W9SSJ-1', 'TACTIC'])
+def test_robust_packet_identifies_only_by_our_source_address(bench, link_station, monkeypatch, source):
+    from hfmodem.ax25.frame import ui_frame
+    from hfmodem.station.link import RprLink, RprRequest
+
+    identity = bench.identity = Identity('W9SSJ')
+    link_station.cfg.protocols['rpr'] = SimpleNamespace(options={})
+    link = RprLink(link_station)
+    monkeypatch.setattr(link.access, 'contend', lambda *args: True)
+    monkeypatch.setattr(link, '_eligible', lambda: True)
+    token = bench.claim_contact('rpr')
+    identity.note_transmitted()
+    packet = RprRequest(1, ui_frame(source, 'W9SSJ', b'hello'), RequestState(), time.monotonic())
+    link._serve(packet)
+    assert packet.completion == ('sent', '')
+    bench.release_contact('rpr', token)
+    assert identity.owed is (source == 'TACTIC')
+    assert identity.due is identity.owed
+
+
+@pytest.fixture
+def ardop_link(link_station, monkeypatch):
+    from hfmodem.besra import decoder_process
+    from hfmodem.station.link import BesraLink
+
+    monkeypatch.setattr(decoder_process, 'DecoderProcess', lambda: SimpleNamespace(
+        poll=lambda: [], failure=None, close=lambda: None))
+    link = BesraLink(link_station)
+    try:
+        yield link.modem
+    finally:
+        link.stop()
+
+
+def check_id_requests(bench, authority):
+    sent = bench.sent
+    emission = centred(7_100_000, 500)
+    assert not bench.identify_if_free(emission)
+    with pytest.raises(Refused):
+        bench.identify(emission)
+    with pytest.raises(Refused):
+        bench.submit(req(protocol='ident', authority=authority))
+    assert bench.submit_result(req(protocol='ident')).outcome == 'refused'
+    with pytest.raises(Refused), bench.lease(protocol='ident', emission=emission, authority=authority):
+        pytest.fail('identification lease entered during contact')
+    assert bench.sent == sent and 'ident' not in bench.last_sent
+
+
+@pytest.mark.parametrize('protocol', [*LINKS, 'burst'])
+@pytest.mark.parametrize('mode', ['mode', 'cw', 'none'])
+@pytest.mark.parametrize('attended', [False, True])
+def test_identification_through_a_long_contact(bench, link_station, request, monkeypatch, protocol, mode, attended):
+    bench._attended = lambda sid: sid == 'keyboard'
+    authority = bench.authority('keyboard' if attended else 'host')
+    if protocol in ('ardop', 'burst'):
+        return ardop_contact(bench, request.getfixturevalue('ardop_link'), protocol == 'burst',
+                             monkeypatch, authority, mode, attended)
+    station_contact(bench, protocol, authority, mode, attended)
+
+
+def station_contact(bench, protocol, authority, mode, attended):
+    now = 0.
+    identity = bench.identity = Identity('W9SSJ', interval_s=25, mode=mode, clock=lambda: now)
+    token = bench.claim_contact(protocol, authority=authority)
+    assert token is not None and bench.contact_attended == attended
+    named = protocol == 'rpr'
+    for _ in range(4):
+        bench.submit(req(protocol=protocol, authority=authority, identifies=named))
+        now += 30
+        check_id_requests(bench, authority)
+    assert bench.sent == 4 and identity.unnamed != named
+    if protocol == 'pactor':
+        identity.end()
+        if identifies(mode):
+            bench.identify(centred(7_100_000, 500))
+            assert bench.sent == 5
+    bench.release_contact(protocol, token)
+    closing = identifies(mode) and not named
+    if closing and protocol != 'pactor':
+        assert identity.station_owes is not attended
+        assert bench.identify_if_free(centred(7_100_000, 500))
+        joined(bench._errand)
+    now += 90
+    assert not identity.owed and not identity.due and not identity.station_owes
+    assert not bench.identify_if_free(centred(7_100_000, 500))
+    assert identity.unnamed == (mode == 'none' and not named)
+    assert bench.sent == (5 if closing else 4)
+
+
+def test_none_disables_the_station_id_even_at_contact_end(bench):
+    now = 0.
+    identity = bench.identity = Identity('W9SSJ', interval_s=25, mode='none', clock=lambda: now)
+    identity.begin()
+    identity.note_transmitted()
+    now = 120.
+    identity.end()
+    assert identity.unnamed and not identity.owed and not identity.due
+    assert not bench.identify_if_free(centred(7_100_000, 500))
+    assert not bench.sent
+
+
+def test_sabir_keeps_its_turn_when_the_station_id_is_due(bench):
+    now = 0.
+    bench.identity = Identity('W9SSJ', interval_s=25, clock=lambda: now)
+    bench.active_protocols = lambda: ('sabir',)
+    for now in (0., 30., 60., 90.):
+        bench.submit(req(protocol='sabir'))
+        check_id_requests(bench, bench.authority())
+    bench.active_protocols = lambda: ()
+    assert bench.identify_if_free(centred(7_100_000, 500))
+    joined(bench._errand)
+    assert bench.sent == 5 and not bench.identity.owed
+
+
+@pytest.mark.parametrize('mode', [
+    *MODES, 'station', 'burst', 'sabir', 'rtty', 'pactor-1', 'pactor-2', 'pactor-3', 'pactor-4',
+    'unattended-data2g', 'unattended-ardop', 'unattended-burst',
+    pytest.param('pactor-encrypted', marks=pytest.mark.slow),
+])
+def test_long_chat_identification(mode, tmp_path, monkeypatch, request):
+    from hfmodem.tests.contact.test_peer import long_terminal_chat
+
+    protocol = mode.removeprefix('unattended-')
+    unattended = protocol != mode
+    if protocol == 'station':
+        bench = request.getfixturevalue('bench')
+        return station_contact(bench, 'vara', bench.authority(), 'cw', False)
+    if protocol in ('ardop', 'burst'):
+        bench = request.getfixturevalue('bench')
+        bench._attended = lambda sid: sid == 'keyboard'
+        authority = bench.authority('host' if unattended else 'keyboard')
+        ardop_contact(bench, request.getfixturevalue('ardop_link'), protocol == 'burst',
+                      monkeypatch, authority, 'cw', not unattended)
+    elif protocol == 'data2g':
+        data2g_contact(request.getfixturevalue('link_station'), attended=not unattended)
+    elif protocol == 'sabir':
+        sabir_contact()
+    elif protocol == 'rtty':
+        rtty_over(tmp_path)
+    elif protocol == 'pactor-encrypted':
+        from hfmodem.tests.shrike.test_encrypted_link_id import Provider, check, contact
+        sides = contact(tmp_path, monkeypatch, level=1, seconds=1810, sender=0, provider=Provider(), cwid='4 2')
+        check(sides, 1, 0, 1810)
+    elif protocol.startswith('pactor-'):
+        from hfmodem.shrike import arq
+        from hfmodem.shrike.spec import Protocol
+        from hfmodem.tests.shrike.test_host_cwid import pending_interval
+        level = Protocol(protocol.upper())
+        tx, host, packets, original = pending_interval(tmp_path, protocol=level, original=b'Hi')
+        assert host.protocol == level and packets[0][1] == original
+        answers = []
+        host.send_cs = lambda *a, **kw: answers.append(a)
+        host.arq.role = arq.IRS
+        host.tick()
+        assert host.arq.role == arq.IRS and len(packets) == len(answers) == 1
+        assert not tx.live.sent and not tx.rig.edges
+    if not unattended and protocol not in ('sabir', 'rtty'):
+        carrier = 'ardop' if protocol == 'burst' else protocol.split('-')[0]
+        long_terminal_chat(tmp_path, carrier, True)
+
+
+def sabir_contact():
+    from hfmodem.sabir.arq import wire
+    from hfmodem.tests.sabir.test_m4 import _connected_initiator
+
+    now = [0.]
+    io, fsm = _connected_initiator(now)
+    io.controls.clear()
+    for _ in range(4):
+        now[0] += 610
+        fsm.on_host_data(b'Hello')
+        seq, _, _, count = io.datas[-1]
+        fsm.on_control(wire.Control(wire.ACK, fsm.session, seq=seq,
+                                    mask=wire.cw_mask(range(count)), aux=wire.ack_aux(None)))
+        assert not io.controls
+    assert len(io.datas) == 4
+    fsm.on_host_disconnect()
+    assert [(c.type, c.call) for c in io.controls] == [(wire.DISC, 'ALICE')]
+
+
+def rtty_over(tmp_path):
+    from hfmodem.tests.lanner.air import retire
+    from hfmodem.tests.lanner.test_answer import Pair
+
+    pair = Pair(tmp_path, id_interval_s=40, timeout_s=25)
+    try:
+        pair.admitted()
+        pair.answer.send('HELLO\n')
+        assert pair.run(20, lambda: pair.answer.sent)
+        pair.answer.pause()
+        pair.heard('HELLO')
+        before = list(pair.board.audio.keyed)
+        pair.run(130)
+        assert pair.board.audio.keyed == before and [row['kind'] for row in pair.answer.ids] == ['greeting']
+        pair.answer.end('done')
+        pair.heard('K1ABC DE N0BBS SK')
+        assert [row['kind'] for row in pair.answer.ids] == ['greeting', 'closing']
+    finally:
+        retire(pair.board)
+        retire(pair.caller)
+
+
+def data2g_contact(station, *, attended, closer='N0AAA', id_mode='mode', long=True):
+    from random import Random
+
+    from hfmodem.goshawk.messages import read_control, unpack
+    from hfmodem.goshawk.receive import receive
+    from hfmodem.station.link import GoshawkLink
+    from hfmodem.tests.goshawk.test_receive import channel
+
+    calls = ('N0AAA', 'K1BBB-7')
+    received = [bytearray(), bytearray()]
+    ends = [[], []]
+    modems = []
+    marked = []
+
+    def transmit(audio, *, identifies, **kw):
+        marked.append(identifies)
+        return round(now*48000) + len(audio)*6
+
+    for i, call in enumerate(calls):
+        identity = Identity(call.partition('-')[0], mode=id_mode)
+        arbiter = SimpleNamespace(identity=identity, contact_attended=attended, receive_boundary=(0, 0))
+        lane = GoshawkLink(SimpleNamespace(cfg=station.cfg, arbiter=arbiter))
+        lane.contact.admit = lambda **kw: True
+        lane.transmit = transmit
+        modem = lane.modem_factory()
+        assert not modem.attended
+        modem.session.random = Random(i)
+        modem.observer = SimpleNamespace(modem_data_received=received[i].extend,
+                                         modem_over=lambda *args, log=ends[i]: log.append(args))
+        modem.set_mycall([call])
+        modem.set_listen(True)
+        modems.append(modem)
+
+    a, b = sessions = [m.session for m in modems]
+    a.connect(*calls, 1., 0x1234)
+    lines = [b'hello\r', b'how are you\r', b'fine here\r', b'goodbye\r'] * 4 if long else []
+    writes = iter(enumerate(lines))
+    write = next(writes, None)
+    close = 1610 if long else 12
+    ids = []
+    closing = []
+    answer_end = None
+    now = 0.
+    while any(s.active for s in sessions):
+        i = int(b.due < a.due)
+        sender, peer = sessions[i], sessions[1-i]
+        if write and 10+100*write[0] <= sender.due:
+            now = max(now, 10+100*write[0])
+            assert modems[0].connected and modems[0].attended == attended
+            a.write(write[1], now)
+            write = next(writes, None)
+            continue
+        if close <= sender.due:
+            now = max(now, close)
+            assert a.link and b.link
+            sessions[calls.index(closer)].disconnect(now)
+            close = float('inf')
+            continue
+        assert now <= sender.due < (1665 if long else 90)
+        if sender.action == 'final':
+            assert sender.due == now+.12
+        elif sender.action == 'id':
+            assert sender.due == answer_end+2.5
+        now = sender.due
+        bursts = sender.tick(now)
+        assert bursts
+        modems[i]._send(bursts)
+        names = []
+        for j, burst in enumerate(bursts):
+            wave = burst.render()
+            rx = receive(channel(wave, 20, int(now*100)))
+            assert rx and rx.header == burst.header
+            public = read_control(rx, 0, 0) if not burst.call else None
+            if public and 16 in public[0].ext:
+                name = unpack(int.from_bytes(public[0].ext[16][:8], 'big'), 64)
+                assert name == calls[i]
+                names.append(name)
+                if sender.link:
+                    assert not attended and j == 0 and len(bursts) == 2
+                    ids.append(name)
+            now += len(wave)/8000
+            assert peer.hear(rx, now)
+            if not sender.link and calls[i] != closer and j == 0:
+                answer_end = now
+        assert marked.pop() == bool(names)
+        if not sender.link and not sender.call:
+            closing.append((calls[i], len(bursts), names))
+        for modem in modems:
+            modem._release()
+
+    assert ends == [[(True, 0)], [(True, 0)]]
+    assert received == [b'', b''.join(lines)]
+    if attended or not long or id_mode == 'none':
+        assert not ids
+    else:
+        assert ids.count(calls[0]) >= 3
+    other = calls[1-calls.index(closer)]
+    if id_mode == 'none':
+        assert closing == [(other, 1, [])]
+    else:
+        assert closing == [(other, 2, [other]), (closer, 1, [closer])]
+
+
+def ardop_contact(bench, ardop_link, burst, monkeypatch, authority, mode, attended):
+    from hfmodem.besra.station_runtime import _Observer
+    from hfmodem.besra.arq import modem
+    from hfmodem.besra.sim.air import StepAir
+    from hfmodem.tests.besra.test_integration import Recorder
+
+    monkeypatch.setattr(modem, 'ID_INTERVAL_S', 30.)
+    air = StepAir()
+    identity = bench.identity = Identity('W9SSJ', interval_s=25, mode=mode, clock=lambda: air.clock)
+    ours, peer = ardop_link.core, modem.BesraModem(burst=burst)
+    observer = Recorder('station')
+    ardop_link.set_burst(burst)
+    ardop_link.set_mycall('W9SSJ')
+    ardop_link.authority = authority
+    ardop_link._observer = observer
+    ours.set_cwid(True)
+    ours.start(_Observer(ardop_link))
+    peer.set_mycall('K7ABC')
+    peer.set_listen(True)
+    received = bytearray()
+    remote = Recorder('peer')
+    remote.modem_data_received = lambda kind, data: received.extend(data) if kind == 'ARQ' else None
+    peer.start(remote)
+    output = ours.audio_out
+    air.join(ours)
+    deliver = ours.audio_out
+
+    traffic = []
+    def transmit(samples):
+        stream = ours._burst.stream if burst else None
+        own_data = bool(ours.emitting['payload_bytes']) and not (stream is not None and stream.answering)
+        traffic.append((ours.connected, ours.emitting['packet_kind'], ours._clock, ours.emitting_call, own_data))
+        output(samples)
+        deliver(samples)
+
+    ours.audio_out = transmit
+    air.join(peer)
+    assert ardop_link.contact.admit(authority=authority)
+    (ours.burst_connect if burst else ours.connect)('K7ABC')
+    air.run(28, quiet_ticks=1000)
+    assert ours.connected and peer.connected and identity.unnamed
+    assert identity.owed == identifies(mode)
+    assert ours.attended == attended
+    assert not identity.due or attended
+    with pytest.raises(ValueError, match='idle'):
+        ours.send_id()
+    lines = [b'Good morning\r', b'Fine here\r', b'Goodbye\r']
+    for end, line in zip((48, 85, 120), lines):
+        check_id_requests(bench, authority)
+        ours.transmit(line)
+        air.run(end, quiet_ticks=1000)
+        assert ours.connected
+        assert observer.rx.count(b'W9SSJ') == (0 if attended else {48: 0, 85: 1, 120: 2}[end])
+    assert received == b''.join(lines)
+    since, ids = None, 0
+    for i, (up, label, at, named, own_data) in enumerate(traffic):
+        due = not attended and since is not None and at - since >= modem.ID_INTERVAL_S
+        if label.startswith('IDFrame'):
+            assert up and due and label == 'IDFrame' and named == 'W9SSJ'
+            linked, _, when, _, following = traffic[i+1]
+            assert linked and when == at and following
+            ids += 1
+        elif up and own_data:
+            assert not due
+        if named:
+            since = None
+        elif since is None:
+            since = at
+    assert ids == (0 if attended else 2)
+    assert observer.rx.count(b'W9SSJ') == ids
+    observer.rx.clear()
+    peer.disconnect()
+    air.run(170, quiet_ticks=1000)
+    ardop_link._refresh()
+    assert observer.disconnected and observer.rx.count(b'W9SSJ') == 1
+    assert traffic[-1][:2] == (False, 'IDFrame + CWID')
+    assert bench.contact is None and not identity.unnamed and not identity.owed
+    assert 'ident' not in bench.last_sent and not bench.identify_if_free(centred(7_100_000, 500))
+
+
+@pytest.mark.parametrize('outcome, release', [
+    ('whole', 0), ('cut', 0), ('other call', 0), ('silent', 0), ('whole', 81)])
+def test_only_a_complete_ardop_id_for_this_station_settles_the_debt(
+        bench, ardop_link, outcome, release):
+    from hfmodem.tests.besra.test_integration import Recorder
+
+    now = 0
+    identity = bench.identity = Identity('W9SSJ', interval_s=80, clock=lambda: now)
+    ardop_link.set_mycall('K7ABC' if outcome == 'other call' else 'W9SSJ')
+    if outcome == 'silent':
+        ardop_link.set_drivelevel(0)
+    ardop_link.core.start(Recorder('station'))
+    assert ardop_link.contact.admit()
+    bench.submit(req(protocol='ardop'))
+    now = release
+    ardop_link.contact.close()
+    assert identity.owed and not identity.due
+    now += 5
+    assert identity.owed and not identity.due
+    assert ardop_link.contact.admit()
+    if outcome == 'cut':
+        bench.audio.edges.clear()
+        bench.audio.wait_gate = threading.Event()
+        thread, results = background(ardop_link.core.send_id)
+        assert bench.audio.wait_entered.wait(20) and bench.rig.keyed
+        bench.stop()
+        joined(thread)
+        assert isinstance(results[0], BurstInvalidated)
+    else:
+        ardop_link.core.send_id()
+    ardop_link._refresh()
+    assert bench.contact is None and not identity.due
+    now = release + 80
+    assert identity.owed is (outcome != 'whole')
+    assert identity.station_owes is (outcome != 'whole')
+
+
+def test_ardop_none_leaves_sendid_to_the_host(bench, link_station, request):
+    from hfmodem.tests.besra.test_integration import Recorder
+
+    bench.identity = Identity('W9SSJ', mode='none')
+    link_station.cfg.station = config.Station(mycall='W9SSJ', id_mode='none')
+    modem = request.getfixturevalue('ardop_link')
+    modem.set_mycall('W9SSJ')
+    core = modem.core
+    core.start(Recorder('station'))
+    assert modem.contact.admit()
+    core._emit_samples(np.ones(1200, dtype='<i2'), label='DISC')
+    assert bench.identity.unnamed
+    core._identify_on_close('peer_disc')
+    core._owe_identification()
+    assert not core.owes_identification and bench.sent == 1
+    core.send_id()
+    assert not bench.identity.unnamed and bench.sent == 2
+
+
+@pytest.mark.parametrize('closer', ['N0AAA', 'K1BBB-7'])
+@pytest.mark.parametrize('id_mode', ['mode', 'none'])
+def test_data2g_goodbye_answer_and_closing_ids(link_station, closer, id_mode):
+    data2g_contact(link_station, attended=False, closer=closer, id_mode=id_mode, long=False)
+
+
+def test_data2g_none_suppresses_interval_ids(link_station):
+    data2g_contact(link_station, attended=False, id_mode='none')
+
+
 def test_only_unidentified_output_owes_an_id(arb):
     """An idle station keys no ID, and neither does one whose last emission named
     it; anything else owes one an interval after its first unidentified emission,
@@ -1610,6 +2420,25 @@ def test_only_unidentified_output_owes_an_id(arb):
     assert identity.due
 
 
+def test_an_id_a_new_contact_went_ahead_of_waits_for_its_end(arb):
+    identity = arb.identity
+    arb.submit(req(at=int(arb.audio.samples) + 100))
+    identity.end()
+    assert arb.id_first and arb.claim_contact('vara') is None
+    arb.answer_before_id = True
+    token = arb.claim_contact('vara')
+    assert token is not None and not identity.due
+    arb.submit(req(at=int(arb.audio.samples) + 100))
+    arb.release_contact('vara', token)
+    assert identity.due, 'the new contact ended with the ID still owed'
+    token = arb.claim_contact('vara')
+    identity._last -= identity.interval_s
+    assert identity.carried and not identity.due and not arb.id_first
+    identity.note_sent()
+    arb.release_contact('vara', token)
+    assert not identity.due
+
+
 def test_a_burst_cut_after_it_keyed_still_owes_an_id(arb, monkeypatch):
     finish = arb._await_finish
 
@@ -1624,3 +2453,30 @@ def test_a_burst_cut_after_it_keyed_still_owes_an_id(arb, monkeypatch):
     assert not identity.due
     identity._last -= identity.interval_s
     assert identity.due
+
+
+class ClockedCard(Card):
+    """Capture arrives a whole block at a time; the output keeps continuous time."""
+
+    def __init__(self, blocksize, now):
+        super().__init__(tx=0)
+        self.blocksize, self.n = blocksize, now
+        self.samples = now // blocksize * blocksize
+
+    def arm_burst(self, samples, at):
+        at = max(at, self.samples + self.lat + arm_notice(self.blocksize))
+        self.pending = samples, at
+        return at
+
+
+@pytest.mark.parametrize('settle_ms', [30, 40])
+@pytest.mark.parametrize('blocksize', [128, 512, 1024])
+def test_a_burst_queued_in_time_has_its_whole_settle(rig, monkeypatch, blocksize, settle_ms):
+    settle, at = settle_ms * 48, 200_000
+    first = max(settle, arm_notice(blocksize) + 1152)
+    key = rig.key
+    for early in range(first, first + blocksize, max(blocksize // 5, 1)):
+        card, keyed = ClockedCard(blocksize, at - early), []
+        monkeypatch.setattr(rig, 'key', lambda *a, **kw: (keyed.append(card.n), key(*a, **kw))[1])
+        TxArbiter(card, rig).submit(req(at=at, settle_s=settle_ms / 1000))
+        assert keyed == [at - settle]

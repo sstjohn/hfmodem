@@ -6,11 +6,12 @@ import pytest
 
 from hfmodem.contact.chat_roam import CLEAR_WAIT_S, Roam, Stack, advertise_words, builtin
 from hfmodem.contact.vchat import QSY_INVITE_S
-from hfmodem.station.listener import MODES
 from hfmodem.tests.contact.test_listener_chat import FakeSession
 from hfmodem.tests.station.test_listener import listener as listener
 
 HOME = 14_112_000
+#: The modes whose sessions run here.
+MODES = ('vara', 'pactor', 'ardop')
 
 
 class Air:
@@ -34,7 +35,7 @@ class Trip(FakeSession):
         self.mode, self.air = mode, air
         self.hopping = SimpleNamespace(last_tx={})
         self.client = SimpleNamespace(connected=False, bandwidth=500, mycall='W9SSJ', link_generation=1,
-                                      check_broadcast=self.check_broadcast, finish=self.identify)
+                                      check_broadcast=self.check_broadcast)
         self.broadcast = SimpleNamespace(active=False, waiting=None, selected=None, outcome=None)
         self.flow.qsy_phase, self.flow.qsy_receiving = None, False
         self.peer, self.homes = None, []
@@ -43,10 +44,7 @@ class Trip(FakeSession):
         if self.mode == 'ardop' and len(text.encode()) > 36:
             raise ValueError('an ARDOP broadcast is one FEC frame')
 
-    def _identify_steps(self):
-        return ()
-
-    def identify(self, steps):
+    def finish_id_now(self):
         self.air.ids.append((self.mode, self.air.here()))
         self.owed = False
 

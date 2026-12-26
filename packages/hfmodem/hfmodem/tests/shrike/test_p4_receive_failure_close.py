@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""VE3KPG-80 12-20 04:05Z: a mail receive that broke closes its P4 link.
+"""A mail receive that breaks closes its P4 link.
 
-The body at 1028.916 and the long at 1031.416 that repeated it from byte 0
-left an unreadable header at 04:23:39Z. The link then carried the message for
-140 s more, every packet acknowledged, until 16 cycles went unread.
+A body and a long packet that repeats it from byte 0 leave an unreadable
+header. The link closes then, instead of acknowledging the rest of the message.
 """
 from types import SimpleNamespace
 

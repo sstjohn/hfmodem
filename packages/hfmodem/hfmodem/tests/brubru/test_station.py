@@ -194,6 +194,19 @@ def test_card_stream_positions_chunk_invariant(chunk):
     assert st.link.receiver.buffered <= st.link.receiver.MAX_SAMPLES
 
 
+def test_the_receiver_rests_through_another_modes_contact_and_hears_the_next_call():
+    st = station()
+    raw = ui_frame('N0CALL', 'CQ', b'over here')
+    burst, = tx.transmit([raw])
+    call = np.concatenate([np.zeros(48000), burst.card_audio(), np.zeros(48000)])
+    token = st.arbiter.claim_contact('vara')
+    st.audio.samples = len(call)
+    assert feed(st.link, call) == []
+    st.arbiter.release_contact('vara', token)
+    st.audio.samples *= 2
+    assert [d.frames for _, d in feed(st.link, call, start=len(call))] == [(raw,)]
+
+
 @pytest.mark.parametrize('cause', ['drop', 'resync', 'timestamp', 'flush', 'gap'])
 def test_fault_discards_through_next_boundary_and_next_burst_decodes(cause):
     st = station(transmitter=False)
@@ -966,7 +979,7 @@ def test_station_releases_ptt_when_rig_startup_fails(monkeypatch, failure):
     lines = []
 
     class Line:
-        def __init__(self, port):
+        def __init__(self, port, **kw):
             self.released = False
             lines.append(self)
 
@@ -988,7 +1001,7 @@ def test_station_releases_ptt_when_rig_startup_fails(monkeypatch, failure):
         def close(self):
             self.ptt.release()
 
-    monkeypatch.setattr(process, 'RtsPtt', Line)
+    monkeypatch.setattr('hfmodem.core.ptt.RtsPtt', Line)
     monkeypatch.setattr(process, 'RigctldCat', lambda *a, **kw: SimpleNamespace(
         open=lambda: None, close=lambda: None))
     monkeypatch.setattr(process, 'Rig', Radio)

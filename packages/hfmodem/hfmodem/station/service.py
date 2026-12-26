@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import queue
 import socket
+import subprocess
 import threading
 import time
 import tomllib
@@ -25,6 +26,7 @@ from hfmodem.core.operations import LeaseTimeout
 from hfhost.waits import Timer, join
 from . import wire
 from .chat_transport import Events, MiB, TerminalResults, TokenBucket, encode_event
+from .lan import Lobby
 from .sessions import Refused
 
 
@@ -42,6 +44,14 @@ class BindConflict(RuntimeError):
     def __init__(self, detail, exit_code):
         super().__init__(detail)
         self.exit_code = exit_code
+
+
+def check_loan(args):
+    loan = args.get('resume_after')
+    if loan is not None and not (isinstance(loan, dict) and set(loan) == {'pid', 'started'}
+                                 and type(loan['pid']) is int and loan['pid'] > 1
+                                 and isinstance(loan['started'], str)):
+        raise ValueError('resume_after names a process by pid and start')
 
 
 def endpoint(station_file):
@@ -63,20 +73,21 @@ class Service:
         self.started_utc = utc()
         self.commands = queue.Queue(64)
         self._ids = OrderedDict()
-        self._chat_payloads = OrderedDict()
         self.results = TerminalResults()
-        self.chat = None
         self._bulk_lock = threading.Lock()
         self._bulk_budget = TokenBucket.bulk()
         self._sse_slots = threading.BoundedSemaphore(8)
-        self._chat_pump_failed = False
-        self._failed_subscription = None
         self._submit_lock = threading.Lock()
         self._closed = threading.Event()
         self._mounts = {}
         self._shutdown_seq = None
         self._delivered = 0
+        self._radio, self._radio_at = None, 0.0
         self._http = self._http_thread = self._worker = None
+        #: The browser chat, when a face mounted one, and the home-network address it opened.
+        self.web = self.lan = self._lan_http = None
+        #: The one other command a page can start, and its STOP: a `web_run.WebRun`.
+        self.run = None
         self.station = station
 
     @property
@@ -91,14 +102,6 @@ class Service:
                 station_url=f'http://127.0.0.1:{self.port}', incarnation=self.incarnation)
             if self._http is not None:
                 station.sessions.recover()
-        if station is not self._station:
-            if self.chat is not None:
-                self.chat.revoke()
-            if station is not None:
-                from .chat import Chat
-                self.chat = Chat(self, station)
-            else:
-                self.chat = None
         self._station = station
 
     def mount(self, prefix, handler):
@@ -115,9 +118,7 @@ class Service:
                                     incarnation=self.incarnation, started_utc=self.started_utc)
             state.setdefault('station', {})['station_file'] = self.station_file
             state.update(seq=self.events.seq, utc=utc())
-        if self.chat is not None:
-            state['chat_lifecycle'] = self.chat.lifecycle()
-            state['chat'] = self.chat.live()
+        state['links'] = self.web.links() if self.web is not None else []
         return state
 
     def read_bulk(self, path, query):
@@ -135,10 +136,8 @@ class Service:
                 return values[0]
             if path == wire.COMMAND_RESULT:
                 payload = self.results.lookup(value('incarnation'), value('client'), value('id'))
-            elif path in wire.CHAT_READ_PATHS and self.chat is not None:
-                payload = self.chat.read(path, query)
             else:
-                raise ValueError('chat unavailable or unknown read path')
+                raise ValueError('unknown read path')
             encoded = json.dumps(payload, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
             if len(encoded) > 4 * MiB:
                 raise ValueError('bulk response exceeds 4 MiB; use a result page')
@@ -154,9 +153,23 @@ class Service:
         service = self
 
         class Handler(BaseHTTPRequestHandler):
+            #: The home-network address served, or None for loopback.
+            lan = None
+            cookie = None
+
+            def end_headers(self):
+                if self.cookie is not None:
+                    self.send_header('Set-Cookie', self.cookie)
+                # A page of another site must not lay this one, with its buttons, under its own.
+                self.send_header('X-Frame-Options', 'SAMEORIGIN')
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                super().end_headers()
+
             def setup(self):
                 super().setup()
                 self.connection.settimeout(2)
+                if self.lan is not None:
+                    self.rfile = self.server.reader(self.connection)
 
             def log_message(self, *_):
                 pass
@@ -184,14 +197,20 @@ class Service:
 
             def handle_route(self, method):
                 try:
-                    if self.headers.get_all('Host', []) not in [
-                            [f'{host}:{service.port}'] for host in ('localhost', '127.0.0.1', '[::1]')]:
-                        self.reply(403, {'error': 'expected loopback Host and bound port'})
+                    hosts = ('localhost', '127.0.0.1', '[::1]') if self.lan is None else (self.lan,)
+                    if self.headers.get_all('Host', []) not in [[f'{host}:{service.port}'] for host in hosts]:
+                        self.reply(403, {'error': f'expected {"loopback" if self.lan is None else "this"} '
+                                                  'Host and bound port'})
                         return
                     route = urlsplit(self.path)
+                    if self.lan is not None and not service.web.admits(self.headers):
+                        service.web.door(self, route.path)
+                        return
+                    if service.web is not None and self.lan is None and route.path == '/':
+                        self.cookie = service.web.cookie()
                     if method in ('GET', 'HEAD') and route.path == wire.STATE:
                         self.reply(200, service.snapshot())
-                    elif method in ('GET', 'HEAD') and route.path in (*wire.CHAT_READ_PATHS, wire.COMMAND_RESULT):
+                    elif method in ('GET', 'HEAD') and route.path == wire.COMMAND_RESULT:
                         self.reply(200, service.read_bulk(route.path, parse_qs(route.query)))
                     elif method == 'GET' and route.path == wire.EVENTS:
                         after = self.headers.get('Last-Event-ID',
@@ -289,6 +308,9 @@ class Service:
                 payload = json.loads(response.read(65536))
                 found = repr(payload)
                 identity = payload['service']
+                if response.status == 200 and identity['name'] == wire.SERVICE_NAME:
+                    found = (f"the station console for {payload['station']['station_file']} is already running "
+                             f"there (pid {identity['pid']}, {identity['state']})")
                 if (response.status == 200 and identity['name'] == wire.SERVICE_NAME
                         and type(identity['schema']) is int and identity['schema'] == wire.SCHEMA
                         and identity['state'] in wire.SERVICE_STATES
@@ -303,7 +325,11 @@ class Service:
                     timer.cancel()
                     timer.join()
                 connection.close()
+            if code == wire.EXIT_ALREADY_RUNNING:
+                found += ('; `hfmodem console own` gives it the radio and `hfmodem station stop` ends it. '
+                          'Chat, mail and other console sessions run beside it')
             raise BindConflict(f'{self.station_file}: port {self.port}: {found}', code) from exc
+        self._handler = Handler
         self.port = self._http.server_port
         if self.station is not None:
             try:
@@ -317,6 +343,14 @@ class Service:
         self._http_thread.start()
         self._worker = threading.Thread(target=self._dispatch, name='station-commands', daemon=True)
         self._worker.start()
+
+    def open_lan(self, address):
+        """Serve a home-network address too; every request there needs the browser chat's key."""
+        server = type('LanServer', (Lobby, ThreadingHTTPServer), {})
+        self._lan_http = server((address, self.port), type('Lan', (self._handler,), {'lan': address}), self.web.admits)
+        self.lan = address
+        threading.Thread(target=self._lan_http.serve_forever, kwargs={'poll_interval': .05},
+                         name='station-lan', daemon=True).start()
 
     def _result(self, command, state, *, retain=True, **fields):
         result = dict(id=command['id'], client=command['client'], state=state,
@@ -335,32 +369,28 @@ class Service:
         if len(encoded) > 4096:
             raise ValueError('command exceeds 4096 bytes')
         command = json.loads(encoded)
-        signature = json.dumps(command, sort_keys=True).encode('utf-8')
         station = self.station
         with self._submit_lock, (station.sessions.lock
                                 if station is not None and command['kind'] != 'stop'
                                 else nullcontext()):
             kind = command['kind']
-            chat_kind = kind in wire.CHAT_COMMAND_KINDS
-            key = (command['client'], command['id']) if chat_kind else command['id']
+            key = command['id']
             authorized = False
             try:
                 if station is None:
                     raise Refused(wire.REFUSAL_STARTING)
                 if self._closed.is_set() or station._stop.is_set():
                     raise Refused(wire.REFUSAL_SHUTTING_DOWN)
-                if not chat_kind and kind not in ('control', 'stop', 'shutdown'):
+                if kind not in ('control', 'stop', 'shutdown'):
                     station.sessions.authorize(command)
                 authorized = True
                 if key in self._ids:
-                    if chat_kind and self._chat_payloads.get(key) != signature:
-                        raise Refused('command-id-conflict')
                     ack = self._ids[key]
                     if kind == 'control':
                         station.sessions.authorize(dict(kind='control', client=command['client'], **ack))
                     return dict(ack)
-                if chat_kind:
-                    self.chat.validate(command)
+                if kind == 'release':
+                    check_loan(command.get('args', {}))
                 if kind not in ('stop', 'control', 'heartbeat', 'ack'):
                     if station.transitioning:
                         raise Refused(wire.REFUSAL_TRANSITIONING)
@@ -368,18 +398,13 @@ class Service:
                         station.sessions.check_holder()
                     if self.commands.full():
                         raise Refused(wire.REFUSAL_QUEUE_FULL)
-                if chat_kind:
-                    self.chat.reserve(command)
                 if kind in ('heartbeat', 'ack'):
                     heartbeat = station.sessions.heartbeat(command)
             except Refused as exc:
                 event = self._refused(command, exc)
                 ack = {'id': command['id'], 'seq': event['seq'], 'incarnation': self.incarnation}
-                if authorized and exc.reason not in (wire.REFUSAL_NOT_CONTROLLER,
-                                                     wire.REFUSAL_SUPERSEDED, 'command-id-conflict'):
+                if authorized and exc.reason not in (wire.REFUSAL_NOT_CONTROLLER, wire.REFUSAL_SUPERSEDED):
                     self._remember(key, ack)
-                    if chat_kind:
-                        self._chat_payloads[key] = signature
                 return ack
             event = self._result(command, 'accepted')
             ack = {'id': command['id'], 'seq': event['seq'], 'incarnation': self.incarnation}
@@ -390,69 +415,102 @@ class Service:
             elif kind in ('heartbeat', 'ack'):
                 self._result(command, 'done', result=heartbeat)
             elif kind == 'stop':
-                station.stop_transmit()
-                self._result(command, 'done', result={'stop_requested': True})
+                loan = station.operator_stop()
             else:
-                self.commands.put_nowait(command)
+                self.commands.put_nowait(dict(command, stops=station.stops))
             self._remember(key, ack)
-            if chat_kind:
-                self._chat_payloads[key] = signature
-            return ack
+        if kind == 'stop':
+            # Ending a chat that does not answer takes a while, and the caller has its acknowledgement now.
+            threading.Thread(target=lambda: self._result(command, **self._finish_stop(loan)),
+                             name='station-stop', daemon=True).start()
+        return ack
+
+    def stop(self):
+        """STOP from the page: how it ended."""
+        if self.station is None:
+            return dict(state='failed', detail='the station is still starting')
+        return self._finish_stop(self.station.operator_stop())
+
+    def _finish_stop(self, loan):
+        """What STOP does depends on who can key, and `done` is said only when none is left:
+
+        this console         ends its transmission and any handover; keeps the radio if it had it
+        our chat             takes /stop, going before all it has waiting, and has to say so;
+                             one that does not is ended, and the line proved low
+        our chat, starting   is refused when it claims the rig; once it has claimed, ended likewise
+        a page's command     is interrupted as by Ctrl-C and has to prove the line low; one that
+                             does not is ended with all under it, and the line proved low
+        a borrower, before   is refused when it claims the rig
+        a borrower, after,   is not reached: the answer is `failed` and names it
+          or another session
+        nobody               done; programs that take no rig claim cannot be seen from here
+        """
+        answers = [answer for part in (self.web, self.run) if part is not None
+                   and (answer := part.stop()) is not None]
+        try:
+            if loan is not None:
+                claim.refuse(*loan[:2])
+            holder = claim.find_holder()
+        except (OSError, claim.ClaimError, subprocess.TimeoutExpired) as error:
+            return dict(state='failed', reason=wire.FAILED_RADIO_UNKNOWN,
+                        detail=f'who has the radio cannot be told, so it may still be transmitting: {error}')
+        if holder is not None and loan is not None and holder.pid == loan[0]:
+            claim.pardon(loan[0])  # It claimed first, and is stopped or named below.
+        if any(not answer.done for answer in answers):
+            return dict(state='failed', reason=wire.FAILED_UNCONFIRMED,
+                        detail='. '.join(answer.detail for answer in answers))
+        if holder is not None and holder.pid != os.getpid() and holder not in [answer.held for answer in answers]:
+            return dict(state='failed', reason=wire.FAILED_RADIO_ELSEWHERE,
+                        detail=f'{holder.kind} {holder.operation} (pid {holder.pid}) has the radio and was not '
+                               f'stopped: stop it where it runs, or run: hfmodem down "{self.station_file}"')
+        return dict(state='done', result={'stop_requested': True}, detail='; '.join(answer.detail for answer in answers) if answers else
+                    f'the session the radio was lent to (pid {loan[0]}) will not get it'
+                    if loan is not None and holder is None else '')
 
     def _remember(self, id, ack):
         self._ids[id] = dict(ack)
         if len(self._ids) > 1000:
-            removed, _ = self._ids.popitem(last=False)
-            self._chat_payloads.pop(removed, None)
+            self._ids.popitem(last=False)
 
     def _refused(self, command, exc):
-        return self._result(command, 'refused', retain=exc.reason not in ('command-id-conflict', 'chat-lifecycle-stale'),
-                            reason=exc.reason, detail=str(exc),
+        return self._result(command, 'refused', reason=exc.reason, detail=str(exc),
                             **({'claim_holder': str(exc)} if exc.holder is not None else {}))
+
+    def _watch_radio(self):
+        """Tell the page who has the radio, and when a session has ended and left its record."""
+        if time.monotonic() < self._radio_at:
+            return
+        self._radio_at = time.monotonic() + 1
+        radio, before = self.station.look_for_holder(), self._radio
+        if radio == before:
+            return
+        self._radio = radio
+        self.events.publish('rig', {'radio': radio})
+        if before is not None and (radio is None or radio['pid'] != before['pid']):
+            self.events.publish('logbook', {'ended': before['operation']})
 
     def _dispatch(self):
         while not self._closed.is_set():
             if self.station is not None:
+                self._watch_radio()
                 self.station.sessions.expire()
-                subscription = getattr(self.chat, '_subscription', None)
-                if not self._chat_pump_failed or subscription is not self._failed_subscription:
-                    try:
-                        self.chat.pump()
-                    except Exception as error:
-                        # The controller still owns its journal/snapshot. Stop
-                        # publishing the failed batch, fence its attachment and
-                        # signal recovery without killing station safety STOP.
-                        self._chat_pump_failed = True
-                        self._failed_subscription = subscription
-                        self.chat.revoke()
-                        self.events.publish('gap', {'from': self.events.seq,
-                            'to': self.events.seq + 1, 'reason': 'chat-event-publication-failed'})
-                        self.events.publish('warning', {'reason': 'chat-event-publication-failed',
-                            'detail': str(error)[:512]})
             try:
                 command = self.commands.get(timeout=0.1)
             except queue.Empty:
                 continue
             try:
                 kind, args = command['kind'], command.get('args', {})
+                stops = command.get('stops')
                 with self.station.sessions.lock:
                     if kind == 'own' and self.station._stop.is_set():
                         raise Refused(wire.REFUSAL_SHUTTING_DOWN)
-                    if kind in wire.CHAT_COMMAND_KINDS:
-                        if kind != 'chat.start':
-                            self.chat.validate(command)
-                    else:
-                        self.station.sessions.authorize(command)
+                    self.station.sessions.authorize(command)
                     self._result(command, 'running')
-                if kind in wire.CHAT_COMMAND_KINDS:
-                    self.chat.dispatch(command, lambda status, _command=command, **fields:
-                                       self._result(_command, status, **fields))
-                    continue
-                if kind in ('release', 'shutdown'):
-                    self.chat.revoke()
                 if kind == 'own':
-                    result = self.station.own(receive=args.get('receive', False))
-                elif kind in ('release', 'shutdown'):
+                    result = self.station.own(receive=args.get('receive', False), stops=stops)
+                elif kind == 'release':
+                    result = self.station.release(resume_after=args.get('resume_after'), stops=stops)
+                elif kind == 'shutdown':
                     result = self.station.release()
                 else:
                     self._result(command, 'refused', reason=wire.REFUSAL_UNKNOWN_COMMAND)
@@ -489,25 +547,13 @@ class Service:
                 self.events.condition.wait_for(
                     lambda: self._delivered >= self._shutdown_seq, timeout=0.25)
         self._closed.set()
-        chat_failure = None
-        if self.chat is not None:
-            try:
-                self.chat.revoke()
-                self.chat.close(deadline=time.monotonic() + timeout)
-            except BaseException as exc:
-                chat_failure = exc
-        try:
-            with self.events.condition:
-                self.events.condition.notify_all()
-            if self._http is not None:
-                self._http.shutdown()
-                self._http.server_close()
-            for thread in (self._worker, self._http_thread):
-                if thread is not None:
-                    if not join(thread, time.monotonic() + timeout):
-                        raise LeaseTimeout(thread.name)
-        except BaseException:
-            if chat_failure is None:
-                raise
-        if chat_failure is not None:
-            raise chat_failure
+        with self.events.condition:
+            self.events.condition.notify_all()
+        for server in (self._lan_http, self._http):
+            if server is not None:
+                server.shutdown()
+                server.server_close()
+        for thread in (self._worker, self._http_thread):
+            if thread is not None:
+                if not join(thread, time.monotonic() + timeout):
+                    raise LeaseTimeout(thread.name)

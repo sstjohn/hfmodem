@@ -952,6 +952,8 @@ def _durable(path, data):
 
 
 def _sync_directory(path):
+    if os.name == 'nt':
+        return
     directory = os.open(path, os.O_RDONLY)
     try:
         os.fsync(directory)

@@ -292,7 +292,7 @@ html{scroll-padding-top:170px}
 <section id="ladder"><div class="wrap">
   <div class="sechead"><h2>Profiles and airtime</h2><p>The transmitter selects among the peer's accepted profiles using receiver SNR reports, successful frames and stalls. A gear order is a selection policy, not a universal robustness ranking: multipath and Doppler can change which waveform works best.</p></div>
   <div class="tbl-scroll"><table><thead><tr><th>Profile</th><th>Payload / frame</th><th>Body airtime</th><th>Floor-control cycle</th><th>Fast-control cycle</th></tr></thead><tbody id="rates"></tbody></table></div>
-  <p>Calculated error-free rates use each profile's default full frame and the actual emitted sample count. A cycle includes the data body's preamble, pilots, FEC, codeword headers, padding and guards; one 44-byte DATA control; one 44-byte ACK; and two modeled 250 ms turnarounds. The numerator counts link payload bytes. These rates exclude connection setup, teardown, retries, host record framing and CPU scheduling. They are airtime bounds, not measured channel throughput.</p>
+  <p>Calculated error-free rates use each profile's default full frame and the actual emitted sample count. A cycle includes the data body's preamble, pilots, FEC, codeword headers, padding and guards; one 44-byte DATA control; one 44-byte ACK; and two modeled 250 ms turnarounds. The numerator counts link payload bytes. These rates exclude connection setup, teardown, retries, host record framing and CPU scheduling. They are airtime bounds.</p>
   <p id="control-times" class="mono"></p>
   <p>Narrow profiles use floor control. A narrow receiver does not need to support the wider fast-control waveform. Fast control is negotiated separately.</p>
 </div></section>
@@ -305,7 +305,7 @@ html{scroll-padding-top:170px}
   <div id="measured" hidden>
     <div class="tbl-scroll"><table><thead><tr><th>Profile</th><th>Channel</th><th>SNR / 3 kHz</th><th>Offset / drift</th><th>Decoded / sent</th></tr></thead><tbody id="channel-results"></tbody></table></div>
     <p id="measurement-scope"></p>
-    <p>These are independent four-codeword bursts on the centered waveform, including real-audio conversion. Each frame uses a separately seeded channel realization. Noise is referenced to transmitted active-region mean power before fading over a 3000 Hz bandwidth. The polar workhorse and low-SNR 256-QAM cases are negative controls. Finite success counts do not establish a guaranteed operating threshold.</p>
+    <p>These are independent four-codeword bursts on the centered waveform, including real-audio conversion. Each frame uses a separately seeded channel realization. Noise is referenced to transmitted active-region mean power before fading over a 3000 Hz bandwidth. The polar workhorse and low-SNR 256-QAM cases are negative controls.</p>
   </div>
   <p>Reproduce session goodput with <code>python -m hfmodem.sabir.sim.release</code>. The reported virtual duration includes setup, acknowledgements, modeled turnarounds and disconnect. Link payload bytes exclude host record overhead. Spectrum and airtime figures on this page are regenerated from the implementation by <code>python docs/viz/tools/build.py</code>.</p>
 </div></section>

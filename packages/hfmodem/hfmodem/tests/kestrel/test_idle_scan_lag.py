@@ -74,6 +74,9 @@ def owing_an_over(bw="500"):
     io.hs = hs
     hs._link_high_speed = False
     hs._peer_over_state = None
+    hs._start_compression('OFF')
+    if bw == '500':
+        hs._rx_window.alt = 1  # The saved answer matches K5FIT's 745.
     hs._deliver([phy.vara_body(b"A" * 89, hs.caller, tail=0x81)])
     hs._key_over_answer(last=False, owes_release=False)
     assert hs._answer_owed == VA._OWED_OVER, io.msgs

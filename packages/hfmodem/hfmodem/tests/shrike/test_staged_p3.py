@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Sample-clock P3 continuations and PCM-only sessions."""
+import random
+
+import numpy as np
 import pytest
 
 from hfmodem.shrike.completion import Completion
@@ -102,6 +105,37 @@ def p3_pair(**kwargs):
     return Pair(level=3, **kwargs)
 
 
+def test_first_p3_word_changes_cycle_on_a_steady_path(tools, monkeypatch):
+    """Seed 6, 12 dB in 3 kHz, independent noise in each direction."""
+    from dataclasses import replace
+    from hfmodem.shrike.arq import State
+    from hfmodem.shrike.spec import Protocol
+    from hfmodem.tests.shrike.test_staged_runtime import Pair
+
+    class SteadyPair(Pair):
+        def record(self, i, ack):
+            super().record(i, ack)
+            for j in range(-len(ack.transmissions), 0):
+                tx = self.transmissions[i][j]
+                rms = np.sqrt(np.mean(tx.pcm ** 2))
+                self.transmissions[i][j] = replace(tx, pcm=.1 * (tx.pcm / rms))
+
+    pair = SteadyPair(level=3, block=4800)
+    sigma = np.sqrt(48000 / 6000 / 10 ** 1.2)
+    for station, seed in zip(reversed(pair.stations), np.random.SeedSequence(6).spawn(2)):
+        def receive(sample, pcm, read=station.receive, rng=np.random.default_rng(seed)):
+            return read(sample, pcm + .1 * rng.normal(0, sigma, len(pcm)))
+        monkeypatch.setattr(station, 'receive', receive)
+    data = b' '.join((tools / 'consolelib' / 'lorem-body.txt').read_bytes().split())[:600]
+    caller, answering = pair.stations
+    pair.command(0, 'connect', 'W1AW')
+    pair.until(lambda: caller.ptc.arq.state == answering.ptc.arq.state == State.CONNECTED)
+    pair.command(0, 'data', data)
+    pair.until(lambda: caller.ptc.arq.cycle_long, seconds=3)
+    pair.until(lambda: pair.received[1] == data, seconds=30)
+    assert all(s.ptc.protocol == Protocol.PACTOR3 for s in pair.stations)
+
+
 @pytest.mark.parametrize('delay', [0, 720, *range(1550, 1571)])
 @pytest.mark.parametrize('caller', [0, 1])
 def test_normal_opening_upgrades_from_pcm_and_delivers_p3(delay, caller):
@@ -149,6 +183,36 @@ def test_zero_switching_fifty_ms_opening_data_and_breakin(caller):
     assert all(s.ptc.protocol == Protocol.PACTOR3 for s in pair.stations)
     assert any(i == answerer and event[0] == 'tx' and 'BREAK-IN' in event[1]
                and event[2] == 'sent' for i, _, event in pair.trace)
+
+
+@pytest.mark.parametrize('content', [9, 86, 103, 10])
+def test_a_changeover_behind_the_first_packets_stands_on_the_answers_pulse(content):
+    """The trim gives a packet's transmission an end that moves 5 ms with its
+    content. On a path with no delay a changeover ahead of the answer's own
+    phase lost its first symbol to the longest of them, 9, 86 and 103 here."""
+    from hfmodem.shrike import placement
+    from hfmodem.shrike.arq import State
+    rng = random.Random(content)
+    first = bytes(b for b in rng.randbytes(80) if b not in (0x1c, 0x1e, 0x7f))[:52]
+    second = b'abc' + rng.randbytes(45)
+    pair = p3_pair()
+    pair.command(0, 'connect', 'W1AW')
+    pair.until(lambda: all(s.ptc.arq.state == State.CONNECTED for s in pair.stations))
+    pair.command(1, 'data', second)
+    pair.command(0, 'data', first)
+    pair.command(0, 'over')
+    pair.until(lambda: bytes(pair.received[0]) == second, seconds=30)
+    assert bytes(pair.received[1]) == first
+    answerer = pair.stations[1].tx
+    sent = [(t, len(t.pcm) / 48000) for t in pair.transmissions[1]]
+    answer = next(t for t, s in sent if .23 < s < .24)
+    changeover = next(t for t, s in sent if .81 < s < .82)
+    pulse = answer.start_sample + answerer._p3_control_lead(0)
+    center = int(np.argmax(placement.changeover_config().pulse()))
+    head = changeover.start_sample + center - placement.leading_trim(
+        placement.changeover_packet(b'abc', 0))
+    phase = (head - pulse) % 60000
+    assert min(phase, 60000 - phase) <= 48
 
 
 def p3_session_trace(*, block=480, reverse=False):

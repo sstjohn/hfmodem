@@ -21,7 +21,9 @@ import re
 import shlex
 import subprocess
 
+from hfmodem.contact.longpath import LONGPATH_MILES as LONGPATH_MILES, suggestion
 from hfmodem.core.launcher_args import mail_words
+from hfmodem.core import config
 from hfmodem.shrike.arq import ArqConfig
 from hfmodem.shrike.compress import supervisor_block
 from hfmodem.shrike.p4turn import ANSWER_S
@@ -29,11 +31,10 @@ from hfmodem.shrike.p3trial import reply_offsets
 
 from .modes import (ANSWERED, CLEARED, NOT_ATTEMPTED, NO_REPLY, Assessment, Mode, Readout,
                     highest, spoken)
-from . import claim, station
+from . import claim, roster, station
 from .station import ROOT
 
 from .mail import send_flags
-MAIL_PASSWORD_FILE = Path('~/.winlink-pw').expanduser()
 
 
 # The PACTOR-3 phases are authorised at RFPOWER 1.0 and PACTOR-1 at the rig's
@@ -100,17 +101,17 @@ P4_ARMS = {
 }
 
 
-def arguments(air):
-    """What a PACTOR arm may vary. The defaults are what flew."""
+def _arguments(air):
     mail = air.add_argument_group('mail and presets')
-    mail.add_argument('--mail-password-file', help='Winlink password file; otherwise prompt or use WINLINK_PASSWORD')
+    mail.add_argument('--mail-password-file', help='Winlink password file; default WINLINK_PASSWORD, WINLINK_PASSWORD_FILE or ~/.winlink-pw, else asks')
     mail.add_argument('--p4-mail', action='store_true',
-                      help='experimental P4 mail preset: SL3 robust-long data, per-packet ACK toggle, '
-                           'answers 0.925 s on air, body turn request, QRM guard off, fetching mail client; --level p4-bench by default; '
+                      help='PACTOR-4 mail in place of PACTOR-3 (experimental): SL3 robust-long data, per-packet ACK toggle, '
+                           'body turn request, QRM guard off, fetching mail client; --level p4-bench by default; '
                            'explicit flags and --modem-arg override')
     mail.add_argument('--p3-mail', action='store_true',
-                      help='experimental mail starting at SL1 with the +603.125 ms initial reply pulse, continued '
-                           'through turn changes; fetch, optionally upload with --send')
+                      help='PACTOR-3 mail: robust call, long cycles, confirmed close; fetches, and uploads with --send. '
+                           'The default; a station listed with PACTOR-1 or PACTOR-2 only gets that mail preset '
+                           'unless this is named')
     mail.add_argument('--p2-mail', action='store_true',
                       help='experimental P2 mail: P1 setup/fallback, P2 maximum, 0x6A9 entry at SL1, '
                            '+18.75 ms P2 phase; never enters P3')
@@ -137,8 +138,11 @@ def arguments(air):
                          help='live-link retry limit (modem default 8); separate from connect --retries and '
                               'the hold budget')
     connect.add_argument('--robust', action=argparse.BooleanOptionalAction, default=None,
-                         help="use robust calling (host `C %%CALL`); the default with --p3-mail, whose "
+                         help="use robust calling (host `C %%CALL`); the default for PACTOR-3 mail, whose "
                               "P2 bridge grants P3; --no-robust calls with the PACTOR-1 upgrade instead")
+    connect.add_argument('--longpath', action='store_true',
+                         help='call a distant station in PACTOR-1 to PACTOR-4 on 1.4 s and 4.2 s cycles '
+                              '(host `C !CALL`). Uses an ordinary call. Cannot combine with --robust')
     connect.add_argument('--connect-fallback-after', type=int, metavar='N',
                          help='with --robust, key the remaining retries as an ordinary connect after N '
                               'unanswered robust calls from the total --retries budget; no extra retries')
@@ -170,8 +174,6 @@ def arguments(air):
                          help="function blocks after the announcement, each a code and its parameters ('A 3' 'B')")
     connect.add_argument('--p1-supervisor-every', type=int, default=3, metavar='N',
                          help='acknowledged packets between --p1-supervisor blocks (default %(default)s)')
-    connect.add_argument('--p1-idle-id-every', type=int, default=0, metavar='N',
-                         help='function B with our call in every Nth idle P1 packet (try 10; default 0, off)')
 
     entry = air.add_argument_group('PACTOR-3 entry')
     entry.add_argument('--entry-sl', type=int, choices=range(1, 7), default=3, metavar='1..6',
@@ -231,14 +233,14 @@ def arguments(air):
                          help='short P3 IRS data controls on our raster or relative to the peer '
                               '(default %(default)s)')
     traffic.add_argument('--p3-irs-reply-offset-ms', type=reply_offsets, default=0.0, metavar='N',
-                         help='with --p3-mail: shift IRS control pulses N ms from their selected short aim '
+                         help='with PACTOR-3 mail: shift IRS control pulses N ms from their selected short aim '
                               '(raster or peer) and from where the first long ACK keyed; short:N or long:N moves one, '
                               'short:N,long:M each (negative is earlier; default %(default)s)')
     traffic.add_argument('--p3-qrt-confirm', action='store_true',
-                         help='on by --p3-mail: send the terminal marker after the QRT ACK and await opposite '
+                         help='on in PACTOR-3 mail: send the terminal marker after the QRT ACK and await opposite '
                               'ACK parity')
     traffic.add_argument('--long-cycle', '--long-cycles', action=argparse.BooleanOptionalAction,
-                         default=None, help='enable long cycles (default with --p3-mail or --p4-mail)')
+                         default=None, help='use long cycles (default in PACTOR-3 and PACTOR-4 mail)')
     traffic.add_argument('--qrm-guard', action=argparse.BooleanOptionalAction, default=None,
                          help='keep the modem timing guard (default on; --p4-mail turns it off unless given); '
                               '--no-qrm-guard permits bursts crossing predicted peer reply slots')
@@ -277,7 +279,7 @@ def arguments(air):
     p4.add_argument('--p4-hold-cycles', type=int, default=None, metavar='N',
                     help='idle cycles before the hold gives up (default 6; 16 with --p4-mail)')
     p4.add_argument('--p4-answer-offset', type=float, default=None, metavar='SECONDS',
-                    help=f'answer after a peer short, body or normal onset (default {ANSWER_S} seconds)')
+                    help=f'answer after a peer short, body or normal onset (default {ANSWER_S} s, 1.075 s with --longpath)')
     p4.add_argument('--p4-breakin', metavar='POLICY', choices=('stock', 'body', 'y27'), default='stock',
                     help="the default answers every offered turn with Y27 + an idle 0x40 body; body is the "
                          "11-25 entry, a bare Y27 to a long peer and V27 taken as the grant; y27 always asks bare")
@@ -369,28 +371,107 @@ class _Given:
         namespace.pactor_given = dict(getattr(namespace, 'pactor_given', {}), **{self.dest: option_string})
 
 
-def campaign_arguments(air):
-    before = set(air._actions)
-    arguments(air)
-    air.add_argument('--pactor', type=_levels, metavar='LEVELS',
-                     help='allow these advertised PACTOR generations and select their mail presets')
+def _track(air, before):
     for action in air._actions:
         if action not in before:
             action.__class__ = type(type(action).__name__, (_Given, type(action)), {})
 
 
+def arguments(air):
+    """What a PACTOR arm may vary."""
+    before = set(air._actions)
+    _arguments(air)
+    _track(air, before)
+
+
+def campaign_arguments(air):
+    before = set(air._actions)
+    _arguments(air)
+    air.add_argument('--pactor', type=_levels, metavar='LEVELS',
+                     help='allow these advertised PACTOR generations and select their mail presets')
+    _track(air, before)
+
+
 NEUTRAL_FLAGS = ('--pactor', '--mail-password-file', '--no-wait-greeting',
                  '--tx-drive', '--p1-drive', '--long-cycle', '--qrm-guard',
-                 '--speed-up', '--call-hush', '--link-retries')
+                 '--speed-up', '--call-hush', '--link-retries', '--longpath')
+
+
+# Options PACTOR-3 mail refuses or would overwrite: what each is when nobody
+# gives it, then any other value the preset itself flies.
+OWN_CALL = dict(
+    no_mail=(False,), pactor1_only=(False,), pactor2_only=(False,), unannounced=(False,),
+    p4_link=(False,), after_connect=('arq',), after_robust=(None, 'p2'), setup_phase=('call',),
+    control_placement=('audio-start',), changeover_p1_cs=(False,), p3_fallback=(False,),
+    timing_trial=(None,), entry_timing_trial=(None,), timing_reply_delay=(None,),
+    timing_unbounded=(False,), p1_level_digit=(1,), p1_supervisor=([],),
+    entry_sl=(3, 1), traffic_sl=(1,), repeat_gear=(3, 0))
+OWN_MODEM_WORDS = frozenset((
+    '--pactor1-only', '--pactor2-only', '--pactor3-only', '--offer-pactor2', '--p2-mail', '--p4-link',
+    '--p3-uninvited', '--decline-grant', '--message', '--listen-every', '--cycle', '--no-mail-fetch',
+    '--p1-setup-phase', '--p3-changeover-p1-cs', '--p3-control-placement', '--p3-entry',
+    '--p3-entry-delay', '--no-p3-entry-stagger', '--no-p3-entry-rise', '--no-p3-rise', '--p3-entry-sl',
+    '--p3-traffic-sl', '--p3-repeat-gear', '--p3-timing-trial', '--p3-entry-timing-trial',
+    '--p3-timing-reply-delay', '--p3-timing-unbounded'))
+# What the PACTOR-1 and PACTOR-2 presets refuse as well.
+HELD_MODEM_WORDS = OWN_MODEM_WORDS | {
+    '--p1-grant-only', '--p1-act-on-grant', '--no-p3-fallback', '--p1-status-bits45'}
+# Options that do nothing on a call that stays below PACTOR-3.
+P3_OPTIONS = frozenset('''
+    robust connect_fallback_after after_robust robust_call_text robust_p2_max robust_p2_marker_flag
+    robust_p2_opening robust_p2_opening_cycles robust_p3_without_grant
+    entry_sl changeover_answer p3_breakin_cs5 traffic_sl speed_up_after speed_policy p3_max_try
+    p3_max_down p3_maxdown_hold repeat_gear p3_soft_combine p3_cs4_parity p3_repeat_bound
+    p3_unread_after_gear p3_repeated_cs4 p3_tx_gear_hold control_instant p3_irs_reply_offset_ms
+    p3_qrt_confirm long_cycle p3_observed_overlap_standdown p3_final_ack_overlap
+    follow_offset keep_slots control_tail control_stagger control_phase crest_limit'''.split())
+
+
+def _p3_options(args):
+    """The options given that ask for something only a PACTOR-3 call has."""
+    given = getattr(args, 'pactor_given', {})
+    return [given[field] for field in sorted(P3_OPTIONS & set(given))
+            if getattr(args, field, None) is not False]
+
+
+def own_call(args, held=False):
+    """Whether the operator's options shape a call no mail preset makes.
+
+    `held`: the preset would be the PACTOR-1 or PACTOR-2 one."""
+    given = getattr(args, 'pactor_given', {})
+    for field, (unset, *flown) in OWN_CALL.items():
+        value = getattr(args, field, unset)
+        # Naming the usual value asks for it where the preset flies another.
+        if value not in flown if value != unset else flown and field in given:
+            return True
+    if getattr(args, 'level', None) == 'p4-bench':
+        return True
+    words = [part for word in _said(args) for part in word.split('=', 1)]
+    return (any(word in (HELD_MODEM_WORDS if held else OWN_MODEM_WORDS) for word in words)
+            or any(pair[0] == '--connect' and pair[1] != 'robust'
+                   or pair[0] == '--after-connect' and pair[1] != 'arq'
+                   for pair in zip(words, words[1:])))
+
+
+def fly_as(args, record):
+    """Put a chosen preset on `args`. A station held to PACTOR-1 or PACTOR-2
+    leaves robust calls unanswered, so unasked it gets an ordinary one."""
+    setattr(args, f'p{record["level"]}_mail', True)
+    if (record['by'] == 'default' and max(record['advertised'] or (3,)) < 3
+            and getattr(args, 'robust', None) is None
+            and getattr(args, 'connect_fallback_after', None) is None):
+        args.robust = False
 
 
 def generation(args, peer):
     """Choose from the operator's words, before a preset supplies any defaults."""
     allowed = getattr(args, 'pactor', None)
     named = [n for n in range(1, 5) if getattr(args, f'p{n}_mail', False)]
-    if allowed is None and not named:
-        return None
     advertised = peer.get('pactor_levels')
+    top, asked = max(advertised or (3,)), _p3_options(args)
+    default = not named and not own_call(args, held=top < 3 and not asked)
+    if allowed is None and not named and not default:
+        return None
     ceiling = next((n for n in (1, 2) if allowed is not None
                     and getattr(args, f'pactor{n}_only', False)), None)
     neutral = {flag[2:].replace('-', '_') for flag in NEUTRAL_FLAGS}
@@ -408,7 +489,7 @@ def generation(args, peer):
     level = named[0] if len(named) == 1 else None
     by = 'operator'
     if allowed is not None and not shaped and not named and ceiling is None:
-        overlap = set(advertised or ()) & set(allowed)
+        overlap = set(advertised or ()).intersection(allowed)
         level = max(overlap) if overlap else min(allowed)
         by = 'advertisement' if overlap else 'fallback'
         if not overlap:
@@ -416,11 +497,20 @@ def generation(args, peer):
                       'no longer advertising an allowed PACTOR generation')
             warnings.append(f'{peer["id"]} {reason}; flying P{level} mail')
     else:
+        if default:
+            by, level = 'default', 3
+            if top < 3 and asked:
+                warnings.append(f'{peer["id"]} lists P{top} at most; flying P3 mail for '
+                                + ', '.join(asked))
+            elif top < 3:
+                level = top
+            if allowed is not None and level not in allowed:
+                warnings.append(f'P{level} mail is outside --pactor ' + ','.join(map(str, allowed)))
         if allowed is not None and shaped:
             warnings.append('filter only; selection off: ' + ', '.join(dict.fromkeys(shaped)))
         if len(named) > 1:
             warnings.append('several PACTOR mail presets were named')
-        elif level is not None:
+        elif level is not None and by == 'operator':
             if advertised is None:
                 warnings.append(f'{peer["id"]} advertised PACTOR generations unknown; '
                                 f'flying named P{level} mail')
@@ -440,6 +530,31 @@ def generation(args, peer):
                 advertised=list(advertised) if advertised is not None else None,
                 level=level, preset=f'--p{level}-mail' if level is not None else None,
                 ceiling=ceiling, by=by, warning='; '.join(warnings) or None)
+
+
+def choice(plan):
+    """The kind of call, in the words an operator reads first."""
+    made, record = plan['adjustments'], plan.get('generation') or {}
+    level = next((n for n in (4, 3, 2, 1) if made.get(f'p{n}_mail')), None)
+    if level is None:
+        if made.get('connect') == 'longpath' and made.get('p4_link'):
+            return 'PACTOR-4 longpath call without a mail preset'
+        return 'PACTOR call without a mail preset, set by your options'
+    said = f'PACTOR-{level} mail'
+    if made.get('connect') == 'longpath':
+        said += ', longpath call'
+    if level > 2:
+        cycles = [w for w in plan['command'] if w.rstrip('s') in ('--long-cycle', '--no-long-cycle')]
+        said += ', long cycles' if cycles and cycles[-1].startswith('--long') else ', short cycles'
+    if level == 3:
+        said += ', confirmed close'
+    if record.get('by') == 'default':
+        advertised = record['advertised'] or ()
+        if level < 3:
+            said += ', the highest this station lists'
+        elif 4 in advertised:
+            said += ' (--p4-mail for PACTOR-4)'
+    return said
 
 
 def _without(words, *drop):
@@ -468,7 +583,13 @@ def _said(args):
 
 
 def robust_call(args):
-    """Whether this call is robust: P3 mail is unless --no-robust says otherwise."""
+    """Whether this call is robust: PACTOR-3 mail is unless --no-robust says otherwise."""
+    if getattr(args, 'longpath', False):
+        if (getattr(args, 'robust', None) or getattr(args, 'after_robust', None)
+                or getattr(args, 'connect_fallback_after', None) is not None
+                or getattr(args, 'after_connect', 'arq') == 'p1-robust'):
+            raise ValueError('--longpath is an ordinary call, not a robust one')
+        args.robust = False
     if getattr(args, 'robust', None) is None:
         # The P2 bridge reaches P3 without the P1 0x59A/SL1 entry.
         args.robust = bool(getattr(args, 'p3_mail', False))
@@ -486,7 +607,6 @@ def flags(peer, level, args, directory, send):
         if args.p1_drive is None:
             args.p1_drive = level['p1_drive']
     else:
-        from hfmodem.core import config
         audio = getattr(args, 'selected_audio', None)
         preset = ('p4' if level.get('name') == 'p4-bench' or
                   any(getattr(args, flag, False) for flag in
@@ -503,6 +623,7 @@ def flags(peer, level, args, directory, send):
         args.drive_sources = sources
     after_robust = _after_robust(args)
     p4_mail_preset = getattr(args, 'p4_mail', False)
+    longpath = getattr(args, 'longpath', False)
     if getattr(args, 'p4_arm', None) and not p4_mail_preset:
         raise ValueError('--p4-arm requires --p4-mail')
     arm_name = getattr(args, 'p4_arm', None) or 'replica'
@@ -541,7 +662,7 @@ def flags(peer, level, args, directory, send):
     if p4_hold_cycles is None:
         p4_hold_cycles = 16 if p4_mail_preset else 6
     p4_answer_offset = getattr(args, 'p4_answer_offset', None)
-    if p4_answer_offset is None:
+    if p4_answer_offset is None and not (p4_link and longpath):
         p4_answer_offset = ANSWER_S
     p4_breakin = getattr(args, 'p4_breakin', 'stock')
     if not p4_link and (p4_data != 'none'
@@ -554,7 +675,7 @@ def flags(peer, level, args, directory, send):
     supervisor = _supervisor_channel(args, send)
     if getattr(args, 'p2_mail', False):
         words, adjustments = _p2_mail_flags(level, args, directory, send)
-        return words + _call_hush(args, adjustments), adjustments
+        return words + _longpath(args, adjustments) + _call_hush(args, adjustments), adjustments
     words = list(FLOWN)
     hold = level.get('hold')
     if hold is not None:
@@ -648,9 +769,10 @@ def flags(peer, level, args, directory, send):
     if unbounded and (not timing_trial or entry_trial):
         raise ValueError('--timing-unbounded requires --timing-trial A or B')
     if p4_mail_preset:
-        if getattr(args, 'after_connect', 'arq') not in ('arq', 'p1-robust'):
-            raise ValueError('--p4-mail requires --after-connect p1-robust')
-        args.after_connect = 'p1-robust'
+        if not longpath:
+            if getattr(args, 'after_connect', 'arq') not in ('arq', 'p1-robust'):
+                raise ValueError('--p4-mail requires --after-connect p1-robust')
+            args.after_connect = 'p1-robust'
         if getattr(args, 'p4_data', None) is None:
             p4_data = args.p4_data = arm_overrides.get('--p4-data', 'long')
         if getattr(args, 'qrm_guard', None) is None:
@@ -678,9 +800,9 @@ def flags(peer, level, args, directory, send):
         words = _without(words, ('--hold', 1), ('--p3-entry', 1), ('--p3-speed-up', 1), '--over')
         if p4_link:
             words.append('--p4-link')
-        if p4_mail_preset:
-            if not args.robust:
-                words += ['--connect', 'normal']
+        if p4_mail_preset and not args.robust and not longpath:
+            words += ['--connect', 'normal']
+        if p4_mail_preset or longpath:
             words = _without(words, ('--p1-status-bits45', 1))
             # k0003 CS1 -> v7; no stock tape makes twelve P1 requests an entry.
             words += ['--p1-status-bits45', '2']
@@ -693,7 +815,7 @@ def flags(peer, level, args, directory, send):
         for flag, value, default in (
                 ('--p4-link-timeout', p4_link_timeout, None),
                 ('--p4-hold-cycles', p4_hold_cycles, 6),
-                ('--p4-answer-offset', p4_answer_offset, ANSWER_S),
+                ('--p4-answer-offset', p4_answer_offset, None if longpath else ANSWER_S),
                 ('--p4-breakin', p4_breakin, 'stock'),
                 ('--p4-train-policy', p4_train_policy, 'repeat')):
             if p4_link and value is not None and (p4_mail_preset or value != default):
@@ -765,7 +887,8 @@ def flags(peer, level, args, directory, send):
         raise ValueError('--entry-timing-trial and --timing-trial test separate phases')
     if timing_trial or entry_trial:
         if (args.unannounced or args.p1_mail or args.pactor1_only or send
-                or args.long_cycle or args.changeover_p1_cs or args.p3_fallback
+                or args.long_cycle or getattr(args, 'longpath', False)
+                or args.changeover_p1_cs or args.p3_fallback
                 or args.control_placement != 'audio-start'
                 or args.control_tail != 'off' or args.control_stagger != 'off'):
             raise ValueError('--timing-trial requires the granted P3 '
@@ -859,11 +982,6 @@ def flags(peer, level, args, directory, send):
     if any(group[0] == '--mail-fetch' for group in mail_words(words)):
         words += _password_flags(args)
     words += supervisor
-    idle_id = getattr(args, 'p1_idle_id_every', 0)
-    if idle_id < 0:
-        raise ValueError('--p1-idle-id-every counts idle packets: 0 (off) or more')
-    if idle_id:
-        words += ['--p1-idle-id-every', str(idle_id)]
     if args.observe_after_link_down and not p4_entry:
         words += ['--observe-after-link-down']
     adjustments = dict(follow_offset=args.follow_offset, entry_sl=args.entry_sl,
@@ -884,7 +1002,7 @@ def flags(peer, level, args, directory, send):
                        observe_after_link_down=args.observe_after_link_down)
     if link_retries is not None:
         adjustments['link_retries'] = link_retries
-    words += _call_hush(args, adjustments)
+    words += _longpath(args, adjustments) + _call_hush(args, adjustments)
     adjustments['p3_max_try'] = getattr(args, 'p3_max_try', 2)
     adjustments['p3_max_down'] = getattr(args, 'p3_max_down', ArqConfig.p3_max_down)
     adjustments['p3_maxdown_hold'] = getattr(args, 'p3_maxdown_hold', ArqConfig.p3_maxdown_hold)
@@ -902,8 +1020,6 @@ def flags(peer, level, args, directory, send):
     adjustments['p3_breakin_cs5'] = getattr(args, 'p3_breakin_cs5', ArqConfig.p3_breakin_cs5)
     if getattr(args, 'p3_irs_reply_offset_ms', 0.0):
         adjustments['p3_irs_reply_offset_ms'] = args.p3_irs_reply_offset_ms
-    if idle_id:
-        adjustments['p1_idle_id_every'] = idle_id
     if supervisor:
         adjustments.update(p1_level_digit=args.p1_level_digit,
                            p1_supervisor=list(args.p1_supervisor),
@@ -978,6 +1094,26 @@ def flags(peer, level, args, directory, send):
                 i += 1
         words = filtered
     return words, adjustments
+
+
+def _longpath(args, adjustments):
+    if not getattr(args, 'longpath', False):
+        return []
+    adjustments['connect'] = 'longpath'
+    return ['--connect', 'longpath']
+
+
+def suggest_longpath(plan):
+    """The line for a station too far for the ordinary cycle, or None."""
+    from hfmodem.core.locator import grid_miles
+
+    peer, made = plan['peer'], plan['adjustments']
+    if made.get('after_connect') or made.get('timing_trial') or made.get('entry_timing_trial'):
+        return None
+    miles = roster.distance_km(peer) / 1.609344
+    if miles == float('inf') and peer.get('grid'):
+        miles = grid_miles(station.station_grid(plan), peer['grid'])
+    return suggestion(plan['call'], miles, made.get('connect'), option='--longpath')
 
 
 def _call_hush(args, adjustments):
@@ -1122,13 +1258,13 @@ INSTRUMENT = 'energy sense, tools/lib/rig.sh'
 # that wants three clear 3 s windows in a row. A 2 s read at each stop is one of
 # the things the decode assessor behind this same seam buys.
 WINDOW_S = 8.0
-CANNOT_SAY = 'energy and shape only; it cannot name an occupant'
+CANNOT_SAY = 'energy and shape only'
 HOST_FREE = ROOT / 'logs/sense/host-free'
 SENSE_MEANING = {
     0: (False, 'nothing above the threshold in the band this emission would fill'),
     1: (True, 'something is in the band; ' + CANNOT_SAY),
     2: (None, 'the receiver delivered nothing to judge -- the station is deaf, '
-              'and the launcher refuses a deaf receiver whatever this says'),
+              'and the launcher will refuse to key'),
     3: (True, 'still occupied when the wait ran out; ' + CANNOT_SAY),
 }
 
@@ -1284,8 +1420,8 @@ def readout(mode, record, text):
     did, caveats = [], []
     if identification := re.search(r'^P4 identification: (.+)$', text, re.M):
         did.append(identification.group(1))
-    if 'P2 call packet never taken:' in text:
-        did.append('robust call answered; P2 call packet never taken')
+    if ended := re.search(r'!! robust setup ended: (.+?); words seen', text):
+        did.append(f'robust call answered; {ended[1]}')
     elif 'PACTOR-2 -> PACTOR-3' in text:
         did.append('P2 bridge reached P3 entry')
     for pattern in (ALTERNATED, HELD):
@@ -1302,14 +1438,12 @@ def readout(mode, record, text):
         if (null := NULL.search(text)) and int(decoded.group(1)):
             did.append(f'and the arm\'s own null beside it: {null.group(1)}')
             caveats.append(('a control-signal count on its own',
-                            'it is not evidence about the channel until the null beside it '
-                            'is read; the arm computes that on the same windows and prints '
-                            'it in every transcript'))
+                            'read it against the null beside it, which the arm computes on '
+                            'the same windows'))
         if not UPGRADED.search(text):
             caveats.append((f'{decoded.group(2).split(", ")[-1]} in that count',
                             'the PACTOR-3 control reader only runs inside a PACTOR-3 link and '
-                            'this arm never entered one, so the zero is the link state rather '
-                            'than a reading of the channel'))
+                            'this arm never entered one'))
     if upgraded := UPGRADED.search(text):
         did.append(f"the link upgraded to PACTOR-3 {upgraded.group(1) or ''}".rstrip())
     if 'link upgraded to PACTOR-2' in text:
@@ -1328,8 +1462,7 @@ def readout(mode, record, text):
             did.append(result.group(0))
         crossed = 'no mail transferred; P4 setup/counter experiment only'
         caveats.append(('the counter changed deliberately',
-                        'it was an experimental stimulus, not evidence of an ACK; '
-                        'header candidates do not establish P4 control meanings'))
+                        'it was an experimental stimulus'))
     suggests = ''
     if refused := LEVEL_POLICY.search(spoke):
         suggests = (f'the gateway refused in its own words -- it takes only Pactor levels '
@@ -1351,8 +1484,8 @@ def readout(mode, record, text):
 
 def _password_flags(args):
     named = getattr(args, 'mail_password_file', None)
-    if not named and not os.environ.get('WINLINK_PASSWORD') and not os.environ.get('WINLINK_PASSWORD_FILE') and MAIL_PASSWORD_FILE.is_file():
-        named = str(MAIL_PASSWORD_FILE)
+    if not named and not os.environ.get('WINLINK_PASSWORD') and not os.environ.get('WINLINK_PASSWORD_FILE'):
+        named = config.password_file()
     return ['--mail-password-file', str(Path(named).expanduser())] if named else []
 
 

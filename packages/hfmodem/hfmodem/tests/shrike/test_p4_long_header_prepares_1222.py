@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """One preparation for a P4 long whose header names its form, and none that
 would hold the key."""
+import numpy as np
 import pytest
 
 from hfmodem.core import wav
@@ -90,7 +91,7 @@ def test_an_unread_long_leaves_the_slot_its_answer(monkeypatch, spent, searched)
     audio, origin, _ = prepared(rx, FLIGHT_0405, 53467972, -.189)
     rx._long_frontend_s = {'others': .020}
     monkeypatch.setattr(rx, '_normal_eligible', lambda: True)
-    monkeypatch.setattr(rx, '_normal', lambda *a: calls.append(a))
+    monkeypatch.setattr(rx, '_normal', lambda *a, **kw: calls.append(a))
     now[0] = spent
     assert read(rx, audio, origin) is None
     assert bool(calls) == searched
@@ -142,6 +143,69 @@ def test_one_slow_preparation_does_not_stop_the_later_ones(monkeypatch):
     assert rx._frontend_fits('sf16')
     rx._measured_frontend('sf16', .110)
     assert not rx._frontend_fits('sf16')
+
+
+@pytest.mark.parametrize('form', ('normal', 'sf8', 'sf16'))
+def test_a_slot_without_the_early_stage_costs_the_whole_preparation(monkeypatch, form):
+    now = [0.]
+    monkeypatch.setattr(p4receiver, 'monotonic', lambda: now[0])
+    rx = receiver(0.)
+    rx.clock = Clock(Expect.PACKET, FS, .33, 3.75, 0.)
+    part = 'spread' if form == 'sf16' else 'rows'
+
+    def started(*a):
+        now[0] += .040
+        return {'lo': 0, part: {}}
+    monkeypatch.setattr(p4receiver.p4oracle, 'begin_despread_long', started)
+    monkeypatch.setattr(rx, '_convert_long_head', started)
+    monkeypatch.setattr(rx, '_long_form', lambda *a: form)
+
+    class Limits:
+        def work_limit(self):
+            return now[0]+.060
+    rx.long_deadline = lambda *a, **kw: Limits()
+    for _ in range(3):
+        rx.prepare_long_head(np.zeros(8*FS), rx.clock.next_due-FS)
+        rx._measured_frontend(form, .030)
+        assert rx._frontend_fits(form)
+        rx.clock.next_due += CYCLE
+    # 30 ms after a 40 ms early stage is 70 ms without it, until measured.
+    assert not rx._frontend_fits(form)
+    rx._measured_frontend(form, .050)
+    assert rx._frontend_fits(form)
+    # The whole preparation's cost does not raise that of the rest.
+    rx.clock.next_due += CYCLE
+    rx.prepare_long_head(np.zeros(8*FS), rx.clock.next_due-FS)
+    assert rx._frontend_cost(form) == .030
+
+
+def test_a_slow_whole_preparation_recovers_between_slots_with_the_early_stage(monkeypatch):
+    now = [0.]
+    monkeypatch.setattr(p4receiver, 'monotonic', lambda: now[0])
+    rx = receiver(0.)
+    rx.clock = Clock(Expect.PACKET, FS, .33, 3.75, 0.)
+
+    def started(*a):
+        now[0] += .030
+        return {'lo': 0, 'rows': {}}
+    monkeypatch.setattr(rx, '_convert_long_head', started)
+    monkeypatch.setattr(rx, '_long_form', lambda *a: 'sf8')
+
+    class Limits:
+        def work_limit(self):
+            return now[0]+.080
+    rx.long_deadline = lambda *a, **kw: Limits()
+    rx._measured_frontend('sf8', .110)
+    fits = []
+    for early in (True, False)*4:
+        rx.clock.next_due += CYCLE
+        if early:
+            rx.prepare_long_head(np.zeros(8*FS), rx.clock.next_due-FS)
+        fits.append(rx._frontend_fits('sf8'))
+        if fits[-1]:
+            rx._measured_frontend('sf8', .030 if early else .050)
+    assert fits == [False, False]+[True]*6
+    assert rx._long_frontend_s == {'sf8': .050, ('sf8', 'head'): .030}
 
 
 def test_a_slot_skipped_for_time_is_read_behind_the_key():

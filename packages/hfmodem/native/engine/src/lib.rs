@@ -7,6 +7,7 @@ mod grid_fold;
 pub use grid_fold::fold_grid;
 
 pub mod boundary;
+pub mod fec;
 pub mod frontend;
 pub mod p1;
 pub mod receive;

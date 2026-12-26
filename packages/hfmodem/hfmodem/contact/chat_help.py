@@ -4,6 +4,8 @@
 from difflib import get_close_matches
 from typing import NamedTuple
 
+from .chat_channels import MODES
+
 
 class Entry(NamedTuple):
     usage: str
@@ -21,7 +23,17 @@ class Entry(NamedTuple):
         return self.usage.split()[0]
 
 
+def spoken(names):
+    *most, last = names
+    return f'{", ".join(most)} or {last}'
+
+
+ALL_MODES = spoken(MODES)
+BEACON_MODES = spoken(name for name, mode in MODES.items() if mode.beacons)
+BROADCAST_MODES = spoken(name for name, mode in MODES.items() if mode.broadcasts)
+
 CALL_DETAIL = """\
+VARA uses --bw for calls, CQ and beacons. /answer uses the CQ's width.
 On PACTOR, add p1, p2, p3 or p4 for the highest level to use, and normal,
 robust or longpath for the kind of call."""
 
@@ -33,13 +45,17 @@ GROUPS = (
 /cq                  call CQ and wait for an answer
 /cq SLOT             wait on that VARA slot instead of a free one
 /cq repeat           keep calling until someone answers or you type /stop
-In console chat, end the line with vara, pactor or ardop to choose the mode."""),
+In console chat, end the line with a mode to choose it, as in /cq pactor."""),
         Entry('/call CALL', 'call a station', """\
 /call CALL           call it here; console chat uses the mode it was heard in
 /call CALL SLOT      on VARA, call it on that slot
 /call CALL cf        stay on the calling frequency
-In console chat, end the line with vara, pactor or ardop to choose the mode,
-or with a channel, such as pchat40, to move there first.
+In console chat, end the line with a mode to choose it, or with a channel,
+such as pchat40, to move there first. More words can follow the mode:
+  mercury 2300       call this wide, in Hz, where the channel is set narrower
+  vara terminal      call a BBS; plain is for a person at a keyboard
+  rpr via DIGI,DIGI  go through packet digipeaters
+  sitor as NUMBER    call a SITOR station by its number
 """ + CALL_DETAIL),
         Entry('/bye [TEXT]', 'say goodbye and close the contact',
               'Sends TEXT, or 73, then closes the link. /stop closes it at once.'),
@@ -59,8 +75,21 @@ Then broadcast there:
 /all yes, /all no    answer the question about retuning
 /all off             stop and go back to normal monitoring
 Nobody acknowledges a broadcast. /stop ends the wait for a clear channel.
-In console chat, name the mode first: /all pactor TEXT. It holds for the /all
-lines after it. An ARDOP broadcast carries about 36 bytes of text."""),
+In console chat, name the mode first, as in /all pactor TEXT. It is
+""" + BROADCAST_MODES + """, and holds for the /all lines after it. An ARDOP
+broadcast carries about 36 bytes of text."""),
+        Entry('/js8 CALL TEXT', 'send one line in JS8', """\
+/js8 CALL TEXT       to one station; a group such as @ALLCALL works too
+/js8 auto on|off     answer JS8 queries by itself, or not
+/js8 heartbeat MINUTES
+                     send a heartbeat on a timer; off stops it
+/js8 speed SPEED     slow, normal, fast, turbo or ultra
+/js8 info TEXT       what your station answers when asked about itself
+/js8 status TEXT     what it answers when asked how it is
+/js8 inbox           the messages kept here""", multimode=True, screen=False),
+        Entry('/as plain|terminal|chat', 'say what the linked station runs',
+              'Use it when the program took a person for a BBS, or the other way round.', screen=False),
+        Entry('/exact TEXT', 'send TEXT as it is, with no line end'),
         Entry('/inquire heard', 'ask the linked station what it has heard'),
         Entry('/tag TAG [VALUE]', 'send a chat tag exactly as typed'),
         Entry('/clear', 'empty the transmit buffer'),
@@ -70,6 +99,8 @@ lines after it. An ARDOP broadcast carries about 36 bytes of text."""),
 /auto                say whether calls are answered
 /auto on             answer calls, in every mode
 /auto off            answer no calls, in any mode
+VARA answers 500, 2300 and 2750 Hz callers at their own width. Each retune
+checks the band rules for answers and leaves your call width alone.
 With auto-answer off, a contact already up goes on, calls you place still
 work, and answers to your own CQ are still taken. A console chat started with
 --mail still answers calls to its mail callsign.
@@ -86,8 +117,8 @@ Start with --no-answer to have it off from the beginning."""),
                      choose the band from what is heard
                      A last number of 15 or less is minutes; 15m is the band.
 /beacon hop status   show the hopping schedule
-In console chat, end /beacon, now or force with vara, pactor or ardop. With
-hop, the mode goes after the bands.""", line_only=('/beacon min',)),
+In console chat, end /beacon, now or force with a mode:
+""" + BEACON_MODES + """. With hop, it goes after the bands.""", line_only=('/beacon min',)),
         Entry('/away [TEXT]', 'answer calls, say you are away, and take mail',
               'Turns auto-answer on if it was off. /back ends the away reply and leaves\n'
               'auto-answer on; /auto off stops it.'),
@@ -111,14 +142,17 @@ To turn it on, start the chat with --pskreporter."""),
     )),
     ('Mode and frequency', (
         Entry('/mode [MODE]', 'show or set the mode you send in', """\
-MODE is vara, pactor or ardop. /cq, /beacon and /call use it when they name no
-mode. It holds until you change it, or move with /channel or /band N MODE.
+MODE is """ + ALL_MODES + """.
+It is what /cq, /beacon and /call use when they name none, until you change it
+or move with /channel or /band N MODE.
 Every mode keeps receiving.""", multimode=True, screen=False),
         Entry('/channel ID', 'move to a channel', """\
-vchat20 is the VARA calling channel on 20 m, pchat20 the PACTOR one. A channel
+vchat20 is the VARA calling channel on 20 m, pchat20 the PACTOR one and js820
+the JS8 one. A channel
 from the --channels file goes by its own ID.""", multimode=True, screen=False),
         Entry('/band N', "move to a band's calling frequency",
-              'N is in metres. In console chat, /band N pactor moves to the PACTOR one.'),
+              'N is in metres. In console chat, end the line with pactor or\n'
+              'js8 to move to the PACTOR or JS8 one.'),
         Entry('/home [HZ]', 'show or set your home frequency',
               'HZ is the USB dial, off the calling frequencies; setting it moves you there.\n'
               '--dial sets it at the start.',
@@ -167,19 +201,49 @@ Replies go to REPLY_EMAIL, not to this chat."""),
 /bbs term plain      show it as plain text; ansi16 80 24 for colour
 /bbs answer on|off   send your callers into your own board, or don't
 /bbs reload          read your board's settings again
-Nothing is asked of the other station until you type one of these.""", line_only=('/bbs answer',)),
-        Entry('/chess', 'keep a chess game by mail', """\
-/chess new WHITE BLACK     start a game; /chess list shows them
-/chess board GAME          show the board; /chess pgn GAME the moves
-/chess move GAME MOVE      record a move
-/chess draw GAME           end it as a draw
-/chess resign GAME COLOUR  end it; COLOUR is white or black"""),
+Files and boards work in VARA, PACTOR and ARDOP chat alike. Nothing is asked
+of the other station until you type one of these.""", line_only=('/bbs answer',)),
+        Entry('/game', 'play chess or Battleship with the linked station', """\
+/game                list the games
+/game invite GAME    ask for a game: chess or battleship
+/game accept [GAME]  take up an invitation; /game decline turns it down
+/game is GAME        say which game an unclear message belongs to
+/game resume [GAME]  go on after a break
+/game rematch        ask for another
+/game end [GAME]     end it"""),
+        Entry('/battleship [SQUARE]', 'show the Battleship game, or shoot', """\
+/battleship B4       shoot at B4
+/battleship place random
+                     place the ships by chance
+/battleship place A1 4 across
+                     place a ship of 4 from A1; down places it downwards
+/battleship place clear
+                     take the ships back
+/battleship again    send the last message again
+/battleship read TEXT
+                     take an unclear message as TEXT; M, H or S5 is a
+                     miss, a hit or a sunk ship of 5
+/battleship ignore   leave it out
+Invitations go out, and are answered, with /game."""),
+        Entry('/chess', 'move in a chess game, or keep one by mail', """\
+GAME can be left out in a game with the linked station.
+/chess move [GAME] MOVE    move, as in e4 or e2e4
+/chess board [GAME]        show the board; /chess pgn [GAME] the moves
+/chess undo [GAME]         take a move back, before the station has it
+/chess settle [GAME]       go on from this board, once you both agree on it
+/chess draw [GAME]         end it as a draw
+/chess resign [GAME] [COLOUR]  end it; COLOUR is white or black
+/chess new WHITE BLACK     start a game on this station alone
+/chess list                show the saved games"""),
     )),
     ('Session', (
         Entry('/status', 'show what is going on now'),
         Entry('/power [WATTS]', 'show or set the RF power',
               'Never above the limit in the station file. While sending, it changes\n'
               'after the key drops.', screen=False),
+        Entry('/report', 'pack a contact that went wrong into one file', """\
+For the developers: its recording, log, settings and computer details.
+You see what is in it first and can leave any of it out. Nothing is uploaded."""),
         Entry('/verbose on|off', 'show every frame and decode, or not'),
         Entry('/restart MODE', 'start a mode that has stopped', multimode=True, screen=False),
         Entry('/help [COMMAND]', 'this list, or more about one command'),

@@ -22,6 +22,7 @@ import random
 import time
 from datetime import datetime, timezone
 
+import numpy as np
 import pytest
 
 from hfmodem.station.mail import VaraLoopback, VaraMail
@@ -554,6 +555,123 @@ def test_live_mail_loop_carries_fq_to_the_peer_before_returning(monkeypatch):
     assert transport.rms.inbox[0].render() == message.render()
 
 
+def test_a_call_the_link_layer_ends_says_why_and_what_stays(monkeypatch, capsys):
+    transport, session, client, _, clock, io = _slow_link(monkeypatch, seconds=1)
+    while not session.sent_mids:
+        transport._pump(rounds=1)
+    transport.hs._disconnected('inactivity or recovery budget exhausted')
+    assert not kc.mail_session(transport.hs, io, client, timeout=600)
+    said = capsys.readouterr().out
+    assert ("mail: this station closed the link to K7ABC: no progress after every retry (sending, "
+            in said)
+    assert "bytes not yet acknowledged by K7ABC)" in said
+    assert "mail: OWN000000001 stays in the outbox: K7ABC had accepted it (FS " in said
+
+    transport.hs._took_peer_close()
+    assert not kc.mail_session(transport.hs, io, client, timeout=600)
+    assert "mail: K7ABC closed the link (sending, " in capsys.readouterr().out
+
+
+def _slow_link(monkeypatch, *, seconds, unread=lambda hs, session: False):
+    """A connected loopback on a clock of its own, where the peer takes `seconds` to
+    answer. It answers a burst of ours that is `unread` with a NAK."""
+    from hfmodem.kestrel.vara import vara_frames as VF, vara_mfsk as MK
+    from hfmodem.winlink import MailClient
+
+    transport = VaraLoopback("W9SSJ", "K7ABC")
+    message = compose("W9SSJ", "K7ABC", "slow link", _prose(400, 3), mid="OWN000000001")
+    session = B2FSession("W9SSJ", target="K7ABC", outbox=[message])
+    client = MailClient(session, transport.send)
+    transport.attach(client)
+    transport.peer.hs.listen(True)
+    transport.hs.originate("K7ABC", "W9SSJ")
+    for _ in range(20):
+        if transport.connected:
+            break
+        transport._pump(rounds=1)
+    assert transport.connected
+    clock = [100.]
+    monkeypatch.setattr(kc.time, "time", lambda: clock[0])
+    monkeypatch.setattr(kc.time, "monotonic", lambda: clock[0])
+
+    def transmit(burst):
+        clock[0] += len(burst) / MK.FS
+        transport._to_peer.append(burst)
+
+    transport.io.transmit = transmit
+
+    class IO:
+        rig = None
+        receiving = False
+
+        def next_rx_burst(self, timeout, hs):
+            if transport._to_peer:
+                burst = transport._to_peer.pop(0)
+                if unread(hs, session):
+                    nak = MK.synth_burst(hs.called, VF.for_bw(VF.SESSION_DATA_NAK_QUERY, hs.bw))
+                    nak = np.pad(nak, MK.FS // 2)
+                    for at in range(0, len(nak), 960):
+                        if transport._to_peer:          # it repeats the over behind the NAK
+                            break
+                        clock[0] += 960 / MK.FS
+                        hs.on_rx_stream(nak[at:at + 960])
+                    return None
+                transport.peer.on_air(burst)
+            if transport._to_station:
+                clock[0] += seconds
+                return transport._to_station.pop(0)
+            clock[0] += min(timeout, .1)
+            return None
+
+    return transport, session, client, message, clock, IO()
+
+
+def test_a_slow_exchange_outlasts_the_mail_limit(monkeypatch):
+    transport, session, client, message, clock, io = _slow_link(monkeypatch, seconds=30)
+    assert kc.mail_session(transport.hs, io, client, timeout=240)
+    assert clock[0] - 100 > 240
+    assert [m.render() for m in transport.rms.inbox] == [message.render()]
+
+
+def test_a_nak_from_the_peer_keeps_the_call(monkeypatch):
+    """The first body over is not read, nor its repeats at a lower speed. The limit
+    runs from the last NAK, past the time it would have ended a call that counted
+    from the last byte acknowledged."""
+    keyed = []
+
+    def unread(hs, session):
+        if session.sent_mids and hs._tx_pending is not None:
+            keyed.append((hs.peer_heard_at, hs.payload_ledger.confirmed))
+            return True
+
+    transport, session, client, message, clock, io = _slow_link(
+        monkeypatch, seconds=1, unread=unread)
+    assert not kc.mail_session(transport.hs, io, client, timeout=10)
+    granted, last = keyed[0][0], transport.hs.peer_heard_at
+    assert len({confirmed for _, confirmed in keyed}) == 1
+    assert last - granted > 10 and 10 <= clock[0] - last < 16
+
+
+def test_a_link_that_stops_moving_is_ended_and_the_message_stays(monkeypatch, capsys):
+    transport, session, client, _, clock, io = _slow_link(monkeypatch, seconds=1)
+    while not session.sent_mids:                # accepted: from here nothing of ours arrives
+        transport._pump(rounds=1)
+    transport._to_peer.clear()
+    hear = io.next_rx_burst
+
+    def deaf(timeout, hs):
+        transport._to_peer.clear()
+        return hear(timeout, hs)
+
+    io.next_rx_burst = deaf
+    began = clock[0]
+    assert not kc.mail_session(transport.hs, io, client, timeout=30)
+    assert clock[0] - began < 60
+    said = capsys.readouterr().out
+    assert "mail: nothing heard from K7ABC for 30 s — closing the link (sending, " in said
+    assert "mail: OWN000000001 stays in the outbox: K7ABC had accepted it (FS " in said
+
+
 def test_attach_mail_wires_both_seams_or_neither():
     """The two wires mail hangs on, held by name: deliveries route to the
     client through the transport, and the session's answers queue on the
@@ -561,7 +679,8 @@ def test_attach_mail_wires_both_seams_or_neither():
     losing either wire fails here rather than silently on the air."""
     import types
     io = kc._DryIO()
-    hs = types.SimpleNamespace(send=lambda b: None, clean_tx_buffer=lambda: "OK")
+    hs = types.SimpleNamespace(send=lambda b: None, clean_tx_buffer=lambda: "OK",
+                               withdraw_tx_buffer=lambda: None)
     args = types.SimpleNamespace(mail_send=None, mail_fetch=True, mail_to="",
                                  mail_subject="", mail_password="",
                                  mail_sid="", mycall="W9SSJ",
@@ -606,6 +725,20 @@ def test_disconnect_session_retries_and_never_claims_an_unanswered_close():
     hs = _Hs(answers=False)
     assert not kc.disconnect_session(hs, io, tries=2, wait=0.1)
     assert hs.keyed == 2, "an unanswered request was not re-keyed"
+    io.hs, io.burst_level = hs, (.1, .3)
+    keys, notices = [], []
+    io.key = keys.append
+    for hs.state in (VaraState.CONNECTING, VaraState.CONNECTED, VaraState.DISCONNECTING):
+        assert not kc.identify(io, "W9SSJ", "2300", notices.append)
+    assert not keys and sum("the link has not closed" in text for text in notices) == 3
+
+    def transmit(audio, drive, *, identification):
+        assert identification
+        io.bursts_sent += 1
+
+    hs.state, io.receiving, io.tx = VaraState.DISCONNECTED, True, transmit
+    assert kc.identify(io, "W9SSJ", "2300", notices.append)
+    assert keys == [True, False] and io.bursts_sent == 1
 
 
 def test_the_close_verdict_always_names_an_outcome():
@@ -615,8 +748,8 @@ def test_the_close_verdict_always_names_an_outcome():
     up = kc.close_verdict(True, "k7abc")
     down = kc.close_verdict(False, "k7abc")
     assert "DISCONNECTED: clean close" in up and "K7ABC" in up
-    assert "peer receipt unconfirmed" in up and "released the link" not in up
-    assert down.startswith("NOT DISCONNECTED") and "peer state is unknown" in down
+    assert "close sent to" in up and "released the link" not in up
+    assert down.startswith("NOT DISCONNECTED") and "may hold the link" in down
     wrapper = corpora.TOOLS / "onair_session.py"
     if wrapper.exists():
         assert '"DISCONNECTED: clean close"' in wrapper.read_text(), (

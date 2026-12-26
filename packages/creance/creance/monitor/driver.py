@@ -63,6 +63,12 @@ class MonitorSpec:
     indexed: bool = False     # runner accepts source-indexed records, not raw PCM
     modes: tuple[str, ...] = ()   # what it decodes; none means it is never switched off
 
+    def for_recording(self) -> MonitorSpec:
+        """Receiver options shared by whole-band and per-track replay."""
+        if self.name == "p4" and not {"--exhaustive", "--recording"}.intersection(self.args):
+            return replace(self, args=(*self.args, "--recording"))
+        return self
+
     def available(self) -> bool:
         return not self.unavailable()
 

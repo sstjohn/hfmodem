@@ -317,7 +317,7 @@ class AudioHostRuntime:
             return
         active = getattr(self.transport, 'channel_active', None)
         self.modem.report_channel_activity(
-            self.transport.receiving if active is None else active(self.modem.bandwidth),
+            self.transport.receiving if active is None else active(hs.io.busy_width),
             kiss_active=self.transport.kiss_receiving)
         self._service_timers(hs)
         self.modem.poll()
@@ -389,7 +389,7 @@ class AudioHostRuntime:
 
         if hs.state == VaraState.CONNECTING:
             if hs.connect_request_pending and now >= max(self._attempt_end, self._request_listen_end):
-                return _completion.then(hs.on_rx_stream((), flush=True),
+                return _completion.then(hs.on_rx_stream((), flush=True, final=True),
                                         lambda _: connect_cadence(self.clock()))
             return connect_cadence(now)
         if hs.state != VaraState.CONNECTED:

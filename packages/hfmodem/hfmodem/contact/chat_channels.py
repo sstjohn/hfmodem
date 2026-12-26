@@ -9,7 +9,65 @@ import tempfile
 
 from .chat_names import current
 
-PROFILES = {'vara': 'vchat', 'pactor': 'pchat', 'ardop': 'achat'}
+
+@dataclass(frozen=True)
+class Mode:
+    """What chat needs to know of a modem. Its transmit forms are in `chat_geometry`,
+    and `station.listener_chat` starts it."""
+    #: What a person calls it.
+    name: str
+    #: Its wire profile, and what its calling channels are named after.
+    profile: str
+    #: A channel's slots where its plan does not say.
+    slot_width_hz: int
+    spacing_hz: int
+    #: The widest form heard on its calling frequency.
+    cf_widest: str
+    #: The host command that holds the modem to each form, narrowest first.
+    ceilings: tuple
+    #: Whether it has a frame a beacon can go in, and one for a broadcast.
+    beacons: bool = True
+    broadcasts: bool = True
+    #: The modes read in each of its channels' slots where the plan does not say.
+    slot_modes: tuple = ('vara', 'ardop')
+
+
+def _widths(mode, widths, command='BW{}'):
+    return tuple((f'{mode}-{bw}', command.format(bw)) for bw in widths)
+
+
+MODES = {
+    'vara': Mode('VARA', 'vchat', 500, 750, 'vara-500-cq',
+                 (('vara-500-cq', 'BW500'), ('vara-2300', 'BW2300'), ('vara-2750', 'BW2750'))),
+    'pactor': Mode('PACTOR', 'pchat', 2500, 2500, 'p4-wide',
+                   (('p1-unproto-200', 1), ('p3-wide', 3), ('p4-wide', 4)),
+                   slot_modes=('pactor', 'vara', 'ardop')),
+    'ardop': Mode('ARDOP', 'achat', 500, 750, 'ardop-500',
+                  _widths('ardop', (200, 500, 1000, 2000), '{}MAX')),
+    'mercury': Mode('Mercury', 'mchat', 500, 750, 'mercury-500',
+                    _widths('mercury', (500, 2300, 2750)), beacons=False, broadcasts=False),
+    'data2g': Mode('Data2G', 'dchat', 500, 750, 'data2g-500',
+                   _widths('data2g', (500, 1200, 2300)), beacons=False, broadcasts=False),
+    'aether': Mode('Aether HF', 'vchat', 500, 750, 'aether-500', _widths('aether', (500, 2300)),
+                   broadcasts=False),
+    'js8': Mode('JS8', 'js8', 3000, 3000, 'js8', (('js8', 50),), beacons=False, broadcasts=False),
+    'rpr': Mode('Robust Packet', 'rchat', 500, 750, 'rpr-500', _widths('rpr', (500,)),
+                beacons=False, broadcasts=False),
+    'sitor': Mode('SITOR-A', 'tchat', 500, 750, 'sitor', (('sitor', 500),), beacons=False,
+                  broadcasts=False),
+}
+PROFILES = {mode: one.profile for mode, one in MODES.items()}
+
+
+def widths(mode):
+    """The bandwidths an operator can name for a mode that is called at one, narrowest first."""
+    return tuple(int(cap[2:]) for _, cap in MODES[mode].ceilings if str(cap).startswith('BW'))
+
+
+def spoken_modes(modes=MODES):
+    """Every mode's name, or those of the ones given, as a list in a sentence."""
+    *names, last = (MODES[mode].name for mode in modes)
+    return f"{', '.join(names)} and {last}" if names else last
 
 
 @dataclass(frozen=True)
@@ -26,19 +84,23 @@ class Channel:
     slot_width_hz: int | None = None
     spacing_hz: int | None = None
     cf_widest: str | None = None
+    #: The modes its slots carry, which the slot watch reads in each: 'vara', 'ardop', 'pactor'.
+    slot_modes: tuple[str, ...] | None = None
+    #: The plan's own slots, held for a mode that keeps `slots` empty.
+    saved_slots: tuple[tuple[int, int], ...] = ()
 
     def __post_init__(self):
-        if not self.id or self.protocol not in ('vara', 'pactor', 'ardop') or self.revision < 1:
+        if not self.id or self.protocol not in MODES or self.revision < 1:
             raise ValueError('invalid channel identity, protocol or revision')
         if self.profile != self.profile_for(self.protocol):
             raise ValueError('profile does not belong to channel protocol')
-        defaults = (2500, 2500, 'p4-wide') if self.protocol == 'pactor' else (
-            500, 750, 'vara-500-cq' if self.protocol == 'vara' else 'ardop-500')
-        for field, default in zip(('slot_width_hz', 'spacing_hz', 'cf_widest'), defaults):
+        for field in ('slot_width_hz', 'spacing_hz', 'cf_widest', 'slot_modes'):
             if getattr(self, field) is None:
-                object.__setattr__(self, field, default)
+                object.__setattr__(self, field, getattr(MODES[self.protocol], field))
         if any(type(value) is not int or value <= 0 for value in (self.slot_width_hz, self.spacing_hz)):
             raise ValueError('slot width and spacing must be positive integer Hz')
+        if not self.slot_modes or not set(self.slot_modes) <= set(MODES):
+            raise ValueError('unknown slot mode')
         from .chat_geometry import FORMS
         if self.cf_widest not in FORMS:
             raise ValueError('unknown calling frequency form')
@@ -66,9 +128,20 @@ class Channel:
 
         PACTOR chat keeps `slots` empty so its CQ and QSY behaviour is unchanged;
         placement still sees the channel's slots."""
-        if self.slots or self.calling_hz is None:
-            return self.slots
+        if self.slots or self.saved_slots or self.calling_hz is None:
+            return self.slots or self.saved_slots
         return _slots(self.calling_hz, self.spacing_hz)
+
+    def listens(self, slot, dial):
+        """The slot and dial a station heard on `dial` waits on: the `slot` its CQ names, with
+        no dial if the plan lacks it, else where it was heard. A dial that is neither the
+        calling frequency nor a slot is named `hz:DIAL`, as the slot watch names it."""
+        dials = dict(self.slot_dials)
+        if slot is not None:
+            return slot, dials.get(slot)
+        if dial in (None, self.calling_hz or self.dial_hz):
+            return None, dial
+        return next((n for n, hz in dials.items() if hz == dial), f'hz:{dial}'), dial
 
     def slot_for(self, dial):
         if dial == self.calling_hz or not self.slots and dial == self.dial_hz:
@@ -101,6 +174,18 @@ def pchat_channel(band=20):
                    spacing_hz=PchatWireProfile.slot_hz)
 
 
+#: The dials JS8 stations meet on, by band. These are the ones the JS8Call user guide suggests.
+JS8_HZ = {160: 1_843_500, 80: 3_578_000, 40: 7_078_000, 30: 10_130_000, 20: 14_078_000,
+          17: 18_104_000, 15: 21_078_000, 12: 24_922_000, 10: 28_078_000}
+
+
+def js8_channel(band=20):
+    from .wire_profile import Js8WireProfile
+    dial = JS8_HZ[band]
+    return Channel(f'js8{band}', 'js8', band, dial, dial, 'js8', _slots(dial, Js8WireProfile.slot_hz),
+                   spacing_hz=Js8WireProfile.slot_hz, cf_widest='js8')
+
+
 def atomic_json(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -131,7 +216,10 @@ class Channels:
             for row in data['channels']:
                 values = {**row, 'profile': current(row['profile']),
                           'slots': tuple(map(tuple, row.get('slots', ()))),
-                          'options': tuple(map(tuple, row.get('options', ())))}
+                          'options': tuple(map(tuple, row.get('options', ()))),
+                          'saved_slots': tuple(map(tuple, row.get('saved_slots', ())))}
+                if row.get('slot_modes'):
+                    values['slot_modes'] = tuple(row['slot_modes'])
                 if 'spacing_hz' not in row and not values['slots'] and row['protocol'] == 'vara':
                     try:
                         builtin = vara_channel(row['band'])

@@ -52,12 +52,13 @@ def test_a_call_count_is_optional_and_lasts_one_call(monkeypatch):
     assert events[-1].startswith('FAULT')
 
 
-def test_rejected_codec_stop_does_not_store_offline_state():
+def test_codec_stop_keeps_what_is_queued_for_the_next_call():
     modem, host, events = setup()
     modem.transmit(b"pending")
     host._dispatch("CODEC FALSE")
-    assert events[-1].startswith("FAULT")
-    assert host._cfg["CODEC"] == "TRUE"
+    assert events[-1] == "CODEC now FALSE" and modem.state == ArdopState.OFFLINE
+    host._dispatch("CODEC TRUE")
+    assert modem.queued == 7 and modem.state == ArdopState.DISC
     assert modem.queued == 7
     host._dispatch("INITIALIZE")
     assert modem.queued == 0

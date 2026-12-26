@@ -24,8 +24,9 @@ def arm_replay(hs):
     anchor = hs._rx_window.K
     assert anchor is not None
     assert hs._rx_window.A.kind in ('continue', 'frame10')
-    assert hs._rx_window.A.sent
-    assert hs._rx_query(query_start=hs._unkeyed_at + 60)
+    aired = hs._rx_window.A.sent
+    assert hs._rx_query(phase=None, query_start=hs._unkeyed_at + 60)
     assert hs._rx_window.A.kind == 'nak' and hs._rx_window.A.sent
     assert hs._rx_window.T is not None
+    assert hs._rx_window.T.uncertain == aired
     assert (hs._rx_window.T.start, hs._rx_window.T.frontier) == (anchor.start, hs._rx_window.S)

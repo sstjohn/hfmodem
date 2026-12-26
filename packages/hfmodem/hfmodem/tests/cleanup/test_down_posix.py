@@ -586,6 +586,15 @@ def test_unknown_station_is_never_signalled(cleanup):
     assert 'TERM' not in cleanup.journal.read_text()
 
 
+@pytest.mark.parametrize('state', [{'station_unresponsive': True}, {'station_state': 'observing'}])
+def test_a_station_console_holding_nothing_never_blocks_cleanup(cleanup, state):
+    result = cleanup({'rows': {'202': [1, 'hfmodem station other.toml --detach']},
+                      'listeners': {'8737': [202]}, **state})
+    assert result.returncode == 0, result.stdout + result.stderr
+    log = cleanup.journal.read_text()
+    assert 'TERM' not in log and 'station release' not in log
+
+
 def test_station_release_retries_transitioning(cleanup):
     result = cleanup({'rows': {'202': [1, 'hfmodem station station.toml']},
                     'listeners': {'8737': [202]}, 'station_state': 'owning',

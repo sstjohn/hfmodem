@@ -15,6 +15,7 @@ from dataclasses import replace
 import numpy as np
 
 from hfmodem.core.audio import BurstInvalidated
+from hfmodem.core.identification import identifies
 from hfmodem.core.rates import CARD_RATE_HZ
 from hfmodem.core.regulatory import Emission
 from hfmodem.core.resample import for_card
@@ -88,20 +89,13 @@ def send(station, *, minutes: float, call: str, clock=time.time, say=print) -> i
     return sent
 
 
-def _tune(station, dial_hz: int) -> None:
-    from hfmodem.station.tuning import tune
-    with station.arbiter.try_hold(protocol=NAME) as held:
-        if not held:
-            raise RigError("the station is busy; not tuned")
-        tune(station, dial_hz, deadline=time.monotonic() + 10, bandwidth=2400, error=RigError)
-
-
 def fly(cfg, path, args, say=print) -> int:
     from hfmodem.station.process import Station
+    from hfmodem.station.tuning import retune
     if not cfg.station.transmit:
         raise RigError("transmit is disabled for this station")
     station = Station(replace(cfg, protocols={}), station_file=path, ownership_preflight=False,
-                      graceful_signals=True, closing_cwid=cfg.station.id_mode == "cw")
+                      graceful_signals=True, closing_cwid=identifies(cfg.station.id_mode))
 
     def work(station):
         try:
@@ -109,7 +103,7 @@ def fly(cfg, path, args, say=print) -> int:
             if station.arbiter is None:
                 raise RigError("this station file names no rig to key")
             if args.freq:
-                _tune(station, round(args.freq * 1000))
+                retune(station, round(args.freq * 1000), protocol=NAME)
             say(f"dial {station.rig.dial() / 1e3:.1f} kHz USB, "
                 f"carrier {(station.rig.dial() + programme.CARRIER_HZ) / 1e3:.1f} kHz")
             send(station, minutes=args.minutes, call=station.arbiter.identity.mycall, say=say)

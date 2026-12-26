@@ -8,9 +8,11 @@ Public proofs retain hashes, source line numbers and sample-clock offsets.
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import sys
 
 from hfmodem.evidence_locations import resolve
+from logbook_catalogue import link_protocol
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/logbook_view'))
@@ -46,6 +48,7 @@ def witness_clock(events, text, bandwidth, caller):
 
 def capture_clock(entry, log, source):
     """Bind a segment or the importer's indexed WAV to its original capture."""
+    from pactor_live import staged_identity
     identity_path = log.parent / 'capture-identity.json'
     if not identity_path.is_file():
         return None
@@ -67,8 +70,7 @@ def capture_clock(entry, log, source):
     # original segment extents/hashes. Gaps retain their exact sample positions.
     index = directory / 'recording.json'
     rx = json.loads(index.read_text())['lanes']['rx']
-    pins = [(*r['actual'], digest(directory / r['source'])) for r in rx['expected']]
-    key = hashlib.sha256(json.dumps([rx['rate'], rx['origin'], pins]).encode()).hexdigest()
+    key = staged_identity(directory, rx)
     if source.suffix == '.wav' and source.stem == key:
         return -rx['origin'] / rx['rate'], dict(
             basis='Original capture UUID and indexed receive staging identity.',
@@ -76,11 +78,46 @@ def capture_clock(entry, log, source):
     return None
 
 
+def submitted_spans(path, first, last, join):
+    """Our transmitted spans, as samples from `first`. The station submits exact zeros between them."""
+    import numpy as np
+    pcm = subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-i', str(path), '-af',
+                          f'atrim=start_sample={first}:end_sample={last}', '-f', 's16le', '-'],
+                         check=True, capture_output=True).stdout
+    sounding = np.flatnonzero(np.frombuffer(pcm, '<i2'))
+    if not len(sounding):
+        return []
+    breaks = np.flatnonzero(np.diff(sounding) > join)
+    starts, ends = np.r_[sounding[0], sounding[breaks+1]], np.r_[sounding[breaks], sounding[-1]] + 1
+    return [(int(a), int(b)) for a, b in zip(starts, ends)]
+
+
+def station_schedule(entry, rec, root):
+    """Transmissions of one contact from the station capture's submitted-transmit lane."""
+    indexes = [r for r in entry['evidence'] if Path(r).name == 'recording.json']
+    receives = [r for r in entry['evidence'] if Path(r).name == 'receive.json']
+    if len(indexes) != 1 or len(receives) != 1:
+        return None
+    index, receive = (pinned(entry, r[0], root) for r in (indexes, receives))
+    lane, rate = json.loads(index.read_text())['lanes']['submitted-tx'], rec['sample_rate']
+    origin = json.loads(receive.read_text())['station_origin_sample']
+    first, last = origin + rec['first_sample'], origin + rec['last_sample']
+    rows = [r for r in lane['expected'] if r['actual'][0] < last and r['actual'][1] > first]
+    anchor = lane['source_anchor']
+    if lane['rate'] != rate or len(rows) != 1 or rows[0]['state'] != 'finalized' or anchor['sample'] != anchor['position']:
+        return None
+    start = rows[0]['actual'][0]
+    spans = submitted_spans(index.parent/rows[0]['source'], first - start, last - start, rate // 10)
+    keys = [dict(id=f'submitted-{n}', kind='VARA transmission', direction='tx', evidence_type='ptt',
+                 t0=a / rate, t1=b / rate) for n, (a, b) in enumerate(spans)]
+    return keys, dict(basis='Submitted-transmit samples on the station capture clock.', metadata_sha256=digest(index))
+
+
 def recover(entry, manifest, events, text, log_sha256, root):
     """Return a verified schedule, or leave the missing clock explicitly absent."""
     from hfmodem.core.tx_events import read_line
     from tx_timing import intervals
-    protocol = 'PACTOR' if entry['mode'].startswith('PACTOR') else entry['mode']
+    protocol = link_protocol(entry['mode'])
     if manifest.get('local_keyed_intervals') or not text:
         return
     if log_sha256 != entry.get('transcript_sha256'):
@@ -125,16 +162,19 @@ def recover(entry, manifest, events, text, log_sha256, root):
             native = json.loads(path.read_text())
             rec, contact = native['recording'], native['source']
             session, number = entry['session_id'].removeprefix('varac-').rsplit('-', 1)
-            if (Path(contact['session']).name != session or contact['contact_number'] != int(number)
+            if (session not in Path(contact['session']).parts[-2:] or contact['contact_number'] != int(number)
                     or native['call'] != entry['peer']
                     or abs((rec['last_sample'] - rec['first_sample']) / rec['sample_rate'] - manifest['duration_s']) > 1e-6):
                 raise ValueError('Original contact clock changed: ' + entry['id'])
-            shift = -rec['first_sample'] / rec['sample_rate']
-            proof = dict(basis='Pinned native contact recording and first/last sample positions.',
-                         metadata_sha256=digest(path), contact_id=rec['id'])
+            station = station_schedule(entry, rec, root) if 'id' not in rec else None
+            if station:
+                keys, proof = station
+            shift = 0 if station else -rec['first_sample'] / rec['sample_rate']
+            proof = proof or dict(basis='Pinned native contact recording and first/last sample positions.',
+                         metadata_sha256=digest(path), contact_id=rec.get('id'))
             names = {r.get('recording') for line in text.splitlines()
                      if (r := read_line(line)) and r.get('event') == 'completed' and r.get('protocol') == protocol}
-            if names != {rec['source']}:
+            if not station and names != {rec['source']}:
                 return
         elif protocol == 'ARDOP':
             # The capture index explicitly lists each submitted waveform span.

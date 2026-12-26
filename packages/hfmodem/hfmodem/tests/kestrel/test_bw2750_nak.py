@@ -106,7 +106,8 @@ def test_fresh_peer_idle_draws_called_keyed_generated_request(stream, monkeypatc
     assert len(io.sent) == 1
     assert_request(io.sent[0])
     assert hs._owed_block and hs._owed_recovery
-    assert hs._reacks == hs._since_progress == hs.idle_keyed == 1
+    assert hs._reacks == hs._since_progress == hs.idle_keyed == 0
+    assert hs._peer_replies == 1
     assert not io.delivered
 
 

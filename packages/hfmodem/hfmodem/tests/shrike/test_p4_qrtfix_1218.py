@@ -17,26 +17,22 @@ from hfmodem.core.rigs import TxTimingPlan
 from hfmodem.shrike import compress, onair, p4frame, p4oracle
 from hfmodem.shrike.operator_qrt import OperatorQrt, QrtStop
 from hfmodem.shrike.p4observation import Kind, Observation, Registered, RegisteredObservation
-from hfmodem.shrike.p4receiver import Clock, Emission, Expect, Role
+from hfmodem.shrike.p4receiver import Clock, Emission, Expect, P4Receiver, Role
 from hfmodem.shrike.p4turn import P4Turn, Proposal, State
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as flights
+from hfmodem.tests.shrike.test_p4_ack_expiry_0927 import assert_peer_close
 from hfmodem.tests.shrike.test_p4_late_answer_1215 import n, read_word
 from hfmodem.tests.shrike.test_p4turn import machine, body, short, word
 
 FS = 48000
 RECORD = 'onair-20261218T015200554311Z-c1ea17c2-40a9-48d4-9521-6ecc35b7ed5a'
 REFUSAL_RECORD = 'onair-20261218T025547770579Z-7bed8843-c12a-4ac8-b607-e733b63882ec'
-COPIED = FLIGHT_RECORDS
 ONSET, DUE, COMPLETED, PUBLISHED, ADMISSION = 15070064, 15114464, 15110953, 15111304, 15111548
 
 
 def capture_dir(record=RECORD):
-    copied = COPIED / 'flights-1217b' / record
-    if (copied / 'p4-probe.json').is_file():
-        return copied
-    p = OPERATOR_DATA / 'captures' / record
-    return p
+    return OPERATOR_DATA / 'captures' / record
 
 
 @cache
@@ -134,7 +130,7 @@ def test_recorded_direct_v37_commits_terminal_v27_then_ends(register, app_done, 
     assert turn.peer_close_keyed is None
     turn.keyed()
     assert turn.peer_close_keyed == DUE
-    turn.silence(DUE+n(1.25)-turn.lead, answer_due=DUE+n(1.25))
+    assert_peer_close(turn, DUE+n(1.25)-turn.lead, answer_due=DUE+n(1.25))
     assert (turn.state, turn.reason) == (State.DOWN, 'peer closed')
     assert turn.decide(n(336.134667)) is None
     assert not any(p.kind == Kind.BODY and p.status == 0x20 for p in turn._emissions.values())
@@ -165,7 +161,7 @@ def test_checked_v37_replaces_a_different_provisional_short(staged):
         answer = turn.decide(PUBLISHED)
     assert (answer.word, answer.state, answer.stream_sample) == ('V27', State.IRS_CLOSE, DUE)
     turn.keyed()
-    turn.silence(DUE+n(1.25)-turn.lead)
+    assert_peer_close(turn, DUE+n(1.25)-turn.lead)
     assert turn.peer_close_keyed == DUE and turn.reason == 'peer closed'
 
 
@@ -186,7 +182,7 @@ def test_close_cancels_a_provisional_data_advance_before_its_late_ack(operator, 
     if operator:
         turn.finish_application(now, operator=True)
         expected = turn._next
-        assert (expected.kind, expected.status) == (Kind.BODY, 0x20)
+        assert (expected.kind, expected.status) == (Kind.BODY, 0x22 if keyed_ahead else 0x21)
     else:
         at = turn.last.stream_sample+n(.925)
         reg = terminal()
@@ -203,7 +199,7 @@ def test_close_cancels_a_provisional_data_advance_before_its_late_ack(operator, 
     assert bytes(queue._outbuf) == b'A'*80 and not turn.outbox.inflight
     turn.keyed()
     if not operator:
-        turn.silence(expected.stream_sample+n(1.25)-turn.lead)
+        assert_peer_close(turn, expected.stream_sample+n(1.25)-turn.lead)
         assert turn.reason == 'peer closed'
 
 
@@ -218,7 +214,7 @@ def test_peer_close_cancels_an_older_provisional_ladder_exit():
                                       replaced=old), now=PUBLISHED)
     assert turn._next == expected and turn.state == State.IRS_CLOSE
     turn.keyed()
-    turn.silence(DUE+n(1.25)-turn.lead)
+    assert_peer_close(turn, DUE+n(1.25)-turn.lead)
     assert turn.reason == 'peer closed'
 
 
@@ -236,7 +232,7 @@ def test_sending_state_terminal_short_still_gets_v27(state):
     answer = turn.decide(FS+n(1.85)-turn.lead)
     assert (answer.word, answer.state) == ('V27', State.IRS_CLOSE)
     turn.keyed()
-    turn.silence(FS+n(2.8))
+    assert_peer_close(turn, answer.stream_sample+n(1.25)-turn.lead)
     assert turn.reason == 'peer closed'
 
 
@@ -286,7 +282,7 @@ def test_ctrl_g_joins_peer_close_without_replacing_owed_answer(stage):
     if stage in ('keyed', 'down'):
         turn.keyed()
     if stage == 'down':
-        turn.silence(DUE+n(1.25)-turn.lead)
+        assert_peer_close(turn, DUE+n(1.25)-turn.lead)
     selected = None if stage == 'backlog' else turn.decide(PUBLISHED)
     qrt.request(watchdog=False)
     deadline = qrt.sample, qrt.wall
@@ -299,7 +295,8 @@ def test_ctrl_g_joins_peer_close_without_replacing_owed_answer(stage):
     assert (qrt.sample, qrt.wall) == deadline
     if stage not in ('keyed', 'down'):
         turn.keyed()
-    turn.silence(DUE+n(1.25)-turn.lead)
+    if stage != 'down':
+        assert_peer_close(turn, DUE+n(1.25)-turn.lead)
     assert turn.reason == 'peer closed' and turn.peer_close_keyed == DUE
     assert not any(p.kind == Kind.BODY and p.status == 0x20 for p in turn._emissions.values())
 
@@ -314,7 +311,7 @@ def test_refused_terminal_answer_is_still_owed_and_cannot_finish_cleanly():
     answer = turn.decide(due-turn.lead)
     assert (answer.word, answer.state, answer.stream_sample) == ('V27', State.IRS_CLOSE, due)
     turn.keyed()
-    turn.silence(due+n(1.25)-turn.lead)
+    assert_peer_close(turn, due+n(1.25)-turn.lead)
     assert turn.reason == 'peer closed' and turn.peer_close_keyed == due
 
 
@@ -334,7 +331,7 @@ def test_refused_staged_terminal_replays_its_observation_into_the_next_slot():
     answer = turn.replace(due, now=due-turn.lead, publishable=lambda: True)
     assert (answer.word, answer.state, answer.stream_sample) == ('V27', State.IRS_CLOSE, due)
     turn.keyed()
-    turn.silence(due+n(1.25)-turn.lead)
+    assert_peer_close(turn, due+n(1.25)-turn.lead)
     assert turn.reason == 'peer closed' and turn.peer_close_keyed == due
 
 
@@ -351,7 +348,8 @@ def test_unchecked_or_ordinary_short_is_not_terminal(change, outcome):
 
 
 @pytest.mark.parametrize('status', [0x20, 0x22])
-def test_close_status_packet_still_keys_x27_then_terminal_v27(status):
+@pytest.mark.parametrize('lost', [0, 2])
+def test_close_status_packet_still_keys_x27_then_terminal_v27(status, lost):
     turn, _ = machine(role='irs', breakin='stock', answer_offset=.925)
     turn._opening = False
     turn.observe(body(FS, data=b'', status=status), now=FS+n(.84))
@@ -360,14 +358,19 @@ def test_close_status_packet_still_keys_x27_then_terminal_v27(status):
     turn.silence(first.stream_sample-turn.lead)
     assert turn._next == first and turn._next.state == State.IRS_CLOSE
     turn.keyed()
-    reg = short(FS+n(1.25), 37)
+    for slot in range(1, lost + 1):
+        at = first.stream_sample + slot*n(1.25) - turn.lead
+        turn.silence(at)
+        assert turn.state == State.IRS_CLOSE and turn.decide(at) is None
+    onset = FS + (lost+1)*n(1.25)
+    reg = short(onset, 37)
     turn.observe(replace(reg, observation=replace(reg.observation, placed=True, header='A')),
-                 now=FS+n(2.09))
-    final = turn.decide(FS+n(2.175)-turn.lead)
+                 now=onset+n(.84))
+    final = turn.decide(onset+n(.925)-turn.lead)
     assert (final.word, final.state) == ('V27', State.IRS_CLOSE)
     turn.keyed()
-    turn.silence(FS+n(3.1))
-    assert turn.peer_close_keyed == FS+n(2.175) and turn.reason == 'peer closed'
+    assert_peer_close(turn, final.stream_sample+n(1.25)-turn.lead)
+    assert turn.peer_close_keyed == onset+n(.925) and turn.reason == 'peer closed'
 
 
 @pytest.mark.parametrize('app_done', [False, True])
@@ -400,7 +403,7 @@ def test_s2_stock_v29_x27_v37_v27_close(app_done, operator_request):
             assert turn.peer_close_keyed is None
             turn.silence(at+n(1.1))
             assert turn.state != State.DOWN
-    turn.silence(at+n(2.))
+    assert_peer_close(turn, answer.stream_sample+n(1.25)-turn.lead)
     assert turn.reason == 'peer closed' and turn.peer_close_keyed == at+n(.925)
     assert not any(p.kind == Kind.BODY for p in turn._emissions.values())
 
@@ -416,8 +419,9 @@ def test_new_local_close_discards_fifteen_old_silent_cycles_and_confirms():
     close = turn.decide(turn._next.stream_sample-turn.lead)
     assert (close.kind, close.status) == (Kind.BODY, 0x20)
     turn.keyed()
-    rx = SimpleNamespace(live_onsets=[], live_events=[], silent_cycles=16)
-    assert not onair._p4_peer_silent(turn, rx, 16, close.stream_sample-n(2.175))
+    rx = P4Receiver(FS, admitted=True)
+    rx.restart_silence(16)
+    assert not onair._p4_peer_silent(turn, rx, close.stream_sample-n(2.175))
     assert rx.silent_cycles == 0 and turn.state == State.ISS_CLOSE
     at = close.stream_sample+n(.925)
     turn.observe(word('X27', at, responds_to=close.stream_sample), now=at+n(.25))
@@ -436,13 +440,14 @@ def test_new_local_close_counts_its_own_first_through_sixteenth_miss(old_cycle):
     turn._peer_emission_at = 0
     turn.finish_application(n(334.8), operator=True)
     close = turn.keyed()
-    rx = SimpleNamespace(live_onsets=[], live_events=[], silent_cycles=16)
+    rx = P4Receiver(FS, admitted=True)
+    rx.restart_silence(16)
     if old_cycle:
-        assert not onair._p4_peer_silent(turn, rx, 16, close.stream_sample-n(.325))
+        assert not onair._p4_peer_silent(turn, rx, close.stream_sample-n(.325))
         assert rx.silent_cycles == 0
     for count in range(1, 17):
-        rx.silent_cycles += 1
-        assert onair._p4_peer_silent(turn, rx, rx.silent_cycles,
+        rx.restart_silence(rx.silent_cycles + 1)
+        assert onair._p4_peer_silent(turn, rx,
             close.stream_sample+n(.925+1.25*(count-1))) == (count == 16)
         assert rx.silent_cycles == count
 
@@ -539,7 +544,7 @@ def test_recorded_outstanding_refusal_is_resolved_before_operator_close(accepted
     turn.observe(word('X27', at, responds_to=retry.stream_sample), now=at+n(.25))
     close = turn.decide(at+n(.25))
     assert queue.tx_acked_bytes == len(source)
-    assert (close.kind, close.status, close.payload) == (Kind.BODY, 0x20, b'')
+    assert (close.kind, close.status, close.payload) == (Kind.BODY, 0x23, b'')
     assert close.stream_sample == retry.stream_sample+n(3.75)
     assert bytes(queue._outbuf) == unsent and not turn.outbox.inflight
     assert turn.operator_close_requested == requested

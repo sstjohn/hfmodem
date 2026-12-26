@@ -712,9 +712,10 @@ def test_u4_equal_payload_new_window_occurrences(level, stray, quiet_answers):
 
 
 @pytest.mark.parametrize('bw', ['2300', '2750'])
-def test_u4_limited_wide_recovery_to_l2_six_holds(bw, quiet_answers):
-    """ks-lim-hold2-1500-1/3, 2026-10-31: hold the recovered record."""
+def test_u4_limited_wide_recovery_to_l2_six_holds(bw, quiet_answers, monkeypatch):
+    """ks-lim-hold2-1500-3, 2026-10-31: the receiver was steered to hold level 2."""
     hs, io = station(bw, level=4, high=False)
+    monkeypatch.setattr(hs, '_climb_step', lambda level: 0)
     hs.role = 'responder'
     assert hs._undecoded_over()
     assert io.sent
@@ -788,7 +789,7 @@ def test_u4_idle_completed_single_retransmission_counts_once(bw, streamed, idle,
         read_window(hs, letter, 10)
 
     def complete_idle():
-        hs._held_idle_early = idle == 'early'
+        hs._held_idle_query = (0, hs._query_start) if idle == 'early' else None
         hs._idle_pair_seen = idle == 'pair'
         hs._release_held_answer(1)
 

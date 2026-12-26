@@ -1,14 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """The short-packet transmitter, read back by the receiver and the recording."""
-import hashlib
-from pathlib import Path
-
 import numpy as np
 import pytest
 from scipy.signal import welch
 
 from hfmodem.shrike import p4coding, p4frame, p4normal, p4rx, p4short, p4shorttx, placement
+from hfmodem.tests.shrike import corpora
 
 TRAINING_START = 2880
 SILENCE = 4800
@@ -16,15 +14,7 @@ SILENCE = 4800
 
 @pytest.fixture(scope='module')
 def recordings():
-    path = Path(__file__).parent / 'fixtures/sigidwiki/p4-short/audio.npz'
-    if not path.exists():
-        # The release manifest ships no npz, so the drop has no recordings.
-        pytest.skip(f'{path.name} is not in this tree')
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == (
-        'a8d4bb98eff20c5fe75597d6759b0596f2f30039fbae0b95138e9242c5d102bf')
-    with np.load(path, allow_pickle=False) as source:
-        return [p4rx.audio_to_baseband(row.astype(float) / 32768, 28800)
-                for row in source['audio']]
+    return corpora.normal_shorts()
 
 
 def read_back(audio, *, offset=0):
@@ -73,7 +63,7 @@ def test_coded_field_dimensions_and_tail():
         systematic, initial_state=p4shorttx.INITIAL_STATE).final_state == (0, 0, 0)
 
 
-@pytest.mark.parametrize('index,crc', [(0, 0x6bd1), (1, 0x2530)])
+@pytest.mark.parametrize('index,crc', [(0, 0xca1a), (1, 0xa6c2)])
 def test_recorded_frames_survive_a_round_trip(recordings, index, crc):
     recorded = p4short.decode_body(recordings[index], first_training_start=TRAINING_START)
     assert recorded is not None and recorded.crc == crc
@@ -106,8 +96,8 @@ def test_both_recorded_frames_close_with_a_seventh_training(recordings, index):
 
 @pytest.mark.parametrize('index', [0, 1])
 def test_both_recorded_frames_carry_the_first_copy_header(recordings, index):
-    """This recording holds the header's last 140 chips and nothing of its
-    first twenty; test_p4_normal_header_1208 holds the whole of it."""
+    """One recording starts inside the header's first twenty chips;
+    test_p4_normal_header_1208 holds the whole of it."""
     heard = header_estimate(recordings[index])[20:]
     assert coherence(p4shorttx.HEADER[20:], heard) >= 0.6
     assert coherence(p4shorttx.HEADER_B[20:], heard) <= 0.2

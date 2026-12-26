@@ -1094,13 +1094,16 @@ class AdcClock:
         self.rate = rate
         self.position = 0
         self.origin = None
+        self.alsa_loss = None
+        self._adc_ahead = None
+        self._adc_frames = 0
         self._adc_previous = None
         self._adc_fit = None
         self._adc_anchors = []
         self._adc_stride = 1
         self._adc_seen = 0
         self._adc_residuals = deque(maxlen=64)
-        self._adc_step = None  # (sign, samples held, smallest error) of an unconfirmed step
+        self._adc_step = None  # (sign, samples held, smallest error, overflow reported) of an unconfirmed step
         self._adc_monotonic = None
         self._adc_facts = {}
         self._timing = None
@@ -1116,11 +1119,13 @@ class AdcClock:
     def timing(self):
         return dict(self._timing or {})
 
-    def push_adc(self, pcm, times, *, overflow=False, captured_at=None, missing=0):
+    def push_adc(self, pcm, times, *, overflow=False, captured_at=None, missing=0,
+                 measured=False):
         """Place ADC samples on the source clock; unknown loss has a lower bound of one.
 
-        A stamp alone is not loss: ALSA's wander by a good part of a USB frame,
-        and a booked gap clears every receiver on the stream. Unless the host
+        With measured loss the producer supplies the full gap in missing.
+        Independent ALSA clocks use the same confirmation window as the card.
+        Other clocks retain their own stamp fit. Unless the host
         reports an overflow or the ring a drop, a step counts once it exceeds
         `_ADC_STEP_S` and the stamps have kept it for `_ADC_HOLD_S`, and is
         placed at the block that confirms it. Stamps that stay behind move the
@@ -1136,15 +1141,29 @@ class AdcClock:
         adc = getattr(times, 'inputBufferAdcTime', None)
         current = getattr(times, 'currentTime', None)
         facts = self._adc_facts
+        if measured:
+            self._adc_ahead = None
+        elif self.alsa_loss is not None:
+            self._adc_frames += missing
+            if adc is not None:
+                ahead = adc - self._adc_frames / self.rate
+                missing += self.alsa_loss.update(ahead, self._adc_ahead, self._adc_frames,
+                                                 len(pcm), overflow)
+                # The first stamp supplies a baseline but cannot measure a gap.
+                measured = self._adc_ahead is not None
+                self._adc_ahead = ahead
+            self._adc_frames += len(pcm)
         first = self.position + missing
         rate = facts.get('measured_rate', self.rate)
-        confirmed = False
+        confirmed = unknown = False
         # CoreAudio raises the overflow flag a few blocks after a stall the
         # converter's stamps have already placed, and on stalls that lost
         # nothing (two per session on the FTDX10's codec). Where the stamps
         # judge the block, the flag adds no loss of its own.
         judged = adc is not None and self._adc_previous is not None
-        if judged:
+        if measured or self.alsa_loss is not None:
+            self._adc_step = None
+        elif judged:
             _, count = self._adc_previous
             fit_adc, fit_sample = self._adc_fit
             error = fit_sample + (adc - fit_adc) * rate - first
@@ -1156,12 +1175,13 @@ class AdcClock:
                 self._adc_step = None
             elif abs(error) > max(tolerance, _ADC_STEP_S * self.rate):
                 sign = 1 if error > 0 else -1
-                held, least = 0, abs(error)
+                held, least, flagged = 0, abs(error), overflow
                 if self._adc_step is not None and self._adc_step[0] == sign:
                     held = self._adc_step[1] + count
                     least = min(least, self._adc_step[2])
+                    flagged = overflow or self._adc_step[3]
                 if held < _ADC_HOLD_S * self.rate:
-                    self._adc_step = sign, held, least
+                    self._adc_step = sign, held, least, flagged
                 else:
                     # Lost samples leave the card's clock where it was, so the
                     # fit stands and what the smallest error left out still
@@ -1170,6 +1190,8 @@ class AdcClock:
                     if sign > 0:
                         first += round(least)
                     else:
+                        # Stamps that step back cannot measure a loss the host reports.
+                        unknown = flagged
                         self._adc_fit = fit_adc, fit_sample + least
                         self._adc_anchors.clear()
                         self._adc_seen, self._adc_stride = 0, 1
@@ -1177,10 +1199,10 @@ class AdcClock:
                 self._adc_step = None
                 if not overflow:
                     self._adc_residuals.append(error)
-        if overflow and not judged and first <= self.position and self.origin is not None:
+        if unknown or overflow and not measured and not judged and first <= self.position and self.origin is not None:
             facts.setdefault('uncertain', dict(from_sample=self.position,
                                               reason='input loss length unknown'))
-            first = self.position + 1
+            first = max(first, self.position + 1)
         if adc is None:
             self._adc_previous = self._adc_fit = None
             self._adc_anchors.clear()
@@ -1190,7 +1212,8 @@ class AdcClock:
             facts.pop('measured_rate', None)
             rate = self.rate
         else:
-            new_epoch = self._adc_fit is None or first > self.position and not confirmed
+            new_epoch = self._adc_fit is None or (first > self.position and not confirmed
+                                                 and self._adc_step is None)
             if new_epoch:
                 self._adc_fit = (adc, first)
                 self._adc_anchors.clear()

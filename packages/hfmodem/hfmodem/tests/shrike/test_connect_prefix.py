@@ -267,6 +267,8 @@ def test_the_command_line_makes_the_call_the_operator_asked_for(monkeypatch, tmp
     ["--dxcall", "!VE3KPG", "--connect", "robust"],
     ["--dxcall", "%VE3KPG", "--connect", "robust"],
     ["--dxcall", "%!VE3KPG"],
+    ["--dxcall", "%VE3KPG", "--connect", "longpath"],
+    ["--connect", "longpath", "--p4-link", "--after-connect", "p1-robust"],
     ["--connect-fallback-after", "3"],
     ["--connect", "robust", "--connect-fallback-after", "0"],
     ["--after-connect", "listen", "--after-connect-cycles", "0"],
@@ -278,13 +280,21 @@ def test_an_incoherent_call_is_refused_before_the_hardware_opens(monkeypatch, ar
         _modem_args(monkeypatch, argv)
 
 
+@pytest.mark.parametrize("argv", [["--dxcall", "VE3KPG", "--connect", "longpath"],
+                                  ["--dxcall", "VE3KPG", "--connect", "longpath", "--p4-link"],
+                                  ["--dxcall", "!VE3KPG"], [";VE3KPG"]])
+def test_a_longpath_call_runs_on_the_longpath_cycle(monkeypatch, argv):
+    args = _modem_args(monkeypatch, argv if len(argv) > 1 else ["--dxcall", *argv])
+    assert (args.connect, args.dxcall, args.cycle) == ("longpath", "VE3KPG", 1.4)
+
+
 def test_the_robust_call_keeps_the_alternation_the_normal_one_has(monkeypatch, tmp_path):
     from hfmodem.shrike import onair, pactor1
     keyed = []
     monkeypatch.setattr(pactor1, "connect_signal",
                         lambda dxcall, invert, variant:
                         keyed.append((invert, variant)) or np.zeros(480, np.float32))
-    for variant in ("normal", "robust"):
+    for variant in ("normal", "robust", "longpath"):
         keyed.clear()
         tx = onair.RadioTx(transmit=False, outdir=tmp_path, settle=.04)
         tx.host = PtcHost()

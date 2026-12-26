@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from hfmodem import cli
+from hfmodem.operator import bootstrap
 from hfmodem.station import process, service
 from hfmodem.tests.station.test_process import configuration
 
@@ -99,6 +100,7 @@ def test_listener_binds_before_config_load(tmp_path, monkeypatch):
     monkeypatch.setattr(service.Service, 'bind', lambda self: calls.append('bind'))
     monkeypatch.setattr(service.Service, 'close', lambda self: calls.append('close') or self.closing.set())
     monkeypatch.setattr(cli, '_config', lambda path: calls.append('config') or configuration())
+    monkeypatch.setattr(bootstrap, 'face', lambda: None)
     monkeypatch.setattr(process.Station, 'run', lambda self, **kw: calls.append(kw) or 0)
     assert cli.main(['station', str(path), '--detach']) == 0
     assert calls == ['bind', 'config', {'detach': True, 'preflight': False}, 'close']
@@ -123,6 +125,7 @@ def test_foreground_device_errors_keep_base_message_and_exit(tmp_path, monkeypat
     path.write_text('[station]\n')
     monkeypatch.setattr(service.Service, 'bind', lambda self: None)
     monkeypatch.setattr(cli, '_config', lambda path: configuration())
+    monkeypatch.setattr(bootstrap, 'face', lambda: None)
     error = RigError if kind == 'rig' else AudioError
     def fail(self, **kw):
         raise error('fake device failed')

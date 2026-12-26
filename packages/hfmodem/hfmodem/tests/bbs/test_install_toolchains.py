@@ -201,7 +201,6 @@ def test_offline_build_uses_selected_npm_gyp_and_own_header_prefix(tmp_path, mon
     output.mkdir()
     monkeypatch.setattr(lord, 'toolchain', lambda *a, **kw: 'fixture reviewed profile')
     monkeypatch.setattr(lord, 'LOCK_SHA256', hashlib.sha256(lock).hexdigest())
-    monkeypatch.setattr(lord.lord_hook, 'apply', lambda _: None)
     calls = []
     npm, gyp = lord.node_tools(node)
     def run(argv, **kwargs):
@@ -258,7 +257,7 @@ def test_linux_recipe_passes_selection_through_operator_staging_and_smoke(tmp_pa
         def quit(self): pass
     monkeypatch.setattr(lord_smoke, 'Realm', Realm)
     definition.smoke(tmp_path/'output', tmp_path/'smoke')
-    context = LordContext('a'*32, 'local', 60, 900, False, Presentation(), True)
+    context = LordContext('a'*32, 'local', 900, False, Presentation(), True)
     adapter = LordFactory(tmp_path/'output', tmp_path/'world', node=selection['node']).for_session(context)
     assert isinstance(adapter, LordAdapter)
     assert adapter.argv[0] == LINUX[3]
@@ -283,7 +282,7 @@ def test_startup_rechecks_receipt_selection_and_passes_it_to_factory(tmp_path, m
     else: assert games['lord'].node == Path(LINUX[3])
 
 
-def test_linux_zork_keeps_hook_make_and_smoke(tmp_path, monkeypatch):
+def test_linux_zork_builds_the_source_as_fetched(tmp_path, monkeypatch):
     platform(monkeypatch, 'Linux', 'x86_64')
     monkeypatch.setattr(zork, 'TOOLCHAINS', zork.TOOLCHAINS | {('Linux x86_64', GCC)})
     source = tmp_path/'source'/('frotz-'+zork.FROTZ_REVISION)
@@ -294,8 +293,6 @@ def test_linux_zork_keeps_hook_make_and_smoke(tmp_path, monkeypatch):
         inputs[name] = tmp_path/name
         inputs[name].write_text('fixture input')
     monkeypatch.setattr(zork, 'safe_extract', lambda *_: None)
-    hooks = []
-    monkeypatch.setattr(zork.frotz_hook, 'apply', lambda folder: hooks.append(folder))
     def run(argv, **kwargs):
         if argv == ['/usr/bin/cc', '--version']: return GCC+'\n'
         assert argv == ['/usr/bin/make', '-j1', 'dfrotz', 'SOUND=none', 'CC=/usr/bin/cc']
@@ -306,7 +303,6 @@ def test_linux_zork_keeps_hook_make_and_smoke(tmp_path, monkeypatch):
     output = tmp_path/'output'
     output.mkdir()
     assert zork.build(output, inputs)['profile'] == 'Linux x86_64; '+GCC
-    assert hooks == [source]
     assert zork.recipe().smoke is zork.smoke
 
 

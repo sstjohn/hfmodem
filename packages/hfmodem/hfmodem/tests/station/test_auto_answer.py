@@ -18,14 +18,16 @@ from hfmodem.kestrel.vara import vara_arq as A
 from hfmodem.shrike import p1rx, rxfront
 from hfmodem.shrike.arq import State as PtcState
 from hfmodem.station.chat import PrivateSession
-from hfmodem.station.listener import Answer, Host, MODES
-from hfmodem.station.listener_chat import Bridge, _Sink, chat_record, plan
+from hfmodem.station.listener import Host, MODES as EVERY, Service, VARA_HOSTS
+from hfmodem.station.listener_chat import Bridge, _Sink, plan
 from hfmodem.tests.contact.test_chat_runtime import Fence
 from hfmodem.tests.contact.test_listener_chat import ptc_session
 from hfmodem.tests.kestrel.test_compression import IO
 from hfmodem.tests.station.test_listener import listener as listener
 
 CALL = 'N0CALL'
+#: Those with their own modem here; the rest are asked what their modem was told.
+MODES = ('vara', 'pactor', 'ardop')
 CHANNEL = builtin('vchat20')
 
 
@@ -38,6 +40,8 @@ class Radio:
         self.keyed = []
         monkeypatch.setattr(A.VaraStationHandshake, '_send_burst',
                             lambda station, *a, **kw: self.keyed.append('vara') or True)
+        listener.mycall = CALL
+        listener.table = {CALL: 'sense', CALL + '-1': 'mail'}
         for mode in MODES:
             bridge = self.bridges[mode] = Bridge(mode, CALL)
             bridge.listener = listener
@@ -59,12 +63,14 @@ class Radio:
             bridge.session.operator = self.operator
             bridge.session.flow.state = State.MONITORING
             stacks.append(Stack(mode, bridge.session))
-        listener.register(Answer(frozenset({CALL}), frozenset(MODES), speaks_first=False, claims=chat_record),
-                          lambda link: self.bridges[link.mode].connected(link),
-                          answers=lambda mode: self.bridges[mode].session.takes_calls)
+        listener.register(Service('chat', lambda link: self.bridges[link.mode].connected(link),
+                                  answers=lambda mode: self.takes(mode)))
         self.bridges['pactor'].native.answers = lambda: True
         self.roam = Roam(listener, stacks, CHANNEL, say=self.said.append)
         self.settle()
+
+    def takes(self, mode):
+        return self.bridges[mode].takes_calls() if mode in self.bridges else self.operator.auto
 
     def start_vara(self, bridge, directory):
         self.vara = VaraHostModem(IO(), bandwidth='500')
@@ -82,6 +88,7 @@ class Radio:
         native = bridge.native = HostServer(self.ardop, quiet=True)
         native._send_cmd = lambda text: bridge.emit('line', text)
         native._send_data = lambda kind, data: None
+        native.modem_accept_caller = bridge.accept_caller
         self.ardop.start(native, threaded=False)
         bridge.host = Host(native._dispatch, bridge.receive, write=self.ardop.transmit,
                            engaged=lambda: self.ardop.state not in ('DISC', 'OFFLINE'))
@@ -103,12 +110,12 @@ class Radio:
             self.ptc.tick()
             self.roam.tick(0)
 
-    def call(self, mode, called=CALL):
+    def call(self, mode, called=CALL, *, caller='K1ABC'):
         if mode == 'vara':
             self.vara.station.on_rx_audio(vara_request(called))
             self.vara.poll()
         elif mode == 'ardop':
-            payload = callsign.pack_callsign('K1ABC') + callsign.pack_callsign(called)
+            payload = callsign.pack_callsign(caller) + callsign.pack_callsign(called)
             self.ardop._session.on_receive(S.CONREQ_MAX[500], payload, 0xFF, True)
         else:
             self.ptc.on_rx_event(rxfront.Event(0., 'connect', '###CONNECT',
@@ -239,8 +246,7 @@ def test_heard_cqs_are_listed_with_auto_answer_off(radio):
 
 
 def with_mail(radio):
-    radio.listener.register(Answer(frozenset({CALL + '-1'}), frozenset(MODES), speaks_first=True,
-                                   claims=lambda data: False), lambda link: None)
+    radio.listener.register(Service('mail', lambda link: None))
     radio.roam.command('/auto off')
     radio.settle()
 
@@ -253,6 +259,20 @@ def test_mail_on_its_own_call_still_answers_with_chat_auto_answer_off(radio, mod
     assert not radio.answered(mode)
     radio.call(mode, CALL + '-1')
     assert radio.answered(mode)
+
+
+@pytest.mark.parametrize('expired', [False, True])
+def test_auto_off_answers_only_the_agreed_call(radio, monkeypatch, expired):
+    radio.roam._wait_here('K1ABC', ('ardop',))
+    with_mail(radio)
+    assert radio.said[-1] == f'P2P mail still answers {CALL}-1'
+    radio.call('ardop', caller='W1AW')
+    assert not radio.answered('ardop') and not radio.keyed
+    if expired:
+        deadline = radio.roam.following[-1]
+        monkeypatch.setattr(radio.roam, 'clock', lambda: deadline)
+    radio.call('ardop')
+    assert radio.answered('ardop') is not expired
 
 
 def test_a_call_we_place_goes_out_under_our_own_call_whatever_mail_answers(radio):
@@ -306,3 +326,90 @@ def test_a_modem_that_refuses_the_change_is_asked_again(radio):
     radio.settle()
     radio.call('pactor')
     assert not radio.answered('pactor')
+
+
+@pytest.mark.parametrize('mode', sorted(set(EVERY) - set(MODES)))
+def test_the_other_modes_are_told_too(radio, mode):
+    commands = radio.listener.commands[mode]
+    off, on = ('LISTEN OFF', 'LISTEN ON') if mode in VARA_HOSTS else ('LISTEN FALSE', 'LISTEN TRUE')
+    assert commands[-1] == on
+    radio.roam.command('/auto off')
+    assert commands[-1] == off
+    assert radio.listener.answering()[mode]['state'] == 'off'
+    radio.roam.command('/auto on')
+    radio.settle()
+    assert commands[-1] == on
+
+
+@pytest.fixture
+def beaconing(radio, monkeypatch):
+    """Real sessions whose beacons take no time on the air; `run(until)` passes the seconds."""
+    now, sent = [1000.], []
+
+    def went(mode):
+        def steps(*a, **kw):
+            sent.append((radio.roam.channel.id, mode))
+            return
+            yield
+        return steps
+
+    def unfit(text):
+        raise ValueError('no room')
+    radio.roam.clock = lambda: now[0]
+    for mode, bridge in radio.bridges.items():
+        client = bridge.session.client
+        client.clock = lambda: now[0]
+        for name in ('cq_steps', 'beacon_steps'):
+            monkeypatch.setattr(client, name, went(mode), raising=False)
+        monkeypatch.setattr(client, 'check_broadcast', unfit, raising=False)
+
+    def run(until, seconds=900):
+        for _ in range(seconds):
+            if until():
+                return
+            now[0] += 1
+            radio.vara.poll()
+            radio.roam.tick(0)
+        raise AssertionError(f'never happened; sent {sent}, said {radio.said[-5:]}')
+    radio.sent, radio.run = sent, run
+    return radio
+
+
+def unanswered(radio):
+    radio.settle()
+    for mode in MODES:
+        radio.call(mode)
+        assert not radio.answered(mode), mode
+
+
+def test_auto_off_holds_through_an_advertising_trip_and_home_again(beaconing):
+    radio, roam = beaconing, beaconing.roam
+    roam.command('/home 14112000')
+    roam.command('/auto off')
+    roam.command('/advertise 40 every 30 dwell 5')
+    for stop in ('vchat40', 'pchat40'):
+        radio.run(lambda: roam.hop.advert.stage == 'dwell' and roam.channel.id == stop)
+        assert any(at == stop for at, _ in radio.sent)
+        unanswered(radio)
+    radio.run(lambda: roam.hop.advert.stage is None)
+    assert roam.channel.dial_hz == 14_112_000
+    unanswered(radio)
+
+
+def test_auto_off_holds_over_the_timed_beacons_of_an_automatic_hop(beaconing):
+    radio, roam = beaconing, beaconing.roam
+    roam.command('/auto off')
+    roam.command('/beacon hop auto 80 40 every 5')
+    for beacons in (1, 2, 3):
+        radio.run(lambda: len({at for at, _ in radio.sent}) >= min(beacons, 2) and len(radio.sent) >= beacons
+                  and not roam._busy(pending=True))
+        unanswered(radio)
+
+
+def test_a_call_that_completes_as_auto_answer_goes_off_is_named_and_ended(radio):
+    session = radio.bridges['vara'].session
+    radio.operator.auto = False
+    radio.bridges['vara'].native.modem_connected('K1ABC', CALL, '500')
+    radio.roam.tick(0)
+    assert 'K1ABC was calling; not answered' in radio.said
+    assert session.contact is None

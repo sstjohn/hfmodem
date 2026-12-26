@@ -41,16 +41,16 @@ def turn(name, monkeypatch, **options):
 @pytest.mark.parametrize('name', TURNS)
 def test_the_ladder_follows_the_hand_back_body_in_every_slot(name, monkeypatch):
     after = turn(name, monkeypatch, p4_turn_entry='ladder')
-    # A drained turn stays on the short raster and ends in the offering
-    # normal at the short's counter (k0003 1483.060-1488.061); no tape walks an
-    # empty turn down to a chirp.
-    ladder, offers = after[:3], after[3:15]
+    # A drained turn stays on its short; nobody taking it in 30 copies draws
+    # the offer again, and the short behind that counts on from its c1. No
+    # tape walks an empty turn down to a chirp.
+    ladder, offered = after[:30], after[30:]
     assert [(e['kind'], e['value'], e['header'], e['state']) for e in ladder] == [
-        ('short', 13, header, 'ISS_LADDER') for header in 'ABA']
-    assert [(e['kind'], e['status'], e['payload'], e['state']) for e in offers] == [
-        ('normal', 0x41, '', 'ISS_HOLD')] * 12
-    assert [e['header'] for e in offers] == ['A'] + ['B'] * 11
-    assert (after[15]['kind'], after[15]['status']) == ('body', 0x40)
+        ('short', 13, 'B' if i else 'A', 'ISS_LADDER') for i in range(len(ladder))]
+    assert len(ladder) >= 20
+    if offered:
+        assert (offered[0]['kind'], offered[0]['status']) == ('body', 0x41)
+        assert (offered[1]['kind'], offered[1]['value']) == ('short', 12)
     assert not any(e['kind'] in ('long', 'chirp') for e in after)
     assert not any(e['state'] == 'ISS_CLOSE' for e in after)
 
@@ -84,7 +84,7 @@ def step(m, name, last):
 def test_an_empty_turn_runs_the_sl5_ladder_and_offers_the_turn_back():
     # k0003 1482.730-1488.060: V27, 13 X27, 12 T27, 11 X27, 10, then SL5 c0 0x40.
     m, last = seeded('long')
-    for value, answer in ((13, 'X27'), (12, 'T27'), (11, 'X27'), (10, 'V27')):
+    for value, answer in ((13, 'X27'), (12, 'T27'), (11, 'X27'), (10, 'T27')):
         assert (last.kind, last.value, last.header) == (Kind.SHORT, value, 'A')
         last = step(m, answer, last)
     assert (last.kind, last.status, last.state) == (Kind.NORMAL, 0x40, State.ISS_HOLD)
@@ -93,12 +93,14 @@ def test_an_empty_turn_runs_the_sl5_ladder_and_offers_the_turn_back():
 
 @pytest.mark.parametrize('heard', ['V27', None])
 @pytest.mark.parametrize('queued', [b'', b'A' * 80])
-def test_row3_unchanged_or_unheard_answers_walk_down_with_or_without_source(heard, queued):
-    # Row 3, o0802 1716.160-1723.666: short A/B pairs step down
-    # without spending thirty copies at each rung; mon repeats v53 on B.
+def test_row3_only_a_held_word_with_source_walks_down(heard, queued):
+    # The caller is inaudible on o0802. Mon 4000.717-4008.223 has V27
+    # through the descent. K4MSU-80 12-19 22:43Z repeats v49 in silence.
     m, last = seeded('long', queued)
-    rungs = ((13, 'A'), (13, 'B')) + (
-        ((49, 'A'), (49, 'B'), (53, 'A'), (53, 'B')) if queued else ((13, 'A'),))
+    if queued and heard == 'V27':
+        rungs = ((13, 'A'), (13, 'B'), (49, 'A'), (49, 'B'), (53, 'A'), (53, 'B'))
+    else:
+        rungs = ((13, 'A'),) + ((13, 'B'),) * (5 if queued else 3)
     for i, (value, header) in enumerate(rungs):
         assert (last.kind, last.value, last.header) == (Kind.SHORT, value, header)
         if heard is None:
@@ -111,13 +113,13 @@ def test_row3_unchanged_or_unheard_answers_walk_down_with_or_without_source(hear
             last = m.keyed()
         else:
             last = step(m, heard, last)
-    # Class B / rows 18/26, k0003 1488.061: an empty sender offers
-    # NORMAL after the ladder; the old empty-chirp assertion was local policy.
-    assert last.kind == (Kind.CHIRP if queued else Kind.NORMAL)
-    assert last.status == (0x61 if queued else 0x41)
-    assert last.payload == queued[:22]
-    if not queued:
-        assert last.state == State.ISS_HOLD and last.purpose == 'fill'
+    # With nothing to send the short stays: VE3KPG-80 12-24 06:18Z refused the
+    # normal keyed behind untaken shorts 33 times.
+    if queued and heard == 'V27':
+        assert (last.kind, last.status, last.payload) == (Kind.CHIRP, 0x61, queued[:22])
+    else:
+        assert (last.kind, last.value, last.header, last.state) == (Kind.SHORT, 13, 'B', State.ISS_LADDER)
+        assert (m.outbox.inflight or b'') + bytes(m.outbox.arq._outbuf) == queued
     assert m.outbox.arq.tx_acked_bytes == 0
 
 

@@ -66,12 +66,13 @@ def test_checked_long_control_uses_its_status_and_long_deadline(status, kind, wo
         assert not [e for e in m.link_events if e['event'] == 'turn']
 
 
-def test_unsupported_long_source_is_terminal_without_delivering_bytes():
+def test_unread_long_coding_asks_for_a_repeat():
     m, _ = machine(role='irs', data='body')
     received = []
     m.adapter.host = SimpleNamespace(deliver=received.append, supervisor=lambda *a: None)
-    m.observe(long(status=4), now=FS+round(3.30*FS))
-    assert m.adapter.failure == 'unsupported P4 source status 0x04'
+    m.observe(long(status=12), now=FS+round(3.30*FS))
+    assert m.adapter.failure is m.application_failure is None
+    assert dict(event='source-unread', at=FS, status=12, mode=3) in m.link_events
     assert not received
     # Class B / row 34 and standing rule (27e2193dd), N5TW 12-16 21:17Z:
     # the failure closes nothing; the long still draws V27 on its own

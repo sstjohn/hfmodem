@@ -182,10 +182,56 @@ implements are listed first; the 2017-spec-only / legacy set follows.
 | `BESRABURST` | bool | `BESRABURST now TRUE`; FAULT in a session. Turns [Burst](22-BURST.md) on or off; on by default |
 | `BURSTCALL` | call [repeats 1–30, default 5] | Echo; opens with a Burst call. The count applies to this call only. Needs Burst on and a `MAX` bandwidth of 500 or more |
 | `CONNECT` | call | `CONNECT IN PROCESS`; `FAULT Connect Failure` |
-| `CODEC` | bool | `CODEC now TRUE` |
+| `CODEC` | bool | `CODEC now TRUE`; `FALSE` is accepted in any state |
 | `RADIOCTRL` | bool | `RADIOCTRL now TRUE` |
 
+`VERSION` answers `hfmodem-<version>` and then, each a word of its own, what a host may ask
+for beyond the 2017 commands: `ARQCALLMAX=30`; `CALLREADY=1`; `BURSTCALL=1` and `BURSTCALLMAX=30` while Burst
+is on; `WMHI=<port>` while the [WMHI](../../WMHI.md) port is open.
+
+These follow the ARDOP host document of 21 December 2026 where ardopcf differs or has no such
+command:
+
+| Command | besra |
+|---|---|
+| `ARQTIMEOUT` | 30 to 600 |
+| `BREAK`, `CLOSE` | Echoed |
+| `RESTOREBUFFER`, `RESTORBUFFER` | Echoed. Queues again the bytes last discarded unsent, by `PURGEBUFFER`, `DATATOSEND 0`, `ABORT` or the end of a link. The copy is kept, so a second one queues them twice, until the host leaves |
+| `CALLREADY <32 hex digits>` | Echoed, then `STATUS CALLREADY <digits>` once no contact is up and nothing is left to send, the closing identification included. A new contact or a newer request ends the wait without a report |
+| `SPEEDREPORT <bool>` | `TRUE` sends `SPEED <level>/<S or N>/<Hz> <TX or RX> <data mode>` whenever the data mode of the frames sent or read changes. Level is 1 on a legacy link and the bits in each symbol on Burst, whose data mode reads as `BURST QPSK OFDM \| 391 B PAYLOAD \| LDPC 1/2`. Not a query; off again when the host leaves |
+| `SNREPORT <bool>` | `TRUE` sends `SN <dB>`, at most one a second, for the Burst OFDM data frames read: signal to noise in 3000 Hz, or `SN UNAVAILABLE`. Not a query; off again when the host leaves |
+| `ENCRYPTION`, `ENCRYPTIONKEY`, `ENCRYPTIONREQUIRED` | Without a payload cipher `OFF`, `NONE` and `FALSE`, and a `FAULT` for anything else. An installed cipher has its own settings, and all three `FAULT`. No reply repeats a key. `ENCRYPTED LINK` goes out when a link is encrypted |
+| `HIGHLATITUDE`, `SLOWCPU`, `MONITORFEED` | Taken from older hosts; the value stays `FALSE` |
+| `TUNERANGE` | Takes 0, 50, 100, 150 or 200; the value stays `100` |
+| `RADIOFREQ <Hz>` | `FAULT RADIOFREQ <Hz>`: the station sets the radio |
+| `FAULT <text>` | The host's own complaint: logged, not answered |
+| Unknown command | `FAULT <CMD> not recognized` |
+| Command over 65,535 bytes | `FAULT command too long`; the connection stays. As the first command it closes the connection |
+| `ARQBW` to or from `2400MAX` in a session | `FAULT bandwidth extension cannot change while connected` |
+
 `USE600MODES TRUE` faults: besra has no 600-baud ARQ mode.
+
+`PING` stops at the first `PINGACK`. A new call, `ABORT`, `PROTOCOLMODE RXO` or `CODEC FALSE`
+also ends it. A ping has twice the `LEADER` length, and it and its answer carry session `FF`.
+`PROTOCOLMODE RXO` and `CODEC FALSE` stop a transmission within the frame and end a contact at
+once; after them the modem sends nothing, not even an answer to a peer's `DISC`. A closing
+identification that was due goes out when sending resumes. Queued data stays for the next call
+unless a contact was open. In `RXO`, `PING`, `SENDID`, `FECSEND` and `TWOTONETEST` fault.
+`CALLBW` also sets the width of `BURSTCALL` and `CONNECT`, until that contact ends. `FSKONLY
+TRUE` keeps Burst off as well as the PSK modes, and faults in a session.
+
+Seven settings are fixed. Any value but those below draws `FAULT <CMD> <value> unsupported:`
+and the reason, and changes nothing:
+
+| Setting | Value | Reason |
+|---|---|---|
+| `BUSYBLOCK` | `FALSE` | No busy detector |
+| `BUSYDET` | `5`, or `0` for off | No busy detector |
+| `EXTRADELAY` | `0` | No added turnaround delay |
+| `FASTSTART` | `FALSE` | ARQ data starts at the most robust mode |
+| `INPUTNOISE` | `0` | No noise source |
+| `SQUELCH` | `5` | One leader-detector threshold |
+| `TUNINGRANGE` | `100` | Fixed tuning range |
 
 ### 3.2 Legacy / 2017-spec commands (Pat knows them; ardopcf mostly does not)
 
@@ -314,8 +360,8 @@ ardopcf's own documented order additionally sets `ARQBW`, and for FEC mode subst
   the deployed parser only requires ≥1 (`parse_station_and_nattempts`,
   `HostInterface.c:185`; `ArdopHostTnc.cs:340`).
 - besra also takes `ARQCALL <target>` alone and sends 10. A count applies to its own call
-  and leaves that default as it is. besra's `VERSION` reply has no capability list, so it
-  does not advertise this.
+  and leaves that default as it is. The most is 30, which `ARQCALLMAX=30` after besra's
+  `VERSION` says.
 - The bandwidth used is `CALLBW` if set, else `ARQBW` (`[doc]`,
   `ArdopHostTnc.cs:428`).
 

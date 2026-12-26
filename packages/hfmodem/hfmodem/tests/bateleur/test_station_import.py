@@ -137,10 +137,12 @@ def test_individual_response_throttle():
     from hfmodem.bateleur.ale import words as W
     c, sent = controller()
     frame = received(W.call("JOE", "SAM"))
-    c.heard(frame, 1)
-    c.tick(20)
-    c.heard(frame, 21)
-    assert len(sent) == 1
+    for at in (1, 16, 31, 46):
+        c.heard(frame, at)
+        c.tick(at + 14)
+    assert len(sent) == 3
+    c.heard(frame, 62)
+    assert len(sent) == 4
 
 
 @pytest.mark.parametrize("dialect", ["bateleur", "ale"])

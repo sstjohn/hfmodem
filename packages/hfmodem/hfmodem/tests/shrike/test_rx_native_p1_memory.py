@@ -340,6 +340,24 @@ def test_all_origins_and_last_copy_sense(baud, origin, inverted):
     assert packet is not None
 
 
+@pytest.mark.parametrize('baud', [100, 200])
+def test_a_combined_goodbye_keeps_its_fill(baud):
+    row = pactor1.data_packet(b'W9SSJ', baud, 1, qrt=True)
+    d = np.zeros(baud*96//100+16)
+    d[:len(row)*8] = np.unpackbits(np.frombuffer(row, np.uint8), bitorder='little').astype(float)*2-1
+    a, b = d.copy(), d.copy()
+    a[15] *= -.2
+    b[23] *= -.2
+    ref, native = ReferenceMemory(), rx_native.packet_memory(**NATIVE)
+    for softs in (a, b):
+        packet = ref.add(softs, baud)
+        tx = native.propose_add(softs.tolist(), baud)
+        selected = tx.record()['selected']
+        native.commit(tx)
+    assert selected['payload'] == selected['field'] == packet.payload == packet.field == row[1:-3]
+    assert b'\x1e' in packet.payload
+
+
 @pytest.mark.parametrize('shift', [-8, -5, -1, 0, 1, 5, 8])
 @pytest.mark.parametrize('baud', [100, 200])
 def test_slipped_copies_and_lane_isolation(shift, baud):

@@ -54,10 +54,7 @@ The discipline:
   and a completing IRS with traffic answers with its own DATA over, the
   final ACK piggybacked ahead of the header -- no separate control over
   at all on a healthy two-way link.
-- **Station ID.** Every callsign-bearing control block (connect,
-  disconnect, the dedicated ID block) restamps the clock; either side
-  transmitting with ``id_interval_s`` elapsed emits an ID block first, and
-  DISC/DISC_ACK carry the callsign so a session always ends identified.
+- **Station ID.** Connect, DISC and DISC_ACK carry the callsign.
 """
 
 from __future__ import annotations
@@ -147,7 +144,6 @@ class ArqConfig:
     fast_ctrl_on_db: float = 6.0     # SNR (3 kHz) to enter the fast tier
     fast_ctrl_off_db: float = 3.0    # below this, back to the floor burst
     max_rung: int = len(DATA_LADDER) - 1   # host bandwidth cap on the ladder
-    id_interval_s: float = 540.0     # identification cadence, with a frame in hand
     inactivity_timeout_s: float = 180.0  # receiver-local silent-peer expiry
     max_turn_reqs: int = 6
     advertise_gears: tuple = ()      # additional receive-profile names
@@ -273,7 +269,6 @@ class ArqFsm:
         self._iss = False
         self._peer_pending = False
         self._turn_reqs = 0
-        self._last_id = 0.0
 
         # RX
         self._rx: _RxFrame | None = None
@@ -518,13 +513,6 @@ class ArqFsm:
         elif snr3k >= self.cfg.fast_ctrl_on_db:
             self._set_ctrl(True)
 
-    def _maybe_id(self) -> None:
-        if self._clock() - self._last_id >= self.cfg.id_interval_s:
-            self._last_id = self._clock()
-            self.stats["ids"].append(self._last_id)
-            self.io.send_control(
-                wire.Control.ident(wire.ID, self.session, self.cfg.callsign))
-
     @property
     def tx_pending(self) -> int:
         """Bytes accepted from the host and not yet delivered (BUFFER n)."""
@@ -682,7 +670,6 @@ class ArqFsm:
             self._enter_connected(iss=False)
 
     def _send_connect(self) -> None:
-        self._last_id = self._clock()
         caps = self._my_caps()
         self.bootstrap_fast = bool(not self._fast_probe_done and self.cfg.fast_ctrl
                                    and self.cfg.bandwidth_hz >= 1500 and not caps)
@@ -725,7 +712,6 @@ class ArqFsm:
         self._set_ctrl(False)               # SNR unknown until measured
         self._iss = iss
         self._peer_pending = False
-        self._last_id = self._clock()   # the handshake carried the callsign
         inherit_boundaries(self, self.io)
         contact_established(self, 'sabir', self.cfg.callsign, self.peer)
         self.io.connected(self.session, self.peer)
@@ -810,7 +796,6 @@ class ArqFsm:
         self._send_round()
 
     def _send_round(self) -> None:
-        self._maybe_id()
         f = self._frame
         n_cw = len(f.chunks)
         present = (sorted(set(range(n_cw)) - f.acked)
@@ -1057,7 +1042,6 @@ class ArqFsm:
         self._send_ack(c.seq, ok, group_snr)
 
     def _send_ack(self, seq: int, ok, group_snr) -> None:
-        self._maybe_id()
         gear = (wire.ACK_TRAFFIC if self._queue or self._disc_pending else 0)
         if self._iss and self._frame is not None:
             # re-ACK after our piggybacked over was lost: we still hold the
@@ -1075,7 +1059,6 @@ class ArqFsm:
         self._disc_pending = False
         self._to(SessionState.DISCONNECTING)
         self._connect_retries = 0
-        self._last_id = self._clock()
         dur = self.io.send_control(
             wire.Control.ident(wire.DISC, self.session, self.cfg.callsign))
         self._arm("disc", dur + self.cfg.connect_timeout_s)

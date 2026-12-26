@@ -150,7 +150,7 @@ def solicit(h, io):
             F.answer_query(h.called, h.bw, (h._delivery_keyed - 1) % 2)))
     else:
         np.testing.assert_array_equal(io.sent[-1], M.synth_burst(
-            h.called, F.for_bw(F.SESSION_FINAL_ANSWER_QUERY, h.bw)))
+            h.called, F.for_bw(F.SESSION_INTERMEDIATE_ANSWER_QUERIES[(h._delivery_keyed - 1) % 2], h.bw)))
     return _Clock.t
 
 
@@ -490,16 +490,13 @@ def receive_final(bw, role):
 @pytest.mark.parametrize('bw', ['2300', '2750'])
 @pytest.mark.parametrize('role', ['initiator', 'responder'])
 @pytest.mark.parametrize('busy', [False, True], ids=['lost-request', 'gate-busy'])
-def test_next_final_query_reanswers_lost_or_gate_deferred_request(bw, role, busy):
+def test_next_final_query_reanswers_lost_request_even_with_open_gate(bw, role, busy):
     h, hi, c, ci = receive_final(bw, role)
     solicit(h, hi)
     ci.receiving = busy
     sent = len(ci.sent)
     replay(c, hi)
-    if busy and role == 'responder':
-        assert len(ci.sent) == sent and c._ask_owed, ci.msgs
-    else:
-        assert len(ci.sent) == sent + 1 and c.turn == A._TURN_ASKED, ci.msgs
+    assert len(ci.sent) == sent + 1 and c.turn == A._TURN_ASKED, ci.msgs
     ci.receiving = False
     feed(c, np.zeros(4800))
     c.on_rx_audio(np.zeros(4800))
@@ -569,18 +566,43 @@ def test_fresh_request_rekeys_erased_handover_without_credit_or_progress(bw, rol
 
 
 @pytest.mark.parametrize('bw', ['2300', '2750'])
-def test_gate_deferred_final_query_request_keys_in_its_turnaround(bw):
+def test_final_query_opens_its_own_gap_with_gate_still_open(bw):
     h, hi, c, ci = receive_final(bw, 'responder')
-    solicit(h, hi)
+    end = solicit(h, hi)
     ci.receiving = True
-    _Clock.t = hi.at[-1] + len(hi.sent[-1]) / M.FS - len(on_air(hi.sent[-1])) / M.FS
-    feed(c, np.r_[on_air(hi.sent[-1]), np.zeros(1920)])
-    assert c._ask_owed and len(ci.sent) == 1, ci.msgs
-    ci.receiving = False
-    feed(c, np.zeros(960))
+    block = M.FS // 20
+    _Clock.t = hi.at[-1] - 4800 / M.FS
+    feed(c, np.r_[on_air(hi.sent[-1]), np.zeros(7200)], block=block)
     assert len(ci.sent) == 2 and c.turn == A._TURN_ASKED, ci.msgs
+    assert .17 <= ci.at[-1] - end <= .25
     np.testing.assert_array_equal(ci.sent[-1], request(h))
-    feed(c, np.zeros(4800))
+    ci.receiving = False
+    feed(c, np.zeros(4800), block=block)
+    assert len(ci.sent) == 2
+    replay(h, ci, block)
+    assert h._tx_pending is None and h.payload_ledger.confirmed == 9
+    replay(c, hi, block)
+    replay(h, ci, block)
+    assert h.payload_ledger.confirmed == 9 and hi.host == [b'queued before final']
+    assert ci.host == [b'last over']
+
+
+@pytest.mark.parametrize('bw', ['2300', '2750'])
+def test_answerer_idle_preserves_gate_for_turn_request(bw):
+    _, _, c, ci = receive_final(bw, 'responder')
+    ci.receiving = True
+    c._rx_query(event='R', explicit=False, recognized=True, query_start=c._unkeyed_at + .1)
+    assert c._ask_owed and len(ci.sent) == 1
+
+
+@pytest.mark.parametrize('bw', ['2300', '2750'])
+def test_answerer_host_request_waits_for_gate(bw):
+    _, _, c, ci = receive_final(bw, 'responder')
+    ci.receiving = True
+    assert not c._ask_answerer_turn(not_before=0.0)
+    assert c._ask_owed and len(ci.sent) == 1
+    ci.receiving = False
+    assert c._ask_answerer_turn(not_before=0.0)
     assert len(ci.sent) == 2
 
 
@@ -633,7 +655,7 @@ def test_disconnect_acquire_cannot_credit_unread_final_after_intermediate(bw):
     c.disconnect(acquire=True)
     assert len(ci.sent) == sent and c._close_owed_at is not None, ci.msgs
     assert c._close_asked_at is None and c.turn == A._TURN_PEER
-    for _ in range(31):
+    for _ in range(round(A._CLOSE_WAIT_S * 10) + 1):
         feed(c, np.zeros(4800))
     assert c.state == A.VaraState.DISCONNECTED, ci.msgs
     assert len(ci.sent) == sent + 1
@@ -850,6 +872,7 @@ class _SegmentedRequests:
         self.keyed_receiving = []
         self.rig = None
         self.hs = h
+        self.busy_width = h.bw
 
     def __getattr__(self, name):
         return getattr(self.io, name)
@@ -1139,16 +1162,15 @@ def test_close_after_keyed_empty_release_only_holds_turn_acquisition(bw, role, c
     assert h._tx_pending is None and not h._txq
     sent, now = len(io.sent), _Clock.t
     h.disconnect(acquire=True)
-    if chat:
+    if chat or role == 'initiator':
         assert len(io.sent) == sent and h.state == A.VaraState.CONNECTED, io.msgs
         assert h._close_owed_at == now and h._close_asked_at is None
         assert h.idle_poll_due_in() == pytest.approx(A._CLOSE_WAIT_S)
     else:
         assert len(io.sent) == sent + 1 and h.state == A.VaraState.DISCONNECTED, io.msgs
         assert io.at[-1] == now
-        kind = (F.SESSION_DISCONNECT_REQ if role == 'initiator'
-                else F.SESSION_DISCONNECT_REQ_RESPONDER)
-        np.testing.assert_array_equal(io.sent[-1], M.synth_burst(h.called, F.for_bw(kind, bw)))
+        np.testing.assert_array_equal(io.sent[-1], M.synth_burst(
+            h.called, F.for_bw(F.SESSION_DISCONNECT_REQ_RESPONDER, bw)))
         assert h._close_owed_at is None and h._close_asked_at is None
 
 
@@ -1193,7 +1215,7 @@ def test_bracket_only_three_recognized_idles_end_only_nothing_heard_hold(bw, deb
         h._peer_delivery_open = True
     elif debt == 'over':
         from hfmodem.kestrel.arq import rxwindow as RW
-        h._rx_window.A = RW.Answer(0, 0, 'continue', sent=True)
+        h._rx_window.A = RW.Answer(0, 1, 'continue', sent=True)
         h._answer_owed = A._OWED_OVER
     elif debt == 'unread':
         h._owe_unread_over()

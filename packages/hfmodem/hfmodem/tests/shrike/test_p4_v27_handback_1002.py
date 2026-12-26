@@ -9,7 +9,6 @@ import pytest
 from hfmodem.shrike.p4observation import Kind
 from hfmodem.shrike.p4turn import P4Turn, State
 from hfmodem.tests.shrike.p4_chirp_deadline_support import FS, replay
-from hfmodem.tests.shrike.test_p4_close_refused_0930 import answered
 from hfmodem.tests.shrike.test_p4turn import ack_frame, machine, propose_ack, word
 from hfmodem.tests.evidence import CAPTURES
 
@@ -124,7 +123,7 @@ def seeded_handback(*, allow_breakin, managed=False):
     m.observe(word('V27', at, extent=.245, responds_to=idle.stream_sample),
               now=at+round(.30*FS))
     offer = m.decide(at+round(.30*FS))
-    assert (offer.kind, offer.status, offer.state) == (Kind.BODY, 0x40, State.ISS_HANDBACK)
+    assert (offer.kind, offer.status, offer.state) == (Kind.BODY, 0x41, State.ISS_HANDBACK)
     m.keyed()
     deadline = m._hold_until
     at = offer.stream_sample+round(.935*FS)
@@ -153,30 +152,27 @@ def test_gated_mail_stays_queued_after_handback_seed_and_idle(managed):
     p = m.decide(m.last.stream_sample+round(1.25*FS)-m.lead)
     # Class B / row 18 and standing rule, N5TW 21:17Z: neither a
     # hold count nor a local mail failure authorizes the old untaped close.
-    assert (p.kind, p.status, p.state) == (Kind.NORMAL, 0, State.ISS_HOLD)
+    assert (p.kind, p.status, p.state) == (Kind.NORMAL, idle.status, State.ISS_HOLD)
     assert m.close_context is None
     if managed:
         m.finish_application(p.stream_sample, failure='mail expired')
         p = m.decide(p.stream_sample)
-    assert (p.kind, p.status, p.state) == (Kind.NORMAL, 0, State.ISS_HOLD)
+    assert (p.kind, p.status, p.state) == (Kind.NORMAL, idle.status, State.ISS_HOLD)
     assert p.stream_sample <= deadline + round(1.25*FS)
     assert a._buffer_raw == len(b'queued mail')
 
 
-def test_eligible_mail_after_handback_seed_starts_word_yield_ladder():
+def test_eligible_mail_after_handback_seed_goes_on_with_the_turn():
     m, a, idle, _ = seeded_handback(allow_breakin=True)
     a.on_host_data(b'eligible mail')
     p = m.decide(idle.stream_sample+round(1.25*FS)-m.lead)
-    assert (p.kind, p.value, p.state) == (Kind.SHORT, 13, State.ISS_LADDER)
+    # V27 took neither the first idle nor the offer, and the idle on air may
+    # be taken: 0 is the one number new to the peer.
+    assert idle.status == 2
+    assert (p.kind, p.status, p.payload, p.state) == (
+        Kind.NORMAL, 0, b'eligible mail', State.ISS_DATA)
     assert a._buffer_raw == len(b'eligible mail')
     m.keyed()
-    # k0003 1463.437: U27 takes each short that announces.
-    assert answered(m, 'X27').value == 49
-    assert answered(m, 'U27').value == 53
-    chirp = answered(m, 'U27')
-    # Rule 6: k0047 1013.242/1040.091 ends its data in an offering chirp.
-    assert (chirp.kind, chirp.status, chirp.payload) == (
-        Kind.CHIRP, 0x40, b'eligible mail')
 
 
 def test_handback_replaces_existing_hold_deadline():

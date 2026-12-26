@@ -48,12 +48,10 @@ Grant to handover takes **3.942 s**, and no request overlaps a caller poll.
 
 ## Recorded VARA evidence
 
-A recorded VARA HF responder hands back after L6:
-grant 40.410–40.885, caller poll 41.010–41.485,
-responder burst 41.555–42.030. It establishes the post-grant poll, not an exact
-queued-responder retry timer. The caller's +0.29 s re-ask in the same census
-and the recorded responder turn-idle exchanges belong to other
-role/release cases.
+A recorded VARA HF responder hands back after L6: grant 40.410–40.885, caller poll
+41.010–41.485, responder burst 41.555–42.030. It shows the post-grant poll. The
+caller's +0.29 s re-ask in the same census and the recorded responder turn-idle
+exchanges belong to other role/release cases.
 
 ## Tests
 

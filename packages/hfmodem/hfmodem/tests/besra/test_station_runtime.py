@@ -13,9 +13,11 @@ from hfmodem.besra.arq import session as S
 from hfmodem.besra.frame import callsign
 from hfmodem.besra.host.protocol import ArdopState
 from hfmodem.besra.phy import modulator
-from hfmodem.besra.phy.demodulator import DecodedFrame
+from hfmodem.besra.phy.demodulator import DecodedFrame, decode
 from hfmodem.besra.decoder_process import Decoded
-from hfmodem.besra.host.modem_core import TransmitRefused
+from hfmodem.besra.arq.modem import BesraModem
+from hfmodem.besra.host.modem_core import ModemCore, TransmitRefused
+from hfmodem.besra.host.server import HostServer
 from hfmodem.besra.station_runtime import StationArdopModem
 from hfmodem.core.audio import Block
 from hfmodem.core.resample import to_card
@@ -87,7 +89,7 @@ def test_station_decoded_break_wins_over_idle_without_a_link_poll(monkeypatch):
         link.stop()
 
 
-def test_owner_applies_controls_and_rejects_codec_stop_without_retirement():
+def test_owner_applies_controls_and_a_codec_stop_keeps_the_queue():
     modem = StationArdopModem(lambda samples: None)
     observer = Observer()
     modem.start(observer)
@@ -95,10 +97,9 @@ def test_owner_applies_controls_and_rejects_codec_stop_without_retirement():
         modem.set_mycall('W9SSJ')
         modem.set_listen(True)
         modem.transmit(b'pending')
-        generation = modem.generation
-        with pytest.raises(ValueError, match='idle lane'):
-            modem.set_codec(False)
-        assert modem.generation == generation
+        modem.set_codec(False)
+        assert modem.state == ArdopState.OFFLINE and not modem.core.transmit_held
+        modem.set_codec(True)
         assert modem.queued == 7
         assert modem.state == ArdopState.DISC
         assert modem.core._session.discarded_total == 0
@@ -109,6 +110,96 @@ def test_owner_applies_controls_and_rejects_codec_stop_without_retirement():
         modem.stop()
     assert not modem._thread.is_alive()
     assert modem.core._session is None
+
+
+def test_every_command_of_the_modem_reaches_its_owner():
+    missing = {name for name in vars(BesraModem) if name in vars(ModemCore) and not name.startswith('_')
+               and name not in vars(StationArdopModem)}
+    assert not missing
+
+
+def identification_contact(admit):
+    pending = []
+
+    def close(*, ardop_pending=False):
+        pending.append(ardop_pending)
+
+    def release_if(idle, **closing):
+        if idle():
+            close(**closing)
+
+    return SimpleNamespace(arbiter=object(), other=None, token=None, receive_boundary=(0, 0),
+                           close=close, admit=admit, release_if=release_if, pending=pending)
+
+
+def test_the_host_has_its_call_back_while_the_last_contact_owes_its_identification(monkeypatch):
+    contact = identification_contact(lambda **_: False)
+    modem = StationArdopModem(lambda samples: None, contact=contact)
+    server = HostServer(modem, control_port=0, quiet=True)
+    monkeypatch.setattr(server, '_pairs', SimpleNamespace(take_back=lambda: None))
+    modem.start(server)
+    try:
+        server._dispatch('MYCALL W1AW')
+        modem.set_mycall('N0CALL')
+        modem.core._closing_id = (0, ('N0CALL', '', 'FALSE'))
+        with pytest.raises(ValueError, match='identification is pending'):
+            modem.set_mycall('W1AW')
+        server.take_back()
+        assert modem.core._mycall == modem.core._session.mycall == 'W1AW'
+        assert modem.core._closing_id[1][0] == 'N0CALL'
+        assert contact.pending[-1] is True
+    finally:
+        modem.stop()
+
+
+def test_an_identification_waiting_out_a_pause_gives_up_the_channel_and_then_asks_for_it():
+    sent, free = [], []
+    contact = identification_contact(lambda **_: bool(free))
+    modem = StationArdopModem(sent.append, contact=contact)
+    modem.core._closing_id = (0, ('W9SSJ', '', 'FALSE'))
+    modem.start(Observer())
+    try:
+        modem.set_protocolmode('RXO')
+        assert not modem.active
+        modem.set_protocolmode('ARQ')
+        time.sleep(.1)
+        assert not sent and not modem.active        # not in the way of whoever has the station
+        assert contact.pending[-1] is True
+        free.append(True)
+        wait_for(lambda: sent and not modem.active and contact.pending[-1] is False)
+        assert [frame.type for frame in decode(np.pad(sent[0], (2400, 4800)))] == [0x30]
+    finally:
+        modem.stop()
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize('moves', [True, False], ids=['retuned', 'stayed'])
+def test_an_owed_identification_never_follows_the_station_to_another_channel(moves):
+    st, sent = station()
+    link = BesraLink(st)
+    modem, polled = link.modem, []
+
+    def poll(force=False):
+        # The modem has looked at the channel, and not yet at the ID that is due.
+        if modem.core._owed_id is not None:
+            polled.append(modem.core._owed_id)
+            if moves:
+                with st.arbiter.try_hold() as held:
+                    assert held
+        return False
+
+    modem.receive_poll = poll
+    modem.start(Observer())
+    try:
+        modem.set_mycall('W9SSJ')
+        with modem.core._lock:
+            core = modem.core
+            core._unidentified_since, core._unidentified_as = core._clock, core._identity
+            core._owed_id = core._clock, core._identity
+        wait_for(lambda: polled and core._owed_id is None and core._closing_id is None)
+        assert len(sent) == (not moves)
+    finally:
+        link.stop()
 
 
 def test_old_contact_frames_never_reach_replacement_owner():
@@ -451,7 +542,7 @@ def test_a_reply_written_as_a_link_drops_never_reaches_the_next_caller():
 def test_audio_captured_before_the_owner_starts_is_no_receive_fault():
     modem, observer = StationArdopModem(lambda samples: None), Observer()
     for _ in range(300):
-        modem.deliver_audio(np.zeros(2400, np.float32), generation=modem.generation,
+        modem.deliver_audio(np.zeros(2400, np.float32), at=0, generation=modem.generation,
                             channel_epoch=modem.channel_epoch)
     modem.start(observer)
     try:
@@ -459,3 +550,21 @@ def test_audio_captured_before_the_owner_starts_is_no_receive_fault():
         assert not [event for event in observer.events if event[0] == 'modem_fault']
     finally:
         modem.stop()
+
+
+def test_burst_audio_an_owner_cannot_keep_up_with_is_lost_as_a_gap(monkeypatch):
+    modem = StationArdopModem(lambda samples: None)
+    modem._observer, modem._t0 = Observer(), modem.clock()
+    heard = []
+    monkeypatch.setattr(modem._decimate, 'push', lambda samples: heard.append(samples) or samples)
+    monkeypatch.setattr(modem.core, 'receive_stream', lambda samples: None)
+    for n in range(300):
+        unread = modem.deliver_audio(np.full(2400, n, np.float32), at=2400 * n,
+                                     generation=modem.generation,
+                                     channel_epoch=modem.channel_epoch)
+        assert unread == (0 if n == 256 else None)
+    modem._hear_burst()
+    assert not modem._fault.is_set()
+    audio, = heard
+    assert not audio[:4800].any()
+    assert list(audio[4800::2400]) == list(range(256, 300))

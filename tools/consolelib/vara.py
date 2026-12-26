@@ -19,8 +19,8 @@ quietly missing:
     carry the drive and not the watts; `--power` and the station clamp set RFPOWER
     at arm start, and the arm's own `readings` record what the rig was actually on.
   * The supervisor's no-progress clock ended a link that was keying and moving
-    nothing. `--timeout` and `--mail-timeout` still bound the launcher from
-    inside; no watchdog sits outside it.
+    nothing. `--timeout` bounds the connect from inside and `--mail-timeout` ends
+    a mail exchange whose peer is silent; no watchdog sits outside the launcher.
   * The runner refused to start a new arm while any earlier one had an
     unresolved cleanup, and the supervisor checked that nothing else held the CAT
     and PTT ports and that PTT read low before it keyed. Neither is repeated
@@ -47,6 +47,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 import re
 import subprocess
+
+from hfmodem.winlink import limit
 
 from .modes import (ANSWERED, CLEARED, NOT_ATTEMPTED, NO_REPLY, Assessment, Mode, Readout,
                     highest, spoken)
@@ -240,9 +242,7 @@ def varied(air, link):
     from hfmodem.kestrel.host import table_bank
     link.add_argument('--direction', choices=('tx', 'rx'), default='tx',
                       help='tx sends to the gateway; rx only receives from it (default %(default)s)')
-    link.add_argument('--mail-timeout', type=int, default=240, choices=range(60, 601),
-                      metavar='60..600',
-                      help='seconds allowed for the mail exchange (default %(default)s)')
+    link.add_argument('--mail-timeout', type=limit.seconds, default=limit.MAIL_LIMIT_S, metavar='S', help=limit.HELP)
     link.add_argument('--low-speed-only', action='store_true',
                       help='key the speed limited link-setup and hold the L1-L4 ladder; the default is the high speed '
                            'capable form every user of this modem gets')
@@ -342,7 +342,7 @@ def flags(peer, level, args, directory, send):
                        data_retries=args.data_retries, probe_intermediate_query=probe,
                        advertised_hours_utc=peer.get('hours'),
                        roster_retrieved_utc=retrieved_utc('vara'),
-                       minimum_slot_remaining_s=75 + args.mail_timeout + args.pounce + 120,
+                       minimum_slot_remaining_s=75 + limit.MAIL_CAP_S + args.pounce + 120,
                        connect_budget=budget, message=None,
                        mail_password_file=password,
                        diagnostic_only=args.bw != 2750, note=NOTE)
@@ -376,13 +376,13 @@ def ready(mode, plan):
 # ARDOP's channels are listed the same way and read by the same gate, so its
 # profile asks this with its own emission name.
 WINDOW_S = 8.0          # `core.busy.WINDOW_S`; the shell sense reads one fixed window
-CANNOT_SAY = 'energy and shape only; it cannot name an occupant'
+CANNOT_SAY = 'energy and shape only'
 HOST_FREE = ROOT / 'logs/sense/host-free'
 SENSE_MEANING = {
     0: (False, 'nothing above the threshold in the band this emission would fill'),
     1: (True, 'something is in the band; ' + CANNOT_SAY),
     2: (None, 'the receiver delivered nothing to judge -- the station is deaf, '
-              'and the launcher refuses a deaf receiver whatever this says'),
+              'and the launcher will refuse to key'),
     3: (True, 'still occupied when the wait ran out; ' + CANNOT_SAY),
 }
 
@@ -623,8 +623,8 @@ OFFER = 17
 # alike, which is why `outcome` reads the transcript. A report that filed a
 # refusal as silence would be wrong about where the fault was.
 EXIT_CANNOT_SAY = ('one launcher exit code covers a refused channel, a call nothing '
-                   'answered and a connected session alike; nothing in this report '
-                   'reads it, and every line above comes off the transcript')
+                   'answered and a connected session alike; this report is read '
+                   'from the transcript')
 
 
 def readout(mode, record, text):

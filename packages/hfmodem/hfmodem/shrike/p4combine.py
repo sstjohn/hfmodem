@@ -15,8 +15,9 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import p4longdecode
+from .p4observation import Kind, P4Timing
 
-CYCLE_S = 3.75
+CYCLE_S = P4Timing().period(Kind.LONG)
 MAX_COPIES = 8
 MAX_MISSED = 3
 SAME_PACKET = 6.
@@ -61,7 +62,8 @@ def likeness(a, b):
 class Copies:
     """The recent copies of one long form."""
 
-    def __init__(self, fs):
+    def __init__(self, fs, timing=P4Timing()):
+        self.timing = timing
         self.fs = fs
         self.rows = []
         self._read = None
@@ -79,7 +81,7 @@ class Copies:
         not support the last packet read may be another packet, and is summed
         with none of the copies up to that read.
         """
-        cycle = CYCLE_S*self.fs
+        cycle = self.timing.period(Kind.LONG)*self.fs
         after = -np.inf
         if self._read is not None and own is not None and copy.at-self._read[0] >= self.fs//20:
             at, coded, g = self._read
@@ -111,7 +113,7 @@ class Copies:
         kept copy's raster, or None with no copy to say."""
         if not self.rows:
             return None
-        cycle = CYCLE_S*self.fs
+        cycle = self.timing.period(Kind.LONG)*self.fs
         last = self.rows[-1].at
         due = last+round((at-last)/cycle)*cycle
         return round((due-at)/step)

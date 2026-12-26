@@ -28,6 +28,7 @@ import abc
 import queue
 import threading
 import time
+from contextlib import contextmanager
 
 from . import protocol as P
 
@@ -70,6 +71,10 @@ class ModemObserver(abc.ABC):
 
     # -- optional / channel-state events (default: no-op) ------------------
 
+    def modem_over(self, orderly: bool, unacknowledged: int) -> None:
+        """How the link that `modem_disconnected` is about to report ended: whether either
+        station closed it, and how many of our bytes the other has not acknowledged."""
+
     def modem_busy(self, on: bool) -> None:
         """Channel busy detector -> ``BUSY TRUE`` / ``BUSY FALSE``."""
 
@@ -84,6 +89,29 @@ class ModemObserver(abc.ABC):
 
     def modem_width(self, hz: int) -> None:
         """Width of the Burst stream that is opening -> ``BW <hz>``."""
+
+    def modem_encrypted(self) -> None:
+        """What the contact carries is encrypted -> ``ENCRYPTED LINK``."""
+
+    def modem_speed(self, text: str) -> None:
+        """The data mode of a frame sent or read in a contact -> ``SPEED <text>``:
+        ``<level>/<size>/<Hz> <TX|RX> <description>``."""
+
+    def modem_sn(self, db: float) -> None:
+        """Signal to noise in 3000 Hz of a data frame read, NaN if not known -> ``SN <dB>``."""
+
+    def modem_rejected(self, remote: str, busy: bool) -> None:
+        """A connect request refused at either end -> ``REJECTEDBUSY <remote>`` or
+        ``REJECTEDBW <remote>``."""
+
+    def modem_ping(self, caller: str, target: str, sn_db: int, quality: int) -> None:
+        """A ping was heard -> ``PING <caller>><target> <snr> <quality>``."""
+
+    def modem_pingack(self, sn_db: int, quality: int) -> None:
+        """Our ping was answered -> ``PINGACK <snr> <quality>``."""
+
+    def modem_pingreply(self) -> None:
+        """We answered a ping -> ``PINGREPLY``."""
 
     def modem_fault(self, text: str) -> None:
         """Recoverable fault -> ``FAULT <text>``."""
@@ -102,6 +130,26 @@ class ModemCore(abc.ABC):
     """
 
     burst = False
+    #: Whether `when_settled` can be asked.
+    settles = False
+
+    def when_settled(self, tell) -> None:
+        """Call `tell` once, when no contact is up and nothing is left to transmit: no call,
+        ping, broadcast or answer, and no closing identification. A later request or a new
+        contact ends the wait without a word, as None does."""
+        raise NotImplementedError
+
+    def hold_transmit(self, on: bool) -> None:
+        """Cut short the frame on the air and key nothing until released. Holds nest,
+        and any thread may ask without waiting for the frame to end."""
+
+    @contextmanager
+    def transmit_hold(self):
+        self.hold_transmit(True)
+        try:
+            yield
+        finally:
+            self.hold_transmit(False)
 
     @abc.abstractmethod
     def start(self, observer: ModemObserver) -> None: ...
@@ -121,6 +169,11 @@ class ModemCore(abc.ABC):
     def set_mycall(self, call: str) -> None:
         self._mycall = call
 
+    def restore_mycall(self, call: str) -> None:
+        """`set_mycall` as the modem changes hands. An identification still owed keeps
+        the call of the contact it closes."""
+        self.set_mycall(call)
+
     def set_myaux(self, calls) -> None:
         self._myaux = tuple(call.upper() for call in calls)
 
@@ -132,6 +185,19 @@ class ModemCore(abc.ABC):
         or 2400, MAX alone, which is 2000 with wider Burst."""
         self._bandwidth = hz
         self._bw_forced = forced
+
+    def set_call_bandwidth(self, hz: int | None, forced: bool) -> None:
+        """The CALLBW: the width of outgoing calls, or None to call at the ARQBW."""
+        self._call_bandwidth = None if hz is None else (hz, forced)
+
+    def set_fskonly(self, on: bool) -> None:
+        self._fskonly = on
+
+    def set_monitor(self, on: bool) -> None:
+        self._monitor = on
+
+    def set_pingack(self, on: bool) -> None:
+        self._pingack = on
 
     def set_listen(self, on: bool) -> None:
         self._listen = on
@@ -188,17 +254,29 @@ class ModemCore(abc.ABC):
         ``PURGEBUFFER`` / ``DATATOSEND 0`` / ``CL``). The resulting depth is
         reported through the observer, as any other queue change is."""
 
-    @abc.abstractmethod
-    def disconnect(self) -> None:
-        """Graceful close: flush the TX queue, then drop the link."""
+    def restore_buffer(self) -> None:
+        """Queue again what was last discarded unsent, by a purge or by the end of a link
+        (host ``RESTOREBUFFER``). Asked twice, it is queued twice."""
+
+    def forget_purged(self) -> None:
+        """Leave `restore_buffer` nothing to queue."""
 
     @abc.abstractmethod
-    def abort(self) -> None:
-        """Immediate ('dirty') disconnect; discards any queued TX."""
+    def disconnect(self, *, discard: bool = False) -> None:
+        """Close by protocol after draining or discarding the send queue."""
+
+    @abc.abstractmethod
+    def abort(self, silent: bool = False) -> None:
+        """Immediate ('dirty') disconnect; discards any queued TX. The peer is told where
+        the mode has a word for it, unless ``silent``."""
 
     def send_id(self) -> None:
         """Transmit an ID frame now (host ``SENDID``)."""
         raise NotImplementedError('ID production is unavailable on this backend')
+
+    def ping(self, target: str, repeats: int) -> None:
+        """Send up to ``repeats`` pings, stopping at the first answer."""
+        raise NotImplementedError('PING production is unavailable on this backend')
 
     def fec_send(self, on: bool, mode: str, repeats: int, identify: bool) -> None:
         raise NotImplementedError("FEC production is unavailable on this backend")
@@ -377,7 +455,9 @@ class LoopbackModem(ModemCore):
                 if generation == self._generation and self._running:
                     obs.modem_ptt(False)
 
-    def disconnect(self) -> None:
+    def disconnect(self, *, discard: bool = False) -> None:
+        if discard:
+            self.purge_buffer()
         with self._lock:
             generation = self._generation
         threading.Thread(target=self._do_disconnect, args=(generation,), daemon=True).start()
@@ -405,7 +485,7 @@ class LoopbackModem(ModemCore):
         if self._observer is not None:
             self._observer.modem_buffer(0)
 
-    def abort(self) -> None:
+    def abort(self, silent: bool = False) -> None:
         self.purge_buffer()
         self._finish_disconnect()
 
@@ -416,10 +496,11 @@ class LoopbackModem(ModemCore):
                 return
             self._generation += 1
             self._pending_call = False
-            self._remote = ""
+            self._remote, lost = "", self._buffer
             self._buffer = 0
             self._preconnect = []
             if obs is not None:
                 obs.modem_ptt(False)
+                obs.modem_over(True, lost)
                 obs.modem_disconnected()
             self._to_state(P.ArdopState.DISC)

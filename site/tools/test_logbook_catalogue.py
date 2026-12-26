@@ -9,6 +9,7 @@ from unittest.mock import patch
 import os
 import unittest
 import logbook_catalogue as catalogue
+from test_logbook_evidence import requires_private_tools
 
 
 class CatalogueTests(unittest.TestCase):
@@ -74,6 +75,145 @@ class CatalogueTests(unittest.TestCase):
                                            '7QLUKINR7V7C', 'LZMNKGXMX7QY', 'Z64F4JONLQP1', '33U1TK11VVOL'))]
         self.assertEqual(len(window), 8)
         self.assertTrue(all('mailbox does not hold it' in c['reason'] for c in window))
+
+    def test_december_23_k4msu_contact_counts_one_message_each_way(self):
+        import logbook_pages as pages
+        entry = next(e for e in self.data['entries'] if e['id'] == '2026-12-23-171035-k4msu-pactor-3')
+        self.assertEqual((entry['peer'], entry['mode'], entry['band'], entry['dial_hz'], entry['centre_hz'], entry['started_utc']),
+                         ('K4MSU', 'PACTOR-3', '40 m', 7101000, 7102500, '2026-12-23T17:10:35Z'))
+        self.assertEqual(entry['transcript_facts'], dict(sent=['WH96UMDQE5OB'], received=['N92UNI31LYNG'], close=True))
+        self.assertEqual((entry['outcome']['sent'], entry['outcome']['received'], entry['outcome']['delivered']), (1, 1, 0))
+        self.assertNotIn('completion_evidence', entry)
+        window = entry['audio_selection']
+        self.assertEqual((window['first_sample'], window['last_sample']), (0, 9145704))
+        self.assertEqual(sum(last-first for first, last in window['gaps']), 2664)
+        self.assertAlmostEqual(entry['duration_s'], 9145704/48000, places=6)
+        page = pages.shell(entry, pages.manifest_for(entry))
+        for text in ('Mail: 1 sent · 1 received · link closed', 'FTDX10', '195 message bytes', '17:12:30Z',
+                     '4,609 message bytes', '2,080 compressed bytes in 9 B2F blocks', '17:13:40Z', 'final P3 terminal acknowledgment'):
+            self.assertIn(text, page)
+        for forbidden in ('destination receipt', '@', 'KN4LQN', '/'+'Users/', 'operator-data'):
+            self.assertNotIn(forbidden, page.partition('<main')[2].partition('</main>')[0] or page)
+
+    def test_december_23_evening_contacts_keep_what_each_record_shows(self):
+        import logbook_pages as pages
+        for entry_id, peer, mode, band, dial, centre, sent, delivered, close, last, texts in (
+            ('2026-12-23-195320-n5tw-vara', 'N5TW', 'VARA', '20 m', 14108500, 14110000, ['OZJKOSB54V5L'], 0, False, 3751936,
+             ['Mail: 1 sent', '193 message bytes', '19:54:33Z', 'close receipt remains unconfirmed']),
+            ('2026-12-23-195641-n5tw-ardop', 'N5TW', 'ARDOP', '20 m', 14108500, 14110000, ['K1ZTE9BRTUHI', 'K3S5S414NNW8'], 0, True, 18048000,
+             ['Mail: 2 sent · link closed', '11,191 message bytes', '3,902 bytes in 16 blocks', 'FS YY']),
+            ('2026-12-23-200547-ve3kpg-pactor-4', 'VE3KPG', 'PACTOR-4', '40 m', 7089500, 7091000, ['744ZRXXJ4DRI'], 0, False, 6477568,
+             ['Mail: 1 sent', '197 message bytes', 'no acknowledged radio close']),
+            ('2026-12-23-213421-w7owo-ardop-burst', 'W7OWO', 'ARDOP Burst', '20 m', 14111000, 14112500, ['0XPXKRWXRROQ'], 0, True, 14784000,
+             ['Mail: 1 sent · link closed', 'ARDOP Burst', '602 message bytes', 'all 598 bytes']),
+            ('2026-12-23-222717-k0si-ardop', 'K0SI', 'ARDOP', '40 m', 7100300, 7101800, ['ZCJ46C44BVNJ'], 0, True, 16732800,
+             ['Mail: 1 sent · link closed', '4,854 message bytes']),
+            ('2026-12-23-223351-k4msu-pactor-3', 'K4MSU', 'PACTOR-3', '40 m', 7101000, 7102500, ['NEXETNHWDIIE'], 0, True, 11249792,
+             ['Mail: 1 sent · link closed', '4,853 message bytes']),
+            ('2026-12-24-012243-ws8eoc-pactor-4', 'WS8EOC', 'PACTOR-4', '80 m', 3595000, 3596500, ['8TTY0E8SN17A'], 1, False, 30119424,
+             ['Mail: 1 sent · destination receipt confirmed', '4,873 message bytes', 'No FF from the gateway']),
+            ('2026-12-24-013427-ws8eoc-pactor-3', 'WS8EOC', 'PACTOR-3', '80 m', 3595000, 3596500, ['S1HXCX6D9J8V'], 0, False, 29998592,
+             ['Mail: 1 sent', '4,873 message bytes', 'answered FF after the message body', 'no acknowledged radio close']),
+        ):
+            with self.subTest(entry=entry_id):
+                entry = next(e for e in self.data['entries'] if e['id'] == entry_id)
+                self.assertTrue(catalogue.admissible(entry))
+                self.assertEqual((entry['peer'], entry['mode'], entry['band'], entry['dial_hz'], entry['centre_hz']),
+                                 (peer, mode, band, dial, centre))
+                self.assertEqual(entry['transcript_facts'], dict(sent=sent, received=[], close=close))
+                self.assertEqual(entry['outcome'], dict(complete=True, close=close, partial=False, synthetic=False,
+                                                        sent=len(sent), received=0, delivered=delivered))
+                self.assertEqual((entry['audio_selection']['last_sample'], entry['audio_selection']['gaps']), (last, []))
+                self.assertAlmostEqual(entry['duration_s'], last/48000, places=5)
+                page = pages.shell(entry, pages.manifest_for(entry))
+                for text in texts:
+                    self.assertIn(text, page)
+                for forbidden in ('@', '/'+'Users/', 'operator-data', 'Subject:', 'Sysop'):
+                    self.assertNotIn(forbidden, json.dumps(entry))
+
+    @requires_private_tools('import_logbook', directory=Path(__file__).parent)
+    def test_importer_distinguishes_burst_connections_from_unanswered_selections(self):
+        import import_logbook as importer
+        self.assertEqual(importer.payload_mode('ARDOP', '  BURST-STREAM CONNECTED EC97'), 'ARDOP Burst')
+        self.assertEqual(importer.payload_mode('ARDOP', '  BURST-SELECTION NOT ANSWERED'), 'ARDOP')
+
+    def test_december_24_contacts_keep_what_each_record_shows(self):
+        import logbook_pages as pages
+        for entry_id, mode, band, dial, sent, received, close, last, listen, speed in (
+            ('2026-12-24-055613-k4msu-pactor-4', 'PACTOR-4', '80 m', 3593500, 'QWZG5CCERH9H', 0, False, 13797120, False, None),
+            ('2026-12-24-060206-k4msu-pactor-3', 'PACTOR-3', '80 m', 3593500, '2FDLZ67LV2CV', 0, True, 17633792, False, None),
+            ('2026-12-24-064947-k4msu-pactor-3', 'PACTOR-3', '80 m', 3593500, '9IQ92MFD1TV5', 0, False, 7287296, False, None),
+            ('2026-12-24-065751-n5tw-ardop-burst', 'ARDOP Burst', '80 m', 3594500, 'LH1OBJOBL1DF', 0, True, 21052800, False, None),
+            ('2026-12-24-141152-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, 'OHKAZ3JFKKOV', 1, True, 3902400, False, '437 bit/s'),
+            ('2026-12-24-141407-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, 'UFC9Z1WZ4HOV', 0, True, 7176000, True, '331 bit/s'),
+            ('2026-12-24-141755-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, '8JIBH3WMFU7S', 0, True, 17395200, False, '609 bit/s'),
+            ('2026-12-24-142728-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, '8YA49FFXPSYW', 0, True, 17563200, False, '809 bit/s'),
+            ('2026-12-24-143552-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, 'RQ84YOZWSBIE', 0, True, 13944000, False, '1,330 bit/s'),
+            ('2026-12-24-150819-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, '58Y1OSE9027C', 0, True, 20361600, False, '786 bit/s'),
+            ('2026-12-24-173131-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, 'I5RYTIN2DP5V', 1, True, 16665600, False, '502 bit/s'),
+            ('2026-12-24-174843-w6ids-ardop-burst', 'ARDOP Burst', '40 m', 7102300, 'R5TIDI0SBTXO', 0, True, 2942400, True, '1,110 bit/s'),
+            ('2026-12-24-175041-w6ids-ardop-burst', 'ARDOP Burst', '40 m', 7102300, 'FKXD8MXKOPKP', 0, True, 8769600, False, '580 bit/s'),
+            ('2026-12-24-175748-n0lcr-1-ardop', 'ARDOP', '40 m', 7112000, '30PHFPDGZFEI', 0, True, 12460800, True, '102 bit/s'),
+            ('2026-12-24-180543-ns0a-ardop-burst', 'ARDOP Burst', '40 m', 7100500, 'BUZMLPS1CQUX', 0, True, 3225600, False, '1,619 bit/s'),
+            ('2026-12-24-180757-ns0a-ardop-burst', 'ARDOP Burst', '40 m', 7100500, 'L1J389ZCKHT1', 0, True, 3888000, True, '2,025 bit/s'),
+            ('2026-12-24-181014-ns0a-ardop-burst', 'ARDOP Burst', '40 m', 7100500, 'JFWLYMZ0972P', 0, True, 10080000, True, '1,504 bit/s'),
+            ('2026-12-24-203612-ns0a-ardop-burst', 'ARDOP Burst', '80 m', 3585000, 'U19XJCG9IS6T', 0, True, 7166400, True, '289 bit/s'),
+            ('2026-12-24-205606-ns0a-ardop-burst', 'ARDOP Burst', '80 m', 3585000, 'UUR3NOD2ZG1Q', 0, True, 10195200, False, '1,195 bit/s'),
+            ('2026-12-24-210035-ns0a-ardop-burst', 'ARDOP Burst', '80 m', 3585000, 'LKK94K3VOA02', 0, True, 35500800, False, '554 bit/s'),
+        ):
+            with self.subTest(entry=entry_id):
+                entry = next(e for e in self.data['entries'] if e['id'] == entry_id)
+                self.assertTrue(catalogue.admissible(entry))
+                self.assertEqual((entry['mode'], entry['band'], entry['dial_hz']), (mode, band, dial))
+                self.assertEqual((entry['transcript_facts']['sent'], len(entry['transcript_facts']['received'])), ([sent], received))
+                self.assertEqual(entry['outcome'], dict(complete=True, close=close, partial=False, synthetic=False,
+                                                        sent=1, received=received, delivered=0))
+                self.assertEqual((entry['audio_selection']['last_sample'], entry['audio_selection']['gaps']), (last, []))
+                self.assertEqual(bool(entry['assets']), listen)
+                page = pages.shell(entry, pages.manifest_for(entry))
+                self.assertIn(sent, page)
+                self.assertIn('Mail: 1 sent'+(' · 1 received' if received else '')+(' · link closed' if close else ''), page)
+                if speed:
+                    self.assertIn(speed, page)
+                for theirs in entry['transcript_facts']['received']:
+                    self.assertIn(theirs, page)
+                for forbidden in ('/'+'Users/', 'operator-data'):
+                    self.assertNotIn(forbidden, json.dumps(entry))
+
+    def test_december_25_contacts_keep_what_each_record_shows(self):
+        import logbook_pages as pages
+        for entry_id, band, dial, sent, received, close, last, listen, speed, outcome in (
+            ('2026-12-25-212308-n5tw-ardop-burst', '20 m', 14108500, ['ZF2VJSL2M0WG'], ['R422WQPS8GSN'], True, 17961600, False, '977 bit/s', '1 sent · 1 received · link closed'),
+            ('2026-12-25-214103-n5tw-ardop-burst', '20 m', 14108500, ['OE9LRTQ2O55A'], [], True, 82252800, False, '203 bit/s', '1 sent · link closed'),
+            ('2026-12-25-221108-n5tw-ardop-burst', '20 m', 14108500, [], ['WUCPJMBQQRQI'], False, 10948800, True, '1,793 bit/s', '1 received'),
+            ('2026-12-25-223610-n5tw-ardop-burst', '20 m', 14108500, [], ['WUCPJMBQQRQI'], True, 27091200, False, '723 bit/s', '1 received · link closed'),
+            ('2026-12-25-225958-ns0a-ardop-burst', '40 m', 7100500, ['00R2ZJPVDK16'], [], True, 20644800, True, '906 bit/s', '1 sent · link closed'),
+        ):
+            with self.subTest(entry=entry_id):
+                entry = next(e for e in self.data['entries'] if e['id'] == entry_id)
+                self.assertTrue(catalogue.admissible(entry))
+                self.assertEqual((entry['mode'], entry['band'], entry['dial_hz']), ('ARDOP Burst', band, dial))
+                self.assertEqual(entry['transcript_facts'], dict(sent=sent, received=received, close=close))
+                self.assertEqual(entry['outcome'], dict(complete=True, close=close, partial=False, synthetic=False,
+                                                        sent=len(sent), received=len(received), delivered=0))
+                self.assertEqual((entry['audio_selection']['last_sample'], entry['audio_selection']['gaps']), (last, []))
+                self.assertEqual(bool(entry['assets']), listen)
+                page = pages.shell(entry, pages.manifest_for(entry))
+                for expected in (*sent, *received, speed, 'Mail: '+outcome):
+                    self.assertIn(expected, page)
+                for forbidden in ('/'+'Users/', 'operator-data'):
+                    self.assertNotIn(forbidden, json.dumps(entry))
+
+    def test_burst_contacts_are_a_mode_with_its_own_filter_and_mark(self):
+        import logbook_pages as pages
+        self.assertEqual([catalogue.link_protocol(m) for m in ('ARDOP Burst', 'PACTOR-4', 'VARA', 'Voice')],
+                         ['ARDOP', 'PACTOR', 'VARA', 'Voice'])
+        self.assertEqual({e['peer'] for e in self.data['entries'] if e['mode'] == 'ARDOP Burst'}, {'W7OWO', 'N5TW', 'W6IDS', 'NS0A'})
+        modes = [dict(mode=m) for m in ('ARDOP', 'ARDOP Burst')]
+        self.assertIn('value="ARDOP Burst"', pages.facet('mode', 'Mode', modes))
+        self.assertNotEqual(pages.GLYPHS['ARDOP'], pages.GLYPHS['ARDOP Burst'])
+        self.assertIn(f"'ARDOP Burst':'{pages.GLYPHS['ARDOP Burst']}'",
+                      (catalogue.ROOT/'site/js/logbook/home.mjs').read_text())
 
     def test_december_18_afternoon_contacts_keep_their_reviewed_facts(self):
         import logbook_pages as pages
@@ -516,7 +656,26 @@ class CatalogueTests(unittest.TestCase):
                 self.assertIn('[framing warning: Invalid VARA chat message length; raw]', text)
                 self.assertIn('239 <QSYR>\\r\\n<SM><MSG:Thank you', text)
                 self.assertIn('«[address withheld]»', text)
-            self.assertIn('1 sent' if sent else '1 received', catalogue.public_outcome(entry))
+            self.assertIn('text both ways · 1 message ' + ('sent' if sent else 'received'), catalogue.public_outcome(entry))
+
+    def test_wx5oke_relayed_email_uses_the_contact_window_and_console_receipts(self):
+        entry = next(e for e in self.data['entries'] if e['id'] == '2026-12-23-101348-wx5oke-vara-chat')
+        self.assertTrue(catalogue.admissible(entry))
+        self.assertEqual((entry['outcome']['sent'], entry['outcome']['received']), (0, 1))
+        self.assertFalse(entry['outcome']['close'])
+        self.assertEqual((entry['band'], entry['dial_hz'], entry['bandwidth_hz']), ('40 m', 7105000, 500))
+        window = entry['audio_selection']
+        self.assertEqual((window['first_sample'], window['last_sample']), (104948480, 109373184))
+        self.assertAlmostEqual(entry['duration_s'], 4424704/48000, places=6)
+        self.assertTrue(all(ref.rsplit('/', 1)[1].startswith('console.log:')
+                            for line in entry['chat_exchange']['tx'] for ref in line['ack_evidence']))
+        text = '\n'.join(line['text'] for line in entry['transcript_lines'])
+        self.assertIn('<QSYF>000007104250</QSYF>', text)
+        self.assertIn('<SM><MSG:thank you and to you as well', text)
+        self.assertIn('«[address withheld]»', text)
+        self.assertIn('<SMR>', text)
+        for forbidden in ('@', 'hey there', '/Users', 'operator-data', '<SBJ:', '<FRM:', '<TME:'):
+            self.assertNotIn(forbidden, json.dumps(entry))
 
     def test_review_queue_has_distinct_sessions_and_exact_selected_asset_bytes(self):
         catalogue.validate(self.data)
@@ -783,7 +942,7 @@ class CatalogueTests(unittest.TestCase):
         self.assertIn('acknowledged all 628 scheduled outbound transport bytes', text)
         self.assertIn('final P3 terminal acknowledgment', text)
         import logbook_pages
-        self.assertIn('Session evidence · derived summary', logbook_pages.shell(entry, logbook_pages.manifest_for(entry)))
+        self.assertIn('<summary>Session summary', logbook_pages.shell(entry, logbook_pages.manifest_for(entry)))
 
     def test_later_mail_admissions_preserve_partial_mail_and_close_limits(self):
         expected = {
@@ -957,8 +1116,8 @@ class CatalogueTests(unittest.TestCase):
                 self.assertTrue(entry['transcript_lines'])
                 for line in entry['transcript_lines']:
                     self.assertGreater(line['line'], 0)
-                    self.assertRegex(line['text'], r'^2026-12-16T05:[0-9:.]+\+00:00 (W9SSJ:|K9AJC:|K9AJC \[framing warning:)')
-                    self.assertNotRegex(line['text'], r'@|<SBJ:|<TO:|<FRM:|<RE:|/Users|operator-data')
+                    self.assertRegex(line['text'], rf"^{entry['started_utc'][:10]}T[0-9:.]+\+00:00 (W9SSJ|{entry['peer']})(:| \[framing warning:)")
+                    self.assertNotRegex(line['text'], r'@|<SBJ:|<TO:|<FRM:|<RE:|<TME:|/Users|operator-data')
                 continue
             if 'session_summary' in entry:
                 self.assertFalse(entry.get('transcript_lines'))
@@ -1006,7 +1165,7 @@ class CatalogueTests(unittest.TestCase):
         self.assertTrue({'NS0A','N5TW','KB5LZK','W6IDS','K4MSU'}.issubset({e['peer'] for e in admitted}))
         self.assertFalse(any(e['mode'] == 'PACTOR-2' for e in admitted))
         self.assertEqual([e['id'] for e in admitted if e['mode'] == 'PACTOR-4'],
-                         ['2026-12-19-164507-ve3kpg-pactor-4', '2026-12-19-045229-k4msu-pactor-4', '2026-12-18-160011-k4msu-pactor-4', '2026-12-18-054201-ve3kpg-pactor-4', '2026-12-18-022455-ve3kpg-pactor-4', '2026-12-18-015200-ve3kpg-pactor-4', '2026-12-16-204253-ve3kpg-pactor-4', '2026-12-16-145638-ws8eoc-pactor-4', '2026-12-16-005315-k4msu-pactor-4', '2026-12-15-152957-ws8eoc-pactor-4',
+                         ['2026-12-24-055613-k4msu-pactor-4', '2026-12-24-012243-ws8eoc-pactor-4', '2026-12-23-200547-ve3kpg-pactor-4', '2026-12-19-164507-ve3kpg-pactor-4', '2026-12-19-045229-k4msu-pactor-4', '2026-12-18-160011-k4msu-pactor-4', '2026-12-18-054201-ve3kpg-pactor-4', '2026-12-18-022455-ve3kpg-pactor-4', '2026-12-18-015200-ve3kpg-pactor-4', '2026-12-16-204253-ve3kpg-pactor-4', '2026-12-16-145638-ws8eoc-pactor-4', '2026-12-16-005315-k4msu-pactor-4', '2026-12-15-152957-ws8eoc-pactor-4',
                           '2026-12-13-002111-ws8eoc-pactor-4'])
         for candidate in self.data['candidates']:
             self.assertTrue(candidate['reason'])
@@ -1167,7 +1326,7 @@ class CatalogueTests(unittest.TestCase):
     def test_every_mode_uses_template_without_public_gap_disclosures(self):
         import logbook_pages
         import recorded_exchange as exchange
-        for mode in ('PACTOR-1','PACTOR-3','PACTOR-4','VARA','ARDOP','Voice'):
+        for mode in ('PACTOR-1','PACTOR-3','PACTOR-4','VARA','ARDOP','ARDOP Burst','Voice'):
             entry=(self.voice_fixture() if mode=='Voice' else
                    next(e for e in self.data['entries'] if e['mode']==mode and catalogue.admissible(e)))
             manifest=logbook_pages.manifest_for(entry)
@@ -1217,7 +1376,8 @@ class CatalogueTests(unittest.TestCase):
             '3 received · link closed': '↓3 closed',
             'link closed': 'closed',
             '1 sent · destination receipt confirmed · link dropped': '↑1 receipt✓ dropped',
-            'VARA chat · remote text received · peer ARQ receipt': 'chat rx✓ arq✓',
+            'VARA chat · text both ways': 'chat text↑↓',
+            'VARA chat · text received · 2 messages received': 'chat text↓ ↓2',
             'unfamiliar retained fact': 'unfamiliar retained fact',
         }
         for full, compact in cases.items():
@@ -1355,7 +1515,7 @@ class CatalogueTests(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import patch
         data=copy.deepcopy(self.data)
-        entry=next(e for e in data['entries'] if not e.get('replay') and catalogue.admissible(e))
+        entry=next(e for e in data['entries'] if e['assets'] and not e.get('replay') and catalogue.admissible(e))
         data['entries']=[entry]
         with tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ', {}, clear=True):
             os.environ['LOGBOOK_AUDIO_DIR']=tmp

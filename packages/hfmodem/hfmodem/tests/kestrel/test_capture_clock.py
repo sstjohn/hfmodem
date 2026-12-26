@@ -191,6 +191,9 @@ def test_kestrel_rig_replay_and_delivery_rate_estimate(monkeypatch, tmp_path, ho
             assert 'uncertain' in report and '1920' in report
             assert 'delivered fraction 100.00% from confirmed counts' in report
             assert 'SPLICED' not in report
+        elif host == 'ALSA':
+            assert io.lost == 0 and ' 0 missing samples' in report
+            assert not io._capture_gaps
         else:
             assert io.lost == 1920 and '1920 missing samples' in report
     finally:

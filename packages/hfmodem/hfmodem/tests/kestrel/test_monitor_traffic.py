@@ -435,7 +435,7 @@ def test_the_channel_line_says_what_ACTIVE_rests_on():
     assert "nothing bracketed" in session._state(10.0)
     session.last_burst_t = 8.0
     assert session._state(10.0).startswith("ACTIVE")
-    assert "not an occupancy measurement" in session._state(10.0)
+    assert session._state(10.0).startswith("ACTIVE (a burst ")
     assert session._state(10.0 + VM.IDLE_AFTER).startswith("idle")
 
 

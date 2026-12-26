@@ -170,7 +170,7 @@ def test_a_burst_under_our_own_carrier_is_reported_as_ours():
     told = [ln for ln in lines if "still keying it" in ln]
     assert told, lines[-4:]
     assert "WE WERE TRANSMITTING OVER THE ANSWER" in told[0], told[0]
-    assert "about this station, not about the peer" in told[0], told[0]
+    assert "its head is under our carrier" in told[0], told[0]
 
 
 def test_the_signed_turnaround_is_what_makes_the_three_separable():

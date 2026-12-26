@@ -38,10 +38,11 @@ import wave
 from datetime import UTC, datetime
 from pathlib import Path
 from hfhost import executables
-from hfmodem.core import band, claim, hamlib
+from hfmodem.core import band, claim, config, hamlib, rates
 from hfmodem.core.audio import timestamp_limitation
 from hfmodem.core.hamlib import rigctld_port
 from hfmodem.core.native import NativeChild, spawn_native
+from hfmodem.core.locator import distance_km, grid_to_latlon
 from hfmodem.core.rigs import RIGS
 
 RATE = 48000
@@ -98,9 +99,6 @@ def inherited_claim(descriptor=None):
 
 @contextmanager
 def device_claim(operation, *, devices=None, descriptor=_ENTRY):
-    if devices is not None and devices.ptt_port:
-        from hfmodem.core.config import require_supported_line_ptt
-        require_supported_line_ptt()
     stack = getattr(_tool_claims, "stack", [])
     source = stack[-1].claim if stack else None
     acquired = False
@@ -372,10 +370,10 @@ def usb_location(uid: str) -> int | None:
 
 def coreaudio_inputs() -> list[tuple[str, int | None]]:
     """``(name, USB location)`` per capture-capable device, in CoreAudio order."""
-    import codec_gain
-    return [(name, usb_location(codec_gain.uid(did)))
-            for did, name in codec_gain.devices()
-            if codec_gain.streams(did, codec_gain.SCOPE_INPUT)]
+    from hfmodem.core import coreaudio
+    return [(name, usb_location(coreaudio.uid(did)))
+            for did, name in coreaudio.devices()
+            if coreaudio.streams(did, coreaudio.SCOPE_INPUT)]
 
 
 def location_inputs(sd) -> list[tuple[int, str, int]]:
@@ -540,7 +538,7 @@ def start_rigctld(model: int, device: str, baud: int | None = None, *, claim_fd,
         die("rigctld not found — install hamlib, export HAMLIB_BIN=<bin dir of "
             "your build>, or start it yourself and pass --rigctld host:port")
     cmd = [exe, "-m", str(model), "-r", device, "-t", str(endpoint[1]),
-           "--set-conf=ptt_type=None"]
+           "--set-conf=ptt_type=None", *config.cat_line_argv()]
     if baud:
         cmd += ["-s", str(baud)]
     if bind := hamlib.rigctld_bind():
@@ -616,24 +614,6 @@ GATEWAY_LIST = GATEWAY_LISTS["VARA"]
 BANDS = {"80m": (3.5, 4.0), "60m": (5.3, 5.5), "40m": (7.0, 7.3),
          "30m": (10.1, 10.15), "20m": (14.0, 14.35), "17m": (18.068, 18.168),
          "15m": (21.0, 21.45), "12m": (24.89, 24.99), "10m": (28.0, 29.7)}
-
-
-def grid_to_latlon(grid: str) -> tuple[float, float]:
-    g = grid.strip().upper()
-    lon = (ord(g[0]) - 65) * 20 - 180 + (int(g[2]) * 2)
-    lat = (ord(g[1]) - 65) * 10 - 90 + int(g[3])
-    if len(g) >= 6:
-        lon += (ord(g[4]) - 65) * 5 / 60
-        lat += (ord(g[5]) - 65) * 2.5 / 60
-        return lat + 1.25 / 60, lon + 2.5 / 60
-    return lat + 0.5, lon + 1.0
-
-
-def distance_km(a: tuple[float, float], b: tuple[float, float]) -> float:
-    lat1, lon1, lat2, lon2 = map(math.radians, (a[0], a[1], b[0], b[1]))
-    h = (math.sin((lat2 - lat1) / 2) ** 2
-         + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2)
-    return 2 * 6371 * math.asin(math.sqrt(h))
 
 
 def mode_name(value: str) -> str:
@@ -798,7 +778,7 @@ class Capture:
     """
 
     def __init__(self, session: Path, segment_frames: int = SEGMENT_FRAMES, *,
-                 timestamp_limitation: str | None = None) -> None:
+                 timestamp_limitation: str | None = None, alsa=False) -> None:
         self.session = session
         self.segment_frames = segment_frames
         self.frames = 0
@@ -809,11 +789,25 @@ class Capture:
         self._wav: wave.Wave_write | None = None
         self._written = 0
         self._due: float | None = None
+        self._alsa = alsa
+        self._loss = None
+        self._ahead = None
 
     def feed(self, pcm: bytes, adc_time: float | None = None) -> float:
-        """Write one device block; return the audio lost immediately before it."""
+        """Write one device block and return newly confirmed loss in seconds."""
         gap = 0.0
-        if adc_time is not None:
+        if self._alsa and adc_time is not None:
+            frames = len(pcm) // 2
+            if self._loss is None:
+                # Variable delivery batches can span 100 ms. Keep the
+                # recorder's 1 ms resolution independent of batch size.
+                self._loss = rates.AlsaLoss(2 * round(GAP_S * RATE), RATE)
+            ahead = adc_time - self.frames / RATE
+            gap = self._loss.update(ahead, self._ahead, self.frames, frames) / RATE
+            self._ahead = ahead
+            if gap:
+                self.gaps.append((self._loss.at / RATE, gap))
+        elif adc_time is not None:
             if self._due is not None and adc_time - self._due > GAP_S:
                 gap = adc_time - self._due
                 if self.timestamp_limitation:
@@ -1010,7 +1004,7 @@ def _record(args, descriptor, children, log, cleanup):
     except Exception:
         host_name = None
     limitation = timestamp_limitation(host_name)
-    cap = Capture(session, timestamp_limitation=limitation)
+    cap = Capture(session, timestamp_limitation=limitation, alsa=host_name == "ALSA")
     if limitation:
         meta["timestamp_limitation"] = limitation
         (session / "session.json").write_text(json.dumps(meta, indent=2) + "\n")

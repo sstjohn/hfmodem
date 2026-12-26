@@ -377,6 +377,8 @@ def test_scripted_failure_and_unknown_are_not_normal_exhaustion_success():
 
 OUTCOME_CASES = (
     (s.ChessCommand('list'), s.HelpText),
+    (s.ReportCommand(''), s.Applied),
+    (s.GameCommand(''), s.Applied),
     (s.ChatSend('hello'), s.WriteAccepted),
     (s.ChatCall('N0XYZ', 12, False), s.ConnectionResult),
     (s.ChatAnswer(1), s.ConnectionResult),

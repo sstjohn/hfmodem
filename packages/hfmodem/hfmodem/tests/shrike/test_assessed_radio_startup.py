@@ -8,7 +8,7 @@ import subprocess
 import time
 from unittest import mock
 import pytest
-from hfmodem.core import capture_identity, rigs, rxreadiness as rx
+from hfmodem.core import capture_identity, config, rigs, rxreadiness as rx
 from hfmodem.shrike import onair, ota
 from hfmodem.tests import fakeclaim
 from hfmodem.tests.shrike.test_radio_startup_flow import FakeRig
@@ -30,6 +30,7 @@ def scene(tmp_path, monkeypatch):
                    "--p1-grant-only", "--tx-drive", "0.5", "--tx-latency-ms", "20")
     onair._arm_defaults(args)
     onair._timing_trial_defaults(args)
+    args.id_mode = config.id_mode()
     args.tx_timing_plan = rigs.resolve_tx_timing(args.tx_latency_ms, rig=args.rig,
                                                  command_path=args.tx_command_path)
     args.rx_assessment = str(tmp_path/"receipt.json")

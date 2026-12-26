@@ -150,26 +150,27 @@ def idling(every: int, mycall: str = "W9SSJ", baud_cs: int = pactor1.CS_SPEED):
     return host, keyed
 
 
-def test_the_idle_id_is_function_b_in_every_nth_idle_packet():
+def test_no_function_b_in_idle_packets_even_with_a_legacy_setting():
     host, keyed = idling(3)
     acked(host, 6)
     fields = [field for _, field in keyed.packets[1:]]
-    assert fields == [b"", b"", b"\x1cBW9SSJ ", b"", b"", b"\x1cBW9SSJ "]
+    assert fields == [b""] * 6
+    assert keyed.carries[0] == fields[-1]
 
 
 def test_off_leaves_idle_packets_as_they_were():
-    assert PtcHost(peer=Keyed()).idle_id_every == 0
+    assert not hasattr(PtcHost(peer=Keyed()), "idle_id_every")
     host, keyed = idling(0)
     acked(host, 6)
     assert [f for _, f in keyed.packets[1:]] == [b""] * 6
 
 
-def test_a_repeat_carries_the_same_id():
+def test_a_repeat_stays_empty():
     host, keyed = idling(1)
     acked(host, 1)
     host.tick()
     host.tick()
-    assert [f for _, f in keyed.packets[1:]] == [b"\x1cBW9SSJ "] * 3
+    assert [f for _, f in keyed.packets[1:]] == [b""] * 3
 
 
 def test_a_call_too_long_for_the_field_is_not_sent():
@@ -179,7 +180,7 @@ def test_a_call_too_long_for_the_field_is_not_sent():
     assert [f for _, f in keyed.packets[1:]] == [b""] * 3
 
 
-def test_the_loopback_hears_our_call_and_delivers_no_data():
+def test_the_loopback_hears_no_idle_call_and_delivers_no_data():
     peer = SimPeer()
     host = PtcHost(peer, mycall="W9SSJ")
     host.idle_id_every, host.p1_grant_only = 2, True
@@ -188,7 +189,7 @@ def test_the_loopback_hears_our_call_and_delivers_no_data():
     host.arq.on_host_connect("W9SSJ", "K7ABC")
     for _ in range(8):
         host.tick()
-    assert heard and set(heard) == {("B", b"W9SSJ")}
+    assert not heard
     assert bytes(peer.received) == b""
 
 

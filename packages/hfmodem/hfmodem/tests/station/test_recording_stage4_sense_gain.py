@@ -36,9 +36,9 @@ def test_python_sense_every_window_uses_shared_lane(stage4, monkeypatch, policy,
                                         wait=lambda: None, stop=lambda: None))
     monkeypatch.setattr(module, 'is_busy', lambda *a: (busy, [], 3. if busy else -3.))
     monkeypatch.setattr(module, 'scores', lambda *a: {'live_s': 2.})
-    monkeypatch.setattr(module, 'level_range', lambda *a: (-30., -40.))
+    monkeypatch.setattr(module, 'level_range', lambda *a: (-30., -40., -35.))
     result = module.listen(2, 'synthetic', stage4.root / 'sense.wav', policy=policy)
-    assert tuple(result) == (busy, 3. if busy else -3., -30., -40., True)
+    assert tuple(result) == (busy, 3. if busy else -3., -30., -40., -35., True)
     assert_idle(stage4, policy, 16)
 
 
@@ -331,7 +331,7 @@ def test_python_listen_keeps_five_seconds_and_verdict(stage4, monkeypatch, stall
                                         wait=lambda: None, stop=lambda: None))
     monkeypatch.setattr(module, 'is_busy', lambda *a: (busy, [], 3. if busy else -3.))
     monkeypatch.setattr(module, 'scores', lambda *a: {'live_s': 5.})
-    monkeypatch.setattr(module, 'level_range', lambda *a: (-30., -40.))
+    monkeypatch.setattr(module, 'level_range', lambda *a: (-30., -40., -35.))
     release = threading.Event()
     stream = recording.RecordingSession.stream
     record_window = recording.record_window
@@ -355,7 +355,7 @@ def test_python_listen_keeps_five_seconds_and_verdict(stage4, monkeypatch, stall
                 patch.setattr(recording, '_CLOSE_TIMEOUT', .01)
             bounded(lambda: results.append(module.listen(
                 5, 'synthetic', stage4.root / 'sense.wav', policy='everything')))
-        assert tuple(results[0]) == (busy, 3. if busy else -3., -30., -40., True)
+        assert tuple(results[0]) == (busy, 3. if busy else -3., -30., -40., -35., True)
         if stalled:
             assert 'Recording sense close:' in capsys.readouterr().err
     finally:
@@ -370,6 +370,23 @@ def test_python_listen_keeps_five_seconds_and_verdict(stage4, monkeypatch, stall
     assert lane.gaps == []
 
 
+@pytest.mark.parametrize('mute_dbfs', (None, -75.))
+def test_a_strong_signal_neither_makes_nor_hides_a_dropout_in_the_session(stage4, monkeypatch, mute_dbfs):
+    module = importlib.import_module('onair_session')
+    level = np.full(8 * module.FS, 10 ** (-30 / 20))
+    level[module.FS:int(2.8 * module.FS)] = 10 ** (-6 / 20)
+    if mute_dbfs is not None:
+        level[-module.FS:] = 10 ** (mute_dbfs / 20)
+    audio = (level * np.random.default_rng(1).standard_normal(level.size)).astype(np.float32)
+    monkeypatch.setattr(module, 'device_claim', lambda *a, **k: nullcontext())
+    monkeypatch.setattr(module, 'device_opened', lambda: None)
+    monkeypatch.setitem(sys.modules, 'sounddevice', NS(rec=lambda n, **k: audio[:, None],
+                                        wait=lambda: None, stop=lambda: None))
+    heard = module.listen(8, 'synthetic', stage4.root / 'sense.wav', policy='off')
+    fault = module.receiver_fault(heard.loud, heard.quiet, heard.band, seconds=8, device='synthetic')
+    assert (fault is not None) is (mute_dbfs is not None)
+
+
 @pytest.mark.parametrize('failure', ('stream', 'close'))
 def test_python_sense_persistence_failure_preserves_verdict(stage4, monkeypatch, failure):
     from hfmodem.core import recording
@@ -381,7 +398,7 @@ def test_python_sense_persistence_failure_preserves_verdict(stage4, monkeypatch,
                                         wait=lambda: None, stop=lambda: None))
     monkeypatch.setattr(module, 'is_busy', lambda *a: (False, [], -3.))
     monkeypatch.setattr(module, 'scores', lambda *a: {'live_s': 2.})
-    monkeypatch.setattr(module, 'level_range', lambda *a: (-30., -40.))
+    monkeypatch.setattr(module, 'level_range', lambda *a: (-30., -40., -35.))
     original = getattr(recording.RecordingSession, failure)
     def failed(self, *a, **k):
         if failure == 'close': original(self, *a, **k)
@@ -389,7 +406,7 @@ def test_python_sense_persistence_failure_preserves_verdict(stage4, monkeypatch,
     with monkeypatch.context() as patch:
         patch.setattr(recording.RecordingSession, failure, failed)
         result = module.listen(2, 'synthetic', stage4.root / 'sense.wav', policy='everything')
-    assert tuple(result) == (False, -3., -30., -40., True)
+    assert tuple(result) == (False, -3., -30., -40., -35., True)
 
 
 def test_gain_probe_default_retention_uses_persistent_log_root(stage4, monkeypatch, capsys):

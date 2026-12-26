@@ -104,8 +104,8 @@ def data_over_tx(body: bytes | Sequence[bytes], over: int = 0,
     records 4 (legacy alias 3), 2, 1 or 0 respectively. ``over`` does not
     reach its waveform, which carries no per-over preamble stream.
 
-    Several bodies make one burst of several frames, which a BW500 sender keys
-    at its base record once a delivery has run six single overs.
+    Two bodies make one burst of two frames, which a sender keys once six single
+    overs in a row were answered at their level  [see vara_arq._pair].
 
     ``lead`` is the session's lead stream, owned by the ARQ: each renderer
     draws its row's lead from it, advancing it by the row's cost (12 at the
@@ -124,7 +124,7 @@ def data_over_tx(body: bytes | Sequence[bytes], over: int = 0,
         return _tx500.synth_burst(frames if len(frames) > 1 else frames[0],
                                   onset=ONSET_500, ncol=_NCOL_500,
                                   level=_BW500_RECORDS[level], lead=lead)
-    return _tx.synth_frame(frames[0], level, over if lead is None else lead)
+    return _tx.synth_frames(frames, level, over if lead is None else lead)
 
 
 def link_setup_rx(samples: np.ndarray, tries: int = 6,

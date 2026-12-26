@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Receive-window station, waveform and query helpers."""
+from contextlib import contextmanager
+from unittest import mock
+
 import numpy as np
 
 from hfmodem.kestrel.arq import phy
@@ -29,6 +32,13 @@ def station(bw, role, caller="W9SSJ"):
     h._key(False)
     return h, io
 
+
+def fixed_rate_prefix(station, frames):
+    # Limited wide links climb after two clean overs. This fixed rate tests pair logic only.
+    for frame in frames:
+        yield frame
+        if isinstance(station, A.VaraStationHandshake):
+            station._read_streak = 0
 
 
 def full_body(payload, caller, size=90, field=0x81, *, tail=None, body_len=None):
@@ -123,13 +133,16 @@ def feed(h, *audio):
 
 
 
-def query(h, *, delay):
+def query(h, *, delay, phase=None):
     wait = max(0, round((h._unkeyed_at + delay - _Clock.t) * M.FS))
     _feed(h, np.zeros(wait))
+    if h.role == 'initiator' and phase is not None:
+        feed(h, M.synth_tone_pairs(F.answer_query(h.called, h.bw, phase)))
+        return
     if h.role == 'initiator':
         kind = F.SESSION_RESPONDER_IDLE
     else:
-        kind = F.SESSION_INTERMEDIATE_ANSWER_QUERIES[0]
+        kind = F.SESSION_INTERMEDIATE_ANSWER_QUERIES[phase or 0]
     feed(h, M.synth_burst(h.called, F.for_bw(kind, h.bw)))
 
 
@@ -179,13 +192,8 @@ def burst(level, *values):
 
 
 
-def query500(h, *, delay):
-    wait = max(0, round((h._unkeyed_at + delay - _Clock.t) * M.FS))
-    _feed(h, np.zeros(wait))
-    kind = (F.SESSION_RESPONDER_IDLE if h.role == 'initiator' else
-            F.SESSION_INTERMEDIATE_ANSWER_QUERIES[0])
-    feed(h, M.synth_burst(h.called, F.for_bw(kind, '500')))
-
+def query500(h, *, delay, phase=None):
+    query(h, delay=delay, phase=phase)
 
 
 def slot(level):
@@ -325,13 +333,20 @@ def commit_bodies(h, bodies, *, verdict=None):
     h._perform_rx_actions(h._rx_window.event('E', single=True, envelope='single'))
 
 
-def arm_replay(h, io, *, query=query):
+@contextmanager
+def refused_continue(h):
+    # A refusal leaves only one possible origin for a later retransmission.
+    with mock.patch.object(h.io, 'tx_went_out', return_value=False):
+        yield
+    assert h._rx_window.A.kind == 'continue' and not h._rx_window.A.sent
+
+
+def arm_replay(h, io):
+    from .receive_answer_helpers import arm_replay as request_replay
+
     before = len(io.sent)
-    query(h, delay=12.)
+    request_replay(h)
     assert_missing_nak(h, io, before)
-    assert h._rx_window.A.kind == 'nak' and h._rx_window.A.sent
-    assert h._rx_window.T is not None
-    assert (h._rx_window.T.start, h._rx_window.T.frontier) == (h._rx_window.K.start, h._rx_window.S)
 
 
 def assert_r8(h, io, before, surviving, rejected):

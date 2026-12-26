@@ -109,7 +109,7 @@ def test_x27_to_the_turn_back_resolves_the_refusal_and_the_close_completes():
     at = back.stream_sample+n(.925)
     turn.observe(word('X27', at, responds_to=back.stream_sample), now=at+n(.2))
     close = turn.decide(back.stream_sample+n(1.25)-turn.lead)
-    assert (close.kind, close.status, close.state) == (Kind.BODY, 0x20, State.ISS_CLOSE)
+    assert (close.kind, close.status, close.state) == (Kind.BODY, 0x23, State.ISS_CLOSE)
     assert close.stream_sample == back.stream_sample+n(1.25)
     turn.keyed()
     at = close.stream_sample+n(.925)
@@ -150,7 +150,7 @@ def test_ctrl_g_before_any_refusal_still_closes_at_once():
     turn.observe(word('X27', at, responds_to=sent.stream_sample), now=at+n(.25))
     operator(turn, at+n(.26))
     close = turn.decide(at+n(.26))
-    assert (close.kind, close.status, close.state) == (Kind.BODY, 0x20, State.ISS_CLOSE)
+    assert (close.kind, close.status, close.state) == (Kind.BODY, 0x22, State.ISS_CLOSE)
     assert not turn.close_held
 
 

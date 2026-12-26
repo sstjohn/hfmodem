@@ -1,0 +1,201 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+"""Two Aether HF lanes joined at their sound cards, one clock moving both."""
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from hfmodem.core.audio import StreamChunk
+from hfmodem.core.rates import CARD_RATE_HZ
+from hfmodem.station.aether import Runtime
+
+BLOCK = 4800
+
+
+class Arbiter:
+    """One contact, as the station's arbiter keeps it."""
+
+    def __init__(self):
+        self.held, self.closings, self.elsewhere = None, [], False
+        self.receive_boundary = (0, 0)
+        self.identity = SimpleNamespace(mode='none')
+
+    def claim_contact(self, protocol, token, **_):
+        if self.elsewhere:
+            return None
+        self.held = self.held or object()
+        return self.held
+
+    def release_contact(self, protocol, token, *, peer_closed=None):
+        assert token is self.held
+        self.held = None
+        self.closings.append(peer_closed)       # who ended it decides whose ID goes first
+
+
+class Program:
+    """Whatever a lane tells the program attached to it."""
+
+    def __init__(self, runtime, **who):
+        self.modem, self.said, self.data = runtime.modem_factory(**who), [], b''
+        self.modem.start(self)
+
+    def modem_data_received(self, blob):
+        self.data += blob
+
+    def __getattr__(self, name):
+        if not name.startswith('modem_'):
+            raise AttributeError(name)
+        return lambda *args, **_: self.said.append((name.removeprefix('modem_'), *args))
+
+    def told(self, name):
+        return [what[1:] for what in self.said if what[0] == name]
+
+
+class Lane:
+    def __init__(self, band):
+        self.band, self.arbiter, self.refusals, self.refuse = band, Arbiter(), [], False
+        ptt = SimpleNamespace(settle_s=.05)
+        self.station = SimpleNamespace(audio=band, arbiter=self.arbiter,
+                                       cfg=SimpleNamespace(rig=SimpleNamespace(ptt=ptt, max_key_s=60)))
+        self.runtime = Runtime(self)
+
+    def emit(self, audio, bandwidth, *, at, responding, on_ptt, **_):
+        if self.refuse:
+            self.refusals.append('the operator stopped it')
+            return None
+        begin = self.band.now + 9600 if at is None else at
+        assert begin >= self.band.now
+        on_ptt(True)
+        self.band.play(self, begin, audio)
+        on_ptt(False)
+        return begin + len(audio)
+
+
+class Band:
+    def __init__(self):
+        self.now, self.noise, self.rng = 0, .002, np.random.default_rng(1)
+        self.lanes = [Lane(self), Lane(self)]
+
+    def sample_now(self):
+        return self.now
+
+    def play(self, sender, begin, audio):
+        size = -(-(begin + len(audio) - self.now) // BLOCK) * BLOCK
+        wave = np.zeros(size)
+        wave[begin - self.now:begin - self.now + len(audio)] = .2 * audio
+        self._pass(wave, sender)
+
+    def _pass(self, wave, sender=None):
+        for lane in self.lanes:
+            heard = (0 if lane is sender else wave) + self.rng.normal(0, self.noise, len(wave))
+            lane.runtime.feed(StreamChunk(self.now, heard.astype(np.float32), (), ()))
+        self.now += len(wave)
+
+    def run(self, until, limit_s=60):
+        end = self.now + limit_s * CARD_RATE_HZ
+        while not until():
+            assert self.now < end, [lane.runtime.session.state for lane in self.lanes]
+            self._pass(np.zeros(BLOCK))
+            for lane in self.lanes:
+                lane.runtime.step()
+
+
+@pytest.fixture
+def band():
+    return Band()
+
+
+def attach(band, **who):
+    here, there = band.lanes
+    caller, called = Program(here.runtime), Program(there.runtime, **who)
+    for program, call in ((caller, 'K1ABC'), (called, 'N0CALL-5')):
+        program.modem.set_mycall([call])
+        program.modem.set_bandwidth('500')
+    called.modem.set_listen(True)
+    return caller, called
+
+
+def test_a_contact_holds_the_station_until_it_is_over(band):
+    here, there = (lane.arbiter for lane in band.lanes)
+    caller, called = attach(band, authority='chat', fence=object())
+    caller.modem.connect('K1ABC', 'N0CALL-5')
+    band.run(lambda: caller.told('connected') and called.told('connected'))
+    assert caller.told('connected') == called.told('connected') == [('K1ABC', 'N0CALL-5', '500')]
+    assert here.held and there.held and caller.told('snr')[0][0] > 10
+    room = caller.modem.room
+    caller.modem.transmit(b'BBS\r')
+    assert caller.modem.room == room - 4
+    called.modem.transmit(b'Welcome.\r')
+    band.run(lambda: called.data == b'BBS\r' and caller.data == b'Welcome.\r')
+    called.modem.disconnect()
+    band.run(lambda: not here.held and not there.held)
+    assert caller.told('disconnected') == called.told('disconnected') == [()]
+    assert caller.told('over') == called.told('over') == [(True, 0)]
+    assert (here.closings, there.closings) == ([False], [True])     # the caller sends the DISC, whoever asked
+    ptt = [on for on, in caller.told('ptt')]
+    assert ptt and ptt == [True, False] * (len(ptt) // 2)
+    caller.modem.transmit(b'too late')
+    assert caller.modem.room == room
+
+
+def test_a_station_in_another_contact_does_not_answer_or_call(band):
+    caller, called = attach(band)
+    band.lanes[1].arbiter.elsewhere = True
+    caller.modem.connect('K1ABC', 'N0CALL-5')
+    band.run(lambda: caller.told('disconnected'), 150)
+    assert not called.told('connected') and not called.told('ptt')
+    with pytest.raises(ValueError, match='another contact'):
+        called.modem.connect('N0CALL-5', 'K1ABC')
+
+
+def test_a_refused_transmission_loses_its_slot_and_no_more(band):
+    caller, called = attach(band)
+    caller.modem.connect('K1ABC', 'N0CALL-5')
+    band.run(lambda: caller.told('connected') and called.told('connected'))
+    band.lanes[0].refuse = True
+    caller.modem.transmit(b'still here\r')
+    band.run(lambda: band.lanes[0].refusals)
+    band.lanes[0].refuse = False
+    band.run(lambda: called.data == b'still here\r')
+
+
+def test_one_program_at_a_time(band):
+    runtime = band.lanes[0].runtime
+    first = Program(runtime)
+    with pytest.raises(ConnectionAbortedError):
+        runtime.modem_factory()
+    first.modem.stop()
+    second = Program(runtime)
+    with pytest.raises(ConnectionAbortedError):
+        first.modem.transmit(b'x')
+    with pytest.raises(ConnectionAbortedError):
+        second.modem.transmit(bytes(70_000))
+
+
+def test_a_beacon_says_who_and_whether_they_answer(band):
+    band.noise = .04
+    caller, called = attach(band)
+    called.modem.send_beacon('')
+    band.lanes[1].runtime.step()
+    assert not called.told('ptt')                  # nothing says yet that the channel is clear
+    band.run(lambda: caller.told('cqframe'))
+    (call, width, snr_db), = caller.told('cqframe')
+    assert (call, width) == ('N0CALL-5', '500') and snr_db > 5
+    assert len(band.lanes[1].arbiter.closings) == 1
+
+
+def test_a_beacon_waits_for_a_clear_channel_unless_forced(band, monkeypatch):
+    band.noise = .04
+    caller, called = attach(band)
+    quiet = band.rng.normal
+    monkeypatch.setattr(band, 'rng', SimpleNamespace(normal=lambda mean, width, size: quiet(mean, width, size)
+                                                     + .2 * np.sin(2 * np.pi * 1500 / CARD_RATE_HZ * np.arange(size))))
+    called.modem.send_beacon('')
+    for _ in range(620):
+        band._pass(np.zeros(BLOCK))
+        band.lanes[1].runtime.step()
+    assert not called.told('ptt') and band.lanes[1].runtime._beacon is None
+    called.modem.send_beacon('', force=True)
+    band.lanes[1].runtime.step()
+    assert called.told('ptt') == [(True,), (False,)]

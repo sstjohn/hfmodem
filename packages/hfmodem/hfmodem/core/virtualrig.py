@@ -32,6 +32,12 @@ class VirtualRig:
     def keyed(self):
         return self._token is not None
 
+    @property
+    def key_left_s(self):
+        """Seconds until a rig's watchdog would end the transmission on the air; None without one."""
+        token = self._token
+        return None if token is None or token.deadline is None else token.at + token.deadline - time.monotonic()
+
     def dial(self):
         with self._lock:
             return self._dial_hz

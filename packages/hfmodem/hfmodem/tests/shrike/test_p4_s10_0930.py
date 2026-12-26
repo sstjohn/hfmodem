@@ -49,6 +49,12 @@ def empty_hold(obs, counter=0):
     return m, a
 
 
+def following(packet):
+    """The number after `packet` in a turn that has taken nothing yet. A
+    receiver opens a turn with 3 as its last number, so 3 is passed over."""
+    return (packet.status + 1) % 4 % 3
+
+
 def offer_from_0058(counter=0):
     obs = recorded_word('0930-0058', 44.096)
     m, a = empty_hold(obs, counter)
@@ -56,11 +62,11 @@ def offer_from_0058(counter=0):
     m.observe(RegisteredObservation(obs, Registered.NEW, responds_to=m.last.stream_sample),
               now=obs.stream_sample + round(.30 * FS))
     p = m.decide(obs.stream_sample + round(.30 * FS))
-    assert p is not None and (p.kind, p.status, p.payload) == (Kind.BODY, 0x40, b'')
+    assert p is not None and (p.kind, p.status, p.payload) == (Kind.BODY, 0x40 | following(m.last), b'')
     assert str(p.state) == 'ISS_HANDBACK'
     assert (p.stream_sample-m.last.stream_sample) % CYCLE == 0
     assert p.stream_sample >= obs.stream_sample + round(.30 * FS) + m.lead
-    assert m.counter == counter and a._buffer_raw == 0
+    assert a._buffer_raw == 0
     assert m._hold_until == p.stream_sample + 4*CYCLE
     assert m._hold_until <= deadline
     m.keyed()
@@ -112,7 +118,7 @@ def test_recorded_irs_flip_starts_a_fresh_counter_only_when_offer_keys(idle_ack)
         a.on_host_data(b'new bytes')
         p = m.decide(m.last.stream_sample+CYCLE-m.lead)
     assert (p.kind, p.status, p.payload) == (
-        Kind.NORMAL if idle_ack else Kind.BODY, 1 if idle_ack else 0x40, b'new bytes')
+        Kind.NORMAL, 2, b'new bytes')
     assert a._buffer_raw == 9
 
 
@@ -140,14 +146,14 @@ def test_recorded_seed_can_recover_again_only_after_data_progress(progress):
     obs = replace(obs, stream_sample=m.last.stream_sample+round(.930*FS))
     m.observe(RegisteredObservation(obs, Registered.NEW, responds_to=m.last.stream_sample),
               now=obs.stream_sample+round(.3*FS))
-    assert m._next.kind == Kind.BODY and m._next.status == 0x40
+    assert m._next.kind == Kind.BODY and m._next.status == (0x43 if progress == 'our-data' else 0x40)
     assert str(m._next.state) == 'ISS_HANDBACK' and a._buffer_raw == 0
 
 
 @pytest.mark.parametrize('counter', [0, 2])
 def test_0058_empty_hold_offers_once_and_seed_never_confirms_handback(counter):
     m, a = offer_from_0058(counter)
-    deadline = m._hold_until
+    deadline, idle = m._hold_until, None
     for seconds in (46.596, 47.846, 49.096):
         obs = recorded_word('0930-0058', seconds)
         # Translate this real seed to the answer slot of our proposed packet.
@@ -155,15 +161,16 @@ def test_0058_empty_hold_offers_once_and_seed_never_confirms_handback(counter):
         m.observe(RegisteredObservation(obs, Registered.NEW, responds_to=m.last.stream_sample),
                   now=obs.stream_sample + round(.30 * FS))
         p = m.decide(obs.stream_sample + round(.30 * FS))
-        assert (p.kind, p.status, p.payload, p.state) == (Kind.NORMAL, 0, b'', State.ISS_HOLD)
+        idle = idle or following(m.last)
+        assert (p.kind, p.status, p.payload, p.state) == (Kind.NORMAL, idle, b'', State.ISS_HOLD)
         m.keyed()
-        assert m.counter == 0 and a._buffer_raw == 0
+        assert a._buffer_raw == 0
     # Row 18: an empty turn is held while the application is live; no stock
     # tape closes it on a cycle count (N5TW 12-16 21:20Z).
     held = m.decide(deadline)
     assert (held.kind, held.status, held.payload, held.state) == (
-        Kind.NORMAL, 0, b'', State.ISS_HOLD)
-    assert m.close_context is None and m.counter == 0 and a._buffer_raw == 0
+        Kind.NORMAL, idle, b'', State.ISS_HOLD)
+    assert m.close_context is None and a._buffer_raw == 0
 
 
 def test_k0003_checked_empty_reply_yields_and_peer_resumes():
@@ -176,7 +183,7 @@ def test_k0003_checked_empty_reply_yields_and_peer_resumes():
     at = m.last.stream_sample + round(.928 * FS)
     p = receive(m, at, frame.data, frame.status.byte, responds_to=m.last.stream_sample)
     assert (p.kind, p.word, p.state) == (Kind.WORD, 'V27', State.IRS_ANSWER)
-    assert p.stream_sample == at + T and m.counter == 0 and a._buffer_raw == 0
+    assert p.stream_sample == at + T and a._buffer_raw == 0
     m.keyed()
     assert m._hold_until is None
     # The next packet is the recorded v13, translated with its +.330 spacing.
@@ -216,13 +223,13 @@ def test_0058_handback_silence_has_four_copy_budget_and_no_ladder_restart():
         now = m.last.stream_sample + CYCLE - m.lead
         m.silence(now)
         p = m.decide(now)
-        assert p.kind == Kind.BODY and p.status == 0x40
+        assert p.kind == Kind.BODY and p.status == 0x41
         m.keyed()
     now = m.last.stream_sample + CYCLE - m.lead
     m.silence(now)
     p = m.decide(now)
     # Row 18: the spent offer returns to the hold; it closes nothing.
-    assert (p.kind, p.status, p.payload, p.state) == (Kind.NORMAL, 0, b'', State.ISS_HOLD)
+    assert (p.kind, p.status, p.payload, p.state) == (Kind.NORMAL, 2, b'', State.ISS_HOLD)
     assert m.close_context is None
 
 
@@ -237,7 +244,7 @@ def test_provisional_seed_reserves_first_raster_and_retracts_on_expiry(keyed, re
     now = offer.stream_sample + CYCLE - m.lead
     m.silence(now)
     p = m.decide(now)
-    assert (p.kind, p.status, p.stream_sample) == (Kind.NORMAL, 0, offer.stream_sample+CYCLE)
+    assert (p.kind, p.status, p.stream_sample) == (Kind.NORMAL, 2, offer.stream_sample+CYCLE)
     if keyed:
         m.keyed()
     outcome = dict(confirm=Registered.CONFIRMED, expire=Registered.EXPIRED,
@@ -249,15 +256,15 @@ def test_provisional_seed_reserves_first_raster_and_retracts_on_expiry(keyed, re
         assert (m.last if keyed else m._next).kind == Kind.NORMAL
         assert len([e for e in m.link_events if e['event'] == 'handback-seed']) == 1
     else:
-        assert m._next.kind == Kind.BODY and m._next.status == 0x40
+        assert m._next.kind == Kind.BODY and m._next.status == 0x41
         assert m._next.stream_sample >= now+round(.05*FS)+m.lead
         assert not any(e['event'] == 'handback-seed' for e in m.link_events)
-    assert m.counter == 0 and a._buffer_raw == 0
+    assert a._buffer_raw == 0
 
 
 @pytest.mark.parametrize('queued', [False, True])
 @pytest.mark.parametrize('counter', [0, 2])
-def test_recorded_0117_x27_accepts_offer_and_continues_normal_c1(queued, counter):
+def test_recorded_0117_x27_accepts_offer_and_counts_on(queued, counter):
     m, a = offer_from_0058(counter)
     deadline = m._hold_until
     obs = recorded_word('0930-0117', 25.947, 'X27')
@@ -267,8 +274,9 @@ def test_recorded_0117_x27_accepts_offer_and_continues_normal_c1(queued, counter
     m.observe(RegisteredObservation(obs, Registered.NEW, responds_to=m.last.stream_sample),
               now=obs.stream_sample+round(.3*FS))
     p = m.decide(obs.stream_sample+round(.3*FS))
-    assert (p.kind, p.status, p.payload) == (Kind.NORMAL, 1, b'new bytes' if queued else b'')
-    assert m.counter == 1 and not m._first_data and not m._word_yield
+    assert (p.kind, p.status & 3, p.payload) == (
+        Kind.NORMAL, (m.last.status + 1) % 4, b'new bytes' if queued else b'')
+    assert m.counter == p.status & 3 and not m._first_data and not m._word_yield
     assert m._hold_until == deadline and a._buffer_raw == (9 if queued else 0)
     assert any(e['event'] == 'handback-accepted' for e in m.link_events)
     assert p.status != 0x20
@@ -282,7 +290,7 @@ def test_recorded_0117_x27_offer_acceptance_requires_full_associated_word(case):
                   provisional=case == 'provisional', weak=case == 'weak', unexpected=case == 'unexpected')
     outcome = {'expired': Registered.EXPIRED, 'duplicate': Registered.DUPLICATE}.get(case, Registered.NEW)
     m.observe(RegisteredObservation(obs, outcome, responds_to=-1 if case == 'unrelated' else m.last.stream_sample))
-    assert m.counter == 0 and not any(e['event'] == 'handback-accepted' for e in m.link_events)
+    assert not any(e['event'] == 'handback-accepted' for e in m.link_events)
 
 
 @pytest.mark.parametrize('provisional', [False, True])
@@ -303,10 +311,10 @@ def test_two_recorded_z27_refusals_end_the_offer_without_four_copies(provisional
         p = m.decide(now)
         # Row 18: a refused offer returns to the hold; it closes nothing.
         assert (p.kind, p.status, p.state) == (
-            (Kind.BODY, 0x40, State.ISS_HANDBACK) if copy == 0 else
-            (Kind.NORMAL, 0, State.ISS_HOLD))
+            (Kind.BODY, 0x41, State.ISS_HANDBACK) if copy == 0 else
+            (Kind.NORMAL, 2, State.ISS_HOLD))
         m.keyed()
-    assert m.counter == 0 and m.close_context is None
+    assert m.close_context is None
 
 
 def test_recorded_0058_peer_body_after_repeated_grant_starts_with_x27():
@@ -477,10 +485,10 @@ def test_provisional_x27_waits_for_confirmation_before_accepting_offer():
     m.observe(RegisteredObservation(early, Registered.NEW, responds_to=offer.stream_sample))
     now = offer.stream_sample+CYCLE-m.lead
     m.silence(now)
-    assert m.decide(now) is None and m.counter == 0
+    assert m.decide(now) is None
     m.observe(RegisteredObservation(obs, Registered.CONFIRMED, early,
                                    responds_to=offer.stream_sample), now=now+round(.05*FS))
-    assert (m._next.kind, m._next.status) == (Kind.NORMAL, 1)
+    assert (m._next.kind, m._next.status) == (Kind.NORMAL, 2)
     assert a._buffer_raw == 0
 
 
@@ -497,7 +505,7 @@ def test_expired_speculative_seeds_keep_four_offer_copy_budget():
                                        responds_to=offer.stream_sample), now=idle.stream_sample)
         # Row 18: the spent offer returns to the hold; it closes nothing.
         assert (m._next.kind, m._next.status) == (
-            (Kind.BODY, 0x40) if copy < 3 else (Kind.NORMAL, 0))
+            (Kind.BODY, 0x41) if copy < 3 else (Kind.NORMAL, 2))
         if copy < 3:
             assert m._hold_until == deadline
         m.keyed()
@@ -518,5 +526,5 @@ def test_reply_to_retracted_speculative_idle_cannot_resolve_the_offer(name):
     retry = m._next
     at = idle.stream_sample+T
     m.observe(word(name, at, responds_to=idle.stream_sample), now=at)
-    assert m._next is retry and m.counter == 0
+    assert m._next is retry
     assert not any(e['event'] in ('handback-seed', 'handback-accepted') for e in m.link_events)

@@ -89,15 +89,16 @@ def test_byte_accounting_and_escape_cut():
     assert a._buffer_raw == len(a._outbuf) == 4 and a._inflight is None
 
 
-def test_unsupported_stream_is_terminal_and_duplicates_keep_supervisor_state():
+def test_unread_coding_preserves_the_last_packet():
     h = P4Host()
     f = body(0, b"hi").observation.frame
     assert h.accept(f) == b"hi" and h.accept(f) is None
     assert h.accept(replace(f, status=p4frame.Status(1))) == b"hi"
     with pytest.raises(P4StreamFailure):
-        h.accept(replace(f, status=p4frame.Status(2, source_mode=1)))
-    with pytest.raises(P4StreamFailure):
-        h.accept(body(0, b"after").observation.frame)
+        h.accept(replace(f, status=p4frame.Status(2, source_mode=3)))
+    assert h.failure is None
+    assert h.accept(replace(f, status=p4frame.Status(1))) is None
+    assert h.accept(body(0, b"after", 2).observation.frame) == b"after"
 
 
 @pytest.mark.parametrize(
@@ -275,7 +276,7 @@ def test_no_close_body_carries_inflight_bytes():
     assert sent.payload == b"last"
     m.observe(word("X27", round(0.92 * FS)), now=round(1.10 * FS))
     p = m.decide(round(1.176 * FS))
-    assert p.status == 0x20 and p.payload == b"" and a._buffer_raw == 0
+    assert p.status == 0x21 and p.payload == b"" and a._buffer_raw == 0
 
 
 def packet(kind, at, value=None, partial=False):
@@ -355,7 +356,8 @@ def test_take_turn_ladder_data_and_close_trace(data):
         close = answer(m, expected, close.stream_sample + round(3.4 * FS))
     if data == "chirp":
         assert chirps.rstrip(b"\x1e") == b"A" * 31 + b"B" * 22
-    assert close.status == 0x20 and close.payload == b""
+    assert close.status & 0x60 == 0x20 and close.payload == b""
+    assert close.status & 3 == (sent.status + 1 if data == "body" else close.status) & 3
     assert m.counter == (0 if data == "chirp" else 2) and a._buffer_raw == 0
     m.observe(word("X27", close.stream_sample + round(0.92 * FS)))
     assert m.decide(close.stream_sample + FS) is None
@@ -429,8 +431,7 @@ def test_body_and_chirp_retransmissions_preserve_the_waveform_key():
 
 
 def test_close_retries_are_v37_and_irs_silence_requests_repeat():
-    # No tape repeats a v37; its copies alternate as any robust short's do
-    # (K4MSU-80 12-11 11.308, 12.558). Row 49: X27 takes the body first.
+    # Row 49: X27 takes the body first.
     m, a = machine(app_done=True)
     m._data(0)
     close = m.keyed()
@@ -441,7 +442,7 @@ def test_close_retries_are_v37_and_irs_silence_requests_repeat():
         p = m.keyed()
         assert p.value == 37
         headers.append(p.header)
-    assert headers == ['A', 'B', 'A']
+    assert headers == ['A', 'B', 'B']
     m.silence(FS)
     assert m.state == State.DOWN
     n, a = machine(role="irs")
@@ -456,7 +457,7 @@ def test_close_retries_are_v37_and_irs_silence_requests_repeat():
     assert seed.accepted_target is None and not seed.current_slot_accepted
 
 
-def test_terminal_source_failure_never_delivers_a_later_supported_packet():
+def test_unread_coding_repeats_the_answer_then_takes_the_next_packet():
     delivered = []
     from types import SimpleNamespace
 
@@ -467,19 +468,18 @@ def test_terminal_source_failure_never_delivers_a_later_supported_packet():
     a.on_host_data(b"not exchanged")
     cycle = round(1.25 * FS)
     answers = []
-    for k, (data, status) in enumerate(((b"first", 0), (b"bad", 4), (b"later", 1))):
+    for k, (data, status) in enumerate(((b"first", 0), (b"bad", 12), (b"later", 1))):
         m.observe(body(k * cycle, data, status), now=k * cycle + round(.81 * FS))
         due = k * cycle + round(.92 * FS)
         p = m.decide(due - m.lead)
         answers.append((p.kind, p.word, p.stream_sample == due))
         m.keyed()
-    # Class B / row 34 and standing rule (27e2193dd), N5TW 12-16 21:17Z: the unsupported
-    # source is recorded and closes nothing. Every packet still draws its
-    # answer; the repeated X27 takes neither the bad packet nor the later one.
-    assert answers == [(Kind.WORD, "X27", True)] * 3
+    assert answers == [(Kind.WORD, word, True) for word in ("X27", "X27", "V27")]
     assert m.state == State.IRS_ANSWER and m.close_context is None and not m.app_done
-    assert m.adapter.failure == m.application_failure == "unsupported P4 source status 0x04"
-    assert delivered == [b"first"] and a._buffer_raw == len(b"not exchanged")
+    assert m.adapter.failure is m.application_failure is None
+    assert [e for e in m.link_events if e['event'] == 'source-unread'] == [
+        dict(event='source-unread', at=cycle, status=12, mode=3)]
+    assert delivered == [b"first", b"later"] and a._buffer_raw == len(b"not exchanged")
 
 
 @pytest.mark.parametrize(
@@ -529,7 +529,8 @@ def test_refused_ladder_speculation_expires_to_the_old_step():
     assert p.value == 13 and p.header == "B" and p.stream_sample == round(2.5 * FS)
 
 
-def test_speculative_shorts_do_not_reset_the_data_retry_budget():
+@pytest.mark.parametrize('reply', [None, 'Z27'])
+def test_speculative_shorts_do_not_reset_the_data_retry_budget(reply):
     m, a = machine(data="chirp")
     a.on_host_data(b"data")
     m._data(0, State.ISS_DATA_ACK, Kind.BODY)
@@ -556,8 +557,14 @@ def test_speculative_shorts_do_not_reset_the_data_retry_budget():
     assert a.tx_acked_bytes == 0 and bytes(a._outbuf) == b'data'
     m._repeat()
     assert m.keyed().header == 'B'
-    m._repeat()
+    # K4MSU-80 12-20 06:32Z: silence keeps the announcer on B.
+    m._repeat(heard=reply)
     chirp = m.keyed()
+    assert chirp.stream_sample == 10 * FS
+    if reply is None:
+        assert (chirp.kind, chirp.value, chirp.header) == (Kind.SHORT, 53, 'B')
+        assert a.tx_acked_bytes == 0 and bytes(a._outbuf) == b'data'
+        return
     assert (chirp.kind, chirp.status, chirp.payload) == (Kind.CHIRP, 0x41, b'data')
     for _ in range(29):
         m.silence(m.last.stream_sample + FS)

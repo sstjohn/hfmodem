@@ -312,10 +312,20 @@ def test_the_amateur_networks_conventions_reach_the_controller():
                   nets=({"address": "RED", "member": "W9SSJ", "slot": 2},))
     st.rig = st.audio = st.arbiter = None
     c = AleLink(st).modem.ctl
-    assert c.cfg.activity_s == 360 and c.cfg.sound_terminator == W.TWAS
+    assert c.cfg.activity_s == 360 and c.cfg.sound_terminator == W.TIS
     assert c.cfg.nets["HFN"] == ("W9SSJ", 1) and c.cfg.nets["RED"] == ("W9SSJ", 2)
     assert c._sound_due[2] <= 3600 and c._sound_due[0] == float("inf")
     assert c.cfg.channel_hz == [float(f) for f in CHANNELS]
+
+
+def test_a_station_told_not_to_invite_calls_sounds_this_was():
+    from types import SimpleNamespace
+    ends = {}
+    for kw in ({}, {"sound_invites": False}):
+        st = SimpleNamespace(lanes={}, rig=None, audio=None, arbiter=None,
+                             cfg=_cfg(conventions="hflink", **kw))
+        ends[bool(kw)] = AleLink(st).modem.ctl.cfg.sound_terminator
+    assert ends == {False: W.TIS, True: W.TWAS}
 
 
 def test_a_gpr_from_the_host_port_is_a_twas_broadcast():

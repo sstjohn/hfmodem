@@ -26,6 +26,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from . import audio_copy, quiet, vox
+
 try:
     from ._dsp import AudioIo
 except ImportError:
@@ -248,6 +250,8 @@ def feed(io, n0, indata, outdata, times, status, now) -> None:
             float(getattr(times, "outputBufferDacTime", 0.0)), flags(status), now)
     if out is not outdata:
         outdata[:] = out
+    if outdata is not None:
+        vox.shape(outdata)
 
 
 def blocks(io):
@@ -259,27 +263,34 @@ def blocks(io):
         *facts, capture, sent = block
         if sent is not None:
             sent = *sent[:3], np.frombuffer(sent[3], np.float32), sent[4]
-        yield *facts, np.frombuffer(capture, np.float32), sent
+        capture = np.frombuffer(capture, np.float32)
+        if (copy := audio_copy.offered) is not None and copy.source is io:
+            copy.block(facts[0], capture, sent)
+        yield *facts, capture, sent
 
 
 def open_stream(sd, io, callback, *, duplex: bool, **options):
     """A stream on `io`, and whether the host calls `io` itself.
 
     Where it does not (a `sounddevice` stand-in, a stream class put in place of
-    sounddevice's own, or no adapter) the stream gets `callback`, which is to
+    sounddevice's own, a radio keyed by its sound, or no adapter) the stream gets `callback`, which is to
     `feed` each block and drain.
     """
+    if duplex:
+        quiet.check()
     kind = sd.Stream if duplex else sd.InputStream
     base = next((c for c in getattr(kind, "__mro__", ())[1:] if c.__name__ == "_StreamBase"), None)
-    if base is None or not hasattr(io, "callback"):
+    if base is None or not hasattr(io, "callback") or vox._key is not None:
         return kind(callback=callback, **options), False
     try:
-        return base("duplex" if duplex else "input", callback=io.callback,
-                    userdata=sd._ffi.cast("void *", io.userdata()), wrap_callback=None,
-                    **options), True
+        stream = base("duplex" if duplex else "input", callback=io.callback,
+                      userdata=sd._ffi.cast("void *", io.userdata()), wrap_callback=None,
+                      **options)
     except BaseException:
         io.release()
         raise
+    audio_copy.offer(io, options.get("samplerate"))
+    return stream, True
 
 
 def close_stream(stream, io, native: bool) -> None:
@@ -289,6 +300,7 @@ def close_stream(stream, io, native: bool) -> None:
     alive for it. Only a stream PortAudio says it closed gives that back: one
     that would not close may be called again, so its `io` is never freed.
     """
+    audio_copy.withdraw(io)
     try:
         stream.stop()
     finally:

@@ -150,12 +150,12 @@ def test_located_unread_bw500_before_phased_query_keeps_retry_new(monkeypatch, r
     assert receive(monkeypatch, hs, body)
     assert b''.join(io.host) == b'A' * 43
     assert hs._rx_window.A.phase == 1 and hs._rx_window.A.sent
-    assert not hs._rx_window.trusted and hs._rx_window.T is None
+    assert hs._rx_window.trusted and hs._rx_window.T is None
     hs._base_rx = SimpleNamespace(history=[SimpleNamespace(
         refined_score=A._UNREAD_LOCK, candidate=SimpleNamespace(level=4),
         result=SimpleNamespace(complete=False), pair=False, frames=(), end=0)], pending=[])
     pairs = VF.over_continue_frames(hs.called, hs.bw, (11,))[11][1]
-    audio = np.concatenate([np.zeros(MK.HOP), MK.synth_tone_pairs(pairs), np.zeros(MK.HOP)])
+    audio = np.concatenate([np.zeros(MK.HOP), MK.synth_tone_pairs(pairs), np.zeros(4 * MK.HOP)])
     answer_at = hs._unkeyed_at
     now[0] = answer_at + 6.4 + (len(audio) - MK.HOP) / MK.FS
     hs._heard = int((now[0] - answer_at) * MK.FS)
@@ -416,6 +416,39 @@ def test_abort_phase_stays_untrusted_until_delivery_finishes(monkeypatch, phase)
     assert hs._rx_window.alt == 0 and hs._rx_window.trusted
 
 
+@pytest.mark.parametrize('bw,level,piece_size', [('500', 1, 9), ('2300', 2, 22)])
+@pytest.mark.parametrize('phase', [0, 1, None])
+@pytest.mark.parametrize('tail', [b'A', b'B'], ids=['equal', 'equal-then-different'])
+def test_second_restart_with_two_matching_positions_closes_without_credit(
+        monkeypatch, bw, level, piece_size, phase, tail):
+    hs, io = station(high=False, bw=bw)
+    size = phy.body_size(bw)
+    piece = b'A' * piece_size
+    text = (piece * 2).ljust(size - 1, tail)
+    assert receive(monkeypatch, hs, full(text, size))
+    assert hs._rx_window.A.sent and hs._rx_window.A.kind == 'continue'
+    assert b''.join(io.host) == text
+
+    # A phaseless request leaves both positions open on a second restart.
+    assert query(hs, None, delay=12)
+    assert hs._rx_window.A.kind == 'nak' and hs._rx_window.A.sent
+    hs._rx_read = level, None
+    assert receive(monkeypatch, hs, full(piece, piece_size + 1))
+    assert hs._rx_window.A.sent and hs._rx_window.A.kind == 'continue'
+    assert hs._rx_window.T.cursor == piece_size and b''.join(io.host) == text
+
+    assert query(hs, phase, delay=12)
+    assert hs._rx_window.A.kind == 'nak' and hs._rx_window.A.sent
+    assert hs._rx_window.T.alternative == piece_size
+    before = len(io.sent)
+    receive(monkeypatch, hs, full(piece, piece_size + 1))
+    assert len(io.sent) == before and b''.join(io.host) == text
+    assert hs._rx_window.closed and hs.state == A.VaraState.DISCONNECTED
+    report = hs._receive_reports[-1]
+    assert (report.code, report.reason) == ('R8', 'nested candidates both agree')
+    assert (report.start, report.frontier, report.rejected) == (0, len(text), piece)
+
+
 def test_possible_single_backstop_closes_before_replay_is_armed(monkeypatch):
     hs, io = station()
     hs._holds_any = 6
@@ -564,10 +597,10 @@ def test_query_budget_closes_without_spending_refusals(monkeypatch):
     assert hs._since_progress == 0
     io.accept = True
     idle = hs.idle_keyed
-    for _ in range(A._MAX_WITHOUT_PROGRESS):
-        query(hs, 1)
+    for _ in range(A._QUERY_MAX):
+        assert query(hs, 1)
     assert hs.idle_keyed == idle
-    assert hs._since_progress == A._MAX_WITHOUT_PROGRESS
+    assert hs._since_progress == 0 and hs._peer_replies == A._QUERY_MAX
     query(hs, 1)
     assert hs.state == A.VaraState.DISCONNECTED
     assert hs._receive_reports[-1].code == 'budget'
@@ -589,7 +622,7 @@ def test_greeting_idles_are_free_until_first_data(monkeypatch, role, explicit, f
         receive(monkeypatch, hs, full(b'greeting'))
     else:
         receive(monkeypatch, hs, A._UNDECODED)
-    for _ in range(A._MAX_WITHOUT_PROGRESS + A._REACK_MAX + 1):
+    for _ in range(A._QUERY_MAX + 1):
         query(hs, explicit=explicit)
         if hs.state == A.VaraState.DISCONNECTED:
             break
@@ -702,6 +735,9 @@ def test_resend_without_same_level_clean_single_teaches_nothing(monkeypatch, res
     hs._holds_epoch = hs._holds_any = 6
     assert hs._peer_double_verdict() == 'CERTAIN'
     receive(monkeypatch, hs, full(b'next head'), full(b'next tail'))
+    if resend == 'xara-lower':
+        assert hs._rx_window.A.step == 6 and hs._expect_level == 4
+        hs._rx_read = (4, None)
     certain_single_nak(monkeypatch, hs, body)
     # DESIGN §3: "a same-level resend that ends cleanly as a single teaches NONE".
     receive(monkeypatch, hs, body, audio=lesson_audio(hs, body))
@@ -855,6 +891,7 @@ REPLAY_DERIVATIVES = [('test_compression', 'test_off_ignores_text_bit_and_preser
                          ids=[name for _, name in REPLAY_DERIVATIVES])
 def test_held_scenario_repeat_after_aired_nak(monkeypatch, source, scenario):
     from .receive_answer_helpers import arm_replay
+
     bw = '2750' if source in ('test_bw2750_nak', 'test_bw500_oracle_0923') else '500' if source in ('test_bw500_pairing', 'test_chat_receive_silence', 'test_kl7qr_retry_rate', 'test_n0bbs_retry_rate', 'test_w5jab_receive_recovery') else '2300'
     hs, io = station(high=False, bw=bw)
     if source == 'test_two_over_window':
@@ -876,6 +913,7 @@ def test_held_scenario_repeat_after_aired_nak(monkeypatch, source, scenario):
             assert hs._reack()
             assert hs._rx_window.A.kind == 'nak' and hs._rx_window.A.sent
         for replay in (False, True):
+            io.accept = replay
             before = b''.join(io.host)
             keys = len(io.sent)
             if streamed:
@@ -891,10 +929,11 @@ def test_held_scenario_repeat_after_aired_nak(monkeypatch, source, scenario):
             assert len(hs._rx_window.K.frames) == 2
             assert [f.body[:-1] for f in hs._rx_window.K.frames] == [a, b]
             assert hs._rx_window.T is None
-            assert hs._rx_window.A.kind == 'continue' and hs._rx_window.A.sent
-            assert len(io.sent) == keys + 1
+            assert hs._rx_window.A.kind == 'continue' and hs._rx_window.A.sent == replay
+            assert len(io.sent) == keys + (1 if replay else 2)
             assert b''.join(io.host) == a + b
             if not replay:
+                io.accept = True
                 arm_replay(hs)
         return
     if source in ('test_fit_hint', 'test_bw500_pairing'):
@@ -903,7 +942,8 @@ def test_held_scenario_repeat_after_aired_nak(monkeypatch, source, scenario):
         hs._next_500 = level
         monkeypatch.setattr(A, '_irs_frame', lambda *a: 0)
         capacity = phy.body_size(bw, phy.level_key(bw, level)) - 1
-        def data(payload, field=0x99):
+        def data(payload, field=0x99, *, refuse=False):
+            io.accept = not refuse
             hs._rx_read = level, 40.0
             assert receive(monkeypatch, hs, payload + bytes([field]))
         if scenario in ('test_u4_repeated_pair_retains_window_occurrence',
@@ -914,34 +954,41 @@ def test_held_scenario_repeat_after_aired_nak(monkeypatch, source, scenario):
                     data(bytes([c]) * capacity)
                 prefix = b''.join(bytes([c]) * capacity for c in range(6))
             pair = [b'A' * capacity + b'\x99', b'B' * capacity + b'\x99']
+            io.accept = False
             assert receive(monkeypatch, hs, *pair)
-            for _ in range(3):
+            for attempt in range(3):
+                io.accept = True
                 arm_replay(hs)
+                io.accept = attempt == 2
                 assert receive(monkeypatch, hs, *pair)
             assert b''.join(io.host) == prefix + b'A' * capacity + b'B' * capacity
         elif scenario == 'test_u4_equal_payload_new_window_occurrences':
             for c in b'ABACDE':
-                data(bytes([c]) * capacity)
+                data(bytes([c]) * capacity, refuse=True)
+                io.accept = True
                 arm_replay(hs)
                 data(bytes([c]) * capacity)
             assert b''.join(io.host) == b''.join(bytes([c]) * capacity for c in b'ABACDE')
         elif scenario == 'test_u4_idle_completed_single_retransmission_counts_once':
             for c in b'ABCDE':
-                data(bytes([c]) * capacity)
+                data(bytes([c]) * capacity, refuse=c == ord('E'))
             for field in (0x99, 0x19):
+                io.accept = True
                 arm_replay(hs)
-                data(b'E' * capacity, field)
+                data(b'E' * capacity, field, refuse=field == 0x99)
             data(b'F' * capacity)
             assert b''.join(io.host) == b''.join(bytes([c]) * capacity for c in b'ABCDEF')
         elif scenario in ('test_u4_peer_confirms_reset', 'test_u4_reply_bits_do_not_create_another_counting_window'):
             for c in b'ABCDEF':
-                data(bytes([c]) * capacity)
+                data(bytes([c]) * capacity, refuse=c == ord('F'))
+            io.accept = True
             arm_replay(hs)
             data(b'F' * capacity)
             assert b''.join(io.host) == b''.join(bytes([c]) * capacity for c in b'ABCDEF')
         elif scenario == 'test_fetch_013206_retry_starts_six_singles':
             data(b'\x01' * capacity)
-            data(b'\x02' * capacity)
+            data(b'\x02' * capacity, refuse=True)
+            io.accept = True
             arm_replay(hs)
             data(b'\x02' * capacity)
             for c in range(3, 8):
@@ -949,7 +996,8 @@ def test_held_scenario_repeat_after_aired_nak(monkeypatch, source, scenario):
             assert b''.join(io.host) == b''.join(bytes([c]) * capacity for c in range(1, 8))
         else:
             assert scenario == 'test_duplicate_read_resets_pair_run_without_redelivery'
-            data(bytes([31]) * capacity)
+            data(bytes([31]) * capacity, refuse=True)
+            io.accept = True
             arm_replay(hs)
             data(bytes([31]) * capacity)
             assert b''.join(io.host) == bytes([31]) * capacity
@@ -987,8 +1035,10 @@ def test_held_scenario_repeat_after_aired_nak(monkeypatch, source, scenario):
     anchor = payload + b'\x99'
     if source == 'test_compression':
         anchor = anchor[:-1] + bytes([anchor[-1] | C.TEXT_FLAG])
+    io.accept = False
     assert receive(monkeypatch, hs, anchor)
     assert b''.join(io.host) == payload
+    io.accept = True
     arm_replay(hs)
     assert receive(monkeypatch, hs, anchor)
     assert hs._rx_window.T is None
@@ -1023,7 +1073,7 @@ def test_floor_tape_late_idle_naks_and_contract_retry_fills_offset_89(monkeypatc
     hs.on_rx_audio(MK.synth_burst(hs.called, VF.SESSION_RESPONDER_OVER_IDLE))
     assert hs._rx_window.A.kind == 'nak' and hs._rx_window.A.sent
     np.testing.assert_array_equal(io.sent[-1], MK.synth_tone_pairs(VF.nak(hs.called, hs.bw)[0]))
-    assert (hs._rx_window.T.start, hs._rx_window.T.frontier) == (0, 89)
+    assert hs._rx_window.T is None  # 745 names the next over after 683.
     assert b''.join(io.host) == prbs[:89]
     retry_body = prbs[89:111] + l2[-3:-2]
     retry = TX.build_frame(retry_body, 1)
@@ -1165,3 +1215,62 @@ def test_certain_end_envelope_never_commits_or_teaches(envelope, shape):
     assert not any(isinstance(a, (RW.Ready, RW.Emit)) for a in actions)
     assert machine.A.kind == 'nak'
     assert not machine.R and machine.K is None
+
+
+def test_bw500_answerer_queries_the_second_over_during_delivery(monkeypatch):
+    hs, io = station('initiator', high=False, bw='500')
+    for block in (b'A', b'B'):
+        receive(monkeypatch, hs, full(block * 43, size=44))
+    assert hs._peer_delivery_open and hs._rx_window.A.phase == 1
+    query(hs, 1, delay=12)
+    assert hs._rx_window.A.kind == 'nak' and not hs._rx_window.T.uncertain
+    hs._rx_read = (1, None)
+    receive(monkeypatch, hs, full(b'B' * 9, size=10))
+    assert not hs._rx_window.closed
+    assert b''.join(io.host) == b'A' * 43 + b'B' * 43
+
+
+@pytest.mark.parametrize('role', ['initiator', 'responder'])
+def test_aired_continue_lost_before_wide_replay(monkeypatch, role):
+    from .receive_answer_helpers import arm_replay
+    hs, io = station(role, high=False)
+    block = full(b'one')
+    receive(monkeypatch, hs, block)
+    assert hs._rx_window.A.sent
+    arm_replay(hs)
+    receive(monkeypatch, hs, block)
+    assert hs._rx_window.T is None and hs._rx_window.A.sent
+    assert b''.join(io.host) == block[:-1]
+
+
+@pytest.mark.parametrize('bw', ['2300', '2750'])
+@pytest.mark.parametrize('role', ['initiator', 'responder'])
+def test_limited_wide_retry_after_a_missed_climb(monkeypatch, bw, role):
+    hs, _ = station(role, bw=bw, high=False)
+    hs._rx_read, hs._expect_level = (2, None), 2
+    for payload in (b'A', b'B'):
+        receive(monkeypatch, hs, full(payload * 22, size=23))
+    assert hs._expect_level == 3
+    hs._advance_resend(missing=True)
+    assert {1, 2, 3} <= hs._rx_retry_rates
+    read = SimpleNamespace(level=2, frames=[b'retry'], lost=False)
+    assert hs._read_matches(read)
+    read.lost = True
+    assert not hs._read_matches(read)
+
+
+@pytest.mark.parametrize('role', ['initiator', 'responder'])
+def test_first_phaseless_repeat_continues_and_reports_once(monkeypatch, role):
+    hs, io = station(role)
+    block = full(b'line')
+    receive(monkeypatch, hs, block)
+    assert query(hs, delay=12)
+    before = len(io.sent)
+    receive(monkeypatch, hs, block)
+    assert hs._rx_window.A.kind == 'continue' and not hs._rx_window.closed
+    assert len(io.sent) == before + 1 and b''.join(io.host) == block[:-1]
+    assert [r.undecided for r in hs._receive_reports] == [block[:-1]]
+    logged, = [msg for msg in io.msgs if 'placement undecided' in msg]
+    assert f'[0,{len(block) - 1})' in logged
+    receive(monkeypatch, hs, full(b'next'))
+    assert b''.join(io.host) == block[:-1] + full(b'next')[:-1]

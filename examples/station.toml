@@ -33,7 +33,9 @@ licence    = "technician"       # part97 only: technician | general | advanced |
 transmit   = false
 
 id_interval_s = 540             # configured identification interval
-id_mode       = "cw"            # cw | none; VARA chat ignores it
+id_reminder   = false           # show chat and mail ID reminders on screen
+id_in_mail    = false           # identify with PACTOR and VARA mail offers
+id_mode       = "mode"          # mode | cw | none
 closing_cwid  = true            # VARA chat closing CW; distinct CW identity keeps it on
 
 # What this station announces itself as to a Winlink gateway — the name and
@@ -52,7 +54,20 @@ client_sid = "HFM-0.2"
 # mail_dir = "~/radio/outbox"
 
 [listener]
-# mail_ssid = "N0CALL-10"       # P2P mail; default station base call plus -10
+# [listener.services]           # SSID = service; the plain call works it out
+# 10 = "mail"                   # these two are the default when this table is absent
+# 5  = "radiopost"
+# 1  = "bbs"                    # also "chat" and "sense"
+
+# Take Winlink mail for other stations and hand it over when they call.
+# [held_mail]
+# calls = ["N1CALL", "N2CALL"]   # "anyone" holds for every callsign
+
+# Tell pskreporter.info, a public map, which stations this one hears. It uses the
+# callsign and grid above.
+# [pskreporter]
+# report  = true
+# antenna = "EFHW at 8 m"       # shown there beside your callsign; optional
 
 [rig]
 model     = "ft891"
@@ -73,7 +88,7 @@ max_key_s = 30.0                # watchdog ceiling; per-burst deadlines are shor
 # tune_power_w = 10.0           # a --tune carrier, held to the clamp
 
 [rig.ptt]
-# Set the rig's own PTT menu to match line = "rts" (default) or "dtr" (PACTOR-only).
+# Set the rig's own PTT menu to match line = "rts" (default) or "dtr".
 backend  = "rts"                # rts here; the X6100 and generic profiles set cat or i2c
 settle_s = 0.04
 # `port` IS DELIBERATELY ABSENT, and nothing here will guess it. A device name is
@@ -133,6 +148,28 @@ host      = "ardop"
 cmd_port  = 8515
 data_port = 8516
 
+[protocols.aether]              # Aether HF, for programs that speak VARA's commands
+enabled   = false
+host      = "vara"
+cmd_port  = 8310
+data_port = 8311
+
+[protocols.mercury]
+enabled   = false               # Mercury 1.9.28, behind a VARA-style host
+# program = "~/modems/mercury"  # the original program instead of the built-in modem
+host      = "mercury"
+cmd_port  = 8400
+data_port = 8401
+bandwidth = "2300"
+
+[protocols.data2g]
+enabled   = false               # Data2G 1.0, behind a VARA-style host
+# program = "~/modems/data2g-host"  # the original program instead of the built-in modem
+host      = "vara"
+cmd_port  = 8410
+data_port = 8411
+bandwidth = "2300"              # 500, 1200 or 2300
+
 [protocols.sabir]
 enabled = false                 # not served by the station yet
 host    = "hostapi"
@@ -182,6 +219,38 @@ addresses   = []                # your own MMSI, then any group identities
 acknowledge = false             # answer test calls
 emergency   = false             # permit distress alerts and urgency calls
 invert      = false
+
+[protocols.hfdl]
+enabled  = false                # HF data link, as an aircraft or a ground station
+host     = "hfdl"               # docs/protocols/hfdl/HFDL.md
+port     = 8342
+channels = []                   # dial frequencies an aircraft searches; [] stays put
+
+[protocols.hfdl.options]
+role         = "aircraft"
+icao         = "A00001"         # the aircraft's 24-bit address
+registration = "N0CALL"
+flight       = "HF0001"
+log_on       = false            # as soon as a ground station is heard
+# A ground station instead:
+#   role = "ground"
+#   gs   = 100                  # its number, 1 to 127
+#   utc  = true                 # this computer keeps UTC
+
+[protocols.air-selcal]
+enabled   = false               # aviation SELCAL; not [protocols.selcall]
+host      = "air-selcal"        # docs/protocols/selcal/SELCAL.md
+port      = 8343
+addresses = ["AB-CD"]           # codes to report as this station's own; may be empty
+
+[protocols.sitor]
+enabled   = false               # SITOR-A radiotelex, calling and answering
+host      = "sitor"             # docs/protocols/sitor/SITOR-A.md
+port      = 8344
+addresses = ["32610"]           # your 4 or 5 digits, and/or 9 digits; amateurs choose four letters
+
+[protocols.sitor.options]
+answerback = "32610 SHIP X"     # sent when the other station asks who you are
 
 [protocols.rpr]
 enabled = false

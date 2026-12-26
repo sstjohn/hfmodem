@@ -144,9 +144,9 @@ class _Link:
         if len(x) >= VA._DATA_OVER_MIN:
             read = self._read(x)
             assert read is not None and not read.lost
-            body = read.frames[-1]
             self.read_levels.append(read.level)
-            self.received += phy.vara_payload(body, caller=cs.caller, body_len=len(body))
+            for body in read.frames:
+                self.received += phy.vara_payload(body, caller=cs.caller, body_len=len(body))
             if phy.over_is_last(body, cs.caller):
                 cs._tx_control_burst()
                 return
@@ -251,6 +251,7 @@ def test_a_speed_limited_session_stays_at_level_four(confirm_route):
     caller, callee = link.caller, link.callee
     assert "rx link-setup — caller is W9SSJ (speed limited, ask 4)" in callee.io.msgs
     assert caller._lead is None and callee._lead is None
-    assert (_keyed_levels(callee), _keyed_levels(caller)) == ([4] * 12 + [3], [4] * 11 + [3])
-    assert link.read_levels == [4] * 11 + [3]
+    # 1024 bytes each way: six single overs, then three of two frames
+    assert (_keyed_levels(callee), _keyed_levels(caller)) == ([4] * 9, [4] * 9)
+    assert link.read_levels == [4] * 9
     assert not _read_at(caller)

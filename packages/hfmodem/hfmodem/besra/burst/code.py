@@ -7,6 +7,8 @@ from functools import lru_cache
 
 import numpy as np
 
+from hfmodem.core.ldpc import circulant, matlab_stream, part_neighbours, shuffled
+
 _M32 = 0xffffffff
 
 
@@ -177,31 +179,12 @@ class DotNetRandom:
         return value * (1.0 / top)
 
 
-def _discovery_rows(size: int = 256, weight: int = 4) -> list[list[int]]:
+def _discovery_rows() -> list[list[int]]:
     """Reproduces Codec 2's published H_256_512_4: a circulant with shuffled rows and columns."""
-    # Where the published code's draws begin in MATLAB's default stream.
-    skip = 1650046
-    draws = np.random.RandomState(5489).random_sample(skip + weight + 8 * size)[skip:]
-    pool, shifts = list(range(1, size + 1)), []
-    for draw in draws[:weight]:
-        i = int(draw * len(pool))
-        shifts.append(pool[i])
-        pool[i] = pool[-1]
-        pool.pop()
-    rows, columns = list(range(size)), list(range(size))
-    swaps = (draws[weight:] * size).astype(int).reshape(4, size, 2).tolist()
-    for order, pairs in zip((rows, columns, rows, rows), swaps):
-        for a, b in pairs:
-            order[a], order[b] = order[b], order[a]
-    where = {c: i for i, c in enumerate(columns)}
-    table = [{where[(r + shift) % size] for shift in shifts} for r in rows]
-    # Two adjacent rows that share a column make a 4-cycle with the accumulator.
-    while any(a & b for a, b in zip(table, table[1:])):
-        for i in range(size - 1):
-            if table[i] & table[i + 1]:
-                j = i + 3 if i < size // 2 else i - 3
-                table[i + 1], table[j] = table[j], table[i + 1]
-    return [sorted(row) for row in table]
+    draw = matlab_stream(1650046)
+    rows = shuffled(draw, circulant(draw, 256, 4), 256)
+    part_neighbours(rows)
+    return [sorted(row) for row in rows]
 
 
 @lru_cache(maxsize=1)

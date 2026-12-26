@@ -24,6 +24,12 @@ def unconfirmed(hs):
     return phy.vara_payload(b,caller=hs.caller,body_len=len(b))+b''.join(hs._txq)
 
 
+def payloads(hs):
+    """What each frame of the pending over carries: two frames after six held overs."""
+    return [phy.vara_payload(b, caller=hs.caller, body_len=len(b))
+            for b in hs._over_bodies(hs._tx_pending[0])]
+
+
 @pytest.mark.parametrize('bw,records', [('2300', (1, 0, 0)), ('2750', (101, 100, 100))])
 def test_free_wide_missing_data_ladder_holds_only_this_delivery(bw, records):
     hs, io, data = pending(bw, 393)
@@ -45,18 +51,17 @@ def test_free_wide_missing_data_ladder_holds_only_this_delivery(bw, records):
     assert over == 2 and level == records[-1]
     while not phy.over_is_last(hs._tx_pending[0], hs.caller):
         body, _, level = hs._tx_pending
-        take = phy.body_size(bw, level) - 1
-        rest = len(data) - len(delivered) - take
         assert level == records[-1]
-        # ks-q3-fit-32200-1, 2026-10-31: held retries announce payload fit.
-        assert phy.over_field(body) == 0x81 | phy.fit_code(bw, phy.host_level(bw, level),
-                                                        rest, 1, phy.TOP[bw]) << 2
-        delivered.extend(phy.vara_payload(body, caller=hs.caller, body_len=len(body)))
+        for frame, payload in zip(hs._over_bodies(body), payloads(hs)):
+            delivered.extend(payload)
+            # ks-q3-fit-32200-1, 2026-10-31: held retries announce payload fit.
+            assert phy.over_field(frame) == 0x81 | phy.fit_code(
+                bw, phy.host_level(bw, level), len(data) - len(delivered), 1, phy.TOP[bw]) << 2
         hs._continue_frame = (hs._tx_pending, 0)
         hs._took_over_continue()
     body, _, level = hs._tx_pending
     assert level == records[-1]
-    delivered.extend(phy.vara_payload(body, caller=hs.caller, body_len=len(body)))
+    delivered.extend(b''.join(payloads(hs)))
     assert bytes(delivered) == data
     hs._took_control_burst()
     hs._turn_granted((), said="session-drained-responder")
@@ -89,7 +94,7 @@ def test_free_wide_retry_count_allows_peer_to_continue_up(bw, n, frame):
     assert hs._rec500 == base
     while True:
         body, _, level = hs._tx_pending
-        delivered.extend(phy.vara_payload(body, caller=hs.caller, body_len=len(body)))
+        delivered.extend(b''.join(payloads(hs)))
         if phy.over_is_last(body, hs.caller):
             break
         assert level == expected
@@ -153,7 +158,7 @@ def test_held_query_answer_steps_from_its_record_and_preserves_deliveries(bw, na
     while True:
         body, _, level = hs._tx_pending
         assert level == expected
-        sent.extend(phy.vara_payload(body, caller=hs.caller, body_len=len(body)))
+        sent.extend(b''.join(payloads(hs)))
         if phy.over_is_last(body, hs.caller):
             break
         hs._continue_frame = (hs._tx_pending, 0)
@@ -185,7 +190,7 @@ def test_retry_query_answer_returns_a_long_held_remainder_to_base_whole(bw, n):
     sent = bytearray()
     while True:
         body = hs._tx_pending[0]
-        sent.extend(phy.vara_payload(body, caller=hs.caller, body_len=len(body)))
+        sent.extend(b''.join(payloads(hs)))
         if phy.over_is_last(body, hs.caller):
             break
         hs._continue_frame = (hs._tx_pending, 0)

@@ -6,7 +6,7 @@ import {loadContactCatalogue} from '../demo/public-qsos.mjs';
 import {selectContacts,contactPage} from './filters.mjs';
 const form=document.getElementById('ledger-filters'),host=document.getElementById('ledger-rows'),main=document.querySelector('.ledger');
 const make=(tag,text)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;return n;};
-const glyphs={'PACTOR-1':'○','PACTOR-3':'●','PACTOR-4':'◉','VARA':'■','ARDOP':'▲','Voice':'×'},bars={t:[0,6],v:[9,6],c:[9,3],f:[12,3],s:[14,1]},svg=name=>document.createElementNS('http://www.w3.org/2000/svg',name);
+const glyphs={'PACTOR-1':'○','PACTOR-3':'●','PACTOR-4':'◉','VARA':'■','ARDOP':'▲','ARDOP Burst':'△','Voice':'×'},bars={t:[0,6],v:[9,6],c:[9,3],f:[12,3],s:[14,1]},svg=name=>document.createElementNS('http://www.w3.org/2000/svg',name);
 function trace(value){
  const [tx]=value.split('|'),root=svg('svg'),paths={};
  for(const rail of value.split('|'))for(const run of rail.matchAll(/([a-z])\1*/g)){const [y,h]=bars[run[1]],w=run[0].length;paths[run[1]]=(paths[run[1]]||'')+`M${run.index} ${y}h${w}v${h}h-${w}z`;}

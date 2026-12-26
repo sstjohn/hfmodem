@@ -10,8 +10,7 @@ from hfmodem.kestrel.vara import vara_arq as VA
 from .test_host_multiwrite import IO, VB6Rnd, VF
 
 
-@pytest.mark.parametrize('bw,record', [('500', 13), ('2300', 12), ('2750', 12)])
-def test_backlog_after_rate_change_fills_the_next_delivery(bw, record):
+def backlogged(bw, record):
     hs = VA.VaraStationHandshake(['W9SSJ'], IO(), bw=bw)
     hs.role, hs.caller, hs.called = 'initiator', 'W9SSJ', 'W1AW'
     hs.state, hs.step, hs.turn = VA.VaraState.CONNECTED, VA._I_CONNECTED, VA._TURN_OURS
@@ -32,6 +31,14 @@ def test_backlog_after_rate_change_fills_the_next_delivery(bw, record):
         later += payload
         hs.send(payload)
     assert hs._tx_pending is pending
+    assert hs.pending_bytes == hs.payload_ledger.pending == len(initial) + len(later)
+    assert phy.vara_payload(pending[0], caller=hs.caller, body_len=len(pending[0])) + b''.join(hs._txq) == initial + later
+    return hs, prefix, levels, later
+
+
+@pytest.mark.parametrize('bw,record', [('500', 13)])
+def test_backlog_after_rate_change_fills_the_next_delivery(bw, record):
+    hs, prefix, levels, later = backlogged(bw, record)
     assert hs._txq[:len(prefix)] == prefix
     assert hs._tx_recovery_levels == levels
     n = hs._tx_payload_size()
@@ -39,8 +46,6 @@ def test_backlog_after_rate_change_fills_the_next_delivery(bw, record):
     if len(later) % n == 0:
         expected.append(b'')
     assert hs._txq[len(prefix):] == expected
-    assert hs.pending_bytes == hs.payload_ledger.pending == len(initial) + len(later)
-    assert phy.vara_payload(pending[0], caller=hs.caller, body_len=len(pending[0])) + b''.join(hs._txq) == initial + later
 
     # Finish only the already announced delivery. Its final still releases.
     while not phy.over_is_last(hs._tx_pending[0], hs.caller):
@@ -55,3 +60,15 @@ def test_backlog_after_rate_change_fills_the_next_delivery(bw, record):
     assert len(phy.vara_payload(body, caller=hs.caller, body_len=len(body))) == capacity
     assert phy.fit_hint(body[-1]) == 6
     assert hs.pending_bytes == len(later)
+
+
+@pytest.mark.parametrize('bw,record', [('2300', 12), ('2750', 12)])
+def test_wide_backlog_after_rate_change_extends_the_open_delivery(bw, record):
+    hs, _, _, _ = backlogged(bw, record)
+    assert phy.fit_hint(hs._tx_pending[0][-1]) == 6
+    assert len({len(block) for block in hs._txq[:-1]}) == 1
+    while not phy.over_is_last(hs._tx_pending[0], hs.caller):
+        assert hs.turn == VA._TURN_OURS
+        hs._took_control_burst(continue_reply=True)
+    hs._took_control_burst()
+    assert hs.turn == VA._TURN_PEER and not hs._txq and not hs.pending_bytes

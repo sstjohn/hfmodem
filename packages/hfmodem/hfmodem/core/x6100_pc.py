@@ -23,7 +23,7 @@ import time
 from hfhost import executables
 from hfhost.waits import sleep_until
 
-from . import claim, native, posix, serialline
+from . import claim, native, posix, quiet, serialline
 from .cat import RigctldCat, RigError, _Refused
 from .operations import leased
 from .ptt import PttError
@@ -150,6 +150,7 @@ def _ordinary_line(line):
             line.split()[0] not in HEADERS or line.split()[0] == 'T'):
         raise ValueError('unsupported ordinary CAT command')
     line.encode('ascii')
+    quiet.check_rigctld(line, ValueError)
     return line
 
 
@@ -160,8 +161,8 @@ class Scheduler:
     tests. A timed-out connection must be discarded before dispatch resumes;
     replies on it can never be attributed to a newer request.
     """
-    def __init__(self, emit, *, clock=time.monotonic, maximum=180.):
-        self.emit, self.clock, self.maximum = emit, clock, maximum
+    def __init__(self, emit, *, clock=time.monotonic, maximum=180., label='X6100'):
+        self.emit, self.clock, self.maximum, self.label = emit, clock, maximum, label
         self.keys = deque()
         self.ordinary = None
         self.active = None
@@ -186,7 +187,7 @@ class Scheduler:
                 if state == 'accepted':
                     self.caps.pop(msg['generation'], None)
                 elif state in TERMINAL:
-                    msg['warning'] = (f'X6100 helper generation {msg["generation"]}, '
+                    msg['warning'] = (f'{self.label} helper generation {msg["generation"]}, '
                                       f'OFF attempt {msg["attempt"] + 1} (id {msg["attempt"]}): {state}; '
                                       'RF state unknown; still sending OFF')
                     with suppress(OSError):
@@ -237,6 +238,8 @@ class Scheduler:
             generation, on = message['generation'], message['on']
             if type(generation) is not int or generation < 0 or type(on) is not bool:
                 raise ValueError('invalid generation or direction')
+            if on:
+                quiet.check(ValueError)
             attempt = message.get('attempt', 0)
             if type(attempt) is not int or attempt < 0 or on and attempt != 0:
                 raise ValueError('invalid key attempt')
@@ -257,7 +260,10 @@ class Scheduler:
             limit = message.get('limit_s', self.maximum)
             if type(limit) not in (float, int) or not math.isfinite(limit) or limit <= 0:
                 raise ValueError('invalid key limit')
-            tx = _Transaction(message, f'T {int(on)}', submitted, submitted + (ON_S if on else OFF_S))
+            code = message.get('code', 1) if on else 0
+            if code not in (0, 1, 3):
+                raise ValueError('invalid key command')
+            tx = _Transaction(message, f'T {code}', submitted, submitted + (ON_S if on else OFF_S))
             if (generation < self.latest and (generation, True, 0) not in self.known
                     and self._off(generation) is None):
                 self.emit(dict(op='receipt', generation=generation, on=on,
@@ -471,14 +477,15 @@ def _stop_child(child, budget=.5):
 
 
 def recover(daemon, endpoint, baud, *, connect=socket.create_connection,
-            serial_factory=None, clock=time.monotonic, deadline=None):
+            serial_factory=None, clock=time.monotonic, deadline=None, last_off=None):
     """One survivor OFF, only after helper exit; never reopen beside a live owner.
 
     The daemon is a pinned NativeChild (pid/start identity), not an adopted
     service. The returned text distinguishes acceptance from a raw write;
     neither is RF down. `clock` must share the time.monotonic frame that
     claim's discovery deadlines use. The raw OFF write may finish up to
-    RAW_OFF_WRITE_S past the deadline.
+    RAW_OFF_WRITE_S past the deadline. `last_off(endpoint, baud)` replaces the
+    X6100's raw OFF on a radio that speaks something else.
     """
     deadline = clock() + RECOVERY_S if deadline is None else deadline
     # A hung daemon must still leave its stop, one discovery and the serial OFF.
@@ -513,7 +520,8 @@ def recover(daemon, endpoint, baud, *, connect=socket.create_connection,
     discovery_deadline = deadline - SERIAL_OFF_RESERVE_S
     if clock() >= discovery_deadline:
         raise RigError('OFF unavailable: recovery budget exhausted')
-    _endpoint(endpoint)
+    if last_off is None:
+        _endpoint(endpoint)
     try:
         owned = claim.settled_openers(claim.serial_nodes(endpoint), deadline=discovery_deadline)
     except claim.ClaimError as exc:
@@ -521,6 +529,8 @@ def recover(daemon, endpoint, baud, *, connect=socket.create_connection,
                        'serial reopen forbidden') from exc
     if owned:
         raise RigError('OFF unavailable: CAT endpoint still owned; serial reopen forbidden')
+    if last_off is not None:
+        return last_off(endpoint, baud)
     if serial_factory is None:
         import serial
         serial_factory = serial.Serial
@@ -539,7 +549,8 @@ def recover(daemon, endpoint, baud, *, connect=socket.create_connection,
 def helper(config):
     """Own the daemon and the only persistent CAT connection until OFF/reap."""
     external = config.get('external', False)
-    endpoint = config['endpoint'] if external else _endpoint(config['endpoint'])
+    label = config.get('label', 'X6100')
+    endpoint = config['endpoint'] if external or 'label' in config else _endpoint(config['endpoint'])
     address = (config.get('host', '127.0.0.1'), config['port'])
     claim.inherited(9)
     control = sys.stdin.fileno()
@@ -558,7 +569,7 @@ def helper(config):
             output.extend((json.dumps(message) + '\n').encode())
             if len(output) > 1024 * 1024:
                 raise OSError('control output backlog')
-    engine = Scheduler(emit, maximum=config['maximum'])
+    engine = Scheduler(emit, maximum=config['maximum'], label=label)
     child = sock = None
     stopped = []
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -606,6 +617,10 @@ def helper(config):
                     sock.setblocking(False)
                 except OSError as exc:
                     sock = None
+                    if (external and config.get('recoverable') and isinstance(exc, ConnectionRefusedError)
+                            and any(not off['on'] and off['state'] != 'accepted' for off in engine.known.values())):
+                        # The daemon is gone with the radio perhaps keyed; the parent can reach it another way.
+                        raise RigError('rigctld went away before it accepted OFF') from exc
                     if engine.dispatch():
                         engine.transport_error(exc)
             if now >= next_beat:
@@ -663,17 +678,25 @@ def helper(config):
         return 0
     except BaseException as exc:
         with suppress(OSError):
-            os.write(2, f'X6100 helper failure: {exc}\n'.encode())
+            os.write(2, f'{label} helper failure: {exc}\n'.encode())
         return 70
     finally:
         if sock:
             sock.close()
         if not _stop_child(child):
-            os.write(2, b'X6100 daemon termination unresolved\n')
+            os.write(2, f'{label} daemon termination unresolved\n'.encode())
             return 70
         if external and not engine.finished:
             with suppress(Exception):
                 RigctldCat(*address).emergency_unkey()
+        if (config.get('last_off') and engine.known and not engine.finished
+                and (detached or time.monotonic() - last_main > LIVENESS_S)):
+            from .generic_cat import orphaned_off
+            try:
+                orphaned_off(config, address)
+            except Exception as exc:  # noqa: BLE001 - the last word on a radio nobody is left to unkey
+                with suppress(OSError):
+                    os.write(2, f'{label} last OFF failed: {exc}\n'.encode())
         # Final receipts precede EOF when the parent is still draining them.
         if output and not detached:
             with suppress(OSError):
@@ -739,6 +762,8 @@ class CatKeyingLine:
     def submit(self, on: bool, generation: int) -> Receipt:
         if type(on) is not bool or type(generation) is not int or generation < 0:
             raise ValueError('expected bool and nonnegative integer generation')
+        if on:
+            quiet.check(PttError)
         if on and os.name == 'nt':
             # A posted ON takes effect in the helper, past any gate this process holds.
             posix.refuse_ungated_key('CAT')
@@ -780,6 +805,8 @@ class CatKeyingLine:
                         self.driver._state = None
                     message = dict(op='key', on=on, generation=generation, attempt=attempt,
                                    limit_s=self.driver.key_limit_s(), submitted=receipt.submitted)
+                    if on and self.driver.on_code != 1:
+                        message['code'] = self.driver.on_code
                     if not self.driver._post(message):
                         failure = ('transport_error', 'helper unavailable')
         if exhausted:
@@ -795,7 +822,7 @@ class CatKeyingLine:
     def assert_(self, on):
         with self._lock:
             if self.driver.failure is not None:
-                raise PttError(f'X6100 helper lost: {self.driver.failure}')
+                raise PttError(f'{self.driver.label} helper lost: {self.driver.failure}')
             if on:
                 self._generation += 1
                 generation = self._generation
@@ -831,6 +858,12 @@ class X6100PcCat(RigctldCat):
     """CAT surface routed exclusively through a supervised helper and its daemon."""
     #: Declared, not inferred: the station's fatal path chooses CAT recovery on it.
     ptt_backend = "cat"
+    label = 'X6100'
+    external_daemon = False
+    #: Hamlib's ON for this radio: 1, or 3 where it keys the data input.
+    on_code = 1
+    #: The helper is the only way to this radio, and it takes one request at a time.
+    freq_aside = None
     fatal_cleanup_budget_s = FATAL_CLEANUP_S + RAW_OFF_WRITE_S
 
     def __init__(self, endpoint, *, profile='x6100', baud=19200, claim_fd=9,
@@ -883,6 +916,9 @@ class X6100PcCat(RigctldCat):
 
     def keying_line(self):
         return self._line
+
+    def session_warning(self):
+        return session_warning(self)
 
     def key_limit_s(self):
         return self._protection_limit or self.limits[0]
@@ -943,11 +979,10 @@ class X6100PcCat(RigctldCat):
 
     def open(self):
         if self.failure:
-            raise RigError(f'X6100 helper lost: {self.failure}; restart forbidden')
+            raise RigError(f'{self.label} helper lost: {self.failure}; restart forbidden')
         if self._helper is not None:
             return
-        if not getattr(self, 'external_daemon', False):
-            _endpoint(self.endpoint)
+        self._check_endpoint()
         if os.name != 'posix':
             raise RigError(WINDOWS_HELPER_LIMITATION)
         claim.inherited(self.claim_fd)
@@ -971,16 +1006,19 @@ class X6100PcCat(RigctldCat):
         self._reader = threading.Thread(target=self._pump, name='x6100-control', daemon=True)
         self._reader.start()
         if not self._ready.wait(2 * native.X6100_OPEN_S) or self.failure:
-            why = f'X6100 helper did not open: {self.failure or "deadline"}'
+            why = f'{self.label} helper did not open: {self.failure or "deadline"}'
             try:
                 self.close()
             except Exception as exc:
                 raise RigError(f'{why}; recovery: {exc}') from exc
             raise RigError(why)
-        self.warning(session_warning(self))
+        self.warning(self.session_warning())
+
+    def _check_endpoint(self):
+        _endpoint(self.endpoint)
 
     def _helper_config(self):
-        _endpoint(self.endpoint)
+        self._check_endpoint()
         program = executables.executable_path('rigctld')
         if not program:
             raise RigError('rigctld is required for X6100 PC CAT')
@@ -1001,7 +1039,7 @@ class X6100PcCat(RigctldCat):
             self._daemon = native.NativeChild(msg['pid'], msg['started'], None, None, None)
             self._daemon.endpoint_port = msg['port']
         elif op == 'ready':
-            if self._daemon is None and not getattr(self, 'external_daemon', False):
+            if self._daemon is None and not self.external_daemon:
                 raise RigError('helper ready without daemon identity')
             self.cache_free = msg.get('cache_free', False)
             self._ready.set()
@@ -1030,7 +1068,7 @@ class X6100PcCat(RigctldCat):
 
     def _message(self, msg):
         op = msg['op']
-        LOG.info('X6100 helper evidence %s', msg)
+        LOG.info('%s helper evidence %s', self.label, msg)
         if op == 'lost':
             self._state = None
             for receipt in list(self._line.receipts.values()):
@@ -1172,7 +1210,7 @@ class X6100PcCat(RigctldCat):
                 if self._pending:
                     self._pending['done'].set()
                 self._messages.put(dict(op='lost', detail=f'helper lost: {reason}'))
-                self.lost(f'X6100 helper lost: {reason}')
+                self.lost(f'{self.label} helper lost: {reason}')
         finally:
             self._helper_gone.set()
             self._messages.put(None)
@@ -1197,10 +1235,10 @@ class X6100PcCat(RigctldCat):
             pending = dict(id=self._request_id, done=threading.Event(), result=None)
             self._pending = pending
             if not self._post(dict(op='command', id=pending['id'], line=line)):
-                raise RigError('X6100 helper unavailable')
+                raise RigError(f'{self.label} helper unavailable')
             submitted = True
             if not pending['done'].wait(ON_S + .1) or pending['result'] is None:
-                raise RigError('X6100 ordinary CAT deadline or helper loss')
+                raise RigError(f'{self.label} ordinary CAT deadline or helper loss')
             result = pending['result']
             # The daemon answered, so nothing of ours is still in flight there.
             self.ordinary_uncertain = result['state'] not in ('accepted', 'negative')
@@ -1272,10 +1310,10 @@ class X6100PcCat(RigctldCat):
         self._post(dict(op='stop'))
         if not self._helper.wait_gone(1.25):
             result = self.fatal_cleanup()
-            raise RigError(f'X6100 helper failed to close; {result}')
+            raise RigError(f'{self.label} helper failed to close; {result}')
         elif self._helper._process.returncode:
             result = self.fatal_cleanup()
-            raise RigError(f'X6100 helper exited abnormally; {result}')
+            raise RigError(f'{self.label} helper exited abnormally; {result}')
         self._closed.set()
         if self._reader is not threading.current_thread():
             reader = self._reader
@@ -1292,21 +1330,21 @@ class X6100PcCat(RigctldCat):
 
 def session_warning(driver):
     p = driver.profile
-    if getattr(driver, 'external_daemon', False):
-        return (f'Generic CAT PTT through {driver.endpoint}; unverified rig timing and RF state. '
-                'Operator-managed rigctld must be reserved for this station. '
+    if driver.external_daemon:
+        return (f'Generic CAT PTT through {driver.endpoint}; rig timing unverified. '
+                'Reserve this rigctld for this station. '
                 'CAT OFF is best effort; serial close does not unkey.')
     finite, voice, tune = driver.limits
     ceiling = p.get('key_ceiling_s')
-    tail = (f'Hardware cutoff at {ceiling:g} s interrupts a longer key; lease unverified.'
+    tail = (f'Hardware cutoff at {ceiling:g} s interrupts a longer key.'
             if ceiling else 'No hardware cap or verified PC-loss bound.')
     return (f'Selecting {driver.profile_name} selects CAT PTT on {driver.endpoint}. Serial close does not unkey. '
             f'Finite/unattended limit {finite:g} s starts cleanup; OFF may take longer. '
             f'Attended voice limit {voice:g} s, tune {tune:g} s. {tail}\n'
             f'Settle {p["settle"]:g} and TR {p["tr_switch_s"]:g} are provisional; TR includes D_off from nominal packet end. '
             'Gridded lead loses scheduler holdback. The relay onset tail cannot fit the 51 ms P1 settle ceiling; '
-            'stock has no nominal P1 readable band. Requested modes remain available; head clipping and missed replies are possible.\n'
-            'Evidence is PC CAT keying observed with the R1CBU GUI; factory firmware is unmeasured and unknown-firmware timing extrapolated. '
+            'stock has no nominal P1 readable band. Clipped heads and missed replies are possible.\n'
+            'Timing is from PC CAT keying observed with the R1CBU GUI, an estimate for unknown firmware; factory firmware is unmeasured. '
             f'Lease unverified; S/TR/slack {p["settle"]:g}/{p["tr_switch_s"]:g}/{p["tr_recovery_slack_s"]:g} s; '
             f'latency {p["tx_latency_ms"]:g} ms {p["tx_latency_status"]}. Limits resolved from station configuration/profile ceiling; pairing unverified.')
 

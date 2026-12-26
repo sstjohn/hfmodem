@@ -184,6 +184,9 @@ def test_the_default_answer_follows_the_bandwidth():
     assert _generated()[0].over_continue == VA.OVER_CONTINUE_GENERATED
     assert _connected(bw="500")[0].over_continue == VA.OVER_CONTINUE_BURST
     assert _connected(bw="2750")[0].over_continue == VA.OVER_CONTINUE_SHORT
+    for bw in ("500", "2300", "2750"):
+        hs, _ = _connected(bw=bw)
+        assert hs.over_continue_after == hs.over_continue
     hs, _ = _connected(bw="500", over_continue=VA.OVER_CONTINUE_GENERATED)
     assert hs.over_continue == VA.OVER_CONTINUE_GENERATED
     hs, _ = _connected(bw="2750", over_continue=VA.OVER_CONTINUE_GENERATED)

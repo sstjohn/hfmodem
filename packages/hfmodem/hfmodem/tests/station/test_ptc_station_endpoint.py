@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from hfhost.ptc import PtcClient
-from hfmodem.bbs.frontends.ptc import PtyStream
+from hfmodem.core.ptystream import PtyStream
 from hfmodem.contact.pchat import PtcLink
 from hfmodem.core import audio, config
 from hfmodem.core.band import DIAL_OFFSET_HZ

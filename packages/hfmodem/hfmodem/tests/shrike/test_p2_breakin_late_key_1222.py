@@ -36,6 +36,7 @@ def _breakins(tmp_path, monkeypatch):
     KJ5XF's robust call and callsign packet, the packet repeated until our
     grants are spent and the queued text breaks in; then silence."""
     monkeypatch.setattr(ptc, "GRANT_BUDGET", 1)
+    monkeypatch.setattr(ptc, "P4_GRANT_BUDGET", 1)
     mycall = "NC3Z"
     bench = _Bench(seconds=60)
     tape = onair._load(str(FIXTURE))[:round(4.2 * FS)]
@@ -54,7 +55,7 @@ def _breakins(tmp_path, monkeypatch):
                        tr_switch_s=.07)
     tx.live, tx.p4_probe = bench, None
     host = PtcHost(tx, mycall=mycall)
-    for name, value in (("MYLEVEL", "3"), ("MAXERROR", "70")):
+    for name, value in (("MYLEVEL", "4"), ("MAXERROR", "70")):
         host._store(name, value)
     host.enable_owner(defer_connect=True)
     host.set_listen(True)

@@ -287,7 +287,7 @@ def test_0058_v27_to_the_recorded_first_body_settles_it_once(monkeypatch):
     # Standing rule (27e2193dd): with no application end there is no close;
     # the drained sender hands the turn back and holds it to the replay's end.
     assert not any(p.state == State.ISS_CLOSE for p in sent)
-    assert (sent[2].kind, sent[2].state, sent[2].status) == (Kind.BODY, State.ISS_HANDBACK, 0x40)
+    assert (sent[2].kind, sent[2].state, sent[2].status) == (Kind.BODY, State.ISS_HANDBACK, 0x42)
     assert m.state == State.DOWN and m.reason == 'session ceiling'
     assert sum(r.get('word') == 'V27' and not r['provisional'] for r in tx.p4_probe.heard) >= 2
 

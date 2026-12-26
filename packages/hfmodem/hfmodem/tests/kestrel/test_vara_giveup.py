@@ -163,7 +163,7 @@ def test_a_peer_that_says_only_idle_is_not_progress():
         if hs.state is not VA.VaraState.CONNECTED:
             break
     assert any("session-responder-idle" in m for m in io.msgs), io.msgs
-    assert tick == VA._REACK_MAX + 1, (
+    assert tick == VA._QUERY_MAX + 1, (
         f"idle repeats bought {tick} idle bursts and held a stalled link open")
     assert hs.progress == 0 and hs._receive_reports[-1].code == 'budget'
 

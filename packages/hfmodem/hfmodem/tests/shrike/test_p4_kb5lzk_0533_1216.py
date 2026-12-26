@@ -14,17 +14,14 @@ from hfmodem.shrike import onair
 from hfmodem.shrike.p4observation import Kind, Registered, RegisteredObservation
 from hfmodem.shrike.p4receiver import Clock, Emission, Expect, P4Receiver, Role, NO_DECODE_REASON
 from hfmodem.shrike.p4turn import P4Turn, Proposal, State
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as flights
 from hfmodem.tests.shrike.test_p4_arm_replay_1112 import tape
 from hfmodem.tests.shrike.test_p4_late_answer_1215 import FS, n, read_word
 from hfmodem.tests.shrike.test_p4turn import machine
 
 RECORD = 'onair-20261216T053312489999Z-bdb8dcd0-a2a3-4f18-b381-a776d06ec3a6'
-COPIED = FLIGHT_RECORDS / 'flights-0525'
 CAPTURE = OPERATOR_DATA / 'captures' / RECORD
-if not CAPTURE.exists():
-    CAPTURE = COPIED / RECORD
 
 
 @cache
@@ -189,16 +186,18 @@ def test_rows34_46_driver_reads_the_recorded_v27_run_and_starts_the_sender(read_
     assert replay.reason != NO_DECODE_REASON and turns[0].outbox.arq.tx_acked_bytes == 0
 
 
-def test_row34_empty_packet_slots_do_not_end_the_receiver_after_sixteen_misses():
+def test_row34_empty_packet_slots_spend_the_no_decode_limit():
     turn, _, _ = receiving()
     turn.state = State.IRS_ANSWER
-    receiver = SimpleNamespace(live_onsets=[], live_events=[])
+    receiver = P4Receiver(FS, admitted=True)
     # The recorded decoded V27 run remains live. Empty packet slots,
-    # however, spend the stock no-decode limit in the receiver role too.
-    assert not onair._p4_peer_silent(turn, receiver, 15, n(59.))
-    assert onair._p4_peer_silent(turn, receiver, 16, n(59.))
+    # however, spend the no-decode limit in the receiver role too.
+    receiver.restart_silence(15)
+    assert not onair._p4_peer_silent(turn, receiver, n(59.))
+    receiver.restart_silence(16)
+    assert onair._p4_peer_silent(turn, receiver, n(59.))
     turn.state = State.ISS_LADDER
-    assert onair._p4_peer_silent(turn, receiver, 16, n(59.))
+    assert onair._p4_peer_silent(turn, receiver, n(59.))
 
 
 def test_rows26_46_late_standing_run_starts_the_sender_in_the_next_owned_slot():

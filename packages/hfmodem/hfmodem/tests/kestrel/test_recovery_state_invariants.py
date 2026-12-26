@@ -13,13 +13,13 @@ from .test_idle_poll import clock, _Clock  # noqa: F401
 def test_repeated_grant_preserves_missing_data_recovery():
     h, io = granted()
     feed(h, recorded('query'))
-    before = (h.progress, h._reacks, h._rx_resend, h._expect_level)
+    before = (h.progress, h._peer_replies, h._rx_resend, h._expect_level)
     for _ in range(3):
         feed(h, burst(h.caller, F.SESSION_TURN_REQUEST))
-        assert (h.progress, h._reacks, h._rx_resend, h._expect_level) == before
+        assert (h.progress, h._peer_replies, h._rx_resend, h._expect_level) == before
         assert h._answer_owed == A._OWED_OVER and h._owed_block
     feed(h, recorded('query'))
-    assert h._reacks == before[1] + 1
+    assert h._peer_replies == before[1] + 1
 
 
 @pytest.mark.parametrize('kind', [F.SESSION_TURN_REQUEST, F.SESSION_TURN_REQUEST_SHORT])
@@ -87,7 +87,7 @@ def test_late_turn_request_preserves_receive_transaction(case):
 
 def test_repeated_grants_between_queries_cannot_restart_recovery_budget():
     h, io = granted()
-    for _ in range(A._REACK_MAX):
+    for _ in range(A._QUERY_MAX):
         feed(h, recorded('query'))
         feed(h, burst(h.caller, F.SESSION_TURN_REQUEST))
     feed(h, recorded('query'))
@@ -136,8 +136,11 @@ def test_healthy_idle_contact_remains_progress():
     h._answer_owed = None
     h._owed_block = False
     before = h.progress
+    idle = []
+    io.peer_idle = lambda: idle.append(True)
     h._answer_responder_control(F.SESSION_TURN_IDLE)
     assert h.progress == before + 1
+    assert idle == [True]
 
 
 def test_repeated_polls_cannot_keep_queued_message_waiting_forever():

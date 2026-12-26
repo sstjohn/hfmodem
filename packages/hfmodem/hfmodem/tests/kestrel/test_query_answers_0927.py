@@ -143,12 +143,12 @@ def test_k5fit_a_retry_owns_its_own_queries(monkeypatch):
     hs, io, clock = k5fit_1518(monkeypatch)
     for n, span in ((1, 2.5), (2, 4.8), (3, 4.8)):
         assert drive(hs, io, clock, air(seed=10 + n, span=span)) == 'query', io.msgs
-        assert io.msgs[-1].startswith(f'intermediate query {n}/3 (60/745)'), io.msgs
+        assert io.msgs[-1].startswith(f'intermediate query {n}/18 (60/745)'), io.msgs
     nak = over_nak(hs, VF.SESSION_OVER_NAK_RESPONDER)
     assert drive(hs, io, clock, air((0.158, nak), seed=14, span=4.8)) == 'stream', io.msgs
     assert hs._tx_pending[1:] == (3, 3) and hs._tx_retries == 1, io.msgs
     assert drive(hs, io, clock, air(seed=15)) == 'query', io.msgs
-    assert io.msgs[-1].startswith('intermediate query 1/3 (60/683)'), io.msgs
+    assert io.msgs[-1].startswith('intermediate query 1/18 (60/683)'), io.msgs
     assert not any('closing without blind' in m for m in io.msgs), io.msgs
 
 

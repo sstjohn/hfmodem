@@ -166,7 +166,7 @@ def test_w05_driver_moves_the_body_horizon_before_selecting_an_answer():
             rx.clock = Clock(Expect.PACKET, 6766322, .325, 1.25, cfo)
         with patch.object(P4Turn, '__init__', seeded):
             return run(tx, stream, raster)
-    with patch.dict(flights.CAPTURES, {'ts1-w05': str(w05.COPIED/w05.RECORD)}), \
+    with patch.dict(flights.CAPTURES, {'ts1-w05': str(w05.CAPTURE)}), \
             patch.dict(flights._cache, clear=True), \
             patch.object(flights, 'tape', lambda *args: audio.copy()), \
             patch.object(flights, 'own_transmissions', lambda *args: [

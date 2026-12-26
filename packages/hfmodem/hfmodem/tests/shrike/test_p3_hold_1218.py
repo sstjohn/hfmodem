@@ -42,7 +42,7 @@ def test_ve3kpg_recorded_cs5_ends_entry_and_starts_data_or_idle(no_fallback, pay
     assert a.state is arq.State.CONNECTED and a.role == arq.ISS
     host.tick()
     first = a._inflight
-    assert not first.entry and first.sl == 5 and first.seq == 0
+    assert not first.entry and first.sl == 5 and first.seq == 3
     assert a.p3_tx_ack == arq.CS_REQUEST
     assert first.payload == payload
     assert host.sent_total == credit  # Entry completion credits no application bytes.

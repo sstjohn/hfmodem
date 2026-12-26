@@ -2,10 +2,10 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # Sabir radio validation
 
-The recorded radio evidence is one-way reception of narrow-tone beacons.
-No two-station Sabir ARQ exchange has been demonstrated. The DATA profiles,
+The recorded radio evidence is one-way reception of narrow-tone beacons. No
+two-station Sabir ARQ exchange has been demonstrated. The DATA profiles,
 capability negotiation, turn-taking and recovery are implemented and tested in
-simulation; those results do not establish live-radio performance.
+simulation.
 
 `hfmodem.station.air.StationAir` binds Sabir's modem execution port to station
 audio, burst detection and the transmit arbiter. Tests drive that path using
@@ -39,15 +39,14 @@ python -m hfmodem.sabir.onair --beacon presence --mycall YOURCALL \
 
 Actual transmission requires `--transmit`, a selected channel or dial,
 explicit audio input/output devices, and the CLI's station and regulatory
-settings. The current beacon CLI requires line PTT; rigctld or serial CAT tunes
+settings. The beacon CLI keys the way the station file says; rigctld or serial CAT tunes
 and reads back the dial. `--gain` controls audio drive. An audio level suitable
 for a constant-envelope beacon must not be assumed suitable for OFDM.
 
 Before a beacon, the CLI reads the tuned frequency, senses the channel and
-applies a software keyed-time ceiling. These checks are implementation
-features, not evidence that a specific installation meets its emission limits.
-The station session interface is another possible transmit path, so this CLI
-is not the only code capable of keying a station.
+applies a software keyed-time ceiling. The station session interface is another
+possible transmit path, so this CLI is not the only code capable of keying a
+station.
 
 ## Capturing a beacon
 
@@ -111,10 +110,10 @@ and decoder sources; later decoder changes can re-examine an older recording.
 
 A successful local WAV decode is labelled offline evidence. Receiver identity,
 frequency, capture readiness and independent provenance must accompany an RF
-claim. The decoder itself never claims radio proof. A successful independent
-recording establishes one-way DATAGRAM reception, not ARQ or live session
-recovery. Noise, missing headers, truncated bodies, wrong payloads under the
-correct message ID and mismatched profiles are deterministic negative tests.
+claim. A successful independent recording establishes one-way DATAGRAM
+reception, not ARQ or live session recovery. Noise, missing headers, truncated
+bodies, wrong payloads under the correct message ID and mismatched profiles are
+deterministic negative tests.
 
 ## Staged radio experiment
 
@@ -168,9 +167,9 @@ stops before launching the transmitter.
 
 Without `--kiwi`, the recorder ranks available nearby receivers and selects one
 that supplies usable audio. An explicit `--kiwi HOST:PORT` requires that receiver.
-Without `--gain`, the station's shared TX drive is used: `[audio] tx_drive` from
-`HFMODEM_STATION` or repository `station.toml`, or the shipped 0.6 peak default
-when no drive is configured. `--gain VALUE` overrides it.
+Sabir uses the selected audio chain in `HFMODEM_STATION` or the repository's
+`station.toml`. A fixed `tx_drive` takes precedence over automatic drive.
+The fallback peak is 0.6. Use `--gain VALUE` to override the drive.
 The chosen drive and actual receiver are retained in the attempt evidence;
 automatic placement does not assert that a path has already decoded Sabir.
 
@@ -188,19 +187,17 @@ checks that file for changes during receiver placement. The station file is
 optional; execution always requires `--execute`. Rig readback, channel sensing,
 receiver readiness, bounded keying and PTT cleanup still apply.
 
-Only an explicit
-`--execute` in place of `--dry-run` starts recording and the guarded transmitter.
-The receiver must supply audio and matching metadata before transmission.
-With `--sense`, an occupied-channel result stops the attempt before PTT; the
-console sets no waiting budget. The launcher refusal appears in the console
-error and `provenance.json`, with the measurements in `transmit.log`. `--force`
-is the explicit operator override for this gate. An aborted launch runs the
-PTT-down check with the same CAT/PTT ports used by the launcher.
-The requested USB passband defaults to 0–3000 Hz with fixed gain 50; both are
-recorded as requests, not measured receiver response. `--passband LOW HIGH`
-changes the request. The console records source and artifact hashes, receiver
-identity, settings, launch times and raw capture provenance. A copied local
-reference WAV cannot establish radio proof.
+Only an explicit `--execute` in place of `--dry-run` starts recording and the
+guarded transmitter. The receiver must supply audio and matching metadata before
+transmission. With `--sense`, an occupied-channel result stops the attempt
+before PTT; the console sets no waiting budget. The launcher refusal appears in
+the console error and `provenance.json`, with the measurements in
+`transmit.log`. `--force` is the explicit operator override for this gate. An
+aborted launch runs the PTT-down check with the same CAT/PTT ports used by the
+launcher. The requested USB passband defaults to 0–3000 Hz with fixed gain 50;
+both are recorded as requests. `--passband LOW HIGH` changes the request. The
+console records source and artifact hashes, receiver identity, settings, launch
+times and raw capture provenance.
 
 The console displays receiver placement, channel checks, PTT events and decoding
 progress, followed by exact packet counts or the reason the attempt stopped.
@@ -208,9 +205,9 @@ Detailed evidence is saved in `provenance.json`, `verification.json` and the
 launcher and receiver logs. Offline `verify` prints a readable result and saves
 JSON when `--report` is supplied.
 
-Use the following initial campaign. Ten trials characterize repeatability;
-they do not establish a low error-rate bound. Keep each prepared transmission
-within the tool's duration limits and use fresh IDs for every trial.
+Use the following initial campaign. Ten trials characterize repeatability. Keep
+each prepared transmission within the tool's duration limits and use fresh IDs
+for every trial.
 
 | Stage | Trials | Conditions and recorded result |
 |---|---:|---|

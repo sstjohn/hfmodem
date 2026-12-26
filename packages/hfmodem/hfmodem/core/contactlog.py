@@ -24,8 +24,12 @@ from hfmodem.core.capture_identity import _absolute
 from hfmodem.core.session_transcript import ENVIRONMENT
 from hfmodem.core.tx_events import read_line
 
+#: A session directory with this file in it holds a game heard on the air.
+GAME_MARKER = 'KEEP-GAME.jsonl'
 
-def atomic_json(path, record):
+
+def atomic_json(path, record, *, durable=False):
+    """Replace a JSON file whole. A `durable` one is on the disk before its name is, so a power loss cannot empty it."""
     path = Path(path)
     temporary = None
     try:
@@ -34,6 +38,9 @@ def atomic_json(path, record):
             temporary = Path(stream.name)
             json.dump(record, stream, indent=2)
             stream.write('\n')
+            if durable:
+                stream.flush()
+                os.fsync(stream.fileno())
         os.replace(temporary, path)
     finally:
         if temporary is not None:
@@ -192,6 +199,7 @@ def _audio_frames(path):
 def contact_record(session, contact, *, protocol='vara', application='VARA chat'):
     """The common arm schema, independent of the attended application's journal."""
     session = Path(session).resolve()
+    protocol = contact.get('protocol', protocol)
     name = f'{protocol}-chat-{session.name}-{int(contact["n"])}'
     directory = session.parent.parent / 'arms' / name
     dial = contact['dial_hz']
@@ -202,7 +210,9 @@ def contact_record(session, contact, *, protocol='vara', application='VARA chat'
                                            'command', 'locator') if k in launch}
     except (FileNotFoundError, json.JSONDecodeError):
         pass
-    return inherited | dict(arm=name, directory=str(directory), protocol=protocol, application=application,
+    answered = {field: contact[field] for field in ('called', 'service') if field in contact}
+    return inherited | answered | dict(arm=name, directory=str(directory), protocol=protocol,
+                application=contact.get('application', application),
                 call=contact['peer'], mode='chat',
                 band_m=next((m for lo, hi, m in AMATEUR_HF_BANDS if lo * 1e6 <= dial <= hi * 1e6), None),
                 dial_hz=dial, centre_hz=dial + DIAL_OFFSET_HZ,
@@ -504,6 +514,17 @@ def migrate_vchat(sessions):
                 # recovered. finish persisted the failure beside this QSO.
                 continue
     return results
+
+
+def mark_game(directory, kind, record):
+    """Leave word beside a session's recording that a game is in it, so that it is not cleared away.
+    Called with everything the session records; a contact is noted once."""
+    if kind not in ('game_message', 'game_overheard') or not record.get('first'):
+        return
+    note = dict(utc=datetime.now(timezone.utc).isoformat(timespec='seconds'), why='a game was heard; keep the recording',
+                slot=record.get('slot'), dial_hz=record.get('dial_hz'), peer=record.get('peer'))
+    with (Path(directory) / GAME_MARKER).open('a', encoding='utf-8') as stream:
+        stream.write(json.dumps(note) + '\n')
 
 
 def main():

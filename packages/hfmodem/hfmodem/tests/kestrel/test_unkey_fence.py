@@ -14,7 +14,7 @@ rig_client = corpora.harness("rig_client")
 
 
 class Keyer:
-    def __init__(self, device, log):
+    def __init__(self, device, log, *args, **kwargs):
         self.transport = SimpleNamespace(sense=lambda: self.reads)
         self.reads = False
         self.released_low = None
@@ -33,7 +33,7 @@ class Keyer:
 
 @pytest.fixture
 def fence(monkeypatch):
-    monkeypatch.setattr(rig_client, "LineKeyer", Keyer)
+    monkeypatch.setattr("hfmodem.core.ptt.LineKeyer", Keyer)
     rig = rig_client.Rig(None, False, lambda _: None, ptt_device="/dev/fake", line_ptt=True)
     yield rig, corpora.vara_io(rig=rig).unkey_confirmed
     rig.retire()

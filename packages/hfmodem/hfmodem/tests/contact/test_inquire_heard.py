@@ -13,7 +13,7 @@ def test_one_request_no_automatic_retry_or_ack_success(command):
     desk.session.command(command)
     assert desk.texts == ['5 <LHR>']
     assert desk.session.steps is None
-    assert any('request queued' in line and 'not a list response' in line for line in desk.said)
+    assert any('asked ' in line and '<LHJ> means it refused' in line for line in desk.said)
     desk.hear('BUFFER 0')
     desk.host.now += 120
     desk.tick()
@@ -39,7 +39,7 @@ def test_calling_frequencies_warn_and_queue(frequency):
     desk.flow.dial = frequency
     desk.session.command('/inquire heard')
     assert desk.texts == ['5 <LHR>']
-    assert any('off the calling frequency' in line for line in desk.said)
+    assert any('on the calling frequency' in line for line in desk.said)
 
 
 @pytest.mark.parametrize('guard', ['disconnected', 'closed', 'opening', 'bbs', 'vmail', 'ptt', 'pending', 'buffer', 'unreported', 'flow'])

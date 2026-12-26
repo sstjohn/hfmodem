@@ -211,6 +211,7 @@ def _qsy_targets(cat: list[str]) -> list[int]:
 def test_session_shutdown_finishes_its_background_report(rigctld, monkeypatch):
     """A last meter report cannot outlive shutdown and enter Python finalization."""
     import threading
+    from functools import partial
 
     entered, release, finished, done = (threading.Event() for _ in range(4))
 
@@ -221,6 +222,7 @@ def test_session_shutdown_finishes_its_background_report(rigctld, monkeypatch):
         finished.set()
 
     monkeypatch.setattr(S.Rig, "_meter", meter)
+    monkeypatch.setattr(S, "Rig", partial(S.Rig, calibration_meters=True))
     server = rigctld()
     cat = S.Cat(f"127.0.0.1:{server.port}")
 
@@ -513,7 +515,7 @@ def test_a_deaf_receiver_is_not_something_force_can_overrule(rigctld, session):
     s = session(server, audio={"bed": "quiet"}, arm=True, expect_model="FT-891",
                 per_target=20, force=True)
     assert s.rc == 5, s
-    assert "RECEIVER DEAF" in s.out and "--force does not make a deaf receiver hear" in s.out
+    assert "RECEIVER DEAF" in s.out and "--force does not override this" in s.out
     assert _keyed(s) == 0 and not s.line.high
 
 
@@ -560,7 +562,6 @@ def test_a_gateway_that_answers_produces_a_connect(rigctld, session):
     # session", which the simulated responder here cannot establish either.
     assert "DISCONNECTED: clean close" in s.out, s
     assert "Local session closed; disconnect sent to W1BBB" in s.out, s
-    assert "Peer receipt is unconfirmed" in s.out, s
     assert "NOT DISCONNECTED" not in s.out, s
 
     # And the link being down, the scheduled identification is keyed rather than
@@ -1269,7 +1270,7 @@ def test_no_targets_is_refused_before_the_rig_is_touched(rigctld, session):
 @pytest.fixture
 def cat(monkeypatch):
     """The parent's PTT facade needs no tuning socket to exercise escalation."""
-    monkeypatch.setattr(RIG, "LineKeyer", FakeLineKeyer)
+    monkeypatch.setattr("hfmodem.core.ptt.LineKeyer", FakeLineKeyer)
 
     def no_cat(*args, **kwargs):
         raise AssertionError("parent escalation reached CAT")

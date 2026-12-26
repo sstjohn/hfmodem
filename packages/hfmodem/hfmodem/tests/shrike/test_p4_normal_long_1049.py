@@ -218,8 +218,11 @@ def test_expired_crc_miss_retains_placed_long_carrier_liveness():
     assert len(rx.live_onsets) == 5
 
 
-def test_second_and_third_1049_long_crc_misses_keep_carrier_live(monkeypatch):
+def test_long_crc_misses_keep_carrier_live(monkeypatch):
     tape = audio()
+    # As recorded both later longs read. A dropout in the body leaves them placed.
+    for at in (SECOND, SECOND+round(3.75*FS)):
+        tape[at+round(1.5*FS):at+round(2.5*FS)] = 0
     rx = receiver()
     rx.peer_onset = FIRST-round(1.25*FS)  # last short before the long raster
     first_start = FIRST-round(.050*FS)

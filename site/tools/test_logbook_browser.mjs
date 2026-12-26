@@ -137,7 +137,7 @@ export async function checkLogbook(page,baseURL,axeSource){
     assert.match(await page.locator('#sessionOutcome').innerText(),/1 received/);
     const comparison=page.locator('#comparison');
     assert.equal(await comparison.isVisible(),show);
-    assert.equal(await comparison.textContent(),show?`${count} CRC-valid received data frames`:'');
+    assert.equal(await comparison.textContent(),show?`${count} data frame${count===1?'':'s'} received`:'');
    } finally {
     await page.unroute(manifestURL,mock);
    }

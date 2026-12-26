@@ -214,6 +214,23 @@ def test_a_lagging_runner_keeps_its_tail(tmp_path):
     assert "HEADER" in out.getvalue()
 
 
+def test_p4_replay_uses_the_recording_clock_without_a_console(tmp_path):
+    from hfhost.audio import WavReplaySource
+
+    wav = tmp_path / "cap.wav"
+    _write_wav(wav, 0.2)
+    runner = """
+import json, sys
+if sys.stdin.buffer.read():
+    print(json.dumps(dict(t=0, modem='p4', protocol='PACTOR-4', kind='P4-WORD',
+                          grade='confirmed', detail=' '.join(sys.argv[1:]))))
+"""
+    heard = []
+    run(WavReplaySource(wav, realtime=False), [_stub_spec(tmp_path, "p4", runner)],
+        sinks=[heard.append], out=io.StringIO())
+    assert [d.detail for d in heard] == ["--recording"]
+
+
 def test_a_wedged_runner_is_killed_and_reported_short(tmp_path, capsys):
     """The backstop, and it must be loud: a sweep that lost its tail has to say
     so rather than report a short answer as a complete one."""

@@ -282,13 +282,59 @@ def test_six_delivered_at_the_top_then_doubles(bw, ceilings, overs):
     assert 'in two frames' in [m for m in io.msgs if m.startswith('tx DATA')][-1]
 
 
-def test_no_double_below_the_top(ceilings, overs):
-    ceilings(tx=15)
+@pytest.mark.parametrize('high,level', [(True, 2), (True, 3), (True, 7), (True, 10), (False, 4)])
+def test_six_holds_below_the_top_then_doubles(high, level, overs):
+    """VARA HF, BW2300, 2026-10-31: ks-hold2-800-1, ks-hold3-1200-1, ks-hold7-6000-1,
+    ks-hold10-9200-1 and ks-lim-hold2-1500-1; ks-lim-iss-1200-1 NAKs a seventh single."""
     hs, _ = sending('2300', bytes(40000))
-    hs._relevel(phy.level_key('2300', 15), 'test')
-    for _ in range(8):
+    hs._link_high_speed = high
+    if level != 4:
+        hs._relevel(phy.level_key('2300', level), 'test')
         delivered(hs, 0)
-    assert {n for _, n in overs} == {1}
+    for _ in range(7):
+        delivered(hs, 0)
+    assert [n for lv, n in overs if lv == level] == [1] * 6 + [2, 2]
+
+
+def paired(level=10, load=20000):
+    hs, io = sending('2300', bytes(k % 251 for k in range(load)))
+    hs._relevel(phy.level_key('2300', level), 'test')
+    for _ in range(7):
+        delivered(hs, 0)
+    return hs
+
+
+def test_a_step_a_nak_and_a_last_frame_hint_start_the_count_again(overs):
+    hs = paired()
+    assert overs[-1] == (10, 2)
+    assert delivered(hs, 6) == 11 and overs[-1] == (11, 1) and not hs._singles
+    for _ in range(5):
+        delivered(hs, 0)
+    _nak(hs)
+    assert not hs._singles
+    # ks-hold3-1176-1: a held 0x89 is followed by a single close.
+    size = phy.body_size('2300', phy.level_key('2300', 10)) - 1
+    hs, _ = sending('2300', bytes(6 * size + 89 + size - 1))
+    hs._relevel(phy.level_key('2300', 10), 'test')
+    for _ in range(7):
+        delivered(hs, 0)
+    assert overs[-1] == (10, 1) and phy.over_is_last(hs._tx_pending[0], hs.caller)
+
+
+def test_the_close_rides_as_the_second_frame(overs):
+    """ss-n32200-1, 2026-10-31: 0x81 full, then the 0x82 close."""
+    size = phy.body_size('2300', phy.level_key('2300', 10)) - 1
+    hs = paired(load=89 + 7 * size + 100)
+    assert overs[-1] == (10, 2)
+    assert (hs._tx_pair[1][-1], hs._tx_pending[0][-1], hs._txq) == (0x81, 0x82, [])
+
+
+def test_a_second_frame_reported_lost_is_sent_again(overs):
+    hs = paired()
+    second, behind = hs._tx_payload(hs._tx_pending[0]), b''.join(hs._txq)
+    delivered(hs, 10)
+    assert overs[-1] == (10, 1)
+    assert hs._tx_payload(hs._tx_pending[0]) == second and b''.join(hs._txq) == behind
 
 
 @pytest.mark.parametrize('bw,level,quality,frame', [
@@ -807,7 +853,10 @@ def _hear(hs, x, lead=0.1, tail=3.0):
     step = MK.FS // 4
     for i in range(0, len(audio), step):
         _Clock.t += step / MK.FS
-        if hs._read_expected_level(audio[i:i + step]):
+        chunk = audio[i:i + step]
+        hs._capture_start = hs._input_clock
+        hs._input_clock += len(chunk)
+        if hs._read_expected_level(chunk):
             return i + step
     return None
 

@@ -152,7 +152,7 @@ def test_p1_events_cannot_acknowledge_yield_or_close_p3_and_changeovers_follow_u
             acknowledge(host)
         assert host._txbuf == 0
         host.arq.on_host_disconnect()
-        host.tick()
+        acknowledge(host)
         assert host.arq.state is arq.State.DISCONNECTING
     if kind in ("ack", "cs3"):
         event = cs(pactor1.CS_ACK_A if kind == "ack" else pactor1.CS_CHANGEOVER,
@@ -197,8 +197,10 @@ def test_confirmed_p3_transfers_payload_and_acknowledges_its_goodbye():
     assert host._txbuf == 0
     sent = b"".join(row[2] for row in tx.emissions[mark:] if row[1] == "packet")
     assert sent == expected
+    idle = host.arq._inflight
     host.arq.on_host_disconnect()
-    host.tick()
+    assert host.arq._inflight is idle and not idle.payload
+    acknowledge(host)
     assert host.arq.said_goodbye and tx.emissions[-1][3] & spec.STATUS_QRT
     acknowledge(host)
     assert host.arq.goodbye_acked
@@ -269,7 +271,7 @@ def test_unconfirmed_operator_disconnect_spends_only_one_p1_goodbye():
     host.arq.on_host_disconnect()
     for _ in range(16):
         host.tick()
-    assert len(tx.emissions) == count + 1
+    assert tx.emissions[count:-1] == [tx.emissions[mark]] * arq.UPGRADE_SILENCE_CYCLES
     assert host.arq.state in (arq.State.DISCONNECTED, arq.State.LISTENING)
     assert host.arq.said_goodbye and not host.arq.goodbye_acked
     assert tx.emissions[-1][:3] == (spec.Protocol.PACTOR1, 'packet',
@@ -289,18 +291,19 @@ def test_option_off_retains_entry_but_follows_peer_breakin(reason):
             if reason == "grants":
                 grant(host)
             host.tick()
-    # Without the option the entry form is spent after three keyed copies.
-    assert host.protocol is spec.Protocol.PACTOR1 and not host.arq.terminal_pending
-    assert any(row[0] is spec.Protocol.PACTOR1 for row in tx.emissions[mark:])
-    if reason != 'breakin':
-        assert sum(row[1] == 'entry' for row in tx.emissions) == 3
+    assert not host.arq.terminal_pending
+    if reason == 'breakin':
+        assert host.protocol is spec.Protocol.PACTOR1
+        assert any(row[0] is spec.Protocol.PACTOR1 for row in tx.emissions[mark:])
+    else:
+        assert host.arq.entry_pending
+        only_p3(tx, mark)
 
 
 def test_a_cs5_train_on_the_first_packet_holds_the_link():
     """Keep answering the recorded six-plus-seventeen CS5 train in P3.
 
-    Setup's first CS5 now starts ordinary counter zero. Acknowledging that
-    opening uses its selected phase; the next idle is counter one. The
+    Setup's first CS5 opens SL5 with the counter after the entry's. The
     acknowledged opening already carried the over request.
     """
     host, tx, mark = entered()
@@ -308,10 +311,10 @@ def test_a_cs5_train_on_the_first_packet_holds_the_link():
     for _ in range(6):
         host.on_rx_event(cs(arq.CS_NAK))
         host.tick()
-    assert tx.emissions[-1][3] == 0x58  # counter-zero idle with over
+    assert tx.emissions[-1][3] == 0x5b  # counter-three idle with over
     host.on_rx_event(cs(host.arq.p3_tx_ack))
     first = tx.emissions[-1]
-    assert first[1] == "packet" and first[3] == 0x19
+    assert first[1] == "packet" and first[3] == 0x18
     # Past the unread-rung bound, short of `arq.P3_REPEAT_COPIES`.
     for _ in range(2 * arq.UNREAD_RUNG_REPEATS):
         host.on_rx_event(cs(arq.CS_NAK))

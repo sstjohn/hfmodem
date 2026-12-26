@@ -108,7 +108,7 @@ export async function checkDesktop(page,baseURL,axeSource){
  assert.equal(await page.locator('#inspect-frame').isVisible(),false);
  await page.goto(new URL('demo/console-tools.html',baseURL).href);
  assert.equal(await page.locator(masthead).isVisible(),true,'console tools exposes primary navigation');
- await page.locator('#commands [data-command]').first().waitFor({state:'visible'});
+ await page.locator('#commands [data-command="pactor fly"]').waitFor({state:'visible'});
  for(const theme of ['light','dark']){
   if(await page.locator('html').getAttribute('data-theme')!==theme)await page.locator('#tools-theme').click();
   for(const command of ['vara fly','pactor fly']){
@@ -117,6 +117,18 @@ export async function checkDesktop(page,baseURL,axeSource){
    await audit(page,`${theme} ${command} command preview`);
   }
  }
+ const count=await page.locator('#commands [data-command]').count();
+ const closed=page.locator('.command-group:not([open]) > summary');
+ while(await closed.count())await closed.first().click();
+ assert.equal(await page.locator('#commands [data-command]:visible').count(),count,'every command is reachable by its group');
+ await page.locator('#command-search').fill('dummy load');
+ assert.equal(await page.locator('[data-command="rig bench"]').isVisible(),true,'commands are found by what they do');
+ await page.setViewportSize({width:375,height:812});
+ await page.locator('#command-search').fill('vara fly');
+ await page.locator('[data-command="vara fly"]').click();
+ await page.waitForFunction(()=>{const {top}=document.getElementById('command-title').getBoundingClientRect();return top>=0&&top<120});
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ await page.setViewportSize({width:1280,height:900});
  await page.route('**/examples/logbook/entries.json',route=>route.fulfill({json:[]}));
  await page.goto(new URL('demo/logbook.html',baseURL).href);
  assert.equal(await page.locator(masthead).isVisible(),true,'standalone demo logbook exposes primary navigation');

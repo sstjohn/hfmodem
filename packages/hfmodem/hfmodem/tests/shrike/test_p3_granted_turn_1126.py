@@ -59,12 +59,8 @@ def packet(a, payload, status, *, breakin=False, crc=True):
 
 @pytest.fixture
 def tape():
-    directory = evidence.optional_path('data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88')
-    pattern = 'onair-*/pactor-*--9752a10c-*.log'
-    logs = sorted(directory.glob(pattern))
-    if not logs:
-        evidence.require_input(directory / pattern)
-    lines = logs[0].read_text(errors='replace').splitlines()
+    log = evidence.flight_log('pactor-*--9752a10c-*.log')
+    lines = log.read_text(errors='replace').splitlines()
     packets, openings, quiet = [], [], []
     for n, line in enumerate(lines, 1):
         if not 781 <= n <= 897:

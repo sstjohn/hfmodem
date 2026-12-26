@@ -288,7 +288,7 @@ class Posix(Processes):
         if not candidates <= rows.keys():
             # A holder younger than this table: unsettled, so the next pass takes it again.
             return Inventory([], ('process metadata missing',))
-        if stations:
+        if (device_pids | matched) & protected:
             if not settings.path:
                 raise claim.ClaimError('station found without a station file; release it explicitly')
             client = self.client

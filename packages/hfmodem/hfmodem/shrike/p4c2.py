@@ -4,8 +4,8 @@
 
 SL6--10 use tables built by the seeded c2proof constructor, packaged or cached.
 Lower profiles retain their column-walk/correction-swap representation; these
-swaps are not the original accepted proposal trace. The 1160 seed/session
-remains unknown. See docs/protocols/pactor/pactor4-c2-derivation.md.
+swaps are not the original accepted proposal trace. N=1160 is that walk with two
+position cycles. See docs/protocols/pactor/pactor4-c2-derivation.md.
 """
 from functools import lru_cache
 from hashlib import sha256
@@ -36,6 +36,14 @@ _TABLES = MappingProxyType({
 TABLE_SHA256 = MappingProxyType({n: r[2] for n, r in _TABLES.items()})
 
 
+# N=1160: the value at each position moves to the next one listed, the last to
+# the first.
+CYCLES_1160 = (
+    (0, 1126, 1058, 1093, 1123, 1059, 1089, 1125, 1158, 1124, 1, 2),
+    (1054, 1127, 1057, 1122, 1055, 1092, 1156, 1088, 1159, 1090, 1091, 1056),
+)
+
+
 def permutation(size):
     """Immutable cached direct-gather order; validation precedes cache lookup."""
     if isinstance(size, (bool, np.bool_)) or not isinstance(size, Integral):
@@ -57,6 +65,11 @@ def _swap_bytes(size):
 
 @lru_cache(maxsize=None)
 def _permutation(size):
+    if size == 1160:
+        order = _walk(size)
+        for cycle in CYCLES_1160:
+            order[list(cycle)] = np.roll(order[list(cycle)], 1)
+        return _frozen(order, size)
     count, packed_hash, _ = _TABLES[size]
     packed = _swap_bytes(size)
     if sha256(packed).hexdigest() != packed_hash:
@@ -67,11 +80,18 @@ def _permutation(size):
     pairs = np.frombuffer(raw, dtype='<u2').reshape(count, 2)
     if np.any(pairs >= size):
         raise ValueError("C2 swap index out of range")
-    stride = isqrt(size)
-    order = np.concatenate([np.arange(i, size, stride, dtype=np.intp)
-                            for i in range(stride)])
+    order = _walk(size)
     for left, right in pairs:
         order[left], order[right] = order[right], order[left]
+    return _frozen(order, size)
+
+
+def _walk(size):
+    stride = isqrt(size)
+    return np.concatenate([np.arange(i, size, stride, dtype=np.intp) for i in range(stride)])
+
+
+def _frozen(order, size):
     validate(order, size)
     # Bytes backing prevents callers from restoring writeability.
     return np.frombuffer(order.tobytes(), dtype=np.intp)

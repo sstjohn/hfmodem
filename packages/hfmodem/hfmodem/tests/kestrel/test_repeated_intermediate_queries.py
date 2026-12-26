@@ -121,3 +121,24 @@ def test_second_query_negative_draws_one_bounded_resend_and_keeps_it_pending():
     assert hs._tx_pending[2] == 101
     assert len(io.sent) == 6
     assert hs._tx_retries == 0
+
+
+@pytest.mark.parametrize('bw', ['2300', '2750'])
+@pytest.mark.parametrize('full', [0, 1, 2])
+def test_short_final_keeps_the_last_keyed_phase_across_queries_and_retry(bw, full):
+    hs, io = pending(bw=bw, payload=b'A' * (89 * full) + b'end')
+    for _ in range(full):
+        hs._took_over_continue()
+    assert hs._final_ack_candidate()
+    for attempt in range(2):
+        original = hs._tx_pending
+        phase = (full + attempt) % 2
+        kind = VF.for_bw(VF.SESSION_INTERMEDIATE_ANSWER_QUERIES[phase], bw)
+        for _ in range(2):
+            assert hs._query_final_answer()
+            np.testing.assert_array_equal(io.sent[-1], MK.synth_burst(hs.called, kind))
+            assert hs._tx_pending is original and hs.payload_ledger.confirmed == full * 89
+            hs._final_query_at -= 5
+        if not attempt:
+            hs._retry_data_over(peer_asked=True)
+            assert hs._tx_retries == 1

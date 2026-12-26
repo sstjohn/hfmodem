@@ -1,15 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""P4 transparent source stream and ownership of bytes lent by the ARQ."""
+"""P4 source stream and ownership of bytes lent by the ARQ."""
 
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from copy import deepcopy
+from functools import lru_cache
 
 from . import compress, spec
 from .p4credit import SourceReceipt, SourceResult
-from .p4frame import ProtocolStatus
+from .cipher import Field
+from .p4frame import Frame, ProtocolStatus
 from .p4observation import Kind
+
+
+RECUT_BYTES = 22, 40, 69, 141, 203, 514, 1031, 1549, 2066
+RECUT_TAIL = 16
 
 
 class P4StreamFailure(ValueError):
@@ -20,11 +26,44 @@ class P4LateFrame(Exception):
     pass
 
 
+class OpenedFrame(Frame):
+    """A frame whose data a payload cipher has opened, to be opened once."""
+
+
+SPEEDS = {Kind.BODY: {31: 5}, Kind.CHIRP: {22: 1},
+          Kind.NORMAL: {40: 5, 84: 6, 128: 7, 172: 9},
+          Kind.LONG: {40: 2, 69: 3, 141: 4, 203: 5, 514: 6, 1031: 7, 1549: 8, 2066: 9, 2584: 10}}
+"""The speed level of each packet kind by the bytes of its field."""
+
+
+def packet_form(kind, size, status, empty=False):
+    """What a payload cipher is told about a packet; speed 0 is one of no known size."""
+    return Field(4, SPEEDS[kind].get(size, 0), kind in (Kind.LONG, Kind.CHIRP),
+                 kind == Kind.BODY, status, empty)
+
+
+def opened(arq, reg, *, sending, sent=False):
+    """The observation with its frame in the clear. ``sending`` says that this
+    station has sent, and a break-in packet takes the turn from it. ``sent`` says
+    that all of the queue has been on the air."""
+    obs, cipher = reg.observation, getattr(arq, 'cipher', None)
+    if cipher is None or obs.frame is None or isinstance(obs.frame, OpenedFrame):
+        return reg
+    frame, status, n = obs.frame, obs.frame.status, len(obs.frame.data)
+    text = cipher.open(frame.data, packet_form(obs.kind, n, status.byte),
+                       turned=sending and obs.kind == Kind.BODY and not arq._outbuf,
+                       sent=sending and sent)
+    if text is None and status.protocol != ProtocolStatus.CLOSE:
+        return replace(reg, observation=replace(obs, frame=None))
+    if not text:
+        text, status = frame.data[:3] if observed_extension(frame) else b'', replace(status, source_mode=0)
+    return replace(reg, observation=replace(obs, frame=OpenedFrame(
+        text.ljust(n, bytes([spec.IDLE])), status, frame.crc)))
+
+
 def _admitted_extension(status, data):
-    # Every extended frame recorded carries this prefix in source mode 0:
-    # normal (0x82/0x83), changeover (WS8EOC 1027 empty 0xc0, K0NTS 1102 the
-    # CMS prompt in 0xc3) and speed-up (0xe2/0xe3). An extended close is not.
-    return (status.extended and not status.source_mode
+    # The three extension bytes precede the coding tree, including on 0x92.
+    return (status.extended
             and status.protocol != ProtocolStatus.CLOSE
             and data.startswith(b"\x01\x01\x01"))
 
@@ -40,8 +79,32 @@ def observed_extension(frame):
     return _admitted_extension(frame.status, frame.data)
 
 
+def readable_source(status, data):
+    """Whether this frame's text type decodes to whole characters. A run whose
+    count is in the next frame does not, and type 3 is reserved."""
+    if status.source_mode:
+        return _decoded(status, data) is not None
+    return not status.extended or _admitted_extension(status, data)
+
+
+@lru_cache(maxsize=16)
+def _decoded(status, data):
+    if not compress.bit_stream(status.source_mode):
+        return None
+    if status.extended and not _admitted_extension(status, data):
+        return None
+    # Each field starts at the base tree. Even the last byte can contain
+    # both text and the beginning of an IDLE code.
+    decoder = compress.Decoder()
+    text = decoder.feed(data[3:] if status.extended else data,
+                        status.source_mode, spec.Protocol.PACTOR3)
+    return None if decoder.unfinished else text
+
+
 def source_payload(status, data):
     """The source bytes a frame carries, less an admitted extension prefix and fill."""
+    if status.source_mode:
+        return _decoded(status, bytes(data)) or b''
     return spec.field_payload(data[3:] if _admitted_extension(status, data) else data)
 
 
@@ -66,7 +129,9 @@ class P4Host:
     def __init__(self, host=None, *, terminal=True):
         self.host = host
         self.terminal = terminal
-        self.supervisor = compress.Supervisor()
+        # A block the packet link began can end here.
+        begun = getattr(getattr(host, 'arq', None), '_rx_si', None)
+        self.supervisor = compress.Supervisor() if begun is None else deepcopy(begun)
         self.last = None
         self.last_credit = 0
         self.result = SourceResult()
@@ -79,19 +144,15 @@ class P4Host:
         self._delivery_journal = None
         self._transaction = False
         self._effect_cursor = 0
-        self._source_kind = None
-        self._source_counter = None
-        self._source_width = 0
-        self._covered = b''
-        self._resegmented = False
-        self._shorts = []
+        self._reset_source()
         self._body = None
         self._source_suspended = False
 
     def candidate(self, receipt, prefix, provenance):
         if receipt in self._receipts:
             return
-        if not 1 <= len(prefix) <= 31 or provenance not in ('opening', 'changeover', 'body'):
+        # A BODY has 31 wire bytes. Its decoded prefix can be longer.
+        if not prefix or provenance not in ('opening', 'changeover', 'body'):
             raise ValueError('invalid BODY credit candidate')
         if self.failure:
             raise P4StreamFailure(self.failure)
@@ -164,7 +225,7 @@ class P4Host:
         fields = ('last', 'last_credit', 'result', 'supervisor', '_receipts', '_active',
                   '_changeover_receipt', '_legacy_serial', 'failure', '_source_kind',
                   '_source_counter', '_source_width', '_covered', '_resegmented', '_shorts',
-                  '_body', '_source_suspended')
+                  '_unread_shorts', '_body', '_source_suspended')
         saved = {name: deepcopy(getattr(self, name)) for name in fields}
         if journal is None:
             journal = dict(token=token, done=[], admit=admit)
@@ -206,6 +267,9 @@ class P4Host:
         if journal is not None:
             journal['done'].append(identity)
             self._effect_cursor += 1
+        listener = getattr(getattr(self.host, 'arq', None), 'rx_listener', None)
+        if name == 'deliver' and listener is not None:
+            listener(dict(direction='rx', delivered=bytes(args[0])))
 
     def _feed(self, field):
         payload = self.supervisor.feed(field)
@@ -269,7 +333,7 @@ class P4Host:
         if self._active is None or self._receipts[self._active].held:
             return False
         self._retire(self._active, 'spent')
-        self._body = None
+        self.last = self._body = None
         self._source_suspended = False
         return True
 
@@ -291,12 +355,15 @@ class P4Host:
         if self._receipts[receipt].provenance == 'changeover':
             self._changeover_receipt = receipt
 
-    def end_epoch(self, epoch, reason, *, terminal=False, preserve_source=False, admit=None):
+    def end_epoch(self, epoch, reason, *, terminal=False, preserve_source=False,
+                  requesting=False, admit=None):
         return self._guarded(("end-epoch", epoch),
             lambda: self._end_epoch(epoch, reason, terminal=terminal,
-                                    preserve_source=preserve_source), admit)
+                                    preserve_source=preserve_source,
+                                    requesting=requesting), admit)
 
-    def _end_epoch(self, epoch, reason, *, terminal=False, preserve_source=False):
+    def _end_epoch(self, epoch, reason, *, terminal=False, preserve_source=False,
+                   requesting=False):
         receipt = self._active
         if receipt is not None and receipt.epoch != epoch:
             raise ValueError('cannot end a different active receive epoch')
@@ -306,8 +373,11 @@ class P4Host:
                   if preserve_source and not terminal and receipt is not None
                   else self.cancel(receipt, reason))
         self._source_suspended = preserve_source and not terminal and receipt is not None
-        self.last = None
-        self._reset_source()
+        if not requesting or self._source_counter is None:
+            # Until our request is granted the peer still sends, and a counted
+            # packet it repeats keeps its number.
+            self.last = None
+            self._reset_source()
         if not self._source_suspended:
             self._body = None
         if terminal and result.incomplete and self.failure is None:
@@ -319,14 +389,27 @@ class P4Host:
         self._source_width = 0
         self._covered = b''
         self._resegmented = False
-        self._shorts = []
+        self._reset_shorts()
 
-    def peer_short(self, counter):
+    def _reset_shorts(self):
+        self._shorts = []
+        self._unread_shorts = set()
+
+    def peer_short(self, counter, onset=None, *, repeat=False):
         """A robust short read between counted packets, or after a body, holds
         its counter in the sender's sequence; the packet after it carries
         that counter."""
-        if ((self._source_counter is not None or self._body is not None)
-                and self._shorts[-1:] != [counter]):
+        if self._source_counter is None and self._body is None:
+            return
+        if counter is None:
+            if not self._shorts:
+                self._unread_shorts.add(onset)
+            elif onset not in self._unread_shorts:
+                self._unread_shorts.clear()
+        elif self._shorts[-1:] != [counter]:
+            # A repeat or a better read of the same burst owns no extra counter.
+            if repeat or onset in self._unread_shorts:
+                self._unread_shorts.clear()
             self._shorts.append(counter)
 
     def _walk(self, counter, covered, field):
@@ -341,6 +424,8 @@ class P4Host:
             # means a packet went unread.
             return None
         refused = (self._shorts[0]-1-self._source_counter) % 4
+        if refused == 2 and len(self._unread_shorts) == len(self._shorts) == 1:
+            refused = 1
         take = min(len(field), len(covered))
         replay = take and field[:take] == covered[:take]
         if refused == 1:
@@ -350,6 +435,22 @@ class P4Host:
                 raise P4StreamFailure(self.failure)
             return 'advance'
         return 'same' if refused == 0 and (replay or not covered or not field) else None
+
+    def _recut_tail(self, kind, covered, field):
+        """Where `field` resumes a packet we took whole and its sender cut shorter.
+
+        The shorter copy went unread, and the word we held answered it. Text
+        that repeats within the packet cannot tell a recut from new source.
+        """
+        forms = Kind.LONG, Kind.CHIRP
+        if kind not in forms or self._source_kind not in forms:
+            return None
+        for width in RECUT_BYTES:
+            tail = covered[width:]
+            if (RECUT_TAIL <= len(tail) < len(field) and field.startswith(tail)
+                    and covered.find(tail) == width):
+                return width
+        return None
 
     def _counted_source(self, kind, counter, field, wire_width):
         covered = self._covered
@@ -368,6 +469,8 @@ class P4Host:
             offset = covered.find(field)
             if offset >= 0 and covered.find(field, offset+1) < 0:
                 recut = offset
+        if recut is None and advance and not unresolved and wire_width < self._source_width:
+            recut = self._recut_tail(kind, covered, field)
         take = min(len(field), len(covered))
         # Row 12, rule 4: a packet-kind change can restart the source after
         # intervening speed controls. That path requires the retained prefix
@@ -414,7 +517,7 @@ class P4Host:
         self._source_counter = counter
         self._source_width = len(field)
         self._covered = covered
-        self._shorts = []
+        self._reset_shorts()
         return novel, take, continuation, reason
 
     def accept(self, frame, *, opening_prefix=None, body_long=False, changeover=False,
@@ -435,17 +538,19 @@ class P4Host:
             raise P4StreamFailure(self.failure)
         field = frame.data
         status = frame.status
-        observed = observed_extension(frame)
-        if status.source_mode or status.extended and not observed:
+        if not readable_source(status, field):
+            if status.source_mode:
+                reason = f"unsupported P4 source status 0x{status.byte:02x}"
+                self._result(receipt, before, reason=reason)
+                raise P4StreamFailure(reason)
             prefix = field[:2 + field[1]] if len(field) >= 2 else field
-            reason = (f"unsupported P4 source status 0x{status.byte:02x}"
-                      if status.source_mode else
-                      f"unsupported P4 extended status 0x{status.byte:02x} "
+            reason = (f"unsupported P4 extended status 0x{status.byte:02x} "
                       f"prefix {prefix.hex()}")
             payload, released = self._cancel(receipt)
             self._result(receipt, before, delivery=payload, released=released, reason=reason)
             # Source we cannot read stands between any shorts and what follows.
-            self._shorts, self._body = [], None
+            self._reset_shorts()
+            self._body = None
             if self.terminal:
                 self.failure = reason
             raise P4StreamFailure(reason)
@@ -632,8 +737,10 @@ def prefix(source, size):
 
 class P4Outbox:
     def __init__(self, arq):
+        # The opening can preempt the next P1 packet after the ARQ cuts it.
+        arq.requeue_unkeyed()
         self.arq = arq
-        self.inflight = b""
+        self.inflight = self.held = b""
 
     @property
     def queued(self):
@@ -646,8 +753,27 @@ class P4Outbox:
 
     def transfer(self, n=31):
         if not self.inflight:
-            self.inflight = self.arq.lend_bytes(n)
+            self.inflight = (self.arq.lend_bytes(n, held=self.held) if self.held
+                             else self.arq.lend_bytes(n))
         return self.inflight
+
+    def hold(self, successor=b""):
+        """A keyed successor still sits at the head of the queue."""
+        self.held, self.inflight = self.inflight, b""
+        if successor:
+            self.held += self.arq.lend_bytes(len(successor), held=self.held)
+
+    def confirm_held(self):
+        if self.inflight:
+            self.arq.settle_bytes(self.held, remaining=self.inflight)
+        else:
+            self.arq.settle_bytes(self.held)
+        self.held = b""
+
+    def requeue_all(self):
+        if self.held or self.inflight:
+            self.arq.return_bytes(self.held + self.inflight)
+            self.held = self.inflight = b""
 
     def commit(self):
         if self.inflight:
@@ -656,5 +782,8 @@ class P4Outbox:
 
     def requeue(self):
         if self.inflight:
-            self.arq.return_bytes(self.inflight)
+            if self.held:
+                self.arq.return_bytes(self.inflight, held=self.held)
+            else:
+                self.arq.return_bytes(self.inflight)
             self.inflight = b""

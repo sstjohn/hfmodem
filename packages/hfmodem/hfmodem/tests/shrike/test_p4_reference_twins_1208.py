@@ -681,7 +681,7 @@ def test_z27_to_our_normal_short_does_not_close():
     assert [k for k in keys if k.kind == 'long' and abs(k.t - 95.849) <= .1]
 
 
-@pytest.mark.parametrize('scenario', ['n9vc', 'n9vc-idle', 'n9vc-idle-late-bytes'])
+@pytest.mark.parametrize('scenario', ['n9vc', 'n9vc-idle'])
 @flown
 def test_an_idle_turn_walks_v13_v12_v11_v10(scenario, arm):
     """V27 to our idle body ends 78 ms before v13 (k0003 1482.737, 1483.060)."""
@@ -703,17 +703,14 @@ def test_an_idle_turn_ends_with_a_c0_0x40_normal_short(arm):
 
 @pytest.mark.parametrize('scenario', ['n9vc-late-bytes', 'n9vc-idle-late-bytes'])
 @flown
-def test_bytes_queued_during_the_idle_ladder_wait_behind_the_hand_back(scenario, arm):
-    """After v10 comes the 0x40 normal short (k0003 1488.061) and no long the
-    ladder never announced; the bytes go when the turn is next ours."""
+def test_bytes_queued_during_the_idle_ladder_are_announced(scenario, arm):
+    """v11 follows the T27 to v12, and the X27 to v11 (1486.485) lets the next
+    short announce the bytes as an SL4 long, at the counter N9VC gave v10."""
     keys = play(scenario, arm)
     assert [(k.kind, k.value) for t in (1483.06, 1484.31, 1485.56, 1486.81)
-            if (k := slot(keys, t))] == [('short', v) for v in (13, 12, 11, 10)]
-    after = [k for k in keys if k.t > 1487.]
-    assert after and (after[0].kind, after[0].status, after[0].text) == ('normal', 0x40, b''), \
-        f'keyed {[str(k) for k in after]}'
-    assert abs(after[0].t - 1488.061) <= .005
-    assert not [str(k) for k in after if k.kind == 'long']
+            if (k := slot(keys, t))] == [('short', v) for v in (13, 12, 11, 58)]
+    # The tape answers its own v10 and normal from there; no U27, no long.
+    assert not [str(k) for k in keys if k.kind == 'long' and k.t > 1487.]
 
 
 @pytest.mark.parametrize('scenario', ['n9vc', 'n9vc-late-bytes'])

@@ -36,7 +36,7 @@ def link_state(host):
     return int(host._link_status().split()[-1])
 
 
-def test_the_grant_train_fails_down_after_three_entries_and_keeps_the_bytes():
+def test_the_grant_train_keeps_its_entry_and_the_bytes():
     host, keyed = granted()
     queued = bytes(host.arq._outbuf)
     assert link_state(host) == LINK_SETUP
@@ -44,23 +44,31 @@ def test_the_grant_train_fails_down_after_three_entries_and_keeps_the_bytes():
         host.on_rx_event(grant())
         host.tick()
         assert host.arq.state is arq.State.CONNECTED and not host.arq.terminal_pending
-    assert len(keyed.p3) == 3
-    assert host.protocol is spec.Protocol.PACTOR1 and not host.arq.entry_pending
-    assert any('P3 entry FAILDOWN' in line for line in host.log_lines)
+    assert len(keyed.p3) == 31
+    assert host.protocol is spec.Protocol.PACTOR3 and host.arq.entry_pending
     assert host.arq._inflight.payload + bytes(host.arq._outbuf) == queued
 
 
-def test_link_setup_stands_until_the_peer_acknowledges_in_pactor1():
+def test_link_setup_stands_until_the_peer_answers_the_entry():
     host, _ = granted()
-    for _ in range(3):
+    for _ in range(5):
         host.on_rx_event(grant())
         host.tick()
-    assert host.protocol is spec.Protocol.PACTOR1
-    assert link_state(host) == LINK_SETUP       # still granting, nothing acknowledged
-    seq = host.arq.tx_seq
-    host.on_rx_event(cs_event(pactor1.CS_ACK_B if seq & 1 else pactor1.CS_ACK_A))
+        assert link_state(host) == LINK_SETUP       # still granting, nothing acknowledged
+    host.on_rx_event(cs_event(arq.CS_ACK, spec.Protocol.PACTOR3))
     host.tick()
     assert link_state(host) == LINK_INFO
+
+
+def test_a_peer_back_in_pactor1_is_followed_there():
+    host, keyed = granted()
+    queued = bytes(host.arq._outbuf)
+    for _ in range(arq.UPGRADE_SILENCE_CYCLES):
+        host.on_rx_event(cs_event(pactor1.CS_ACK_A))
+        host.tick()
+    assert host.protocol is spec.Protocol.PACTOR1 and not host.arq.entry_pending
+    assert host.arq.state is arq.State.CONNECTED
+    assert host.arq._inflight.payload + bytes(host.arq._outbuf) == queued
 
 
 def test_no_p3_fallback_keeps_entering_and_reports_setup():
@@ -73,10 +81,11 @@ def test_no_p3_fallback_keeps_entering_and_reports_setup():
     assert len(keyed.p3) == 31 and link_state(host) == LINK_SETUP
 
 
-def test_a_disconnect_during_the_entry_keys_p1_qrt_in_the_next_slot():
+def test_a_disconnect_after_repeated_entries_keys_p1_qrt_in_the_next_slot():
     host, keyed = granted()
-    host.on_rx_event(grant())
-    host.tick()
+    for _ in range(arq.UPGRADE_SILENCE_CYCLES - 1):
+        host.on_rx_event(grant())
+        host.tick()
     entries = len(keyed.p3)
     host.arq.on_host_disconnect()
     host.on_rx_event(grant())

@@ -9,9 +9,10 @@ ARDOP.
 
 ## Turning it off
 
-Burst is experimental; its results are from simulated audio. It is on by default. Turned
-off, besra is the legacy ARDOP modem and
-neither offers nor answers Burst.
+Burst is experimental. It has carried Winlink mail on the air, in a [500 Hz contact with
+W7OWO](https://hfmodem.ssj.lol/examples/logbook/2026-12-23-213421-w7owo-ardop-burst/)
+on 20 m on 2026-12-23 and at 2000 Hz through three gateways since. It is on by default.
+Turned off, besra is the legacy ARDOP modem and neither offers nor answers Burst.
 
 | Where | How |
 |---|---|
@@ -32,11 +33,13 @@ At 2400 Hz `CONNECTED` still says 2000.
 
 ## Two ways in
 
-- **`ARQCALL`** connects as legacy ARDOP. The caller then offers Burst, for at most 17
-  seconds at 2000 Hz and 22 below it. At 2000 Hz the first offer is a short discovery
-  frame and the ones after it are long and robust. If no answer comes, the link carries on
-  as legacy ARDOP. The host's first data waits for that. A legacy turn from the other
-  station ends the offer at once. Answering a legacy caller adds no delay.
+- **`ARQCALL`** connects as legacy ARDOP. The caller normally offers Burst
+  for about 19.2 seconds at 2000 or 2400 Hz, listening for five seconds after
+  a short discovery frame before sending a long offer. At 500 or 1000 Hz both
+  offers use the long form and take up to 22 seconds in all. If no answer comes,
+  the link carries on as legacy ARDOP. The host's first data waits for that.
+  A legacy turn from the other station ends the offer at once. Answering a legacy
+  caller adds no delay.
 - **`BURSTCALL <call> [<repeats>]`** opens with a Burst call, sent up to 30 times and 5 if
   no number is given. It never falls back to legacy ARDOP. A callsign that does not fit
   the six bytes a Burst call has for it is called with `ARQCALL` instead.
@@ -50,6 +53,8 @@ lines:
 
 ```
 STATUS BURST-SELECTION PROBING <zeros>  an offer follows
+STATUS BURST-SELECTION RETRY <call> <attempt> <total>
+STATUS BURST-SELECTION RETRY-UNLISTED <call> <attempt> <total>
 STATUS BURST-SELECTION ARMED <zeros>    an answer follows
 STATUS BURST-SELECTION NOT ANSWERED     the link stays legacy
 STATUS BURST-SELECTION BURST <id>       agreed
@@ -63,6 +68,84 @@ STATUS BURST-STREAM CLOSED ACK=<bytes> RX=<bytes>
 
 If the two ends counted different bytes, the last of these ends in `DIGEST MISMATCH`, and
 `FAULT BURST DIGEST MISMATCH` comes before `DISCONNECTED`.
+
+After `BURST-STREAM CONNECTED`, a line that begins `STATUS ENCRYPTION:` says whether the
+link is encrypted or in the clear. The byte counts are those of the stream, so on an
+encrypted link they include the preamble.
+
+## Encryption
+
+Byte 2 of each control word carries the station's encryption mode in its top two bits:
+
+| Bits | Mode |
+|---|---|
+| `0x00` | 0, none |
+| `0x40` | 1, RANDOM |
+| `0x80` | 2, FIXED |
+
+A link is encrypted if both stations announce the same mode other than 0. A station
+announces its mode until it receives a control word with a different one, and 0 from then
+on. It sends no host data before it knows the other's mode. Links whose modes differ run in
+the clear, unless a station requires encryption: that one ends the link and has neither sent
+nor delivered any data.
+
+On an encrypted link the stream of each station begins with a preamble, in ordinary data
+words, and goes on with ciphertext. The digests at the close cover the stream as sent.
+Frames and timing are those of a link in the clear.
+
+besra has no cipher. A package supplies one under the entry-point group
+`hfmodem.ardop.cipher`, as an object with three methods:
+
+| Method | Returns |
+|---|---|
+| `offered_mode(link)` | the mode to announce |
+| `required(link)` | whether the link must be encrypted |
+| `open(mode, link)` | the cipher of an agreed link, or None if it cannot serve it |
+
+`link` has `calling`, `called`, `local_is_caller` and `monitoring`. The cipher has:
+
+| Method | Meaning |
+|---|---|
+| `preamble()` | the first bytes of our stream; called once, before `encrypt` |
+| `encrypt(data)` | the stream's bytes for `data`, at least one. `BlockingIOError` while the key is not known: the data is kept and offered again after the next `decrypt` |
+| `decrypt(data)` | the host bytes in the next piece of the peer's stream, which begins with its preamble. `ValueError` if the preamble or key is wrong |
+
+`offered_mode`, `required` and `open` may raise `ValueError` with a message. The call is then
+not placed, or the link ends, and the message is shown. An installed cipher that does not
+load has the same effect. A link also ends if the cipher fails
+or the other station announces a different mode after the two had agreed.
+
+Each link calls the provider and its cipher from one thread of its own. Keying, answers and
+an abort go on meanwhile, and what a slow cipher has not finished goes out in a later
+transmission. A single call may take 15 seconds; a longer one ends the link.
+
+- A station answers encrypted links only with `answer_cipher_modes = "all"` in
+  [`[protocols.ardop]`](../../CONFIG.md). Otherwise it announces 0 and asks
+  the provider only `required`: if encryption is required, the station ends the link and says
+  why. An error from `required` does the same.
+- A station that announces a mode to one without a cipher is answered in the clear, in both
+  directions. If it requires encryption, it reads mode 0 and ends the link itself.
+- Older ARDOP links are never encrypted. Where encryption is required, a call that cannot
+  use Burst is not placed, and a link that turns out to be an older one ends.
+- hfmodem 0.9.2 ends a Burst link on which the other station announces a mode.
+- If the control word before the first data is lost, besra keeps the data back and polls for
+  another.
+
+The receive-only monitors follow the Burst links they hear, whoever calls. For an encrypted one a
+monitor opens one cipher for each direction, with `monitoring` true and `local_is_caller` false, and
+calls only `decrypt`. Bytes that it cannot decrypt are listed as `encrypted` with their number.
+
+Neither station names itself in the stream. A monitor tells them apart by their frequencies if those
+differ by 2 Hz or more, and otherwise by whose turn it is. Once a transmission that it missed leaves
+that open, it lists text under both callsigns: `W9SSJ or K7ABC: '...'`.
+
+A link can also be joined midway. Every heading holds pairs of equal symbols that depend on 12 bits of
+the 16-bit session value, the symbols after them give the other four, and the check of a control word
+confirms the value. All that follows is read as on a link heard from its call. The session value comes
+from random numbers in the call and its answer, so the callsigns alone do not give it, nor does it
+give the callsigns. Those are found by trial if the answer was heard: the monitor tries the stations
+it heard before and those of `ardop/burst.json`, at most 100, in pairs. An encrypted link needs its
+beginning, and its bytes are listed as encrypted.
 
 ## Signal reports
 
@@ -110,13 +193,32 @@ only receives the format.
 The rate for the first data comes from the level at which the call was heard, also on a
 one-sided path. After a loss, small transmissions follow the same rules as large ones.
 
+## Stations known to have Burst
+
+`hfmodem console ardop peers` shows the date of the last Burst link with each station it
+lists, for choosing whom to call. A station with an SSID has its own date. Mail runs, host
+programs and chat all keep it in `ardop/burst.json` in the operator data folder.
+Once per `burst.json` file, the console imports links from finished ARDOP mail logs
+that show a Burst stream opened. It keeps the newest link for each station and SSID.
+A call to a station on that list makes up to five offers, alternating short and long
+at 2000 Hz and above. The first two offers get at least the usual reply time.
+Extra offers add at most 40 seconds, for a total of up to 59.2 seconds at 2000 Hz
+and above or 62 seconds below it.
+Use `hfmodem console ardop fly CHANNEL --try-burst-more` for the same five offers and waits
+on one call to an unlisted station (500 Hz or wider).
+
+Use `hfmodem console ardop fly GATEWAY --burst-only` to exchange mail only over Burst.
+The call starts with the usual ARDOP connection. If Burst is unavailable, the station
+disconnects and keeps the mail in the outbox. The option needs at least 500 Hz. Add
+`--try-burst-more` to make five offers before it closes.
+
 ## Limits
 
-- Burst is tested between two besra stations over simulated audio.
+- Contacts on the air have used 500 and 2000 Hz. Sessions at 1000 and 2400 Hz are tested
+  between two besra stations over simulated audio.
 - A legacy station cannot say that it has no Burst, so each call to one spends the offer
   time above before data moves.
-- besra has no encryption. It announces mode 0, so a link with a station that offers
-  encryption runs in the clear, and one that requires encryption ends the link itself.
+- Encryption needs an installed payload cipher; besra has none of its own.
 - Formats 25 to 37 and 39 to 41 are received and never sent. Formats 25 to 31 have data
   rows wider than the session; the others are tone formats.
 - No keying is longer than 24 seconds unless `max_key_s` admits more, so that a 30-second
@@ -129,15 +231,19 @@ one-sided path. After a loss, small transmissions follow the same rules as large
 
 ## What has been checked
 
-All of it is simulated audio.
+The first two rows are contacts on the air; the others are simulated audio.
 
 | Check | Compared with | Tier |
 |---|---|---|
+| [Winlink mail to W7OWO](https://hfmodem.ssj.lol/examples/logbook/2026-12-23-213421-w7owo-ardop-burst/) at 500 Hz, with data both ways and a confirmed close | The gateway acknowledged the data and accepted the message | [T] |
+| Winlink mail through N5TW, W6IDS and NS0A at 2000 Hz on 80, 40 and 20 m, up to 42,166 bytes sent and 41,945 received | The gateways accepted the messages; the received file matches its checksum | [T] |
 | Contacts at 500, 1000, 2000 and 2400 Hz, with data both ways and a normal close | besra alone | [T] |
 | Contacts between two besra stations with noise and lost transmissions | besra alone | [T] |
 | Calls and answers at every width between a station with Burst on and one with it off | The same contact with both off | [T] |
 | Format 42 frames at 2000 and 2400 Hz | The reference frames in `burst_vectors.json` | [T] |
 | Contacts at 2000 and 2400 Hz on a path fading at 8 Hz, with a peer that hears format 42 and one that does not | besra alone | [T] |
+| Encrypted contacts, lost transmissions included, with a stand-in cipher | besra alone | [T] |
+| The words keyed without a cipher, and when | The same script on a link without the plug-in point | [T] |
 | Frames of every kind read mistuned and through noise | besra's own transmitter | [T] |
 
-`test_burst.py` and `test_burst_frames.py` hold these checks.
+`test_burst.py`, `test_burst_frames.py` and `test_burst_cipher.py` hold the simulated checks.

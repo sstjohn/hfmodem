@@ -73,6 +73,10 @@ def write_durably(path, data):
     sync_directory(path.parent)
 
 
+class MailRefused(Exception):
+    """A whole message this station will not keep. The words go to its sender."""
+
+
 class InboxStore:
     def __init__(self, directories=(), save_to=None):
         self.save_to = save_to and Path(save_to)
@@ -117,7 +121,11 @@ class InboxStore:
             return b''
         return self.partials.get(mid, b'')
 
-    def save(self, message):
+    def defer(self, mid, csize):
+        """Why an offered message is to stay with its sender, or '' to take it."""
+        return ''
+
+    def save(self, message, blob):
         """A Future that is done once the message is safely on disk, or has
         failed to get there. The write outlives the link that brought it."""
         future = Future()
@@ -127,10 +135,7 @@ class InboxStore:
 
         def write():
             try:
-                path = self.save_to / f'{file_stem(message.mid)}.b2f'
-                if self._holds_another(path, message.mid):
-                    path = path.with_name(f'{message.mid}~0.b2f')
-                write_durably(path, message.render())
+                path = self._write(message, blob)
             except Exception as error:
                 future.set_exception(error)
             else:
@@ -139,6 +144,13 @@ class InboxStore:
 
         threading.Thread(target=write, name=f'save {message.mid}').start()
         return future
+
+    def _write(self, message, blob):
+        path = self.save_to / f'{file_stem(message.mid)}.b2f'
+        if self._holds_another(path, message.mid):
+            path = path.with_name(f'{message.mid}~0.b2f')
+        write_durably(path, message.render())
+        return path
 
     @staticmethod
     def _holds_another(path, mid):

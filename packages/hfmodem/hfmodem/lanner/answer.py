@@ -17,8 +17,8 @@ over of a contact is ``<CALL> DE <MYCALL>``; an over that passes the turn ends
 ``DE <MYCALL> K`` once ``id_interval_s - timeout_s - ID_LEAD_S`` has passed since
 the last ID, because the caller may then hold the turn for ``timeout_s`` before the
 contact ends; once ``id_interval_s - ID_LEAD_S`` has passed, a running over gets
-``DE <MYCALL>`` ahead of whatever it has yet to send, and a pause gets one on its
-own; and `end`, however the contact ended, closes it with
+``DE <MYCALL>`` ahead of whatever it has yet to send, and a pause waits for the
+next over. `end` closes the contact with
 ``<CALL> DE <MYCALL> SK``. Only `cancel` drops PTT without one. `ids` lists each ID
 as it reached the air.
 """
@@ -69,7 +69,7 @@ class Answer:
         self._line: list[str] = []
         self._damaged = self._printed = self._overlong = False
         self._keyed = self._ending = False
-        self._key_at = self._turn_at = self._heard_at = 0.0
+        self._turn_at = self._heard_at = 0.0
         self._id_at = session.id_at
         self._id_kind = None
         self._id_typed = -float('inf')
@@ -154,9 +154,7 @@ class Answer:
     def step(self):
         session, now = self.session, self.now
         keyed = self.keyed
-        if keyed and not self._keyed:
-            self._key_at = now
-        elif self._keyed and not keyed:
+        if self._keyed and not keyed:
             self._turn_at = now
         self._keyed = keyed
         if session.id_at != self._id_at:
@@ -171,7 +169,7 @@ class Answer:
         id_due = session.id_at is not None \
             and now - session.id_at / FS >= self.id_interval_s - ID_LEAD_S
         if keyed:
-            if id_due and self._id_kind is None:
+            if id_due and session.state == 'tx' and session.unsent and self._id_kind is None:
                 self._id_kind, self._id_typed = 'interval', now
                 session.interject(f'\nDE {self.mycall}\n')
             return
@@ -183,9 +181,6 @@ class Answer:
         if self.closing:
             self.peer, self.ours, self.closing = None, False, False
             self._reset()
-            return
-        if id_due and self._key_at > session.id_at / FS:
-            self.send(f'\nDE {self.mycall}\n', kind='interval', ending=True)
             return
         if self.ours:
             return

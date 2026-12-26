@@ -167,7 +167,15 @@ logs, native contact provenance and receive recording index. Separate contacts
 keep separate `varac-SESSION-N` identities. Only finalized receive segments
 inside each native sample window are used; indexed gaps remain silence. The
 private evidence directory receives an unshipped `evidence-map.json`; set
-`HFMODEM_DATA_DIR` to it for replay and spectrum generation.
+`HFMODEM_DATA_DIR` to it for replay and spectrum generation. A session without
+host receipts uses the buffer reports in its verbose console log, and one with a
+`receive.json` recording index uses the contact's own WAV after matching it
+sample for sample to the session segment. The composed time of a message is
+omitted with its addressing and subject. The transmit schedule comes from the
+submitted-transmit lane of the station capture its transcript names. Freezing
+withholds the decoded bytes of chat frames that carry mail, or may: in a contact
+that moved mail, only frames of complete messages keep theirs. Every other chat
+contact keeps all of them.
 
 Email send completion requires an outbound `<SM>` envelope followed by received
 `<SMR>` and `<ER>` in that contact. A complete received `<SM><FRM:...><SBJ:...><MSG:...>`
@@ -202,6 +210,94 @@ the source and journal. VARA's receive recording starts at 15:26:25Z within
 the selected run, and its original transcript names that recording. New audio
 and spectrum derivatives remain in the durable local stores until release
 publication.
+
+The December 23 17:10:35Z K4MSU contact (PACTOR-3, dial 7101.0 kHz) sent the
+check-in WH96UMDQE5OB (195 message bytes, 175 compressed in 1 block), FS Y at
+17:12:30Z. The host recorded every byte of it acknowledged (`watermark=321
+acknowledged=321`) before K4MSU took the turn and proposed N92UNI31LYNG; no
+far-end FF was logged and no destination receipt is counted. N92UNI31LYNG (4,609
+message bytes, 2,080 compressed in 9 blocks) was received at 17:13:40Z, and the
+logged source bytes verify its B2F checksum (EOT 0x05) and full decompressed
+message. It is a net bulletin; the page gives its subject and evidence keeps the
+payload bytes. K4MSU sent FQ at 17:14:12Z and the final P3 terminal
+acknowledgment confirmed the close. The receive lane has 22 segments and 116
+indexed gaps, 2,664 samples of 9,145,704 at 48 kHz; the joined recording keeps
+the receive sample clock and binds to its original log by the hash of its
+segments.
+
+The December 23 contacts from 19:53Z to 22:33Z each sent their mail in full: the
+gateway answered FS Y and, after the last body, FF. No destination receipt is
+counted. N5TW on VARA 2750 (19:53:20Z, dial 14108.5 kHz) took OZJKOSB54V5L, 193
+message bytes; its close was sent and the peer receipt is unconfirmed. N5TW on
+ARDOP (19:56:41Z, same dial) took two messages, K1ZTE9BRTUHI (11,191 message
+bytes, 3,902 compressed in 16 blocks) and K3S5S414NNW8 (194 bytes). VE3KPG on
+PACTOR-4 (20:05:47Z, dial 7089.5 kHz) took 744ZRXXJ4DRI, 197 bytes; the link
+ended on close silence, so no close is counted, and the frame that spells the
+gateway sysop's name keeps its timing and CRC verdict without its bytes. W7OWO
+(21:34:21Z, dial 14111.0 kHz) took 0XPXKRWXRROQ, 602 message bytes and 445
+compressed, over ARDOP Burst at 500 Hz. K0SI on ARDOP (22:27:17Z, dial 7100.3
+kHz) took ZCJ46C44BVNJ, 4,854 bytes, and K4MSU on PACTOR-3 (22:33:51Z, dial
+7101.0 kHz) took NEXETNHWDIIE, 4,853 bytes. The four ARDOP and PACTOR-3 closes
+are confirmed.
+
+December 24 01:22:43Z WS8EOC (PACTOR-4, dial 3595.0 kHz) took 8TTY0E8SN17A, 4,873
+message bytes in 20 blocks, FS Y at 01:24:15Z. It acknowledged the data packets
+and took the turn after the last one. No far-end FF was logged and the link was
+closed from this side without a receipt, so no close is claimed; the destination
+mailbox holds the message. 01:34:27Z WS8EOC (PACTOR-3, same dial) took
+S1HXCX6D9J8V, 4,873 message bytes in 20 blocks, FS Y at 01:35:49Z and FF after
+the body. The session ended at its time limit, so no close is claimed.
+
+Twenty contacts of December 24 follow, from 05:56Z to 21:00Z. In each the
+gateway answered FS Y and then FF after the body, or, where it had mail of its
+own, its next proposal once every byte was acknowledged. No destination receipt
+is counted. K4MSU on 80 m (dial 3593.5 kHz) took QWZG5CCERH9H on PACTOR-4
+(05:56:13Z) and 2FDLZ67LV2CV on PACTOR-3 (06:02:06Z), 4,821 bytes each on the
+air, and 9IQ92MFD1TV5, 1,653 bytes, on PACTOR-3 (06:49:47Z). Only the 06:02Z
+close has a final P3 terminal acknowledgment. N0LCR-1 on ARDOP at 500 Hz
+(17:57:48Z, dial 7112.0 kHz) took 30PHFPDGZFEI, 1,631 bytes. The other sixteen
+ran over ARDOP Burst at 2000 Hz with N5TW, W6IDS and NS0A, and each closed with
+every byte acknowledged. N5TW also sent PQEUAIESX1X9 at 14:13Z and D24E73M4OWON at 17:37Z.
+
+The transcript of a Burst contact gives the message's length on the link and the
+times of FS Y and of the gateway's answer to the whole body; the speeds on the
+pages are those bytes over that time. The first transcript, 06:57:51Z, has no
+such lines and its page gives no speed.
+
+Six of these contacts have listening audio; the others keep their spectrum,
+frames and session record, and their recordings are retained.
+
+Five contacts of December 25 follow, all over ARDOP Burst at 2000 Hz through RMS
+Trimode 1.4.4.15. No destination receipt is counted. N5TW on 20 m (dial 14108.5
+kHz) took ZF2VJSL2M0WG, 33,860 bytes on the link, and sent R422WQPS8GSN, 970
+compressed bytes (21:23:08Z); it took OE9LRTQ2O55A, 42,130 bytes, after FS Y at
+21:42:37Z and FF at 22:10:18Z (21:41:03Z). The 21:30:33Z contact, which offered
+the same message, carried part of it and is held; the message started again from
+its first byte at 21:41Z. N5TW sent WUCPJMBQQRQI, 42,099 message bytes and 41,945
+compressed, in full at 22:11:08Z and again at 22:36:10Z. The client logged the
+first copy not received. Its logged source bytes verify the B2F checksum and the
+full decompressed message, and are identical to the second copy's, so the entry
+counts it as received; that link has no confirmed close. NS0A on 40 m (dial 7100.5
+kHz, 22:59:58Z) took 00R2ZJPVDK16, 42,131 bytes on the link, with FF at 23:08:14Z.
+The speed of a received message is its bytes on the link over the time from our
+FS + to its last byte.
+
+Two of these contacts have listening audio, 22:11Z and 22:59Z; the others keep
+their spectrum, frames and session record, and their recordings are retained.
+
+`ARDOP Burst` is a mode of its own for a contact whose transcript records
+`BURST-STREAM CONNECTED`; an offer that went unanswered leaves the contact
+`ARDOP`. Its manifest protocol stays `ARDOP`. `tools/logbook_view/burst_view.py`
+adds the Burst frames that the receiver reads from the recording, in either
+role. Each has a `summary` of what it carried: the place of its bytes in the
+sender's stream, the share of the mail message, whether they are new, and which
+copies were read together. A copy that was never read is named by the bytes of
+another copy only when its own soft bits agree with them, and keeps its failed
+CRC. Data of an encrypted link keeps its bytes and is marked with the cipher.
+The page takes the link's state and progress from the `burst` fields.
+A receive recording made with the rig's monitor off is silent while this station
+keys; there the reader takes our frames from the capture's submitted transmit
+audio, and each such frame names that origin.
 
 The December 19 contacts each sent a message that the destination mailbox
 holds; through 15:42Z no CMS FF was logged for any of them. 02:05:21Z K4MSU (PACTOR-3, dial

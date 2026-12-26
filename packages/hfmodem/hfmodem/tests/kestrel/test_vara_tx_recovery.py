@@ -148,7 +148,7 @@ def test_unanswered_retries_are_bounded(nak, monkeypatch):
     now = [VA.time.monotonic()]
     if not nak:
         monkeypatch.setattr(VA.time, "monotonic", lambda: now[0])
-    for _ in range((VA._OVER_RETRY_MAX if nak else VA._FINAL_QUERY_MAX) + 1):
+    for _ in range((VA._OVER_RETRY_MAX if nak else VA._QUERY_MAX) + 1):
         if nak:
             hs.on_rx_audio(_nak())
         else:

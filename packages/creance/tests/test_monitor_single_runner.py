@@ -42,6 +42,13 @@ def test_each_bateleur_receiver_decodes_its_waveform(standard, mode):
     assert all(0 <= r['t'] <= len(audio) / 9600 for r in rows)
 
 
+def test_a_faded_serial_signal_is_shown_as_waited_for():
+    from hfmodem.bateleur import stream
+    args = R.parser().parse_args(['--protocol', 'mil110', '--standard', '110'])
+    rows = list(R.receiver(args).events([stream.Faded(), stream.Returned()]))
+    assert [r['kind'] for r in rows] == ['FADE', 'RETURN']
+
+
 def test_async_serial_deframer_preserves_characters_across_chunks():
     from hfmodem.bateleur import charframe, mil110
     sent = b'HELLO 73'
@@ -85,6 +92,20 @@ def test_dsc_receives_an_alert_at_the_chosen_centre_and_sends_nothing(centre):
     args = R.parser().parse_args(['--protocol', 'dsc', *chosen])
     row, = heard(R.receiver(args), x, 8000)
     assert (row['kind'], row['station'], row['grade']) == ('DISTRESS', '366999999', 'confirmed')
+
+
+def test_hfdl_shows_each_unit_of_a_burst():
+    from hfmodem.peregrine import code, pdu, phy
+    down = pdu.Down(4, 77, (pdu.Unit(pdu.LOGOFF, 0xABCDEF, reason=6), pdu.Unit(pdu.LOGON_DLS, 0x123456)))
+    rows = heard(R.Packet('hfdl'), phy.burst(down.encode(), code.mode(600)), 8000)
+    assert [r['kind'] for r in rows] == ['DOWN', 'DOWN']
+    assert 'ABCDEF' in rows[0]['detail'] and '123456' in rows[1]['detail']
+
+
+def test_aviation_selcal_gives_the_code_and_the_tuning():
+    from hfmodem.peregrine import selcal
+    rows = heard(R.Packet('air-selcal'), selcal.call_audio('AB-CD'), 8000)
+    assert [(r['kind'], r['detail'], r['grade']) for r in rows] == [('CALL', 'AB-CD', 'confirmed')]
 
 
 def test_sabir_receives_a_beacon():
@@ -235,3 +256,41 @@ def test_wwv_stops_ticking_when_the_signal_has_been_gone_too_long():
     rx.fix = SimpleNamespace(latest=(dt.datetime(2026, 12, 7, 20, 55), 0), period=48000, station='WWV')
     rx.heard = 48000 * 3600
     assert len(list(rx.tick())) == 600
+
+
+def test_ft8_and_wspr_slots_are_placed_by_a_recording_s_start():
+    from hfmodem.harrier.slot import FT8, WSPR, pack, render
+    rng = np.random.default_rng(12)
+    for mode, text, origin, before in ((FT8, 'CQ N1CAL FN42', 1509.0, 6), (WSPR, 'N1CAL FN42 37', 1200.0, 0)):
+        x = rng.normal(0, .05, round((before + mode.slot_s) * 12000))
+        sent = render(mode, pack(mode, text), 1500, 12000).audio
+        at = round((before + mode.start_s) * 12000)
+        x[at:at + len(sent)] += .05 * sent
+        args = R.parser().parse_args(['--protocol', mode.name, '--origin', str(origin)])
+        row, = heard(R.receiver(args), x, 12000)
+        assert (row['protocol'], row['station'], row['grade']) == (mode.name.upper(), 'N1CAL', 'confirmed')
+        assert row['t'] == pytest.approx(before) and row['centre_hz'] == pytest.approx(1500, abs=1)
+
+
+def test_live_slots_follow_the_earliest_arrivals(monkeypatch):
+    rx = R.Slots('ft8')
+    late = iter([.3, 1.9, .1, .7])
+    monkeypatch.setattr(R.time, 'time', lambda: 5000 + rx.samples / R.FS + next(late))
+    begun = []
+    for _ in range(4):
+        rx.samples += 4800
+        begun.append(rx.begun() - 5000)
+    assert begun == pytest.approx([.3, .3, .1, .1])
+
+
+def test_a_message_that_only_just_fits_and_a_wrong_clock_are_marked(monkeypatch):
+    from hfmodem.harrier.slot import Heard
+    rx = R.Slots('wspr', 1200.0)
+    told = [Heard('wspr', 1200, 'N1CAL FN42 37', 0, 'N1CAL', '', 'FN42', -20, 1500, .1, sure=s) for s in (True, False)]
+    monkeypatch.setattr(rx.listener, 'push', lambda x, now: told)
+    assert [r['grade'] for r in rx.push(np.zeros(4800))] == ['confirmed', 'tentative']
+    monkeypatch.setattr(rx.listener, 'push', lambda x, now: [])
+    rx.listener.clock_off_s = 7.0
+    row, = rx.push(np.zeros(4800))
+    assert row['kind'] == 'CLOCK' and '7.0 s late' in row['detail'] and 'recording' in row['detail']
+    assert rx.push(np.zeros(4800)) == []

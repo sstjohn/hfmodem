@@ -60,10 +60,7 @@ def test_recorded_ladder_keeps_key_positions_and_survives_every_answer(arm):
             assert m.state != State.DOWN, (arm, now, m.reason)
             assert p is not None
             assert (p.stream_sample, p.value) == (record['audio_start'], record['value'])
-            # Copies of a rung alternate A and B from its first (K4MSU-80
-            # 12-11 11.308, 12.558: v38/B twice running drew no greeting).
-            copies = sum(e.value == p.value for e in m._emissions.values())
-            assert p.header == 'AB'[copies % 2]
+            assert p.header == ('B' if m.last.value == record['value'] else 'A')
             assert p.stream_sample-keys[-1] == 60000
             keys.append(m.keyed().stream_sample)
     assert m.last.value == 38 and m.state == State.ISS_LADDER
@@ -134,11 +131,10 @@ def test_v38_x27_is_an_answer_but_does_not_release_data():
     assert m._opening and m._next is proposal
     assert m.repeats == 0
     m.keyed()
-    # Copies of a robust short alternate A and B (K4MSU-80 12-11 11.308, 12.558).
-    for header in 'AB':
+    for _ in range(2):
         due = m.last.stream_sample + round(1.25*FS)
         proposal = m.decide(due-m.lead)
-        assert (proposal.kind, proposal.value, proposal.header) == (Kind.SHORT, 38, header)
+        assert (proposal.kind, proposal.value, proposal.header) == (Kind.SHORT, 38, 'B')
         m.keyed()
     # The ten-slot opening wait is no stock link-loss limit (P1 facts
     # section 7, rows 46-51): past it the rung keeps going, and only the
@@ -239,7 +235,7 @@ def test_1158_driver_keys_on_the_recorded_1250ms_raster():
                                                   cs_n=12000,d_max_n=4800))
     shorts = [e for e in tx.p4_probe.emissions if e.get('value') in (7, 38)]
     ladder = seq['emissions']
-    expected = [dict(e, header='AB'[sum(p['value'] == e['value'] for p in ladder[:i]) % 2])
+    expected = [dict(e, header='B' if i and ladder[i-1]['value'] == e['value'] else 'A')
                 for i, e in enumerate(ladder)]
     assert [{k: e[k] for k in ('audio_start', 'value', 'header')} for e in shorts] == expected
     assert any(h['word'] == 'Y27' and not h['provisional'] for h in tx.p4_probe.heard)

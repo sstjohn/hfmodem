@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-from types import SimpleNamespace
-
 import pytest
 
 from hfmodem.shrike import arq, onair, spec
@@ -19,8 +17,6 @@ def configured_host(tmp_path, monkeypatch):
         raise Configured
 
     parser = onair.build_parser()
-    monkeypatch.setattr(onair, 'RadioTx', lambda *a, **kw: SimpleNamespace(
-        attach=lambda host: None, prepare_p1_setup=lambda: None))
     monkeypatch.setattr(onair, '_SessionRx', capture)
 
     def configure(*flags):

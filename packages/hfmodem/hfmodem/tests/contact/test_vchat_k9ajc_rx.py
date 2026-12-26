@@ -84,7 +84,7 @@ def test_k9ajc_reoffer_across_connections_acknowledges_existing_inbox_entry(tmp_
     assert len(desk.mailbox.entries()) == 1
     assert desk.mailbox.read(1) == first
     assert previous_acks + desk.texts.count('5 <SMR>') == 2
-    repeat = 'VMail 1 repeated by K9AJC; already saved, acknowledged; /vmail 1 reads it'
+    repeat = 'VMail 1 repeated by K9AJC; already saved; /vmail 1 reads it'
     assert repeat in desk.said
     assert not desk.kinds('error') and not desk.kinds('peer_protocol_error')
 

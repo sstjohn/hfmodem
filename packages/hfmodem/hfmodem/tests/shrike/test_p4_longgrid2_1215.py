@@ -20,7 +20,6 @@ from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as flights
 from hfmodem.tests.shrike.test_p4_late_answer_1215 import n, read_word
-from hfmodem.tests.shrike.test_p4_longgrid_1215 import COPIED
 from hfmodem.tests.shrike.test_p4turn import FS, machine
 
 RECORD = 'onair-20261217T053426461839Z-bfdd8f20-408b-455e-a804-31ab83c9503a'
@@ -29,8 +28,7 @@ CFO = -3.380420920886121
 
 
 def capture_dir():
-    path = OPERATOR_DATA / 'captures' / RECORD
-    return path if path.exists() else COPIED / RECORD
+    return OPERATOR_DATA / 'captures' / RECORD
 
 
 def lane(capture, metadata):

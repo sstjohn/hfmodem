@@ -90,7 +90,7 @@ def test_station_all_cf_writes_ax25_and_waits_for_modem_delivery(monkeypatch):
         assert sent and not native.kiss_tx_queue
         assert not desk.session.broadcast.active
         assert desk.session.broadcast.possibly_outstanding == 0
-        assert any('matching this frame followed; remote reception is unconfirmed' in line
+        assert any('matching this frame followed' in line
                    for line in desk.said)
         assert not desk.host.data.sent
     finally:

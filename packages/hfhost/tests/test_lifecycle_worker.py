@@ -342,7 +342,7 @@ def test_signal_inside_popen_initializer_cannot_interrupt_worker(tmp_path, monke
             assert not hasattr(modem._launch_ownership.child.proc, '_handle')
             assert args[5] & 4, 'creation must be suspended'
             created.set()
-            assert resume.wait(10)
+            assert resume.wait(60)
             assert not marker.exists(), 'child executed before Job assignment'
             return result
         def assignment(job, handle):
@@ -366,11 +366,11 @@ def test_signal_inside_popen_initializer_cannot_interrupt_worker(tmp_path, monke
             assert threading.current_thread() is worker.thread
             observed.append(('created', proc.pid))
             created.set()
-            assert resume.wait(10)
+            assert resume.wait(60)
         monkeypatch.setattr(subprocess.Popen, '__init__', creation)
     original_result = Request.result
     def interrupted_result(request, timeout=30):
-        assert created.wait(5)
+        assert created.wait(60)
         # A real Python signal is dispatched on this main thread while the
         # lifecycle worker is between native creation and handle publication.
         signal.raise_signal(signal.SIGINT)

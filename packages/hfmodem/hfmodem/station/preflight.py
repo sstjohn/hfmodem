@@ -43,11 +43,11 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from hfmodem.core import devices
+from hfmodem.core import devices, keying
 from hfmodem.core.audio import AudioError, StationAudio, StreamLane
 from hfmodem.core.cat import CatDesync, QueryRefused
 from hfmodem.core.config import StationConfig
-from hfmodem.core.ptt import PttError, RtsPtt
+from hfmodem.core.ptt import PttError
 from hfmodem.core.rates import CARD_RATE_HZ
 from hfmodem.core.rigs import RIGS, resolve_rig
 from hfmodem.core.rig import Rig, RigError, unkey_on_signal
@@ -190,6 +190,7 @@ class Preflight:
         self.cancelled = lambda: False
         self.cancel_event = threading.Event()
         self.lines: list[Line] = []
+        self.actuation_ms = float("nan")
         self.tap: StreamLane | None = None
         # Held on the instance, not in `run`'s frame: `_rig` keys inside the arm
         # gate's proof, and a signal arriving there must find the rig that is up.
@@ -292,6 +293,11 @@ class Preflight:
                 self.say(name, UNKNOWN, f"the card did not open: {exc}")
             return None
 
+        if any(p.enabled for name, p in self.cfg.protocols.items() if name in ('pactor', 'sitor')):
+            from hfmodem.shrike.timing import ptt_lead_warning
+            if warning := ptt_lead_warning(getattr(audio, 'blocksize', cfg.blocksize)):
+                print(warning, flush=True)
+
         # `open()` returns once the stream has delivered, so these are what the
         # stream raised as it started: a USB codec on Core Audio flags an
         # overflow on its first callback, which the flight's loss rule already
@@ -338,9 +344,8 @@ class Preflight:
                        "at stream start")
         if underruns or overflows:
             self.say("xruns", STOP, detail,
-                     "the stream is dropping audio at this blocksize. A dropped "
-                     "block moves every later sample index off the air by an "
-                     "unknown amount, and the grid is made of sample indices.")
+                     "the stream is dropping audio at this blocksize, which "
+                     "moves every later slot off its time.")
         else:
             self.say("xruns", OK, detail)
 
@@ -363,8 +368,8 @@ class Preflight:
                      "on this host.")
         elif lat is None:
             self.say("ADC->DAC", STOP, "None",
-                     "the offset never settled, so every transmit index is an "
-                     "estimate rather than arithmetic")
+                     "the offset never settled, so transmit timing is an "
+                     "estimate")
         elif lat <= 0:
             self.say("ADC->DAC", STOP, f"{lat} samples",
                      "the DAC is not ahead of the ADC, which no duplex device "
@@ -392,10 +397,8 @@ class Preflight:
                      f"{audio.lost} samples "
                      f"({audio.lost / CARD_RATE_HZ * 1e3:.0f} ms, {share:.1f}% of "
                      "what was captured) never reached this program",
-                     "the converter timestamped them and the interpreter was too "
-                     "busy to take them, which nothing else reports — the stream "
-                     "is spliced, and every index this station computes assumes "
-                     "it is not. Give the machine less to do and run this again.")
+                     "the computer was too busy to take them, so the stream is "
+                     "spliced. Give the machine less to do and run this again.")
         elif not np.isfinite(ppm):
             self.say("card clock", UNKNOWN,
                      "too little of the stream to fit a rate against the system clock")
@@ -417,10 +420,10 @@ class Preflight:
         and it is 200 ms of unmodulated key like everything else here.
         """
         cfg = self.cfg
-        cat_ptt = cfg.rig.ptt.backend == "cat"
+        cat_ptt, by_vox = cfg.rig.ptt.backend == "cat", cfg.rig.ptt.backend == "vox"
         wire = ((f"CAT PTT via rigctld at {cfg.rig.host}:{cfg.rig.port}" if cfg.selected_rig == "generic"
                  else f"CAT PTT helper owns {cfg.resolved_profile.get('cat_port')}")
-                if cat_ptt else f"{cfg.rig.ptt.backend.upper()} on {cfg.rig.ptt.port}, "
+                if cat_ptt else ("the radio's VOX, " if by_vox else f"{cfg.rig.ptt.backend.upper()} on {cfg.rig.ptt.port}, ")
                 + (f"CAT on {cfg.resolved_profile.get('cat_port')}"
                    if cat_backend(cfg.rig.cat) == "serial"
                    else f"CAT via rigctld at {cfg.rig.host}:{cfg.rig.port}"))
@@ -434,7 +437,7 @@ class Preflight:
                 driver = cat_driver(cfg)
                 if cat_ptt:
                     driver.claim_fd = self.claim_fd
-                line = driver.keying_line() if cat_ptt else RtsPtt(cfg.rig.ptt.port, line=cfg.rig.ptt.line)
+                line = driver.keying_line() if cat_ptt else keying.line(cfg)
                 rig = self.rig = Rig(
                     model=cfg.rig.model, cat=driver,
                     ptt=line, profile=cfg.profile,
@@ -443,10 +446,10 @@ class Preflight:
                     configured_dial_hz=cfg.rig.dial_hz,
                     voice_max_key_s=cfg.rig.voice_max_key_s, tune_max_key_s=cfg.rig.tune_max_key_s)
                 rig.ptt.open()
-                if not cat_ptt and cfg.station.transmit:
+                if not (cat_ptt or by_vox) and cfg.station.transmit:
                     notice("keying PTT once, unmodulated, for a fraction of a second, "
                            "to prove the keying line")
-                report = rig.arm(prove_ptt=not cat_ptt)
+                report = rig.arm(prove_ptt=not (cat_ptt or by_vox))
                 break
             except Exception as exc:      # noqa: BLE001
                 if rig is not None:
@@ -489,9 +492,9 @@ class Preflight:
 
     def _keying(self, audio: StationAudio | None, rig: Rig | None) -> None:
         """Key five times, unmodulated, and time the receiver either side of it."""
-        if self.cfg.rig.ptt.backend == "cat":
+        if self.cfg.rig.ptt.backend in ("cat", "vox"):
             for name in ("PTT actuation", "T/R recovery"):
-                self.say(name, UNKNOWN, "CAT PTT timing provisional; nothing was keyed",
+                self.say(name, UNKNOWN, f"{self.cfg.rig.ptt.backend.upper()} PTT timing provisional; nothing was keyed",
                          "active proof requires an explicit bench action; lease and RF state unverified")
             return
         if audio is None or rig is None:
@@ -618,7 +621,7 @@ class Preflight:
 
     def _actuation(self, values: list[float]) -> None:
         settle_ms = self.cfg.rig.ptt.settle_s * 1e3
-        median = _median_ms(values)
+        median = self.actuation_ms = _median_ms(values)
         if np.isnan(median):
             self.say("PTT actuation", UNKNOWN,
                      f"{len(values)} keyings, none of them measurable",
@@ -629,7 +632,7 @@ class Preflight:
                      f"{median:.0f} ms median of {len(values)} "
                      f"(settle_s is {settle_ms:.0f} ms)",
                      "the rig keys after the audio starts, so the head of every "
-                     "burst is being cut. Raise [rig.ptt] settle_s to at least "
+                     f"burst is being cut. Raise {self.cfg.settle_setting or 'the PTT lead'} to at least "
                      f"{np.ceil(median / 10) * 10 / 1e3:.2f}.")
         else:
             self.say("PTT actuation", OK,
@@ -662,6 +665,12 @@ class Preflight:
     # -- the answer --------------------------------------------------------
 
     def verdict(self) -> int:
+        pactor = self.cfg and self.cfg.protocols.get("pactor")
+        if pactor and pactor.enabled:
+            from hfmodem.shrike.timing import p1_settle_warning
+            if warning := p1_settle_warning(self.cfg.rig.ptt.settle_s, self.cfg.settle_setting,
+                                            measured_ms=self.actuation_ms):
+                print(warning, flush=True)
         stopped = [ln.name for ln in self.lines if ln.verdict == STOP]
         blind = [ln.name for ln in self.lines if ln.verdict == UNKNOWN]
         if stopped:
@@ -670,8 +679,7 @@ class Preflight:
             return 1
         if blind:
             print("== preflight INCOMPLETE ==", flush=True)
-            print(f"   not measured: {', '.join(blind)}. A line nothing could "
-                  "measure is not a line that passed.", flush=True)
+            print(f"   not measured: {', '.join(blind)}.", flush=True)
             return 1
         print("== preflight OK ==", flush=True)
         return 0

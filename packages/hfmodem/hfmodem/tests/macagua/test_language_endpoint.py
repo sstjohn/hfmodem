@@ -5,6 +5,10 @@
 from dataclasses import asdict, replace
 import io
 import json
+import os
+import signal
+import sys
+import time
 from types import SimpleNamespace
 from urllib.error import HTTPError, URLError
 
@@ -213,6 +217,89 @@ def test_local_default_still_requires_gguf(tmp_path):
     assert Voice().language_backend == 'local'
     with pytest.raises(ValueError, match='local GGUF'):
         language.Language.from_settings(Voice(language_model=str(tmp_path / 'absent.gguf')), tmp_path)
+
+
+_LLAMA = """
+import http.server, sys
+held = bytearray(200_000_000)
+held[::4096] = bytes([1]) * len(held[::4096])
+class Health(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{}')
+http.server.HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), Health).serve_forever()
+"""
+
+
+def _answers(host):
+    try:
+        return host.request('/health', timeout=1) == {}
+    except (URLError, ConnectionError):
+        return False
+
+
+@pytest.fixture
+def local(tmp_path, monkeypatch):
+    server, model = tmp_path / 'llama-server', tmp_path / 'model.gguf'
+    server.write_text(_LLAMA)
+    server.chmod(0o755)
+    model.write_bytes(b'local model')
+    start = language.start_program_with_owner
+    monkeypatch.setattr(language, 'start_program_with_owner',
+                        lambda argv, **streams: start([sys.executable, *argv], **streams))
+    return Voice(language_model=str(model), llama_server=str(server))
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='memory is read with ps')
+def test_local_host_is_measured_and_ends_with_the_session(local, tmp_path, monkeypatch):
+    settings = cfg()
+    settings.voice = local
+    session = Session(settings, tmp_path)
+    monkeypatch.setattr(session.waveform, 'open_modem', lambda *a: SimpleNamespace(
+        ready={'rss_gb': 0}, close=lambda: None))
+    try:
+        session.start_models()
+        events = [json.loads(line) for line in (tmp_path / 'events.jsonl').read_text().splitlines()]
+        assert .2 < events[-1]['measured_rss_gb'] < .5
+        assert session.language.request('/health') == {}
+    finally:
+        session.close()
+    with pytest.raises(URLError):
+        session.language.request('/health', timeout=1)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX signals')
+@pytest.mark.parametrize('sent', ['SIGKILL', 'SIGSTOP'])
+def test_closing_ends_the_local_host_whose_keeper_was_killed_or_hangs(local, tmp_path, sent):
+    (tmp_path / 'other').mkdir()
+    host = language.Language.from_settings(local, tmp_path)
+    try:
+        other = language.Language.from_settings(local, tmp_path / 'other')
+        try:
+            host.process.send_signal(getattr(signal, sent))
+            assert host.request('/health') == {}
+            host.close()
+            assert host.log.closed
+            end = time.monotonic() + 5
+            while _answers(host):
+                assert time.monotonic() < end, 'the host outlived its session'
+                time.sleep(.05)
+            assert other.request('/health') == {}
+        finally:
+            other.close()
+    finally:
+        host.close()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX signals')
+def test_a_failed_load_gives_its_cause_when_the_keeper_hangs(local, tmp_path, monkeypatch):
+    def fail(host, *args, **kwargs):
+        host.process.send_signal(signal.SIGSTOP)
+        raise RuntimeError('the cause')
+    monkeypatch.setattr(language.Language, 'request', fail)
+    with pytest.raises(RuntimeError, match='the cause'):
+        language.Language.from_settings(local, tmp_path)
 
 
 def test_channel_rejects_remote_before_creating_a_session(tmp_path, monkeypatch):

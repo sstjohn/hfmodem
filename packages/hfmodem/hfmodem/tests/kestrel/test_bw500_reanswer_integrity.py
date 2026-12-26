@@ -14,7 +14,7 @@ from hfmodem.kestrel.vara import vara_arq as A, vara_frames as F, vara_mfsk as M
 from .test_idle_poll import clock, _Clock, _feed  # noqa: F401
 from .receive_window_helpers import (station, feed, assert_missing_nak, burst, slot,
                                      top_window, top_station, query500, query500 as query, full_body, answered_metadata,
-                                     commit_bodies, arm_replay, rx_evidence)  # noqa: F401
+                                     commit_bodies, refused_continue, rx_evidence)  # noqa: F401
 
 
 @pytest.mark.parametrize('role', ['initiator', 'responder'])
@@ -38,11 +38,11 @@ def test_unpredicted_erased_partner_query_cannot_retire_the_pair(role, level, ro
     assert not h._pair_loss_500 and not h._owed_block
     assert not h._pair_pending_500() and not h._unread_over_500()
     before = len(io.sent)
-    query(h, delay=slot(level) / M.FS + 1.5)
+    query(h, delay=slot(level) / M.FS + 1.5, phase=0)
     assert_missing_nak(h, io, before)
     assert io.host == [a] and h._owed_block
     before = len(io.sent)
-    query(h, delay=.1)
+    query(h, delay=.1, phase=0)
     assert_missing_nak(h, io, before)
     retry = h._expect_level if h._rx_resend else level
     size = rx._PAYLOAD[retry]
@@ -54,7 +54,6 @@ def test_unpredicted_erased_partner_query_cannot_retire_the_pair(role, level, ro
         chunks = chunks[count:]
     assert b''.join(io.host) == payload, io.msgs
     assert not h._owed_block
-
 
 
 @pytest.mark.parametrize('role', ['initiator', 'responder'])
@@ -93,7 +92,7 @@ def test_unlocated_next_over_then_poll_requests_data(role, level, high_speed):
     feed(h, burst(level, bytes([31]) * rx._PAYLOAD[level]))
     h._link_high_speed = high_speed
     before = len(io.sent)
-    query(h, delay=len(burst(h._next_500, b'B')) / M.FS + .3)
+    query(h, delay=len(burst(h._next_500, b'B')) / M.FS + .3, phase=1)
     assert_missing_nak(h, io, before)
     assert len(io.host) == 1
 
@@ -204,15 +203,13 @@ def test_bw500_equal_payload_advanced_field_recovery_reaches_host(role, level):
     payload = b'A' * rx._PAYLOAD[level]
     feed(h, burst(level, payload))
     before = len(io.sent)
-    query500(h, delay=10)
+    query500(h, delay=10, phase=1)
     assert_missing_nak(h, io, before)
     frame = (tx.build_frame(payload, 0x91) if level == 4 else
              tx.build_l3_frame(payload, 0x91, level))
     feed(h, tx.synth_burst([frame], level=level, onset=24000))
-    # LEDGER #row-101: fields cannot distinguish equal new bytes after a NAK.
-    assert b''.join(io.host) == payload, io.msgs
+    assert b''.join(io.host) == payload * 2 and len(io.sent) == before + 2
     assert h._rx_window.T is None and not h._owed_block
-
 
 
 @pytest.mark.parametrize('role', ['initiator', 'responder'])
@@ -222,9 +219,12 @@ def test_bw500_nested_speculative_replay_keeps_advanced_field(role):
     payload = b'A' * rx._PAYLOAD[4]
     old, new = full_body(payload, h.caller, 44, 0x95), full_body(payload, h.caller, 44, 0x91)
     commit_bodies(h, [old])
-    arm_replay(h, io, query=query500)
+    assert h._rx_query(phase=0, query_start=h._unkeyed_at + 12)
+    assert h._rx_window.T is not None
+    before = len(io.sent)
     commit_bodies(h, [new])
-    assert b''.join(io.host) == payload
+    assert b''.join(io.host) == payload and len(io.sent) == before + 1
+    assert h._rx_window.A.kind == 'continue' and h._rx_window.A.sent
     assert h._rx_window.T is None
 
 
@@ -235,10 +235,12 @@ def test_bw500_automatic_nested_replay_keeps_consecutive_equal_chunks(role):
     p, r, s = b'P' * 22, b'R' * 22, b'S' * 20
     original = p + p + r + s
     h._rx_read = 4, None
-    commit_bodies(h, [full_body(original[:43], h.caller, 44, 0x95),
-                      full_body(original[43:], h.caller, 44, 0x95)])
+    with refused_continue(h):
+        commit_bodies(h, [full_body(original[:43], h.caller, 44, 0x95),
+                          full_body(original[43:], h.caller, 44, 0x95)])
     assert b''.join(io.host) == original
-    arm_replay(h, io, query=query500)
+    assert h._rx_query(query_start=h._unkeyed_at + 12)
+    assert h._rx_window.T is not None
     h._rx_read = 2, None
     for payload, field in ((p, 0x95), (p, 0x91), (r, 0x95), (s, 0x82)):
         commit_bodies(h, [full_body(payload, h.caller, 23, field)])
@@ -310,12 +312,12 @@ def test_bw500_late_idle_pair_cannot_release_a_positive_hold(role):
     assert b''.join(io.host) == payload and h._rx_window.A.sent
     assert h._unkeyed_at <= _Clock.t
     before = len(io.sent)
-    query500(h, delay=6.)
+    query500(h, delay=6., phase=1)
     assert_missing_nak(h, io, before)
     assert h._rx_window.W is None and h._rx_window.A.kind == 'nak'
     assert b''.join(io.host) == payload
     before = len(io.sent)
-    query500(h, delay=.2)
+    query500(h, delay=.2, phase=1)
     assert_missing_nak(h, io, before)
     assert h._rx_window.A.kind == 'nak'
     assert b''.join(io.host) == payload

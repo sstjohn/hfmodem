@@ -15,6 +15,32 @@ import re
 import sys
 
 from .launcher_args import mail_words
+from .vara_callsign import valid_callsign
+
+
+IDENT_WAIT_S = 8.
+# Longer than a word space at 20 WPM and the gap between unproto copies.
+ID_QUIET_S = .5
+
+
+_UNPROTO_ID = " P1 unproto 100Bd x"
+
+
+def id_label(call: str, *, unproto_copies: int | None = None) -> str:
+    """The station ID as recorded in a transmit event."""
+    return f"ID {call}" + ("" if unproto_copies is None else f"{_UNPROTO_ID}{unproto_copies}")
+
+
+def parse_id_label(label: str) -> tuple[str, bool] | None:
+    """Return the call and whether it went by P1 unproto instead of Morse."""
+    if match := re.fullmatch(rf"ID (\S+)({_UNPROTO_ID}[1-5])?", label):
+        return match[1], match[2] is not None
+    return None
+
+
+def identifies(mode: str) -> bool:
+    """Both station ID policies allow Morse when the modem needs it."""
+    return mode in ("mode", "cw")
 
 
 def validate_call(value: str, source: str) -> str:
@@ -26,6 +52,13 @@ def validate_call(value: str, source: str) -> str:
         raise ValueError(f"{source}: CW callsign must be nonempty A-Z, 0-9 and '/' "
                          "without spaces or an SSID; set --idcall for a digital tactical call")
     return call
+
+
+def check_vara_call(value: str, source: str) -> None:
+    """Refuse a callsign the VARA connect frame has no way to carry."""
+    if not valid_callsign(value):
+        raise ValueError(f"{source}: VARA carries up to eight letters and digits, a prefix written into "
+                         f"the call as in XW1AW, and an SSID of 1 to 19, T, R, X or L; not {value!r}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,7 +75,7 @@ class CallIdentity:
 
     def closing_required(self, mode: str, *, optional: bool, linked: bool = False) -> bool:
         """Keep each mode's legacy suppression only for the same identity."""
-        if mode not in ("pactor", "vara", "ardop", "rpr"):
+        if mode not in ("pactor", "vara", "ardop", "mercury", "data2g", "aether", "rpr"):
             raise ValueError(f"unknown closing identification mode {mode!r}")
         return self.separate or not optional or (mode == "pactor" and not linked)
 

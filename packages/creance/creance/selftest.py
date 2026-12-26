@@ -203,7 +203,7 @@ class Selftest:
         def write(path: Path, site: str, mycall: str, modems: list[str]) -> Path:
             path.write_text("\n".join(
                 ["[site]", f'name = "{site}"', f'mycall = "{mycall}"',
-                 f'results_dir = "{self.results}"', "",
+                 f"results_dir = '{self.results}'", "",
                  "[responder]", "hello_timeout_s = 30", "max_session_s = 300", "",
                  "[initiator]", "connect_timeout_s = 120", ""] + modems),
                 encoding="utf-8")

@@ -122,7 +122,9 @@ def test_ws8eoc_1205_trial_unread_twice_returns_and_is_read_below():
     assert flown == [(2, 1, 116), (3, 2, 116), (3, 2, 116), (2, 2, 116)]
     for cs in words[:3]:
         cycle(host, cs)
-    assert keyed(seam) == flown and seam.frames[-1][2] == seam.frames[-2][2]
+    # The trial fills SL3; its return holds what SL2 carries of it.
+    assert keyed(seam) == [(2, 1, 116), (3, 2, 141), (3, 2, 141), (2, 2, 116)]
+    assert seam.frames[-1][2] == seam.frames[-2][2][:116]
     assert a.tx_acked_bytes == 116
     cycle(host, 1)
     assert a.tx_acked_bytes == 232 and keyed(seam)[-1] == (2, 3, 25)
@@ -139,10 +141,12 @@ def test_k4msu_1205_cs4_after_the_return_acknowledges_and_asks_again():
     assert flown == [(1, 3, 36), (2, 0, 36), (2, 0, 36), (1, 0, 36)]
     for cs in words[:3]:
         cycle(host, cs)
-    assert keyed(seam) == flown and a.tx_acked_bytes == 36
+    # The trial fills SL2; its return holds what SL1 carries of it.
+    assert keyed(seam) == [(1, 3, 36), (2, 0, 108), (2, 0, 108), (1, 0, 36)]
+    assert seam.frames[-1][2] == seam.frames[-2][2][:36] and a.tx_acked_bytes == 36
     cycle(host, 4)
     assert a.tx_acked_bytes == 72 and a.tx_seq == 1
-    assert keyed(seam)[-1][:2] == (2, 1) and a._inflight.trial_from == 1
+    assert keyed(seam)[-1] == (2, 1, 72) and a._inflight.trial_from == 1
 
 
 def test_ws8eoc_1205_second_cs4_keeps_the_odd_trial_and_the_level():

@@ -18,6 +18,8 @@
 #   ./tools/onair.sh ardop  NS0A   [7103500] [BW]  # ARDOP connect  (rigctld tunes only)
 #   ./tools/onair.sh ardop-mail GW CENTRE BW --mail-…   # Winlink exchange, ARDOP
 #   ./tools/onair.sh rpr-mail GW CENTRE --mail-timeout S  # Winlink exchange, RPR
+#   ./tools/onair.sh mercury-mail GW CENTRE BW --mail-…   # Winlink exchange, Mercury
+#   ./tools/onair.sh data2g-mail GW CENTRE BW --mail-…    # Winlink exchange, Data2G
 #   ./tools/onair.sh vara-mail GW CENTRE [BW] --mail-…  # Winlink exchange, VARA
 #            # BW is 2300 (the default), 500, or 2750 — 2750 is bench-proven only
 #   ./tools/onair.sh vara-chat | pactor-chat | chat     # chat sessions
@@ -133,6 +135,14 @@ if [ "${RIG_CAT_PTT:-0}" = 1 ]; then
       ;;
   esac
 fi
+case "${RIG_GENERIC_KEY:-}:$launcher_verb:$launcher_flight" in
+  cat:pactor:*|cat:pactor-answer:*|cat:preflight:*|cat:pounce:pactor) ;;
+  cat:*|vox:*)
+    case "$launcher_verb" in
+      pactor|pactor-answer|preflight|vara|vara-mail|ardop|ardop-mail|rpr-mail|mercury-mail|data2g-mail|sabir|vara-chat|pactor-chat|chat|vara-txcal|rtty|pounce)
+        exec "${HFMODEM_PYTHON:-$VENV/python}" "$(dirname "${BASH_SOURCE[0]}")/onair.py" "$@" ;;
+    esac ;;
+esac
 unset launcher_verb launcher_flight launcher_skip launcher_arg
 : "${RIGCTLD_PORT:?RIGCTLD_PORT unresolved: ports.sh did not provide it}"
 # The rig and the codec this station drives, `tune`, and the channel sense --
@@ -182,7 +192,7 @@ relaunch=0
 recording_verb="${1:-}"
 [ "$relaunch" = 0 ] || recording_verb="${2:-}"
 case "$recording_verb" in
-  pactor*|vara*|ardop*|rpr-mail|sabir|rtty|pounce)
+  pactor*|vara*|ardop*|rpr-mail|mercury-mail|data2g-mail|sabir|rtty|pounce)
     # The prepared pass is the first pass's re-exec: its flags were consumed
     # there and the policy it exported is the one this attempt runs under.
     if [ "$relaunch" = 1 ]; then
@@ -222,14 +232,14 @@ if [ -n "$RECORDING_DESTINATION" ]; then
 fi
 if [ "$relaunch" = 0 ]; then
 case "$identity_verb" in
-  pactor*|vara*|ardop*|rpr-mail|sabir|chat)
+  pactor*|vara*|ardop*|rpr-mail|mercury-mail|data2g-mail|sabir|chat)
     MYCALL="$(station_mycall)"
     [ -n "$MYCALL" ] || die "set MYCALL or [station] mycall before calling"
     ;;
   rtty) MYCALL="$(station_mycall)" ;;
 esac
 case "$identity_verb" in
-  pactor|pactor-answer|pactor-chat|vara|vara-mail|vara-chat|ardop|ardop-mail|rpr-mail|chat)
+  pactor|pactor-answer|pactor-chat|vara|vara-mail|vara-chat|ardop|ardop-mail|rpr-mail|mercury-mail|data2g-mail|chat)
     # Resolve final identity flags before CAT/audio setup. Freeze the fallback
     # so edits to the station file during a pounce cannot change this attempt.
     # Module launchers must validate in their actual snapshot environment.
@@ -466,7 +476,7 @@ export WINLINK_PASSWORD="${WINLINK_PASSWORD:-}"
 # avoiding, so a verb with nothing to witness says so rather than ignoring it.
 if [ -n "$WITNESS" ]; then
   case "${1:-}" in
-    pactor|vara|ardop|ardop-mail|rpr-mail|vara-mail|sabir|pounce) ;;
+    pactor|vara|ardop|ardop-mail|rpr-mail|mercury-mail|data2g-mail|vara-mail|sabir|pounce) ;;
     *) die "--witness records a third-party receiver alongside a transmission, \
 and '${1:-}' does not key" ;;
   esac
@@ -589,7 +599,7 @@ PY
 refuse_usage_error() {
   if [ "${1:-0}" -eq 2 ]; then
     die "$2 refused its arguments (exit 2) -- NOTHING WAS TRANSMITTED. That is a
-   launcher bug, not a band result; do not record it as an attempt."
+   launcher bug; do not record it as an attempt."
   fi
 }
 
@@ -643,8 +653,9 @@ WITNESS_WAV=
 # stopping early loses the tail, which is where the changeover and the
 # acknowledgement live. What actually ends the recording is the arm ending. The
 # ceiling is what bounds it when the launcher is killed outright and the
-# recorder never hears the ask.
-WITNESS_MAX_S="${WITNESS_MAX_S:-3600}"
+# recorder never hears the ask, and it allows the longest mail call
+# (MAIL_CAP_S, winlink/limit.py) with a pounce, the connect and the close.
+WITNESS_MAX_S="${WITNESS_MAX_S:-4800}"
 witness_start() {       # <dial Hz> [gateway callsign] [walk seconds]
   claim_pending witness
   [ -n "$WITNESS" ] || return 0
@@ -727,7 +738,7 @@ recording_available() {
 # index stays beside the witness in the session.
 selected_witness() {
   PYTHONPATH="$REPO:$REPO/tools:$REPO/packages/hfmodem:$REPO/packages/hfhost${PYTHONPATH:+:$PYTHONPATH}" \
-    "${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/witness_select.py" "${RECORDING_DESTINATION:-$SESSION}" "$WITNESS_WAV"
+    "${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/witness_select.py" "${WITNESS_ROOT:-${RECORDING_DESTINATION:-$SESSION}}" "$WITNESS_WAV"
 }
 
 # Every way out of an arm reaches this -- unkey_and_exit, then the claim's and
@@ -765,7 +776,7 @@ witness_stop() {
   sed -n '/^WITNESS/s/^/  /p' "$log" 2>/dev/null || true
   if [ "$stop_status" -ne 0 ] || [ "$child_status" -ne 0 ] || grep -qE '^WITNESS (SHORT|NONE)' "$log" 2>/dev/null; then
     # "!! NO WITNESS" is what the console's arm summary looks for.
-    printf '  !! NO WITNESS for this arm -- witness unavailable: capture failed; %s. The arm\n   above stands on its own, and nothing in it was delayed or refused by this.\n' "$log says why"
+    printf '  !! NO WITNESS for this arm -- witness unavailable: capture failed; %s.\n' "$log says why"
     return 0
   fi
   if [ "${HFMODEM_RECORDING:-everything}" = contacts ]; then
@@ -796,7 +807,7 @@ witness_stop() {
     elif grep -qE '^WITNESS COVERAGE: contact-only; retained 0 ' "$log" 2>/dev/null; then
       printf '  witness: contact-only; no retained contact (%s)\n' "$log"
     elif [ "${HFMODEM_RECORDING:-everything}" = contacts ]; then
-      printf '  !! NO WITNESS for this arm -- witness unavailable: capture failed; %s. The arm\n   above stands on its own, and nothing in it was delayed or refused by this.\n' "missing completion in $log"
+      printf '  !! NO WITNESS for this arm -- witness unavailable: capture failed; %s.\n' "missing completion in $log"
     else
       printf '  witness unavailable here (possibly moved); %s says why\n' "$log"
     fi
@@ -883,7 +894,7 @@ gate_channel() {
       force)   die "say --force -- a bare 'force' is not a flag" ;;
       -*)      KEY_ARGS+=("$a"); flagged=1 ;;
       *)       [ -n "$flagged" ] || die "'$a' is one positional more than this verb \
-takes, and nothing here knows what to do with it -- the usage at the top of \
+takes -- the usage at the top of \
 ${BASH_SOURCE[0]##*/} says what each verb reads, and its flags come after"
                KEY_ARGS+=("$a") ;;
     esac
@@ -898,6 +909,7 @@ ${BASH_SOURCE[0]##*/} says what each verb reads, and its flags come after"
     # shell clear decision followed by startup and another eight-second sense
     # cost the September 10 pounces their gap. Keep receiver readiness here,
     # and put the one occupancy decision next to the ready caller instead.
+    claim_pending tune
     tune "$dial"
     gate_rx_level
     # Append these after user flags: --listen-first 0 must not bypass the
@@ -906,6 +918,12 @@ ${BASH_SOURCE[0]##*/} says what each verb reads, and its flags come after"
     printf '  occupancy check delegated to ready VARA caller (wait budget %ss)\n' "$wait_s"
     return 0
   fi
+  case "$KEY_FORCE:$modem" in
+    --force:mercury|--force:data2g)
+      tune "$dial"
+      echo "  --force: calling now, without listening first"
+      return 0 ;;
+  esac
   sense_channel "$dial" "$modem" "$bw" "$wait_s" || rc=$?
   # Deaf is answered ahead of --force and is fatal: the flag is the operator's
   # ears overruling the detector, and a station with no receiver gives them
@@ -985,21 +1003,21 @@ rig_power() {
   local dial="$1" level watts
   level="$(printf '\\get_level RFPOWER\nq\n' | nc -w 3 127.0.0.1 "$RIGCTLD_PORT" 2>/dev/null | sed -n 1p || true)"
   case "$level" in ''|*[!0-9.]*)
-    level="$(claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" l RFPOWER 2>/dev/null | sed -n 1p || true)" ;;
+    level="$(claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" ${CAT_LINES:+"$CAT_LINES"} l RFPOWER 2>/dev/null | sed -n 1p || true)" ;;
   esac
   case "$level" in ''|*[!0-9.]*)
     echo "  TX power: CAT did not answer; power setting unavailable"
     return 0 ;;
   esac
-  watts="$(printf '\\power2mW %s %s PKTUSB\nq\n' "$level" "$dial" \
+  watts="$(printf '\\power2mW %s %s %s\nq\n' "$level" "$dial" "$RIG_MODE" \
              | nc -w 3 127.0.0.1 "$RIGCTLD_PORT" 2>/dev/null | sed -n 1p || true)"
   case "$watts" in ''|*[!0-9]*)
-    watts="$(claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" 2 "$level" "$dial" PKTUSB \
+    watts="$(claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" ${CAT_LINES:+"$CAT_LINES"} 2 "$level" "$dial" "$RIG_MODE" \
                2>/dev/null | sed -n 1p || true)" ;;
   esac
   case "$watts" in
-    ''|*[!0-9]*) printf '  TX power: RFPOWER %s (setting; RF output unmeasured)\n' "$level" ;;
-    *)           printf '  TX power: RFPOWER %s -> %d.%01d W setting (not measured RF output)\n' "$level" \
+    ''|*[!0-9]*) printf '  TX power: RFPOWER %s (setting)\n' "$level" ;;
+    *)           printf '  TX power: RFPOWER %s -> %d.%01d W setting\n' "$level" \
                         "$((watts / 1000))" "$((watts % 1000 / 100))" ;;
   esac
 }
@@ -1078,8 +1096,7 @@ if r > 0.01:
 elif not is_digital_silence(a):
     print(f"  receiver rms {r:.5f} ({20 * math.log10(r):.1f} dBFS) -> QUIET: the codec is delivering audio and "
           "the band is not. Check the radio's AF gain, its VFO and its mode "
-          "before suspecting the keying line. This reading is of the room; the "
-          "one that measures the line itself is the PTT verdict 'down' prints.")
+          "before suspecting the keying line.")
 else:
     print(f"  receiver rms {r:.5f} -> NO AUDIO: {NO_AUDIO_CAUSE}")
 raise SystemExit(0 if r > 0.01 else 1)
@@ -1087,6 +1104,9 @@ PY
 }
 
 pactor_qrt_request() {
+  if [ -n "${qrt_grace:-}" ] && [ -z "$qrt_end" ]; then
+    qrt_end=$((SECONDS + QRT_LIMIT_S + qrt_grace))
+  fi
   if [ "$pactor_qrt_sent" = 0 ]; then
     pactor_qrt_pending=1
     if [ "$pactor_qrt_ready" = 1 ]; then
@@ -1102,15 +1122,62 @@ pactor_run() {
   if claim_start "$@"; then
     pactor_qrt_ready=1
     [ "$pactor_qrt_pending" = 0 ] || pactor_qrt_request
-    # USR2 interrupts bash's wait (status above 128) without ending the driver.
-    # Any other status, 127 for a pid that is no child, means it has ended;
-    # claim_wait then collects its status and its relay.
-    while wait "$CLAIM_PID"; [ $? -gt 128 ] && kill -0 "$CLAIM_PID" 2>/dev/null; do :; done
+    qrt_wait "$CLAIM_PID"
     claim_wait || rc=$?
   else
     rc=$?
   fi
-  trap - USR2
+  # Ignored from here: a request that comes late would end this shell ahead of its cleanup.
+  trap '' USR2
+  return "$rc"
+}
+
+# USR2 interrupts bash's wait (status above 128) without ending the driver. Any other
+# status, 127 for a pid that is no child, means it has ended; claim_wait then collects
+# its status and its relay. A close is watched instead, to end a modem that never answers.
+qrt_wait() {
+  local status
+  while [ -z "${qrt_end:-}" ]; do
+    status=0
+    wait "$1" || status=$?
+    [ "$status" -gt 128 ] && kill -0 "$1" 2>/dev/null || return 0
+  done
+  while kill -0 "$1" 2>/dev/null; do
+    if [ "$SECONDS" -ge "$qrt_end" ]; then
+      echo '  the modem does not answer; ending it'
+      # A modem's keying line falls with it. A launcher below this one ends its own.
+      [ "$qrt_grace" -gt 0 ] || kill -KILL "$1" 2>/dev/null || true
+      [ -z "$qrt_modes" ] || stty "$qrt_modes" 2>/dev/null || true
+      exit 130
+    fi
+    sleep 0.1 || true  # a terminal's Ctrl-C ends the sleep too
+  done
+}
+
+qrt_again() {
+  local near=$((SECONDS + QRT_ANSWER_S + qrt_grace))
+  [ "$qrt_end" -le "$near" ] || qrt_end=$near
+  # Bash leaves Ctrl-C ignored in a launcher it starts in the background.
+  [ "$qrt_grace" = 0 ] || kill -USR1 "$CLAIM_PID" 2>/dev/null || true
+}
+
+qrt_interrupt() {
+  if [ "${pactor_qrt_ready:-0}" = 0 ]; then exit 130; fi
+  if [ -z "$qrt_end" ]; then pactor_qrt_request; else qrt_again; fi
+}
+
+# A modem that closes its link on the first Ctrl-C. A terminal gives it that Ctrl-C
+# as well, and its second one stops it, so this shell only passes the request on and
+# waits. A modem that does not answer is ended from here. Before the modem is admitted
+# nothing is keyed, and Ctrl-C ends the launch.
+goodbye_run() {
+  local rc=0 qrt_end='' qrt_grace=0 qrt_modes
+  [ "$1" != "$0" ] || qrt_grace=$QRT_NESTED_S
+  qrt_modes=$(stty -g 2>/dev/null) || qrt_modes=
+  trap 'qrt_interrupt' INT USR1
+  pactor_run "$@" || rc=$?
+  trap 'exit 130' INT
+  trap '' USR1
   return "$rc"
 }
 
@@ -1252,7 +1319,7 @@ vara)    # kestrel drives the keying line itself, the shape vara-mail proved.
   # operator unkeyed it by hand. kestrel refuses --arm without it.
   rc=0
   claim_pending modem
-  claim_run "${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/kestrel_connect.py" \
+  goodbye_run "${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/kestrel_connect.py" \
       --gateway "$gw" --mycall "$MYCALL" --bw "$bw" \
       --tx-device "$AUDIO_OUT" --rx-device "$AUDIO_IN" \
       --rigctld "127.0.0.1:$RIGCTLD_PORT" --freq "$(printf '%d.%03d' "$(((centre - 1500) / 1000))" "$(((centre - 1500) % 1000))")" \
@@ -1280,6 +1347,9 @@ ardop)   # besra keys the line itself (see vara-mail), and records by default no
 nothing after -- '${KEY_ARGS[0]}' would go nowhere"
   witness_start "$((centre - 1500))" "$gw"
   claim_pending modem
+  # A pounce passes Ctrl-C on as USR2, being the shell that can trap it. Until the
+  # client calls there is no link to close.
+  trap 'exit 130' USR2
   claim_start "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.besra.host.run_server \
       --radio "$RIG_NAME" --rigctld "127.0.0.1:$RIGCTLD_PORT" \
       --audio-in "$AUDIO_IN" --audio-out "$AUDIO_OUT" \
@@ -1301,7 +1371,21 @@ nothing after -- '${KEY_ARGS[0]}' would go nowhere"
   # ConReq, so besra started at 200 and called through a client holding its own
   # default went out at 2000: the line above announced BW200 and the session came
   # up `ARQBW now 2000MAX`, four times the occupancy nobody asked for.
-  rc=0; "${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/ardop_call.py" "$gw" 90 --bandwidth "$bw" || rc=$?
+  goodbye_client() {
+    local CLAIM_PID pactor_qrt_sent=0 pactor_qrt_pending=0 pactor_qrt_ready=1 \
+        qrt_end='' qrt_grace=0 qrt_modes
+    qrt_modes=$(stty -g 2>/dev/null) || qrt_modes=
+    "$@" <&0 &
+    CLAIM_PID=$!
+    trap 'pactor_qrt_request' USR2
+    trap 'qrt_interrupt' INT USR1
+    claim_record "$CLAIM_PID" || true
+    qrt_wait "$CLAIM_PID"
+    trap 'exit 130' INT
+    trap '' USR1 USR2
+    wait "$CLAIM_PID"
+  }
+  rc=0; goodbye_client "${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/ardop_call.py" "$gw" 90 --bandwidth "$bw" || rc=$?
   claim_processes end "$modem" || exit 1
   claim_wait || true
   trap 'claim_exit $?' EXIT
@@ -1327,7 +1411,7 @@ ardop-mail)  # A whole Winlink exchange over one held ARDOP link: run_server own
   witness_start "$((centre - 1500))" "$gw"
   rc=0
   claim_pending modem
-  claim_run "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.besra.host.run_server \
+  goodbye_run "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.besra.host.run_server \
       --radio "$RIG_NAME" --rigctld "127.0.0.1:$RIGCTLD_PORT" \
       --audio-in "$AUDIO_IN" --audio-out "$AUDIO_OUT" \
       --channel "$centre" --bandwidth "$bw" \
@@ -1336,16 +1420,23 @@ ardop-mail)  # A whole Winlink exchange over one held ARDOP link: run_server own
   unkey_and_exit "$rc" "$((centre - 1500))" "besra run_server"
   ;;
 
-rpr-mail)
+rpr-mail|mercury-mail|data2g-mail)
   gw="${2:?gateway callsign}"; centre="${3:?channel centre Hz}"
   positional centre "$centre"
+  station_mode="${1%-mail}"; bw=500; rest=4
+  if [ "$1" != rpr-mail ]; then
+    [ $# -lt 4 ] || bw="${4:-$bw}"
+    positional bandwidth "$bw"
+    rest=5
+  fi
+  case "$station_mode" in rpr) title=RPR ;; mercury) title=Mercury ;; data2g) title=Data2G ;; esac
   require_hardware
-  say "RPR mail $MYCALL <-> $gw, centre $centre (dial $((centre - 1500))), BW500"
+  say "$title mail $MYCALL <-> $gw, centre $centre (dial $((centre - 1500))), BW$bw"
   rigctld_start none
   rig_power "$((centre - 1500))"
-  gate_channel "$((centre - 1500))" rpr 500 "${@:4}"
+  gate_channel "$((centre - 1500))" "$station_mode" "$bw" "${@:$rest}"
   mkdir -p "$SESSION"
-  SESSION="$(mktemp -d "$SESSION/rpr-XXXXXX")"
+  SESSION="$(mktemp -d "$SESSION/$station_mode-XXXXXX")"
   witness_start "$((centre - 1500))" "$gw"
   mail_args=()
   bound_args=()
@@ -1360,62 +1451,79 @@ rpr-mail)
       --mycall=*|--idcall=*) KEY_ARGS=("${KEY_ARGS[@]:1}") ;;
       --cwid-optional) bound_args+=("${KEY_ARGS[0]}"); mail_args+=("${KEY_ARGS[0]}"); KEY_ARGS=("${KEY_ARGS[@]:1}") ;;
       --mail-fetch) mail_args+=("${KEY_ARGS[0]}"); KEY_ARGS=("${KEY_ARGS[@]:1}") ;;
-      *) die "unknown rpr-mail flag ${KEY_ARGS[0]}" ;;
+      *) die "unknown $1 flag ${KEY_ARGS[0]}" ;;
     esac
   done
   "${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/rpr_mail.py" prepare \
-    "${HFMODEM_STATION:-$REPO/station.toml}" "$centre" "$SESSION" --rigctld-port "$RIGCTLD_PORT" ${mail_args[@]+"${mail_args[@]}"}
-  echo "  captures: $SESSION (station.toml, capture-*/stream, tx_events.jsonl, mail/)"
-  rpr_stop_bound=$("${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/rpr_mail.py" stop-bound \
+    "${HFMODEM_STATION:-$REPO/station.toml}" "$centre" "$SESSION" --rigctld-port "$RIGCTLD_PORT" --mode "$station_mode" ${mail_args[@]+"${mail_args[@]}"}
+  echo "  captures: $SESSION (station.toml, capture-*/, mail/)"
+  mail_stop_bound=$("${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/rpr_mail.py" stop-bound \
     "$SESSION/station.toml" ${bound_args[@]+"${bound_args[@]}"})
-  # A stop goes to the station once, as SIGUSR1: a terminal Ctrl-C has already
-  # reached it, and the generic cleanup's SIGTERM would read as a second signal
-  # and panic before the closing ID. Any later signal here is a real second one.
+  # A stop goes to the station once, as SIGUSR1: a terminal gives it the Ctrl-C as
+  # well, and the generic cleanup's SIGTERM would read as a second signal and panic
+  # before the closing ID. Any later signal here is a real second one.
   # The wait runs outside the trap, because bash defers a signal's trap while
   # that trap is still running.
-  rpr_stop_rc=0; rpr_stopping=0; rpr_admitted=0
-  rpr_mail_stop() {
-    if [ "$rpr_stopping" = 1 ]; then
-      [ "$rpr_admitted" = 0 ] || kill -INT "$CLAIM_PID" 2>/dev/null || true
+  mail_stop_rc=0; mail_stopping=0; mail_again=0; mail_asked=0; mail_deadline=
+  station_mail_stop() {
+    if [ "$mail_stopping" = 1 ]; then
+      [ -z "$mail_deadline" ] || [ "$mail_deadline" -le $((SECONDS + QRT_ANSWER_S)) ] || \
+        mail_deadline=$((SECONDS + QRT_ANSWER_S))
+      mail_again=1
+      [ "$mail_asked" = 0 ] || kill -INT "$CLAIM_PID" 2>/dev/null || true
     else
-      rpr_stop_rc=$1
-      rpr_stopping=1
-      [ "$rpr_admitted" = 0 ] || kill -USR1 "$CLAIM_PID" 2>/dev/null || true
+      mail_stop_rc=$1
+      mail_stopping=1
     fi
   }
-  trap 'rpr_mail_stop 130' INT
-  trap 'rpr_mail_stop 143' TERM
-  trap 'rpr_mail_stop 129' HUP
+  trap 'station_mail_stop 130' INT USR1
+  # A copy of that Ctrl-C, from the console or a pounce.
+  trap '[ "$mail_stopping" = 1 ] || station_mail_stop 130' USR2
+  trap 'station_mail_stop 143' TERM
+  trap 'station_mail_stop 129' HUP
   rc=0
   claim_pending modem
   if claim_start "${HFMODEM_PYTHON:-$VENV/python}" -u "$REPO/tools/rpr_mail.py" run \
-      "$SESSION/station.toml" "$gw" ${mail_args[@]+"${mail_args[@]}"}; then
-    rpr_admitted=1
-    [ "$rpr_stopping" = 0 ] || kill -USR1 "$CLAIM_PID" 2>/dev/null || true
-    while [ "$rpr_stopping" = 0 ]; do
+      "$SESSION/station.toml" "$gw" --bandwidth "$bw" ${mail_args[@]+"${mail_args[@]}"}; then
+    while [ "$mail_stopping" = 0 ]; do
       rc=0; wait "$CLAIM_PID" || rc=$?
       kill -0 "$CLAIM_PID" 2>/dev/null || break
     done
-    if [ "$rpr_stopping" = 1 ]; then
-      deadline=$((SECONDS + rpr_stop_bound))
-      while kill -0 "$CLAIM_PID" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do
-        sleep 0.1
+    if [ "$mail_stopping" = 1 ]; then
+      mail_deadline=$((SECONDS + mail_stop_bound))
+      # Its own Ctrl-C first: behind this one it would count as a second.
+      sleep 0.5 || true
+      kill -USR1 "$CLAIM_PID" 2>/dev/null || true
+      mail_asked=1
+      if [ "$mail_again" = 1 ]; then
+        sleep 0.1 || true
+        kill -INT "$CLAIM_PID" 2>/dev/null || true
+      fi
+      while kill -0 "$CLAIM_PID" 2>/dev/null; do
+        if [ "$SECONDS" -ge "$mail_deadline" ]; then
+          echo '  the station does not answer; ending it'
+          kill -KILL "$CLAIM_PID" 2>/dev/null || true
+          break
+        fi
+        sleep 0.1 || true  # a terminal's Ctrl-C ends the sleep too
       done
-      # Only an overrun leaves a live station for the claim cleanup to end.
-      exit "$rpr_stop_rc"
+      exit "$mail_stop_rc"
     fi
     wait "$CLAIM_RELAY" || rc=1
   else
     rc=$?
   fi
-  [ "$rpr_stopping" = 0 ] || exit "$rpr_stop_rc"
+  [ "$mail_stopping" = 0 ] || exit "$mail_stop_rc"
   trap 'exit 130' INT
+  trap '' USR1 USR2
   trap 'exit 143' TERM
   trap 'exit 129' HUP
-  for capture in "$SESSION"/capture-*/stream.json; do
-    [ ! -f "$capture" ] || WITNESS_STREAM="${capture%.json}.wav"
-  done
-  unkey_and_exit "$rc" "$((centre - 1500))" "RPR mail"
+  lane="$("${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/rpr_mail.py" receive-lane "$SESSION")" || lane=
+  if [ -n "$lane" ]; then
+    WITNESS_ROOT="${lane%%|*}"
+    WITNESS_STREAM="${lane#*|}"
+  fi
+  unkey_and_exit "$rc" "$((centre - 1500))" "$title mail"
   ;;
 
 vara-mail)   # The same exchange over a held VARA link. PTT does NOT go through the
@@ -1446,7 +1554,7 @@ vara-mail)   # The same exchange over a held VARA link. PTT does NOT go through 
   witness_start "$((centre - 1500))" "$gw"
   rc=0
   claim_pending modem
-  claim_run "${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/kestrel_connect.py" \
+  goodbye_run "${HFMODEM_PYTHON:-$VENV/python}" "$REPO/tools/kestrel_connect.py" \
       --gateway "$gw" --mycall "$MYCALL" --bw "$bw" \
       --tx-device "$AUDIO_OUT" --rx-device "$AUDIO_IN" \
       --rigctld "127.0.0.1:$RIGCTLD_PORT" --freq "$(printf '%d.%03d' "$(((centre - 1500) / 1000))" "$(((centre - 1500) % 1000))")" \
@@ -1683,7 +1791,10 @@ pounce)  # ./tools/onair.sh pounce <verb> <gw> <centre> [more…]
         destination_args=(--run-dir "$RECORDING_DESTINATION/$CAPTURE_ID-attempt-$attempt")
       fi
     fi
-    POUNCE_WAIT="${POUNCE_WAIT:-900}" claim_run "$0" ${WITNESS:+--witness} "${@:2}" \
+    run=claim_run
+    case "$verb" in vara|vara-mail|ardop|ardop-mail|rpr-mail|mercury-mail|data2g-mail) run=goodbye_run ;; esac
+    echo 'Ctrl-C: stop at once; nothing is keyed until the call begins'
+    POUNCE_WAIT="${POUNCE_WAIT:-900}" "$run" "$0" ${WITNESS:+--witness} "${@:2}" \
       ${destination_args[@]+"${destination_args[@]}"} \
       ${parent_capture_args[@]+"${parent_capture_args[@]}"} || rc=$?
     [ "$rc" -eq 3 ] && die "channel never cleared"

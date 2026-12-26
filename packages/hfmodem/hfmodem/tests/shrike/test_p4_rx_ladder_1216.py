@@ -178,10 +178,9 @@ def test_iab_silent_or_held_t27_sl10_keeps_its_form(ack):
         assert turn.close_context is None
 
 
-def test_iab_explicit_z27_reforms_on_the_second_copy():
+def test_iab_explicit_z27_lowers_the_first_copy():
     # Row 11/rule 4: Z27 refuses without taking bytes; IAB Q is the
     # neighbouring checked SL10 field (higher-profile descent is local policy).
-    # The first Z27 to a form keys it again (S3 1.850-4.350).
     obs = staged_long(87.9485, 10)
     turn, queue = machine(data='long', normal_long=True,
                           breakin='stock', long_answer_offset=3.425)
@@ -194,13 +193,10 @@ def test_iab_explicit_z27_reforms_on_the_second_copy():
     turn._next = replace(turn._next, status=obs.frame.status.byte, final=False)
     first = turn.keyed()
     answer = word('Z27', first.stream_sample+n(3.425), responds_to=first.stream_sample)
-    again = heard(turn, answer.observation, False)
-    assert (again.level, again.repeat, again.payload) == (10, True, first.payload)
-    answer = word('Z27', again.stream_sample+n(3.425), responds_to=again.stream_sample)
     following = heard(turn, answer.observation, False)
     assert (following.level, following.status, following.payload, queue.tx_acked_bytes) == (
         9, first.status, first.payload[:LONG_BYTES[9]], 0)
-    assert following.stream_sample == again.stream_sample+n(3.75)
+    assert following.stream_sample == first.stream_sample+n(3.75)
 
 
 @pytest.mark.parametrize('sender', [0, 1], ids=['A-to-B', 'B-to-A'])

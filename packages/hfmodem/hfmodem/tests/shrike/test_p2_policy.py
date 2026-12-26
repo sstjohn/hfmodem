@@ -100,7 +100,31 @@ def test_qrt_cannot_be_reopened_by_6a9():
     host.on_rx_event(grant(pactor1.CS_6A9))
     assert host.protocol == Protocol.PACTOR1
     assert not host._grant_taken
-    assert seam.packets == before
+    # The grant acknowledges the opening packet, so the goodbye is next.
+    (protocol, goodbye), = seam.packets[len(before):]
+    assert protocol == Protocol.PACTOR1
+    assert goodbye != before[-1][1]
+    assert host.arq.terminal_pending
+
+
+def test_closing_caller_withdraws_an_announcement_answered_only_by_6a9(monkeypatch, tmp_path):
+    tx = onair.RadioTx(transmit=False, outdir=tmp_path)
+    monkeypatch.setattr(tx, '_tx', lambda *a, **kw: None)
+    host = PtcHost(tx, mycall='W9SSJ')
+    tx.attach(host)
+    host.p2_grant_6a9 = False
+    tx.p1_status_bits45 = 3
+    host.arq.on_host_connect('W9SSJ', 'N0CALL')
+    host.on_rx_event(cs_event(pactor1.CS_ACK_A))
+    host.tick()
+    assert tx.p1_announcement_sent == 3
+    host.arq.on_host_disconnect()
+    sent = []
+    for _ in range(8):
+        host.on_rx_event(grant(pactor1.CS_6A9))
+        host.tick()
+        sent.append(tx.p1_announcement_sent)
+    assert sent == [3, 3] + [0] * 6
 
 
 def test_p1_fallback_clears_announcement_on_the_actual_renderer(monkeypatch, tmp_path):

@@ -30,7 +30,7 @@ from functools import cache, cached_property, lru_cache
 import numpy as np
 from scipy import fft as _fft
 
-from . import tablegen
+from . import differential, tablegen
 from .. import banks
 from .observation import CaptureContext, LocatedFrame
 from .symbols import SymbolFrame
@@ -298,7 +298,7 @@ def soft_bits(cells: np.ndarray, rec: ToneRecord) -> tuple[np.ndarray, np.ndarra
     d = (v[rows, ts] * np.conj(v[rows, ts - 1])).ravel()
     read = read.ravel()
     m = -np.abs(d[:, None] - POINTS[None, :]) ** 2
-    m /= np.mean(-m[read].max(1)) + 1e-3
+    m /= differential.noise_power(d[read], POINTS[m[read].argmax(1)]) + 1e-3
     llr = np.empty((len(d), 2))
     for j in range(2):
         bit = (np.arange(4) >> (1 - j)) & 1
@@ -372,6 +372,13 @@ class _Read:
 _TRIALS = (-12.0, 0.0, 12.0)
 
 
+#: A companion frame is placed outright by its weakest band's collapse, or by its
+#: CRC where the bands' mean is above what noise reaches (0.11): a fade can take
+#: one band of a frame that still reads clean. Ahead of a clean frame a mean of
+#: _KEYED is a frame lost: the one behind it must not pass for a whole burst.
+_PLACED, _WORTH_READING, _KEYED = 0.5, 0.12, 0.2
+
+
 def _read(x: Audio, rec: ToneRecord, df: float | None = None, *,
           n0: int | None = None) -> _Read:
     if df is None:
@@ -417,6 +424,8 @@ def _decode(r: _Read, on_symbols=None, context=None) -> ToneResult:
     errors = None
     if good:
         sent = onair_bits(frame, rec).reshape(-1, 2)
+        ideal = POINTS[2 * sent[:, 0] + sent[:, 1]]
+        evm = differential.phase_error(d[read], ideal[read])
         got = np.stack([(hard >> 1) & 1, hard & 1], 1)
         errors = int((got != sent)[read].sum())
     q = Quality(float(-10 * np.log10(max(evm, 1e-12))), errors, 2 * int(read.sum()), r.df)
@@ -440,15 +449,23 @@ def _decode_window(r: _Read, on_symbols=None, context=None) -> ToneResult:
     rec = r.rec
     span = (rec.nsym - C0) * H
     y = np.stack([r.x.matched(c, r.df, rec.pulse) for c in rec.centres])
-    reads = [r]
+    reads, tried = [r], {}
     for at in (r.n0 - span, r.n0 + span):
         if at + C0 * H < 0 or at + max(rec.stagger) + (rec.nsym - 1) * H >= len(r.x.x):
             continue
         cells = sample(y, rec, at)
         scores = band_scores(cells, rec)
-        if scores.min() < 0.5:
+        if scores.mean() < _WORTH_READING:
             continue
         other = _Read(r.x, rec, at, float(scores[0]), cells, r.df)
+        if scores.min() < _PLACED:
+            if r.n0 not in tried:
+                tried[r.n0] = _decode(r, context=context)
+            if not tried[r.n0].ok:
+                continue
+            tried[at] = _decode(other, context=context)
+            if not tried[at].ok and not (at < r.n0 and scores.mean() >= _KEYED):
+                continue
         if at < r.n0:
             reads.insert(0, other)
             break
@@ -457,7 +474,8 @@ def _decode_window(r: _Read, on_symbols=None, context=None) -> ToneResult:
     for i, read in enumerate(reads):
         def emit(symbols):
             on_symbols(replace(symbols, frame_index=i))
-        results.append(_decode(read, emit if on_symbols else None, context))
+        results.append(tried[read.n0] if read.n0 in tried and not on_symbols else
+                       _decode(read, emit if on_symbols else None, context))
     first = results[0]
     return replace(first, frames=tuple(f for result in results for f in result.frames),
                    located=len(results), end=results[-1].end,

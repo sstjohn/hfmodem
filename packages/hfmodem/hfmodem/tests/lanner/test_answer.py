@@ -171,7 +171,7 @@ def test_a_silent_caller_ends_the_contact_with_the_closing_id(pair):
     p.heard('K1ABC DE N0BBS SK\n')
 
 
-def test_a_transmission_the_interval_would_leave_unidentified_gets_its_own_id(pair):
+def test_a_pause_leaves_identification_for_the_next_over(pair):
     p = pair(id_interval_s=40, timeout_s=25)
     p.admitted()
     p.answer.over()
@@ -181,9 +181,11 @@ def test_a_transmission_the_interval_would_leave_unidentified_gets_its_own_id(pa
     p.answer.send('A PAGE, THEN THE BOARD WAITS ON ITS DOOR\n')
     assert p.run(20, lambda: p.answer.sent)
     p.answer.pause()
-    assert p.run(50, lambda: [row['kind'] for row in p.answer.ids][-1:] == ['interval'])
-    p.heard('\nDE N0BBS\n')
+    p.run(50)
+    assert [row['kind'] for row in p.answer.ids] == ['greeting']
     assert p.answer.ours and p.events == []
+    p.answer.over()
+    p.heard('DE N0BBS K\n')
 
 
 def test_a_long_over_carries_the_id_inside_the_interval(pair):

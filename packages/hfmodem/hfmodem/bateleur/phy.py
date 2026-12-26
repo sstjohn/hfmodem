@@ -640,15 +640,19 @@ class Selector:
             return 0
         done = self.a.advance(buf, base, plan)
         self.b.advance(buf, base, plan)
+        n = min(len(self.a.perr), len(self.b.perr))
         if stop is not None:
-            n = min(len(self.a.perr), len(self.b.perr))
             for i in range(self._checked, n):
                 if stop(self._k_of(i), min(self.a.perr[i], self.b.perr[i])):
                     self._stopped = True
                     self.stop_k = self._k_of(i)
                     break
-            self._checked = n
+        self._checked = n
         return done
+
+    def finish(self) -> None:
+        """No more samples will come: merge the last frames as they stand."""
+        self._final = True
 
     def _kstart(self, f: int) -> int:
         cycles, within = divmod(f, 72)
@@ -674,6 +678,7 @@ class Selector:
             eq.perr.discard_before(min(self._checked, max(0, self._kstart(max(0, self._frames - 2 * self.window - 2)))))
         self.a.walsh.discard_before(walsh)
         self.a.walsh_sig.discard_before(walsh)
+        self.a.walsh_fit.discard_before(walsh)
 
     def _k_of(self, probe: int) -> int:
         """The symbol index of probe number ``probe``, for ``stop``'s gate."""
@@ -691,6 +696,7 @@ class Selector:
     kerr = property(lambda self: self.a.kerr)
     walsh = property(lambda self: self.a.walsh)
     walsh_sig = property(lambda self: self.a.walsh_sig)
+    walsh_fit = property(lambda self: self.a.walsh_fit)
     n_pre = property(lambda self: max(self.a.n_pre, self.b.n_pre if self.b else 0))
     delays = property(lambda self: self.a.delays)
 
@@ -756,7 +762,7 @@ def demap(z: np.ndarray, sigma2: np.ndarray, gray: tuple[int, ...]) -> np.ndarra
     return out.ravel()
 
 
-def loss_detector(after: int, rate: float, level: float = 0.8):
+def loss_detector(after: int, rate: float):
     """End after sustained probe error; short fades remain inside the message."""
     run = 0.0
     def stop(k, e2):
@@ -764,7 +770,7 @@ def loss_detector(after: int, rate: float, level: float = 0.8):
         if k < after:
             return False
         run = (1 - rate) * run + rate * min(e2, 2.0)
-        return run > level
+        return run > 0.8
     return stop
 
 

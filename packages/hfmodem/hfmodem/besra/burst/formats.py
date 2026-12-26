@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
 from functools import lru_cache
 
 import numpy as np
@@ -133,6 +134,28 @@ class Format:
     @property
     def short(self) -> bool:
         return self.id in _SHORT
+
+    @property
+    def occupied(self) -> float:
+        """The width of what is sent, in Hz."""
+        if self.tone:
+            return self.tones * SAMPLE_RATE / self.tone_body
+        return self.data_carriers * SAMPLE_RATE / BODY
+
+    @property
+    def modulation(self) -> str:
+        if self.tone:
+            return f'{self.tones}-FSK'
+        return ('QPSK' if self.bits == 2 else f'{1 << self.bits}QAM') + ' OFDM'
+
+    @property
+    def coding(self) -> str:
+        repeats = f' X{self.repeat}' if self.repeat > 1 else ''
+        return f'LDPC {Fraction(self.k, self.n).limit_denominator(20)}{repeats}'
+
+    def sn_3k(self, snr: float) -> float:
+        """A receiver's `snr` for this format as a ratio to the noise in 3000 Hz."""
+        return snr + 10 * float(np.log10((2000 if self.tone else self.occupied) / 3000))
 
 
 @lru_cache(maxsize=None)

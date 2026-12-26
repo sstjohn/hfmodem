@@ -35,9 +35,9 @@ not enough to reproduce a packet.
 |---|---|
 | Carrier sets, speed levels and capacities | [spec.SPEED_LEVELS](../../../packages/hfmodem/hfmodem/shrike/spec.py#L112); all 6 rows, rate, K, short/long payload bytes, active channels and nominal throughput. [spec](../../../packages/hfmodem/hfmodem/shrike/spec.py) also defines carrier frequencies and cycles. |
 | Acquisition, headers and carrier swap | [spec.VARIABLE_HEADERS](../../../packages/hfmodem/hfmodem/shrike/spec.py#L205), [spec.CONSTANT_HEADERS](../../../packages/hfmodem/hfmodem/shrike/spec.py#L225) and [p3frame](../../../packages/hfmodem/hfmodem/shrike/p3frame.py); all 16 variable and constant codewords, middle-nibble transmit transform, header tone ordering, acquisition reference and dibit labels. |
-| Status, fill and control words | [spec.status_byte](../../../packages/hfmodem/hfmodem/shrike/spec.py#L418); [spec.field_fill](../../../packages/hfmodem/hfmodem/shrike/spec.py#L384) and [spec.CONTROL_SIGNALS](../../../packages/hfmodem/hfmodem/shrike/spec.py#L461) cover status bit positions, the 15-byte repeating fill, 6 control words and CS timing. |
+| Status, fill and control words | [spec.status_byte](../../../packages/hfmodem/hfmodem/shrike/spec.py#L426); [spec.field_fill](../../../packages/hfmodem/hfmodem/shrike/spec.py#L384) and [spec.CONTROL_SIGNALS](../../../packages/hfmodem/hfmodem/shrike/spec.py#L469) cover status bit positions, the 15-byte repeating fill, 6 control words and CS timing. |
 | CRC and whitening | [crc.crc16](../../../packages/hfmodem/hfmodem/core/crc.py#L57) defines X.25 init/reflection/xorout (default), and [coding.whiten](../../../packages/hfmodem/hfmodem/shrike/coding.py#L37) XORs the reflected CRC table in big-endian words, resetting per packet. Packet CRC bytes are little-endian in [placement.build_field](../../../packages/hfmodem/hfmodem/shrike/placement.py#L455). |
-| Convolutional trellis and puncturing | [fec.ConvCode](../../../packages/hfmodem/hfmodem/core/fec.py#L14) defines register/tap ordering; [coding.CODE_K9](../../../packages/hfmodem/hfmodem/shrike/coding.py#L88) explains reciprocal K=9 polynomials; [placement.CONV_GENERATORS](../../../packages/hfmodem/hfmodem/shrike/placement.py#L49) pins actual K=7 TX parity order. [coding.PUNCTURE_3_4](../../../packages/hfmodem/hfmodem/shrike/coding.py#L124) and [coding.PUNCTURE_8_9](../../../packages/hfmodem/hfmodem/shrike/coding.py#L125) supply the complete SL5/6 masks. |
+| Convolutional trellis and puncturing | [fec.ConvCode](../../../packages/hfmodem/hfmodem/core/fec.py#L21) defines register/tap ordering; [coding.CODE_K9](../../../packages/hfmodem/hfmodem/shrike/coding.py#L88) explains reciprocal K=9 polynomials; [placement.CONV_GENERATORS](../../../packages/hfmodem/hfmodem/shrike/placement.py#L49) pins actual K=7 TX parity order. [coding.PUNCTURE_3_4](../../../packages/hfmodem/hfmodem/shrike/coding.py#L124) and [coding.PUNCTURE_8_9](../../../packages/hfmodem/hfmodem/shrike/coding.py#L125) supply the complete SL5/6 masks. |
 | Field sizing, tail bits and interleaving | [placement](../../../packages/hfmodem/hfmodem/shrike/placement.py) defines each Path, short/long strides, CRC coverage, flush bits, physical carrier-order walk and differential phase labels. Use [placement.link_packet](../../../packages/hfmodem/hfmodem/shrike/placement.py#L879) as the implemented packet entry point rather than a generic candidate interleaver. |
 | Pulses, phases and CS placement | [modem](../../../packages/hfmodem/hfmodem/shrike/modem.py) and [placement.assemble](../../../packages/hfmodem/hfmodem/shrike/placement.py#L588) contain pulse generation, filter law, initial carrier phases, stagger and gain conventions; [placement.control_burst](../../../packages/hfmodem/hfmodem/shrike/placement.py#L1014) covers 20-bit two-tone controls. 48 kHz is this implementation’s audio convention. |
 | Source coding and link policy | [compress](../../../packages/hfmodem/hfmodem/shrike/compress.py) contains the full Huffman/reference tables, escapes and run coding; [arq](../../../packages/hfmodem/hfmodem/shrike/arq.py) contains P3 ladder, cycle changes, repeat budgets, changeover and disconnect state machine. Receiver acquisition and decoding are in [p3rx](../../../packages/hfmodem/hfmodem/shrike/p3rx.py). |
@@ -67,7 +67,7 @@ is a separate packet-path rule. LLRs use positive values for bit zero.
 
 | Implementation input | Public definition |
 |---|---|
-| Constituent recurrence, termination and packing | [p4coding.rsc_encode](../../../packages/hfmodem/hfmodem/shrike/p4coding.py#L72), [p4coding.rsc_terminate](../../../packages/hfmodem/hfmodem/shrike/p4coding.py#L84), [p4coding.puncture](../../../packages/hfmodem/hfmodem/shrike/p4coding.py#L117); soft trellis and component exchange in [p4decode](../../../packages/hfmodem/hfmodem/shrike/p4decode.py). |
+| Constituent recurrence, termination and packing | [p4coding.rsc_encode](../../../packages/hfmodem/hfmodem/shrike/p4coding.py#L92), [p4coding.rsc_terminate](../../../packages/hfmodem/hfmodem/shrike/p4coding.py#L99), [p4coding.puncture](../../../packages/hfmodem/hfmodem/shrike/p4coding.py#L132); soft trellis and component exchange in [p4decode](../../../packages/hfmodem/hfmodem/shrike/p4decode.py). |
 | Status, CRC and packet-reset whitener | [p4frame](../../../packages/hfmodem/hfmodem/shrike/p4frame.py); status E/S1S0/M2M1M0/C1C0, payload + status + X.25 CRC little-endian, XOR register seed `0x00B770CD` with feedback `0x48000000` over all net bytes. |
 | C2 tables and integrity | [p4c2](../../../packages/hfmodem/hfmodem/shrike/p4c2.py); all 13 supported sizes, compressed-resource digests, canonical u16-LE permutation digests, base construction and replay order. [Table resources and limits](pactor4-c2-derivation.md). |
 | Table tools | [Table checks](../../../packages/hfmodem/hfmodem/shrike/c2proof/__main__.py), [table generator](../../../packages/hfmodem/hfmodem/shrike/c2proof/cml/cml_generate.c) and [resource notice](../../../packages/hfmodem/hfmodem/shrike/c2proof/NOTICE.md). These tools are separate from packet timing and host delivery. |
@@ -84,13 +84,13 @@ is a separate packet-path rule. LLRs use positive values for bit zero.
 Below 4140 entries the runtime concatenates stride-`isqrt(N)` walks and applies
 ordered index swaps; the SL6–10 sizes load from a prewarmed cache. All thirteen
 tables, including 1160, have canonical hashes and complete resources. Validate the
-resulting bijection and hash before direct gathering. The 1160 resource has 22
-corrections. See the [table reference](pactor4-c2-derivation.md) for resource
+resulting bijection and hash before direct gathering. The 1160 table
+is the walk with two position cycles. See the [table reference](pactor4-c2-derivation.md) for resource
 downloads.
 
 ## Reading the remaining limits
 
 Generic primitives, diagnostic decoders and live packet paths have different
-coverage. Header arrays do not specify every header meaning. A locally rendered
-waveform does not establish peer acceptance. [P4 framing](pactor4-framing.md)
-and [status](../../STATUS.md) describe the remaining limits.
+coverage. Header arrays do not specify every header meaning. [P4
+framing](pactor4-framing.md) and [status](../../STATUS.md) describe the remaining
+limits.

@@ -61,8 +61,7 @@ def _rate(endpoint, rate):
     if endpoint.rate != rate:
         raise EndpointError(f'{endpoint.name!r} {endpoint.direction} endpoint reports '
             f'{endpoint.rate:g} Hz, requested {rate:g} Hz. Set Windows Sound device '
-            'properties to the station rate and enumerate again; no resampling fallback. '
-            'This is a property check, not negotiated stream-format proof.')
+            'properties to the station rate and enumerate again; no resampling fallback.')
 
 
 def resolve_endpoint(selection, kind, *, rate=48000, endpoints=None):

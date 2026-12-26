@@ -22,6 +22,11 @@ import uuid
 from . import wire
 
 
+#: A STOP is answered at once when the chat takes it. One that has to end the chat and
+#: prove the line low takes as long as those do; `station.ending` has the parts.
+STOP_S = 90
+
+
 class ClientError(Exception):
     """Client/command failure (1); attach-specific failures use 4 or 6."""
 
@@ -211,37 +216,6 @@ class Client:
                 response.close()
             connection.close()
 
-    def supports_chat(self):
-        lifecycle = (self.snapshot or {}).get('chat_lifecycle', {})
-        identity = (self.snapshot or {}).get('service', {})
-        return (identity.get('schema') == wire.SCHEMA
-                and bool(identity.get('incarnation'))
-                and lifecycle.get('incarnation') == identity.get('incarnation')
-                and type(lifecycle.get('generation')) is int
-                and lifecycle['generation'] >= 0)
-
-    def chat_command(self, request, *, wait=False, timeout=20):
-        if (not isinstance(request, dict) or request.get('_type') != 'Request'
-                or not isinstance(request.get('action'), dict)
-                or request['action'].get('kind') not in wire.CHAT_COMMAND_KINDS
-                or request['action']['kind'] == 'chat.start'
-                or not request.get('id')):
-            raise ValueError('expected typed chat Request wire mapping')
-        return self.command(request['action']['kind'], request, command_id=request['id'],
-                            control_id=request.get('control_id'), generation=request.get('control_generation'),
-                            wait=wait, timeout=timeout)
-
-    def chat_start(self, *, command_id, control_id, generation, wait=False, timeout=20):
-        if not self.supports_chat():
-            raise ClientError('station chat capability unavailable; refresh station state')
-        lifecycle = self.snapshot['chat_lifecycle']
-        return self.command('chat.start', {
-            'expected_incarnation': lifecycle['incarnation'],
-            'expected_lifecycle_generation': lifecycle['generation'],
-            'expected_controller_id': lifecycle.get('controller_id')},
-            command_id=command_id, control_id=control_id, generation=generation,
-            wait=wait, timeout=timeout)
-
     def command_result(self, command_id, *, incarnation=None, timeout=None):
         incarnation = incarnation or (self.snapshot or {}).get('service', {}).get('incarnation')
         if not incarnation:
@@ -249,14 +223,10 @@ class Client:
         return self._json('GET', wire.COMMAND_RESULT + '?' + urlencode({
             'incarnation': incarnation, 'client': self.client_id, 'id': command_id}), timeout=timeout)
 
-    def chat_read(self, name, *, timeout=None, **query):
-        path = '/chat/' + name
-        if path not in wire.CHAT_READ_PATHS:
-            raise ValueError('unknown chat read')
-        return self._json('GET', path + ('?' + urlencode(query) if query else ''), timeout=timeout)
-
     def command(self, kind, args=None, *, command_id=None, control_id=None,
-                generation=None, wait=False, timeout=20):
+                generation=None, wait=False, timeout=None):
+        if timeout is None:
+            timeout = STOP_S if kind == 'stop' else 20
         envelope = {'id': command_id or str(uuid.uuid4()), 'client': self.client_id,
                     'kind': kind, 'args': {} if args is None else args}
         if control_id is not None:
@@ -350,8 +320,10 @@ class Client:
                 return False
             time.sleep(.1)
 
-    def release(self, **kwargs):
-        return self.command('release', wait=True, **kwargs)
+    def release(self, *, resume_after=None, **kwargs):
+        """``resume_after`` is the process this release is for; the station takes the radio back when it ends."""
+        args = {} if resume_after is None else {'resume_after': resume_after}
+        return self.command('release', args, wait=True, **kwargs)
 
     def own(self, *, receive=False, **kwargs):
         return self.command('own', {'receive': receive}, wait=True, **kwargs)

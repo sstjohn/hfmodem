@@ -72,8 +72,8 @@ def _frame_cells(frame: bytes, r: OfdmRecord) -> np.ndarray:
 def cells(frames: Sequence[bytes], bw: int, level: int, rnd: VB6Rnd) -> np.ndarray:
     """(symbols, carriers): the lead from ``rnd``, then each frame's cells."""
     r = _rx.ROWS[bw, level]
-    if len(frames) != 1 and not (r.qam and len(frames) == 2):
-        raise ValueError(f"BW{bw} L{level} carries {'one or two frames' if r.qam else 'one frame'}")
+    if len(frames) not in (1, 2):
+        raise ValueError(f"BW{bw} L{level} carries one or two frames")
     for _ in frames:
         lead = [rnd.draw(r.bpc) for _ in range(r.lead * r.carriers)]
     head = r.lut[np.array(lead)].reshape(r.carriers, r.lead).T
@@ -81,7 +81,7 @@ def cells(frames: Sequence[bytes], bw: int, level: int, rnd: VB6Rnd) -> np.ndarr
 
 
 def render(frames: bytes | Sequence[bytes], bw: int, level: int, rnd: VB6Rnd) -> np.ndarray:
-    """One OFDM over at ``bw``/``level``: one frame, or two at a QAM row."""
+    """One OFDM over of one or two frames at ``bw``/``level``."""
     frames = [frames] if isinstance(frames, (bytes, bytearray)) else list(frames)
     r = _rx.ROWS[bw, level]
     x = cells(frames, bw, level, rnd)

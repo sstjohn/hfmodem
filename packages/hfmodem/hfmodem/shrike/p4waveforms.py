@@ -5,16 +5,32 @@
 Source inspection never lends or commits bytes. A key the waits left
 unrendered is rendered alone when a decision asks for it.
 """
-from . import p4breakintx, p4chirp, p4longrates, p4longtx, p4shorttx, p4robustlongtx, p4robusttx
-from .p4host import prefix
+from . import p4breakintx, p4chirp, p4longrates, p4longtx, p4shorttx, p4robustlongtx, p4robusttx, spec
+from .p4host import packet_form, prefix
 from .p4observation import Kind
 from .p4turn import LONG_BYTES, SHORT_BYTES, STEP_DOWN, announcing, recut_status, short_counter
 
 
 class Waveforms(dict):
-    def __init__(self, word_render):
+    """`arq` is the link's, whose payload cipher the fields go through."""
+
+    def __init__(self, word_render, arq=None):
         super().__init__()
-        self.word_render = word_render
+        self.word_render, self.arq = word_render, arq
+        self.sealed = set()
+
+    def bind(self, arq):
+        """Take the link's fields from here on. What was rendered ahead of an
+        encrypted link holds fields its cipher has not seen."""
+        self.arq = arq
+        self.sealed.clear()
+        if getattr(arq, 'cipher', None) is not None:
+            for key in [key for key in self if carries_field(key)]:
+                del self[key]
+
+
+def carries_field(key):
+    return key[0] not in (Kind.WORD, Kind.SHORT)
 
 
 def cache_key(kind, word=None, value=None, header='A', payload=b'', status=0,
@@ -29,7 +45,7 @@ def cache_key(kind, word=None, value=None, header='A', payload=b'', status=0,
 
 def reachable_keys(machine):
     kinds = {Kind.BODY}
-    ladder = set(machine.ladder)
+    ladder = {*machine.ladder, *machine.idle_shorts()}
     if machine.breakin == 'stock' and machine.offers_turn():
         kinds.update((Kind.NORMAL, machine._payload_kind))
         ladder.update(machine._payload_ladder)
@@ -224,9 +240,24 @@ def unprepared(cache, machine):
                   key=lambda key: (_ORDER[key[0]], repr(key)))
 
 
+def sealed(cipher, kind, field, status, level):
+    """The whole field as it goes out, or None when it must not."""
+    size = (LONG_BYTES[level] if kind == Kind.LONG else SHORT_BYTES[level or 5]
+            if kind == Kind.NORMAL else {Kind.BODY: 31, Kind.CHIRP: 22}[kind])
+    return cipher.seal(field.ljust(size, bytes([spec.IDLE])),
+                       packet_form(kind, size, status, not field))
+
+
 def render(cache, key, fs, word_render=None):
     word_render = word_render or getattr(cache, 'word_render', 'off')
     kind, _, value, header, field, status, *variant = key
+    cipher = getattr(getattr(cache, 'arq', None), 'cipher', None)
+    if cipher is not None and carries_field(key):
+        field = sealed(cipher, kind, field, status, variant[0] if kind in (Kind.LONG, Kind.NORMAL)
+                       and variant else None)
+        if field is None:
+            return None
+        cache.sealed.add(key)
     if kind == Kind.CHIRP:
         repeat, slot = variant
         cache[key] = p4chirp.entry_packet(field, status, repeat=repeat, rank0_upper=bool(slot))
@@ -246,6 +277,21 @@ def render(cache, key, fs, word_render=None):
         cache[key] = p4shorttx.short_packet(field, status, header=header,
                                           speedlevel=variant[0] if variant else 5)
     return cache.get(key)
+
+
+def audio_for(cache, key, fs, host, word_render=None):
+    """The audio to key, or None: the packet cannot be rendered now, or its field
+    has not been through the link's cipher."""
+    audio = cache.get(key)
+    if audio is None:
+        audio = render(cache, key, fs, word_render)
+    cipher = getattr(cache.arq, 'cipher', None)
+    if not carries_field(key) or audio is None and (cipher is None or cipher.error is None):
+        return audio
+    withheld = getattr(host, 'withheld', None)
+    if withheld is not None and withheld(audio is not None and key in cache.sealed):
+        return None
+    return audio
 
 
 def prepare(cache, machine, *, word_render=None):

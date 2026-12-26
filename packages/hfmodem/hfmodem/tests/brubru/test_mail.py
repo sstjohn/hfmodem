@@ -92,7 +92,7 @@ def test_mail_exchange_both_directions_large_write_and_owner_thread(tmp_path, ca
 
 
 @pytest.mark.parametrize('mode, expected', [
-    ('no-link', 'mail: NO LINK'), ('idle', 'mail: out of time — closing the link'),
+    ('no-link', 'mail: NO LINK'), ('idle', 'mail: nothing heard from N0CALL for 0 s — closing the link'),
     ('loss', 'the link went down mid-exchange'), ('stop', 'the run was stopped')])
 def test_mail_failure_timeout_link_loss_and_stop(mode, expected, capsys):
     air = InstantAir(mode=mode)
@@ -103,6 +103,29 @@ def test_mail_failure_timeout_link_loss_and_stop(mode, expected, capsys):
         assert run_exchange(runtime, session, 'N0CALL', timeout=.15, stopped=stop, close_timeout=1) == 1
         assert expected in capsys.readouterr().out
         assert runtime._attachment is None and not runtime.active
+    finally:
+        runtime.stop()
+
+
+def test_a_slow_exchange_outlasts_the_mail_limit(capsys):
+    """Each frame waits its turn on a slow channel: the call takes several times the limit."""
+    air = InstantAir()
+    deliver, waiting = air.enqueue, []
+    air.enqueue = lambda frame: waiting.append((time.monotonic() + .15, frame)) or SimpleNamespace(
+        completion=('sent', ''), state=RequestState())
+    runtime = air.start()
+    tick = runtime.engine.tick
+    def slow_tick():
+        while waiting and waiting[0][0] <= time.monotonic():
+            deliver(waiting.pop(0)[1])
+        tick()
+    runtime.engine.tick = slow_tick
+    session = B2FSession('W9SSJ', target='N0CALL', outbox=[
+        compose('W9SSJ', 'N0CALL', 'slow', random.Random(2).randbytes(3000), mid='OWN000000001')])
+    began = time.monotonic()
+    try:
+        assert run_exchange(runtime, session, 'N0CALL', timeout=.6) == 0, capsys.readouterr().out
+        assert time.monotonic() - began > 1.2
     finally:
         runtime.stop()
 
@@ -369,3 +392,48 @@ def test_station_mail_host_has_contact_owner_and_no_endpoint():
     finally:
         hosts.stop_all(served)
         st.arbiter.close()
+
+
+@pytest.mark.parametrize('answers', [True, False])
+def test_a_stop_during_mail_drops_the_queue_and_disconnects(answers, monkeypatch, capsys):
+    from hfmodem.brubru.host import mail
+    air = InstantAir(mode='idle')
+    frames, enqueue = [], air.enqueue
+    def record(frame):
+        frames.append(parse(frame).control & 0xEF)
+        if not answers and frames[-1] == 0x43:
+            return SimpleNamespace(completion=('sent', ''), state=RequestState())
+        return enqueue(frame)
+    air.enqueue = record
+    runtime = air.start()
+    monkeypatch.setattr(mail, 'STOP_CLOSE_S', .3)
+    asked = []
+    def stopped():
+        if not asked and runtime._call(lambda: runtime.engine.state is State.CONNECTED):
+            runtime._call(lambda: runtime._attachment.host.send(b'x' * 20000))
+            asked.append(True)
+        return bool(asked)
+    message = compose('W9SSJ', 'N0CALL', 'kept', b'body', mid='OWN000000002')
+    session = B2FSession('W9SSJ', target='N0CALL', outbox=[message])
+    try:
+        assert run_exchange(runtime, session, 'N0CALL', timeout=5, stopped=stopped) == 1
+        assert not session.sent_mids and 0x43 in frames
+        assert not runtime.active and runtime._attachment is None
+        out = capsys.readouterr().out
+        assert ('closed cleanly' if answers else 'QRT not confirmed in 0.3 s; stopped locally') in out
+        assert 'session ended: ' in out and 'mail: exchange complete' not in out
+    finally:
+        runtime.stop()
+
+
+def test_a_stop_while_calling_stops_the_calls(capsys):
+    air = InstantAir(mode='no-link')
+    runtime = air.start()
+    try:
+        started = time.monotonic()
+        assert run_exchange(runtime, B2FSession('W9SSJ', target='N0CALL'), 'N0CALL', timeout=30,
+                            stopped=lambda: time.monotonic() > started + .2) == 1
+        assert time.monotonic() - started < 3
+        assert 'stopped calling; no link was up' in capsys.readouterr().out
+    finally:
+        runtime.stop()

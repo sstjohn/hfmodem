@@ -13,6 +13,7 @@ import pytest
 pytestmark = pytest.mark.usefixtures("fake_claim")
 
 from consolelib import arm, claim, mail, modes, operator, power, roster, station, vara_evidence
+from consolelib.operator import public_files
 
 
 @pytest.fixture
@@ -34,6 +35,17 @@ centre_hz=7101500
     monkeypatch.setenv('HFMODEM_STATION', str(cfg))
     monkeypatch.delenv('HFMODEM_DELIVERY_TO', raising=False)
     return tmp_path
+
+
+def test_init_fetches_the_js8_word_list(fresh, monkeypatch):
+    from hfmodem.core.public_data import PublicFile
+    from hfmodem.harrier.js8_words import LIST
+
+    fetched = []
+    monkeypatch.setattr(PublicFile, 'fetch', lambda file, root: fetched.append(file))
+    monkeypatch.setattr(operator, 'public_files', public_files)
+    assert operator.run(['init']) == 0
+    assert fetched == [LIST]
 
 
 def test_first_use_empty_and_explicit_roster_import(fresh):

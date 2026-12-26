@@ -310,3 +310,22 @@ def test_owed_ask_with_stuck_receive_gate_spends_idle_budget(monkeypatch, after_
     assert hs.state is VA.VaraState.DISCONNECTED, io.msgs
     assert hs._since_progress == VA._MAX_WITHOUT_PROGRESS
     assert io.receiving
+
+
+@pytest.mark.parametrize('bw', ['2300', '2750'])
+def test_a_wide_caller_leaves_the_owed_handover_its_slot_then_asks(monkeypatch, bw):
+    now = [100.]
+    monkeypatch.setattr(VA.time, 'monotonic', lambda: now[0])
+    io = IO()
+    hs = VA.VaraStationHandshake(['W9SSJ'], io, bw=bw)
+    hs.role, hs.caller, hs.called = 'initiator', 'W9SSJ', 'W1AW'
+    hs.state, hs.step, hs.turn = VA.VaraState.CONNECTED, VA._I_CONNECTED, VA._TURN_PEER
+    hs._link_high_speed = hs._stream_owns_answer = True
+    hs._answer_owed, hs._unkeyed_at = VA._OWED_RELEASE, now[0]
+    now[0] += .2
+    hs.send(b'reply')
+    assert not io.kinds and hs._ask_owed
+    for early, kinds in ((.01, []), (-.01, ['session-turn-request'])):
+        now[0] = 100 + VA._RELEASE_ANSWER_WAIT_S - early
+        hs.on_rx_stream(np.zeros(VA.MK.FS // 100))
+        assert io.kinds == kinds

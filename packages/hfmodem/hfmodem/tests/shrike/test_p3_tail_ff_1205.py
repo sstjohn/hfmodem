@@ -80,7 +80,7 @@ def scene(original=ORIGINAL):
 @pytest.mark.parametrize('accepted_long', [False, True])
 @pytest.mark.parametrize('silent_slots', [0, 29])
 @pytest.mark.parametrize('stall_requests', [0, 6])
-def test_recorded_tail_waits_for_ff_and_sends_fq_without_tail_credit(
+def test_recorded_tail_waits_for_ff_which_confirms_it_and_sends_fq(
         separate_head, original, accepted_long, silent_slots, stall_requests):
     host, wire = scene(original)
     a = host.arq
@@ -139,6 +139,9 @@ def test_recorded_tail_waits_for_ff_and_sends_fq_without_tail_credit(
     peer.changeover()
     if separate_head:
         control(host, 3)
+        assert a.transfer_unconfirmed['field'] == field
+        assert a.payload_ledger.unconfirmed == original
+        assert a.tx_acked_bytes == host.sent_total == 0
     host.on_rx_event(rxfront.Event(
         TRACE['events'][-1]['start_sample'] / TRACE['sample_rate'],
         'packet', 'recorded-ff', protocol=spec.Protocol.PACTOR3,
@@ -147,9 +150,10 @@ def test_recorded_tail_waits_for_ff_and_sends_fq_without_tail_credit(
     assert a.state == arq.State.CONNECTED and a.role == arq.IRS
     assert not a.terminal_pending
     assert bytes(a._outbuf) == b'FQ\r'
-    assert a.transfer_unconfirmed['field'] == field
-    assert a.payload_ledger.unconfirmed == original + b'FQ\r'
-    assert a.tx_acked_bytes == host.sent_total == 0
+    # FF answers the whole body, whichever copy of the tail carried its end.
+    assert a.transfer_unconfirmed is None and a.unconfirmed_transfers == []
+    assert a.payload_ledger.unconfirmed == b'FQ\r'
+    assert a.tx_acked_bytes == len(field) and host.sent_total == len(original)
     # A repeated decoded changeover must neither deliver FF nor queue FQ twice.
     host.on_rx_event(rxfront.Event(
         0, 'packet', 'repeated-ff', protocol=spec.Protocol.PACTOR3,
@@ -171,8 +175,9 @@ def test_recorded_tail_waits_for_ff_and_sends_fq_without_tail_credit(
     assert bytes(peer.delivered) == before_fq + b'FQ\r'
     assert peer.supervisor.blocks == []
     control(host, 1 + a._inflight.seq % 2)
-    assert host.sent_total == a.tx_acked_bytes == 3
-    assert a.payload_ledger.unconfirmed == original
+    assert host.sent_total == len(original) + 3
+    assert a.tx_acked_bytes == len(field) + 3
+    assert a.payload_ledger.unconfirmed == b''
     assert a.state == arq.State.CONNECTED
     assert all(not status & spec.STATUS_QRT for _, _, status, _ in wire.frames)
     # The mail client's normal disconnect follows the peer-decoded FQ and ACK.
@@ -187,8 +192,69 @@ def test_recorded_tail_waits_for_ff_and_sends_fq_without_tail_credit(
     assert bytes(peer.delivered) == before_fq + b'FQ\r'
     assert a.terminal_pending
     a.on_host_abort()
-    assert a.transfer_unconfirmed['host_unconfirmed'] == original
-    assert a.transfer_unconfirmed['host_confirmed'] == 3
+    assert a.transfer_unconfirmed is None
+    line = host.channel(host.ptchn).link[-1]
+    assert 'DISCONNECTED fm WS8EOC' in str(line)
+
+
+def test_only_a_reply_to_our_mail_confirms_the_tail():
+    host, wire = scene()
+    a = host.arq
+    message = compose('W9SSJ', 'WS8EOC', 'tail regression', b'body\r\n',
+                      mid='P3TAILFF1205', date=datetime(2026, 12, 5, tzinfo=timezone.utc))
+    session = B2FSession('W9SSJ', target='WS8EOC', outbox=[message])
+    session.start()
+    session.feed(b'[WL2K-5.0-B2FWIHJM$]\rCMS>\r')
+    session.feed(b'FS Y\r')
+    host.app = MailClient(session, a.on_host_data)
+    cycle(host, 6)
+    control(host, 3)
+    for line in (b';comment\r', b'*** Error check failed on receiving B2 message\r'):
+        host.deliver(line)
+        assert a.transfer_unconfirmed['field'] == FIELD
+        assert host.sent_total == a.tx_acked_bytes == 0
+
+
+def test_a_bare_fq_leaves_the_tail_unconfirmed():
+    """The same frames and answers fit a peer that took the long copy and one that took the short."""
+    host, wire = scene()
+    a = host.arq
+    message = compose('W9SSJ', 'WS8EOC', 'tail regression', b'body\r\n',
+                      mid='P3TAILFF1205', date=datetime(2026, 12, 5, tzinfo=timezone.utc))
+    session = B2FSession('W9SSJ', target='WS8EOC', outbox=[message])
+    session.start()
+    session.feed(b'[WL2K-5.0-B2FWIHJM$]\rCMS>\r')
+    session.feed(b'FS Y\r')
+    session.link_confirmed = lambda: a.payload_ledger.reached
+    long, short = DecodingPeer(), DecodingPeer()
+    long.receive(wire.frames[0])
+    host.app = MailClient(session, a.on_host_data)
+    cycle(host, 6)
+    for peer in long, short:
+        peer.receive(wire.frames[-1])
+    assert bytes(long.delivered) == ORIGINAL != bytes(short.delivered)
+    control(host, 3)
+    host.deliver(b'FQ\r')
+    assert session.done and not session.proposals[0].confirmed
+    assert a.transfer_unconfirmed['field'] == FIELD and host.sent_total == 0
+    before = len(wire.frames)
+    a.on_host_disconnect()
+    for _ in range(8):
+        host.tick()
+    assert any(status & spec.STATUS_QRT for _, _, status, _ in wire.frames[before:])
+
+
+def test_a_record_with_unsent_bytes_behind_the_tail_stands():
+    host, wire = scene()
+    a = host.arq
+    cycle(host, 6)
+    assert a.on_host_data(b'behind')
+    control(host, 3)
+    assert a.transfer_unconfirmed['suffix'] == b'behind'
+    a.confirm_retained()
+    assert a.transfer_unconfirmed['field'] == FIELD
+    assert a.payload_ledger.unconfirmed == ORIGINAL + b'behind'
+    assert host.sent_total == 0
 
 
 @pytest.mark.parametrize('limit', [None, 30, 255])

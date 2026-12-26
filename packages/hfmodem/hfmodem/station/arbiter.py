@@ -16,26 +16,25 @@ from typing import Callable
 
 import numpy as np
 
-from hfmodem.core import cwid, levels, resample
-from hfmodem.core.audio import BurstInvalidated
+from hfmodem.contact.chat_channels import MODES
+from hfmodem.core import cwid, levels, quiet, resample
+from hfmodem.core.audio import BurstInvalidated, StreamLane
+from hfmodem.core.identification import IDENT_WAIT_S, ID_QUIET_S, identifies
+from hfmodem.core.keying import longest_burst_s
 from hfmodem.core.operations import LeaseTimeout
 from hfmodem.core.rates import CARD_RATE_HZ
 from hfmodem.core.regulatory import Emission
-from hfmodem.core.rig import Rig, RigError, _WATCHDOG_FRACTION, _WATCHDOG_SLACK_S
+from hfmodem.core.rig import Rig, RigError
 from hfhost.waits import join, sleep_until
 
 #: Priorities. Two is enough; a third would need a reason.
 LIVE = 0
 ERRAND = 1
 
+# Burst can wait for an abort reply until 590 s, 50 s past ARDOP's 540 s interval.
+_ARDOP_CLOSING_ID_S = 50.0
+
 _log = logging.getLogger(__name__)
-
-
-def longest_burst_s(max_key_s: float, lead_s: float = 0.0) -> float:
-    """The longest burst admitted after ``lead_s`` within ``max_key_s``, once the
-    rig's watchdog slack is counted. Admission refuses anything longer."""
-    room = max_key_s - lead_s
-    return min(room - _WATCHDOG_SLACK_S, room / (1 + _WATCHDOG_FRACTION))
 
 
 class Refused(Exception):
@@ -145,19 +144,84 @@ class TxRequest:
     admit: Callable[[], None] | None = field(compare=False, default=None)
     owner_poll: Callable[[], None] | None = field(compare=False, default=None)
     control_fence: Callable[[], bool] | None = field(compare=False, default=None)
-
+    #: What the burst is, in its modem's own terms, for the operator's display.
+    about: dict | None = field(compare=False, default=None)
+    identifies: bool = field(compare=False, default=False)
 
     @property
     def duration_s(self) -> float:
         return len(self.audio) / self.rate if self.rate else 0.0
 
 
+class _IdChannel(StreamLane):
+    """Keep hearing retries even when the modem host has stopped."""
+
+    def __init__(self, max_key_s):
+        super().__init__(CARD_RATE_HZ)
+        self.max_key_s = max_key_s
+        self._lock = threading.Lock()
+        self._segments = None
+        self._start = self._last = -math.inf
+
+    def last_heard(self, *, since=None):
+        with self._lock:
+            for chunk in self.poll():
+                if self._segments is None or chunk.faults:
+                    from hfmodem.kestrel.monitor import Segmenter
+                    self._segments = Segmenter(max_s=max(12., self.max_key_s + 1))
+                    self._origin = chunk.at
+                bursts = self._segments.push(chunk.samples)
+                if self._segments.inb:
+                    self._start = self._origin + self._segments.start
+                    self._last = chunk.at + len(chunk.samples)
+                elif bursts:
+                    start, samples = bursts[-1]
+                    self._start = self._origin + start
+                    self._last = self._start + len(samples)
+            if since is not None and self._start < since:
+                # A disconnect can still be in the gate when the decoder releases the link.
+                if self._last < since + round(IDENT_WAIT_S * CARD_RATE_HZ):
+                    return -math.inf
+            return self._last if self._last > self._flush_before else -math.inf
+
+
+class _ChannelHold:
+    def __init__(self, channel, protocol, released, peer_closed=None):
+        self.peer_closed = peer_closed
+        self.released = released
+        self.finish = None
+        self.channel, self.protocol = channel, protocol
+        grace = _ARDOP_CLOSING_ID_S if protocol == 'ardop' else 0
+        self.cap = released + round((grace + IDENT_WAIT_S) * CARD_RATE_HZ)
+
+    @property
+    def deadline(self):
+        if self.peer_closed:
+            return self.finish or self.cap + round(self.channel.max_key_s * CARD_RATE_HZ)
+        return self.cap
+
+    def place(self):
+        if self.peer_closed is False:
+            return self.released, None
+        if self.peer_closed:
+            last = self.channel.last_heard(since=self.released)
+            if self.finish is None:
+                if last <= self.released:
+                    return self.cap, None
+                self.finish = min(last, self.cap) + round(self.channel.max_key_s * CARD_RATE_HZ)
+            return min(self.finish, last + round(ID_QUIET_S * CARD_RATE_HZ)), None
+        from hfmodem.besra.burst.stream import ENDED_S
+        from hfmodem.kestrel.vara.vara_arq import RETRY_CYCLE_S
+        gap = ENDED_S if self.protocol == 'ardop' else RETRY_CYCLE_S
+        return min(self.cap, self.channel.last_heard() + round(gap * CARD_RATE_HZ)), None
+
+
 class Identity:
     """When the callsign is next owed, and whether it may be deferred.
 
-    This scheduler requests identification at the end of a communication and at
-    the configured interval during one. The default leaves a margin below ten
-    minutes so the last frame in hand can finish before the next identification.
+    The station leaves the gaps between bursts to the peer. An ID
+    requested during a contact waits until the link ends.
+
     Nothing is owed until something unidentified goes out: an idle station, or
     one whose last emission named it, keys no ID. An attended session keys the
     ID its own transmissions owe; anything else the station sent is the
@@ -165,34 +229,64 @@ class Identity:
     """
 
     def __init__(self, mycall: str, *, interval_s: float = 540.0,
-                 mode: str = "cw", tone_hz: float = cwid.TONE_HZ) -> None:
+                 mode: str = "mode", tone_hz: float = cwid.TONE_HZ,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
         self.mycall = mycall
         self.interval_s = interval_s
         self.mode = mode
         self.tone_hz = tone_hz
-        self._last = time.monotonic()
+        self._last = self._clock()
         self._unidentified = False
         self._station_owes = False
+        self._ardop_until = -math.inf
         self._in_communication = False
+        self.contact_owes = False
+        #: When the first emission not yet identified went out.
+        self._since = self._last
+        #: A contact began ahead of an owed ID.
+        self.carried = False
         #: Where an owed end-of-contact ID may key, or None for at once.
         self.hold = None
 
     def note_sent(self) -> None:
         # `due` clears before its hold does: the producer reads both unlocked.
-        self._unidentified = self._station_owes = False
-        self._last = time.monotonic()
+        self._unidentified = self._station_owes = self.contact_owes = False
+        self._ardop_until = -math.inf
+        self._last = self._clock()
         self.hold = None
+        self.carried = False
 
     def note_transmitted(self, *, attended=False) -> None:
         """An emission that did not identify the station went out. The interval
         runs from the first of them, not from an ID long before."""
         if not self._unidentified:
-            self._last = time.monotonic()
+            self._last = self._since = self._clock()
+        if self.carried:
+            self.hold = None
         self._unidentified = True
         self._station_owes |= not attended
+        self.contact_owes |= self._in_communication and not attended
 
     def begin(self) -> None:
         self._in_communication = True
+
+    def await_ardop_id(self, *, hold=None) -> None:
+        self.hold = hold
+        self._ardop_until = self._clock() + _ARDOP_CLOSING_ID_S
+        self.carried = False
+        self.cancel()
+
+    def cancel(self) -> None:
+        """Resume the interval without bringing an earlier ID forward."""
+        self._in_communication = self.contact_owes = False
+
+    def carry(self, *, keep_hold=False) -> None:
+        """Keep the original interval for a contact that goes ahead of an ID.
+        A contact that calls `begin` defers even an overdue ID until it ends."""
+        self.carried, self._last = True, self._since
+        if not keep_hold:
+            self.hold = None
 
     def end(self, *, identified=False, hold=None) -> None:
         """A communication ended, so an identification is owed now.
@@ -202,18 +296,40 @@ class Identity:
         places that ID; it is published before the ID becomes due, because the
         producer reads both without a lock.
         """
-        self._in_communication = False
         if identified:
             self.note_sent()
         else:
+            now = self._clock()
+            if not self._unidentified:
+                self._since = now
             self.hold = hold
-            self._last = time.monotonic() - self.interval_s
+            self._ardop_until = -math.inf
+            self._last = now - self.interval_s
             self._unidentified = self._station_owes = True
+            self.carried = False
+        self.cancel()
+
+    @property
+    def owed(self) -> bool:
+        """Something has gone out since the station last named itself."""
+        return self.mode != "none" and self._unidentified
+
+    @property
+    def ardop_wait_s(self):
+        return max(0., self._ardop_until - self._clock())
 
     @property
     def due(self) -> bool:
-        return (self.mode != "none" and self._unidentified
-                and time.monotonic() - self._last >= self.interval_s)
+        if self._in_communication or not self.owed:
+            return False
+        if self._ardop_until != -math.inf:
+            return self._clock() >= self._ardop_until
+        return self._clock() - self._last >= self.interval_s
+
+    @property
+    def unnamed(self) -> bool:
+        """Something went out since the station last named itself, due yet or not."""
+        return self._unidentified
 
     @property
     def station_owes(self) -> bool:
@@ -254,6 +370,7 @@ class TxArbiter:
     def __init__(self, audio, rig: Rig, *, identity: Identity | None = None,
                  drive: float = levels.TX_DRIVE, settle_s: float = 0.0,
                  attended=None, defer_identification=False,
+                 answer_before_id=False,
                  voice_max_key_s=None, tune_max_key_s=None) -> None:
         self.audio, self.rig, self.identity = audio, rig, identity
         self.voice_max_key_s = (voice_max_key_s if voice_max_key_s is not None
@@ -261,6 +378,8 @@ class TxArbiter:
         self.tune_max_key_s = (tune_max_key_s if tune_max_key_s is not None
                                else getattr(rig, "tune_max_key_s", 20.0))
         self.defer_identification = defer_identification
+        #: Whether a contact may begin while the last one's closing ID is still owed.
+        self.answer_before_id = answer_before_id
         self.drive, self.settle_s = drive, settle_s
         self._admit = threading.Condition(threading.Lock())
         self._owner = None
@@ -275,6 +394,8 @@ class TxArbiter:
         self._errand = None
         self._attended = attended or (lambda session: False)
         self.records = queue.SimpleQueue()
+        #: The attended chat's `station.bursts.Bursts`, or None.
+        self.bursts = None
         self.sent = self.dropped_late = self.refused = 0
         self._active_protocols = lambda: ()
         self.disabled = set()
@@ -290,6 +411,7 @@ class TxArbiter:
         self._contact = None
         self._contact_authority = None
         self._contact_fence = None
+        self.id_channel = None
         self._receive_boundary = (0, int(getattr(audio, "samples", 0)))
         #: (epoch, contact) for each recent boundary; contact names a contact's own held retune.
         self._boundary_causes = deque(maxlen=8)
@@ -353,6 +475,15 @@ class TxArbiter:
         return (authority is None or
                 authority[1] == self._revocations.get(authority[0], (0, 0))[0])
 
+    def set_idle_drive(self, drive):
+        """A contact or a hold acquired during a volume read keeps its original drive."""
+        from hfmodem.core.vox import VoxPtt
+        with self._admit, self._contact_lock:
+            if self._owner is None and self._contact is None and not self._closed:
+                self.drive = drive
+                if isinstance(getattr(self.rig, "ptt", None), VoxPtt):
+                    self.rig.ptt.level = drive
+
     def claim_contact(self, protocol, token=None, *, receive_epoch=None,
                       authority=None, fence=None):
         """Reserve acquisition through terminal RF output, without retaining a mutex.
@@ -395,22 +526,66 @@ class TxArbiter:
                         or self._contact is not None or self._scan_blocks()
                         or protocol in self.disabled
                         or set(self.active_protocols()) - {protocol}
-                        or self.identity is not None and self.identity.due
+                        or self.id_first
                         and not (authority is not None and self._attended(authority[0]))):
                     return None
+                if (self.id_channel is None and protocol != 'pactor' and self.identity is not None
+                        and identifies(self.identity.mode) and hasattr(self.audio, 'subscribe')):
+                    self.id_channel = _IdChannel(self.rig.max_key_s)
+                    self.audio.subscribe(self.id_channel)
                 token = object()
                 self._contact = (protocol, token)
                 self._contact_authority, self._contact_fence = authority, fence
+                if self.identity is not None and protocol != 'ardop':
+                    self.identity._ardop_until = -math.inf
+                if self.identity is not None and (protocol == 'pactor' or not self.contact_attended):
+                    if self.identity.due:
+                        self.identity.carry(keep_hold=protocol != 'pactor')
+                    self.identity.begin()
                 return token
         finally:
             self._admit.release()
 
-    def release_contact(self, protocol, token):
+    @property
+    def contact_attended(self):
+        with self._contact_lock:
+            authority = self._contact_authority
+            return authority is not None and self._attended(authority[0])
+
+    def release_contact(self, protocol, token, *, ardop_pending=False, peer_closed=None):
         with self._contact_lock:
             if token is None or self._contact != (protocol, token):
                 raise ValueError('contact token is stale or belongs to another owner')
             self._contact = None
             self._contact_authority = self._contact_fence = None
+            identity = self.identity
+            if identity is None:
+                return
+            # ARDOP's closing ID can follow the release. PACTOR places its own.
+            if protocol != 'pactor' and (identity.contact_owes or
+                    identity.unnamed and not identity.carried and (peer_closed is not None or ardop_pending)):
+                hold = (_ChannelHold(self.id_channel, protocol, self.audio.samples, peer_closed)
+                        if self.id_channel is not None else None)
+                if protocol == 'ardop' and (identity.contact_owes or ardop_pending):
+                    identity.await_ardop_id(hold=hold)
+                elif identity.contact_owes:
+                    identity.end(hold=hold)
+                else:
+                    identity.hold = hold
+                    identity.cancel()
+            elif identity.carried:
+                identity.end(hold=identity.hold)
+            else:
+                identity.cancel()
+
+    @property
+    def id_first(self):
+        """A caller may go ahead of an ID that is still listening."""
+        if (self.identity is None or not self.identity.due or self.answer_before_id
+                or self._contact is not None):
+            return False
+        hold = self.identity.hold
+        return not isinstance(hold, _ChannelHold) or self.audio.samples >= hold.place()[0]
 
     @property
     def contact(self):
@@ -422,6 +597,12 @@ class TxArbiter:
     def contact_protocol(self):
         with self._contact_lock:
             return self._contact[0] if self._contact else None
+
+    @property
+    def last_contact_protocol(self):
+        """`contact_protocol` for the capture callback, which must not wait for a lock."""
+        contact = self._contact
+        return contact[0] if contact else None
 
     @property
     def idle(self):
@@ -619,7 +800,7 @@ class TxArbiter:
         self._not_from_owner_poll()
         flight = None
         with self._admit, self._contact_lock:
-            if (protocol in ('vara', 'pactor', 'ardop') and token is not None
+            if (protocol in MODES and token is not None
                     and (authority is not None or protocol == 'pactor')
                     and callable(fence) and callable(paused)
                     and self._contact == (protocol, token)
@@ -721,16 +902,22 @@ class TxArbiter:
         if req.emission is None:
             raise Refused(f"{req.protocol}: no emission described")
         session = req.authority[0]
-        if (self.identity is not None and self.identity.due and req.protocol != "ident"
-                and not self._attended(session)):
+        if (self.identity is not None and self.identity.due and self._contact is None
+                and req.protocol != "ident" and not self._attended(session)
+                and not (req.protocol == "sabir" and "sabir" in self.active_protocols())):
             raise _IdentificationDue(f"{req.protocol}: identification is due")
 
     def _check_active_protocols(self, req):
         owners = set(self.active_protocols()) - {req.protocol}
         contact = self.contact_protocol
+        if req.protocol == "ident":
+            # Sabir has no token. PACTOR retains its token through the closing ID.
+            owners.intersection_update({"sabir"})
+            if contact == "pactor" and self.identity is not None and not self.identity._in_communication:
+                contact = None
         if contact is not None and contact != req.protocol:
             owners.add(contact)
-        if owners and req.protocol != "ident":
+        if owners:
             raise Refused(f"{req.protocol}: station link active on {', '.join(sorted(owners))}")
 
     def _send(self, req, flight):
@@ -781,6 +968,8 @@ class TxArbiter:
             with flight.ptt_lock:
                 self._notify_ptt(req, True)
                 flight.ptt_announced = True
+            if (bursts := self.bursts) is not None:
+                bursts.put('key', protocol=req.protocol, about=getattr(req, 'about', None) or {})
             with self._admit:
                 flight.token = token
                 if getattr(self.rig, "asynchronous", False):
@@ -936,9 +1125,10 @@ class TxArbiter:
                     self.sent += 1
                 self.last_sent[req.protocol] = end
                 if self.identity is not None:
-                    if req.protocol == 'ident':
+                    if req.protocol == 'ident' or (req.identifies and not flight.truncation
+                                                   and req.gain and self.drive):
                         self.identity.note_sent()
-                    else:
+                    elif not (req.protocol == 'ardop' and (req.about or {}).get('closing_repeat')):
                         self.identity.note_transmitted(attended=self._attended(req.authority[0]))
             return end
         except BaseException as exc:
@@ -1068,7 +1258,8 @@ class TxArbiter:
                                              name="tx-takeover", daemon=True).start()
                 if why:
                     with self._admit:
-                        self._revoke(owner.authority[0])
+                        if not (getattr(owner, 'shares_authority', False) and why in HOLDER_FAULTS):
+                            self._revoke(owner.authority[0])
                         self._halt_locked(flight, why)
                 if (flight.stop.is_set() or flight.finish.is_set()) and flight.worker is None:
                     try:
@@ -1236,6 +1427,11 @@ class TxArbiter:
             self._history = TransmitHistory(self._history.sequence + 1,
                 flight.end or int(self.audio.sample_now()), flight.receive_end or 0,
                 flight.emission_start, weakref.ref(flight.request))
+        if (bursts := self.bursts) is not None and flight.key_started is not None:
+            bursts.put('unkey', protocol=flight.request.protocol,
+                       about=getattr(flight.request, 'about', None) or {},
+                       seconds=round(flight.keyed_s, 2), cut=flight.stop.is_set(),
+                       unkeyed=flight.unkey_confirmed, key=getattr(flight.token, 'card_index', None))
         if not flight.stop.is_set():
             self.records.put(dict(protocol=flight.request.protocol,
                                   authority=flight.request.authority,
@@ -1284,26 +1480,34 @@ class TxArbiter:
         `emission` may be a callable the errand resolves once admitted.
         """
         self._not_from_owner_poll()
-        # An attended session keys the ID it owes; the station keys its own,
-        # but never inside a contact an attended session holds.
         if self.identity is None or not (self.identity.station_owes if self._attended(None)
                                          else self.identity.due):
             return False
-        def attended_contact():
+
+        def contact_blocks():
+            # PACTOR can wait for its placed closing ID before releasing the channel.
             with self._contact_lock:
+                if self._contact is not None and (
+                        self._contact[0] != 'pactor' or self.identity.hold is None):
+                    return True
                 held = self._contact_authority
-            return held is not None and self._attended(held[0])
+            return 'sabir' in self.active_protocols() or held is not None and self._attended(held[0])
 
         def admit():
             # One can begin before the errand has the transmitter, and none after.
-            if attended_contact():
-                raise Refused("an attended contact began before the identification keyed")
-        if attended_contact():
+            if not self.identity.due or self.identity.hold is not hold:
+                raise Refused("identification deferred or replaced before keying")
+            if contact_blocks():
+                raise Refused("a contact began before the identification keyed")
+            if isinstance(hold, _ChannelHold) and self.audio.samples < hold.place()[0]:
+                raise Refused("the channel became busy before the identification keyed")
+        if contact_blocks():
             return False
         with self._admit:
-            if self._owner is not None or self._closed or (
+            if not self.identity.due or self._owner is not None or self._closed or (
                     self._errand is not None and self._errand.is_alive()):
                 return False
+            hold = self.identity.hold
             request = TxRequest(ERRAND, -1, protocol="ident",
                                 emission=emission, at=at, settle_s=self.settle_s, admit=admit)
             def identify():
@@ -1342,6 +1546,24 @@ class TxArbiter:
                     raise LeaseTimeout("arbiter thread did not stop")
 
 
+class QuietArbiter(TxArbiter):
+    """Lends the rig for a retune and admits nothing that would key it."""
+
+    def _acquire(self, request, *, wait):
+        self.refused += 1
+        raise Refused(quiet.REFUSED)
+
+    def identify(self, emission, *, at=None):
+        raise Refused(quiet.REFUSED)
+
+    def identify_if_free(self, emission, *, at=None, done=lambda failure: None):
+        return False
+
+
+#: Faults of whoever holds a lease; every other one is the station's own.
+HOLDER_FAULTS = 'ceiling', 'holder heartbeat expired', 'stream starved'
+
+
 class TxLease:
     def __init__(self, arbiter, protocol, emission, settle_s, idle, authority, capacity):
         if idle not in ("fault", "silence") or capacity <= 0 or settle_s < 0:
@@ -1354,6 +1576,10 @@ class TxLease:
         self.expires = None
         self.responding = False
         self.state_name = "acquiring"
+        #: A limit on the key below the arbiter's own.
+        self.longest_s = math.inf
+        #: Whether ending it leaves its authority standing, for the others who transmit under that.
+        self.shares_authority = False
         self.ceiling_s = None
         self.heartbeat_s = 1.0
         self.key_index = None
@@ -1396,6 +1622,7 @@ class TxLease:
             self.key_kind = "tune" if self.protocol == "tune" else "voice"
             self.ceiling_s = (arb.tune_max_key_s if self.key_kind == "tune"
                               else arb.voice_max_key_s) if attended else arb.rig.max_key_s
+            self.ceiling_s = min(self.ceiling_s, self.longest_s)
             # The 5 s attended client acknowledgement belongs to the control
             # session; every lease holder/pump must still touch within 1 s.
             self.heartbeat_s = 1.0
@@ -1527,7 +1754,8 @@ class TxLease:
         with arb._admit:
             if (self._flight is not None and not self._flight.stop.is_set()
                     and not self._flight.done.is_set()):
-                arb._revoke(self.authority[0])
+                if not self.shares_authority:
+                    arb._revoke(self.authority[0])
                 arb._halt_locked(self._flight, why)
 
     def _drain_takeover(self):

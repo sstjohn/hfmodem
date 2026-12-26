@@ -73,7 +73,8 @@ class Host:
             defaults['CANCELFRAME'] = ['FRAME CANCELLED']
         supported = command.split()[0] in (
             'LISTEN', 'PUBLIC', 'CWID', 'COMPRESSION', 'MYCALL', 'BW500', 'BW2300',
-            'BW2750', 'CHAT', 'CQFRAME', 'CONNECT', 'DISCONNECT', 'ABORT')
+            'BW2750', 'BW500MAX2750', 'BW2300MAX2750', 'BW2750MAX2750', 'BW2750MAX500', 'BW500MAX500',
+            'CHAT', 'CQFRAME', 'CONNECT', 'DISCONNECT', 'ABORT')
         response = self.replies.get(command, defaults.get(command, ['OK'] if supported else ['WRONG']))
         if callable(response):
             response = response()
@@ -275,7 +276,7 @@ def test_initialization_leaves_the_host_not_listening_and_reporting_cqs():
     host = Host(replies={'VERSION': ['VERSION test-host']})
     host.client.initialize('w9ssj')
     assert host.sent == ['LISTEN OFF', 'PUBLIC ON', 'CWID OFF', 'COMPRESSION TEXT',
-                         'CHAT ON', 'LISTEN OFF', 'MYCALL W9SSJ', 'BW500', 'VERSION']
+                         'CHAT ON', 'LISTEN OFF', 'MYCALL W9SSJ', 'BW500MAX2750', 'VERSION']
     host.lines('CQFRAME N9TEST-15 500')
     host.client.poll()
     assert host.events[-1] == v.Event('host', 'CQFRAME N9TEST-15 500')
@@ -288,7 +289,249 @@ def test_initialization_leaves_the_host_not_listening_and_reporting_cqs():
 def test_initialization_sets_the_session_bandwidth(bw):
     host = Host(replies={'VERSION': ['VERSION test-host']})
     host.client.initialize('w9ssj', bw)
-    assert f'BW{bw}' in host.sent and host.client.bandwidth == bw
+    assert f'BW{bw}MAX2750' in host.sent and host.client.bandwidth == bw
+
+
+@pytest.mark.parametrize('bw', v.BANDWIDTHS)
+def test_a_host_without_the_upper_limit_is_set_to_the_one_width(bw):
+    host = Host(replies={'VERSION': ['VERSION test-host'], f'BW{bw}MAX2750': ['WRONG']})
+    host.client.initialize('w9ssj', bw)
+    assert [line for line in host.sent if line.startswith('BW')] == [f'BW{bw}MAX2750', f'BW{bw}']
+    assert host.client.bandwidth == bw
+
+
+def automatic_station():
+    from types import SimpleNamespace
+    from hfmodem.core.regulatory import Control, profile
+    return SimpleNamespace(profile=profile('part97', licence='extra'), control=Control('automatic'),
+                           declared_power_w=None)
+
+
+@pytest.mark.parametrize('initial', [7_102_000, 7_103_000])
+def test_single_width_host_observes_the_segment_limit_and_restores_the_call_width(initial):
+    from hfmodem.kestrel.host.server import HostSession
+    from hfmodem.kestrel.host.vara_modem import VaraHostModem
+    from hfmodem.tests.kestrel.test_any_width import WidthIO, request, stream
+
+    host, modem, warnings = Host(), VaraHostModem(WidthIO()), []
+    modem.answers_any_width = False
+    session = HostSession(Socket(host.command.incoming.append), Socket(), modem)
+    modem.start(session)
+    host.command.respond = lambda data: session._dispatch(data.decode().rstrip('\r'))
+    client = host.client
+    client.initialize('W9SSJ', 2300, cfg=automatic_station(), dial=initial, warn=warnings.append)
+    client.listen()
+    flow = v.Flow(client, lambda hz: None, band=40)
+    flow.tuned(7_103_000)
+    modem.poll()
+    assert [s for s in host.sent if s.startswith('BW')][-2:] == ['BW2300MAX500', 'BW500']
+    assert warnings == ['VARA calls and answers at 500 Hz here under the band rules.']
+    assert (client.bandwidth, client.width, client.answer_max) == (500, 500, 500)
+    assert modem.bandwidth == session.bandwidth == '500'
+    assert stream(modem.station, request('2300')) is None
+    assert stream(modem.station, request('500')) is not None
+    client.request('ABORT')
+    modem.poll()
+    flow.tuned(7_102_000)
+    modem.poll()
+    assert host.sent[-2:] == ['BW2300MAX2750', 'BW2300']
+    assert client.width == client.bandwidth == 2300
+    assert modem.bandwidth == session.bandwidth == '2300'
+
+
+def test_single_width_monitor_keeps_the_selected_call_width_until_answering_another_cq():
+    desk = Desk(bw=2300, BW2300MAX500=['WRONG'], BW500MAX500=['WRONG'])
+    client = desk.host.client
+    client.answer_max = 500
+    client._warn = desk.said.append
+    client.set_bandwidth(2300)
+    desk.session.monitor()
+    assert client.bandwidth == 500 and desk.sent.count('BW500') == 1
+    assert any('monitoring 14105.000 kHz at 500 Hz' in line for line in desk.said)
+    desk.hear('CQFRAME K7ABC 500')
+    desk.session.command('/answer 1')
+    desk.drive(until=lambda: 'CONNECT W9SSJ K7ABC' in desk.sent)
+    assert desk.sent[-3:] == ['BW500', 'LISTEN OFF', 'CONNECT W9SSJ K7ABC']
+
+
+def test_rejected_single_width_does_not_announce_a_setting():
+    warnings = []
+    with pytest.raises(v.Unsupported, match='BW500'):
+        v.vara_width(lambda command: 'WRONG', 2300, 500, warnings.append)
+    assert warnings == []
+
+
+def test_default_chat_answers_every_width_on_one_dial():
+    from hfmodem.kestrel.host.server import HostSession
+    from hfmodem.kestrel.host.vara_modem import VaraHostModem
+    from hfmodem.tests.kestrel.test_any_width import VF, WIDTHS, WidthIO, request, stream
+
+    host, modem = Host(), VaraHostModem(WidthIO())
+    session = HostSession(Socket(host.command.incoming.append), Socket(), modem)
+    modem.start(session)
+    host.command.respond = lambda data: session._dispatch(data.decode().rstrip('\r'))
+    client = host.client
+    client.initialize('W9SSJ')
+    client.listen()
+    modem.poll()
+    for bw in WIDTHS:
+        assert stream(modem.station, request(bw)) is not None
+        assert modem.station._take_link_setup(VF.link_setup_frame(
+            'K7ABC', bw=bw, high_speed=False, compression='OFF'))
+        while host.command.incoming:
+            client.poll(0)
+        assert client.connected and client.width == int(bw) and client.bandwidth == 500
+        client.request('ABORT')
+        modem.poll()
+        while host.command.incoming:
+            client.poll(0)
+        assert not client.connected and client.width == 500
+
+
+def test_the_width_of_a_link_is_the_callers_and_ends_with_it():
+    desk = Desk()
+    desk.host.client.bandwidth = desk.session.bandwidth = 2300
+    desk.hear('CONNECTED N9TEST W9SSJ 500')
+    assert (desk.host.client.width, desk.host.client.bandwidth) == (500, 2300)
+    assert desk.session.contact['bandwidth_hz'] == 500
+    assert any('connected N9TEST at 500 Hz' in line for line in desk.said)
+    desk.hear('DISCONNECTED')
+    assert desk.host.client.width == 2300
+
+
+def test_a_caller_above_the_limit_is_said_once_for_its_repeats():
+    desk = Desk(bw=2750)
+    desk.host.client.answer_max = 500
+    for _ in range(4):
+        desk.hear('UNANSWERED W9SSJ 2300')
+    said = 'a station called W9SSJ at 2300 Hz; not answered: the limit here is 500 Hz'
+    assert desk.said.count(said) == 1
+    desk.host.now += v.TOO_WIDE_S
+    desk.hear('UNANSWERED W9SSJ 2300')
+    assert desk.said.count(said) == 2
+
+
+def test_chat_answer_limit_tracks_initial_dial_slot_and_connected_retune():
+    host, warnings = Host(), []
+    client = host.client
+    client.initialize('W9SSJ', 2750, cfg=automatic_station(), dial=7_103_000, warn=warnings.append)
+    assert 'BW2750MAX500' in host.sent and 'Calls stay at 2750 Hz' in warnings[-1]
+    flow = v.Flow(client, lambda hz: None, band=40)
+    flow.tune(7_102_000)
+    assert host.sent[-1] == 'BW2750MAX2750'
+    client._line('CONNECTED K7ABC W9SSJ 2300')
+    flow.received_tuned(7_103_000)
+    assert host.sent[-1] == 'BW2750MAX500'
+    assert (client.bandwidth, client.width, client.answer_max) == (2750, 2300, 500)
+
+
+def single_width_host(dial):
+    host = Host(replies={'BW2300MAX2750': ['WRONG'], 'BW2300MAX500': ['WRONG']})
+    def width():
+        return ['WRONG'] if host.client.connected else ['OK']
+    host.replies.update(BW500=width, BW2300=width)
+    warnings = []
+    host.client.initialize('W9SSJ', 2300, cfg=automatic_station(), dial=dial, warn=warnings.append)
+    warnings.clear()
+    return host, warnings
+
+
+@pytest.mark.parametrize('origin,target,limit,width', [
+    (7_102_000, 7_103_000, 500, 500),
+    (7_103_000, 7_102_000, 2750, 2300),
+])
+def test_connected_width_refusal_waits_for_an_explicit_width_setting(origin, target, limit, width):
+    host, warnings = single_width_host(origin)
+    client = host.client
+    flow = v.Flow(client, lambda hz: None, band=40)
+    flow.tuned(origin)
+    initial = client.bandwidth
+    host.lines(f'CONNECTED K7ABC W9SSJ {initial}')
+    client.poll()
+    flow.received_tuned(target)
+    commands = [f'BW2300MAX{limit}', f'BW{width}']
+    assert host.sent[-2:] == commands
+    assert flow.dial == target and host.events[-1] == v.Event('tune', str(target))
+    assert (client.answer_max, client.bandwidth, client.width) == (limit, initial, initial)
+    assert not warnings
+    before = len(host.sent)
+    host.lines('PTT ON', 'DISCONNECTED')
+    client.poll()
+    assert len(host.sent) == before
+    host.lines('PTT OFF')
+    client.poll()
+    client.poll()
+    assert len(host.sent) == before
+    client.set_bandwidth(2300)
+    assert host.sent[before:] == commands
+    assert client.width == client.bandwidth == width
+    assert (client.requested_bandwidth or client.bandwidth) == 2300
+    assert len(warnings) == int(width == 500)
+
+
+def test_idle_width_refusal_is_an_error():
+    host, warnings = single_width_host(7_102_000)
+    host.replies['BW500'] = ['WRONG']
+    with pytest.raises(v.Unsupported, match='BW500'):
+        host.client.answer_on(7_103_000)
+    assert host.client.bandwidth == 2300 and not warnings
+
+
+def test_disconnect_waits_for_its_reply_without_retrying_the_width():
+    host, warnings = single_width_host(7_102_000)
+    client = host.client
+    host.lines('CONNECTED K7ABC W9SSJ 2300')
+    client.poll()
+    client.answer_on(7_103_000)
+    def disconnect():
+        host.lines('DISCONNECTED')
+        return ['OK']
+    host.replies['DISCONNECT'] = disconnect
+    client.disconnect()
+    assert host.sent[-1] == 'DISCONNECT'
+    assert client.bandwidth == 2300 and not warnings
+    client.set_bandwidth(2300)
+    assert host.sent[-3:] == ['DISCONNECT', 'BW2300MAX500', 'BW500']
+    assert client.bandwidth == 500 and len(warnings) == 1
+    assert not host.command.incoming
+
+
+@pytest.mark.parametrize('accept_first', [False, True])
+def test_received_qsy_completes_across_a_width_refusal(accept_first):
+    from hfmodem.contact.wire_profile import VaraWireProfile
+    host, _ = single_width_host(7_103_000)
+    client, tunes = host.client, []
+    def retune(target, generation):
+        tunes.append(target)
+        if not accept_first:
+            host.data.incoming.append(v.frame_message('<TL>'))
+        yield from ()
+    flow = v.Flow(client, tunes.append, band=40, received_retune_steps=retune,
+                  wire_profile=VaraWireProfile(accept_before_move=accept_first))
+    flow.tuned(7_103_000)
+    assert client.bandwidth == 500
+    def reply(data):
+        if data == v.frame_message('<QSYR>'):
+            host.lines('BUFFER 0')
+        if data == v.frame_message('<TL>' if accept_first else '<QSYR>'):
+            host.data.incoming.append(v.frame_message('de K7ABC <R+01>'))
+    host.data.respond = reply
+    host.lines('CONNECTED K7ABC W9SSJ 500', 'SN 2')
+    host.data.incoming.append(v.frame_message('<QF:7102000>'))
+    client.poll()
+    request, after, generation, origin = flow.receive()
+    flow.answer_qsy(request, after=after, generation=generation, origin=origin)
+    assert tunes == [7_102_000] and flow.dial == tunes[0]
+    assert client.connected and flow.state is v.State.CONNECTED
+    assert client.width == client.bandwidth == 500 and client.answer_max == 2750
+    assert host.sent[-2:] == ['BW2300MAX2750', 'BW2300']
+    assert host.data.sent[0] == v.frame_message('<QSYR>')
+    assert host.data.sent[-1] == v.frame_message('de W9SSJ <R+02>')
+    host.lines('DISCONNECTED')
+    client.poll()
+    assert client.bandwidth == 500
+    client.set_bandwidth(2300)
+    assert client.bandwidth == 2300
 
 
 def test_initialization_refuses_a_width_vchat_does_not_use():
@@ -433,7 +676,7 @@ def test_cq_at_each_bandwidth_advertises_it_and_waits_on_the_same_slot(bw):
     assert host.client.finish(v.Flow(host.client, tunes.append).cq_steps(2, sniff_seconds=.2, wait_seconds=.5))
     assert tunes == [14_103_500, 14_105_000, 14_103_500]
     assert host.sent.count(command) == 2
-    assert host.sent.index(f'BW{bw}') < host.sent.index(command) < host.sent.index('LISTEN CQ')
+    assert host.sent.index(f'BW{bw}MAX2750') < host.sent.index(command) < host.sent.index('LISTEN CQ')
     assert not any(line.startswith('BW') for line in host.sent[host.sent.index(command):])
 
 
@@ -445,7 +688,7 @@ def test_call_at_each_bandwidth_connects_on_the_slot(bw):
     tunes = []
     host.client.finish(v.Flow(host.client, tunes.append).call_steps('K7QB', slot=12))
     assert tunes == [14_106_500]
-    assert host.sent.index(f'BW{bw}') < host.sent.index('CONNECT W9SSJ K7QB')
+    assert host.sent.index(f'BW{bw}MAX2750') < host.sent.index('CONNECT W9SSJ K7QB')
 
 
 def test_wait_timeout_during_pending_link_does_not_qsy():
@@ -630,6 +873,144 @@ class Desk:
         return [record for record in self.events if record['kind'] == kind]
 
 
+def retuned_desk(origin, target, *, home=None):
+    from hfmodem.contact.chat_channels import Channel
+    desk = Desk(2300, BW2300MAX500=['WRONG'], BW2300MAX2750=['WRONG'])
+    home = home or target
+    desk.flow._channel = Channel('home', 'vara', 40, home, home, 'vchat')
+    client = desk.host.client
+    client._station_config = automatic_station()
+    client._warn = desk.said.append
+    desk.flow.tuned(origin)
+    desk.hear(f'CONNECTED K7ABC W9SSJ {client.bandwidth}')
+    desk.host.replies.update(BW500=['WRONG'], BW2300=['WRONG'])
+    desk.flow.received_tuned(target)
+    assert client.bandwidth == (2300 if origin == 7_102_000 else 500)
+    return desk
+
+
+@pytest.mark.parametrize('origin,target,width', [
+    (7_102_000, 7_103_000, 500),
+    (7_103_000, 7_102_000, 2300),
+])
+@pytest.mark.parametrize('end', ['/stop', '/bye', 'peer'])
+def test_retuned_width_waits_for_close(origin, target, width, end):
+    desk = retuned_desk(origin, target)
+    if end == '/stop':
+        desk.host.replies.update(DISCONNECT=['OK'], ABORT=['DISCONNECTED', 'OK'])
+    contacts = []
+    def accept():
+        contacts.append(desk.session.contact)
+        return ['OK']
+    desk.host.replies[f'BW{width}'] = accept
+    before = len(desk.sent)
+    if end == 'peer':
+        desk.receive('73<DISC>')
+        desk.hear('DISCONNECTED')
+    else:
+        desk.do(end)
+    desk.tick()
+    assert desk.session.steps is None and desk.flow.state is v.State.MONITORING
+    assert desk.host.client.listening and desk.host.client.bandwidth == width
+    assert contacts == [None]
+    assert desk.sent[before:].count(f'BW{width}') == 1
+    assert desk.sent[-2:] == [f'BW{width}', 'LISTEN CQ']
+
+
+def test_retuned_width_uses_the_calling_dial_limit_on_return():
+    desk = retuned_desk(7_102_000, 7_103_000, home=7_102_000)
+    before = len(desk.sent)
+    desk.hear('DISCONNECTED')
+    assert desk.flow.dial == 7_102_000 and desk.host.client.answer_max == 2750
+    assert [s for s in desk.sent[before:] if s.startswith('BW')] == ['BW2300MAX2750', 'BW2300']
+    assert desk.flow.state is v.State.MONITORING and desk.host.client.listening
+
+
+@pytest.mark.parametrize('retry', ['monitor', 'call'])
+def test_retuned_width_refused_once_while_idle(retry):
+    desk = retuned_desk(7_102_000, 7_103_000)
+    client = desk.host.client
+    before = len(desk.sent)
+    desk.hear('DISCONNECTED')
+    desk.tick()
+    assert desk.flow.state is v.State.MONITORING and client.listening
+    assert client.bandwidth == 2300 and client.answer_max == 500
+    assert desk.sent[before:].count('BW500') == 1
+    assert len([s for s in desk.said if 'rejected BW500' in s and '2300 Hz' in s]) == 1
+    desk.host.replies['BW500'] = ['OK']
+    if retry == 'monitor':
+        desk.hear('CONNECTED K7ABC W9SSJ 2300')
+        desk.hear('DISCONNECTED')
+        assert client.listening and desk.sent[-1] == 'LISTEN CQ'
+    else:
+        desk.session.command('/call K7ABC cf')
+        desk.drive(until=lambda: 'CONNECT W9SSJ K7ABC' in desk.sent)
+        assert desk.sent[-1] == 'CONNECT W9SSJ K7ABC'
+    assert client.bandwidth == 500
+    assert desk.sent[before:].count('BW500') == 2
+
+
+@pytest.mark.parametrize('command', ['/beacon now', '/beacon force', '/beacon 10'])
+def test_beacon_width_refusal_restores_listening(command):
+    desk = retuned_desk(7_102_000, 7_103_000)
+    desk.hear('DISCONNECTED')
+    repeating = command == '/beacon 10'
+    if not repeating:
+        replies = iter(['WRONG', 'OK'])
+        desk.host.replies['BW500'] = lambda: [next(replies)]
+    before = len(desk.said)
+    desk.do(command)
+    desk.host.now += v.BEACON_CLEAR_S + 1
+    for _ in range(20):
+        desk.tick()
+    assert desk.host.client.listening and desk.armed[-1]
+    assert desk.session.intent is None and desk.flow.state is v.State.MONITORING
+    assert not desk.session.beacon_pending and not desk.kinds('beacon')
+    assert sum('rejected BW500' in s for s in desk.said[before:]) == 1
+    if repeating:
+        due = desk.session._beacon_due
+        assert 590 < due - desk.host.now <= 600
+        desk.host.now = due
+        for _ in range(20):
+            desk.tick()
+        assert sum('rejected BW500' in s for s in desk.said[before:]) == 2
+        assert desk.host.client.listening and desk.session._beacon_due > due
+    else:
+        assert desk.host.client.bandwidth == 500
+
+
+@pytest.mark.parametrize('arrival', ['PENDING', 'CONNECTED N2AAA W9SSJ 500'])
+@pytest.mark.parametrize('command', [None, '/beacon force', '/call K7ABC cf', '/cq'])
+def test_width_retry_yields_to_caller_during_listen_off(arrival, command):
+    desk = retuned_desk(7_102_000, 7_103_000)
+    if command:
+        desk.hear('DISCONNECTED')
+    desk.host.replies['BW500'] = ['OK']
+    desk.host.replies['LISTEN OFF'] = [arrival, 'OK']
+    before = len(desk.sent)
+    if command:
+        desk.session.command(command)
+        desk.tick()
+    else:
+        desk.hear('DISCONNECTED')
+    client = desk.host.client
+    assert client.listening and client.bandwidth == 2300
+    assert not any(s.startswith(('BW', 'CONNECT ', 'CQFRAME')) for s in desk.sent[before:])
+    assert not any('Bandwidth changes need' in s for s in desk.said)
+    desk.host.replies['LISTEN OFF'] = ['OK']
+    if arrival == 'PENDING':
+        assert client.pending
+        desk.hear('CANCELPENDING')
+    else:
+        assert desk.session.contact['peer'] == 'N2AAA' and desk.session.contact['how'] == 'incoming'
+        assert desk.flow.state is v.State.CONNECTED
+        desk.hear('DISCONNECTED')
+    desk.tick()
+    assert desk.session.contact is None and desk.flow.state is v.State.MONITORING
+    assert client.listening and client.bandwidth == 500
+    assert desk.sent[before:].count('BW500') == 1
+
+
 def test_pending_broadcast_confirmation_explains_blocked_commands():
     from hfmodem.tests.contact.test_broadcast_client import desk, start, wire
     d = desk()
@@ -646,8 +1027,7 @@ def test_pending_broadcast_confirmation_explains_blocked_commands():
         said = len(d.said)
         assert d.session.command(command)
         assert d.said[said:] == [
-            'Broadcast retune confirmation pending; /all yes acknowledges and proceeds; '
-            '/all no cancels the retune and stays here']
+            'Frames may still go out after the move: /all yes moves, /all no stays here']
         assert d.session.broadcast._retune_command == '/all off'
         assert d.session.broadcast.possibly_outstanding == 1
         assert d.session.steps is None and not d.session.broadcast.active
@@ -699,6 +1079,7 @@ def test_answer_a_heard_cq_from_monitoring_to_monitoring(monkeypatch):
     assert desk.do('/answer 2')
     desk.receive('de N0TEST <R+03> <S:VE>\r\nGood evening')
     assert desk.do('hello from Chicago')
+    desk.hear('BUFFER 40', 'BUFFER 0')
     assert desk.do('/bye')
     desk.tick()
     assert [line for line in desk.said if not line.startswith(('Operation: ', 'Data: '))] == [
@@ -709,9 +1090,8 @@ def test_answer_a_heard_cq_from_monitoring_to_monitoring(monkeypatch):
         'connecting N0TEST on 14106.500 kHz at 500 Hz',
         'connected N0TEST; Enter sends, /bye ends',
         'N0TEST: chat client',
-        'N0TEST: de N0TEST <R+03> <S:VE>',
-        '        Good evening',
-        'N0TEST advertises: VMail, email (availability not yet checked).',
+        'N0TEST: de N0TEST <R+03> <S:VE>\n        Good evening',
+        'N0TEST advertises: VMail, email',
         'N0TEST disconnected; keying line reads LOW',
         'monitoring 14105.000 kHz at 500 Hz, auto-answer on',
     ]
@@ -719,7 +1099,7 @@ def test_answer_a_heard_cq_from_monitoring_to_monitoring(monkeypatch):
     assert desk.texts == ['15 de W9SSJ <R+06>', '19 hello from Chicago\n', '8 73<DISC>']
     assert desk.sent[desk.sent.index('CONNECT W9SSJ N0TEST') - 1] == 'LISTEN OFF'
     assert desk.sent[-3:] == ['DISCONNECT', 'LISTEN OFF', 'LISTEN CQ']
-    assert [line for line in desk.sent if line.startswith('BW')] == ['BW500']
+    assert [line for line in desk.sent if line.startswith('BW')] == ['BW500MAX2750']
     assert desk.armed == [True, True, True]
     opened, contact = desk.kinds('contact')
     assert opened['ended_utc'] is None and opened['started_utc'] == contact['started_utc']
@@ -747,14 +1127,14 @@ def test_answer_follows_the_cqs_bandwidth_and_returns_to_the_sessions(bw, monkey
     desk.do('/answer 1')
     assert f'answering K7QB on slot 2 (14103.500 kHz) at {bw} Hz' in desk.said
     widths = [line for line in desk.sent if line.startswith('BW')]
-    assert widths == ['BW500'] + ([f'BW{bw}'] if bw != 500 else [])
+    assert widths == ['BW500MAX2750'] + ([f'BW{bw}MAX2750'] if bw != 500 else [])
     if bw != 500:
-        assert desk.sent.index(f'BW{bw}') < desk.sent.index('CONNECT W9SSJ K7QB')
+        assert desk.sent.index(f'BW{bw}MAX2750') < desk.sent.index('CONNECT W9SSJ K7QB')
     assert desk.host.client.bandwidth == bw
     desk.do('/bye')
     desk.tick()
     assert desk.host.client.bandwidth == 500
-    assert [line for line in desk.sent if line.startswith('BW')] == widths + (['BW500'] if bw != 500 else [])
+    assert [line for line in desk.sent if line.startswith('BW')] == widths + (['BW500MAX2750'] if bw != 500 else [])
     assert desk.sent[-1] == 'LISTEN CQ' and desk.tunes == [14_103_500, 14_105_000]
 
 
@@ -813,16 +1193,19 @@ def test_connected_peer_keeps_its_full_call(mine, peer, incoming):
     assert desk.session.peer == peer
 
 
-def test_call_uses_the_peers_heard_bandwidth_or_the_sessions():
-    desk = Desk(**{'CONNECT W9SSJ WE3MAY': ['OK', 'CONNECTED W9SSJ WE3MAY 2300'],
-                   'CONNECT W9SSJ K7QB': ['OK', 'CONNECTED W9SSJ K7QB 500']})
-    desk.hear('SN 2.0', 'CQFRAME WE3MAY-12 2300')
+@pytest.mark.parametrize('bw,heard', [(500, 2300), (2300, 2750), (2750, 500)])
+def test_call_keeps_the_session_bandwidth_even_after_a_cq(bw, heard):
+    desk = Desk(bw, **{'CONNECT W9SSJ WE3MAY': ['OK', f'CONNECTED W9SSJ WE3MAY {bw}'],
+                       'CONNECT W9SSJ K7QB': ['OK', f'CONNECTED W9SSJ K7QB {bw}']})
+    desk.hear('SN 2.0', f'CQFRAME WE3MAY-12 {heard}')
     desk.do('/call we3may 12')
-    assert desk.sent[-3:] == ['BW2300', 'LISTEN OFF', 'CONNECT W9SSJ WE3MAY']
+    assert desk.sent[-2:] == ['LISTEN OFF', 'CONNECT W9SSJ WE3MAY']
+    assert desk.session.contact['bandwidth_hz'] == bw
     assert desk.tunes == [14_106_500] and desk.texts == ['15 de W9SSJ <R+02>']
     desk.hear('DISCONNECTED')
     desk.do('/call K7QB cf')
-    assert desk.sent[-2:] == ['LISTEN OFF', 'CONNECT W9SSJ K7QB'] and 'BW2300' not in desk.sent[-6:]
+    assert desk.sent[-2:] == ['LISTEN OFF', 'CONNECT W9SSJ K7QB']
+    assert [line for line in desk.sent if line.startswith('BW')] == [f'BW{bw}MAX2750']
     assert desk.tunes == [14_106_500, 14_105_000]
     assert desk.texts == ['15 de W9SSJ <R+02>']
     assert desk.legacy_said[-1] == 'connected K7QB; Enter sends, /bye ends'
@@ -843,6 +1226,15 @@ def test_an_incoming_connect_is_a_contact_on_the_calling_frequency():
     desk.line = False
     desk.tick()
     assert desk.flow.state is v.State.MONITORING
+
+
+@pytest.mark.parametrize('state, offered', [('waiting', False), ('closing', True)])
+def test_a_contact_that_could_not_recover_names_the_report_command(state, offered):
+    desk = Desk()
+    desk.hear('CONNECTED N0TEST W9SSJ 500')
+    desk.session.diagnostic('link_recovery', state=state, text='no valid retry accepted')
+    desk.hear('DISCONNECTED')
+    assert any('/report' in line for line in desk.said) is offered
 
 
 def test_auto_off_stops_answering_but_keeps_the_heard_list():
@@ -868,7 +1260,7 @@ def test_beacons_and_suffixless_cqs_are_listed_and_answered_on_the_calling_frequ
     desk.drive(until=lambda: '25 <QSYF>000014104250</QSYF>' in desk.texts)
     assert 'answering AE5JO on the calling frequency at 2750 Hz' in desk.said
     assert desk.tunes == [] and desk.texts == ['25 <QSYF>000014104250</QSYF>']
-    assert desk.sent[-3:] == ['BW2750', 'LISTEN OFF', 'CONNECT W9SSJ AE5JO']
+    assert desk.sent[-3:] == ['BW2750MAX2750', 'LISTEN OFF', 'CONNECT W9SSJ AE5JO']
 
 
 def test_heard_list_keeps_numbers_and_ages_and_rejects_a_stale_answer(monkeypatch):
@@ -906,6 +1298,7 @@ def test_errors_are_said_and_a_failed_call_returns_to_monitoring():
     assert desk.kinds('error') == [dict(kind='error', text='nothing heard yet'),
                                    dict(kind='error', text='Connection attempt ended without a link')]
     assert [record['state'] for record in desk.kinds('state')][-3:] == ['connecting', 'failed', 'monitoring']
+    assert desk.sent[-1] == 'LISTEN CQ' and desk.host.client.answer_max == 2750
 
 
 def test_a_call_our_own_capture_ended_says_so_and_the_next_does_not():
@@ -1060,6 +1453,7 @@ def test_stop_during_a_connect_attempt_aborts_and_returns():
     desk.drive()
     assert desk.legacy_said[-2:] == ['call to K7QB stopped', 'monitoring 14105.000 kHz at 500 Hz, auto-answer on']
     assert desk.tunes == [14_103_500, 14_105_000] and desk.session.contact is None
+    assert desk.sent[-1] == 'LISTEN CQ' and desk.host.client.answer_max == 2750
 
 
 def test_a_second_flow_waits_for_stop():
@@ -1158,7 +1552,7 @@ def test_stop_during_connected_opening_closes_without_sending_greeting():
     desk.drive(until=lambda: desk.host.client.connected)
     assert desk.session.steps is not None
     desk.session.command('/stop')
-    assert any('Stopping link' in line for line in desk.said)
+    assert any('dropping the link and any unsent text' in line for line in desk.said)
     desk.hear('SN 4.0')
     desk.drive()
     assert desk.texts == []
@@ -1307,7 +1701,7 @@ def test_an_attempt_names_the_caller_the_host_read():
     desk = Desk()
     desk.session.caller = lambda: 'KA8CPF'
     desk.hear('PENDING', 'PTT ON', 'PTT OFF', 'CANCELPENDING')
-    assert desk.legacy_said[-1] == '\aKA8CPF called you; link setup not read'
+    assert desk.legacy_said[-1] == '\aKA8CPF called you, but the call was only partly read'
     assert desk.kinds('attempt')[-1]['caller'] == 'KA8CPF'
 
 
@@ -1322,7 +1716,7 @@ def test_an_attempt_keeps_a_caller_read_before_cancelpending():
     read[0] = None
     desk.host.now = started + 30
     desk.hear('PTT OFF', 'CANCELPENDING')
-    assert desk.legacy_said[-1] == '\aKA8CPF called you; link setup not read'
+    assert desk.legacy_said[-1] == '\aKA8CPF called you, but the call was only partly read'
     attempt, = desk.kinds('attempt')
     assert (attempt['caller'], attempt['called'], attempt['bandwidth_hz'], attempt['seconds']) == (
         'KA8CPF', 'W9SSJ', 500, 30.1)
@@ -1478,11 +1872,12 @@ def test_away_greets_a_caller_keeps_receiving_until_absolute_deadline(tmp_path):
     assert desk.do('/vmail')
     assert desk.legacy_said[-1].startswith('  1  2') and desk.legacy_said[-1].endswith('Z  from KB6CIO    RE: Exploring New Paths - 2')
     assert desk.do('/vmail 1')
-    shown = len(body.replace('\r\n', '\n').split('\n'))
-    assert desk.legacy_said[-shown - 2].startswith('VMail 1 from KB6CIO to W9SSJ, 2')
-    assert desk.legacy_said[-shown - 2].endswith(', 14105.000 kHz')
-    assert desk.legacy_said[-shown - 1] == 'subject: RE: Exploring New Paths - 2'
-    assert desk.legacy_said[-shown] == '  KL7QR» Hello Ale,' and desk.legacy_said[-1] == '  '
+    assert desk.legacy_said[-3].startswith('VMail 1 from KB6CIO to W9SSJ, 2')
+    assert desk.legacy_said[-3].endswith(', 14105.000 kHz')
+    assert desk.legacy_said[-2] == 'subject: RE: Exploring New Paths - 2'
+    shown = desk.legacy_said[-1].split('\n')
+    assert len(shown) == len(body.replace('\r\n', '\n').split('\n'))
+    assert shown[0] == '  KL7QR» Hello Ale,' and shown[-1] == '  '
     index, = (tmp_path / 'index.jsonl').read_text(encoding='utf-8').splitlines()
     record = json.loads((tmp_path / (json.loads(index)['id'] + '.json')).read_text(encoding='utf-8'))
     assert record == {'id': record['id'], 'utc': record['utc'], 'direction': 'in', 'from': 'KB6CIO', 'to': 'W9SSJ',
@@ -1510,7 +1905,7 @@ def test_vmail_send_composes_to_a_line_of_dot_and_the_peers_smr_confirms(tmp_pat
         assert desk.do(line)
     assert desk.texts[-1] == v.frame_message(
         '<SM><SBJ:RE: Exploring New Paths - 2><MSG:Hello Alex,\r\n\r\nSee you on 20 m.>').decode()
-    assert desk.legacy_said[-1] == 'VMail queued for N0TEST; waiting for peer acknowledgement <SMR>'
+    assert desk.legacy_said[-1] == 'VMail queued for N0TEST'
     desk.receive('<SMR>')
     assert desk.legacy_said[-2:] == ['N0TEST: <SMR>', 'N0TEST acknowledged the VMail']
     desk.receive('<SMR>')
@@ -1741,6 +2136,76 @@ def test_a_contact_the_peer_closes_identifies_after_the_peers_ident_at_its_width
     desk.hear('PTT ON', 'PTT OFF', 'DISCONNECTED')
     assert [(i['bw'], i['after_peer'], i['dial']) for i in desk.ids] == [(bw, True, 14_103_500)]
     assert 'DISCONNECT' not in desk.sent and desk.host.client.bandwidth == 500
+
+
+@pytest.mark.parametrize('pending', [False, True])
+def test_an_expected_callback_carries_the_held_id(pending):
+    desk = Desk()
+    desk.hear('CONNECTED K7QB W9SSJ 500', 'PTT ON', 'PTT OFF')
+    desk.session.awaited = lambda: 'K7QB'
+    desk.hear('DISCONNECTED')
+    assert desk.session.contact is None and desk.session.owed and not desk.ids
+    if pending:
+        desk.hear('PENDING', 'PTT ON', 'PTT OFF')
+    desk.hear('CONNECTED K7QB-2 W9SSJ 500')
+    assert desk.session.contact['peer'] == 'K7QB-2' and desk.session.contact['how'] == 'incoming'
+    assert 'ABORT' not in desk.sent and desk.session.owed and not desk.ids
+    desk.session.awaited = lambda: None
+    desk.receive('back again')
+    assert any('back again' in line for line in desk.said)
+    desk.hear('DISCONNECTED')
+    assert len(desk.ids) == 1 and not desk.session.owed
+
+
+@pytest.mark.parametrize('blocked, expected', [
+    ('auto off', False), ('quiet', False), ('quiet', True),
+    ('transmit refusal', False), ('transmit refusal', True)])
+def test_a_held_id_respects_answer_settings(monkeypatch, blocked, expected):
+    desk = Desk()
+    session = desk.session
+    desk.hear('CONNECTED K7QB W9SSJ 500', 'PTT ON', 'PTT OFF')
+    session.id_free = lambda: False
+    session.awaited = lambda: 'K7QB' if expected else None
+    desk.hear('DISCONNECTED')
+    assert session._closing and session.owed
+    if blocked == 'quiet':
+        monkeypatch.setattr(v.quiet, 'on', lambda: True)
+    elif blocked == 'auto off':
+        session.auto = False
+    else:
+        session.transmit_refusal = 'parked'
+    for line in ('PENDING', 'CONNECTED K7QB W9SSJ 500'):
+        before = len(desk.sent)
+        session.client._line(line)
+        assert desk.sent[before:] == ['LISTEN OFF', 'ABORT']
+        assert session.contact is None and session.owed and not desk.ids
+
+
+def test_a_modem_change_can_proceed_while_only_the_closing_id_waits():
+    desk = Desk()
+    desk.hear('CONNECTED K7QB W9SSJ 500', 'PTT ON', 'PTT OFF')
+    session = desk.session
+    session.id_free = lambda: False
+    desk.hear('DISCONNECTED')
+    assert session._closing and session.owed and not desk.ids
+    assert not session.client.connected and session.steps is None
+    assert session.can_change_modem
+
+
+def test_a_modem_change_waits_while_the_link_is_closing():
+    session = answered().session
+    assert session.client.connected and session.can_change_modem
+    session._closing = True
+    assert not session.can_change_modem
+
+
+def test_a_held_id_does_not_admit_a_different_caller_while_closing():
+    desk = Desk()
+    desk.hear('CONNECTED K7QB W9SSJ 500', 'PTT ON', 'PTT OFF')
+    desk.session.awaited = lambda: 'K7QB'
+    desk.hear('DISCONNECTED')
+    desk.hear('PENDING', 'CONNECTED N0TEST W9SSJ 500')
+    assert 'ABORT' in desk.sent and desk.session.contact is None and desk.session.owed
 
 
 def test_a_link_lost_with_the_key_down_identifies_when_the_key_lifts():
@@ -1997,3 +2462,88 @@ def test_registered_and_other_bitrate_lines_do_not_classify_a_pending_bracket(bi
     c._line('CANCELPENDING')
     assert c.link_generation == generation + 1 and not c._kiss_brackets
     assert any(e.kind == 'pending_unknown' for e in host.events)
+
+
+def test_a_call_with_a_width_of_its_own_gives_the_channels_width_back():
+    desk = Desk()
+    desk.session.call('K7QB', bandwidth=2300)
+    desk.drive(lambda: any(line.startswith('CONNECT ') for line in desk.sent))
+    assert desk.sent.index('BW2300MAX2750') < next(i for i, line in enumerate(desk.sent) if line.startswith('CONNECT '))
+    assert desk.session.client.bandwidth == 2300 and desk.session.bandwidth == 500
+    desk.hear('DISCONNECTED')
+    desk.drive(lambda: desk.session.client.bandwidth == 500)
+    assert desk.sent.index('BW500MAX2750', desk.sent.index('BW2300MAX2750'))
+
+
+def test_a_session_beside_a_contact_in_another_mode_leaves_the_dial_until_it_ends():
+    desk = Desk()
+    desk.flow.dial, desk.tunes[:] = 14_104_250, []
+    desk.session.contact_elsewhere = lambda: 'VARA'
+    with pytest.raises(v.Unlent, match='VARA has the contact'):
+        desk.session.monitor()
+    desk.session._await_rig('VARA has the contact')
+    desk.tick()
+    desk.tick()
+    assert desk.tunes == [] and desk.flow.dial == 14_104_250
+    assert [line for line in desk.said if line.startswith('back to ')] == [
+        'back to 14105.000 kHz once the rig is free: VARA has the contact']
+    desk.session.contact_elsewhere = lambda: None
+    desk.tick()
+    assert desk.tunes == [14_105_000] and desk.flow.state is v.State.MONITORING
+
+
+@pytest.mark.parametrize('callback', ['agreed', 'unexpected', 'another station', 'later', 'outgoing'])
+def test_only_the_next_agreed_incoming_contact_can_send_a_draft(callback):
+    d = answered()
+    s = d.session
+    d.do('/vmail send weather')
+    d.do('rain')
+    d.hear('DISCONNECTED')
+    d.hear('PENDING', 'CANCELPENDING')
+    if callback == 'later':
+        d.hear('CONNECTED N0TEST W9SSJ 500', 'DISCONNECTED')
+    peer = 'K1ABC' if callback == 'another station' else 'N0TEST'
+    if callback != 'unexpected':
+        s.awaited = lambda: peer
+    d.hear('CONNECTED W9SSJ N0TEST 500' if callback == 'outgoing' else f'CONNECTED {peer} W9SSJ 500')
+    assert s.contact is not None
+    before = list(d.texts)
+    d.do('.')
+    if callback == 'agreed':
+        assert '<MSG:rain>' in d.texts[-1]
+    else:
+        assert d.texts == before and 'earlier contact' in d.said[-1]
+
+
+@pytest.mark.parametrize('blocked', [None, 'other', 'expired', 'quiet', 'refused', 'busy'])
+@pytest.mark.parametrize('held', [False, True])
+def test_auto_off_takes_only_the_awaited_callback(monkeypatch, blocked, held):
+    desk = Desk()
+    s = desk.session
+    waiting = 'K7QB'
+    s.awaited = lambda: waiting
+    if held:
+        desk.hear('CONNECTED K7QB W9SSJ 500', 'PTT ON', 'PTT OFF', 'DISCONNECTED')
+        assert s._closing and s.owed
+    s.auto = False
+    if blocked == 'quiet':
+        monkeypatch.setattr(v.quiet, 'on', lambda: True)
+    elif blocked == 'refused':
+        s.transmit_refusal = 'parked'
+    elif blocked == 'busy':
+        s.contact_elsewhere = lambda: 'ARDOP'
+    desk.hear('PENDING')
+    if blocked == 'expired':
+        waiting = None
+    peer = 'N0TEST' if blocked == 'other' else 'K7QB-2'
+    desk.hear(f'CONNECTED {peer} W9SSJ 500')
+    assert not s.auto
+    if blocked:
+        assert s.contact is None
+    else:
+        assert s.contact and s.peer == peer and 'ABORT' not in desk.sent
+        waiting = None
+        desk.hear('DISCONNECTED')
+        assert len(desk.ids) == int(held) and not s.owed
+        desk.hear('CONNECTED K7QB W9SSJ 500')
+        assert s.contact is None

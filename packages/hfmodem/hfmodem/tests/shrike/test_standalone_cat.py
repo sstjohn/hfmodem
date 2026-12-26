@@ -45,6 +45,10 @@ class Driver(Cat):
         self.commands.append(('power', watts))
 
 
+#: The X6100 helper this drives is refused on Windows, where a key also waits for the OFF before it.
+pending_off_gates = pytest.mark.posix_only('Windows has no CAT key-up to follow a pending OFF')
+
+
 @pytest.fixture
 def owner(monkeypatch, capsys):
     monkeypatch.delenv('HFMODEM_STATION', raising=False)
@@ -104,6 +108,7 @@ def test_prepared_cancel_never_submits_on_or_unkeys_the_next_generation(owner):
     assert line.edges == [(1, True), (1, False)]
 
 
+@pending_off_gates
 @pytest.mark.parametrize('state', ['negative', 'expired', 'transport_error', 'unknown'])
 def test_failed_on_receipt_stops_only_its_audio_and_next_key_works(owner, state):
     rig, driver, line, clock = owner
@@ -135,6 +140,7 @@ def test_watchdog_uses_the_prepared_token_and_old_timer_cannot_stop_next_key(own
     assert rig.core.keyed and line.edges == [(1, True), (1, False), (2, True)]
 
 
+@pending_off_gates
 def test_off_is_pending_for_three_seconds_and_late_failure_fences_accounting(owner):
     rig, driver, line, clock = owner
     key = rig.prepare(duration_s=.12, settle_s=.05)
@@ -145,7 +151,7 @@ def test_off_is_pending_for_three_seconds_and_late_failure_fences_accounting(own
     rig.account(fence)
     attempt = rig.core.attempts[1]
     assert attempt.off.state == 'pending'
-    assert attempt.cleanup_timer.seconds == pytest.approx(3)
+    assert attempt.cleanup_timer.interval == pytest.approx(3)
     assert not fence.called
     attempt.cleanup_timer.fire()
     assert attempt.off.state == 'expired' and fence.call_count == 1
@@ -153,6 +159,7 @@ def test_off_is_pending_for_three_seconds_and_late_failure_fences_accounting(own
     assert rig.prepare(duration_s=.12, settle_s=.05)(True)
 
 
+@pending_off_gates
 def test_negative_submission_is_nonfatal_and_has_one_off(owner):
     rig, driver, line, clock = owner
     line.on_outcome = 'negative'
@@ -164,6 +171,7 @@ def test_negative_submission_is_nonfatal_and_has_one_off(owner):
     assert rig.prepare(duration_s=.12, settle_s=.05)(True)
 
 
+@pending_off_gates
 def test_write_failure_cleans_up_and_next_key_works(owner):
     rig, driver, line, clock = owner
     line.fail_on = True
@@ -286,6 +294,7 @@ def test_guard_prepares_before_duplex_queue_and_preserves_sample_deadline(owner,
     assert rig.core.attempts[1].on.state == 'pending'
 
 
+@pending_off_gates
 @pytest.mark.parametrize('prepare_before_queue', [False, True])
 def test_prearmed_cancel_does_not_submit_and_refused_burst_keeps_stream(
         owner, tmp_path, monkeypatch, prepare_before_queue):
@@ -403,7 +412,8 @@ def test_run_local_tr_reaches_p2_control_receive_window(tr, cycle_s, path):
     rx.cs_seen, rx._p2_answer_excess = False, None
     rx.host = SimpleNamespace(protocol=spec.Protocol.PACTOR2,
         peer=SimpleNamespace(tr_switch_s=tr), arq=SimpleNamespace(
-            state=arq.State.CONNECTED, _link_generation=1, p2_entry_pending=False))
+            state=arq.State.CONNECTED, _link_generation=1, p2_entry_pending=False,
+            _qrt_pending=False))
     rx._entry_p1_reply_extent = lambda raster: None
     rx._entry_repeat_eligible = lambda raster, start: False
     rx._p3_reply_bracket = lambda *a: None
@@ -428,7 +438,8 @@ def test_run_local_tr_reaches_p3_control_receive_window(tr):
     rx = object.__new__(onair._SessionRx)
     rx.host = SimpleNamespace(protocol=spec.Protocol.PACTOR3,
         peer=SimpleNamespace(tr_switch_s=tr), arq=SimpleNamespace(
-            unconfirmed_breakin=False, entry_pending=True, _p3_data_inflight=False))
+            unconfirmed_breakin=False, entry_pending=True, _p3_data_inflight=False,
+            _qrt_pending=False))
     rx._p3_answer_at = rx._p3_turn_delay = None
     emitted = round(.810 * onair.FS)
     raster = SimpleNamespace(_p3_keyed_reply=(1, 0, emitted, round(1.25 * onair.FS)),
@@ -455,7 +466,8 @@ def test_station_timing_and_key_limit_are_inherited_without_another_owner(tmp_pa
     runtime._port_lock = threading.Lock()
     runtime._retire_port = lambda: None
     runtime.drive_reference_mv = 3000
-    runtime.answers_alone = True
+    runtime.answers_alone, runtime.mylevel = True, 3
+    runtime._cipher_modes = 'none'
     monkeypatch.setattr(station_runtime, 'StationInput', lambda *a, **kw: SimpleNamespace())
     monkeypatch.setattr(onair.RadioTx, 'prepare_p1_setup', lambda self: None)
     monkeypatch.setattr(onair, '_SessionRx', lambda host: SimpleNamespace())
@@ -496,6 +508,7 @@ tx_latency_ms = 30
     assert 'ignores transmit latency overrides' in text
 
 
+@pending_off_gates
 def test_old_failed_receipt_during_new_submission_cannot_cancel_new_audio(owner):
     rig, driver, line, clock = owner
     first = rig.prepare(duration_s=.12, settle_s=.05)
@@ -514,6 +527,7 @@ def test_old_failed_receipt_during_new_submission_cannot_cancel_new_audio(owner)
     assert rig.core.keyed and line.edges == [(1, True), (1, False), (2, True)]
 
 
+@pending_off_gates
 @pytest.mark.parametrize('phase', ['admit', 'warm', 'play'])
 def test_playback_exception_cancels_its_prepared_key_without_retiring_owner(owner, monkeypatch, phase):
     rig, driver, line, clock = owner
@@ -667,6 +681,7 @@ def test_fixed_grid_audio_submits_without_receipt_wait_or_line_readback(owner, m
     assert stream.slept[0] == pytest.approx(stream._dac_time(stream._tx_at) - .05)
 
 
+@pending_off_gates
 def test_failed_and_successful_bursts_share_one_radio_session(owner, monkeypatch, tmp_path):
     rig, driver, line, clock = owner
     monkeypatch.setattr(onair.threading, 'Thread', lambda **kw: SimpleNamespace(start=lambda: None))

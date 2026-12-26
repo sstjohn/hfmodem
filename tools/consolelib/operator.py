@@ -20,7 +20,9 @@ def mode_root(name):
     return data_root() / 'working' / name
 
 
-MODES = ('pactor', 'vara', 'ardop', 'rpr')
+MODES = ('pactor', 'vara', 'ardop', 'rpr', 'mercury', 'data2g')
+WIDTHS = {'vara': (500, 2300, 2750), 'ardop': (200, 500, 1000, 2000), 'rpr': (500,),
+          'mercury': (500, 2300, 2750), 'data2g': (500, 1200, 2300)}
 
 
 def read_roster(path):
@@ -118,17 +120,37 @@ def witness_inventory():
     return Path(named).expanduser().resolve() if named else data_root() / 'kiwi-candidates.csv'
 
 
+def public_files():
+    """Every file a mode reads from another project's publication."""
+    from hfmodem.harrier import js8_words
+    return (js8_words.LIST,)
+
+
+def fetch_public(root):
+    for file in public_files():
+        if file.read(root) is not None:
+            continue
+        print(f'Fetching {file.name} ({file.licence}) from {file.url.format(revision=file.revision)}')
+        try:
+            print(f'  kept in {file.fetch(root)}')
+        except (OSError, ValueError) as error:
+            print(f'  not fetched: {error}. Run `console data init` again to retry.')
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='console data', description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
-    sub.add_parser('init', help='create empty per-mode rosters without replacing existing data')
+    sub.add_parser('init', help='create empty per-mode rosters and fetch published '
+                   'tables that some modes read, without replacing existing data')
     imp = sub.add_parser('import-roster', help='validate and import an explicitly named JSON roster')
-    imp.add_argument('mode', choices=MODES)
-    imp.add_argument('path', type=Path)
+    imp.add_argument('mode', choices=MODES, help='the mode whose list it is')
+    imp.add_argument('path', type=Path, help='the station list, as JSON')
     imp.add_argument('--replace', action='store_true', help='replace an existing nonempty roster')
+    calls = sub.add_parser('import-calls', help='learn from the calls logged in another folder')
+    calls.add_argument('folder', type=Path, help='the folder that holds the working folder, or one mode\'s own; only read')
     refresh = sub.add_parser('refresh', help='bring one mode\'s stations up to date, as `console peers refresh MODE`, '
                              'or with kiwi the public KiwiSDR witness inventory')
-    refresh.add_argument('mode', choices=(*MODES, 'kiwi'))
+    refresh.add_argument('mode', choices=(*MODES, 'kiwi'), help='whose stations, or kiwi for the receivers')
     refresh.add_argument('--csv', type=Path, help='read a saved winlink.org channel CSV and download nothing')
     field = sub.add_parser('field')
     field.add_argument('name', choices=('mycall', 'grid', 'data-root', 'witness-inventory'))
@@ -146,6 +168,14 @@ def run(argv):
         from . import gateways
         print('\n'.join(gateways.refresh([args.mode], csv_path=args.csv)))
         return 0
+    if args.action == 'import-calls':
+        from . import outcomes, planner
+        if not planner.home_grid():
+            print('No station grid is set, so no distances are kept; import again once it is.')
+        added, known, left = outcomes.import_from(args.folder)
+        print(f'{added} call(s) added, {known} already known, {left} left out '
+              '(chat contacts, and records with no station or no readable result)')
+        return 0
     if args.action == 'field':
         value = (data_root() if args.name == 'data-root' else witness_inventory()
                  if args.name == 'witness-inventory' else getattr(identity(), args.name))
@@ -156,7 +186,9 @@ def run(argv):
             path = roster_file(name)
             if not path.exists():
                 write_roster(path, {'peers': []})
-        print(f'Operator data: {data_root()}\nFetch the stations to call: console peers refresh')
+        print(f'Operator data: {data_root()}')
+        fetch_public(data_root())
+        print('Fetch the stations to call: console peers refresh')
         return 0
     from hfmodem.core.band import DIAL_OFFSET_HZ
     data = json.loads(args.path.read_text(encoding='utf-8'))
@@ -170,10 +202,8 @@ def run(argv):
                 or peer['id'] in seen):
             raise ValueError('Peer IDs must be nonempty and unique.')
         seen.add(peer['id'])
-        if args.mode in ('vara', 'ardop', 'rpr'):
-            widths = (500, 2300, 2750) if args.mode == 'vara' else (500,) if args.mode == 'rpr' else (200, 500, 1000, 2000)
-            if peer.get('bw_hz') not in widths:
-                raise ValueError(f'{args.mode} peers need bw_hz in {widths}.')
+        if (widths := WIDTHS.get(args.mode)) and peer.get('bw_hz') not in widths:
+            raise ValueError(f'{args.mode} peers need bw_hz in {widths}.')
         if (not isinstance(peer['call'], str) or not peer['call']
                 or (not isinstance(peer['band_m'], int) and not (args.mode == 'rpr' and peer['band_m'] is None))
                 or not isinstance(peer['centre_hz'], int) or not isinstance(peer['dial_hz'], int)

@@ -294,14 +294,14 @@ bash xara/check.sh phy --level 1 --level 4 --snr 3 \
 
 The default ladder has 11 conditions: clean, inf, AWGN +10/+3/0/-5/-10/-15,
 moderate/+3, poor/+3, and moderate/+10 with +50 Hz/+0.1 Hz/s/+50 ppm. It uses one
-seed, speed limited mode and 256 bytes/OFF: 66 sessions and 66 controls before filters.
-Default PHY probes levels 1 and 4 at clean and AWGN/+3, with directional controls.
-The full ladder adds good/+3/-5/-10, moderate/-5/-10, poor/-5/-10, independent
-±50 Hz, ±0.1 Hz/s and ±50 ppm at +10, plus AWGN/0 with QRN. Clean runs once;
-other conditions use three independent seed replicates. High speed capable mode is added
-only at clean, inf, AWGN/+10/+3 and good/+3. Full PHY uses every normal level,
-QAM pairs, clean/inf, the AWGN waterfall and moderate/+3/-5/-10, one seed. Short
-high speed capable transfers report actual levels and do not prove sustained high speed.
+seed, speed limited mode and 256 bytes/OFF: 66 sessions and 66 controls before
+filters. Default PHY probes levels 1 and 4 at clean and AWGN/+3, with directional
+controls. The full ladder adds good/+3/-5/-10, moderate/-5/-10, poor/-5/-10,
+independent ±50 Hz, ±0.1 Hz/s and ±50 ppm at +10, plus AWGN/0 with QRN. Clean runs
+once; other conditions use three independent seed replicates. High speed capable
+mode is added only at clean, inf, AWGN/+10/+3 and good/+3. Full PHY uses every
+normal level, QAM pairs, clean/inf, the AWGN waterfall and moderate/+3/-5/-10, one
+seed. Short high speed capable transfers report actual levels.
 
 A and B are fixed positions, independent of caller. A is Kestrel in sessions and
 Xara in controls; B is always Xara. Both callers send A→B then B→A using identical
@@ -311,18 +311,18 @@ inventory rate. Five seconds precede A's disconnect, which allows 60 s. A furthe
 five seconds observes late or duplicate delivery. IPC has a separate wall watchdog.
 
 Exact payloads and orderly close are required. Each prefix is checked immediately.
-Timeout, early close and missing close are ordinary failures; crash, IPC, harness
-or calibration errors are invalid evidence. Corruption at Kestrel is unconditional;
-corruption at Xara also seen at either Xara receiver in the matching control is
-a peer finding; receiver and direction remain in JSON. Cells
-report both pass, both fail cleanly, a shortfall, or Kestrel-only pass. Both failing
-does not prove interop. Multi-seed thresholds are grouped by bandwidth/profile/mode:
-the lowest rung passing every distinct caller/seed/replicate identity must be
-within one rung of Xara's. Missing or duplicate identities make coverage incomplete.
-Single-seed thresholds are smoke observations. Ladder exits nonzero for corruption,
-invalid/incomplete evidence or a threshold shortfall. Standalone session/control
-exit nonzero for any failed delivery. Stop-on-failure completes the current pair;
-`--keep-going` is needed for a complete waterfall.
+Timeout, early close and missing close are ordinary failures; crash, IPC, harness or
+calibration errors are invalid evidence. Corruption at Kestrel is unconditional;
+corruption at Xara also seen at either Xara receiver in the matching control is a
+peer finding; receiver and direction remain in JSON. Cells report both pass, both
+fail cleanly, a shortfall, or Kestrel-only pass. Multi-seed thresholds are grouped
+by bandwidth/profile/mode: the lowest rung passing every distinct
+caller/seed/replicate identity must be within one rung of Xara's. Missing or
+duplicate identities make coverage incomplete. Single-seed thresholds are smoke
+observations. Ladder exits nonzero for corruption, invalid/incomplete evidence or a
+threshold shortfall. Standalone session/control exit nonzero for any failed
+delivery. Stop-on-failure completes the current pair; `--keep-going` is needed for a
+complete waterfall.
 
 The inventory is printed before execution and retained in `result.json` alongside
 provenance, raw traces, calibration, channel seeds, payload lengths/hashes,

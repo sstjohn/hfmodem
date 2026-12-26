@@ -68,6 +68,8 @@ def test_a_refusal_found_late_moves_the_body_to_the_first_keyable_slot():
     assert m._next.stream_sample - m.lead >= due + 2 * SLOT + 1
     assert m._next.stream_sample - SLOT - m.lead < due + 2 * SLOT + 1
     assert (m._next.stream_sample - due) % SLOT == 0
+    # Slots already given up are not offered again, so the clock starts anew.
+    m, _ = machine()
     m._next = Proposal(Kind.BODY, due, status=0, state=State.ISS_DATA, payload=b'x')
     m.refused('deadline')
     assert m._next.stream_sample == due + SLOT

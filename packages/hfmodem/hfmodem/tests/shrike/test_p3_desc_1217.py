@@ -6,14 +6,13 @@ The 1217 stock-ISS receives contain trial returns and changeovers, no IRS CS5.
 Their independently read VH bits must not be used to invent an expected CS5.
 """
 import json
-import os
 from pathlib import Path
 import subprocess
 
 import numpy as np
 import pytest
 
-from hfmodem.tests.evidence import FLIGHT_RECORDS
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.shrike import arq, compress, p3acquire, p3rx, placement, rx
 from hfmodem.tests.shrike.p3_arq_support import control
 from hfmodem.tests.shrike.test_long_sl1 import linked
@@ -22,12 +21,10 @@ from hfmodem.tests.shrike.test_p3_trial_integrity_1126 import _sender
 if not Path(__file__).with_name('fixtures').joinpath('p3-desc-1217.json').exists():
     pytest.skip('p3-desc-1217.json is not in this tree', allow_module_level=True)
 PINS = json.loads(Path(__file__).with_name('fixtures').joinpath('p3-desc-1217.json').read_text())
-FLIGHTS = Path(os.environ.get('HFMODEM_P3_DESC_FLIGHTS',
-    FLIGHT_RECORDS / 'flights-1217b'))
 
 
 def recorded_header(case, row, sl):
-    d = FLIGHTS / case['flight']
+    d = require_input(OPERATOR_DATA / 'captures' / case['flight'])
     paths = list(d.glob('*stream*.flac')) + list(d.glob('.*stream*.wav'))
     if not paths:
         pytest.skip(f'needs 12-17 receive flight: {d}')
@@ -90,7 +87,7 @@ def test_exact_recorded_stall_words_acknowledge_only_lower_prefix(case):
 
 @pytest.mark.parametrize('case', PINS['stalls'], ids=lambda c: c['flight'][15:22])
 def test_recorded_cs5_and_post_descent_cs1_are_the_physical_words(case):
-    d = FLIGHTS / case['flight']
+    d = require_input(OPERATOR_DATA / 'captures' / case['flight'])
     paths = list(d.glob('*stream*.flac')) + list(d.glob('.*stream*.wav'))
     if not paths:
         pytest.skip(f'needs 12-17 send flight: {d}')

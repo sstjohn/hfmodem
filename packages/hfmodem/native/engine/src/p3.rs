@@ -151,34 +151,63 @@ fn pair_dot<T: Sample>(history: &[T], weights: &[[f64; 2]]) -> [[f64; 2]; 2] {
     [[sum[0], sum[1]], [sum[2], sum[3]]]
 }
 
+/// Without `hypot`'s range: a square that underflows is far under the padding a
+/// product is divided by, and one that overflows is reported as uncertain.
 fn norm(z: [f64; 2]) -> f64 {
-    z[0].hypot(z[1])
+    (z[0] * z[0] + z[1] * z[1]).sqrt()
 }
 fn angle(z: [f64; 2]) -> f64 {
     z[1].atan2(z[0])
 }
-fn correlate(d: &[[f64; 2]], templates: &[[f64; 2]], width: usize) -> ([f64; 2], usize, bool) {
-    let mut best = [0., 0.];
-    let mut best_mag = -1.;
-    let mut runner = -1.;
-    let mut index = 0;
-    for (i, t) in templates.chunks_exact(width).enumerate() {
-        let mut z = [0., 0.];
-        for (a, b) in d.iter().zip(t) {
-            z[0] += a[0] * b[0] + a[1] * b[1];
-            z[1] += a[1] * b[0] - a[0] * b[1];
+
+/// Codewords of `W` symbols a header block can carry.
+const WORDS: usize = 16;
+
+/// Codeword conjugates a symbol at a time, so one symbol scores every word at once.
+struct Templates<const W: usize>([[[f64; WORDS]; 2]; W]);
+
+impl<const W: usize> Templates<W> {
+    fn new(words: &[[f64; 2]]) -> Self {
+        let mut by_symbol = [[[0.; WORDS]; 2]; W];
+        for (i, word) in words.chunks_exact(W).enumerate() {
+            for (symbol, t) in by_symbol.iter_mut().zip(word) {
+                symbol[0][i] = t[0];
+                symbol[1][i] = t[1];
+            }
         }
-        let mag = norm(z);
-        if mag > best_mag {
-            runner = best_mag;
-            best_mag = mag;
-            best = z;
-            index = i;
-        } else if mag > runner {
-            runner = mag;
-        }
+        Self(by_symbol)
     }
-    (best, index, (best_mag - runner).abs() <= 1e-10)
+
+    /// The strongest codeword, the first of equals, and whether another is as strong.
+    fn correlate(&self, d: &[[f64; 2]; W]) -> ([f64; 2], usize, bool) {
+        let mut re = [0.; WORDS];
+        let mut im = [0.; WORDS];
+        for (a, [tr, ti]) in d.iter().zip(&self.0) {
+            for i in 0..WORDS {
+                re[i] += a[0] * tr[i] + a[1] * ti[i];
+                im[i] += a[1] * tr[i] - a[0] * ti[i];
+            }
+        }
+        let mut power = [0.; WORDS];
+        for i in 0..WORDS {
+            power[i] = re[i] * re[i] + im[i] * im[i];
+        }
+        let (mut index, mut best, mut runner): (usize, f64, f64) = (0, 0., -1.);
+        for (i, &p) in power.iter().enumerate() {
+            if p > best {
+                (index, best, runner) = (i, p, best);
+            } else if p > runner {
+                runner = p;
+            }
+        }
+        let z = if best > 0. {
+            [re[index], im[index]]
+        } else {
+            [0., 0.]
+        };
+        let near = runner >= 0. && (best.sqrt() - runner.sqrt()).abs() <= 1e-10;
+        (z, index, near)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -194,6 +223,11 @@ pub fn header_scores(
     discrete: &mut [i64],
     uncertain: &mut [u8],
 ) {
+    let constants = Templates::<8>::new(constants);
+    let variables = Templates::<16>::new(variables);
+    let scored: Vec<bool> = (0..units)
+        .map(|u| !variable_only && combs.chunks_exact(units).any(|c| c[u] != 0))
+        .collect();
     let mut diffs = vec![[[0.; 2]; 8]; units];
     let mut corrs = vec![[0.; 2]; units];
     let mut ties = vec![false; units];
@@ -210,12 +244,12 @@ pub fn header_scores(
                     pair[1][0] * pair[0][0] + pair[1][1] * pair[0][1],
                     pair[1][1] * pair[0][0] - pair[1][0] * pair[0][1],
                 ];
-                unsure |= !z[0].is_finite() || !z[1].is_finite();
                 let den = norm(z) + 1e-12;
+                unsure |= !den.is_finite();
                 *a = [z[0] / den, z[1] / den];
             }
-            if !variable_only && combs.chunks_exact(units).any(|c| c[u] != 0) {
-                let (z, _, tie) = correlate(d, constants, 8);
+            if scored[u] {
+                let (z, _, tie) = constants.correlate(d);
                 *corr = z;
                 ties[u] = tie;
             }
@@ -233,7 +267,7 @@ pub fn header_scores(
                     v[2 * s + c] = diffs[pair[c] as usize][s];
                 }
             }
-            let (z, i, tie) = correlate(&v, variables, 16);
+            let (z, i, tie) = variables.correlate(&v);
             let mag = norm(z);
             if mag > best_mag {
                 runner = best_mag;
@@ -327,7 +361,7 @@ mod tests {
 
     #[test]
     fn first_template_wins_a_tie() {
-        let (z, i, tie) = correlate(&[[1., 0.]; 8], &[[1., 0.]; 128], 8);
+        let (z, i, tie) = Templates::<8>::new(&[[1., 0.]; 128]).correlate(&[[1., 0.]; 8]);
         assert_eq!((z, i, tie), ([8., 0.], 0, true));
     }
 

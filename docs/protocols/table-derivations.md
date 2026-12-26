@@ -324,14 +324,7 @@ consult these full-frame tables.
 
 ### Summary
 
-Generated tables are built at the point of use. The package also ships authored
-JavaScript source; these text assets are inventoried here because the asset gate
-includes them:
-
-| File (key) | Category | How known | Proved |
-|---|---|---|---|
-| `hfdesk_chat.mjs` | Authored source | Original JavaScript source at `hfmodem/ui/assets/hfdesk_chat.mjs`; station chat desk integration, shipped verbatim under AGPL-3.0-only | `tests/ui/test_browser_chat.py` |
-| `station_chat.mjs` | Authored source | Original JavaScript source at `hfmodem/ui/assets/station_chat.mjs`; station chat transport and protocol helpers, shipped verbatim under AGPL-3.0-only | `tests/ui/test_station_chat_protocol.py` |
+Generated tables are built at the point of use:
 
 | Constant | Definition | Held by |
 |---|---|---|
@@ -353,8 +346,8 @@ includes them:
 
 Runtime C2 arrays below 4140 entries use an integer square-root column walk plus
 compact, hash-pinned index swaps; SL6–10 load generated tables, packaged in wheels or cached. Twelve of the
-thirteen runtime sizes have matching CML constructor sessions; the 1160-entry recipe
-remains unresolved. The replay swaps reproduce the exact target and do not claim to
+thirteen runtime sizes have matching CML constructor sessions; the 1160-entry table
+is the walk with two position cycles. The replay swaps reproduce the exact target and do not claim to
 be its original swap trace. The package retains an offline constructor and verifier,
 with controls pinned to the upstream implementation; see
 [C2 derivation](pactor/pactor4-c2-derivation.md).
@@ -374,7 +367,7 @@ modem startup.
 | `c2-352.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
 | `c2-704.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
 | `c2-1056.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
-| `c2-1160.swaps.z` | Replay swaps | Exact target, original CML seed/session unresolved; resource and canonical hashes pinned |
+| `c2-1160.swaps.z` | Replay swaps | Same table as the walk with two position cycles, which the runtime builds; resource and canonical hashes pinned |
 | `c2-1408.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
 | `c2-1656.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
 | `c2-4140.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
@@ -387,3 +380,29 @@ modem startup.
 | `c2-12420.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled CML constructor, never checked in; recipe identity and canonical hash validated on every load |
 | `c2-16560.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled CML constructor, never checked in; recipe identity and canonical hash validated on every load |
 | `c2-20700.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled CML constructor, never checked in; recipe identity and canonical hash validated on every load |
+| `pilot-1200.flac` | Measured | Data2G transmitter recording from which the build measures 1200 Hz pilots |
+| `set-a.flac` | Measured | Data2G transmitter recording from which the build measures 2400 Hz pilots and a point set |
+| `set-b.flac` | Measured | Data2G transmitter recording from which the build measures 2400 Hz pilots and a point set |
+| `set-c.flac` | Measured | Data2G transmitter recording from which the build measures 2400 Hz pilots and a point set |
+| `set-d.flac` | Measured | Data2G transmitter recording from which the build measures 2400 Hz pilots and a point set |
+| `set-e.flac` | Measured | Data2G transmitter recording from which the build measures 2400 Hz pilots and a point set |
+| `set-d-500.flac` | Measured | Data2G transmitter recording from which the build measures 500 Hz pilots |
+| `set-e-500.flac` | Measured | Data2G transmitter recording from which the build measures 500 Hz pilots |
+| `frame-01.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |
+| `frame-02.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |
+| `frame-03.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |
+| `frame-04.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |
+| `frame-05.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |
+| `frame-06.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |
+| `frame-07.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |
+| `frame-08.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |
+| `frame-09.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |
+| `frame-10.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |
+| `frame-11.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |
+| `frame-12.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |
+| `frame-13.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |
+| `frame-14.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |
+| `frame-15.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |
+| `frame-16.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |
+| `frame-17.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |
+| `frame-18.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |

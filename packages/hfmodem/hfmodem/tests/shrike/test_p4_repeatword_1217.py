@@ -13,7 +13,7 @@ from hfmodem.core.rigs import TxTimingPlan
 from hfmodem.shrike import onair
 from hfmodem.shrike.p4receiver import Clock, Emission, Expect, Role
 from hfmodem.shrike.p4turn import P4Turn, sender_reaction
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as flights
 from hfmodem.tests.shrike import test_p4_firstbody_1215 as firstbody
@@ -21,15 +21,12 @@ from hfmodem.tests.shrike.test_p4_late_answer_1215 import n, read_word
 from hfmodem.tests.shrike.test_p4turn import FS, ack_frame, machine, propose_ack
 
 RECORD = 'onair-20261217T141447592261Z-6434edbb-acf5-49c9-b250-5155dcb9fda5'
-COPIED = FLIGHT_RECORDS / 'flights-1217b'
 VE3KPG = 'onair-20261212T195657252771Z-671a2b71-404f-41a7-9885-13bbd031b73f'
 
 
 @cache
 def recording():
     capture = OPERATOR_DATA / 'captures' / RECORD
-    if not (capture / 'p4-probe.json').exists():
-        capture = COPIED / RECORD
     probe = json.loads(require_input(capture / 'p4-probe.json').read_text())
     with patch.object(arms, '_lane_tape', firstbody.complete_pending):
         return capture, probe, arms.tape(capture), arms.tape(capture, 'submitted-tx.json')

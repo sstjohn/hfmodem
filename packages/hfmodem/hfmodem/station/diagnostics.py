@@ -4,6 +4,43 @@
 from copy import deepcopy
 import queue
 import threading
+import time
+
+from hfmodem.core.rates import CARD_RATE_HZ
+
+
+class LostAudio:
+    """What the station's lanes had to drop unread, said in one line a minute."""
+    EVERY_S = 60
+    #: Shorter losses wait for company rather than read as 0.0 s.
+    LEAST_N = CARD_RATE_HZ // 10
+
+    def __init__(self, station, *, clock=time.monotonic):
+        self._station, self._clock = station, clock
+        self._first = self._said = self._totals()
+        self._again_at = clock()
+
+    def _totals(self):
+        return {name: getattr(lane, 'lost_audio', 0)
+                for name, lane in tuple(self._station.lanes.items())}
+
+    def notice(self):
+        """The line now due, or None."""
+        if self._clock() < self._again_at:
+            return None
+        totals, parts = self._totals(), []
+        for name, total in totals.items():
+            new = total - self._said.get(name, 0)
+            if new < self.LEAST_N:
+                totals[name] = total - new
+                continue
+            so_far = total - self._first.get(name, 0)
+            parts.append(f'{name.upper()} {new / CARD_RATE_HZ:.1f} s'
+                         + (f' ({so_far / CARD_RATE_HZ:.1f} s in all)' if so_far > new else ''))
+        if not parts:
+            return None
+        self._said, self._again_at = totals, self._clock() + self.EVERY_S
+        return 'This computer fell behind and lost received audio: ' + ', '.join(parts)
 
 
 class Diagnostics:

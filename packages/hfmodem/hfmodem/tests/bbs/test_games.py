@@ -156,7 +156,7 @@ def test_changed_story_or_corrupt_payload_never_restores(tmp_path):
     source = tmp_path / "pending"
     source.write_bytes(quetzal())
     manager.publish(source)
-    with pytest.raises(ValueError, match="another runtime"):
+    with pytest.raises(ValueError, match="another story"):
         Checkpoints(tmp_path, {"story": "two"}).selected()
     _, path = manager.selected()
     path.write_bytes(quetzal(b"corrupt"))

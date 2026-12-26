@@ -236,7 +236,7 @@ class CleanupRun:
             path.chmod(0o700)
         python = self.root / 'bin/python'
         python.write_text('#!/bin/bash\nif [ "$1 $2" = "-m hfmodem.core.rigs" ]; then\n'
-            'printf "ft891\\n1036\\n38400\\nPKTUSB\\nfake audio\\n%s\\n%s\\nfake audio\\n" "$CAT_PORT" "$PTT_PORT"\n'
+            'printf "ft891\\n1036\\n38400\\nPKTUSB\\nfake audio\\n%s\\n%s\\nfake audio\\n\\n" "$CAT_PORT" "$PTT_PORT"\n'
             + shlex.quote(sys.executable) + ' -c "from hfmodem.core.hamlib import rigctld_port; print(rigctld_port())"\n'
             'else\nexec ' + shlex.quote(sys.executable) + ' "$@"\nfi\n')
         python.chmod(0o700)

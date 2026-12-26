@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""A refused or unanswered form keeps its bytes and goes again one form down.
+"""A refused form keeps its bytes through the announcing shorts.
 
 Four recorded stock sessions show the sender's side: S1 (VE3KPG, 2026-10-02
 22:17Z), S2 (3593.5 kHz, 2026-11-28 04:52Z), S3 (3595.0 kHz, 2026-11-06
@@ -97,16 +97,22 @@ def test_the_step_down_from_a_normal_short_follows_the_refused_counter(refused):
 
 
 @pytest.mark.parametrize('refused', range(4))
-def test_an_unanswered_step_down_short_never_announces_the_last_acknowledged_counter(refused):
-    """Class B / CUTCOUNT: S1 row 12 fixes v8/c2 -> v59/c3.
-    No tape shows an unanswered v8; spending A/B extends that planned pair,
-    including c+2, instead of applying the unrelated v13 -> SL2 descent."""
+@pytest.mark.parametrize('reply', [None, 'Z27'])
+def test_step_down_short_holds_or_announces_two_counters_past_the_normal(refused, reply):
+    # S1 row 12 fixes v8/c2 -> v59/c3. K4MSU-80 12-20 06:32Z holds in silence.
     m, a, packet = normal_short()
     while packet.status & 3 != refused:
         packet = answer(m, taking(m))
     first = answer(m, 'Z27')
     assert (silent(m).value, m.last.header) == (first.value, 'B')
-    announce = silent(m)
+    credit = a.tx_acked_bytes
+    announce = silent(m) if reply is None else answer(m, reply)
+    assert announce.stream_sample == first.stream_sample + round(2.5*FS)
+    assert a.tx_acked_bytes == credit and bytes(a._outbuf) == TEXT[credit:]
+    if reply is None:
+        assert (announce.kind, announce.value, announce.header) == (Kind.SHORT, first.value, 'B')
+        assert short_counter(announce.value) == (refused + 1) % 4
+        return
     counter = (refused + 2) % 4
     assert (announce.value, announce.header) == (announcing(4, counter), 'A')
     sl4 = answer(m, 'U27')
@@ -120,14 +126,16 @@ def test_the_step_down_shorts_keep_our_own_raster():
     assert [b.stream_sample - a.stream_sample for a, b in zip(keys, keys[1:])] == [round(1.25 * FS)] * 3
 
 
-def test_a_normal_short_nobody_answers_announces_its_step_down_when_its_repeats_are_spent():
+def test_a_normal_short_holds_in_silence_until_z27_announces_the_step_down():
     m, a, c1 = normal_short()
-    # Class B, FAILDOWN: three copies spend
-    # the form. Row 12 lowers it behind v8 and v59 (S1 93.350-95.849);
-    # VE3KPG answered unannounced SL4 longs Z27 (12-19 05:19Z, 06:08Z).
-    for _ in range(2):
-        assert silent(m).payload == c1.payload
-    down = silent(m)
+    for i in range(1, 33):
+        copy = silent(m)
+        assert copy.stream_sample == c1.stream_sample + i * round(1.25 * FS)
+        assert (copy.kind, copy.header, copy.level, copy.status, copy.payload) == (
+            Kind.NORMAL, 'B', c1.level, 1, c1.payload)
+        assert m.outbox.inflight == c1.payload and bytes(a._outbuf) == TEXT[71:]
+        assert a.tx_acked_bytes == 31 and m.close_context is None
+    down = answer(m, 'Z27')
     assert (down.kind, down.value, down.header) == (Kind.SHORT, 8, 'A')
     assert m.close_context is None and not m.outbox.inflight
     assert bytes(a._outbuf) == TEXT[31:]
@@ -135,6 +143,30 @@ def test_a_normal_short_nobody_answers_announces_its_step_down_when_its_repeats_
     sl4 = answer(m, 'U27')
     assert (sl4.kind, sl4.level, sl4.status & 3) == (Kind.LONG, 4, 3)
     assert sl4.payload == TEXT[31:31 + LONG_BYTES[4]] and a.tx_acked_bytes == 31
+
+
+@pytest.mark.parametrize('level', [5, 6])
+@pytest.mark.parametrize('offer', [False, True])
+def test_silent_normal_keeps_its_loan_until_application_close(level, offer):
+    m, a = machine(data='body', breakin='stock', managed_application=True)
+    m._first_data, m.normal_level, m.counter = False, level, 2
+    source = TEXT[:23] if offer else TEXT
+    a.on_host_data(source)
+    m._data(0)
+    first = m.keyed()
+    assert (first.kind, first.level, first.status) == (
+        Kind.NORMAL, None if level == 5 else 6, 0x42 if offer else 2)
+    for _ in range(30):
+        packet = silent(m)
+        assert (packet.kind, packet.level, packet.status, packet.payload, packet.header) == (
+            first.kind, first.level, first.status, first.payload, 'B')
+        assert m.outbox.inflight == first.payload and a.tx_acked_bytes == 0
+    assert m.exhausted_hold is not None and m.close_context is None
+    m.finish_application(m.last.stream_sample)
+    close = silent(m)
+    assert (close.kind, close.state, close.status & 0x60) == (Kind.BODY, State.ISS_CLOSE, 0x20)
+    assert m.close_context.inflight == first.payload
+    assert bytes(a._outbuf) == source and a.tx_acked_bytes == 0
 
 
 def test_a_refused_v60_is_keyed_again_then_gives_way_to_v48_and_an_sl2_long():
@@ -190,9 +222,15 @@ def seg0029(text, reply):
 def test_a_long_refused_goes_twice_in_each_form_and_then_as_chirps():
     """Camp seg-0029 921.869-944.400: 35 bytes as an SL3 long twice, an SL2
     long twice and the first 22 of them as a chirp, all c2 and 3.72-3.79 s
-    apart, with no short between. Z27 to each first copy holds its form and
-    Z27 to the second lowers it (rule 4, S3 1.850-4.350)."""
-    m, sl3, keys = seg0029(CAMP, lambda m: answer(m, 'Z27'))
+    apart, with no short between. The answers are not on the tape: an unheard
+    one keys the SL3 again, the first Z27 lowers it, and each form below goes
+    twice."""
+    words = iter([None] + ['Z27']*5)
+
+    def reply(m):
+        name = next(words)
+        return answer(m, name) if name else silent(m)
+    m, sl3, keys = seg0029(CAMP, reply)
     assert sl3.status & 3 == 2
     assert [(k.kind, k.level) for k in keys] == (
         [(Kind.LONG, 3)] * 2 + [(Kind.LONG, 2)] * 2 + [(Kind.CHIRP, None)] * 3)
@@ -215,25 +253,48 @@ def test_a_long_nobody_answers_keeps_its_form():
     assert m.close_context is None
 
 
-def test_a_long_answered_with_another_word_is_not_stepped_down_by_it():
-    """A word that is not the acknowledgement asks for the long again
-    (w0913: U27 between two bit-identical SL3 longs; row 7, 18/18)."""
+def test_an_announced_long_held_under_u27_goes_twice_in_each_form():
+    """w0913 keys two bit-identical SL3 longs around a U27, and gateways then
+    lower the form: VE3KPG-40 12-20 04:37Z 46.0, SL3 c2 twice, then SL2 c2."""
     m, a, _ = sending(data='long')
     sl3 = long(m, 3, 0)
-    for _ in range(6):
-        again = answer(m, 'U27')
-        assert (again.level, again.payload, again.repeat) == (3, sl3.payload, True)
+    keys = [answer(m, 'U27') for _ in range(5)]
+    assert [(k.kind, k.level, k.repeat) for k in keys] == [
+        (Kind.LONG, 3, True), (Kind.LONG, 2, False), (Kind.LONG, 2, True),
+        (Kind.CHIRP, None, False), (Kind.CHIRP, None, True)]
+    assert all(k.status & 3 == sl3.status & 3 and sl3.payload.startswith(k.payload) for k in keys)
+    assert a.tx_acked_bytes == 0
 
 
-def test_an_unanswered_v13_walks_to_v49_v53_and_chirps():
-    """S4 82.540-93.800: v13 with no answer heard, v49/A, v49/B, v53/A, then a
-    c1 chirp and the same chirp again; o0802 1717.410 keys v13 A then B."""
+def refused_pair(m, value):
+    # S3 1.850-4.350: the B copy needs its own refusal.
+    assert (m.last.value, m.last.header) == (value, 'A')
+    assert (silent(m).value, m.last.header) == (value, 'B')
+    return answer(m, 'Z27')
+
+
+def test_silent_v13_v49_and_v53_hold_on_b():
+    # K4MSU-80 12-19 22:43Z v49 and 12-11 05:57Z v60.
+    for before, value in enumerate((13, 49, 53)):
+        m, a, first = sending(data='long')
+        for prior in (13, 49)[:before]:
+            first = refused_pair(m, prior)
+        for i in range(1, 7):
+            copy = silent(m)
+            assert (copy.kind, copy.value, copy.header, copy.stream_sample) == (
+                Kind.SHORT, value, 'B', first.stream_sample + i*round(1.25*FS))
+            assert bytes(a._outbuf) == TEXT and not m.outbox.inflight and a.tx_acked_bytes == 0
+
+
+def test_refused_v13_walks_to_v49_v53_and_chirps():
+    # Rows 3/46, mon 4000.717-4008.223: spend A/B at each rung.
     m, a, v13 = sending(data='long')
-    # Row 3, mon 4005.717/4006.949: unchanged or absent words leave
-    # both v53/A and v53/B untaken before the first chirp.
-    walk = [v13] + [silent(m) for _ in range(5)]
+    walk = [v13]
+    for _ in range(2):
+        walk.extend((silent(m), answer(m, 'Z27')))
+    walk.append(silent(m))
     assert [(p.value, p.header) for p in walk] == [(13, 'A'), (13, 'B'), (49, 'A'), (49, 'B'), (53, 'A'), (53, 'B')]
-    chirp = silent(m)
+    chirp = answer(m, 'Z27')
     assert (chirp.kind, chirp.status, chirp.payload) == (Kind.CHIRP, 0x61, TEXT[:22])
     assert chirp.stream_sample - walk[-1].stream_sample == round(1.25 * FS)
     again = silent(m)
@@ -245,8 +306,9 @@ def test_an_unanswered_v13_walks_to_v49_v53_and_chirps():
 def test_the_chirp_floor_budget_retains_source_until_the_no_decode_limit():
     m, a, v13 = sending(data='long')
     # Row 3, mon 4005.717/4006.949: spend both v53 headers first.
-    for _ in range(6):
-        silent(m)
+    for value in (13, 49, 53):
+        chirp = refused_pair(m, value)
+    assert (chirp.kind, chirp.status, chirp.payload) == (Kind.CHIRP, 0x61, TEXT[:22])
     # Class B, rows 7/34: thirty is the floor policy;
     # D's twelve never established a stock exhaustion count.
     for _ in range(29):
@@ -277,8 +339,6 @@ def test_the_form_below_is_rendered_before_it_is_asked_for(level):
     sent = long(m, level, 0)
     reachable = p4waveforms.reachable_keys(m)
     assert p4waveforms.cache_key(Kind.SHORT, value=announcing(level - 1, sent.status & 3)) in reachable
-    assert answer(m, 'Z27').repeat
-    reachable = p4waveforms.reachable_keys(m)
     refused = answer(m, 'Z27')
     assert refused.level == level - 1
     assert p4waveforms.cache_key(refused.kind, refused.word, refused.value, refused.header,
@@ -292,7 +352,6 @@ def test_the_chirp_below_an_sl2_long_is_rendered_before_z27_asks_for_it():
     m.start(0)
     m.keyed()
     long(m, 2, 0)
-    assert answer(m, 'Z27').level == 2
     reachable = p4waveforms.reachable_keys(m)
     chirp = answer(m, 'Z27')
     assert chirp.kind == Kind.CHIRP
@@ -304,12 +363,11 @@ def test_an_announced_chirp_whose_slot_went_by_keys_its_rung_again_and_then_the_
     """WS8EOC-80 12-12 02:38Z: U27 to v53/B was confirmed after the chirp's
     slot was decided, the chirp went a short slot late, and the gateway's U27s
     stood at 128.186 + 3.425 + 3.75 n, inside our chirps. No tape shows a
-    sender that announced a long and did not key it: the rung goes again with
-    the other header and the chirp follows the answer to it."""
+    sender that announced a long and did not key it: the rung goes again on B
+    and the chirp follows the answer to it."""
     m, a, v13 = sending(data='long')
-    for _ in range(4):
-        silent(m)
-    v53 = m.last
+    refused_pair(m, 13)
+    v53 = refused_pair(m, 49)
     assert (v53.value, v53.header) == (53, 'A')
     at = v53.stream_sample + round(.92 * FS)
     m.observe(word('U27', at, responds_to=v53.stream_sample),

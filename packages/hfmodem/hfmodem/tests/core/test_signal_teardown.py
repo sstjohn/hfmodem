@@ -191,7 +191,6 @@ pttmod.RtsPtt = MarkingPtt
 _PREFLIGHT = """
 from hfmodem.core import config
 from hfmodem.station import preflight
-preflight.RtsPtt = MarkingPtt
 def _no_card(name, kind):
     raise preflight.AudioError("this child has no card")
 preflight._device = _no_card
@@ -242,7 +241,7 @@ class CheckedLine(MarkingPtt):
         assert type(st._driver) is FakeCat, 'a real CAT driver was built'
         self._mark('FAKE_DRIVER')
         super().open()
-process.RtsPtt = CheckedLine
+pttmod.RtsPtt = CheckedLine
 hosts.build = lambda cfg, station=None, log=print, **kw: {}
 st = process.Station(config.load(cfg_path))
 process.claim.acquire = lambda *a, **kw: None
@@ -904,7 +903,7 @@ def test_the_deadman_outlasts_the_slowest_unkey_ladder(monkeypatch):
     class Line:
         released_low = None
 
-        def __init__(self, port, *, line="rts"):
+        def __init__(self, port, *, line="rts", max_key_s=None):
             self.high = False
 
         def open(self):
@@ -985,6 +984,7 @@ def test_a_line_to_a_full_pipe_ends_at_its_limit(monkeypatch):
     monkeypatch.setattr(ota, "time", SimpleNamespace(
         monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)))
     monkeypatch.setattr(ota.select, "select", lambda r, w, e, timeout=None: ([], w, []))
+    monkeypatch.setattr(ota, "find_rigctl", lambda *_a: Path("rigctl"))
     rig = ota.Rig(1036, "/dev/null", 38400)
 
     def put():
@@ -1333,7 +1333,7 @@ def test_a_watchdog_panic_goes_on_to_cat_when_the_keying_line_will_not_answer(
     assert "+T 0" in rigctld.log, (
         f"nothing reached the independent path:\n{proc.output()}")
     assert rigctld.log.index("+T 0") < rigctld.log.index("+\\set_cache 0") < rigctld.log.index("+t"), (
-        f"CAT confirmation must follow an uncached unkey/readback: {rigctld.log}")
+        f"the unkey goes first, and the readback after it is uncached: {rigctld.log}")
     assert proc.poll() is None, (
         f"the watchdog took the process down. A panic that confirmed the "
         f"transmitter down is not an ask to end the run, and the deadman that "
@@ -1364,7 +1364,6 @@ class NoCard:
 
 
 devices.find_device = lambda *_a, **_kw: 0
-preflight.RtsPtt = MarkingPtt
 preflight.StationAudio = NoCard
 preflight._listen = dwell
 raise SystemExit(preflight.run(config.load(cfg_path)))

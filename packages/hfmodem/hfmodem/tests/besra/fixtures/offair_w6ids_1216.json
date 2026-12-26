@@ -1,0 +1,48 @@
+{
+  "original_wav_sha256": "8db6020453d857c41c3e0f128bbcc99fcef06a75fe745f995732d0fe1fed6f57",
+  "flac_sha256": "3e5adf0f53ca2646bd91b50530123b31162adce9ee7bb4c7389681503f12deaf",
+  "rate": 48000,
+  "session": 13,
+  "source": "20261216T153119Z-besra-7102300-f1660bb0b7a24eed817344cf2d93cc4e/233d05f84ebb4ff79b1961809c8ab01e/receive-l7278-20261216T1531Z-s00000000000000000000.flac",
+  "capture_zero_utc": "2026-12-16T15:31:19.883Z",
+  "alignment_allowance_s": 0.1,
+  "break_clip": [
+    72,
+    90
+  ],
+  "greeting_clip": [
+    38,
+    45
+  ],
+  "muted_intervals": [
+    [
+      73.481051,
+      75.929715
+    ],
+    [
+      79.264917,
+      80.007111
+    ],
+    [
+      81.780723,
+      82.504555
+    ],
+    [
+      84.273002,
+      84.996212
+    ],
+    [
+      86.77621,
+      87.518742
+    ],
+    [
+      87.721472,
+      88.445524
+    ]
+  ],
+  "break_header_s": 86.0294,
+  "break_end_s": 86.2294,
+  "flown_idle_s": 86.77621,
+  "flown_break_dispatch_s": 87.721244,
+  "contents": "Continuous integer PCM, including local monitor audio; replay masks blocks overlapping logged TX request through PTT OFF. Only the four local transmissions before the BREAK are imposed; later TX is decided by the test."
+}

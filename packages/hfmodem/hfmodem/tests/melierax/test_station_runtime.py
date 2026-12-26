@@ -3,6 +3,7 @@
 
 """The whole send path against the replay card and its virtual rig."""
 import datetime as dt
+from dataclasses import replace
 from argparse import Namespace
 from threading import Event
 
@@ -111,7 +112,8 @@ def test_a_stretch_names_us_when_it_carries_the_whole_call(begin, seconds, yes):
     assert W.names_us(dt.datetime(2026, 12, 31, *begin, tzinfo=UTC), seconds, "W1AW") is yes
 
 
-def test_the_station_sends_with_no_protocol_open(monkeypatch, tmp_path):
+@pytest.mark.parametrize("mode", ["cw", "mode"])
+def test_the_station_sends_with_no_protocol_open(monkeypatch, tmp_path, mode):
     from hfmodem.core import native_capabilities
     monkeypatch.setattr(native_capabilities, "require_station", lambda: {})
     monkeypatch.setenv("HFMODEM_DATA_DIR", str(tmp_path))
@@ -122,10 +124,12 @@ def test_the_station_sends_with_no_protocol_open(monkeypatch, tmp_path):
     heard = []
     monkeypatch.setattr(W, "send", lambda station, **kw: heard.append((station, kw)))
     cfg = configuration(centre_hz=7101500)
+    cfg = replace(cfg, station=replace(cfg.station, id_mode=mode))
     assert W.fly(cfg, None, Namespace(freq=None, minutes=2), say=heard.append) == 0
     line, (station, kw) = heard
     assert line == "dial 7100.0 kHz USB, carrier 7101.5 kHz"
     assert kw["call"] == "W1AW" and station.state == "observing"
+    assert station.closing_cwid
 
 
 def test_a_receive_only_station_says_so(tmp_path, capsys):

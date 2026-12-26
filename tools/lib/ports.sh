@@ -25,13 +25,13 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 VENV="$(dirname "${HFMODEM_PYTHON:-$REPO/.venv/bin/python}")"
 _rig_python="${HFMODEM_PYTHON:-$VENV/python}"
 _rig_fields=$(PYTHONPATH="$REPO/packages/hfmodem${PYTHONPATH:+:$PYTHONPATH}" "$_rig_python" -m hfmodem.core.rigs) || exit 1
-# Nine fields, the rigctld port last. An empty port is stripped with the
+# Ten fields, the rigctld port last. An empty port is stripped with the
 # trailing newline, so the count catches it too. Counted before reading, since a
 # short read under -e would end the launcher without a word.
 _rig_count=$(printf '%s\n' "$_rig_fields" | wc -l | tr -d ' ')
-if [ "$_rig_count" -ne 9 ]; then
-  echo "ports.sh: $_rig_python -m hfmodem.core.rigs gave $_rig_count of 9 fields" \
-       "(name, model, baud, mode, audio, cat, ptt, audio out, rigctld port);" \
+if [ "$_rig_count" -ne 10 ]; then
+  echo "ports.sh: $_rig_python -m hfmodem.core.rigs gave $_rig_count of 10 fields" \
+       "(name, model, baud, mode, audio, cat, ptt, audio out, CAT line option, rigctld port);" \
        "is that interpreter this tree's?" >&2
   exit 1
 fi
@@ -44,6 +44,7 @@ fi
   IFS= read -r _rig_cat
   IFS= read -r _rig_ptt
   IFS= read -r AUDIO_OUT
+  IFS= read -r CAT_LINES
   IFS= read -r RIGCTLD_PORT
 } <<< "$_rig_fields"
 export RIGCTLD_PORT
@@ -57,15 +58,23 @@ case "$RIG_NAME" in
   g90) RIG_EXPECT_MODEL=G90 ;;
   x6100|x6100_stock|x6100_relay) RIG_EXPECT_MODEL=X6100 ;;
 esac
-RIG_CAT_PTT=$(PYTHONPATH="$REPO/packages/hfmodem${PYTHONPATH:+:$PYTHONPATH}" "$_rig_python" -c '
+_rig_key=$(PYTHONPATH="$REPO/packages/hfmodem${PYTHONPATH:+:$PYTHONPATH}" "$_rig_python" -c '
 import os, sys
 from hfmodem.core import config
+from hfmodem.core.hamlib import local_bin
 from hfmodem.core.rigs import resolve_profile
 path = os.environ.get(config.STATION_ENV)
 profile = (config.load(path, rig_name=sys.argv[1]).resolved_profile if path else
            resolve_profile(sys.argv[1])[1])
-print(int(profile.get("ptt_backend") == "cat"))' "$RIG_NAME") || exit 1
-if [ "$RIG_CAT_PTT" = 1 ]; then PTT_PORT=; fi
+print(int(profile.get("ptt_backend") == "cat"))
+print(profile.get("ptt_backend") if profile.get("audio_chain") == "generic" else "-")
+try:
+    print(os.environ.get("HAMLIB_BIN") or local_bin() or "")
+except (OSError, ValueError) as exc:
+    sys.exit(print(f"no Hamlib build of your own: {exc}", file=sys.stderr))' "$RIG_NAME") || exit 1
+{ IFS= read -r RIG_CAT_PTT; IFS= read -r RIG_GENERIC_KEY; IFS= read -r HAMLIB_BIN || true; } <<< "$_rig_key"
+case "$RIG_CAT_PTT:$RIG_GENERIC_KEY" in 1:*|*:vox) PTT_PORT= ;; esac
+unset _rig_key
 export RIG_CAT_PTT CAT_PORT PTT_PORT
 AUDIO_IN="$AUDIO"
 export AUDIO_IN AUDIO_OUT
@@ -123,9 +132,8 @@ beacon_grid() {
 # flag through each consumer does not.
 #
 # HAMLIB_BIN names a build that lives somewhere else. An ordinary package
-# install (Homebrew, apt) is already on PATH and needs neither.
-HAMLIB_BIN="${HAMLIB_BIN:-$(PYTHONPATH="$REPO/packages/hfmodem${PYTHONPATH:+:$PYTHONPATH}" \
-  "${HFMODEM_PYTHON:-$VENV/python}" -c 'from hfmodem.core.hamlib import local_bin; print(local_bin() or "")')}"
+# install (Homebrew, apt) is already on PATH and needs neither. Read above, with the
+# rig's profile.
 [ -n "$HAMLIB_BIN" ] && [ -x "$HAMLIB_BIN/rigctl" ] && export PATH="$HAMLIB_BIN:$PATH"
 
 # NOTHING HERE PRINTS A COMMAND LINE WITHOUT PASSING IT THROUGH THIS FIRST.
@@ -240,8 +248,9 @@ claim_twin() {
 }
 
 claim_paths() {
-  CLAIM=$(claim_twin path) || return
-  MUTEX=$(claim_twin path --mutex) || return
+  local paths
+  paths=$(claim_twin path --both) || return
+  { IFS= read -r CLAIM; IFS= read -r MUTEX; } <<< "$paths"
 }
 
 claim_checked() {
@@ -259,8 +268,14 @@ claim_rig() {
   [ "$CLAIM_ACTIVE" = 0 ] || return 0
   claim_paths || return
   if [ -n "${RIG_CLAIMED:-}" ]; then
-    claim_checked 'CLAIM INHERITED' inherited 9 7>&- 8>&- || return
+    claim_launch_hold || {
+      printf 'CLAIM NOT ADMITTED launcher initialization failed\n'
+      return 1
+    }
   else
+    # The station console lends the radio until this shell ends.
+    "${HFMODEM_PYTHON:-$VENV/python}" -m hfmodem.station.handover "$$" \
+      "${HFMODEM_STATION:-$REPO/station.toml}" 7>&- 8>&- || return
     exec 9<>"$CLAIM"
     # No --prove-line: I4 holds through P1's LineKeyer.arm reading the line low before its first assert.
     if claim_checked 'CLAIM ACQUIRED' acquire 9 --kind shell --operation "${1:-launch}" \
@@ -279,6 +294,8 @@ claim_rig() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
+  # Copies of a Ctrl-C, for the verbs that close their link on one.
+  trap : USR1 USR2
   CLAIM_CHILDREN=$(mktemp) || return
   claim_launch_hold
 }
@@ -326,8 +343,17 @@ claim_spawn() {
 }
 
 claim_native() {
-  claim_spawn --timeout 10 -- "$@"
+  claim_spawn --timeout "${CLAIM_NATIVE_S:-10}" -- "$@"
 }
+
+# How long a call may take to close, and to stop after a second Ctrl-C, before it is
+# ended by its launcher (goodbye.LAUNCHER_S and LAUNCHER_ANSWER_S); and what a pounce adds
+# for the launcher below it to do that and unwind.
+QRT_LIMIT_S=70 QRT_ANSWER_S=8 QRT_NESTED_S=300
+
+# Whether a child this shell started is still running, asked of the shell's own job
+# table: it is asked every second, and an interpreter each time slows the child down.
+claim_running() { [[ " $(jobs -pr | tr '\n' ' ')" == *" $1 "* ]]; }
 
 claim_record() {
   claim_processes record "$1" >>"$CLAIM_CHILDREN"
@@ -372,7 +398,7 @@ claim_start() {
       line=$line$char
     elif [ -n "$gone" ]; then
       break
-    elif ! claim_processes alive "$CLAIM_PID"; then
+    elif ! claim_running "$CLAIM_PID"; then
       # It may have written and exited while that was asked: drain the pipe first.
       gone=1
       drain_deadline=$((SECONDS + 1))
@@ -441,7 +467,7 @@ claim_after_down() {
 claim_exit() {
   local rc="${1:-0}" cleanup_rc=0
   trap - EXIT
-  trap '' INT TERM HUP
+  trap '' INT TERM HUP USR1 USR2
   if [ "$CLAIM_ACTIVE" = 1 ]; then
     claim_processes owner || cleanup_rc=$?
     exec 7>&-
@@ -473,6 +499,7 @@ claim_exit() {
 claim_processes() {
   "${HFMODEM_PYTHON:-$VENV/python}" - "$@" "$$" "$REPO" "$CAT_PORT" "$PTT_PORT" \
       "$MODEL" "$AUDIO_IN" "$AUDIO_OUT" "$CLAIM_CHILDREN" <<'CLAIM_PROCESSES'
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import sys
@@ -558,16 +585,21 @@ def inventory():
         if issued is None:
             issued = identities
         ancestors = {pid for pid in rows if within(processes.root, pid, rows)} | {os.getpid()}
-        delegates = listeners(port) if backend == 'rigctld' else set()
+        # Four separate questions of the system, each seconds long on a busy machine.
+        with ThreadPoolExecutor(4) as ask:
+            delegates = ask.submit(listeners, port) if backend == 'rigctld' else None
+            stations = ask.submit(listeners, station_port)
+            device_pids = ask.submit(device_holders, devices, deadline)
+            matched = ask.submit(claim.holders, claim.ClaimDescriptor(9), deadline=deadline)
+        delegates = delegates.result() if delegates else set()
         for pid in delegates:
             if pid not in rows or 'rigctld' not in rows[pid][2]:
                 raise claim.ClaimError(f'delegated CAT listener unidentified: pid {pid}')
             print(f'delegated rigctld pid {pid} on {host}:{port}', flush=True)
-        stations = {pid for pid, row in rows.items() if station(row[2])} | listeners(station_port)
+        stations = {pid for pid, row in rows.items() if station(row[2])} | stations.result()
         protected = {pid for pid in rows if any(within(pid, s, rows) for s in stations)}
-        device_pids = device_holders(devices, deadline) - delegates
-        descriptor = claim.ClaimDescriptor(9)
-        matched = {r.pid for r in claim.holders(descriptor, deadline=deadline)}
+        device_pids = device_pids.result() - delegates
+        matched = {r.pid for r in matched.result()}
         if time.monotonic() >= deadline:
             raise claim.ClaimError('cleanup inventory deadline expired')
         own = recorded()

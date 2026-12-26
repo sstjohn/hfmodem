@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from hfhost import executables
 import numpy as np
+from scipy.fft import rfft
 from scipy.signal import hilbert, resample_poly
 
 from . import frame, waveform as w
@@ -27,10 +28,11 @@ def acquire(samples: np.ndarray, centre: float = w.CENTRE) -> Detection | None:
         return None
     best = None
     strength = 0.55
+    centres = tuple(centre + offset for offset in (-12.5, 0.0, 12.5))
+    upright = list(w.differentials_at(samples, centres))
     for inverted in (False, True):
-        for offset in (-12.5, 0.0, 12.5):
-            frequency = centre + offset
-            scores = w.preamble_correlation(w.matched(samples, frequency, inverted))
+        for frequency, d in zip(centres, upright):
+            scores = w.preamble_correlation(w.mirrored(d) if inverted else d)
             ref = int(np.argmax(np.abs(scores)))
             if abs(scores[ref]) > strength:
                 strength = abs(scores[ref])
@@ -40,7 +42,8 @@ def acquire(samples: np.ndarray, centre: float = w.CENTRE) -> Detection | None:
     for _ in range(3):
         correction = np.angle(best.score) * 50 / (2 * np.pi)
         frequency = best.centre + (-correction if best.inverted else correction)
-        scores = w.preamble_correlation(w.matched(samples, frequency, best.inverted))
+        scores = w.preamble_correlation(
+            w.differentials(w.matched(samples, frequency, best.inverted)))
         lo = max(0, best.ref - w.SPS // 2)
         hi = min(len(scores), best.ref + w.SPS // 2 + 1)
         ref = lo + int(np.argmax(np.abs(scores[lo:hi])))
@@ -286,13 +289,86 @@ class Receiver:
         return result
 
 
+def _preambles(samples: np.ndarray):
+    """Search both sidebands on a 10 Hz grid, three times per symbol.
+
+    A windowed FFT gives every tone's matched sample at once. The phase
+    advance between windows includes the bin frequency as well as the data.
+    """
+    phases = 3
+    hop = w.SPS // phases
+    pulse = w.rx_pulse()[:-1].astype(np.float32)
+    size = len(pulse)
+    df = w.RATE // size
+    bins = np.arange(size // 2 + 1)
+    rotation = np.exp(-2j * np.pi * bins * w.SPS / size).astype(np.complex64)
+    tones = (w.TONES - w.TONES[0]) // df
+    width = len(bins) - tones[-1]
+    block = 4 * w.RATE
+    for start in range(0, len(samples) - 8 * w.SPS, block):
+        # Include the whole preamble and filter tails across block edges.
+        count = min(block, len(samples) - start - 8 * w.SPS)
+        left = start - size // 2
+        right = start + count + 8 * w.SPS + size // 2 - 1
+        audio = np.pad(samples[max(0, left):right], (max(0, -left), max(0, right - len(samples))))
+        windows = np.lib.stride_tricks.sliding_window_view(audio, size)[::hop]
+        points = rfft(windows.astype(np.float32) * pulse)
+        d = points[phases:] * points[:-phases].conj()
+        d *= rotation / np.maximum(np.abs(d), 1e-30)
+        rows = len(points) - 8 * phases
+        score = np.zeros((rows, width), np.complex64)
+        for preamble in (w.PREAMBLE_SIGNS, w.PREAMBLE_SIGNS[:, ::-1]):
+            # Only the magnitude is used here, so conjugation cancels.
+            score.fill(0)
+            for i, signs in enumerate(preamble):
+                section = d[phases * i:phases * i + rows]
+                for k, sign in zip(tones, signs):
+                    if sign > 0:
+                        score += section[:, k:k + width]
+                    else:
+                        score -= section[:, k:k + width]
+            strength = np.abs(score) / 64
+            times, channels = np.nonzero(strength > 0.5)
+            for index in np.argsort(-strength[times, channels]):
+                t, c = times[index], channels[index]
+                yield int(start + t * hop), float(c * df - w.TONES[0])
+
+
+def _receive_band(samples: np.ndarray) -> list[Decoded]:
+    result = []
+
+    def decoded(ref, centre):
+        return any(abs(ref - b.ref) < w.SPS and abs(centre - b.centre) < 25 for b in result)
+
+    for ref, centre in _preambles(samples):
+        if decoded(ref, centre):
+            continue
+        origin = max(0, ref - 3 * w.SPS)
+        window = samples[origin:ref + 28 * w.SPS]
+        found = acquire(samples[origin:ref + 12 * w.SPS], centre)
+        if found is None or decoded(origin + found.ref, found.centre):
+            continue
+        try:
+            header = read_header(w.matched(window, found.centre, found.inverted), found.ref)
+            end = origin + found.ref + (header.symbols + 3) * w.SPS
+            burst = decode(samples[origin:end], found, origin)
+        except ValueError:
+            continue
+        result.append(burst)
+    return sorted(result, key=lambda b: (b.ref, b.centre))
+
+
 def receive(samples: np.ndarray, rate: int = w.RATE, *, centre: float | None = None) -> list[Decoded]:
     samples = np.asarray(samples, float)
     if rate != w.RATE:
         samples = resample_poly(samples, w.RATE, rate)
     if len(samples) < 12 * w.SPS:
         return []
-    receiver = Receiver(w.band_centre(samples) if centre is None else centre)
+    if centre is None:
+        if samples.ndim != 1 or not np.isfinite(samples).all():
+            raise ValueError("finite mono audio required")
+        return _receive_band(samples)
+    receiver = Receiver(centre)
     return receiver.feed(samples) + receiver.finish()
 
 

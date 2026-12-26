@@ -60,6 +60,45 @@ def test_the_launcher_takes_a_band_a_bandwidth_and_a_profile(launch, tmp_path):
             arguments(launch, tmp_path, *words)
 
 
+def test_a_call_vara_cannot_carry_is_refused_before_anything_opens(launch, tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        launch.main(['--mycall', 'x-w1aw', '--idcall', 'W1AW', '--band', '20',
+                     '--session', str(tmp_path), '--expect-model', 'fake', '--ptt-device', 'unused',
+                     '--tx-device', 'unused', '--rx-device', 'unused'])
+    assert "--mycall: VARA carries up to eight letters and digits" in capsys.readouterr().err
+
+
+@pytest.fixture(params=[(), ('--quiet',)])
+def quiet_options(request, launch, monkeypatch):
+    monkeypatch.setattr(launch.quiet, '_on', False)
+    monkeypatch.setenv(launch.quiet.ENV, '0')
+    return request.param
+
+
+def test_a_chat_in_every_mode_leaves_vara_out_for_a_call_it_cannot_carry(launch, tmp_path, monkeypatch, quiet_options):
+    opened = []
+
+    @contextmanager
+    def open_any_chat(args):
+        opened.append((args.left_out, args.start_channel.protocol))
+        yield None, None
+    monkeypatch.setattr(launch, 'open_any_chat', lambda args, output=None: open_any_chat(args))
+    monkeypatch.setattr(launch, 'terminal', lambda *_: None)
+    assert launch.main(['--all-protocols', '--mycall', 'x-w1aw', '--idcall', 'W1AW', '--band', '20',
+                        '--session', str(tmp_path), '--expect-model', 'fake', '--ptt-device', 'unused',
+                        '--tx-device', 'unused', '--rx-device', 'unused', *quiet_options]) == 0
+    assert opened == [(('vara',), 'pactor')]
+
+
+def test_a_vara_channel_for_a_call_vara_cannot_carry_is_a_usage_error(launch, tmp_path, capsys, quiet_options):
+    with pytest.raises(SystemExit) as stopped:
+        launch.main(['--all-protocols', '--mycall', 'x-w1aw', '--idcall', 'W1AW', '--band', '20',
+                     '--channel', 'vchat20', '--session', str(tmp_path), '--expect-model', 'fake',
+                     '--ptt-device', 'unused', '--tx-device', 'unused', '--rx-device', 'unused', *quiet_options])
+    assert stopped.value.code == 2
+    assert 'vchat20 is a VARA channel' in capsys.readouterr().err
+
+
 @pytest.mark.parametrize('state', [dict(frequency_hz=None, mode='PKTUSB', passband_hz=3000),
     dict(frequency_hz=14_106_000, mode='PKTUSB', passband_hz=3000),
     dict(frequency_hz=14_105_000, mode='LSB', passband_hz=3000),
@@ -186,7 +225,7 @@ def test_chat_attach_before_the_first_arm_keeps_the_host_running(launch, tools, 
     from hfmodem.contact.vchat import Client
     from hfmodem.tests.kestrel.test_kiss_hostless import Transport
     from hfmodem.tests.kestrel.test_unkey_fence import Keyer
-    monkeypatch.setattr(rig_client, 'LineKeyer', Keyer)
+    monkeypatch.setattr('hfmodem.core.ptt.LineKeyer', Keyer)
     rig = rig_client.Rig(None, False, lambda _: None, ptt_device='fake-line', line_ptt=True)
 
     class Audio(Transport):
@@ -306,12 +345,14 @@ def test_session_on_fakes_stops_host_before_retiring_keyer(launch, monkeypatch, 
         sequence = 0
         link_generation = 0
         mycall = 'W9SSJ'
-        ptt = pending = connected = closed = False
+        ptt = pending = calling = connected = closed = False
         snr = 11
         busy = None
         clock = staticmethod(lambda: 0.0)
-        def initialize(self, call, bandwidth):
-            self.bandwidth = bandwidth
+        def initialize(self, call, bandwidth, *, cfg, dial, warn):
+            assert (cfg is not None) == (station_settings is not None)
+            assert dial == 14_105_000 and callable(warn)
+            self.bandwidth = self.width = bandwidth
             order.append('initialize')
             order.append(f'BW{bandwidth}')
             events[0](Event('text', '<UNKNOWN>café'))
@@ -357,13 +398,10 @@ def test_session_on_fakes_stops_host_before_retiring_keyer(launch, monkeypatch, 
     assert screen.pop(0) == f'session records: {session}'
     assert screen.pop(0) == ('VMail parking on; relay notices on; 0 pending; expiry 30 days; '
                              'limits 100/destination, 1000 total')
-    assert screen.pop(0) == 'PSKReporter off'
     assert screen[0] == chat_help.START
     assert screen[1:] == ['  1  WI9YZA   slot 15  14108.750 kHz   500 Hz  SN +11.0  2023-11-14 22:13:20Z',
                           f'monitoring 14105.000 kHz at {bw or 500} Hz, auto-answer on',
-                          'Passive transcripts are logged; /follow cf shows calling-frequency activity, '
-                          '/follow all shows the current passband, /follow off hides it. '
-                          '/follow SLOT or KHZ retunes if needed; /follow cf returns to CF.']
+                          '/follow cf shows other contacts on the calling frequency, /follow all every channel in the passband']
     recorded = [json.loads(line) for line in (session / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
     assert [(r['kind'], r.get('call') or r.get('state')) for r in recorded] == [
         ('heard', 'WI9YZA'), ('state', 'monitoring')]
@@ -513,6 +551,57 @@ def test_the_terminal_edits_recalls_and_keeps_the_typed_line_under_screen_lines(
                         ((b'bck:', b'(reverse-i-search)'), b'lat'),
                         (b'later', b'\x05\r'), (b'heard', b'\x04'))
     assert history.read_text(encoding='utf-8').splitlines()[-1] == 'later'
+
+
+STATUS_CHILD = PTY_CHILD + '''
+import sys, time
+from contextlib import ExitStack
+import chat_terminal
+with ExitStack() as held:
+    tty = chat_terminal.Terminal(held, sys.argv[1])
+    while tty.readline() != '':
+        tty.status('linked, idling')
+        time.sleep(.01)
+'''
+
+
+@pytest.mark.posix_only('requires a controlling POSIX pty with fcntl and termios')
+@pytest.mark.realtime
+def test_the_status_row_follows_a_resize_and_is_given_back_on_exit(tools, tmp_path):
+    import fcntl, os, pty, select, struct, subprocess, sys, termios, time
+    master, slave = pty.openpty()
+
+    def size(rows):
+        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', rows, 80, 0, 0))
+
+    def own_the_tty():
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+    size(24)
+    child = subprocess.Popen([sys.executable, '-c', STATUS_CHILD, str(tmp_path / 'history'), os.ttyname(slave)],
+                             stdin=slave, stdout=subprocess.PIPE, preexec_fn=own_the_tty, env=_terminal_env(tools))
+    screen = b''
+
+    def until(text):
+        nonlocal screen
+        deadline = time.monotonic() + 10
+        while text not in screen:
+            assert time.monotonic() < deadline, screen
+            if select.select([master], [], [], .1)[0]:
+                screen += os.read(master, 4096)
+    until(b'\x1b[1;23r')
+    until(b'\x1b[24;1H\x1b[2K\x1b[7mlinked, idling\x1b[0m')
+    size(30)
+    until(b'\x1b[1;29r')
+    until(b'\x1b[30;1H\x1b[2K\x1b[7mlinked, idling\x1b[0m')
+    time.sleep(.2)
+    os.write(master, b'\x04')
+    until(b'\x1b[r\x1b[30;1H\x1b[2K\x1b8')
+    assert child.wait(10) == 0
+    os.close(slave)
+    os.close(master)
+    child.stdout.close()
+    assert screen.rfind(b'\x1b[1;29r') < screen.rfind(b'\x1b[r')
 
 
 HELD_BUSY_CHILD = PTY_CHILD + '''
@@ -672,7 +761,7 @@ def test_disarming_records_the_lines_hand_back(tools, monkeypatch):
     import rig_client
     class Keyer:
         released_low = None
-        def __init__(self, device, log):
+        def __init__(self, device, log, *args, **kwargs):
             pass
         def arm(self):
             pass
@@ -680,7 +769,7 @@ def test_disarming_records_the_lines_hand_back(tools, monkeypatch):
             return True
         def hand_back(self):
             self.released_low = True
-    monkeypatch.setattr(rig_client, 'LineKeyer', Keyer)
+    monkeypatch.setattr('hfmodem.core.ptt.LineKeyer', Keyer)
     rig = rig_client.Rig(None, False, lambda line: None, ptt_device='fake', line_ptt=True)
     try:
         rig.armed = True
@@ -694,7 +783,7 @@ def test_disarming_records_the_lines_hand_back(tools, monkeypatch):
 def keyable(rig_client, monkeypatch, address, said):
     class Keyer:
         released_low = None
-        def __init__(self, device, log):
+        def __init__(self, device, log, *args, **kwargs):
             pass
         def arm(self):
             pass
@@ -702,8 +791,8 @@ def keyable(rig_client, monkeypatch, address, said):
             return True
         def hand_back(self):
             self.released_low = True
-    monkeypatch.setattr(rig_client, 'LineKeyer', Keyer)
-    rig = rig_client.Rig(address, False, said.append, ptt_device='fake', line_ptt=True)
+    monkeypatch.setattr('hfmodem.core.ptt.LineKeyer', Keyer)
+    rig = rig_client.Rig(address, False, said.append, ptt_device='fake', line_ptt=True, calibration_meters=True)
     rig.armed = True
     return rig
 
@@ -865,7 +954,7 @@ def test_bbs_operator_commands_cross_terminal_and_scripted_peer(launch):
     launch.terminal(desk.session, Operator())
     assert desk.kinds('bbs_directory')[-1]['text'] == LIST
     assert any('BBS directory from OH8XAT: 2 files' in line for line in desk.said)
-    assert any('TX queued (not yet acknowledged): <BLR>' in line for line in desk.said)
+    assert any('queued: <BLR>' in line for line in desk.said)
     assert any('RX OH8XAT: <BL:' in line for line in desk.said)
     assert desk.texts == ['5 <BLR>', '8 73<DISC>']
     assert 'DISCONNECT' in desk.sent
@@ -887,13 +976,16 @@ def test_host_command_rejection_reaches_existing_runtime_log(launch):
     assert logged == ['host command rejected: BEACONFORCE: contact close admission pending']
 
 
-def test_pskreporter_requires_explicit_flag_and_valid_locator(launch, tmp_path):
-    assert not arguments(launch, tmp_path).pskreporter
-    with pytest.raises(ValueError, match='callsign and Maidenhead'):
-        launch.validate(arguments(launch, tmp_path, '--pskreporter'))
-    args = arguments(launch, tmp_path, '--pskreporter', '--loc', 'EN61ab')
+def test_a_launch_may_choose_about_pskreporter_and_never_fails_over_it(launch, tmp_path):
+    assert arguments(launch, tmp_path).pskreporter is None
+    assert arguments(launch, tmp_path, '--no-pskreporter').pskreporter is False
+    args = arguments(launch, tmp_path, '--pskreporter')
     launch.validate(args)
-    assert args.pskreporter
+    said = []
+    with launch.ExitStack() as held:
+        assert launch.start_reporter(held, None, args, said.append, None) is None
+    [line] = said
+    assert 'mycall and grid' in line
 
 
 def test_normal_exit_reports_final_udp_flush_without_using_explicit_off(launch):
@@ -910,7 +1002,7 @@ def test_normal_exit_reports_final_udp_flush_without_using_explicit_off(launch):
                           lambda kind, **fields: events.append((kind, fields)))
     assert calls == ['close']
     assert '5 final UDP reports submitted' in lines[-1] and '1 unsent' in lines[-1]
-    assert 'Server receipt is unconfirmed' in lines[-1]
+    assert 'received' not in lines[-1]
     assert events[0][0] == 'pskreporter_shutdown'
 
 
@@ -1809,3 +1901,62 @@ def test_successful_cw_without_confirmed_unkey_stops_runtime(launch, tools, conf
         host.identify('W9SSJ', 500, say=said.append)
     assert host.stop.is_set() and transport.keyed == [True, False]
     assert len(said) == 1 and 'send W9SSJ by hand' in said[0]
+
+
+def test_chat_follows_volume_only_while_listening(launch, monkeypatch):
+    from hfmodem.core import volume
+    from hfmodem.tests.core.test_auto_drive import station
+    cfg = station()
+    audio = SimpleNamespace(amp=.6, rig=SimpleNamespace(keyed=False))
+    host = chat_host(launch, audio)
+    modem = host.runtime.modem
+    modem.station = SimpleNamespace(state='LISTENING')
+    reads = []
+    def read(device):
+        assert not host.lock.locked()
+        reads.append(device)
+        if len(reads) == 2:
+            modem.station.state = 'CONNECTING'
+            return -23.
+        return -43. if len(reads) == 1 else None
+    monkeypatch.setattr(volume, 'output_db', read)
+    host.refresh_drive(cfg)
+    assert audio.amp == pytest.approx(.50119, abs=.0001)
+    host.refresh_drive(cfg)
+    host.refresh_drive(cfg)
+    assert len(reads) == 2
+    modem.station.state = 'LISTENING'
+    host.refresh_drive(cfg)
+    assert audio.amp == pytest.approx(.50119, abs=.0001)
+    assert reads == [cfg.audio.output] * 3
+
+
+def test_chat_releases_before_waiting_for_volume(launch, monkeypatch):
+    order = []
+    audio = SimpleNamespace(stop=lambda: order.append('audio'))
+    host = chat_host(launch, audio)
+    host.runtime.modem = SimpleNamespace(stop=lambda: order.append('modem'), poll=lambda: None)
+    host.release = lambda: order.append('release')
+    reader = SimpleNamespace(start=lambda: None, join=lambda timeout: order.append('join'))
+    monkeypatch.setattr(launch.threading, 'Thread', lambda **kwargs: reader)
+    host.follow_drive(None)
+    host.close()
+    assert order[:3] == ['modem', 'audio', 'release']
+
+
+def test_chat_drive_warning_once_per_change(launch, monkeypatch, capsys):
+    from hfmodem.core import volume
+    from hfmodem.tests.core.test_auto_drive import station
+    cfg = station()
+    host = chat_host(launch, SimpleNamespace(amp=.6, rig=SimpleNamespace(keyed=False)))
+    host.runtime.modem.station = SimpleNamespace(state='LISTENING')
+    readings = iter([-60, -60, -61, -61, -43, -61])
+    monkeypatch.setattr(volume, 'output_db', lambda device: next(readings))
+    _, notice = cfg.monitored_drive()
+    monkeypatch.setattr(launch.threading, 'Thread', lambda **kwargs: SimpleNamespace(start=lambda: None))
+    host.follow_drive(cfg, notice)
+    for _ in range(5):
+        host.refresh_drive(cfg)
+    lines = [line for line in capsys.readouterr().err.splitlines() if 'short of the target' in line]
+    assert len(lines) == 3
+    assert '11.0 dB' in lines[0] and '12.0 dB' in lines[1] == lines[2]

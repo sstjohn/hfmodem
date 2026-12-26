@@ -31,6 +31,7 @@ def besra_server():
 class _Cmd:
     def __init__(self, host, port):
         self.sock = socket.create_connection((host, port), timeout=5)
+        self.sock.settimeout(None)      # a link may say nothing for longer than that
         self.lines: list[str] = []
         self._buf = bytearray()
         self._run = True
@@ -112,3 +113,39 @@ def test_buffer_and_datatosend_report_the_real_modem_queue():
 
     srv._table["PURGEBUFFER"]([], "PURGEBUFFER")
     assert modem.queued == 0
+
+
+def test_a_wmhi_host_reaches_the_same_peer():
+    from hfmodem.station.ardop_link import ArdopLink
+    from hfmodem.station.wmhi import WmhiServer, profile, serve_with
+    from hfmodem.tests.station.test_wmhi import free_port
+    native = HostServer(besra_with_echo_peer("BESRA-1", bandwidth=500), control_port=0, quiet=True)
+    native.start()
+    wmhi = WmhiServer(native, serve_with(lambda: ArdopLink(native)), profile("ardop"), port=free_port())
+    wmhi.start()
+    cmd = _Cmd("127.0.0.1", wmhi.port)
+    try:
+        cmd.send("CAPABILITIES")
+        assert " NAME=hfmodem-ARDOP " in cmd.wait("CAPABILITIES")
+        data = socket.create_connection(("127.0.0.1", wmhi.data_port), timeout=5)
+        cmd.wait("DATAREADY")
+        for line in ("MYCALL W9SSJ", "BW500", "CONNECT W9SSJ BESRA-1"):
+            cmd.send(line)
+        assert cmd.wait("CONNECTED") == "CONNECTED W9SSJ BESRA-1 500"
+        payload = b"besra end to end"
+        data.sendall(payload)
+        data.settimeout(60)
+        got = b""
+        while len(got) < len(payload):
+            got += data.recv(100)
+        assert got == payload
+        data.shutdown(socket.SHUT_WR)
+        cmd.send("DISCONNECT")
+        cmd.wait("DISCONNECTED")
+        assert data.recv(10) == b""
+        assert not [line for line in cmd.lines if line.startswith("SESSIONFAILED")]
+        data.close()
+    finally:
+        cmd.sock.close()
+        wmhi.stop()
+        native.stop()

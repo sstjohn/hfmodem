@@ -55,10 +55,10 @@ def test_grant_then_lost_data_then_recorded_query_requests_resend(block, loss):
     assert io.host == []
     # The recorded post-grant window already contains a caller query.
     assert all(is_nak(x, h) for x in io.sent[before:]), io.msgs
-    count, retries = len(io.sent), h._reacks
+    count, retries = len(io.sent), h._peer_replies
     feed(h, recorded('query'), block)
     assert len(io.sent) == count + 1 and is_nak(io.sent[-1], h, short=retries == 0), io.msgs
-    assert h._reacks == retries + 1 and h.progress == progress
+    assert h._peer_replies == retries + 1 and h.progress == progress
     assert h.turn == A._TURN_PEER and h._tx_pending is None
     assert h.payload_ledger.pending == ledger and h.payload_ledger.confirmed == 0
     assert not io.host
@@ -86,13 +86,20 @@ def test_good_resend_delivers_once_then_queries_repeat_ack_not_nak():
     assert h.payload_ledger.confirmed == 0
 
 
+def test_a_query_for_unread_data_is_refused_while_closing():
+    h, io = granted()
+    h._close_asked_at = 1000.
+    feed(h, recorded('query'))
+    assert is_nak(io.sent[-1], h), io.msgs
+    assert not io.host and h.payload_ledger.confirmed == 0
+
+
 @pytest.mark.parametrize('case', ['wrong-call', 'partial', 'our-turn', 'disconnected',
-                                  'closing', 'held-answer', 'refused-grant'])
+                                  'held-answer', 'refused-grant'])
 def test_queries_cannot_escape_receive_context(case):
     h, io = granted(refused=case == 'refused-grant')
     if case == 'our-turn': h.turn = A._TURN_OURS
     if case == 'disconnected': h.state = A.VaraState.DISCONNECTED
-    if case == 'closing': h._close_asked_at = 1000.
     if case == 'held-answer':
         h._deliver([A._phy.vara_body(b'', h.caller)])
         h._perform_rx_actions(h._rx_window.event('E', single=True, peer_keying=True))
@@ -114,18 +121,18 @@ def test_refused_nak_preserves_missing_data_and_budget():
     h, io = granted()
     io.tx_went_out = lambda: False
     feed(h, recorded('query'))
-    assert h._owed_block and h._reacks == 0 and h._rx_resend is None
+    assert h._owed_block and h._peer_replies == h._reacks == 0 and h._rx_resend is None
     io.tx_went_out = lambda: True
     feed(h, recorded('query'))
-    assert is_nak(io.sent[-1], h) and h._reacks == 1
+    assert is_nak(io.sent[-1], h) and h._peer_replies == 1
 
 
 def test_missing_data_queries_have_bounded_responses_without_progress():
     h, io = granted()
     progress = h.progress
-    for n in range(A._REACK_MAX):
+    for n in range(A._QUERY_MAX):
         feed(h, recorded('query'))
-        assert h._reacks == n + 1 and h.progress == progress
+        assert h._peer_replies == n + 1 and h.progress == progress
         assert is_nak(io.sent[-1], h, short=n == 0)
     feed(h, recorded('query'))
     assert h.state != A.VaraState.CONNECTED or h._close_asked_at is not None
@@ -162,11 +169,11 @@ def test_repeated_ack_queries_are_bounded_and_refusal_costs_no_attempt():
     progress = h.progress
     io.tx_went_out = lambda: False
     feed(h, recorded('query'))
-    assert h._reacks == 0 and h.progress == progress
+    assert h._peer_replies == h._reacks == 0 and h.progress == progress
     io.tx_went_out = lambda: True
-    for n in range(A._MAX_WITHOUT_PROGRESS):
+    for n in range(A._QUERY_MAX):
         feed(h, recorded('query'))
-        assert h._reacks == n + 1 and h.progress == progress
+        assert h._peer_replies == n + 1 and h.progress == progress
         assert not is_nak(io.sent[-1], h)
     feed(h, recorded('query'))
     assert h.state != A.VaraState.CONNECTED or h._close_asked_at is not None

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Standalone normal-LONG gates; no live receiver or transmitter imports."""
-from hfmodem.tests.evidence import optional_path as evidence_path
+from hfmodem.tests.evidence import own_code
 import importlib.util
 import math
 import json
@@ -15,7 +15,7 @@ import pytest
 from hfmodem.shrike import p4decode, p4longdecode as engine, p4longrates as rates
 
 ROOT = Path(__file__).resolve().parents[5]
-ORACLE = Path(os.environ.get("P4_NORMAL_LONG_ORACLE", str(evidence_path('data/evidence/c0b706b17b5c0a2106f2004aa0b2e52c7cc37cc64f57e709519b68f1aa8c3eb3/oracle.py'))))
+ORACLE = Path(os.environ.get("P4_NORMAL_LONG_ORACLE", str(own_code('data/evidence/c0b706b17b5c0a2106f2004aa0b2e52c7cc37cc64f57e709519b68f1aa8c3eb3/oracle.py'))))
 
 
 MEASUREMENTS = []

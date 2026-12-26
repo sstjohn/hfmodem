@@ -13,7 +13,8 @@ import sys
 
 from .arq import State
 
-ACTIONS = frozenset(('connect', 'disconnect', 'abort', 'over', 'breakin', 'changeover'))
+ACTIONS = frozenset(('connect', 'disconnect', 'abort', 'over', 'breakin', 'changeover',
+                     'withdraw'))
 
 
 class PtcOwner:

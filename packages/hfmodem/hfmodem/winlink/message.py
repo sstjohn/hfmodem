@@ -21,14 +21,10 @@ that is not part of the count. That layout is measured off a real Winlink
 message and round-trips byte-exact (tests/winlink/test_message.py).
 
 A body with no attachments behind it is the exception: the message stops
-where `Body:` stops, with no CRLF at all. `la5nta/wl2k-go` writes exactly
-that and takes end of stream in place of any section's CRLF on the way back
-in; WW2MI's CMS wrote exactly that on 2026-08-16, a 603-byte message whose
-body is the seventeen characters `<no message body>`, and this parser
-demanded the CRLF and refused it — `message ends inside the body`, the first
-inbound message from a real gateway. Five the parser had already accepted sit
-in the mail log, the newest 2026-08-13, and it only writes what parsed. Both real messages this tree
-holds now round-trip byte-exact, one of each shape.
+where `Body:` stops, with no CRLF at all. Pat writes them so, and so did
+WW2MI's CMS on 2026-08-16: 603 bytes, ending with the seventeen characters
+`<no message body>`. The parser therefore takes the end of the message in place
+of a section's CRLF. One real message of each shape round-trips byte-exact.
 
 Header order and key case vary by author (gateways write `Mid`, some clients
 alphabetise), so parsing keeps the header list as it arrived and matches keys
@@ -117,7 +113,8 @@ class Message:
         for size, name in files:
             blob, pos = _take(data, pos, size, f"attachment {name!r}")
             msg.attachments.append(Attachment(name, blob))
-        if pos != len(data):
+        # The Winlink server puts a NUL after the last file of a message from the internet.
+        if data[pos:].strip(b"\0"):
             raise MessageError(f"{len(data) - pos} bytes after the last attachment")
         return msg
 

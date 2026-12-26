@@ -400,6 +400,9 @@ def test_25ms_read_deadline_keys_v13_on_a_provisional_v27_and_no_off_grid_reques
         refusals = [e for e in tx.p4_probe.link_events if e['event'] == 'Refused']
         assert len(refusals) == 1 and refusals[0]['reason'] == 'deadline'
         assert abs(refusals[0]['at']-due) <= 1
+        # The whole word was read in its slot, so the turn is ours all the same.
+        turn, = [e for e in m.link_events if e['event'] == 'turn']
+        assert turn['word'] == 'W27' and abs(turn['at']-onset) <= at(.02)
     else:
         keyed, = keys
         # The peer packet watch remains live while its word is unconfirmed.
@@ -408,7 +411,7 @@ def test_25ms_read_deadline_keys_v13_on_a_provisional_v27_and_no_off_grid_reques
             Kind.WORD, 'Y27', State.IRS_BREAKIN)
         assert abs(keyed['at']-due) <= 1
         assert not [e for e in tx.p4_probe.link_events if e['event'] == 'Refused']
-    assert not any(e['event'] == 'turn' for e in m.link_events)
+        assert not any(e['event'] == 'turn' for e in m.link_events)
     assert m.outbox.arq.tx_acked_bytes == 0
 
 

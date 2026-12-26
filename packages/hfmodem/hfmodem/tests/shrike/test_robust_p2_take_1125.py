@@ -205,18 +205,20 @@ def _payload_account(host):
             host.arq.tx_acked_bytes, host.sent_total)
 
 
-def _offline_closing_id(tx, call):
+def _offline_closing_id(tx, call, *, listen=False):
     """Use native ID guard ageing and late-slot retries with replay accounting."""
     assert not tx.transmit and tx.rig is None
     audio = onair.cwid.audio(call, wpm=tx._host_cw_lpm / 5,
                             tone_hz=sum(onair.occupied_hz('pactor')) / 2)
+    if listen:
+        tx._listen_before_id()
     tx._advance_aim(check_late=True)
     settle_n = round(tx.settle * FS)
     for _ in range(onair.ISS_GUARD_CYCLES + 2):
         for _ in range(onair.ISS_GUARD_CYCLES + 2):
             refusal, slot = onair._id_guard_step(
                 tx.live, tx.raster, tx.slot, tx.boundary,
-                settle_n, settle_n + len(audio), settle_n)
+                settle_n, settle_n + len(audio), settle_n, all_peer=listen)
             if refusal is None:
                 break
             tx.aim(tx.raster, slot)
@@ -259,7 +261,7 @@ def test_bridge_grant_does_not_acknowledge_queued_message(tmp_path, monkeypatch)
     assert grants == [(True, (0, 0, b'', 0, 0), (0, 0, b'', 0, 0))], grants
     resent = [r for r in peer.keys if r['protocol'] is spec.Protocol.PACTOR3
               and r['what'].startswith('SL') and not r['entry'] and r['payload']]
-    assert resent and all(r['payload'] == b'sj\rHE' and r['confirmed'] == 0
+    assert resent and all(r['payload'] == b'j\rHEL' and r['confirmed'] == 0
                           for r in resent), run.log
     assert _payload_account(peer.host)[1] == 0 and peer.host.sent_total == 0
 

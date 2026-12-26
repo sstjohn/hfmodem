@@ -482,6 +482,8 @@ def pilot_corr(Z: dict, starts: np.ndarray, delay: int, dA: np.ndarray) -> np.nd
     starts = np.atleast_1d(np.asarray(starts, dtype=np.int64))
     idx = starts[:, None] + np.arange(8) * SPS_DEFAULT + delay
     ok = idx[:, -1] < min(Z[cn].size for cn in HEADER_TONES)
+    if not ok.any():
+        return np.zeros(starts.size)
     idx = np.where(ok[:, None], idx, 0)
     score = np.zeros(starts.size)
     for cn in HEADER_TONES:

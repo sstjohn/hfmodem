@@ -79,11 +79,12 @@ class SessionRecords:
                 out.flush()
                 os.fsync(out.fileno())
             os.replace(spare, self.directory / f'{name}.json')
-            fd = os.open(self.directory, os.O_RDONLY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            if os.name != 'nt':
+                fd = os.open(self.directory, os.O_RDONLY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
         finally:
             if spare is not None:
                 spare.unlink(missing_ok=True)
@@ -134,8 +135,8 @@ class QsoLog:
                                if r.get('CONTEST_ID') == contest and r.get('STX', '').isdigit()),
                               default=0)
 
-    def start(self, call: str) -> Qso:
-        self.current = Qso(call.upper(), self.serial, datetime.now(timezone.utc))
+    def start(self, call: str, *, at: datetime | None = None) -> Qso:
+        self.current = Qso(call.upper(), self.serial, at or datetime.now(timezone.utc))
         return self.current
 
     def substitute(self, text: str) -> str:
@@ -143,7 +144,7 @@ class QsoLog:
                 .replace('{SERIAL}', f'{self.serial:03d}'))
 
     def record(self, *, mode: str, freq_hz: int, rst_sent: str, rst_rcvd: str,
-               srx: str | None = None) -> tuple[Qso, str]:
+               srx: str | None = None, their_grid: str = '') -> tuple[Qso, str]:
         """Close the QSO in progress and advance the serial; the ADIF record is for `write`."""
         qso = self.current
         if qso is None:
@@ -151,7 +152,7 @@ class QsoLog:
         fields = dict(CALL=qso.call, QSO_DATE=qso.started.strftime('%Y%m%d'),
                       TIME_ON=qso.started.strftime('%H%M%S'), FREQ=f'{freq_hz / 1e6:.6f}',
                       MODE=mode, RST_SENT=rst_sent, RST_RCVD=rst_rcvd,
-                      STATION_CALLSIGN=self.mycall, MY_GRIDSQUARE=self.grid)
+                      GRIDSQUARE=their_grid, STATION_CALLSIGN=self.mycall, MY_GRIDSQUARE=self.grid)
         if self.contest:
             fields.update(CONTEST_ID=self.contest, STX=str(qso.serial), SRX=srx or '')
         self.serial += 1

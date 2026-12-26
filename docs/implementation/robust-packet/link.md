@@ -11,7 +11,28 @@ The modem transports the supplied frame unchanged, including non-UI frames
 used as offline vectors. The KISS client owns link control when the station
 selects the KISS host. Tracker and AGWPE hosts provide connected AX.25 sessions,
 acknowledgements and retries; the attached application provides mail transport.
-The `mail` host runs hfmodem's own Winlink client instead.
+The `mail` host runs hfmodem's own Winlink client instead, and the chat host carries
+plain text for the console and the BBS.
+
+A connection answers its own call and any aliases, and keeps the address the caller
+used until the link ends. The first wait for an answer is 10 seconds, and as much
+again for each digipeater in the path. A link that answers RNR for ten minutes while
+data waits is closed.
+
+The link follows AX.25 2.2 with these differences. [T: connection tests]
+
+- A SABM from a caller that has neither sent nor acknowledged data is its call
+  repeated. If nothing else comes from it within 10 seconds of our UA, and as much
+  again for each digipeater, it gets UA again and what we sent goes out again under
+  the same numbers. A caller that did hear the first UA shows it before then.
+- A SABM after the caller has sent or acknowledged data is a new call. It ends the
+  old contact, and the caller's next SABM starts a new one from the beginning. AX.25
+  2.2 would reset the numbers and carry on, and neither side would know what was lost.
+- A second UA on a link that is up is ignored, where 2.2 sets the link up again.
+
+A caller that uses digipeaters should set its retry timer (FRACK) to at least 10
+seconds for one and longer for two. With less, its repeated calls cross our answers,
+and one that sets the link up again on a second UA can lose the contact.
 
 KISS payloads exclude FCS. The parser handles escaped FEND and FESC across
 arbitrary input chunks, bounds payloads at 2048 bytes, and resynchronizes at

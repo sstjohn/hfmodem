@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""One station-owned Winlink exchange over brubru connected AX.25."""
+"""One Winlink exchange on a private station: Robust Packet, Mercury or Data2G."""
 import argparse
+from contextlib import nullcontext
+from dataclasses import replace
 from datetime import date, datetime, time
 import json
 import math
@@ -12,8 +14,10 @@ import signal
 import sys
 import tomllib
 
+from hfmodem.core import console
 from hfmodem.core.pipeio import Reader
 from hfmodem.core.hamlib import rigctld_port
+from hfmodem.winlink import MAIL_LIMIT_S
 
 
 def toml_value(value):
@@ -62,7 +66,11 @@ def free_port():
         return sock.getsockname()[1]
 
 
-def derive_station(source, centre, directory, *, port=None):
+#: Each mode and its host dialect; only Robust Packet's mail host is started.
+MODES = {'rpr': 'mail', 'mercury': 'mercury', 'data2g': 'vara'}
+
+
+def derive_station(source, centre, directory, *, port=None, mode='rpr'):
     body = tomllib.loads(Path(source).read_text(encoding='utf-8'))
     station = body.setdefault('station', {})
     station['port'] = free_port()
@@ -81,18 +89,24 @@ def derive_station(source, centre, directory, *, port=None):
     # Only the arm's modem may own a host or emit on this held channel.
     for protocol in protocols.values():
         protocol['enabled'] = False
-    rpr = protocols.setdefault('rpr', {})
-    rpr.update(enabled=True, host='mail')
-    rpr.pop('port', None)
-    rpr.setdefault('options', {})['tx_events'] = str(directory/'tx_events.jsonl')
+    lane = protocols.setdefault(mode, {})
+    lane.update(enabled=True, host=MODES[mode])
+    lane.pop('port', None)
+    if mode == 'rpr':
+        lane.setdefault('options', {})['tx_events'] = str(directory/'tx_events.jsonl')
     return body
 
 
-def prepare(source, centre, directory, *, port=None, send=None, to='', subject=''):
+def flown(cfg):
+    """The one mode a prepared station runs."""
+    return next(name for name, protocol in cfg.protocols.items() if protocol.enabled)
+
+
+def prepare(source, centre, directory, *, port=None, send=None, to='', subject='', mode='rpr'):
     from hfmodem.core import config
     from hfmodem.winlink import load_outbound
     directory = Path(directory).resolve()
-    body = derive_station(source, centre, directory, port=port)
+    body = derive_station(source, centre, directory, port=port, mode=mode)
     for path in send or []:
         load_outbound(path, body['station']['mycall'], to=to, subject=subject)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -108,31 +122,43 @@ STOP_MARGIN_S = 5.
 def stop_bound(path, *, cwid_optional=False):
     """Budget close, one committed burst, closing CW and lifecycle overhead."""
     from hfmodem.core import config, cwid, identification
-    from hfmodem.brubru.host.mail import STOP_CLOSE_S, RETIRE_MARGIN_S
     cfg = config.load(path)
+    mode = flown(cfg)
+    if mode == 'rpr':
+        from hfmodem.brubru.host.mail import STOP_CLOSE_S, RETIRE_MARGIN_S
+    else:
+        from hfmodem.station.mail_call import STOP_CLOSE_S, RETIRE_MARGIN_S
     settle = cfg.rig.ptt.settle_s
     closing = 0.
     if cfg.station.transmit:
         identity = identification.from_station(cfg.station)
-        if identity.closing_required('rpr', optional=cwid_optional):
+        if identity.closing_required(mode, optional=cwid_optional):
             closing = cwid.duration(identity.cw_call) + settle
     return math.ceil(cfg.rig.max_key_s + settle + STOP_CLOSE_S + RETIRE_MARGIN_S
                      + closing + STOP_MARGIN_S)
 
 
+def unhosted(cfg):
+    """The same station with its one modem on no port: the exchange drives the lane in process."""
+    mode = flown(cfg)
+    return replace(cfg, protocols=dict(cfg.protocols, **{mode: replace(cfg.protocols[mode], host='')}))
+
+
+@console.off_thread
 def run_station(path, gateway, *, mail_send=None, mail_fetch=False, mail_to='',
-                mail_subject='', mail_sid='', mail_out=None, mail_timeout=1200, mail_receive='',
-                cwid_optional=False, launcher_control=False):
-    from hfmodem.core import config, identification
+                mail_subject='', mail_sid='', mail_out=None, mail_timeout=MAIL_LIMIT_S, mail_receive='',
+                cwid_optional=False, launcher_control=False, bandwidth=500):
+    from hfmodem.core import config, goodbye, identification
     from hfmodem.station.process import Station
     from hfmodem.station.service import Service
-    from hfmodem.brubru.host.mail import run_exchange
     from hfmodem.winlink import B2FSession, load_outbound
     from hfmodem.winlink.client import progress_to_stdout
     cfg = config.load(path)
+    mode = flown(cfg)
+    bound = stop_bound(path, cwid_optional=cwid_optional)
     if launcher_control and os.name == 'nt':
         from hfmodem.core import winproc
-        winproc.declare_grace(stop_bound(path, cwid_optional=cwid_optional))
+        winproc.declare_grace(bound)
     outbox = [load_outbound(p, cfg.station.mycall, to=mail_to, subject=mail_subject)
               for p in mail_send or []]
     from hfmodem.winlink.receive import session_options
@@ -143,14 +169,19 @@ def run_station(path, gateway, *, mail_send=None, mail_fetch=False, mail_to='',
     session = B2FSession(cfg.station.mycall, target=gateway, password=config.mail_password(),
                          outbox=outbox, client_sid=config.client_sid(mail_sid, path=path), **receive)
     result = 1
+
     def exchange(station):
         nonlocal result
+        shared = dict(timeout=mail_timeout, outdir=mail_out,
+                      stopped=lambda: bool(station._signal_number) or station._stop.is_set(),
+                      burst_limit=cfg.rig.max_key_s + cfg.rig.ptt.settle_s)
         try:
-            runtime = station.hosts['rpr'].server
-            result = run_exchange(runtime, session, gateway, timeout=mail_timeout,
-                                  stopped=lambda: bool(station._signal_number) or station._stop.is_set(),
-                                  outdir=mail_out,
-                                  burst_limit=cfg.rig.max_key_s + cfg.rig.ptt.settle_s)
+            if mode == 'rpr':
+                from hfmodem.brubru.host.mail import run_exchange
+                result = run_exchange(station.hosts['rpr'].server, session, gateway, **shared)
+            else:
+                from hfmodem.station.mail_call import run_exchange
+                result = run_exchange(station.lanes[mode], session, gateway, bandwidth, **shared)
         finally:
             station._stop.set()
     identity = identification.from_station(cfg.station) if cfg.station.transmit else None
@@ -160,18 +191,30 @@ def run_station(path, gateway, *, mail_send=None, mail_fetch=False, mail_to='',
     try:
         service.bind()
         # The arm already owns admission; match ardop-mail without station measurements.
-        station = Station(cfg, station_file=path, ownership_preflight=False, graceful_signals=True,
+        station = Station(cfg if mode == 'rpr' else unhosted(cfg), station_file=path,
+                          ownership_preflight=False, graceful_signals=True,
                           closing_cwid=bool(identity and identity.closing_required(
-                              'rpr', optional=cwid_optional)))
+                              mode, optional=cwid_optional)))
+        if mode != 'rpr':
+            station.closing_lane = mode
         station.service = service
         service.station = station
         control = StationControl(sys.stdin.buffer, station) if launcher_control else None
+        choosing = getattr(receive.get('receive'), 'choose', False)
+        print(goodbye.announcement(bound, ctrl_g=not choosing), flush=True)
+
+        def press():
+            # SIGUSR1 asks once. The station takes any signal after that as a second stop.
+            os.kill(os.getpid(), signal.SIGINT if station._signals else signal.SIGUSR1)
+
+        # The launcher owns the keys, or the message chooser needs whole lines.
+        keys = nullcontext() if launcher_control or choosing else goodbye.keys(press)
         try:
-            with progress_to_stdout():
+            with progress_to_stdout(), keys:
                 code = station.run(on_ready=exchange)
         finally:
             if control is not None and not control.close():
-                raise RuntimeError('RPR launcher control reader did not stop')
+                raise RuntimeError('mail launcher control reader did not stop')
         return code or result
     finally:
         service.close()
@@ -212,6 +255,7 @@ class StationControl(Reader):
 
 
 def mail_flags(parser):
+    from hfmodem.winlink.limit import HELP, seconds
     from hfmodem.winlink.receive import add_receive_argument
     add_receive_argument(parser)
     parser.add_argument('--mail-send', type=Path, action='append', default=[])
@@ -220,7 +264,7 @@ def mail_flags(parser):
     parser.add_argument('--mail-subject', default='')
     parser.add_argument('--mail-sid', default='')
     parser.add_argument('--mail-out', type=Path)
-    parser.add_argument('--mail-timeout', type=float, default=1200)
+    parser.add_argument('--mail-timeout', type=seconds, default=MAIL_LIMIT_S, help=HELP)
     parser.add_argument('--cwid-optional', action='store_true')
 
 
@@ -232,15 +276,19 @@ def build_parser():
     prep.add_argument('centre', type=int)
     prep.add_argument('directory', type=Path)
     prep.add_argument('--rigctld-port', type=int)
+    prep.add_argument('--mode', choices=MODES, default='rpr')
     mail_flags(prep)
     run = sub.add_parser('run')
     run.add_argument('path', type=Path)
     run.add_argument('gateway')
+    run.add_argument('--bandwidth', type=int, default=500, metavar='HZ')
     run.add_argument('--launcher-control', action='store_true', help=argparse.SUPPRESS)
     mail_flags(run)
     bound = sub.add_parser('stop-bound')
     bound.add_argument('path', type=Path)
     bound.add_argument('--cwid-optional', action='store_true')
+    lane = sub.add_parser('receive-lane')
+    lane.add_argument('session', type=Path)
     return parser
 
 
@@ -249,9 +297,13 @@ def main():
     args = parser.parse_args()
     if args.action == 'prepare':
         prepare(args.source, args.centre, args.directory, port=args.rigctld_port, send=args.mail_send,
-                to=args.mail_to, subject=args.mail_subject)
+                to=args.mail_to, subject=args.mail_subject, mode=args.mode)
     elif args.action == 'stop-bound':
         print(stop_bound(args.path, cwid_optional=args.cwid_optional))
+    elif args.action == 'receive-lane':
+        from hfmodem.station.capture import receive_lane
+        if lane := receive_lane(args.session):
+            print('|'.join(map(str, lane)))
     else:
         options = vars(args).copy()
         options.pop('action')

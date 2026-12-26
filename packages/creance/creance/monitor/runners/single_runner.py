@@ -12,6 +12,8 @@ import calendar
 import datetime as dt
 import json
 import sys
+import time
+from collections import deque
 
 import numpy as np
 
@@ -69,6 +71,12 @@ class Serial:
                 if data:
                     yield record(self.samples / FS, self.protocol, 'DATA', text=readable(data),
                                  detail=f'{self.name}: {len(data)} B; hex {data.hex()}')
+            elif isinstance(e, s.Faded):
+                yield record(self.samples / FS, self.protocol, 'FADE',
+                             detail=f'{self.name}: signal faded, waiting for it to return')
+            elif isinstance(e, s.Returned):
+                yield record(self.samples / FS, self.protocol, 'RETURN',
+                             detail=f'{self.name}: signal heard again')
             elif isinstance(e, s.Ended):
                 yield record(self.samples / FS, self.protocol, 'END',
                              detail=f'{self.name}: {e.why}, S/N {e.snr_db:.1f} dB')
@@ -102,6 +110,13 @@ class Packet:
             from functools import partial
             from hfmodem.bateleur.dsc import fsk
             Receiver, self.rate = partial(fsk.Receiver, centre or fsk.CENTRE_HZ), fsk.FS
+        elif protocol == 'hfdl':
+            from functools import partial
+            from hfmodem.peregrine import pdu, phy
+            Receiver, self.rate = partial(phy.Receiver, pdu.whole), phy.FS
+        elif protocol == 'air-selcal':
+            from hfmodem.peregrine.selcal import FS as rate, Receiver
+            self.rate = rate
         else:
             from hfmodem.bateleur.selcall.fsk import Receiver
             self.rate = 8000
@@ -135,6 +150,18 @@ class Packet:
                 yield record(r.start / self.rate, 'DSC', c.kind.upper(), station=c.frm,
                              role='sender', detail=describe(c),
                              grade='confirmed' if c.check_ok else 'tentative', offset_hz=r.freq_hz)
+            elif self.protocol == 'hfdl':
+                from hfmodem.peregrine import host, pdu
+                try:
+                    burst = pdu.parse(r.data)
+                except pdu.Bad:
+                    continue
+                for line in host.describe(burst):
+                    yield record(r.start / self.rate, 'HFDL', type(burst).__name__.upper(), detail=line,
+                                 grade='confirmed', offset_hz=r.freq_hz)
+            elif self.protocol == 'air-selcal':
+                yield record(r.start / self.rate, 'AIR-SELCAL', 'CALL', detail=' or '.join((r.code, *r.others)),
+                             grade='tentative' if r.others else 'confirmed', offset_hz=r.offset_hz)
             else:
                 from hfmodem.bateleur.ale.fsk import Received
                 if isinstance(r, Received):
@@ -264,6 +291,60 @@ class TimeSignal:
         return []
 
 
+class Slots:
+    """FT8 and WSPR, whose slots are told by the clock and not by the signal.
+
+    `origin` is the Unix time of the first sample. Without it the audio is live, and the time
+    of a sample is the earliest its count and any recent arrival allow: a block is often
+    late and never early.
+    """
+    RATE = 12000
+    RECENT = 150
+
+    def __init__(self, mode, origin=None):
+        from hfmodem.core.resample import FirDecimator
+        from hfmodem.harrier.slot import MODES, Listener
+        self.listener = Listener(MODES[mode], self.RATE)
+        self.decimator = FirDecimator(FS, self.RATE, cutoff=4500)
+        self.origin, self.arrivals = origin, deque(maxlen=self.RECENT)
+        self.samples = 0
+        self.told = None
+
+    def begun(self):
+        if self.origin is not None:
+            return self.origin
+        self.arrivals.append(time.time() - self.samples / FS)
+        return min(self.arrivals)
+
+    def records(self, heard, begun):
+        for h in heard:
+            drift = f', drift {h.drift_hz:+.1f} Hz' if h.drift_hz else ''
+            yield record(max(h.slot - begun, 0), h.mode.upper(), 'MESSAGE', text=h.message,
+                         station=h.call, role='sender' if h.call else '',
+                         detail=f'{h.snr_db:+.0f} dB, {h.dt_s:+.1f} s{drift}',
+                         grade='confirmed' if h.sure else 'tentative', centre_hz=h.offset_hz,
+                         monitor=dict(slot=h.slot, grid=h.grid, snr_db=h.snr_db))
+
+    def push(self, x):
+        self.samples += len(x)
+        begun = self.begun()
+        heard = self.listener.push(self.decimator.push(x), begun + self.samples / FS)
+        return [*self.records(heard, begun), *self.remarks()]
+
+    def remarks(self):
+        from hfmodem.harrier.slot import clock_remark
+        off, told = self.listener.clock_off_s, self.told
+        self.told = off
+        if off is not None and (told is None or abs(off - told) > 1):
+            advice = '`hfmodem clock` checks it' if self.origin is None else 'the recording may begin at another time'
+            yield record(self.samples / FS, self.listener.mode.name.upper(), 'CLOCK',
+                         detail=f'{clock_remark(off)}; {advice}')
+
+    def flush(self):
+        begun = self.origin if self.origin is not None else min(self.arrivals, default=0)
+        return list(self.records(self.listener.flush(), begun))
+
+
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--protocol', required=True)
@@ -272,13 +353,14 @@ def parser():
     p.add_argument('--framing', default='SYNC')
     p.add_argument('--bit-order', default='lsb')
     p.add_argument('--audio-centre', type=float)
+    p.add_argument('--origin', type=float, help='Unix time of the first sample; omit for live audio')
     return p
 
 
 def receiver(args):
     if args.standard:
         return Serial(args)
-    if args.protocol in ('rpr', 'ale', 'selcall'):
+    if args.protocol in ('rpr', 'ale', 'selcall', 'hfdl', 'air-selcal'):
         return Packet(args.protocol)
     if args.protocol == 'dsc':
         return Packet('dsc', args.audio_centre)
@@ -294,6 +376,8 @@ def receiver(args):
         return RsidReader(FS)
     if args.protocol == 'wwv':
         return TimeSignal()
+    if args.protocol in ('ft8', 'wspr'):
+        return Slots(args.protocol, args.origin)
     raise ValueError(f'No passive receiver for {args.protocol}')
 
 

@@ -87,9 +87,9 @@ def reference_bytes(n, reference):
 def verify_one(binary, n, args):
     reference, origin, expected = reference_bytes(n, args.reference)
     if n == 1160:
-        emit({"n": n, "status": "unresolved_recipe", "cml_proof": False,
+        emit({"n": n, "status": "no_cml_recipe", "cml_proof": False,
               "runtime_sha256": sha256(reference).hexdigest(), "reference_kind": origin,
-              "reason": "Compact runtime representation exists; no equivalent seed recipe is specified."})
+              "reason": "The runtime builds this table from the column walk and two position cycles."})
         return 3
     seed, calls = RECIPES[n]
     result, records, seconds = run_generator(binary, args.method, seed, calls, args.max_proposals)
@@ -251,7 +251,7 @@ def main(argv=None):
         parser.error("output already exists; choose a new file")
     try:
         if args.command == "verify" and sizes == [1160]:
-            return verify_one(None, 1160, args)  # No recipe, so no compiler needed.
+            return verify_one(None, 1160, args)  # No constructor call, so no compiler.
         with tempfile.TemporaryDirectory(prefix="c2proof-") as temporary:
             directory = Path(temporary)
             binary = directory / "cml_generate"

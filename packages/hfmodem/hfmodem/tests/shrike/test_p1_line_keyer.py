@@ -65,7 +65,7 @@ class FakeLine:
 def line_rig(monkeypatch):
     lines = []
 
-    def make(device, *, line="rts"):
+    def make(device, *, line="rts", max_key_s=None):
         line = FakeLine(device)
         lines.append(line)
         return line
@@ -317,10 +317,6 @@ def test_line_keyer_has_no_cat_ptt_fallback(line_rig, profile):
 def test_no_line_profile_runs_receive_only(monkeypatch, tmp_path, capsys, profile, listen,
                                            seconds):
     events = []
-    if "--answer" in listen:
-        # This profile's settle exceeds the answer delay, which refuses
-        # --answer before any listening; the budget is pinned on a row that does.
-        monkeypatch.setitem(RIGS[profile], "settle", 0.02)
 
     class Admission:
         held = True
@@ -541,7 +537,7 @@ def test_besra_without_a_line_cannot_key(monkeypatch):
 
 def test_bridge_without_a_line_refuses_before_opening(tools, monkeypatch):
     import rig_client
-    monkeypatch.setattr(rig_client, "LineKeyer",
+    monkeypatch.setattr("hfmodem.core.ptt.LineKeyer",
                         lambda *a, **kw: pytest.fail("unexpected line open"))
     with pytest.raises(ValueError, match="requires --line-ptt"):
         rig_client.Rig("fake-cat:4532", armed=True, log=lambda m: None)

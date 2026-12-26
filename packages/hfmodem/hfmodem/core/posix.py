@@ -17,12 +17,14 @@ provides the same remaining-time, reschedule and cancel seam.
 from __future__ import annotations
 
 from contextlib import nullcontext
+from functools import partial
 import importlib
 import os
 import signal
 import threading
 from types import ModuleType
 
+from . import quiet
 from .windeadman import Watchdog
 
 
@@ -45,18 +47,32 @@ def require_native_deadman(*, armed: bool = False) -> None:
 
 def submit_native_key(submit, *args, undo=None):
     """Run a key-up inside the native deadman's key window."""
+    quiet.check(OSError)
     require_native_deadman()
     return _windows_deadman.submit_key(submit, *args, undo=undo)
 
 
+def borrow_key(seconds):
+    """Arm the native deadman for one key; the result, called, gives that back.
+
+    Call it only once the transmitter is confirmed down: an unconfirmed OFF
+    leaves the deadline to end the process.
+    """
+    require_native_deadman()
+    watchdog = _windows_deadman
+    return partial(watchdog.release, watchdog.borrow_key(seconds))
+
+
 def key_line(handle, operation):
     """Raise a serial line: only inside a key window, only through the native gate."""
+    quiet.check(OSError)
     require_native_deadman()
     return _windows_deadman.key_line(handle, operation)
 
 
 def key_socket(sock, raw):
     """Send a rigctld key-up only through the native permit gate."""
+    quiet.check(OSError)
     require_native_deadman()
     return _windows_deadman.key_socket(sock, raw)
 
@@ -99,8 +115,9 @@ def _run_on_stop():
 
 
 def itimer_left() -> float:
+    """Seconds left of an unwind deadline; one lent to a key or a port open is not one."""
     return (signal.getitimer(signal.ITIMER_REAL)[0] if os.name == "posix"
-            else _windows_deadman.left())
+            else 0.0 if _windows_deadman.lent else _windows_deadman.left())
 
 
 def cancel_itimer() -> None:

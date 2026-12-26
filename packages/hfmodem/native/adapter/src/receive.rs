@@ -710,6 +710,7 @@ fn rx_p1_packet_read<'py>(
         for packet in &pass.packets {
             let item = PyDict::new(py);
             item.set_item("payload", bytes(py, &packet.payload))?;
+            item.set_item("field", bytes(py, &packet.key.2))?;
             item.set_item("status", packet.status)?;
             item.set_item("header", packet.header)?;
             item.set_item("baud", packet.baud)?;
@@ -860,6 +861,7 @@ impl RxP1Rolling {
                     e.set_item("kind", "packet")?;
                     e.set_item("start", start)?;
                     e.set_item("payload", PyBytes::new(py, &p.payload))?;
+                    e.set_item("field", PyBytes::new(py, &p.key.2))?;
                     e.set_item("status", p.status)?;
                     e.set_item("baud", p.baud)?;
                     e.set_item("breakin", p.breakin)?;

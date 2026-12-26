@@ -67,7 +67,10 @@ same symbol grid, same generator; the payload tones come from §4.2.3 with **bas
 instead of 29, `P ∈ {0,1}` instead of `{0..4}`, and no parity term** — 14 carriers on
 the even bins 50..76 (1171.9–1781.3 Hz) against BW2300's 70 carriers on 23.4 Hz
 spacing over 727–2273 Hz. No BW500 handshake burst can emit an odd carrier. A
-responder armed at BW500 does not answer the BW2300 request, and the reverse.
+responder armed at BW500 does not answer the BW2300 request, and the reverse; one armed
+at BW2750 answers BW2300 too. All three requests lie within bins 29..98 on one symbol grid,
+so a receiver reads them from a single tone track; Kestrel answers each of them under
+`BW2750MAX` ([07](07-host-api-mapping.md)).
 
 Measured in five recorded BW500 connects (called-ID payloads
 W1AW, N0DX, W2XY, KC2OUR). Each burst's payload pins one 24-bit generator state out of 2²⁴ and

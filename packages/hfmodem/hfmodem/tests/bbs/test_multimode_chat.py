@@ -11,8 +11,11 @@ from hfmodem.bbs.core import BBSCore
 from hfmodem.bbs.store import Store
 from hfmodem.contact.vchat import Flow, Mailbox, Operator, Session, QSY_COUNTDOWN_S
 from hfmodem.contact.chat_roam import builtin
-from hfmodem.contact.wire_profile import ArdopWireProfile, PchatWireProfile, VaraWireProfile
-from hfmodem.station.listener_chat import plan, retire_client
+from hfmodem.contact.wire_profile import ArdopWireProfile, PchatWireProfile, SitorWireProfile, VaraWireProfile
+from hfmodem.station.listener import ANSWER_WAIT_S, MODES, Service
+from hfmodem.station.listener_chat import Bridge, PROFILES, plan, retire_client
+from hfmodem.tests.station.test_listener import listener as listener
+from hfmodem.tests.station.test_listener_dispatch import connect
 from hfmodem.tests.bbs.test_core import Game, settle
 from hfmodem.tests.bbs.test_vchat_entrance import drive, drive_writer
 from hfmodem.tests.contact.test_vchat import Desk, Host
@@ -108,6 +111,24 @@ def test_bbs_menu_game_and_turn_round_trip_off_calling_frequency(board, working_
         assert chat.flow.wire_profile.frame('look') == b'4 look'
 
 
+@pytest.mark.parametrize('board', [SitorWireProfile()], indirect=True, ids=['sitor'])
+def test_the_board_cuts_its_lines_once_to_the_length_the_caller_has(board):
+    chat, core, games = board
+    core.config = replace(core.config, news=' '.join(f'word{n:02}' for n in range(24)))
+    chat.host.client.introduce = lambda call: SitorWireProfile().peer(call, False)
+    chat.flow.dial += 2500
+    chat.hear('CONNECTED K1ABC W9SSJ 500')
+    drive_writer(chat)
+    terminal(chat, 'BBS\r')
+    drive(chat, core)
+    assert core.session.presentation.width == 69
+    before = len(chat.host.data.sent)
+    terminal(chat, 'N\r')
+    drive(chat, core)
+    lines = [len(line) for line in b''.join(chat.host.data.sent[before:]).decode().split('\r\n') if 'word' in line]
+    assert len(lines) > 2 and all(60 < n <= 69 for n in lines[:-1]) and lines[-1] <= 69
+
+
 def test_bbs_grammar_entry_requests_qsy_before_game_on_calling_frequency(board):
     chat, core, games = board
     chat.hear('CONNECTED W9SSJ K1ABC 500')
@@ -151,6 +172,7 @@ def test_plain_caller_accepts_countdown_keeps_link_and_arrives_on_data(board, tr
     drive_writer(chat)
     invitation = b''.join(chat.host.data.sent[before:]).decode()
     assert 'kHz USB dial' in invitation and 'Type OK' in invitation
+    assert 'Then type anything, or I go back.' in ' '.join(invitation.split())
     assert '<' not in invitation and not invitation[:1].isdigit()
     terminal(chat, 'yes please\r')
     countdown(chat)
@@ -440,6 +462,59 @@ def test_bbs_answer_takes_each_mode_into_one_board_with_shared_messages(tmp_path
         store.close()
 
 
+def test_a_greeted_callers_first_line_opens_the_board_and_is_its_first_command(board):
+    chat, core, games = board
+    parked(chat)
+    chat.session.board_entry = lambda: 'line'
+    chat.hear('CONNECTED K1ABC W9SSJ 500')
+    drive_writer(chat)
+    assert not chat.session.bbs.active and not chat.host.data.sent
+    terminal(chat, 'M\r')
+    drive(chat, core)
+    assert chat.session.bbs.active and not chat.session.bbs.typed
+    assert 'Please wait' not in plain_output(chat)
+    assert 'Mode Board' in plain_output(chat) and 'General' in plain_output(chat)
+    terminal(chat, 'CHAT\r')
+    drive_writer(chat)
+    assert not chat.session.bbs.active and chat.session.client.connected
+    terminal(chat, 'BBS\r')
+    drive(chat, core)
+    assert chat.session.bbs.active, 'and BBS brings them back'
+
+
+@pytest.mark.parametrize('first', ['CHAT', 'record', 'operator'])
+def test_a_greeted_caller_who_wants_chat_gets_no_board(board, first):
+    chat, core, games = board
+    parked(chat)
+    chat.session.board_entry = lambda: 'line'
+    chat.hear('CONNECTED K1ABC W9SSJ 500')
+    if first == 'record':
+        chat.receive('<AWQ>')
+    elif first == 'operator':
+        chat.session.command('hello, this is the operator')
+    else:
+        terminal(chat, 'CHAT\r')
+    for _ in range(5):
+        drive_writer(chat)
+    if first == 'record':
+        chat.receive('hello there')
+    else:
+        terminal(chat, 'hello there\r')
+    for _ in range(5):
+        drive_writer(chat)
+    assert not chat.session.bbs.active and core.session is None
+
+
+def test_a_caller_for_the_board_on_a_calling_frequency_is_moved_off_it_first(board):
+    chat, core, games = board
+    chat.session.board_entry = lambda: 'settled'
+    chat.hear('CONNECTED K1ABC W9SSJ 500')
+    for _ in range(5):
+        drive_writer(chat)
+    assert core.session is None and not chat.session.bbs.active
+    assert any(mark in plain_output(chat) for mark in ('Type OK', '<QSY', '<Q:'))
+
+
 @pytest.mark.parametrize('grammar', [False, True], ids=['terminal', 'grammar'])
 def test_bbs_answer_on_a_calling_channel_moves_only_a_caller_who_asks(board, grammar):
     chat, core, games = board
@@ -515,3 +590,130 @@ def test_take_home_moves_a_caller_from_the_calling_frequency_to_the_home_dial_in
     assert chat.flow.dial == home and chat.tunes == [home]
     assert chat.host.client.link_generation == generation
     assert chat.session.bbs.active and not chat.session.on_calling_channel()
+
+
+WIRE = dict(PROFILES, vara=VaraWireProfile, pactor=PchatWireProfile)
+COUNTED = [mode for mode in MODES if WIRE[mode]().peer('K1ABC', True) is None]
+
+
+@pytest.fixture
+def answering(listener, mode, tmp_path):
+    now, sent = 0., []
+    listener.clock = lambda: now
+    listener.config = replace(listener.config, answer_wait_s=None)
+    listener.hosts[mode] = replace(listener.hosts[mode], write=sent.append)
+    bridge = Bridge(mode, listener.mycall)
+    bridge.listener = listener
+    client = bridge.factory()
+    client.clock = listener.clock
+    client.enable_writer = lambda: None
+    client.initialize(listener.mycall)
+    channel = plan(builtin('vchat20'), mode)
+    flow = Flow(client, lambda hz: None, channel=channel, wire_profile=WIRE[mode]())
+    flow.dial = 14_110_000
+    store = Store(tmp_path / 'state')
+    core = BBSCore(BBSConfig(state_root=tmp_path / 'state'), store, clock=client.clock)
+    session = bridge.session = Session(client, flow, say=lambda line: None, mailbox=Mailbox(tmp_path / 'mail'),
+                                       bbs_core=core, line_state=lambda: False, id_interval_s=0)
+    session.board_entry = lambda: bridge.board
+    client.event = session.handle
+    listener.register(Service('chat', bridge.connected))
+    listener.register(Service('bbs', lambda link: bridge.connected(link, 'line')))
+    link = connect(listener, mode)
+
+    def deliver(at, data=b''):
+        nonlocal now
+        now = at
+        if data:
+            listener.receive(mode, 'data', data)
+        client.poll(0)
+
+    try:
+        yield session, link, sent, deliver
+    finally:
+        client.close()
+        session.parking.store.close()
+        core.shutdown()
+        core._executor.shutdown()
+        core.tick()
+        store.close()
+
+
+@pytest.mark.parametrize('mode', COUNTED)
+@pytest.mark.parametrize('arrival', ['late', 'split', 'early', 'together'])
+def test_board_entry_across_plain_greeting(answering, mode, arrival):
+    session, link, sent, deliver = answering
+    client = session.client
+    frame = client.wire_profile.frame
+    opening = frame('de K1ABC <R+27>')
+    wait = ANSWER_WAIT_S[mode]
+    if arrival == 'split':
+        deliver(0, opening[:7])
+        opening = opening[7:]
+    deliver(wait - .01, opening if arrival == 'early' else b'')
+    assert not sent
+    deliver(wait)
+    if arrival == 'early':
+        assert not sent and not link.greeted
+        deliver(wait + 1, b'BBS\r\n')
+        assert client.peer_counted and not session.bbs.active
+        deliver(wait + 2, frame('BBS'))
+    else:
+        assert link.greeted and b'Type H for help' in sent[0]
+        if arrival == 'together':
+            deliver(wait + 1, opening + b'BBS\r\n')
+        else:
+            deliver(wait + 1, opening)
+            assert client.peer_counted and not session.bbs.active
+            deliver(wait + 2, b'BBS\r\n')
+    assert [text for _, text in client.messages] == ['de K1ABC <R+27>', 'BBS']
+    assert session.bbs.active
+    client.send_text('Welcome')
+    assert sent[-1] == (frame('Welcome') if arrival == 'early' else b'Welcome\r\n')
+
+
+@pytest.mark.parametrize('mode', ['vara', 'data2g'])
+def test_greeting_allows_a_split_line_only_at_a_record_boundary(answering, mode):
+    session, link, sent, deliver = answering
+    client = session.client
+    wait = ANSWER_WAIT_S[mode]
+    deliver(wait)
+    assert link.greeted
+    deliver(wait + 1, b'3 one8 abc')
+    deliver(wait + 2, b'BBS\r\n')
+    assert [text for _, text in client.messages] == ['one', 'abcBBS\r\n']
+    assert client.peer_counted and not session.bbs.active
+    deliver(wait + 3, b'3 two')
+    deliver(wait + 4, b'B')
+    assert client.peer_counted and not session.bbs.active
+    deliver(wait + 5, b'BS\r\n')
+    assert session.bbs.active and not client.peer_counted
+
+
+@pytest.mark.parametrize('mode', ['vara', 'data2g'])
+@pytest.mark.parametrize('broken', [(b'1', b'bad'), (b'OPS <R-05', b'> <S:VEAB>'), (b'\xff', b'')])
+def test_greeting_does_not_resync_a_damaged_record_on_a_typed_line(answering, mode, broken):
+    session, link, sent, deliver = answering
+    client = session.client
+    wait = ANSWER_WAIT_S[mode]
+    deliver(wait)
+    deliver(wait + 1, b'3 one')
+    deliver(wait + 2, broken[0])
+    deliver(wait + 3, broken[1])
+    deliver(wait + 4, b'BBS\r\n')
+    assert not session.bbs.active and client.peer_counted
+    assert [text for _, text in client.messages] == ['one']
+    deliver(wait + 5, b'3 two')
+    deliver(wait + 6, b'BBS\r\n')
+    assert session.bbs.active
+
+
+@pytest.mark.parametrize('mode', ['vara', 'data2g'])
+def test_a_greeted_typist_is_read_again_after_a_line_that_was_refused(answering, mode):
+    session, link, sent, deliver = answering
+    wait = ANSWER_WAIT_S[mode]
+    deliver(wait)
+    deliver(wait + 1, b'hello\r\n')
+    deliver(wait + 2, b'BB\x08BS\r\n')
+    deliver(wait + 3, b'BBS\r\n')
+    assert [text for _, text in session.client.messages] == ['hello', 'BBS']

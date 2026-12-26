@@ -27,14 +27,14 @@ def test_14120_calling_channel_denies_services_and_automatic_forwarding():
     assert port.preflight(s.VMailCompose('subject')).availability == 'allowed'
 
 
-def test_unverified_transmitting_dialect_blocks_receive_replies_and_advertisements():
+def test_unverified_transmitting_dialect_blocks_unasked_mail_and_answers_a_directory_request():
     desk, _, _ = adapter(connected=True)
     se = desk.session
     from hfmodem.contact.wire_profile import PchatWireProfile
     se.link.profile = se.flow.wire_profile = PchatWireProfile()
     se.flow.dial = 14104250
+    assert se.bbs_host.message('<BLR>') and '<BLJ>' in desk.texts[-1]
     before = desk.sent, desk.texts
-    assert not se.bbs_host.message('<BLR>')
     se.parking.deposit(VMail('subject', 'body', recipient='K1ABC'))
     se._take(VMail('subject', 'body'))
     se.bbs_host.advertise()
@@ -67,10 +67,10 @@ def test_collection_route_provenance_and_exact_lookup():
         route(se, dict(dial_hz=14105000, protocol='pactor', profile='pchat'))
     with pytest.raises(ValueError, match='activation'):
         route(se, dict(dial_hz=14105000, channel='previous'))
+    # A notice saved before a band change still names a dial this channel reaches.
     se.flow._channel = replace(vara_channel(), revision=2)
-    with pytest.raises(ValueError, match='revision'):
-        route(se, dict(dial_hz=14105000, channel_revision=1))
-
+    assert route(se, dict(dial_hz=14105000, channel_revision=1)) is None
+    assert route(se, dict(dial_hz=14104250, channel_revision=1)) == 1
 
 
 def test_poisoned_attachment_blocks_tx_but_keeps_exit_and_local_views_available():
@@ -144,8 +144,9 @@ def test_interactive_board_admission_keeps_calling_frequency_and_attachment_chec
     session.link.profile = session.flow.wire_profile = profile
     assert readiness(session, 'bbs').allowed
     assert not readiness(session, 'bbs', advertisement=True).allowed
-    assert not readiness(session, 'files').allowed
+    assert readiness(session, 'files').allowed
     session.flow.dial = session.calling_hz
+    assert not readiness(session, 'files').allowed
     assert not readiness(session, 'bbs').allowed
     session.flow.dial += 2500
     session.link.fenced = True

@@ -24,6 +24,7 @@ def passive(monkeypatch):
     monitor.samples = S.FS
     monitor.mycall = 'W9SSJ'
     monitor.calls = []
+    monitor._shed = set()
     monitor._link = lambda ch, ev: False
     heard = []
     monitor.heard = heard.append

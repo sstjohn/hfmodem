@@ -197,7 +197,7 @@ def test_rollback_callback_order_and_conservation(operation):
         host.end_epoch(1, 'ownership')
     else:
         with pytest.raises(P4StreamFailure):
-            chirp(host, receipt, current, status=0x65)
+            chirp(host, receipt, current, status=0xe1)
     expected = independent([prefix, held]+([current] if operation == 'mismatch' else []))
     assert sink.events == expected.events
     assert sink.blocks == [('B', b'7'), ('B', b'7')]+([('C', b'9')] if operation == 'mismatch' else [])
@@ -209,7 +209,7 @@ def test_rollback_callback_order_and_conservation(operation):
 
 
 @pytest.mark.parametrize('terminal', [False, True])
-@pytest.mark.parametrize('status', [0x65, 0xe1])
+@pytest.mark.parametrize('status', [0x81, 0xe1])
 def test_unsupported_flushes_before_failure_without_claiming_identity(terminal, status):
     host, sink, receipt = setup(terminal=terminal)
     chirp(host, receipt, PREFIX[:22])
@@ -422,7 +422,7 @@ def test_turn_lifecycle_releases_no_repeat_matched_behind_shorts(operation):
     elif operation == 'link_down':
         turn.link_down('test')
     else:
-        receive(turn, packet(Kind.CHIRP, 10*FS, b'bad', 0x65, 22))
+        receive(turn, packet(Kind.CHIRP, 10*FS, b'bad', 0xe1, 22))
     assert sink.payload == PREFIX
 
 
@@ -811,3 +811,15 @@ def test_turn_ack_loss_does_not_undo_source_acceptance(answer):
     assert sink.payload == PREFIX
     receive(turn, packet(Kind.CHIRP, 10*FS, PREFIX[22:]+b'Z', 0x62, 22))
     assert sink.payload == PREFIX+b'Z' and turn.adapter.last_credit == 31
+
+
+def test_unread_coding_preserves_the_chirp_match_for_a_repeat():
+    host, sink, receipt = setup()
+    chirp(host, receipt, PREFIX[:22])
+    last = host.last
+    with pytest.raises(P4StreamFailure):
+        chirp(host, receipt, b'?'*22, status=0x6e)
+    assert host.failure is None and host.last == last
+    assert host.result.held_total == 22 and host.result.released_source == 0
+    assert chirp(host, receipt, PREFIX[22:]+b'Z', 2) == b'Z'
+    assert sink.payload == PREFIX+b'Z'

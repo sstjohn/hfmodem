@@ -9,6 +9,7 @@ from collections import deque
 import json
 import re
 
+from ...contact.peer import BOARD_LINE
 from ..mail import BODY_BYTES
 from ..model import BusyError, Presentation
 from ..policy import ConnectionLease
@@ -22,13 +23,18 @@ WRITTEN_BYTES = 2 * BODY_BYTES
 #: Answers to a page. Other BBS controls stop whatever is running, so they do not wait for it.
 TURNS = ('', 'MORE', 'R', 'REPEAT', 'Q', 'SKIP', '?', 'BBS MORE', 'BBS REPEAT', 'BBS SKIP')
 #: Ways to leave, which find a place however many lines are waiting.
-LEAVES = ('BBS EXIT', 'BBS GOODBYE', 'EXIT', 'GOODBYE', 'G')
+LEAVES = ('BBS EXIT', 'BBS GOODBYE', 'EXIT', 'GOODBYE', 'G', 'B', 'BYE', 'CHAT')
 WRITES = re.compile(r'\s*(?:BBS\s+)?(?:POST|REPLY|SYSOP|MAIL)\b', re.I)
 
 
 def escape_markup(text):
     """Length-preserving printable substitutions before VARA chat framing."""
     return text.replace('<', '[').replace('>', ']').replace('&IT&', '&I T')
+
+
+def packet_menu(text):
+    """B leaves a packet board, so the menus say so."""
+    return text.replace('[B] Bulletins', '[BULLETINS]').replace('[G] Goodbye', '[B] Bye')
 
 
 class VchatEntrance:
@@ -44,8 +50,9 @@ class VchatEntrance:
         self.dial = None
         self.inflight = None
         self._outbox = deque()
-        #: Lines that came before the board could take them, and how many more there was no room for.
-        self.typed, self.not_taken = [], 0
+        #: When this caller gets the board (`Session.board_entry`), and the lines typed ahead of it.
+        self.entry, self.typed = None, []
+        self.not_taken = 0
         self.serial = 0
         self.remote_view = False
         self.remote_ansi = False
@@ -108,6 +115,8 @@ class VchatEntrance:
     def ended(self, reason='link ended'):
         self.detach(reason)
         self._outbox.clear()
+        self.entry = None
+        self.typed.clear()
         self.connection = None
         self.identity = None
 
@@ -158,8 +167,17 @@ class VchatEntrance:
         else:
             self.session.client.send_text(text)
 
-    @staticmethod
-    def _control(text):
+    @property
+    def terminal(self):
+        return self.session.flow.wire_profile.terminal
+
+    def _shown(self, text):
+        return (packet_menu(text) if self.terminal else text if self.session.client.unmarked
+                else escape_markup(text))
+
+    def _control(self, text):
+        if self.terminal:
+            return False
         from ...contact.vchat import decode_application
         application = decode_application(text)
         if '<SM>' in text and application.envelope is None:
@@ -167,10 +185,10 @@ class VchatEntrance:
         return application.envelope is not None or any(part.tag for part in application.parts) or bool(
             re.search(r'<(?:SF|BG|BL|EA|EJ|EM|SM|E:|E>)[^>]*>', text))
 
-    @staticmethod
-    def _link_control(text):
+    def _link_control(self, text):
         # A farewell travels as its text with <DISC> appended, in one message.
-        return bool(re.fullmatch(r'<(?:Q:-?[0-9]+|QF:[0-9]+)>|<QSYF>[0-9]{12}</QSYF>|(?s:.*)<DISC>', text))
+        return not self.terminal and bool(re.fullmatch(
+            r'<(?:Q:-?[0-9]+|QF:[0-9]+)>|<QSYF>[0-9]{12}</QSYF>|(?s:.*)<DISC>', text))
 
     def message(self, raw):
         """Called once, from complete messages, before service side effects."""
@@ -225,6 +243,11 @@ class VchatEntrance:
                     return False
                 s.emit('bbs_control_refused', text=raw, owner='game' if self.game else 'lobby')
                 return True
+            if text.strip().upper() == 'CHAT' and not self.game and not self.drafting:
+                text = 'BBS EXIT'
+            if (self.terminal and text.strip().upper() in ('B', 'BYE')
+                    and self.core.session.state in ('lobby', 'probing', 'choosing') and not self.drafting):
+                text = 'G'
             # One burst can acknowledge the page and answer it.
             self._page_arrived()
             if self.typed or self._early(text) and (
@@ -237,13 +260,20 @@ class VchatEntrance:
             s.emit('bbs_input', session_id=self.sid, input_id=input_id, accepted=accepted,
                    player_id=self.core.session.player.id if self.core.session.player else None)
             return True
+        if self.entry is not None and self._ahead(raw, text):
+            return True
         if text.strip().upper() in ('BBS', 'BBS HELP') and self.core:
             if s.on_calling_channel():
                 s.request_bbs_qsy(text)
                 return True
-            if not self.settled():
+            if not s.service_ready('bbs'):
                 self._send('BBS entry requires a settled link off the calling frequency and no active exchange.')
                 return True
+            if not self.settled():
+                # A greeting or mail crossed the request; the board opens when that is over.
+                s._bbs_entry_queued = c.link_generation, text
+                return True
+            s._bbs_entry_queued = None
             if self.connection is None or not self.connection.selected:
                 # Never manufacture a fresh allowance from BBS entry.
                 self._send('BBS connection policy is unavailable; reconnect before entry.')
@@ -251,8 +281,11 @@ class VchatEntrance:
             if self.core.config.resolve(s.peer) != self.identity:
                 self._send('Connection identity changed; reconnect before BBS entry.')
                 return True
+            # Lines cut here to the caller's length are not cut again on the way out.
+            width = min(c.peer.line, BOARD_LINE) if c.unmarked else BOARD_LINE
             try:
-                self.sid = self.core.open(s.peer, Presentation(page_bytes=600),
+                self.sid = self.core.open(s.peer, Presentation(width=width,
+                                                               page_bytes=s.flow.wire_profile.board_page_bytes),
                                           connection=self.connection, mode='vchat')
                 self.generation, self.dial = c.link_generation, s.flow.dial
                 s.emit('bbs_enter', session_id=self.sid, peer=s.peer)
@@ -260,6 +293,34 @@ class VchatEntrance:
                 self._send('BBS is busy or this connection allowance has expired.')
             return True
         return False
+
+    def _ahead(self, raw, text):
+        """Keep a line typed ahead of the board; True where the board will have it."""
+        s = self.session
+        if s.client.peer_grammar or self._control(text) or self._link_control(text):
+            if self.entry == 'line':
+                self.entry = None          # a chat program, which speaks for itself
+            return False
+        word = text.strip().upper()
+        if self.terminal and word in ('B', 'BYE', 'G') and s.steps is None and not self.typed:
+            self.entry = s._bbs_entry_queued = None
+            s._run(s._farewell())
+            return True
+        if word == 'CHAT' and not self.typed:
+            self.entry, s._bbs_entry_queued = None, None
+            return True
+        if word and word != 'BBS':
+            self._hold(raw)
+        if word and s._bbs_entry_queued is None:
+            s._bbs_entry_queued = s.client.link_generation, 'BBS'
+        return True
+
+    def enter(self, text='BBS'):
+        """Open the board, which takes what was typed ahead once its first page has gone."""
+        self.entry = None
+        self.message(text)
+        if not self.active and not self.session._bbs_entry_queued:
+            self.detach('board did not open')
 
     @property
     def drafting(self):
@@ -403,13 +464,13 @@ class VchatEntrance:
             elif reason == 'goodbye':
                 self.detach('goodbye')
                 lost = self._take_notice()
-                s._run(s._farewell('\n'.join(filter(None, (lost, escape_markup(farewell) if farewell else '73')))))
+                s._run(s._farewell('\n'.join(filter(None, (lost, self._shown(farewell) if farewell else '73')))))
             else:
                 self._close_contact(reason)
             return
         if self.inflight:
             if (after := self.inflight['after']) is not None and c._discard_sequence > after:
-                self._close_contact('BBS output queue was discarded; delivery unconfirmed.')
+                self._close_contact('BBS output dropped; the caller may have missed some.')
             elif self._page_arrived():
                 self._next_typed()
             return
@@ -429,13 +490,14 @@ class VchatEntrance:
             return
         if event.kind in ('exit', 'close'):
             return  # closed state handled at the next owner tick
-        write_id = c.send_text(escape_markup(event.text))
+        write_id = c.send_text(self._shown(event.text))
         self.inflight = dict(event=event, write_id=write_id, after=None)
 
     def _page_arrived(self):
         """Whether the page in flight has just been acknowledged whole."""
         c, page = self.session.client, self.inflight
-        if (page is None or page['after'] is None or c.buffer_sequence <= page['after'] or c.buffer or c.ptt
+        if (page is None or page['after'] is None or c.buffer_sequence <= page['after']
+                or c._discard_sequence > page['after'] or c.buffer or c.ptt
                 or c.pending or c.data_writer and c.data_writer.pending):
             return False
         self.inflight = None
@@ -450,7 +512,7 @@ class VchatEntrance:
         self.session.require_service('bbs', operator=True, settled=True)
         if not self.settled():
             from ...contact.chat_services import warn
-            warn(self.session, 'interactive BBS entry normally waits for a settled off-calling-frequency link')
+            warn(self.session, 'the link is still on the calling frequency or busy')
 
     def check_term(self, mode, width, height):
         from ...contact.vchat import HostError
@@ -459,7 +521,7 @@ class VchatEntrance:
         self.session.require_service('bbs', operator=True, settled=True)
         if not self.remote_view:
             from ...contact.chat_services import warn
-            warn(self.session, 'no interactive BBS view; requesting presentation anyway')
+            warn(self.session, 'no BBS page is open; asking for one')
         Presentation(mode, width, height, ansi_capable=mode == 'ansi16')
 
     def command(self, line):
@@ -468,6 +530,10 @@ class VchatEntrance:
         words = line.split()
         if words in (['/status'], ['/help'], ['/help', 'bbs']):
             return False
+        if self.entry is not None and words and not line.startswith('/'):
+            # The operator has taken up the conversation.
+            self.entry = s._bbs_entry_queued = None
+            self.typed.clear()
         if words[:2] == ['/bbs', 'reload']:
             if words != ['/bbs', 'reload'] or self.reload is None or self.core is None:
                 s.say('BBS reload is available only for a configured local service.')
@@ -487,7 +553,7 @@ class VchatEntrance:
                 self.detach('operator control')
                 return False
             from ...contact.chat_services import warn
-            warn(s, 'remote BBS owns this conversation; returning control to the operator')
+            warn(s, 'this takes the link back from the BBS')
             self.detach('operator control')
             if words[:1] != ['/bbs']:
                 return False
@@ -537,7 +603,7 @@ class VchatEntrance:
                 return False
             if line.startswith('/'):
                 from ...contact.chat_services import warn
-                warn(s, 'interactive BBS view owns this conversation; returning control to the operator')
+                warn(s, 'this takes the link back from the BBS')
                 self.detach('operator control')
                 return False
             else:

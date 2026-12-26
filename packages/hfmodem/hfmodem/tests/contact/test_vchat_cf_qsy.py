@@ -42,13 +42,14 @@ def test_default_cf_call_invites_free_slot_then_opens_only_after_qsyr():
 
 def test_dec19_kq4qwh_q_peer_that_stays_on_cf_brings_us_back_with_the_link_kept():
     # 20261219T160950407985Z: RX <Q> 16:28:44; our QSYF acked 16:29:18 after VARA
-    # retries; we moved to 14104.25 and sent <TL> there, while KQ4QWH idled on CF
-    # until the link dropped at 16:30:32.
+    # retries; we moved to 14104.25 and queued <TL> there, never acknowledged, while
+    # KQ4QWH idled on CF until the link dropped at 16:30:32.
     desk = caller(readiness='<Q>')
     sent_on = []
     def peer(data):
         sent_on.append((desk.flow.dial, data))
-        desk.host.lines('BUFFER 0')
+        if desk.flow.dial == v.CALLING_HZ[20]:
+            desk.host.lines('BUFFER 0')
     desk.host.data.respond = peer
     start = desk.host.now
     desk.do('/call KE8PLM')
@@ -58,7 +59,7 @@ def test_dec19_kq4qwh_q_peer_that_stays_on_cf_brings_us_back_with_the_link_kept(
     assert desk.tunes == [slot1, v.CALLING_HZ[20]] and desk.flow.dial == v.CALLING_HZ[20]
     assert desk.host.now - start < v.QSY_BACK_S + 5
     assert desk.host.client.connected and desk.flow.state is v.State.CONNECTED
-    assert any('did not arrive' in line and 'link kept' in line for line in desk.said)
+    assert 'error: nothing heard on 14104.250; back on 14105.000' in desk.said
 
 
 def test_explicit_cf_call_keeps_plain_cf_chat():
@@ -111,7 +112,7 @@ def test_manual_qsy_is_stepped_and_cannot_replace_an_active_exchange():
     desk.tick()
     desk.tick()
     desk.session.command('/qsy 14')
-    assert 'QSY to slot 15 already in progress: waiting for invitation delivery' in desk.said[-1]
+    assert 'QSY to slot 15 already in progress: sending the invitation' in desk.said[-1]
     assert desk.texts == ['25 <QSYF>000014108750</QSYF>']
     assert desk.session.command('/quit') is False
 

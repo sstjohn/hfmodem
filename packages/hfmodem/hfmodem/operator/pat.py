@@ -22,9 +22,12 @@ import threading
 import time
 
 from hfmodem.core import config
+from hfmodem.core.hostio import one_listener
 
 PTC_MODULE = 'github.com/harenber/ptc-go/v2'
 PATCHED_BUILD_TAG = 'hfmodem_pat_patched'
+# What signalling a group says once all in it have ended; the second on macOS, until they are reaped.
+_ENDED = ProcessLookupError, PermissionError
 
 
 @dataclass(frozen=True)
@@ -107,7 +110,7 @@ def scoped_config(station_file, protocol, *, environ=None):
     p = cfg.protocols.get(protocol)
     if p is None or not p.enabled:
         raise PatError(f'{protocol} must already be enabled in the station file')
-    expected = 'ptc' if protocol == 'pactor' else protocol
+    expected = {'pactor': 'ptc', 'data2g': 'vara'}.get(protocol, protocol)
     if p.host != expected:
         raise PatError(f'{protocol} needs host = "{expected}"')
     if not cfg.station.mycall:
@@ -135,9 +138,10 @@ def _bandwidth(cfg, protocol):
     value = cfg.protocols[protocol].bandwidth
     if protocol == 'pactor':
         return None
-    if protocol == 'vara':
-        if value not in ('', '500', '2300', '2750'):
-            raise PatError('vara: bandwidth must be 500, 2300 or 2750')
+    if protocol in ('vara', 'mercury', 'data2g'):
+        widths = ('500', '1200', '2300') if protocol == 'data2g' else ('500', '2300', '2750')
+        if value not in ('', *widths):
+            raise PatError(f'{protocol}: bandwidth must be {widths[0]}, {widths[1]} or {widths[2]}')
         return int(value or '2300')
     match = re.fullmatch(r'(200|500|1000|2000)(MAX|FORCED)?', (value or '500').upper())
     if match is None:
@@ -156,7 +160,7 @@ def pat_config(cfg, protocol, ready, password):
         ports = ready['host_ports']
         _check_ports(protocol, ports)
         address = f'127.0.0.1:{ports[0]}'
-        if protocol == 'vara':
+        if protocol in ('vara', 'mercury', 'data2g'):
             out['varahf'] = dict(addr=address, bandwidth=_bandwidth(cfg, protocol), rig='', ptt_ctrl=False)
         else:
             out['ardop'] = dict(addr=address, arq_bandwidth=_bandwidth(cfg, protocol),
@@ -165,7 +169,7 @@ def pat_config(cfg, protocol, ready, password):
 
 
 def pat_command(binary, config_file, root, mbox, protocol, gateway):
-    method = 'varahf' if protocol == 'vara' else protocol
+    method = 'varahf' if protocol in ('vara', 'mercury', 'data2g') else protocol
     return [str(binary), '--config', str(config_file), '--mbox', str(mbox),
             '--forms', str(root / 'forms'), '--prehooks', str(root / 'prehooks'),
             '--log', os.devnull, '--event-log', os.devnull,
@@ -188,7 +192,8 @@ def _manifest(station, protocol, service):
 
 def serve_station(station_file, protocol, ready_fd, *, station_factory=None):
     from hfmodem.station.process import Station
-    from hfmodem.station.service import Service
+    from hfmodem.station.handover import hand_over
+    from hfmodem.station.service import BindConflict, Service
     service = None
     def report(phase, **fields):
         message = (json.dumps(dict(phase=phase, **fields)) + '\n').encode()
@@ -203,7 +208,14 @@ def serve_station(station_file, protocol, ready_fd, *, station_factory=None):
             cfg = replace(cfg, protocols={protocol: replace(cfg.protocols[protocol],
                           pty=os.environ['HFMODEM_PAT_PTY'])})
         service = Service(station_file)
-        service.bind()
+        try:
+            service.bind()
+        except BindConflict:
+            # The station console, or another program, is on the station's port.
+            # Pat talks to the modem's own ports, so this service can be anywhere.
+            service = Service(station_file, port=0)
+            service.bind()
+            hand_over(station_file, confirm=lambda snapshot: False)
         report('bound', pid=os.getpid(), pgid=os.getpgrp(), ports=[service.port])
         if protocol == 'vara':
             from hfmodem.kestrel.host import table_bank
@@ -270,7 +282,7 @@ class _Processes:
         for group in self.groups:
             try:
                 os.killpg(group, sig)
-            except ProcessLookupError:
+            except _ENDED:
                 pass
 
 
@@ -445,7 +457,7 @@ def prove_cleanup(processes, ports, ptys, root):
     failures = [f'pid {pid} remains' for pid in sorted(processes.table())]
     for port in sorted(ports):
         with socket.socket() as probe:
-            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            one_listener(probe)
             try:
                 probe.bind(('127.0.0.1', port))
                 probe.listen(1)
@@ -518,7 +530,7 @@ def run(args, *, station_launcher=launch_station, pat_launcher=subprocess.Popen,
         if child is not None:
             try:
                 os.killpg(child.pid, sig)
-            except ProcessLookupError:
+            except _ENDED:
                 pass
     def interrupt_pat():
         nonlocal pat_interrupts

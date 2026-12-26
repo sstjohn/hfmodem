@@ -49,6 +49,8 @@ Tlww = Trw
 #: frame's end one after its last word.
 _LATENCY = 2 * Trw
 _DTM_TRIES = 7                                  # A.5.7.3
+#: Individual calls answered from one caller on one channel.
+RESPONSES_A_MINUTE = 3
 
 
 @dataclass
@@ -67,8 +69,8 @@ class Config:
     sound_s: float = 0.0
     #: The channels sounded (indices); None: all of them.
     sound_channels: list | None = None
-    #: How a sound ends (A.5.3.2): TIS, which invites a call back, or TWAS,
-    #: which does not.
+    #: How a sound ends (A.5.3.2): TIS, and the station stays on the channel
+    #: for a call, or TWAS, and it scans on.
     sound_terminator: int = W.TIS
     #: The scanning call's length in seconds, overriding the channel count
     #: (a network that agrees on one, whatever each station scans).
@@ -140,7 +142,7 @@ class Controller:
     SENDING = "sending"
 
     def __init__(self, config: Config, *, tune, send, busy=lambda: False,
-                 expect=lambda ws: None, utc=None,
+                 expect=lambda ws: None, utc=None, captured_until=lambda: 0.0,
                  recording_boundaries=None, recording_positions=None) -> None:
         if not math.isfinite(config.sound_s) or (config.sound_s != 0 and config.sound_s < 60):
             raise ValueError("sound_s must be zero or at least 60 seconds")
@@ -157,7 +159,11 @@ class Controller:
         self._recording_endpoint = uuid4().hex
         self.cfg = config
         self.refusal = ""
-        self._responded = {}
+        #: Who else may speak on this link: a group's other members, or "*"
+        #: where they are not named (a net, AllCall, AnyCall or wildcard).
+        self._fellows: set[str] = set()
+        self._called_with: set[str] = set()
+        self._responded: list[tuple[float, str, int]] = []
         self._signal_since = None
         self._word_since = None
         self._exchange_until = 0.0
@@ -183,6 +189,7 @@ class Controller:
                                  config.channel_hz)
         self.me = [W.check_address(a) for a in config.addresses]
         self._tune, self._send, self._busy = tune, send, busy
+        self._captured_until = captured_until
         #: Tells the receiver what the protocol expects next (A.5.2.6.3).
         self._expect = expect
         self.state = self.AVAILABLE
@@ -241,6 +248,7 @@ class Controller:
 
     def _linked(self, peer):
         self.linked.add(peer)
+        self._fellows |= self._called_with
         source = self._recording_peers.get(peer)
         if source is None:
             self._recording_generation += 1
@@ -473,7 +481,7 @@ class Controller:
         end to report them in its response (A.5.4.2, A.5.6.6).
 
         A list of addresses is a star group call (A.5.5.4.3): each answers in
-        the slot its place in the list gives it. A net address with its
+        turn, the last named first. A net address with its
         ``members`` in slot order is a star net call (A.5.5.4.2). An address
         with "?" in it is a wildcard call, answered in random slots as an
         AnyCall is (A.5.5.4.6). Either way the link is made with whoever
@@ -482,6 +490,7 @@ class Controller:
         if self.state not in (self.AVAILABLE, self.LINKED):
             raise RuntimeError(f"busy: {self.state}")
         self._slot_width = None
+        self._called_with = set()
         if isinstance(peer, (list, tuple)):
             group = [W.check_address(a) for a in peer]
             self._group, self._slots = group, list(group)
@@ -646,6 +655,9 @@ class Controller:
                           sound=True) is None:
             return False
         self._emit("SOUNDED", channel=self.channel)
+        if terminator == W.TIS:
+            # It invites calls: stay for one as for a call's reply (A.5.3.3).
+            self._pause_until = max(self._pause_until, self._tx_end + 5 * Tw + self.cfg.tune_s + Trw)
         return True
 
     def hang_up(self, now: float) -> None:
@@ -706,6 +718,14 @@ class Controller:
         # Listen before transmit (A.5.4.7), unless the link is already here.
         self._deadline = now + (0.0 if linked_here else self.cfg.listen_s)
 
+    def _reply_wait(self, peer: str) -> float:
+        """Twrt bounds the start of the response, before its airtime and decoding."""
+        return 5 * Tw + (0.0 if peer in self.linked else self.cfg.tune_s)
+
+    def _reply_start(self, now: float) -> float:
+        # Queued samples have already elapsed at the station.
+        return max(now, self._tx_end, self._captured_until())
+
     def _send_call(self, now: float) -> None:
         linked_here = self.peer in self.linked
         called = self._group if self._group is not None else self.peer
@@ -735,12 +755,11 @@ class Controller:
         self._set_state(self.AWAIT_RESPONSE)
         # The response: TO us (whole address, twice), TIS them.
         self._expect(W.call(self.me[0], self.peer))
-        tune = 0.0 if linked_here else self.cfg.tune_s
         # A.5.5.3.1: the reply starts within Twrt of the call's end; the
         # response frame runs three redundant words a word of address.
         resp = (2 * len(W.address_words(self.me[0], W.TO))
                 + len(W.address_words(self.peer, W.TIS)) + self._reply_words) * Trw
-        self._deadline = end + 5 * Tw + tune + resp + _LATENCY + Trw
+        self._deadline = end + self._reply_wait(self.peer) + resp + _LATENCY + Trw
 
     # -- slots (A.5.5.4.1.3) -----------------------------------------------------
 
@@ -852,7 +871,7 @@ class Controller:
             self._dtm_out.pop(0)
         self._set_state(self.LINKED)
 
-    def _dtm_receive(self, caller: str, f: W.Frame, now: float) -> list[int]:
+    def _dtm_receive(self, caller: str, f: W.Frame, now: float, *, accept_arq: bool = True) -> list[int]:
         """The DTM and DBM words in a frame to us: blocks checked, combined
         with an earlier failed copy (figure A-48; a DBM's soft values added),
         reassembled and delivered; ARQs passed to the sending side. Returns
@@ -863,7 +882,8 @@ class Controller:
             st = self._dtm_in.setdefault((caller, mode), {
                 "last": None, "bad": None, "bits": [], "kd2": None, "ascii": True})
             if d.kind == "arq":
-                self._dtm_arq(caller, d, now)
+                if accept_arq:
+                    self._dtm_arq(caller, d, now)
                 continue
             if d.kind == "null":
                 if d.kd4:                          # an interrogation: we take both types
@@ -945,7 +965,8 @@ class Controller:
         elif self.state == self.COLLECT and now >= self._deadline:
             self._acknowledge(now)
         elif self.state == self.AWAIT_SLOT and now >= self._respond_at:
-            end = self._transmit(self._response, now)
+            in_slot = self._reply_start(now) <= self._respond_at + 5 * Tw
+            end = self._transmit(self._response, now) if in_slot else None
             if end is None:
                 self.peer = ""
                 self._set_state(self.LINKED if self.linked else self.AVAILABLE)
@@ -999,6 +1020,7 @@ class Controller:
         self._dtm_out = []
         self.close_recording()
         self.linked.clear()
+        self._fellows = set()
         self.peer = ""
         self._set_state(self.AVAILABLE)
 
@@ -1062,12 +1084,18 @@ class Controller:
                        lqa=self._lqa_dict(caller))
             return
         kind, mine = self._pertinent(f.to)
+        if self.linked and W.IN_LINK in f.to \
+                and (caller in self.linked or self._fellows & {caller, "*"}):
+            kind, mine = "in-link", W.IN_LINK
         if kind is None:
             self._emit("HEARD", peer=caller, channel=self.channel, text="call to " + ",".join(f.to),
                        lqa=self._lqa_dict(caller))
             return
+        expired = (kind == "individual" and f.terminator == W.TIS
+                   and self._reply_start(now) > end + self._reply_wait(caller))
         if f.time is not None and self.lp is not None and kind == "individual":
-            self._time_exchange(r, f, caller, end, now)
+            if not expired:
+                self._time_exchange(r, f, caller, end, now)
             return
         if r.seed == "clear" and not self.cfg.lp_accept_clear:
             # B.4.1.1: not linked automatically from a lower level.
@@ -1078,7 +1106,12 @@ class Controller:
             self.amd_log.append((caller, text))
             del self.amd_log[:-1024]
             self._emit("AMD", peer=caller, channel=self.channel, text=text)
-        if caller in self.linked and kind != "allcall":
+        if expired:
+            self._emit("HEARD", peer=caller, channel=self.channel, text="call to " + mine,
+                       lqa=self._lqa_dict(caller))
+            self._dtm_receive(caller, f, now, accept_arq=False)
+            return
+        if kind == "in-link" or (caller in self.linked and kind != "allcall"):
             self._last_activity = now
         if f.terminator == W.TWAS:
             if caller == self.peer and self.state in (self.AWAIT_RESPONSE, self.AWAIT_ACK):
@@ -1092,9 +1125,18 @@ class Controller:
                 self._emit("LINK_ENDED", peer=caller, channel=self.channel, text="by the far end")
                 if not self.linked:
                     self._drop_links()
+            elif kind == "in-link":
+                self._fellows.discard(caller)
+                self._emit("HEARD", peer=caller, channel=self.channel, text="left the link",
+                           lqa=self._lqa_dict(caller))
             return
         # TIS: the handshake continues.
         self._reports(f, caller)
+        if kind == "in-link":
+            # To everyone on the link (A.5.2.4.12): several stations would
+            # answer at once, so none sends an ARQ.
+            self._dtm_receive(caller, f, now)
+            return
         blocks = bool(f.dtm or f.dbm)
         self._dtm_replies = self._dtm_receive(caller, f, now) if blocks else []
         if blocks and caller in self.linked and self.state in (self.LINKED, self.DTM_WAIT) \
@@ -1144,6 +1186,7 @@ class Controller:
             # A.5.5.4.4: nobody answers; concluded with TIS, all who heard
             # it are linked with the caller.
             if self.cfg.answer_allcall and not self.linked:
+                self._called_with = {"*"}
                 self._linked(caller)
                 self.peer = caller
                 self._last_activity = now
@@ -1157,13 +1200,17 @@ class Controller:
             return                                     # A.5.6.7
         replies = self._replies(f, r)
         msg = len(replies)
+        self._called_with = set() if kind == "individual" else \
+            {a for a in f.to if a != mine} if kind == "group" else {"*"}
         if kind == "individual":
-            if now - self._responded.get(caller, -1e9) < 60.0:
+            # A caller that did not hear us tries again, here or on its next
+            # channel; the limit stops two stations answering each other's
+            # late acknowledgments without end (A.5.5.3.4, note 1).
+            self._responded = [r for r in self._responded if now - r[0] < 60.0]
+            here = sum(r[1:] == (caller, self.channel) for r in self._responded)
+            if here >= RESPONSES_A_MINUTE or len(self._responded) >= 64:
                 return
-            self._responded = {p: t for p, t in self._responded.items() if now - t < 60.0}
-            if len(self._responded) >= 64:
-                return
-            self._responded[caller] = now
+            self._responded.append((now, caller, self.channel))
             self._respond(f, caller, mine, replies, now)
             return
         if kind == "net":
@@ -1174,8 +1221,11 @@ class Controller:
             ack = [mine]
             answer = member
         elif kind == "group":
-            sn = f.to.index(mine) + 1
-            tswt = self._tswt(sn, caller, f.to[:sn - 1], msg)
+            # Slots count back from the last address (A.5.5.4.3.4), which a
+            # station that missed the start of the call can still do.
+            after = f.to[f.to.index(mine) + 1:]
+            sn = len(after) + 1
+            tswt = self._tswt(sn, caller, after, msg)
             ack = [mine]
             answer = mine
         else:                                          # anycall, wildcard

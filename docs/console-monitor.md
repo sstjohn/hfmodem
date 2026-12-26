@@ -17,7 +17,8 @@ Set `filter_hz` under `[rig]` in the station file to match your receive passband
 for accurate recording metadata.
 
 For active ALE scanning, sounding, calls and native text, or selcall calling
-and paging, use the [HFLINK console](console-hflink.md).
+and paging, use the [HFLINK console](console-hflink.md). For two-way SITOR-A, use
+[`console sitor-a station`](protocols/sitor/SITOR-A.md).
 
 ```sh
 hfmodem console pactor monitor
@@ -32,8 +33,12 @@ hfmodem console cw monitor --audio-centre 700
 hfmodem console dsc monitor --freq 8412.8
 hfmodem console rsid monitor
 hfmodem console wwv monitor --freq 9998.5
+hfmodem console ft8 monitor --freq 14074
 hfmodem console monitor --list-modes
 ```
+
+`console monitor MODE` is the same command as `console MODE monitor`, and options
+can come before or after the mode.
 
 Frequencies after `--freq` are **dial frequencies in kHz**: `7104` means
 7.104 MHz. An optional peer is a saved console callsign or full channel ID;
@@ -61,6 +66,7 @@ it does not tune the radio.
 |---|---|---|
 | `pchat` | P1 beacons, CQs, broadcasts and RUP beacons | Receive only; [fields and limits](pactor-unproto.md) |
 | `pactor` | PACTOR family receivers | Automatic within the PACTOR family |
+| `pactor4` | PACTOR-4 alone, with the text of each packet | Automatic, within 1300 Hz of the 1500 Hz centre |
 | `vara` | VARA | Automatic |
 | `ardop` | ARDOP | Automatic |
 | `rtty` | ITA2 RTTY, 45.45 Bd, 170 Hz shift | Automatic tone-pair acquisition |
@@ -69,8 +75,10 @@ it does not tune the radio.
 | `sabir` | Sabir beacons and control bursts | Existing passive monitor decode path |
 | `rpr` | Robust Packet AX.25 frames | Both supported levels; CRC-checked frames |
 | `ale` | 2G ALE words, calls and messages | Receive primitives only; no link controller |
-| `selcall` | HF selcall, pages and other supported call types | No automatic acknowledgment |
+| `selcall` | HF selcall (land mobile), pages and other supported call types | No automatic acknowledgment |
 | `dsc` | Maritime digital selective calls, distress alerts among them | 1700 Hz centre, or `--audio-centre`; [dials and limits](protocols/bateleur/DSC.md) |
+| `hfdl` | HF data link squitters, logons, reports and ACARS messages | Every rate; [limits](protocols/hfdl/HFDL.md) |
+| `air-selcal` | Aviation SELCAL codes on HF voice channels | Up to 100 Hz off frequency; [limits](protocols/selcal/SELCAL.md) |
 | `mil110` | MIL-STD-188-110 serial | Rate and interleaver from preamble |
 | `stanag4285` | STANAG 4285 | `--mode 1200L` by default |
 | `stanag4529` | STANAG 4529 | `--mode 600L` by default; optional carrier suffix supported by Bateleur |
@@ -83,10 +91,17 @@ it does not tune the radio.
 | `cw` | Morse text | `--audio-centre 700` Hz by default |
 | `rsid` | [Reed-Solomon identifiers](rsid.md) that name another mode | Every code, 200 to 4000 Hz |
 | `wwv` | Date and time from WWV and WWVH, then a tick every second | USB, 1.5 kHz below the station; [time signals](clock.md) |
+| `ft8` | FT8 messages, 100 to 3500 Hz | 15-second slots by the computer's clock; [FT8 and WSPR](protocols/harrier/FT8-WSPR.md) |
+| `wspr` | WSPR messages, 1385 to 1615 Hz | Two-minute slots by the computer's clock; [FT8 and WSPR](protocols/harrier/FT8-WSPR.md) |
 
-The dedicated `pactor4` receiver recognizes PACTOR-4 chirps and bursts, and
-decodes normal-short frames from SL5 to SL9/10 within 700 Hz either side of
-the 1500 Hz centre. It selects PACTOR-4 only.
+The dedicated `pactor4` receiver prints the text of a PACTOR-4 contact as it
+is received: entry chirps, robust long packets, normal short and long packets
+from SL5 to SL9/10, and break-in packets, at normal and long-path timing and
+within 1300 Hz either side of the 1500 Hz centre. It needs no knowledge of the link
+and can start in the middle of one. Each packet that passes its CRC is
+`confirmed`, with its form, speed level and new text; one sent again is marked
+`repeat`. A packet found but not read is tentative (`?`), and so are robust
+short packets, which carry no CRC. It selects PACTOR-4 only.
 
 `stanag` (also `stang` or `bateleur`) is a convenience spelling for selecting
 one Bateleur waveform. It defaults to 4285 at 1200L; for example,
@@ -95,27 +110,23 @@ commands are clearer when you know the standard. `--list-modes` also lists
 aliases, including `110`, `4285`, `4529`, `4539`, `sitor`, `robust-packet`
 and the modem bird names.
 
-The waveforms with an explicit receive selection do not identify that
-selection on air. Choose the correct rate, interleaver and carrier rather
-than assuming the default matches the transmission. For serial waveforms,
-`--framing 8N1`, `7E1` and the other supported character formats decode
-start-stop characters. The default `SYNC` preserves synchronous bytes;
-`--bit-order lsb|msb` selects their bit order. FSK and 39-tone have their own
-character framing. Receive sub-carriers are not restricted by the station's
-transmit passband; for example `--mode 75V16D` and `--mode 600L/2400`
-remain available when listening through a wider filter. Binary output includes a hex representation, and terminal
-control bytes are escaped. A successful waveform decode alone does not prove
-an application message passed its own checksum.
+The waveforms with an explicit receive selection do not identify that selection
+on air. Choose the correct rate, interleaver and carrier rather than assuming
+the default matches the transmission. For serial waveforms, `--framing 8N1`,
+`7E1` and the other supported character formats decode start-stop characters.
+The default `SYNC` preserves synchronous bytes; `--bit-order lsb|msb` selects
+their bit order. FSK and 39-tone have their own character framing. Receive
+sub-carriers are not restricted by the station's transmit passband; for example
+`--mode 75V16D` and `--mode 600L/2400` remain available when listening through a
+wider filter. Binary output includes a hex representation, and terminal control
+bytes are escaped.
 
-PACTOR monitoring is passive observation of the existing receiver outputs;
-it does not establish an ARQ session or promise to reconstruct arbitrary
-third-party mail.
-PACTOR-4 recognition is experimental.
-For opt-in unproto subscriptions, application verification labels, repeated
-copies and incomplete messages, see [PACTOR chat monitor](pactor-unproto.md).
-Sabir's passive
-monitor recognizes its beacon and control formats. MOD output is channel bits;
-its payload coding is unknown.
+PACTOR monitoring is passive observation of the existing receiver outputs.
+For opt-in unproto subscriptions,
+application verification labels, repeated copies and incomplete messages, see
+[PACTOR chat monitor](pactor-unproto.md). Sabir's passive monitor recognizes its
+beacon and control formats. MOD output is channel bits; its payload coding is
+unknown.
 
 ## Sources, recordings and stopping
 

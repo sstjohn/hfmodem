@@ -1273,7 +1273,8 @@ def harness(name: str):
     The module is looked up in those directories only, so a harness name that
     also names a module elsewhere on the path skips instead of importing it.
     """
-    dirs = [str(d) for d in (ROOT / "oracle", TOOLS, ROOT) if d.is_dir()]
+    paths = (evidence.own_code(ROOT / "oracle"), TOOLS, evidence.own_code(ROOT))
+    dirs = [str(d) for d in paths if d.is_dir()]
     for d in dirs:
         if d not in sys.path:
             sys.path.insert(0, d)

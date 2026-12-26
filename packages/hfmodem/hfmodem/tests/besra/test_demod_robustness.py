@@ -91,7 +91,7 @@ def test_monitor_straight_through_prints_every_frame(capsys):
         M.render_frame(0x30, caller="W9SSJ", grid="EN63", session_id=0xFF),
     ]
     stream = np.concatenate([gap] + sum(([f.astype("<i2"), gap] for f in frames), []))
-    monitor._decode_capture(monitor.Demodulator(), stream, 0.0)
+    monitor._decode_capture(monitor.Demodulator(), monitor.BurstMonitor(), stream, 0.0)
 
     lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
     assert len(lines) == 4

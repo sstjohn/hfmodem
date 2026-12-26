@@ -60,6 +60,25 @@ def test_unanswered_hush_can_still_place_the_grid():
     assert "GRID PLACED" in line
 
 
+@pytest.mark.parametrize("anchor,onsets,slot,moved_ms", [
+    (2809, (1314352, 1374192), 25, 5.5),    # VE3KPG 12-23 22:44
+    (2771, (1314208,), 24, 6.6),            # VE3KPG 12-07 04:30
+    (2794, (1315360,), 26, 30.1),           # KL7AA 12-16 23:14
+])
+def test_the_listen_after_our_last_call_keeps_the_call_grid(anchor, onsets, slot, moved_ms):
+    """The onsets the logs placed the grid from, with nothing keyed since the
+    last call. NEGATIVE CONTROL: the same bursts inside a call train's hush
+    still move the grid, by what each log says packet 1 was off the calls."""
+    kept, moved = grid(anchor), grid(anchor)
+    due = kept.boundary(slot)
+    for onset in onsets:
+        line = kept.update([onset], hushed=True, since_tx=60000, calls_over=True)
+        assert "GRID PLACED" not in line
+        moved.update([onset], hushed=True, since_tx=60000)
+    assert kept.boundary(slot) == due
+    assert (moved.boundary(slot) - due) / FS * 1e3 == pytest.approx(moved_ms, abs=.1)
+
+
 def test_first_hush_window_does_not_rephase_an_answer_to_the_last_call():
     g = grid(2737)
     g.hush_left = 4

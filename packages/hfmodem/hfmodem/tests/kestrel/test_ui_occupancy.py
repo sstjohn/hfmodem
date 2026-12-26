@@ -26,7 +26,7 @@ from hfmodem.kestrel.ui import UIFrame
 from hfmodem.tests import evidence
 from hfmodem.kestrel.vara.vara_arq import VaraStationHandshake, VaraState
 from hfmodem.tests.evidence import require_input
-from .test_kiss_hostless import Clock
+from .test_kiss_hostless import BroadcastLink, Clock
 
 FIXTURES = Path(__file__).with_name('fixtures') / 'kiss-ui-1031'
 PEER_FILE = FIXTURES / 'peer-packets.json'
@@ -57,21 +57,12 @@ def capture(request):
 
 @pytest.fixture(params=['station', 'audio'])
 def receiver(request, monkeypatch, tools):
-    clock, keyed, delivered = Clock(), [], []
+    clock, keyed, delivered, busy = Clock(), [], [], []
     if request.param == 'station':
-        station = SimpleNamespace(audio=SimpleNamespace(samples=0), arbiter=SimpleNamespace(
-            receive_boundary=(0, 0), disabled=set(),
-            claim_contact=lambda protocol, token, **kw: token or object(),
-            release_contact=lambda *args: None))
-        def emit(samples, bandwidth, *, on_ptt, responding, marks, authority, fence):
-            on_ptt(True)
-            for k in range(len(marks[0])):
-                marks[1](k)
-            on_ptt(False)
-            return True
-        transport = StationTransport(SimpleNamespace(station=station, emit=emit))
+        link = BroadcastLink()
+        transport = StationTransport(link)
         def feed(at, block):
-            station.audio.samples = at + len(block)
+            link.station.audio.samples = at + len(block)
             transport.feed(at, block)
     else:
         import kestrel_connect as kc
@@ -79,6 +70,7 @@ def receiver(request, monkeypatch, tools):
             time = 0.0
             latency = 0.0
             active = True
+            write_available = FS
             def start(self): pass
             def stop(self): pass
             def close(self): pass
@@ -99,6 +91,8 @@ def receiver(request, monkeypatch, tools):
     runtime.bind_kiss(None, queue)
     modem = runtime.modem_factory()
     class Observer(KissObserver):
+        def modem_busy(self, active):
+            busy.append(active)
         def modem_ptt(self, on):
             if on:
                 keyed.append(clock.now)
@@ -115,7 +109,7 @@ def receiver(request, monkeypatch, tools):
             runtime.step(.001)
     return SimpleNamespace(runtime=runtime, transport=transport, modem=modem,
                            queue=queue, push=push, clock=clock, keyed=keyed,
-                           delivered=delivered)
+                           delivered=delivered, busy=busy)
 
 
 @pytest.mark.parametrize('corrupt', [False, True], ids=['intact', 'damaged-middle'])
@@ -250,8 +244,22 @@ def test_standalone_handshake_receives_unrelated_decodable_frames(monkeypatch, k
             assert delivered[0].encode() == expected[0].encode()
 
 
+def busy_blocks(signal):
+    rng = np.random.default_rng(1043)
+    for at in range(0, 6 * FS, FS // 10):
+        block = rng.normal(0, .0001, FS // 10)
+        if at >= 3 * FS:
+            if signal == 'noise':
+                block *= 10
+            else:
+                hz = 2250 if signal == 'out-of-band' else 1500
+                block += .1 * np.sin(2 * np.pi * hz * np.arange(at, at + len(block)) / FS)
+        yield at, block
+
+
 @pytest.mark.parametrize('signal', ['out-of-band', 'noise', 'in-band'])
-def test_audio_bw500_busy_preserves_band_gate(monkeypatch, signal):
+@pytest.mark.parametrize('limit', [None, '2750'])
+def test_audio_bw500_busy_preserves_band_gate(monkeypatch, signal, limit):
     from .test_rx_segmenter import _transport, _record
     transport = _transport(monkeypatch)
     clock, reports = Clock(), []
@@ -261,19 +269,11 @@ def test_audio_bw500_busy_preserves_band_gate(monkeypatch, signal):
         def modem_busy(self, active):
             reports.append(active)
     modem.start(Observer(runtime))
-    modem.set_bandwidth('500')
+    modem.set_bandwidth('500', answer_max=limit)
     queue = KissTxQueue(clock=clock)
     runtime.bind_kiss(None, queue)
-    rng = np.random.default_rng(1043)
     raw_active = qualified = False
-    for at in range(0, 6 * FS, FS // 10):
-        block = rng.normal(0, .0001, FS // 10)
-        if at >= 3 * FS:
-            if signal == 'noise':
-                block *= 10
-            else:
-                hz = 2250 if signal == 'out-of-band' else 1500
-                block += .1 * np.sin(2 * np.pi * hz * np.arange(at, at + len(block)) / FS)
+    for at, block in busy_blocks(signal):
         clock.now = (at + len(block)) / FS
         _record(transport, block)
         runtime.step(.001)
@@ -284,3 +284,23 @@ def test_audio_bw500_busy_preserves_band_gate(monkeypatch, signal):
     assert raw_active and not qualified
     assert queue.busy
     assert (True in reports) == (signal == 'in-band')
+
+
+@pytest.mark.parametrize('signal', ['out-of-band', 'noise', 'in-band'])
+@pytest.mark.parametrize('call,limit', [('500', '500'), ('500', '2750'), ('2300', '500')])
+def test_busy_senses_the_call_width_while_listening(receiver, monkeypatch, signal, call, limit):
+    transport, modem = receiver.transport, receiver.modem
+    widths = []
+    active = transport.channel_active
+    def sense(width):
+        widths.append(width)
+        return active(width)
+    monkeypatch.setattr(transport, 'channel_active', sense)
+    modem.set_bandwidth(call, answer_max=limit)
+    modem.set_listen(True)
+    for at, block in busy_blocks(signal):
+        receiver.push(at, block)
+    assert modem.bandwidth == limit
+    assert set(widths) == {call}
+    assert receiver.queue.busy
+    assert (True in receiver.busy) == (call != '500' or signal == 'in-band')

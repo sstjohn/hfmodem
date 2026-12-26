@@ -63,6 +63,17 @@ def test_requested_counts_headers_and_selected_body_only(board):
     assert 'general General: 1 unread' in text
 
 
+def test_an_area_with_an_underscore_opens_from_a_keyboard_without_one(board):
+    core, store, _, sid = board
+    core.config = replace(core.config, message_areas={
+        'local_news': 'Local', 'local-news': 'Other', 'for_sale': 'Sale'})
+    core.message_ui.reload()
+    assert not command(core, sid, 'AREA nowhere')[0]
+    for typed, opened in (('for-sale', 'for_sale'), ('FOR_SALE', 'for_sale'), ('local-news', 'local-news')):
+        accepted, text = command(core, sid, f'AREA {typed}')
+        assert accepted and text.startswith(opened)
+
+
 def test_headers_are_bounded_and_next_is_explicit(board):
     core, _, _, sid = board
     for number in range(12):

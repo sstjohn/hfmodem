@@ -10,16 +10,8 @@ fabricated wire line is indistinguishable from a real one at the client. No
 interoperation probe can ever catch a modem that invents its own telemetry; the check
 has to happen here, where both implementations are in reach.
 
-Hence the rule, and this file enforcing it. It found four violations when written:
-`BITRATE` and `SN` synthesised from constants where the real core has no such hook
-at all, `PENDING` raised on the initiator's own outbound connect where the real
-core raises it only once it has taken the responder role, and `BUSY OFF` before
-`CONNECTED` where the real core clears busy at teardown.
-
-The real core's hook set is read from the source rather than by running it: the
-observer bridge in `kestrel/arq/modem.py` is the only place it touches a
-`ModemObserver`, and parsing keeps this test stdlib-only, which is the whole
-property being protected.
+Parsing the ARQ bridge and the VARA host keeps this test stdlib-only. The
+VARA host reports the end of a link through the shared observer adapter.
 """
 from __future__ import annotations
 
@@ -29,19 +21,25 @@ import threading
 import time
 from pathlib import Path
 
+from hfmodem.core.hostio import report_over
 from hfmodem.kestrel.host.modem_core import LoopbackModem, ModemObserver
 
-_ARQ_BRIDGE = Path(__file__).resolve().parents[2] / "kestrel" / "arq" / "modem.py"
+_KESTREL = Path(__file__).resolve().parents[2] / "kestrel"
 
 
 def _real_core_hooks() -> set[str]:
-    """Every `modem_*` observer hook the real ARQ core can call."""
-    tree = ast.parse(_ARQ_BRIDGE.read_text())
-    return {n.func.attr
-            for n in ast.walk(tree)
-            if isinstance(n, ast.Call)
-            and isinstance(n.func, ast.Attribute)
-            and n.func.attr.startswith("modem_")}
+    tree = ast.parse((_KESTREL / "arq" / "modem.py").read_text())
+    hooks = {n.func.attr for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr.startswith("modem_")}
+    vara = ast.parse((_KESTREL / "host" / "vara_modem.py").read_text())
+    if any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+           and n.func.id == "report_over" and ast.unparse(n.args[0]) == "self.observer"
+           for n in ast.walk(vara)):
+        rec = _Recorder()
+        report_over(rec, True, 0)
+        hooks.update(rec.names)
+    return hooks
 
 
 class _Recorder(ModemObserver):
@@ -112,7 +110,10 @@ def test_session_is_substantial():
 def test_loopback_invents_no_events():
     """The subset rule. `modem_bitrate` and `modem_snr` are the hooks the real
     core has no path to at all — it carries no gearshift and no SNR estimate."""
-    fabricated = _drive_full_session().names - _real_core_hooks()
+    rec = _drive_full_session()
+    assert [call for call in rec.calls if call[0] in {"modem_over", "modem_disconnected"}] == [
+        ("modem_over", (True, 0), {}), ("modem_disconnected", (), {})]
+    fabricated = rec.names - _real_core_hooks()
     assert not fabricated, f"loopback emits what no real link produced: {sorted(fabricated)}"
 
 

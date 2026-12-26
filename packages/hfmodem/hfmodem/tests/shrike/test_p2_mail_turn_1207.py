@@ -16,6 +16,7 @@ shape. Both run at the stations' 128-sample callbacks.
 """
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 import wave
 
 import numpy as np
@@ -202,3 +203,18 @@ def test_w6ids_stale_energy_does_not_displace_the_owed_slot_44():
     grid.peer_onset = 2_573_189
     carrier = grid.boundary(44) - round(.040 * FS)
     assert grid.key_refusal(carrier, 11_195 + round(.040 * FS)) is None
+
+
+@pytest.mark.parametrize('late', [0, 1, 2])
+def test_a_turn_stands_in_the_slot_its_head_was_read_in(late):
+    """A window opened for `slot` can run on past repeats of the changeover."""
+    phase, slot = 2_448_980, 41
+    due = phase + round(.892 * FS)
+    grid = onair._MasterGrid(due - onair.P2_PHASE_DELAY_N - slot * SLOT_N,
+                             SLOT_N, 0, packet_n=46_080, cs_n=5_760, d_max_n=6_240)
+    grid.protocol, grid.sending = spec.Protocol.PACTOR2, False
+    aimed = []
+    onair._aim_p2_turn(grid, SimpleNamespace(aim=lambda grid, slot: aimed.append(slot)),
+                       slot, phase + late * SLOT_N, False)
+    assert grid._p2_turn == (phase + late * SLOT_N, slot + late, False)
+    assert aimed == [slot + late]

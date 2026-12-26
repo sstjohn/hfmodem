@@ -222,8 +222,7 @@ _DERIVATIONS_DOC = _REPO / "docs" / "protocols" / "table-derivations.md"
 
 
 #: Categories for the shipped asset inventory.
-_CATEGORIES = ("measured", "replay swaps", "generated", "authored source")
-_AUTHORED_SOURCES = {"hfdesk_chat.mjs", "station_chat.mjs"}
+_CATEGORIES = ("measured", "replay swaps", "generated", "third party")
 
 #: Source vocabulary for the measured-asset inventory.
 _OWN_SOURCES = ("loopback", "off-air", "audio", "recording")
@@ -269,6 +268,7 @@ def test_every_shipped_binary_is_filed_and_sourced():
     is the account -- a shipped binary nobody wrote down is still a defect.
     """
     rows = _asset_rows()
+    notice = (_REPO / "NOTICE").read_text()
     faults = []
     for shipped in _SHIPPED_ASSETS:
         row = rows.get(shipped.name)
@@ -280,21 +280,12 @@ def test_every_shipped_binary_is_filed_and_sourced():
         if category not in _CATEGORIES:
             faults.append(f"{shipped.name}: filed as {row.get('category', '')!r}, "
                           f"which is not one of {list(_CATEGORIES)}")
+        elif category == "third party" and shipped.name not in notice:
+            faults.append(f"{shipped.name}: from a third party that NOTICE does not credit")
         elif category == "measured" and not any(s in how for s in _OWN_SOURCES):
             faults.append(
                 f"{shipped.name}: measured, and the How-known column names no "
                 f"source we may distribute -- say one of {list(_OWN_SOURCES)}")
-        elif category == "authored source":
-            source = f"ui/assets/{shipped.name}"
-            content = shipped.read_bytes()
-            content.decode("utf-8")
-            if (shipped.name not in _AUTHORED_SOURCES
-                    or shipped.parent != _REPO / "packages/hfmodem/hfmodem/ui/assets"
-                    or source not in how
-                    or not content.startswith(
-                        b"// SPDX-License-Identifier: AGPL-3.0-only\n")
-                    or b"\x00" in content):
-                faults.append(f"{shipped.name}: not a documented authored UI source")
     assert not faults, (
         f"{_DERIVATIONS_DOC.name} does not clear these to ship:\n  "
         + "\n  ".join(faults))

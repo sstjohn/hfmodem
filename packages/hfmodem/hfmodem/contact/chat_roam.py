@@ -28,7 +28,7 @@ protocol, parked or not, and `/power` goes to whichever session has the rig's
 CAT. One VMail parking store serves every session on a mailbox, since only one
 handle may hold its lock.
 
-`/beacon hop BANDS [vara|pactor|ardop] [every N]` walks the channels of those bands,
+`/beacon hop BANDS [vara|pactor|ardop|aether] [every N]` walks the channels of those bands,
 VARA chat then PACTOR chat within each band. With no protocol named, ARDOP also
 beacons wherever its FEC form fits; `ardop` alone visits both sets of channels.
 `hop auto` lets `hop_score` pick. Each step is a
@@ -50,29 +50,45 @@ free slot where home is on another band, and the trip ends home after the contac
 from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
+import re
 import time
 from typing import Callable
 
 from hfhost.ptc import PtcError
 
+from ..core import quiet
 from ..core.rig import RigBusy, RigError
+from ..core.regulatory import Emission, NotPermitted
 from . import chat_help, hop_score
 from .beacon_hop import DEFAULT_DWELL_MINUTES, LEAST_INTERVAL_MINUTES, band_number, hop_words
-from .chat_channels import Channel, pchat_channel, vara_channel
+from .chat_channels import JS8_HZ, MODES as CARRIED, Channel, js8_channel, pchat_channel, vara_channel, widths
+from .chat_geometry import AUDIO_CENTRE_HZ, FORMS
 from .chat_heard import validate as validate_heard
 from .chat_names import OLD, current
-from .vchat import (HEARD_STALE_S, QSY_INVITE_S, SLOT_WAIT_S, HostError, Session, Unlent, base_call, call_options,
-                    callsign, khz)
+from .peer import DIALECTS
+from .quiet_session import refuses
+from .report_talk import ReportTalk
+from .vchat import (AGAIN_S, HEARD_STALE_S, QSY_INVITE_S, SLOT_WAIT_S, HostError, Session, Unlent, base_call,
+                    call_options, callsign, khz)
 
 PREFIX = {'vara': 'vchat', 'pactor': 'pchat'}
+#: These and the channels that are never visited by a beacon hop.
+NAMED = PREFIX | {'js8': 'js8'}
 #: Every name the operator may give a protocol.
-PROTOCOLS = {'vara': 'vara', 'vchat': 'vara', 'pactor': 'pactor', 'pchat': 'pactor', 'ardop': 'ardop'}
+PROTOCOLS = {mode: mode for mode in CARRIED}
+for _mode, _one in CARRIED.items():
+    PROTOCOLS.setdefault(_one.profile, _mode)
+PROTOCOLS['packet'] = 'rpr'
 PROTOCOLS |= {old: PROTOCOLS[new] for old, new in OLD.items() if new in PROTOCOLS}
-MODE_USAGE = '/mode [vara|pactor|ardop]: the mode /cq, /beacon and /call use when none is named'
-HOP_USAGE = '/beacon hop [auto] BANDS [vara|pactor|ardop] [every MINUTES], bands named once'
+#: Heard rows a snapshot carries; `/answer N` reaches the older ones.
+HEARD_SHOWN = 40
+_BEACONS = '|'.join(mode for mode, one in CARRIED.items() if one.beacons)
+_BROADCASTS = '|'.join(mode for mode, one in CARRIED.items() if one.broadcasts)
+MODE_USAGE = f'/mode [{"|".join(CARRIED)}]: the mode /cq, /beacon and /call use when none is named'
+HOP_USAGE = f'/beacon hop [auto] BANDS [{_BEACONS}] [every MINUTES], bands named once'
 #: The `/all` keywords that may take the mode last, as `/beacon now pactor` does.
 ALL_KEYWORDS = (['cf'], ['force'], ['status'], ['off'], ['clear'], ['yes'], ['no'])
-ADVERTISE_USAGE = ('/advertise BANDS [vara|pactor|ardop ...] [every MINUTES] [dwell SECONDS], '
+ADVERTISE_USAGE = (f'/advertise BANDS [{_BEACONS} ...] [every MINUTES] [dwell SECONDS], '
                    '/advertise text TEXT|default, /advertise off|status; /home [HZ] sets or shows the home dial')
 #: Minutes between advertising trips when none are named.
 ADVERTISE_MINUTES = 30
@@ -83,29 +99,38 @@ TRIP_RETRY_S = 60
 #: PSKReporter's name for each protocol's chat.
 MODES = {'VARAC': 'vara', 'SAFECOM': 'pactor'}
 #: Operator commands that change shared state, and /quit, so they act with every session parked too.
-OPERATOR = (['/away'], ['/back'], ['/auto'], ['/verbose'], ['/power'], ['/services'], ['/monitor'], ['/quit'])
+OPERATOR = (['/away'], ['/back'], ['/auto'], ['/verbose'], ['/power'], ['/services'], ['/monitor'], ['/report'], ['/quit'])
 TUNE_S = 8
 #: Seconds before each automatic restart of a protocol that failed; the last repeats.
 RESTART_BACKOFF_S = (2, 5, 15)
 #: This many failures of one protocol within the window end its automatic restarts.
 RESTART_LIMIT = 5
 RESTART_WINDOW_S = 600
+#: How long a station that asked us to another dial is waited for there.
+FOLLOW_S = 45
+#: How long after a contact its station may still ask us to another dial: two probes, each after a
+#: wait for the other to go first and for a clear frequency.
+PARTED_S = 60
+#: A link that has carried nothing for this long may be one that the other station has left.
+SILENT_S = 10
 #: How often a restart waiting for the station to be ready looks again.
 READY_POLL_S = 1
 
 
 def builtin(ident):
-    """`vchatBAND` or `pchatBAND`: the calling channel of that protocol on that band."""
+    """`vchatBAND`, `pchatBAND` or `js8BAND`: the calling channel of that protocol on that band."""
     from .pchat import CALLING_HZ as PCHAT_HZ
     from .vchat import CALLING_HZ
     ident = current(ident)
-    protocol = next((p for p, prefix in PREFIX.items()
+    protocol = next((p for p, prefix in NAMED.items()
                      if ident.startswith(prefix) and ident[len(prefix):].isdigit()), None)
-    band = protocol and int(ident[len(PREFIX[protocol]):])
+    band = protocol and int(ident[len(NAMED[protocol]):])
     if protocol == 'vara' and band in CALLING_HZ:
         return replace(vara_channel(band), id=ident)
     if protocol == 'pactor' and band in PCHAT_HZ:
         return replace(pchat_channel(band), id=ident)
+    if protocol == 'js8' and band in JS8_HZ:
+        return js8_channel(band)
     raise ValueError(f'no channel {ident}')
 
 
@@ -116,13 +141,25 @@ def bands():
     return tuple(sorted({*CALLING_HZ, *PCHAT_HZ}, reverse=True))
 
 
-def home_channel(dial, band=None):
+def home_channel(dial, band=None, *, width=500):
     """A channel on the USB dial `dial` alone, with no calling frequency or slots."""
     from ..core.band import AMATEUR_HF_BANDS
     band = band or next((m for lo, hi, m in AMATEUR_HF_BANDS if lo * 1e6 <= dial <= hi * 1e6), None)
     if band is None:
         raise ValueError(f'{khz(dial)} kHz is outside the amateur HF bands')
-    return replace(vara_channel(band), id=f'dial:{band}:{dial}', dial_hz=dial, calling_hz=None, slots=())
+    if dial == JS8_HZ.get(band):
+        return js8_channel(band)
+    # With no neighbouring slots, a wide form has the whole passband.
+    return Channel(f'dial:{band}:{dial}', 'vara', band, dial, None, 'vchat',
+                   slot_width_hz=width, spacing_hz=750 if width <= 500 else 3000)
+
+
+def beaconing(modes):
+    """Refuse the first of `modes` that has no beacon."""
+    if 'js8' in modes:
+        raise ValueError('JS8 has heartbeats, not beacons: /js8 heartbeat MINUTES')
+    if without := [mode for mode in modes if not CARRIED[mode].beacons]:
+        raise ValueError(f'{CARRIED[without[0]].name} has no beacon; /cq calls instead')
 
 
 def advertise_words(words):
@@ -229,10 +266,16 @@ class Stopped(Exception):
     """No protocol is left running, so the console ends."""
 
 
+class NotYet(HostError):
+    """A protocol is starting, and is to be asked again."""
+
+
 @dataclass
 class Restart:
     """A protocol on its way back after a failure."""
     due: float
+    #: Whether it is the console's first start of it, not yet complete.
+    first: bool = False
     #: Why the station is not ready for it, as last said.
     waiting: str | None = None
 
@@ -262,6 +305,7 @@ class Roam:
         self.station, self.say, self.lookup = station, say, lookup
         #: The session's record alone, not the screen: the operator's own command lines.
         self.log = log
+        self.report_talk = ReportTalk(say)
         self.stacks = {stack.protocol: stack for stack in stacks}
         self.heard = self.listener.heard if self.listener is not None else []
         self.operator = next(iter(self.stacks.values())).session.operator
@@ -273,10 +317,11 @@ class Roam:
             if session.parking.store is not store:
                 session.parking.store.close()
                 session.parking.store = store
-        takes = [name for protocol, name in (('vara', 'VARA'), ('pactor', 'PACTOR'))
-                 if protocol in self.stacks and 'mail' in self.stacks[protocol].session.link.profile.verified_services]
+        takes = [name for protocol, name in (('vara', 'VARA'), ('pactor', 'PACTOR'), ('ardop', 'ARDOP'),
+                                               ('mercury', 'Mercury'), ('data2g', 'Data2G'))
+                 if protocol in self.stacks and self.stacks[protocol].session.link.profile.takes_mail]
         if 0 < len(takes) < len(self.stacks):
-            self.operator.vmail_on = ' and '.join(takes)
+            self.operator.vmail_on = ' and '.join(filter(None, (', '.join(takes[:-1]), takes[-1])))
         self.active = None
         #: The operator's `/mode` on a listener; None follows the channel.
         self.mode = None
@@ -304,16 +349,38 @@ class Roam:
         self.broadcast_mode = None
         #: Starts, retires and vouches for each protocol's stack (listener_chat.open_chat), or None.
         self.runtimes = runtimes
-        self.restarts = {}
+        #: The bursts and the status line, where the station reports them.
+        self.air = getattr(runtimes, 'air', None)
+        self.restarts = {protocol: Restart(self.clock(), first=True) for protocol in runtimes.starting} if runtimes else {}
         #: Recent failure times, and what each stopped protocol had, by protocol.
         self.failures, self.kept = {}, {}
         self._quitting = False
+        #: Wall time at zero on each protocol's clock, for the heard list a display shows.
+        self._epochs = {}
         #: The dial advertising trips leave from and return to.
         self.home = home
         #: The trip broadcast set by /advertise text; None builds one from the home dial and the board.
         self.advert_text = None
         #: Whether a line is half typed at the console, which sets it.
         self.typing = lambda: False
+        #: Channel probes on the listener, where they run.
+        self.prober = None
+        #: Whether to tell other hfmodem stations by mark and probe, and to change modem with them.
+        self.recognize = self.upgrade = False
+        #: While a station is waited for that asked us to another dial: its call, the channel
+        #: there, the one to return to, and until when.
+        self.following = None
+        self._expect_pactor = False
+        #: The station of the last contact, without its SSID, and when it was last linked.
+        self._parted = None, 0
+        self._change_blocked = False
+        #: What the last link with each station did not deliver, the latest last: the lines (None where this end
+        #: closed it), whether the station reads them bare, and when.
+        self._unsent = {}
+        #: The station whose link was dropped to answer it, and until when its call is waited for.
+        self._dropped = None, 0
+        #: Told when that starts, so that a call of our own gives way.
+        self.led = lambda: None
         if self.listener is not None:
             self.move(channel)
             return
@@ -337,13 +404,89 @@ class Roam:
             return self._last
         flow = self.active.session.flow
         try:
-            return self.lookup(PREFIX[self.active.protocol] + str(flow.band))
+            return self.lookup(NAMED[self.active.protocol] + str(flow.band))
         except ValueError:
             return flow.channel_plan
+
+    def _js8(self, text):
+        """`/js8`: a line to any station or group, or a setting of the JS8 station."""
+        if 'js8' not in self.stacks:
+            raise HostError('JS8 is not running')
+        host = self.stacks['js8'].session.client.bridge.native
+        word, _, value = text.partition(' ')
+        settings = {'auto': ('on', 'off'), 'speed': ('slow', 'normal', 'fast', 'turbo', 'ultra')}
+        if word.lower() == 'speed' and value.lower() in settings['speed'] and value.lower() not in host.speeds():
+            self.say(host.too_long(value.lower()))
+        elif word.lower() in settings and value.lower() in settings[word.lower()]:
+            host.command(f'{word.upper()} {value.upper()}')
+            self.say(f'JS8 {word.lower()}: {value.lower()}')
+        elif word.lower() == 'heartbeat' and re.fullmatch(r'[0-9]+|off', value.lower()):
+            minutes = 0 if value.lower() == 'off' else int(value)
+            host.command(f'HEARTBEAT {minutes}')
+            self.say(f'JS8 heartbeat every {minutes} minutes' if minutes else 'JS8 heartbeat off')
+        elif word.lower() in ('info', 'status') and value:
+            host.command(f'{word.upper()} {value}')
+        elif text.lower() == 'inbox':
+            for m in host.station.inbox.messages or ():
+                self.say(f'{m["id"]}: {m["sender"]} to {m["to"]}: {m["text"]}'
+                         + (' (delivered)' if m['delivered'] else ''))
+            if not host.station.inbox.messages:
+                self.say('JS8 inbox: empty')
+        elif text:
+            self._finish_ids()
+            host.command('SEND ' + text)
+        else:
+            self.say('/js8 CALL TEXT sends one line; /js8 auto on|off, heartbeat MINUTES|off, '
+                     f'speed {"|".join(host.speeds())}, info TEXT, status TEXT, inbox')
+    def snapshot(self):
+        """The channel, the contact and the heard list, for a display beside the terminal."""
+        stack = next((s for s in self.stacks.values() if s.session.client.connected), self.active)
+        channel = self.channel
+        contact = stack.session.snapshot() if stack is not None else {}
+        if stack is not None and stack.protocol == 'pactor' and contact['linked']:
+            level = getattr(getattr(getattr(stack.session, 'host_bridge', None), 'link', None), 'level', None)
+            contact['speed'] = f'P{level}' if level else None
+        for name, s in self.stacks.items():
+            self._epochs.setdefault(name, time.time() - s.session.client.clock())
+        heard = []
+        for entry in self.heard[-HEARD_SHOWN:]:
+            mode = entry.observation.protocol if entry.observation is not None else 'vara'
+            if mode in self._epochs:
+                heard.append(dict(n=entry.n, call=entry.call, mode=mode, band=entry.band, grid=entry.grid, snr=entry.sn,
+                                  dial_hz=entry.observation.dial_hz if entry.observation is not None else None,
+                                  beacon=entry.beacon, at=round(self._epochs[mode] + entry.at)))
+        return dict(contact, quiet=quiet.on(), mode=stack.protocol if stack is not None else channel.protocol,
+                    channel=channel.id, band=channel.band,
+                    dial_hz=stack.session.flow.dial if stack is not None else channel.dial_hz,
+                    calling_hz=channel.calling_hz, slots=channel.slot_dials,
+                    slot_width_hz=CARRIED[stack.protocol if stack is not None else channel.protocol].slot_width_hz,
+                    modes=list(self.stacks), paused=self.paused, away=bool(self.operator.away), heard=heard)
+
+    def _on_air(self):
+        """The contact as the status line and the burst lines tell it."""
+        stack = next((s for s in self.stacks.values() if s.session.client.connected), self.active)
+        if stack is None:
+            return dict(head='paused' if self.paused else '')
+        return self.air.describe(stack.session, stack.protocol, self.channel.slot_dials, self.channel.calling_hz)
+
+    def status_line(self):
+        return self.air.line() if self.air is not None else ''
+
+    def draft_session(self):
+        """The draft that still owns input between links, before any chat lines are kept."""
+        return next((stack.session for stack in self.stacks.values() if stack.session.drafting), None)
 
     def command(self, line):
         """One operator line; False ends the session."""
         words = line.split()
+        if refuses(line):
+            self.say(quiet.REFUSED)
+            return True
+        if not line.startswith('/') and not self.contact_up():
+            if (session := self.draft_session()) is not None:
+                return session.command(line)
+            if words and self._keep(line):
+                return True
         if self.listener is not None:
             self.active = next((stack for stack in self.stacks.values() if stack.session.client.connected), self.active)
             if self.active is not None and not (self.active.session.stoppable or self.active.session.beacon_pending):
@@ -360,6 +503,9 @@ class Roam:
                 protocol = PROTOCOLS[words[1].lower()]
                 (self.stop if words[0] == '/stop' else self.restart)(protocol)
                 return True
+            if words[:1] == ['/report']:
+                self.report_talk.line(line.strip()[7:].strip())
+                return True
             if not self.stacks:
                 if words[:1] == ['/quit']:
                     return False
@@ -369,6 +515,12 @@ class Roam:
                     self.say(f'auto-answer {words[1]}')
                     return True
                 raise HostError(self._nothing_running())
+            if self.listener is not None and (words == ['/stop'] or words[:1] == ['/bye']
+                                              or words[:1] == ['/follow'] and len(words) == 2):
+                self._finish_ids()
+            if words[:1] == ['/js8']:
+                self._js8(line.strip()[len('/js8'):].strip())
+                return True
             if words[:1] == ['/mode'] and self.listener is not None:
                 self.set_mode(words[1:])
                 return True
@@ -380,14 +532,16 @@ class Roam:
             if words[:1] == ['/band'] and len(words) in (2, 3) and band_number(words[1]) is not None:
                 protocol = PROTOCOLS.get(words[2].lower()) if len(words) == 3 else self.channel.protocol
                 if protocol is None:
-                    raise ValueError(f"didn't understand {words[2]!r}; use /band N [vara|pactor]")
-                if protocol not in PREFIX:
-                    raise ValueError(f'{protocol} has no built-in chat channels; use /band N [vara|pactor]')
+                    raise ValueError(f"didn't understand {words[2]!r}; use /band N [vara|pactor|js8]")
+                if protocol not in NAMED:
+                    raise ValueError(f'{protocol} has no built-in chat channels; use /band N [vara|pactor|js8]')
                 self._end_broadcast_hold('the band change')
                 if len(words) == 3:
                     self.mode = None
-                self._named(self.lookup(PREFIX[protocol] + str(band_number(words[1]))))
+                self._named(self.lookup(NAMED[protocol] + str(band_number(words[1]))))
                 return True
+            if self.listener is not None and words[:1] in (['/band'], ['/channel']):
+                raise ValueError('use /band N [MODE] or /channel ID')
             if words == ['/beacon', 'hop', 'status']:
                 self.hop_status()
                 return True
@@ -404,6 +558,8 @@ class Roam:
                 self._hop_off()
                 if self.active is None:
                     return True
+            if self.listener is not None and words[:1] == ['/call'] and len(call_options(words)[0]) < 2:
+                raise ValueError('use /call CALL [MODE]')
             if words[:1] in (['/answer'], ['/call']) and self._stepping():
                 arriving = (list(self.stacks.values()) if self.listener is not None else [self.active])
                 if any(stack.session.steps is not None for stack in arriving):
@@ -433,6 +589,9 @@ class Roam:
                 self.call(placing[1], placing[2] if len(placing) == 3 else None, level, variant, type4)
                 self._hold_hop()
                 return True
+            if self.listener is not None and placing[:1] == ['/call'] and len(placing) == 3:
+                callsign(placing[1])
+                self._finish_ids()
             if self.active is None and words[:1] not in OPERATOR:
                 raise HostError(self.paused)
             if words[:1] == ['/beacon'] and len(words) == 3 and words[1] == 'min' and words[2].isdigit():
@@ -470,14 +629,20 @@ class Roam:
             self._hold_hop()
         if words[:1] == ['/auto'] or words == ['/status']:
             self._other_answers()
+        if words == ['/status'] and stack.session.slots is None:
+            other = next((s for s in self.stacks.values() if s.session.slots is not None), None)
+            if other is not None and (watching := other.session.watch_status()) is not None:
+                self.say(watching)
         if words == ['/status'] and self.hop.advert is not None:
             self.advert_status()
         return going
 
     def _other_answers(self):
         """With auto-answer off, the calls another service on the listener still answers."""
-        if self.listener is not None and not self.operator.auto and (calls := self.listener.answered):
-            self.say(f'P2P mail still answers {", ".join(calls)}')
+        if self.listener is not None and not self.operator.auto:
+            calls = [call for call in self.listener.answered if self.listener.table[call] == 'mail']
+            if calls:
+                self.say(f'P2P mail still answers {", ".join(calls)}')
 
     def _stop_beacons(self, stopping):
         """Cancel every mode's beacon; `/stop` itself ends one STOPPING has in progress. True when any was."""
@@ -506,12 +671,19 @@ class Roam:
             if mode not in self.stacks:
                 raise HostError(f'{mode} is not running in this session; name one of {", ".join(self.stacks)}')
             self.mode = mode
-        self.mode_status()
+        self.mode_status(asked=not args)
 
-    def mode_status(self):
+    def mode_status(self, *, asked=True):
         others = ', '.join(mode for mode in self.stacks if mode != self.default_mode)
-        self.say(f'Default mode: {self.default_mode}' + ('' if self.mode else f', from {self.channel.id}')
-                 + (f'; also receiving {others}; /mode changes it' if others else ''))
+        mode = (f'Default mode: {self.default_mode}' + ('' if self.mode else f', from {self.channel.id}')
+                + (f'; also receiving {others}; /mode changes it' if others else ''))
+        if asked:
+            self.say(mode)
+        if asked or self.recognize or self.upgrade:
+            self.say(f'Recognizing hfmodem stations: {"on" if self.recognize else "off"}; '
+                     f'changing modem with them: {"on" if self.upgrade else "off"}')
+        if not asked:
+            self.say(mode)
 
     def _mode(self, name=None, call=None):
         """The session that sends: the mode named, else the one CALL was last heard in, else the default."""
@@ -536,11 +708,26 @@ class Roam:
             return True
         if verb == '/call':
             placing, level, variant, type4 = call_options(words)
+            via = ()
+            if len(placing) > 4 and placing[3].lower() == ('as' if PROTOCOLS.get(placing[2].lower()) == 'sitor'
+                                                           else 'via'):
+                via = tuple(callsign(call) for word in placing[4:] for call in word.split(',') if call)
+                del placing[3:]
+            dialect = placing.pop().lower() if placing[-1].lower() in DIALECTS else None
+            wide = {}
+            if len(placing) == 4 and placing[3].isdigit() and (named := PROTOCOLS.get(placing[2].lower())):
+                if int(placing[3]) not in (offered := widths(named)):
+                    raise ValueError(f'{named} is not called at {placing[3]} Hz'
+                                     + (f'; name {" or ".join(map(str, offered))}' if offered else ''))
+                wide = {'bandwidth': int(placing.pop())}
             if len(placing) != 3 or placing[2].lower() not in PROTOCOLS:
                 return False
+            call = callsign(placing[1])
             session = self._mode(placing[2])
+            self._finish_ids()
             session.operator_send = True
-            session.call(callsign(placing[1]), level=level, variant=variant, type4=type4)
+            session.call(call, level=level, variant=variant, type4=type4,
+                         dialect=dialect, **({'via': via} if via else {}), **wide)
             self._hold_hop()
             return True
         if verb not in ('/cq', '/beacon') or args[:1] in (['hop'], ['min']):
@@ -557,10 +744,11 @@ class Roam:
         if not operator:
             if args:
                 if not args[0].isdigit():
-                    raise ValueError('use /beacon [MINUTES|now|force|off] [vara|pactor|ardop], or /beacon hop')
+                    raise ValueError(f'use /beacon [MINUTES|now|force|off] [{_BEACONS}], or /beacon hop')
                 self.beacon_min = min(self.beacon_min, self._minutes(int(args[0])))
             self._hop_off()
         session = self._mode(mode)
+        self._finish_ids()
         session.operator_send = operator
         session.command(' '.join([verb, *args]))
         if operator:
@@ -580,6 +768,7 @@ class Roam:
         session = self._mode(mode)
         self.broadcast_mode = mode
         if rest:
+            self._finish_ids()
             session.command(f'/all {rest}')
         else:
             self.say(f'/all sends in {mode} until another mode is named')
@@ -609,8 +798,9 @@ class Roam:
             if target is not None and target != self.channel:
                 self.move(target)
                 session = self._mode(mode)
+            self._finish_ids()
             session.operator_send = True
-            session.answer(n, revisit=True, level=level, variant=variant, type4=type4)
+            session.answer(n, level=level, variant=variant, type4=type4)
             return
         self._check_options(self._heard_on(entry), level, variant, type4)
         def holds():
@@ -622,7 +812,7 @@ class Roam:
             validate_heard(entry, protocol=obs.protocol, profile=obs.profile, band=entry.band,
                            now=self.stacks[obs.protocol].session.client.clock(), max_age=HEARD_STALE_S)
         if self._go(self._heard_on(entry), holds):
-            self.active.session.answer(n, revisit=True, level=level, variant=variant, type4=type4)
+            self.active.session.answer(n, level=level, variant=variant, type4=type4)
 
     def call(self, call, ident=None, level=None, variant=None, type4=False):
         """`/call CALL [ID]`: on channel ID, else where CALL was last heard within
@@ -632,6 +822,7 @@ class Roam:
             if ident is not None:
                 self.move(self.lookup(ident))
             session = self._mode(call=call)
+            self._finish_ids()
             session.operator_send = True
             session.call(call, level=level, variant=variant, type4=type4)
             return
@@ -652,7 +843,7 @@ class Roam:
             return None
         if self.listener is not None:
             return self.lookup(obs.channel)
-        return self.lookup(PREFIX[obs.protocol] + str(entry.band))
+        return self.lookup(NAMED[obs.protocol] + str(entry.band))
 
     def _last_heard(self, call):
         entry = next((e for e in reversed(self.heard) if e.call == call), None)
@@ -678,6 +869,13 @@ class Roam:
             raise HostError(self.paused)
         return True
 
+    def _finish_ids(self):
+        for stack in self.stacks.values():
+            session = stack.session
+            if (session.owed and session.contact is None and session.idle
+                    and (session.steps is None or session._identifying)):
+                session.finish_id_now()
+
     def move(self, target):
         """Put the rig on `target`, confirmed by readback, and the target's session there."""
         if self.listener is not None:
@@ -688,12 +886,12 @@ class Roam:
                 session = stack.session
                 if hasattr(session.client, 'bridge'):
                     session.client.poll(0)
-                if session.client.connected or session.contact is not None or not session.idle or session.steps is not None:
+                if (session.client.connected or session.contact is not None or not session.idle
+                        or session.steps is not None and not (session.owed and session._identifying)):
                     raise HostError('a contact or send is active; /stop or /bye first')
-                if session.owed:
-                    session.client.finish(session._identify_steps())
-                    if session.owed:
-                        raise HostError('identification is still owed on this dial')
+            self._finish_ids()
+            if self.prober is not None and (target.calling_hz or target.dial_hz) != self.listener.dial_hz:
+                self.prober.identify()
             self._left()
             if self.listener.channel != target:
                 self.listener.enter(target)
@@ -702,7 +900,7 @@ class Roam:
             if 'vara' in self.stacks and target.id not in self._bandwidth_notices:
                 width = self.listener.vara_bandwidth
                 if width is None and (cap := self.listener.caps.get('vara')):
-                    self.say(f'VARA bandwidth cap {cap[2:]} Hz on {target.id} '
+                    self.say(f'VARA call width {cap[2:]} Hz on {target.id} '
                              f'(slot width {target.slot_width_hz} Hz)')
                 elif width is not None and width > target.slot_width_hz:
                     self.say(f'warning: --bw {width} Hz exceeds {target.id} slot width {target.slot_width_hz} Hz')
@@ -711,7 +909,7 @@ class Roam:
             self.active = self.stacks.get(target.protocol) or next(iter(self.stacks.values()))
             self._last, self.paused, self.waiting = target, None, None
             self._listening = self.clock()
-            self.say(f'on {target.id}: {khz(self.listener.dial_hz)} kHz; receiving {", ".join(self.stacks)}')
+            self.say(f'on {target.id}: {khz(self.listener.dial_hz)} kHz')
             return
         stack = self.stacks.get(target.protocol)
         if stack is None:
@@ -749,14 +947,107 @@ class Roam:
         if self._unpark(stack, target):
             self.say(f'on {target.id}: {khz(target.calling_hz or target.dial_hz)} kHz {target.protocol}')
 
+    def at(self, dial, width):
+        """The channel on `dial`: a calling channel where there is one, else a plain dial `width` Hz wide."""
+        from .pchat import CALLING_HZ as PCHAT_HZ
+        from .vchat import CALLING_HZ
+        for protocol, dials in (('vara', CALLING_HZ), ('pactor', PCHAT_HZ)):
+            for band, calling in dials.items():
+                if dial == calling:
+                    return self.lookup(f'{PREFIX[protocol]}{band}')
+        return home_channel(dial, width=width)
+
+    def can_change_modem(self, call):
+        return (not (self.parted(call) and self._change_blocked)
+                and all(stack.session.can_change_modem for stack in self.stacks.values()))
+
+    def declines(self, call, modes, dial_hz):
+        """Why not to go to `dial_hz` for a call from `call` in `modes`, or None."""
+        if not self.parted(call):
+            return 'no contact with it just now'
+        if self.following is not None:
+            return f'waiting for {self.following[0]}'
+        if self.typing():
+            return 'you are typing'
+        if not self.can_change_modem(call):
+            return 'an exchange is in progress'
+        if not modes:
+            return 'its modem is not known here'
+        for mode in modes:
+            one = CARRIED[mode]
+            low, high = max((FORMS[name] for name, _ in one.ceilings if FORMS[name].nominal_hz <= one.slot_width_hz),
+                            key=lambda form: form.nominal_hz).extent_hz
+            emission = Emission(dial_hz, AUDIO_CENTRE_HZ + low, AUDIO_CENTRE_HZ + high,
+                                power_w=self.station.cfg.declared_power_w, technique=mode)
+            if not self.channel.contains_span(min(dial_hz, round(emission.span[0])), round(emission.span[1])):
+                return 'outside this band'
+            try:
+                self.station.rig.profile.check(emission, control=self.station.rig.control)
+            except NotPermitted:
+                return "outside this station's limits"
+        return None
+
+    def _wait_here(self, peer, names):
+        self.led()
+        if names is not None:
+            self.say(f'Moving to {" or ".join(name.upper() for name in names) or "another modem"}...')
+        self._expect_pactor = names is not None and (not names or 'pactor' in names)
+        self.following = peer, self.channel, self.channel, self.clock() + FOLLOW_S
+        self._hold_ids()
+
+    def _follow(self):
+        """Go where a station asked us to wait for its call, and return if it does not come."""
+        if self.following is not None:
+            peer, there, back, until = self.following
+            if self.channel != there or any(s.session.contact is not None for s in self.stacks.values()):
+                self.following = None
+            elif self.clock() >= until and not self._busy():
+                self.following = None
+                if (self._expect_pactor and 'pactor' in self.stacks
+                        and self.stacks['pactor'].session._end_unreported_link()):
+                    self.say(f'PACTOR did not connect with {peer}')
+                else:
+                    self.say(f'{peer} did not call')
+                for line in self._unsent.get(base_call(peer), (None,))[0] or ():
+                    self.say(f'did not get through: {line}')
+                if there != back:
+                    self.move(back)
+        elif self.prober is not None and self.prober.invited is not None:
+            (peer, names, dial), self.prober.invited = self.prober.invited, None
+            if self.typing():
+                self.say(f'{peer} asks you to {khz(dial)} kHz; staying here: you are typing')
+                return
+            self.led()
+            back = self.channel
+            there = self.at(dial, max((CARRIED[name].slot_width_hz for name in names), default=500))
+            self.say(f'{peer} asks you to {khz(dial)} kHz; going there to wait for its call')
+            self.move(there)
+            self._expect_pactor = 'pactor' in names
+            self.following = peer, there, back, self.clock() + FOLLOW_S
+            self._hold_ids()
+
+    def _id_readback(self):
+        try:
+            return self.station.rig.dial()
+        except RigError as error:
+            raise HostError(str(error)) from error
+
+    def _id_free(self, session):
+        return (not any(not link.closed for link in self.listener.incoming.values())
+                and all(s.session is session or (s.session.idle and s.session.contact is None
+                        and s.session.steps is None) for s in self.stacks.values()))
+
     def _arrive(self, stack, target):
+        from ..station.listener import VARA_HOSTS
         from ..station.listener_chat import plan
         mode, session = stack.protocol, stack.session
         cap = self.listener.caps.get(mode)
-        if mode == 'vara' and cap:
+        if mode in VARA_HOSTS and cap:
             session.bandwidth = session.client.bandwidth = int(cap[2:])
         elif mode == 'ardop' and cap:
             session.bandwidth = session.client.bandwidth = int(cap[:-3])
+        session.id_free = lambda: self._id_free(session)
+        session.id_readback = self._id_readback
         session._arrive(target.band, self.listener.dial_hz, plan(target, mode))
 
     def _wait(self, target, error):
@@ -837,13 +1128,26 @@ class Roam:
         return True
 
     def tick(self, timeout=.1):
+        self.report_talk.tick()
+        if self.air is not None:
+            self.air.tick(self._on_air)
         if self.listener is not None:
             self.listener.poll()
+        if self.prober is not None:
+            self.prober.poll()
+            # Hold the ID before a closing session gets its next turn.
+            if self.prober.invited is not None and self.prober.invited[2] == self.listener.dial_hz:
+                (peer, names, _), self.prober.invited = self.prober.invited, None
+                self._wait_here(peer, names)
         for stack in list(self.stacks.values()):
             if self.stacks.get(stack.protocol) is not stack:
                 continue
             try:
-                stack.session.tick(timeout if stack is self.active else 0)
+                session = stack.session
+                # Disconnect retires transfers before a MOVE can be answered.
+                if self.prober is not None and session.contact is not None and not session._dropped:
+                    self._change_blocked = not session.can_change_modem
+                session.tick(timeout if stack is self.active else 0)
                 if self.listener is not None and stack.session.steps is None and not stack.session.beacon_pending:
                     stack.session.operator_send = False
             except Exception as error:
@@ -860,21 +1164,121 @@ class Roam:
                 self.say(f'error: {error}')
             except PtcError as error:
                 self.lost('pactor', error)
+        for stack in self.stacks.values():
+            if stack.session.contact is not None and stack.session.peer:
+                self._parted = base_call(stack.session.peer), self.clock()
+                self._send_again(stack.session)
+            elif stack.session.unsent is not None:
+                (call, lines, bare), stack.session.unsent = stack.session.unsent, None
+                before = (self._unsent.pop(call, None) or (None,))[0]
+                kept = None if lines is before is None else [*(before or ()), *(lines or ())]
+                self._unsent[call] = kept, bare, self.clock()
+        for call in [call for call, (_, _, at) in self._unsent.items() if self.clock() - at >= AGAIN_S]:
+            self._give_up(call)
+        if self.listener is not None:
+            try:
+                self._follow()
+            except (ValueError, HostError, OSError, RigError) as error:
+                self.say(f'not following: {error}')
+        if self.air is not None:
+            self.air.refresh(self._on_air)
         self._observe()
         if self._deferred is not None and not self._stepping():
             line, self._deferred = self._deferred, None
             self.command(line)
         try:
-            self._hop_tick()
+            if self.following is None:
+                self._hop_tick()
         except (ValueError, HostError, TimeoutError, OSError, RigError) as error:
             self.say(f'hop step cancelled: {error}')
         except PtcError as error:
             self.lost('pactor', error)
 
+    def _send_again(self, session):
+        """The other station is back, by whatever modem: give it what it did not get."""
+        if session.drafting or (left := self._unsent.pop(base_call(session.peer), None)) is None:
+            return
+        lines, bare, _ = left
+        session.client.terminal_seen |= bare
+        for line in lines or ():
+            self.say(f'sending again: {line}')
+            self.command(line)
+
+    def _give_up(self, call):
+        """Say what was kept for a station that has not come back."""
+        for line in self._unsent.pop(call)[0] or ():
+            self.say(f'not sent to {call}: {line}')
+
+    def _keep(self, line):
+        """Keep a line typed after the link was lost, for a station that is likely to be back."""
+        call = next(reversed(self._unsent), None)
+        if call is None:
+            return False
+        lines = self._unsent[call][0]
+        if lines is None or not (lines or call == self.awaited() or self.parted(call) and self._knows(call)):
+            return False
+        lines.append(line)
+        self.say(f'not linked; kept for {call}, if it is back within {AGAIN_S // 60} min')
+        return True
+
+    def contact_up(self, *, other_than=None):
+        """Whether a contact is still open, optionally excluding one station."""
+        peer = base_call(other_than) if other_than is not None else None
+        for stack in self.stacks.values():
+            session = stack.session
+            if session.contact is not None and (peer is None or not session.peer or base_call(session.peer) != peer):
+                return True
+        return False
+
+    def _knows(self, call):
+        """Whether the station is known to run hfmodem."""
+        peers = getattr(next(iter(self.stacks.values())).session, 'peers', None)
+        return peers is not None and ((peer := peers.get(call)).probes or peer.marked)
+
+    def parted(self, call):
+        """Whether the last contact was with this station, up to a minute ago."""
+        peer, at = self._parted
+        return base_call(call) == peer and self.clock() - at <= PARTED_S
+
+    def can_decline_move(self, call):
+        """Whether we can ask the last peer to call back with auto-answer off."""
+        return (self.parted(call) and not self._quitting and not quiet.on()
+                and all(stack.session.transmit_refusal is None for stack in self.stacks.values()))
+
+    def _silent(self):
+        """The session whose hfmodem station has sent and taken nothing for a while. PACTOR hears from its
+        station every cycle, or ends the link itself."""
+        return next((s for mode, s in ((mode, stack.session) for mode, stack in self.stacks.items())
+                     if mode != 'pactor' and s.contact is not None and s.client.connected and s.steps is None
+                     and s.client.clock() - s.client.active_at >= SILENT_S and self._knows(s.peer)), None)
+
+    def silent(self):
+        return base_call(session.peer) if (session := self._silent()) is not None else None
+
+    def drop(self):
+        """End the silent link here: its station calls us by a probe, so it has left it."""
+        session = self._silent()
+        self._dropped = base_call(session.peer), self.clock() + SILENT_S
+        self._hold_ids()
+        session.drop()
+
+    def awaited(self):
+        """The station whose call is due, or None."""
+        if (following := self.following) is not None:
+            return base_call(following[0]) if self.clock() < following[-1] else None
+        call, until = self._dropped
+        return call if self.clock() < until else None
+
+    def _hold_ids(self):
+        for stack in self.stacks.values():
+            stack.session.awaited = self.awaited
+
     def quit(self):
         """Every session closes, a linked one first so the IDs the others owe do not key over its
         contact, and the active one last; the first failure is raised."""
         self._quitting = True
+        for call in list(self._unsent):
+            self._give_up(call)
         self.restarts.clear()
         failure = None
         for stack in sorted(self.stacks.values(),
@@ -895,7 +1299,7 @@ class Roam:
         return minutes
 
     def set_hop(self, words):
-        """`/beacon hop [auto] [BANDS] [vara|pactor|ardop] [every N]`."""
+        """`/beacon hop [auto] [BANDS] [vara|pactor|ardop|aether] [every N]`."""
         auto, named, protocol, minutes = hop_words(words, HOP_USAGE, PROTOCOLS)
         if not (named or auto):
             raise ValueError(f'name the bands: {HOP_USAGE}')
@@ -910,6 +1314,8 @@ class Roam:
             raise ValueError(f'{protocol} is not running')
         ardop_channels = 'ardop' in self.stacks and protocol in (None, 'ardop')
         running = [p for p in PREFIX if (p in self.stacks or ardop_channels) and protocol in (None, p, 'ardop')]
+        if protocol is not None:
+            beaconing((protocol,))
         channels = []
         for band in named or bands():
             here = [c for c in (self._channel(p, band) for p in running) if c is not None]
@@ -921,6 +1327,8 @@ class Roam:
         if minutes is not None:
             self.beacon_min = min(self.beacon_min, minutes)
         self.failed_bands -= set(named)
+        if self.listener is not None:
+            self._finish_ids()
         self._end_broadcast_hold('the hop')
         hop = self.hop
         hop.channels, hop.auto, hop.protocol = tuple(channels), auto, protocol
@@ -990,11 +1398,12 @@ class Roam:
                 and c.band not in self.failed_bands]
 
     def _busy(self, *, pending=False):
-        """Linked, calling or keyed; with `pending`, also a beacon still waiting to go."""
+        """Linked, calling, keyed or with an ID owed on the dial of the last contact;
+        with `pending`, also a beacon still waiting to go."""
         if self.listener is not None:
             return any(not link.closed for link in self.listener.incoming.values()) or any(
                        s.session.client.connected or s.session.contact is not None
-                       or s.session.steps is not None or not s.session.idle
+                       or s.session.steps is not None or s.session._closing_dial is not None or not s.session.idle
                        or s.session.line_state() is True or pending and s.session.beacon_pending
                        for s in self.stacks.values())
         session = self.active.session
@@ -1165,7 +1574,8 @@ class Roam:
             raise ValueError(f'name the bands: {ADVERTISE_USAGE}')
         if missing := [mode for mode in modes if mode not in self.stacks]:
             raise ValueError(f'{missing[0]} is not running')
-        modes = modes or tuple(self.stacks)
+        beaconing(modes)
+        modes = modes or tuple(mode for mode in self.stacks if CARRIED[mode].beacons)
         visited = [p for p in PREFIX if p in modes] or list(PREFIX)
         stops = []
         for band in named:
@@ -1176,6 +1586,7 @@ class Roam:
         minutes = self._minutes(minutes) if minutes is not None else ADVERTISE_MINUTES
         self.beacon_min = min(self.beacon_min, minutes)
         self.failed_bands -= set(named)
+        self._finish_ids()
         self._end_broadcast_hold('advertising')
         hop = self.hop
         last, ended = (hop.advert.last, hop.advert.ended) if hop.advert is not None else (None, None)
@@ -1545,23 +1956,36 @@ class Roam:
             now = self.clock()
             if now < restart.due:
                 continue
+            if restart.waiting == 'contact' and self._busy():
+                continue
             unready = self.runtimes.unready()
             if unready is not None:
                 if restart.waiting != unready:
                     restart.waiting = unready
-                    self.say(f'{protocol} is not restarted yet: the station is not ready ({unready}); '
+                    self.say(f'{protocol} joins once the station is ready ({unready})' if restart.first else
+                             f'{protocol} is not restarted yet: the station is not ready ({unready}); '
                              'nothing keys until it is, and the restart follows on its own')
                 restart.due = now + READY_POLL_S
+                continue
+            if self._busy():
+                # A modem that starts takes processor time from the one with the link.
+                if restart.waiting != 'contact':
+                    restart.waiting = 'contact'
+                    self.say(f'{protocol} starts once the contact or call in progress is over')
                 continue
             del self.restarts[protocol]
             try:
                 stack = self.runtimes.start(protocol)
-            except Exception as error:
-                self._failed(protocol, f'its restart failed ({error})')
+            except NotYet:
+                restart.due = now + READY_POLL_S
+                self.restarts[protocol] = restart
                 continue
-            self._rejoin(stack)
+            except Exception as error:
+                self._failed(protocol, f'{"it did not start" if restart.first else "its restart failed"} ({error})')
+                continue
+            self._rejoin(stack, first=restart.first)
 
-    def _rejoin(self, stack):
+    def _rejoin(self, stack, first=False):
         """A restarted stack takes the place, store, beacon and hop share its protocol had."""
         protocol, session = stack.protocol, stack.session
         kept = self.kept.pop(protocol, {})
@@ -1578,7 +2002,7 @@ class Roam:
             self.active = self.stacks.get(self.channel.protocol) or stack
         if kept.get('hop') and self.hop.channels and self.hop.protocol is None:
             self.hop.protocol = 'ardop'
-        self.say(f'{protocol} restarted on {self.channel.id}; receiving {", ".join(self.stacks)}')
+        self.say(f'{protocol} {"started" if first else "restarted"} on {self.channel.id}; receiving {", ".join(self.stacks)}')
         if kept.get('beacon'):
             # Its cadence carries on from the last beacon it sent.
             session._beacon_last = kept['beacon_last']

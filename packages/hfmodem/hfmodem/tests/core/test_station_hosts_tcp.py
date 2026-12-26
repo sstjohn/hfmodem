@@ -5,6 +5,7 @@
 import ctypes
 import errno
 import ipaddress
+import os
 import socket
 import struct
 import sys
@@ -16,8 +17,8 @@ import pytest
 
 from hfmodem.tests.core.test_host_teardown import loopback_bind as loopback_bind
 
-KINDS = ("bateleur", "ale", "selcall", "dsc", "sis")
-PORTS = (("bateleur", 0), ("bateleur", 1), ("ale", 0), ("selcall", 0), ("dsc", 0), ("sis", 0))
+KINDS = ("bateleur", "ale", "selcall", "dsc", "hfdl", "air-selcal", "sitor", "sis")
+PORTS = (("bateleur", 0), ("bateleur", 1), ("ale", 0), ("selcall", 0), ("dsc", 0), ("hfdl", 0), ("air-selcal", 0), ("sitor", 0), ("sis", 0))
 TIMEOUT = 10.0
 
 
@@ -67,7 +68,9 @@ def _exchange(kind, server, conns):
     if kind != "sis":
         cmd.sendall(b"VERSION\r")
         version = {"bateleur": b"bateleur 1", "ale": b"bateleur-ale 1",
-                   "selcall": b"hfmodem-selcall 1", "dsc": b"hfmodem-dsc 1"}[kind]
+                   "selcall": b"hfmodem-selcall 1", "dsc": b"hfmodem-dsc 1",
+                   "hfdl": b"hfmodem-hfdl 1", "air-selcal": b"hfmodem-air-selcal 1",
+                   "sitor": b"hfmodem-sitor 1"}[kind]
         _exact(cmd, b"OK " + version + b"\r\n")
         if kind == "bateleur":
             conns[1].sendall(payload)
@@ -139,6 +142,8 @@ def _non_loopback_addresses():
                        ("flags", ctypes.c_uint), ("addr", ctypes.c_void_p),
                        ("netmask", ctypes.c_void_p), ("destination", ctypes.c_void_p),
                        ("data", ctypes.c_void_p)]
+    if os.name != 'posix':
+        pytest.skip("interface enumeration requires getifaddrs")
     libc = ctypes.CDLL(None, use_errno=True)
     if not hasattr(libc, "getifaddrs"):
         pytest.skip("interface enumeration requires getifaddrs")

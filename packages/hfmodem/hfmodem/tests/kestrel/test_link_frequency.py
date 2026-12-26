@@ -266,3 +266,40 @@ def test_kb8ay_reads_the_same_burst_the_way_it_always_did():
     assert hs._peer_control_burst(burst)
     plain, _ = _connected()
     assert plain._peer_control_burst(burst)
+
+
+def test_the_readers_grid_follows_a_real_move_and_not_a_reads_scatter():
+    """Every move of the grid transforms and scores the shared buffer again."""
+    hs, _ = _dialled('500')
+    hs._control_schedule = object()
+    hs._peer_offset = 0.08
+    assert hs._grid == 0.08
+    for offset in (0.067, 0.09, 0.071):
+        hs._peer_offset = offset
+        assert hs._grid == 0.08
+    hs._peer_offset = 0.12
+    assert hs._grid == 0.12
+
+
+def test_the_next_burst_is_read_on_the_exact_offset():
+    hs, _ = _dialled('500')
+    hs._control_schedule = object()
+    hs._front_heard = 10 * MK.FS
+    hs._peer_offset = 0.08
+    assert hs._grid == 0.08
+    hs._peer_offset = 0.085
+    hs._front_heard += MK.FS
+    assert hs._grid == 0.08
+    hs._front_heard += MK.FS
+    assert hs._grid == 0.085
+    hs._peer_offset, hs._front_heard = 0.09, 4800       # behind a transmission of ours
+    assert hs._grid == 0.09
+
+
+def test_without_the_shared_schedule_the_grid_is_the_offset_as_measured():
+    hs, _ = _dialled()
+    for offset in (0.08, 0.081, 0.079):
+        hs._peer_offset = offset
+        assert hs._grid == offset
+    hs._peer_offset = None
+    assert hs._grid == 0.0

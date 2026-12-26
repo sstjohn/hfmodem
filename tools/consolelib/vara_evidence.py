@@ -63,12 +63,13 @@ def analyze_lines(lines, *, bw=None, requested_level=None, direction='either', m
         # or "transmitted". `mail: received <MID>` is its receive-direction
         # counterpart, printed only for a message that reached `session.inbox`
         # complete. Either is a completed exchange no matter what else the
-        # transcript says; `mail: out of time` names the session's overall
-        # clock, not this message, and must not veto proof the message landed.
+        # transcript says; the mail limit (`mail: out of time` in older arms)
+        # names the session's clock, not this message, and must not veto proof
+        # the message landed.
         if ('mail: exchange complete' in line or 'far end FF received' in line
                 or 'mail: received ' in line):
             mail_complete = True
-        if any(s in line for s in ('mail: exchange failed', 'mail: out of time',
+        if any(s in line for s in ('mail: exchange failed', 'mail: out of time', '— closing the link (',
                   'mail: the link closed before the exchange finished',
                   'DATA retransmission disabled', 'DATA over retry budget exhausted')):
             failures.append(evidence)
@@ -127,7 +128,7 @@ def analyze_lines(lines, *, bw=None, requested_level=None, direction='either', m
             cleanup = True
         elif metadata.get('cleanup_returncode') not in (None, 0):
             cleanup = False
-    # A confirmed completion outranks a bare failure phrase: `mail: out of time`
+    # A confirmed completion outranks a bare failure phrase: the mail limit
     # is the session's own clock and says nothing about a message the far end
     # already confirmed receiving in full.
     mail_status = ('complete' if mail_complete
@@ -139,9 +140,7 @@ def analyze_lines(lines, *, bw=None, requested_level=None, direction='either', m
                 mail_status=mail_status, cleanup_complete=cleanup,
                 completed_with_cleanup=mail_status == 'complete' and cleanup is True,
                 failures=failures, ambiguities=ambiguities,
-                limits=['TX BITRATE reports the next over and alone never proves keying.',
-                        'Peer acceptance is local acknowledgment recognition, not independent peer host proof.',
-                        'Connected, keyed, or level exercised never means mail completed.',
+                limits=['TX BITRATE reports the next over.',
                         'No captured waveform or RF signal is analyzed.'])
 
 

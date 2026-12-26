@@ -63,9 +63,19 @@ termios = posix.module("termios")
 #: Then ptt.py naming a port another process holds (PortHeld: Windows access
 #: denied, POSIX EBUSY) apart from other open failures, so cleanup refuses on a
 #: holder instead of leaving the verdict to CAT (ft891-cat safety review).
+#: Then rig.py also keeping the dial it reads for the copy of the receive audio.
+#: Then ptt.py refusing to open or raise its line in a quiet session.
+#: Then ptt.py naming CAT and VOX as keying devices with no port to open or drop,
+#: and rig.py keeping the time its watchdog ends the key, for a close that waits
+#: for it; the watchdogs, the key and the unkey are as before (reviewed 2026-12-23).
+#: Then shorter messages in both; no statement but their text differs (reviewed 2026-12-23).
+#: Then ptt.py and rig.py arming the Windows deadman for each key and returning it
+#: once OFF is confirmed. POSIX takes no such lease and drives the line as before.
+#: Then rig.py checking the Windows port roles at arm instead of at each key.
+#: A VOX rig has no port for it to check.
 REVIEWED = {
-    'ptt': 'a98974afdd0b2c9b56ec95ba155cf9405a31768df844ef274b1d0e3778b79547',
-    'rig': '036483e62ec66390f0ea2f55e9c2efd737ffdf50fad8e14ff4f1f81f39340cef',
+    'ptt': 'a2eab3cf4544590c2da811119ae9fdb2f293c27071c2aef392bf0da9c605929d',
+    'rig': 'da3e7cf7f5193c164ba5bd7dc61c950840c7b3c78b2d783298f3177b17d58d20',
 }
 GUARD = '''
 if os.environ.get("HFMODEM_COEXIST_HARNESS") == "1" and os.environ.get("HFMODEM_COEXIST_INSTRUMENT") == "1":

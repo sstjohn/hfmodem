@@ -20,20 +20,24 @@ call, and only then discovers it cannot key.
 """
 from __future__ import annotations
 
+import ipaddress
 import os
 import sys
 import tomllib
 import math
 import re
+from argparse import BooleanOptionalAction
 from dataclasses import dataclass, field, replace
+from functools import cache
 from pathlib import Path
 from typing import NamedTuple
 
 from hfhost.config import ConfigError, build_section, choice
 
-from hfmodem.core import band, hamlib, identification, levels
+from hfmodem.core import band, hamlib, identification, levels, quiet
 from hfmodem.core.config_validation import PROTOCOL_VALIDATORS, check_linking_protection, check_station_rig
 from hfmodem.core.regulatory import Control, Profile, profile
+from hfmodem.core.serialline import same_port
 from hfmodem.winlink.session import CLIENT_SID
 
 SCHEMA = 1
@@ -50,6 +54,12 @@ STATION_ENV = "HFMODEM_STATION"
 #: profile answers every launcher's children at once — and unlike a flag, it is
 #: not in the argv every `ps` on the machine can read.
 PASSWORD_ENV = "WINLINK_PASSWORD"
+
+#: Set beside a password that somebody typed for one call, so the call can say where it came from.
+PASSWORD_TYPED_ENV = "HFMODEM_PASSWORD_TYPED"
+
+#: Where the console, in every mode, looks for that password when the environment names none.
+PASSWORD_FILE = Path("~/.winlink-pw").expanduser()
 
 #: The measured working point at this station — FT-891 into a C-Media dongle,
 #: rig DATA OUT at 45/100 — is 0.040, holding real traffic at −4 to −8 dBFS peak
@@ -84,8 +94,18 @@ class Station:
     #: A hard interlock, not a preference. False and nothing can key.
     transmit: bool = False
     id_interval_s: float = 540.0
-    id_mode: str = "cw"
+    id_reminder: bool = False
+    id_in_mail: bool = False
+    id_mode: str = "mode"
     closing_cwid: bool = True
+    #: Whether to tell other hfmodem stations: by the mark on the bursts a link opens with
+    #: (`core.mark`), sent and looked for, and by channel probes, sent and answered.
+    recognize: bool = False
+    #: Whether to change modem with a station known to run hfmodem, by ourselves or when it asks.
+    upgrade: bool = False
+    #: The modes that carry the mark while `recognize` is on. A mode joins the default once a
+    #: receiver other than hfmodem's has read its marked bursts.
+    mark: tuple = ("ardop",)
     #: What this station calls itself to a Winlink gateway: the name and version
     #: half of the B2F SID, ours by default. The capability letters are not in
     #: here — see `winlink.session._CAPABILITIES`.
@@ -103,6 +123,13 @@ class Ptt:
     port: str = ""
     settle_s: float = 0.04
     line: str = "rts"
+
+
+#: No radio takes longer to switch; a larger `settle_s` is milliseconds typed as seconds.
+MAX_SETTLE_S = 1.0
+
+#: The longest `max_key_s` that needs no remark.
+LONG_KEY_S = 600.0
 
 
 #: The TUNE carrier's RF power when the station file names none.
@@ -136,7 +163,11 @@ class Rig:
     #: The receiver's audio passband, lo and hi Hz: what a monitor on this rig
     #: can hear, read off its SSB filter. Nothing sends it to the radio.
     filter_hz: tuple[int, int] = (300, 2900)
+    #: What each output line of the CAT port is held at: "high", "low", or "" for as it opens.
+    cat_rts: str = ""
+    cat_dtr: str = ""
     ptt: Ptt = field(default_factory=Ptt)
+    auto_rf_gain: bool = False
 
     @property
     def dial_hz(self) -> int:
@@ -225,8 +256,15 @@ class ChainAudio:
         return _unit_interval(value, "tx_drive")
 
 
-#: `[protocols.vara] answer_cipher_modes` values; kestrel.vara.cipher maps each to modes.
-ANSWER_CIPHER_MODES = ("none", "obfuscated", "all")
+#: `answer_cipher_modes` values by protocol; the cipher modules of VARA and ARDOP map theirs to modes.
+ANSWER_CIPHER_MODES = {
+    "vara": ("none", "obfuscated", "all"),
+    "pactor": ("none", "all"),
+    "ardop": ("none", "all"),
+}
+
+
+WMHI_PROTOCOLS = ("vara", "ardop", "mercury", "data2g", "aether", "pactor")
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,10 +275,16 @@ class ProtocolConfig:
     data_port: int = 0
     # vara only: the KISS port, which VARA chat's advanced beacons use; 0 leaves it closed.
     kiss_port: int = 0
+    # vara, ardop, mercury, data2g and aether only: the control port of the Winlink Modem
+    # Host Interface; its data port is the next one. 0 leaves it closed.
+    wmhi_port: int = 0
+    # mercury and data2g only: the original program of that mode, installed by the operator,
+    # in place of the built-in modem: its path, or a list of the path and its arguments.
+    program: str | tuple = ""
     # vara only: whether the link-setup marks this station high speed capable.
     high_speed: bool = True
-    # vara only: the announced encryption modes this station answers: "none",
-    # "obfuscated" (mode 1) or "all".
+    # vara, pactor and ardop only: the encrypted links this station answers: "none", "all",
+    # or for vara "obfuscated" (mode 1).
     answer_cipher_modes: str = "none"
     # VARA chat opt-in export root; relative to station.toml. Empty disables hosting.
     bbs_directory: str = ""
@@ -268,6 +312,9 @@ class ProtocolConfig:
     scan_rate: float = 2.0
     activity_s: float = 30.0
     sound_s: float = 0.0
+    # A sound invites calls and the station stays to hear them (TIS), or
+    # declines them and scans on (TWAS).
+    sound_invites: bool = True
     # The nets it belongs to: {address, member, slot} each — the net's
     # address, the station's own address it answers with, its slot.
     nets: tuple = ()
@@ -277,7 +324,7 @@ class ProtocolConfig:
     lp_key: str = ""
     # A network's operating conventions over the standard's defaults:
     # "hflink" for the amateur ALE network's (bateleur.ale.hflink: its nets
-    # answered, 15 s calls, TWAS sounds, a six-minute idle link). With it,
+    # answered, 15 s calls, a six-minute idle link). With it,
     # ``base`` sounds each hour on ``pilot_channels`` (dial frequencies in
     # Hz, among ``channels``; empty: all of them).
     conventions: str = ""
@@ -321,7 +368,7 @@ class Voice:
     language_max_tokens: int = 2048
     language_token_parameter: str = "max_completion_tokens"
     llama_server: str = "llama-server"
-    drive: float = 0.6
+    drive: float | None = None      # peak; None follows the station's transmit drive
     compression: str = "soft"
     phonetics: str = "nato"
     speed: float = 1.05
@@ -366,6 +413,8 @@ class Voice:
 @dataclass(frozen=True, slots=True)
 class Desk:
     adif_dir: str = ""
+    #: This computer's home-network address, to open the console there too; its key is then asked for.
+    lan_address: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -389,6 +438,44 @@ class Beacon:
 
 
 @dataclass(frozen=True, slots=True)
+class PSKReporter:
+    """Telling pskreporter.info which stations this one hears. Off unless `report` is set."""
+    report: bool = False
+    #: The receiving antenna in a few words, shown publicly beside the reports.
+    antenna: str = ''
+    #: The name the reports give their program; empty is hfmodem and its version.
+    software: str = ''
+
+    def __post_init__(self):
+        if type(self.report) is not bool:
+            raise ConfigError('[pskreporter] report must be true or false')
+        for name in ('antenna', 'software'):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.isprintable() or len(value.encode()) > 254:
+                raise ConfigError(f'[pskreporter] {name} must be one line of at most 254 bytes')
+
+
+@dataclass(frozen=True, slots=True)
+class RBN:
+    """The DX cluster node whose Reverse Beacon Network spots are read."""
+    node: str = 'dxc.nc7j.com:7373'
+    #: Added to the callsign for the login, which keeps its own settings on the node.
+    suffix: int = 9
+
+    def __post_init__(self):
+        host, _, port = self.node.rpartition(':') if isinstance(self.node, str) else ('', '', '')
+        if not host or not host.isprintable() or ' ' in host or not port.isdecimal() or not 0 < int(port) < 65536:
+            raise ConfigError('[rbn] node must be a host and a port, such as "dxc.nc7j.com:7373"')
+        if type(self.suffix) is not int or not 0 < self.suffix < 100:
+            raise ConfigError('[rbn] suffix must be a whole number from 1 to 99')
+
+    @property
+    def address(self):
+        host, _, port = self.node.rpartition(':')
+        return host, int(port)
+
+
+@dataclass(frozen=True, slots=True)
 class Recording:
     policy: str = "everything"
 
@@ -396,21 +483,110 @@ class Recording:
         choice(self.policy, ("off", "contacts", "everything"), "[recording]", "policy")
 
 
+LISTENER_SERVICES = ("sense", "chat", "bbs", "mail", "radiopost")
+
+
 @dataclass(frozen=True, slots=True)
 class Listener:
-    # Zero suits clients on separate calls. How long a VarAC or SCL caller waits
-    # for a silent callee is not yet recorded, so a shared call's window is the
-    # operator's to set.
-    answer_wait_s: float = 0.0
-    mail_ssid: str = ""
+    #: How long a caller of the plain call has to say what they want before the
+    #: station greets them. Unset, each mode has its own limit.
+    answer_wait_s: float | None = None
+    #: What each SSID of the station's call is for; "sense" works it out from
+    #: what the caller sends, as the plain call always does.
+    services: dict[str, str] = field(default_factory=lambda: {'10': 'mail', '5': 'radiopost'})
+    #: A link that carries nothing either way for this long is ended; 0 leaves it up.
+    idle_s: float = 900.0
+    #: Answer a call that arrives before the last contact's closing CW ID is sent;
+    #: the ID then follows the new contact, or keys at the ID interval if sooner.
+    answer_before_id: bool = False
 
     def __post_init__(self):
-        if not isinstance(self.mail_ssid, str) or (self.mail_ssid and
-                not re.fullmatch(r'[A-Za-z0-9/-]+', self.mail_ssid)):
-            raise ConfigError('[listener] mail_ssid must be a callsign')
-        if (isinstance(self.answer_wait_s, bool) or not isinstance(self.answer_wait_s, (int, float))
+        if type(self.answer_before_id) is not bool:
+            raise ConfigError('[listener] answer_before_id must be true or false')
+        if (isinstance(self.idle_s, bool) or not isinstance(self.idle_s, (int, float))
+                or not math.isfinite(self.idle_s) or self.idle_s < 0):
+            raise ConfigError('[listener] idle_s must be finite and nonnegative')
+        if not isinstance(self.services, dict):
+            raise ConfigError('[listener.services] must be a table of SSID = service')
+        for ssid, service in self.services.items():
+            if not re.fullmatch(r'[1-9]|1[0-5]|[A-Z]', ssid):
+                raise ConfigError(f'[listener.services] {ssid}: an SSID is 1 to 15 or one capital letter')
+            choice(service, LISTENER_SERVICES, "[listener.services]", ssid)
+        if self.answer_wait_s is not None and (
+                isinstance(self.answer_wait_s, bool) or not isinstance(self.answer_wait_s, (int, float))
                 or not math.isfinite(self.answer_wait_s) or self.answer_wait_s < 0):
             raise ConfigError('[listener] answer_wait_s must be finite and nonnegative')
+
+
+@dataclass(frozen=True, slots=True)
+class HeldMail:
+    """Mail taken from one caller for another station to collect. Off without `calls`."""
+    #: The callsigns to hold for; `anyone` among them holds for every callsign.
+    calls: tuple[str, ...] = ()
+    #: Compressed, as it is sent over the air.
+    max_message_kb: int = 120
+    #: How old a message may be, by its own date, when it is offered.
+    max_age_days: int = 60
+    keep_days: int = 30
+    space_mb: int = 20
+    #: Waiting at once, however small.
+    max_messages: int = 200
+    #: Mail for a call without an SSID goes to whichever of its SSIDs calls.
+    any_ssid: bool = True
+
+    def __post_init__(self):
+        calls = [self.calls] if isinstance(self.calls, str) else self.calls
+        if not isinstance(calls, (list, tuple)) or not all(
+                isinstance(call, str) and re.fullmatch(r'[A-Za-z0-9/-]+', call) for call in calls):
+            raise ConfigError('[held_mail] calls must be a list of callsigns, "anyone" among them or alone')
+        # K1ABC-07 is K1ABC-7, and K1ABC-0 is K1ABC.
+        object.__setattr__(self, 'calls', tuple(dict.fromkeys(
+            re.sub(r'-0$', '', re.sub(r'-0(?=[0-9]$)', '-', call.upper())) for call in calls)))
+        for name in ('max_message_kb', 'max_age_days', 'keep_days', 'space_mb', 'max_messages'):
+            value = getattr(self, name)
+            if type(value) is not int or value < 1:
+                raise ConfigError(f'[held_mail] {name} must be a whole number, 1 or more')
+        if not isinstance(self.any_ssid, bool):
+            raise ConfigError('[held_mail] any_ssid must be true or false')
+
+    @property
+    def anyone(self) -> bool:
+        return 'ANYONE' in self.calls
+
+    @property
+    def named(self) -> tuple[str, ...]:
+        return tuple(call for call in self.calls if call != 'ANYONE')
+
+
+@dataclass(frozen=True, slots=True)
+class TxLevel:
+    """Peak at the codec on the last step below ALC."""
+    tx_level_dbfs: float
+    tx_level_power_w: float
+    tx_level_band_m: int | None = None
+    tx_level_volume_db: float | None = None
+    tx_level_date: str = ""
+
+    def __post_init__(self):
+        if not all(type(v) in (int, float) for v in (self.tx_level_dbfs, self.tx_level_power_w)):
+            raise ConfigError("tx_level_dbfs and tx_level_power_w must be numbers")
+        if not (-160 <= self.tx_level_dbfs <= 0 and 0 < self.tx_level_power_w <= 1e6):
+            raise ConfigError("tx_level_dbfs must be in [-160, 0] and tx_level_power_w positive")
+        if self.tx_level_band_m is not None and (type(self.tx_level_band_m) is not int or self.tx_level_band_m <= 0):
+            raise ConfigError("tx_level_band_m must be positive")
+        if self.tx_level_volume_db is not None and (
+                type(self.tx_level_volume_db) not in (float, int) or not math.isfinite(self.tx_level_volume_db)):
+            raise ConfigError("tx_level_volume_db must be finite")
+
+    def target(self, watts):
+        if watts is None or not 0 < watts < self.tx_level_power_w:
+            return self.tx_level_dbfs
+        return self.tx_level_dbfs + 10 * math.log10(watts / self.tx_level_power_w)
+
+
+# −49 dBFS at 40 W on 40 m; at 50 W on 20 m the ALC begins to move just above this.
+_FTDX10_USB_LEVEL = TxLevel(-49. + 10 * math.log10(50 / 40), 50.)
+_READ_VOLUME = object()
 
 
 @dataclass(frozen=True, slots=True)
@@ -432,6 +608,72 @@ class StationConfig:
     recording: Recording = field(default_factory=Recording)
     beacon: Beacon = field(default_factory=Beacon)
     listener: Listener = field(default_factory=Listener)
+    held_mail: HeldMail = field(default_factory=HeldMail)
+    pskreporter: PSKReporter = field(default_factory=PSKReporter)
+    rbn: RBN = field(default_factory=RBN)
+    measured_tx_level: TxLevel | None = None
+
+    @property
+    def settle_setting(self):
+        if self.selected_rig == "generic" or (
+                self.selected_rig == "ft891" and self.resolution_sources.get("settle") != "station-toml"):
+            return "[rig.ptt] settle_s"
+        if self.resolved_profile.get("ptt_backend") == "cat":
+            return None
+        return f"[rig.profiles.{self.selected_rig}] settle"
+
+    @property
+    def tx_level(self):
+        from .volume import is_usb_codec
+        if self.measured_tx_level is not None:
+            return self.measured_tx_level
+        if self.selected_rig == "ftdx10" and is_usb_codec(self.audio.output):
+            return _FTDX10_USB_LEVEL
+        return None
+
+    @property
+    def automatic_drive(self):
+        return (self.tx_level is not None and "tx_drive" not in self.resolution_sources
+                and (isinstance(self.audio, Audio) or self.audio.tx_drive is None))
+
+    def drive_setting(self, preset):
+        key = f"{preset}_drive"
+        return key if getattr(self.audio, key, self.audio_calibration.get(key)) is not None else "tx_drive"
+
+    def contact_drive(self, override=None, *, preset="", volume_db=_READ_VOLUME, power_w=None, warn=None):
+        """Resolve one playback peak before the first key-down."""
+        warn = warn or warn_config
+        setting = self.drive_setting(preset)
+        value = override if override is not None else getattr(self.audio, setting, self.audio_calibration.get(setting))
+        level = self.tx_level
+        if level is None:
+            return self.audio.drive_for(preset, override) if isinstance(self.audio, ChainAudio) else value
+        if setting == "tx_drive" and override is None and self.automatic_drive:
+            value = None
+        if volume_db is _READ_VOLUME:
+            from .volume import output_db
+            volume_db = output_db(self.audio.output)
+        if volume_db is None or not math.isfinite(volume_db):
+            warn("Output volume unreadable. Keeping the playback drive. Check ALC.")
+            return levels.TX_DRIVE if value is None else value
+        target = level.target(self.declared_power_w if power_w is None else power_w)
+        drive = levels.drive_for_target(target, volume_db)
+        if value is not None:
+            if value > drive:
+                warn(f"Drive {value:g} exceeds the ALC threshold. Use {setting} = {drive:.4g}.")
+            return value
+        if target > volume_db:
+            warn(f"Drive 1.0 falls {target - volume_db:.1f} dB short of the target.")
+        return drive
+
+    def monitored_drive(self, previous=None, *, volume_db=_READ_VOLUME):
+        """Report a changed drive warning once, including the initial reading."""
+        messages = []
+        drive = self.contact_drive(volume_db=volume_db, warn=messages.append)
+        notice = messages[0] if messages else None
+        if notice and notice != previous:
+            warn_config(notice)
+        return drive, notice
 
     def require_audio(self, operation: str, *, input=False, output=False,
                       drive=False, floor=False, preset="", drive_override=None) -> None:
@@ -445,7 +687,7 @@ class StationConfig:
             if drive_override is not None:
                 _unit_interval(drive_override, "tx_drive")
             elif (getattr(self.audio, f"{preset}_drive", None) is None
-                  and self.audio.tx_drive is None):
+                  and self.audio.tx_drive is None and self.tx_level is None):
                 advisory.append("tx_drive")
         if advisory or missing:
             warn_config(f"{operation}: incomplete {self.selected_rig.upper()} audio configuration "
@@ -460,7 +702,18 @@ class StationConfig:
 
     @property
     def profile(self) -> Profile:
-        return profile(self.station.regulatory, **self.station.regulatory_settings)
+        applied = self._profile()
+        if applied.name != self.station.regulatory:
+            warn_unlimited(applied.because)
+        return applied
+
+    def _profile(self) -> Profile:
+        name, settings = self.station.regulatory, self.station.regulatory_settings
+        if name == "part97" and not settings.get("licence"):
+            return profile("unregulated", because="part97 without a licence class ([station] licence) "
+                                                  "selects no data segments or power ceilings")
+        key = {"part97": "licence", "unregulated": "because"}.get(name)
+        return profile(name, **({key: settings.get(key, "")} if key else {}))
 
     @property
     def full_scale_w(self) -> float:
@@ -483,11 +736,17 @@ _PROTOCOL_HOSTS = {
     "pactor": ("ptc", "ptc-managed"),
     "vara": ("vara", "vara-managed"),
     "ardop": ("ardop", "ardop-managed"),
+    "mercury": ("mercury",),
+    "data2g": ("vara",),
+    "aether": ("vara",),
     "sabir": ("hostapi",),
     "bateleur": ("bateleur", "s5066"),
     "ale": ("ale",),
     "selcall": ("selcall",),
     "dsc": ("dsc",),
+    "hfdl": ("hfdl",),
+    "air-selcal": ("air-selcal",),
+    "sitor": ("sitor",),
     "rpr": ("kiss", "mail", "tracker", "tracker-managed", "agwpe"),
 }
 
@@ -498,44 +757,92 @@ def load(path: str | Path, *, rig_name=None, environ=None) -> StationConfig:
     return parse(raw, rig_name=rig_name, environ=environ)
 
 
+def add_recognition(parser, *, upgrade=True) -> None:
+    """`--recognize` and `--upgrade`, which `with_recognition` puts over the station file's."""
+    parser.add_argument("--recognize", action=BooleanOptionalAction, default=None,
+                        help="know other hfmodem stations by a mark on connect bursts and by probes, or not, "
+                             "for this run (default: [station] recognize, off)")
+    if upgrade:
+        parser.add_argument("--upgrade", action=BooleanOptionalAction, default=None,
+                            help="change to a better modem with a station known to run hfmodem, or not, "
+                                 "for this run (default: [station] upgrade, off)")
+
+
+def with_recognition(cfg: StationConfig, args) -> StationConfig:
+    named = {name: value for name in ("recognize", "upgrade")
+             if (value := getattr(args, name, None)) is not None}
+    return replace(cfg, station=replace(cfg.station, **named)) if named else cfg
+
+
 def ptt_line(environ=None) -> str:
-    """The station's PTT output line, defaulting to RTS without a station file."""
-    env = os.environ if environ is None else environ
-    path = env.get(STATION_ENV)
-    return load(path, environ=env).rig.ptt.line if path else "rts"
+    """The station's PTT output line, defaulting to RTS without a station file. Reads that
+    one setting, so a tool runs on a file that holds a rig table alone."""
+    path = (os.environ if environ is None else environ).get(STATION_ENV)
+    try:
+        raw = tomllib.loads(Path(path).read_text(encoding="utf-8")) if path else {}
+    except FileNotFoundError:
+        return "rts"
+    return raw.get("rig", {}).get("ptt", {}).get("line", "rts")
 
 
-LINE_ONLY_REFUSAL = ('Line PTT on a generic rig, and DTR PTT, key PACTOR only. A named rig keys '
-                     'every mode on RTS ([rig.ptt] line = "rts"); a generic rig keys PACTOR and '
-                     'VARA by CAT PTT ([rig.ptt] backend = "cat")')
+def _cat_lines(rig, cat_port, keyed=None):
+    """The CAT port's lines that are held at a level, as {line: high}. One that keys the radio is held low;
+    `keyed` is the one that Hamlib keys there."""
+    lines = {}
+    for line in ("rts", "dtr"):
+        level = getattr(rig, "cat_" + line)
+        choice(level, ("", "high", "low"), "[rig]", "cat_" + line)
+        if level:
+            lines[line] = level == "high"
+    if lines and rig.cat not in ("yaesu", "rigctld", "civ"):
+        raise ConfigError(f'[rig] cat_rts and cat_dtr are not for cat = "{rig.cat}"')
+    shared = cat_port not in (None, "", os.devnull) and rig.ptt.port and same_port(cat_port, rig.ptt.port)
+    if line := rig.ptt.line if rig.ptt.backend == "rts" and shared else keyed:
+        if lines.get(line):
+            raise ConfigError(f'[rig] cat_{line} = "high" would key the radio: [rig.ptt] keys it with '
+                              f'{line.upper()} on the same port')
+        lines[line] = False
+    return lines
 
 
-def require_supported_line_ptt(cfg=None, *, rig_name=None, error=ConfigError) -> None:
-    """Guard a line-only keyer, or the actual PTT method of a supplied config.
+def line_conf(line=None, lines=()):
+    """Hamlib's settings for a radio keyed by `line` of its own CAT port, or by command where
+    it is None, with the other lines of that port held at `lines`."""
+    held = {name: high for name, high in dict(lines).items() if name.upper() != line}
+    conf = [f'ptt_type={line}'] if line else []
+    if line == 'RTS' or 'rts' in held:
+        # Under hardware handshake, many radios' default, the serial driver raises RTS itself
+        # and Hamlib refuses to set it.
+        conf.append('serial_handshake=None')
+    return ','.join(conf + [f"{name}_state={'ON' if high else 'OFF'}" for name, high in held.items()])
 
-    Omit cfg only when the caller itself always drives a serial line. A CAT
-    station setting cannot turn that caller into a CAT keyer.
-    """
-    if cfg is not None and cfg.rig.ptt.backend != "rts":
-        return
-    from .rigs import resolve_rig
-    if cfg is None:
-        path = os.environ.get(STATION_ENV)
-        raw = {}
-        if path:
-            try:
-                with Path(path).open("rb") as station:
-                    raw = tomllib.load(station).get("rig", {})
-            except FileNotFoundError:
-                # Existing standalone callers diagnose a missing station file
-                # and retain their selected/default rig and line behavior.
-                pass
-        name = resolve_rig(rig_name, legacy_model=raw.get("model"))
-        line = raw.get("ptt", {}).get("line", "rts")
+
+def cat_line_argv(profile=None, *, environ=None):
+    """The Hamlib option that holds the CAT port's lines where the station file says; a quiet
+    session holds both low. [] leaves them as the port opens."""
+    if quiet.on():
+        lines = dict(rts=False, dtr=False)
+    elif profile is not None:
+        lines = profile.get("cat_lines", {})
     else:
-        name, line = cfg.selected_rig, cfg.rig.ptt.line
-    if name == "generic" or line == "dtr":
-        raise error(LINE_ONLY_REFUSAL)
+        env = os.environ if environ is None else environ
+        path = env.get(STATION_ENV)
+        raw = tomllib.loads(Path(path).read_text(encoding="utf-8")) if path and Path(path).is_file() else {}
+        # A file with no schema holds a rig table alone, for the capture and cleanup tools.
+        lines = parse(raw, environ=env).resolved_profile.get("cat_lines", {}) if "schema" in raw else {}
+    if not lines:
+        return []
+    return ["--set-conf=" + line_conf(lines=lines)]
+
+
+def mail_station() -> Station:
+    path = os.environ.get(STATION_ENV)
+    return load(path).station if path else Station()
+
+
+def mail_reminder_s(station=None) -> float:
+    station = station or mail_station()
+    return station.id_interval_s if station.id_reminder else 0.
 
 
 def station_profile() -> Profile | None:
@@ -588,14 +895,7 @@ def power_limits() -> PowerLimits:
 
 
 def tx_drive(override: float | None = None) -> float:
-    """The peak this run leaves at: the flag if one was given, else the station
-    file's `[audio] tx_drive`, else the shipped default.
-
-    An override is per-run and deliberate — set at the rig against a meter — so it
-    wins over the file. Everything else defers to the file, which is the whole
-    point: `tx_drive` was declared, documented and read by nothing, so an operator
-    could set it, watch nothing change, and conclude drive was not the problem.
-    """
+    """The command line, selected chain or volume-derived drive, in that order."""
     if override is not None:
         from .rigs import resolve_rig
         if resolve_rig() != "ft891":
@@ -609,11 +909,7 @@ def tx_drive(override: float | None = None) -> float:
             return levels.TX_DRIVE
         return levels.TX_DRIVE
     try:
-        value = load(path).audio.tx_drive
-        if value is None:
-            warn_config("selected audio chain has no tx_drive; using provisional playback drive 0.6")
-            return levels.TX_DRIVE
-        return value
+        return load(path).contact_drive()
     except (OSError, ConfigError) as exc:
         raise ConfigError(f"{STATION_ENV} names {path}: {exc}") from exc
 
@@ -630,6 +926,18 @@ def tx_latency_ms(override: float | None = None) -> float:
     return resolve_tx_timing(override).tx_latency_ms
 
 
+def answer_cipher_modes(protocol: str) -> str:
+    """`[protocols.<protocol>] answer_cipher_modes`, "none" when no station file is named."""
+    path = os.environ.get(STATION_ENV)
+    if not path:
+        return "none"
+    try:
+        table = load(path).protocols.get(protocol)
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"{STATION_ENV} names {path}: {exc}") from exc
+    return "none" if table is None else table.answer_cipher_modes
+
+
 def regulatory(path: str | None = None) -> str:
     """`[station] regulatory` from the station file, or "" when none is named."""
     path = path or os.environ.get(STATION_ENV)
@@ -637,6 +945,17 @@ def regulatory(path: str | None = None) -> str:
         return ""
     try:
         return load(path).station.regulatory
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"{STATION_ENV} names {path}: {exc}") from exc
+
+
+def id_mode(path: str | None = None) -> str:
+    """The station's closing ID preference. Standalone calls without a file use Morse."""
+    path = path or os.environ.get(STATION_ENV)
+    if not path:
+        return "cw"
+    try:
+        return load(path).station.id_mode
     except (OSError, ValueError) as exc:
         raise ConfigError(f"{STATION_ENV} names {path}: {exc}") from exc
 
@@ -706,6 +1025,11 @@ def peer_table_bank(peer: str, path: str | None, cfg: StationConfig | None = Non
     return entry, Path(path).expanduser().absolute().parent / Path(bank).expanduser() if bank else None
 
 
+def password_file() -> str:
+    """The password file this station keeps, or "" where it keeps none."""
+    return os.environ.get("WINLINK_PASSWORD_FILE") or (str(PASSWORD_FILE) if PASSWORD_FILE.is_file() else "")
+
+
 def mail_password(flag: str = "", path: str = "") -> str:
     """The answer to a gateway's ;PQ: challenge, from somewhere that is not argv.
 
@@ -722,8 +1046,8 @@ def mail_password(flag: str = "", path: str = "") -> str:
     """
     if flag and path:
         raise ConfigError(
-            "`--mail-password` and `--mail-password-file` both name a password, "
-            "and nothing here can tell which one this run meant.")
+            "`--mail-password` and `--mail-password-file` both name a password; "
+            "give one.")
     if path:
         p = Path(path).expanduser()
         try:
@@ -790,8 +1114,29 @@ def _check_client_sid(value: str, where: str) -> str:
     return value
 
 
+def _listener_table(raw):
+    """The [listener] table, with an earlier `mail_ssid` read as the service table it became."""
+    table = dict(raw)
+    if "mail_ssid" in table:
+        call = table.pop("mail_ssid")
+        if not isinstance(call, str) or not re.fullmatch(r"[A-Za-z0-9/-]*", call):
+            raise ConfigError('[listener] mail_ssid is no longer used; write [listener.services] 10 = "mail"')
+        ssid = re.search(r"-0*([1-9][0-9]?|[A-Z])$", call.upper())
+        if ssid:
+            table.setdefault("services", {ssid[1]: "mail"})
+        warn_config('[listener] mail_ssid still works, but write this instead: '
+                    f'[listener.services] {ssid[1] if ssid else 10} = "mail"')
+    return table
+
+
 def warn_config(message):
     print(f"warning: {message}", file=sys.stderr)
+
+
+@cache
+def warn_unlimited(because):
+    """Said where the profile is applied, once: a console reads its station file several times."""
+    warn_config(f"{because}; no emission limits applied")
 
 
 def _unit_interval(value, key):
@@ -903,7 +1248,7 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
     if raw.get("schema") != SCHEMA:
         raise ConfigError(f"schema must be {SCHEMA} (got {raw.get('schema')!r})")
     body = {k: v for k, v in raw.items() if k != "schema"}
-    unknown = sorted(set(body) - {"station", "rig", "audio", "protocols", "logging", "voice", "models", "desk", "bbs", "recording", "beacon", "listener"})
+    unknown = sorted(set(body) - {"station", "rig", "audio", "protocols", "logging", "voice", "models", "desk", "bbs", "recording", "beacon", "listener", "held_mail", "pskreporter", "rbn"})
     if unknown:
         raise ConfigError(f"unknown top-level table(s) {', '.join(unknown)}")
 
@@ -915,8 +1260,7 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
         raise ConfigError(
             "[rig]: write centre_hz, not dial_hz. A gateway list publishes the "
             "channel CENTRE and the dial is derived as centre − "
-            f"{band.DIAL_OFFSET_HZ} Hz. Getting this wrong is silent and kills "
-            "both directions.")
+            f"{band.DIAL_OFFSET_HZ} Hz.")
     rig_raw = dict(body.get("rig", {}))
     profiles = _optional_tables(rig_raw.pop("profiles", {}), RIGS, "[rig.profiles]")
     legacy_model = rig_raw.get("model") or None
@@ -932,14 +1276,34 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
     rig_raw.setdefault("cat", profile_cat(name))
     # The model token also matches Hamlib identities that omit the manufacturer.
     rig_raw.setdefault("identity", selected.get("identity", "" if name == "generic" else name))
+    keyed = None
     if name == "generic":
         if rig_raw["cat"] != "rigctld" and not selected.get("model"):
             raise ConfigError("[rig.profiles.generic] model must be a positive Hamlib model number")
         ptt_raw.setdefault("backend", "rts" if "line" in ptt_raw else "cat")
+        line = str(ptt_raw.get("line", "rts")).upper()
+        cat_port, ptt_port = selected.get("cat_port"), selected.get("ptt_port")
+        shared = bool(ptt_raw["backend"] == "rts" and cat_port and ptt_port and same_port(cat_port, ptt_port))
+        if shared:
+            # rigctld holds the CAT port, so Hamlib keys the line there and hfmodem keys Hamlib.
+            if rig_raw["cat"] != "rigctld":
+                raise ConfigError('[rig.ptt] on the CAT port needs [rig] cat = "rigctld"')
+            keyed = line.lower()
+            ptt_raw["backend"], ptt_raw["port"] = "cat", ""
+            selected.pop("ptt_port")
         selected["ptt_backend"] = ptt_raw["backend"]
-        selected["ptt_type"] = ptt_raw.get("line", "rts").upper() if ptt_raw["backend"] == "rts" else "RIG"
-        rig_raw.setdefault("mode", selected["mode"])
-        ptt_raw.setdefault("settle_s", selected["settle"])
+        selected["ptt_type"] = (line if shared or ptt_raw["backend"] == "rts" else
+                                "RIG" if ptt_raw["backend"] == "cat" else "VOX")
+        selected["mode"] = rig_raw.setdefault("mode", selected["mode"])
+        settle = ptt_raw.setdefault("settle_s", selected["settle"])
+        if type(settle) in (int, float) and settle > MAX_SETTLE_S:
+            raise ConfigError(f"[rig.ptt] settle_s = {settle:g} is in seconds, and at most {MAX_SETTLE_S:g}: "
+                              f"for {settle:g} ms write settle_s = {settle / 1000:g}")
+        if type(settle) in (int, float):
+            if not settle > 0:
+                raise ConfigError(f"[rig.ptt] settle_s = {settle:g} gives the radio no time to switch: write the seconds "
+                                  "from key-down to audio, such as 0.035")
+            selected["settle"] = settle
     elif name == "ft891":
         if "settle" in profiles.get("ft891", {}):
             ptt_raw["settle_s"] = selected["settle"]
@@ -948,7 +1312,7 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
         ptt_raw["settle_s"] = selected["settle"]
         if "ptt_backend" in selected:
             ptt_raw["backend"] = selected["ptt_backend"]
-    ptt_raw["port"] = selected.get("ptt_port", "")
+    ptt_raw["port"] = "" if ptt_raw.get("backend") == "vox" else selected.get("ptt_port", "")
     ptt = build_section(Ptt, ptt_raw, "[rig.ptt]")
     if "filter_hz" in rig_raw:
         lo_hi = rig_raw["filter_hz"]
@@ -958,9 +1322,22 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
         rig_raw["filter_hz"] = tuple(lo_hi)
     rig = build_section(Rig, rig_raw, "[rig]", ptt=ptt)
     rig = replace(rig, port=hamlib.rigctld_port(rig=rig, environ=environ))
+    if lines := _cat_lines(rig, selected.get("cat_port"), keyed):
+        selected["cat_lines"] = lines
+        for line, high in lines.items():
+            selected["cat_" + line], sources["cat_" + line] = high, "station-toml"
     audio_raw = dict(body.get("audio", {}))
     known_chains = {r.get("audio_chain") for r in RIGS.values()} - {None}
     chains = _optional_tables(audio_raw.pop("chains", {}), known_chains, "[audio.chains]")
+    settings = audio_raw if name == "ft891" else dict(chains.get(selected["audio_chain"], {}))
+    measured = {key: settings.pop(key) for key in TxLevel.__dataclass_fields__ if key in settings}
+    if "tx_drive" in settings:
+        sources["tx_drive"] = "station-toml"
+    tx_level = None
+    if measured:
+        if not {"tx_level_dbfs", "tx_level_power_w"} <= measured.keys():
+            raise ConfigError("tx_level_dbfs and tx_level_power_w belong together")
+        tx_level = build_section(TxLevel, measured, "[audio] transmit level")
     if name == "ft891":
         optional_keys = ("gain_range", "rx_floor_dbfs", "p1_drive", "p3_drive",
                          "p4_drive", "calibration_status", "calibration_evidence")
@@ -978,7 +1355,7 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
         if unknown:
             warn_config(f"[audio]: unknown key(s) {', '.join(sorted(unknown))}; ignored")
         chain = selected["audio_chain"]
-        audio = _chain_audio(chains.get(chain, {}), audio_raw, chain,
+        audio = _chain_audio(settings, audio_raw, chain,
                              device_default=selected.get("audio_device", ""))
 
     from .audio_endpoints import EndpointError, decode_selector
@@ -1015,6 +1392,8 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
             raise ConfigError(f'[protocols.{name}]: table_bank is only supported for vara')
         if p.table_banks and name != 'vara':
             raise ConfigError(f'[protocols.{name}]: table_banks is only supported for vara')
+        if p.program and name not in ('mercury', 'data2g'):
+            raise ConfigError(f'[protocols.{name}]: program is only supported for mercury and data2g')
         if not isinstance(p.table_banks, dict):
             raise ConfigError(f'[protocols.{name}.table_banks]: expected a table of callsigns')
         if len({call.upper() for call in p.table_banks}) != len(p.table_banks):
@@ -1024,12 +1403,22 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
                 raise ConfigError(f'[protocols.{name}.table_banks]: {call!r} is not a callsign')
             if not isinstance(bank, str) or '\x00' in bank:
                 raise ConfigError(f'[protocols.{name}.table_banks] {call}: must be a path string without NUL')
+        if p.wmhi_port:
+            if name not in WMHI_PROTOCOLS:
+                raise ConfigError(f'[protocols.{name}]: wmhi_port is only supported for '
+                                  + ', '.join(WMHI_PROTOCOLS))
+            if type(p.wmhi_port) is not int or not 1 <= p.wmhi_port <= 65534:
+                raise ConfigError(f'[protocols.{name}]: wmhi_port must be 1 to 65534, or 0 for none')
+            if p.enabled and (not p.host or p.host.endswith('-managed')):
+                raise ConfigError(f'[protocols.{name}]: wmhi_port needs a host that is not managed')
         if 'high_speed' in table and (name != 'vara' or type(p.high_speed) is not bool):
             raise ConfigError(f'[protocols.{name}]: high_speed is a true/false setting for vara only')
-        if 'answer_cipher_modes' in table and (name != 'vara' or p.answer_cipher_modes
-                                               not in ANSWER_CIPHER_MODES):
-            raise ConfigError(f'[protocols.{name}]: answer_cipher_modes is "none", '
-                              '"obfuscated" or "all", for vara only')
+        if 'answer_cipher_modes' in table:
+            if name not in ANSWER_CIPHER_MODES:
+                raise ConfigError(f'[protocols.{name}]: answer_cipher_modes is only supported for '
+                                  'vara, pactor and ardop')
+            choice(p.answer_cipher_modes, ANSWER_CIPHER_MODES[name], f'[protocols.{name}]',
+                   'answer_cipher_modes')
         if p.enabled:
             choice(p.host, _PROTOCOL_HOSTS[name], f"[protocols.{name}]", "host")
             if p.host.endswith('-managed') and not p.auth_token_file:
@@ -1055,7 +1444,10 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
                         build_section(BBSReference, dict(body.get("bbs", {})), "[bbs]"),
                         build_section(Recording, dict(body.get("recording", {})), "[recording]"),
                         build_section(Beacon, dict(body.get("beacon", {})), "[beacon]"),
-                        build_section(Listener, dict(body.get("listener", {})), "[listener]"))
+                        build_section(Listener, _listener_table(body.get("listener", {})), "[listener]"),
+                        build_section(HeldMail, dict(body.get("held_mail", {})), "[held_mail]"),
+                        build_section(PSKReporter, dict(body.get("pskreporter", {})), "[pskreporter]"),
+                        build_section(RBN, dict(body.get("rbn", {})), "[rbn]"), tx_level)
     _validate(cfg)
     cfg = clamp_key_limits(cfg)
     floor = selected.get("min_watts")
@@ -1078,17 +1470,28 @@ def clamp_key_limits(cfg, *, ceiling_s=None, source=None):
 def _validate(cfg: StationConfig) -> None:
     st, audio, rig = cfg.station, cfg.audio, cfg.rig
     check_station_rig(st, rig)
+    if rig.max_key_s > LONG_KEY_S:
+        warn_config(f"[rig] max_key_s = {rig.max_key_s:g} is in seconds: a stuck transmitter would stay on for "
+                    f"{rig.max_key_s / 60:.0f} minutes")
     if not isinstance(st.mail_dir, str) or "\x00" in st.mail_dir:
         raise ConfigError("[station]: mail_dir must be a path string without NUL characters")
     if not isinstance(cfg.desk.adif_dir, str) or "\x00" in cfg.desk.adif_dir:
         raise ConfigError("[desk]: adif_dir must be a path string without NUL characters")
+    if cfg.desk.lan_address != "":
+        try:
+            address = ipaddress.IPv4Address(str(cfg.desk.lan_address))
+        except ValueError:
+            raise ConfigError("[desk]: lan_address must be an IPv4 address") from None
+        if not address.is_private or address.is_unspecified or address.is_loopback:
+            raise ConfigError("[desk]: lan_address must be this computer's address on a home network")
 
     for name, value in (("models.memory_gb", cfg.models.memory_gb),
                         ("voice.speed", cfg.voice.speed), ("voice.silence_s", cfg.voice.silence_s),
                         ("voice.max_over_s", cfg.voice.max_over_s)):
         if not isinstance(value, (float, int)) or not math.isfinite(value) or value <= 0:
             raise ConfigError(f"{name} must be finite and positive")
-    for name, value in (("drive", cfg.voice.drive), ("vad_threshold", cfg.voice.vad_threshold)):
+    for name, value in (("drive", 0. if cfg.voice.drive is None else cfg.voice.drive),
+                        ("vad_threshold", cfg.voice.vad_threshold)):
         if not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1:
             raise ConfigError(f"voice.{name} must be finite and between 0 and 1")
     if not isinstance(cfg.voice.preroll_s, (float, int)) or not math.isfinite(cfg.voice.preroll_s) or not 0 <= cfg.voice.preroll_s <= 2:
@@ -1116,19 +1519,28 @@ def _validate(cfg: StationConfig) -> None:
             "[station]: regulatory is required and has no default. 'part97' applies "
             "configured emission limits (add licence = \"general\"|…), or "
             "'unregulated' applies no emission limits (add because = \"…\").")
-    cfg.profile  # raises ValueError naming the profile, and validates its settings
+    cfg._profile()  # raises ValueError naming the profile, and validates its settings
     ale = cfg.protocols.get("ale")
     if ale is not None and ale.enabled:
         check_linking_protection(st.regulatory, ale.lp_level)
 
-    choice(st.id_mode, ("cw", "none"), "[station]", "id_mode")
-    if not isinstance(st.closing_cwid, bool):
-        raise ConfigError('[station] closing_cwid must be a bool')
+    choice(st.id_mode, ("mode", "cw", "none"), "[station]", "id_mode")
+    for name in ("closing_cwid", "id_reminder", "id_in_mail", "recognize", "upgrade"):
+        if not isinstance(getattr(st, name), bool):
+            raise ConfigError(f"[station] {name} must be a bool")
+    if not isinstance(st.mark, (list, tuple)) or set(map(str, st.mark)) - {"vara", "ardop"}:
+        raise ConfigError('[station] mark is a list of "vara" and "ardop"; [] marks nothing')
+    vara = cfg.protocols.get("vara")
     if st.idcall != "":
         try:
             identification.validate_call(st.idcall, "[station] idcall")
         except ValueError as exc:
             raise ConfigError(str(exc)) from exc
+    if st.mycall and vara is not None and vara.enabled:
+        try:
+            identification.check_vara_call(st.mycall, "[station] mycall")
+        except ValueError as exc:
+            warn_config(f"{exc}; VARA will not start")
     _check_client_sid(st.client_sid, "[station]")
 
     if isinstance(audio, Audio):
@@ -1152,7 +1564,8 @@ def _validate(cfg: StationConfig) -> None:
 
     seen: dict[int, str] = {st.port: "station"}
     for name, p in enabled.items():
-        for port in (p.cmd_port, p.data_port, p.kiss_port, p.port):
+        for port in (p.cmd_port, p.data_port, p.kiss_port, p.port,
+                     p.wmhi_port, p.wmhi_port and p.wmhi_port + 1):
             if not port:
                 continue
             if port in seen:
@@ -1173,7 +1586,9 @@ def _validate(cfg: StationConfig) -> None:
             "[rig.ptt]: backend = \"rigctld\" is not supported; the station keys "
             "the radio itself. Use backend = \"rts\" with the PTT "
             "interface's own port.")
-    choice(rig.ptt.backend, ("rts", "i2c", "cat"), "[rig.ptt]", "backend")
+    choice(rig.ptt.backend, ("rts", "i2c", "cat", "vox"), "[rig.ptt]", "backend")
+    if rig.ptt.backend == "vox" and cfg.selected_rig != "generic":
+        raise ConfigError('[rig.ptt]: backend = "vox" is for [rig] model = "generic"')
     choice(rig.ptt.line, ("rts", "dtr"), "[rig.ptt]", "line")
     # Register 12 belongs to the X6100's own board, and only under its guard.
     if (rig.ptt.backend == "i2c") != (rig.cat == "x6100_base"):

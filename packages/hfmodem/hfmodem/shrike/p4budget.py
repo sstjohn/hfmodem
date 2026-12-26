@@ -24,8 +24,8 @@ class LongDeadline:
     def publishable(self):
         return self.publication.tighten() >= 0
 
-    def keyable(self):
-        return self.enqueue.tighten() >= 0
+    def keyable(self, spare_s=0.):
+        return self.enqueue.tighten() >= -spare_s
 
 
 class WorkBudget:

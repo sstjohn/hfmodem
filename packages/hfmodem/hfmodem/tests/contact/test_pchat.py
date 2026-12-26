@@ -8,6 +8,8 @@ import pytest
 from hfmodem.contact.pchat import OPENING_HOLD_S, PtcLink, PtcVaraHost, Transmissions
 from hfmodem.contact.vchat import Client, call_options, profile_text
 from hfmodem.contact.wire_profile import PchatWireProfile, VaraWireProfile
+from hfmodem.core.identification import id_label, parse_id_label
+from hfmodem.shrike import unproto
 from hfmodem.shrike.pchat_unproto import envelope
 
 PROFILE = PchatWireProfile()
@@ -35,8 +37,8 @@ def test_the_profile_keeps_automatic_services_gated_but_can_frame_explicit_mail(
 
 class LevelLink:
     """A PTC that links in P1 and upgrades when told."""
+    placed_level = PtcLink.placed_level
     mycall, mylevel, connected, idle, answering, robust_calls = 'N0CALL', 3, False, True, False, True
-    max_level = 4
     unproto_mode = '1'
 
     def __init__(self):
@@ -85,6 +87,64 @@ def test_an_outgoing_link_is_reported_at_p3_or_once_the_hold_runs_out(upgrade):
         link.now = OPENING_HOLD_S
     host.pump()
     assert lines(host) == ['OK', 'CONNECTED N0CALL OE8RGL 500']
+
+
+def _placed(level=None, variant=None, known=False):
+    link = LevelLink()
+    host = PtcVaraHost(link, sleep=lambda seconds: None)
+    said = []
+    host.distance_known = lambda: known
+    host.notice, host.call_options = said.append, lambda: (level, variant, False)
+    host.command.sendall(b'CONNECT N0CALL OE8RGL\r')
+    return link, host, said
+
+
+def test_a_pactor_4_call_granted_pactor_3_is_up_at_once_and_says_so():
+    link, host, said = _placed(4)
+    link.level = 3
+    host.pump()
+    assert lines(host) == ['OK', 'CONNECTED N0CALL OE8RGL 500']
+    assert said == ['OE8RGL answered without PACTOR-4; the link is PACTOR-3']
+
+
+def test_a_pactor_4_call_left_in_pactor_1_says_to_call_at_p3():
+    link, host, said = _placed(4)
+    host.pump()
+    link.events = [('down', 'link disconnected')]
+    host.pump()
+    assert said == ['the station never took up PACTOR-4; some answer only a call at p3']
+
+
+def test_a_pactor_4_call_that_goes_up_late_is_not_called_a_refusal():
+    link, host, said = _placed(4)
+    host.pump()
+    link.now = OPENING_HOLD_S
+    host.pump()
+    assert lines(host)[-1] == 'CONNECTED N0CALL OE8RGL 500'
+    link.level = 4
+    host.pump()
+    link.level, link.events = 0, [('down', 'link disconnected')]
+    host.pump()
+    assert not said
+
+
+@pytest.mark.parametrize('variant, stopped, advised', [(None, None, True), ('longpath', None, False),
+                                                       (None, b'DISCONNECT', False), (None, b'ABORT', False)])
+def test_a_call_nobody_answers_names_the_longpath_call(variant, stopped, advised):
+    link, host, said = _placed(3, variant)
+    link.events, link.disconnect = [('down', 'link disconnected')], lambda **kw: None
+    link.abort = lambda: None
+    if stopped:
+        host.command.sendall(stopped + b'\r')
+    host.pump()
+    assert [('longpath' in line) for line in said] == [True] * advised
+
+
+def test_an_unanswered_call_at_a_known_distance_needs_no_longpath_advice():
+    link, host, said = _placed(3, known=True)
+    link.events = [('down', 'link disconnected')]
+    host.pump()
+    assert not said
 
 
 def test_a_connect_with_no_options_is_normal():
@@ -153,6 +213,15 @@ def test_p4_opts_one_call_into_pactor_4_and_the_default_stays_p3():
     assert asked == ['#MYL 4', 'C NC3Z']
     link._ended()
     assert asked[2:] == ['#MYL 3'] and link.mylevel == 3
+
+
+def test_a_station_that_answers_pactor_4_still_places_its_calls_at_p3():
+    asked = []
+    link = PtcLink(None, 'N0CALL')
+    link.mylevel, link._ask = 4, asked.append
+    link.call('NC3Z')
+    link._ended()
+    assert asked == ['#MYL 3', 'C NC3Z', '#MYL 4']
 
 
 def test_a_type4_call_sets_the_entry_type_first_and_restores_it_with_mylevel_once_the_link_ends():
@@ -300,8 +369,36 @@ def test_only_a_cw_id_read_back_low_identifies_the_station():
     assert calls == ['W9SSJ']
 
 
-def received(text, *, seq=1, size=8, speed='P1 100 Bd', breakin=False, recut=False, qrt=False, held=0):
-    return dict(direction='rx', breakin=breakin, recut=recut, qrt=qrt, seq=seq, size=size, speed=speed, text=text,
+def test_only_a_station_id_names_a_call_among_unproto_jobs():
+    label = id_label('N0CALL/P', unproto_copies=unproto.COPIES)
+    assert label == 'ID N0CALL/P P1 unproto 100Bd x2'
+    assert parse_id_label(label) == ('N0CALL/P', True)
+    assert parse_id_label(id_label('N0CALL/P')) == ('N0CALL/P', False)
+    calls = []
+    transmissions, _ = narrated(sent('P1 unproto 100Bd x2 18B'),
+                                sent('robust lead 0123abcd + P1 unproto 100Bd x1 32B'), sent(label))
+    transmissions.identified = calls.append
+    assert transmissions.lines()[-1] == 'TX ID N0CALL/P (P1 unproto): sent'
+    assert calls == ['N0CALL/P']
+
+
+@pytest.mark.parametrize('label', ['ID ', 'ID N0CALL extra', 'ID N0CALL P1 unproto',
+                                   'ID N0CALL P1 unproto 100Bd x0', 'ID N0CALL P1 unproto 100Bd x6',
+                                   'ID N0CALL P1 unproto 100Bd x2 18B', 'P1 unproto 100Bd x2 18B'])
+def test_only_a_whole_id_label_identifies(label):
+    assert parse_id_label(label) is None
+
+
+def test_the_report_keeps_the_station_id_only_with_a_public_callsign():
+    from hfmodem.operator.report import forms
+    label = id_label('N0CALL', unproto_copies=unproto.COPIES)
+    assert forms.label(label) and forms.label(id_label('N0CALL'))
+    assert not forms.label(id_label('private', unproto_copies=unproto.COPIES))
+    assert not forms.label(label + ' extra')
+
+
+def received(text, *, seq=1, size=8, speed='P1 100 Bd', breakin=False, recut=False, qrt=False, held=0, repeat=False):
+    return dict(direction='rx', repeat=repeat, breakin=breakin, recut=recut, qrt=qrt, seq=seq, size=size, speed=speed, text=text,
                 held=held)
 
 
@@ -310,6 +407,8 @@ def test_each_packet_received_shows_its_text_and_a_run_of_idle_ones_collapses():
     idle = [received(b'', seq=n % 4, size=20, speed='P1 200 Bd') for n in range(5)]
     transmissions, _ = narrated(received(b'7 <AWQ>', seq=0, size=7, breakin=True), received(b'~#'),
                                 sent('P1 CS2 LSB'), *idle, received(b'hi\r\n"x"', seq=1, size=20, speed='P1 200 Bd'))
+    seen = []
+    transmissions.peer_idle = lambda: seen.append('idle')
     assert transmissions.lines() == [
         'RX break-in pkt 0, 7 B (P1 100 Bd): "7 <AWQ>"',
         'RX data pkt 1, 8 B (P1 100 Bd): "~#"',
@@ -317,6 +416,7 @@ def test_each_packet_received_shows_its_text_and_a_run_of_idle_ones_collapses():
         'RX idle (P1 200 Bd): the peer has nothing to send',
         'RX idle ×5 (P1 200 Bd)',
         'RX data pkt 1, 20 B (P1 200 Bd): "hi\\r\\n\\"x\\""']
+    assert seen == ['idle'] * 5
 
 
 def test_an_idle_run_is_counted_once_it_goes_quiet_and_a_recut_and_qrt_say_so():
@@ -425,3 +525,10 @@ def test_text_queued_when_a_link_drops_never_reaches_the_next_caller():
     ptc.state, ptc.lines = 4, [f'({pchat.CHANNEL}) CONNECTED to N1BBB via N0CALL']
     link.poll()
     assert link.connected and not ptc.sent
+
+
+def test_a_packet_sent_again_is_neither_idle_nor_text():
+    transmissions, _ = narrated(received(b'', seq=2, size=20, speed='P1 200 Bd', repeat=True))
+    seen = []
+    transmissions.peer_idle = lambda: seen.append('idle')
+    assert transmissions.lines() == ['RX pkt 2 again, 20 B (P1 200 Bd)'] and not seen

@@ -285,6 +285,85 @@ def push(lane, first, n, error=0., **flags):
                   captured_at=1000. + adc, **flags)
 
 
+@pytest.mark.parametrize('first_stamp,measured', [(False, False), (True, False), (False, True)])
+def test_alsa_flag_without_a_stamp_pair_counts_only_unmeasured_loss(first_stamp, measured):
+    from hfmodem.core.rates import AlsaLoss
+    clock = recording.AdcClock(48000)
+    clock.alsa_loss = AlsaLoss(128, clock.rate)
+    if first_stamp:
+        clock.push_adc(pcm(0, 128), None)
+        push(clock, 128, 128, overflow=True)
+    else:
+        push(clock, 0, 128)
+        clock.push_adc(pcm(128, 256), None, overflow=True, measured=measured)
+    loss = 0 if measured else 1
+    assert clock.position == 256 + loss
+    if measured:
+        assert 'uncertain' not in clock.timing()
+    else:
+        assert clock.timing()['uncertain'] == dict(from_sample=128, reason='input loss length unknown')
+    for n in range(2, 210):
+        push(clock, n * 128, 128)
+    assert clock.position == 210 * 128 + loss
+
+
+@pytest.mark.parametrize('alsa,steps,flagged', [
+    (True, (100,), False), (True, (921,), True),
+    (True, (100, 921), False), (False, (100, 921), False),
+])
+def test_adc_books_each_step_once(sessions, alsa, steps, flagged):
+    from hfmodem.core.rates import AlsaLoss
+    rec, _ = sessions('off', attached_children=False)
+    lane = rec.stream('rx', rate=48000, clock='card')
+    if alsa:
+        lane.alsa_loss = AlsaLoss(128, lane.rate)
+    for n in range(400):
+        rise = sum(step for i, step in enumerate(steps) if n >= 10 + 3 * i)
+        push(lane, n * 128, 128, rise, overflow=flagged and n == 10)
+        if alsa and not flagged and n < 10 + 187:
+            assert lane.position == (n + 1) * 128
+        if flagged and n == 10:
+            assert lane.position == 11 * 128 + 921
+    assert [end - start for start, end in lane.gaps] == list(steps)
+    assert 'uncertain' not in lane.timing()
+
+
+def test_producer_measured_gap_supersedes_a_pending_card_step():
+    clock = recording.AdcClock(48000)
+    for n in range(40):
+        push(clock, n * 128, 128)
+    push(clock, 40 * 128, 128, 300)
+    assert 'measured_rate' in clock.timing()
+    push(clock, 41 * 128, 128, 300, measured=True, missing=200, overflow=True)
+    assert 'measured_rate' not in clock.timing()
+    for n in range(42, 100):
+        push(clock, n * 128, 128, 300)
+    assert clock.position == 100 * 128 + 200
+    assert 'uncertain' not in clock.timing()
+
+
+def test_late_alsa_flag_after_a_producer_measured_gap_adds_no_loss():
+    from hfmodem.core.rates import AlsaLoss
+    clock = recording.AdcClock(48000)
+    clock.alsa_loss = AlsaLoss(128, clock.rate)
+    for n in range(230):
+        rise = (921 if n >= 10 else 0) + (17 if n == 11 else 0)
+        push(clock, n * 128, 128, rise, overflow=n == 11,
+             measured=n == 10, missing=921 if n == 10 else 0)
+    assert clock.position == 230 * 128 + 921
+    assert 'uncertain' not in clock.timing()
+
+
+def test_flag_during_a_backward_step_preserves_the_ring_gap_at_confirmation():
+    clock = recording.AdcClock(48000)
+    for n in range(64):
+        first = n * 128 + (256 if n >= 18 else 0)
+        push(clock, first, 128, -240 if n >= 10 else 0,
+             overflow=n == 13, missing=256 if n == 18 else 0)
+    assert clock.position == 64 * 128 + 256
+    assert clock.timing()['uncertain'] == dict(from_sample=18 * 128, reason='input loss length unknown')
+
+
 def test_alsa_stamp_wander_is_not_loss(sessions):
     rec, _ = sessions('off', attached_children=False)
     lane = rec.stream('rx', rate=48000, clock='card')
@@ -412,3 +491,31 @@ def test_the_clock_still_tells_when_a_block_was_captured(sessions, size, lost, s
     first = lane.position - size
     assert (facts['monotonic_origin'] + first / facts['measured_rate']
             == pytest.approx(1000. + heard, abs=1e-4))
+
+
+@SIZES
+@pytest.mark.parametrize('missing', [0, 4800])
+def test_an_overflow_on_a_stamp_that_steps_back_is_marked(sessions, size, missing):
+    """The host lost audio and its stamps cannot say how much."""
+    rec, _ = sessions('off', attached_children=False)
+    lane = rec.stream('rx', rate=48000, clock='card')
+    at = 48000 // size
+    for n in range(2 * at):
+        late = n >= at
+        push(lane, n * size + missing * late, size, -240. * late, overflow=n == at,
+             missing=missing * (n == at))
+    ring = [[at * size, at * size + missing]] if missing else []
+    *known, (first, last) = lane.gaps
+    assert known == ring and last - first == 1
+    assert at * size + missing < first <= at * size + missing + 960 + 2 * size
+    assert lane.position == 2 * at * size + missing + 1
+    assert lane.timing()['uncertain'] == dict(from_sample=first, reason='input loss length unknown')
+
+
+@SIZES
+def test_an_overflow_on_a_stamp_taken_back_at_once_is_not_loss(sessions, size):
+    rec, _ = sessions('off', attached_children=False)
+    lane = rec.stream('rx', rate=48000, clock='card')
+    for n in range(300):
+        push(lane, n * size, size, -240. * (n == 150), overflow=n == 150)
+    assert lane.gaps == [] and 'uncertain' not in lane.timing()

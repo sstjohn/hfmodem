@@ -213,6 +213,18 @@ def test_inactive_then_active_virtual_origin_cannot_bypass_retired_span():
     assert ledger.classify(replace(observation(span), training_origin=floor)) == CLEAR
 
 
+def test_an_origin_below_the_floor_is_stale_only_where_a_span_could_reach():
+    span = UISpan(1, 0, 4, 0, 2)
+    ledger = UISpanLedger()
+    late = MAX_HORIZON * 2
+    early = replace(observation(span), training_origin=late - 1)
+    ledger.advance(late, late)
+    assert ledger.classify(early) == CLEAR
+    ledger.publish(replace(span, header_origin=late - MAX_HORIZON))
+    assert ledger.classify(early) != CLEAR
+    assert ledger.classify(replace(early, level=6)) == CLEAR
+
+
 @pytest.mark.parametrize('stalled_detector', [False, True])
 def test_sustained_false_headers_have_bounded_metadata_and_route_retention(stalled_detector):
     stride, retention = 24000, 96000

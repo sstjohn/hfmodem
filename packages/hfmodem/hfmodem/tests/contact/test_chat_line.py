@@ -222,7 +222,9 @@ def test_paired_launcher_stdout_screen_and_canonical_logs(tools, monkeypatch, tm
     wire_lines = [line for line in adapted[5].splitlines(keepends=True) if b' TX record to host: ' in line]
     assert wire_lines == [f'2026-10-28T00:00:00Z TX record to host: {payload!r}\n'.encode()
                           for payload in adapted[7]]
-    assert b''.join(line for line in adapted[5].splitlines(keepends=True) if line not in wire_lines) == direct[5]
+    kept = b''.join(line for line in adapted[5].splitlines(keepends=True) if line not in wire_lines)
+    # The log quotes what either operator said; the screen, compared above, does not.
+    assert b' queued: "' in kept and kept.replace(b'"', b'') == direct[5].replace(b'"', b'')
     assert adapted[6:] == direct[6:]
     assert direct[0] == 'BAND 40 m 7105000 Hz\n'
     assert b'"kind": "contact"' in direct[4]

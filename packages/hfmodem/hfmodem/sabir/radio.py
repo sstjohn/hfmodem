@@ -51,6 +51,7 @@ others, and the rig's own TX time-out timer under all of them.
 
 from __future__ import annotations
 
+import atexit
 import subprocess
 import threading
 import time
@@ -59,12 +60,12 @@ from dataclasses import replace
 from hfhost import executables
 import numpy as np
 
-from hfmodem.core import levels
+from hfmodem.core import keying, levels
 from hfmodem.core.audio import WARM_S, play_drained
 from hfmodem.core.occupied import FILTER_HZ
-from hfmodem.core.ptt import LineKeyer
+from hfmodem.core.ptt import CAT_DEVICE, VOX_DEVICE
 from hfmodem.core.regulatory import Control, Emission, NotPermitted, Profile
-from hfmodem.core.config import require_supported_line_ptt
+from hfmodem.core.config import cat_line_argv
 from hfmodem.core.rigs import RIGS, mode_passband
 from hfhost.waits import sleep_until
 from hfmodem.sabir.phy.rate import FS
@@ -115,15 +116,14 @@ class Rig:
 
     def __init__(self, radio: str, ptt_device: str, *, profile: Profile,
                  control: Control, serial: str | None = None,
-                 rigctld: str | None = None, log=print, descriptor=None) -> None:
-        require_supported_line_ptt(rig_name=radio, error=SystemExit)
+                 rigctld: str | None = None, log=print, descriptor=None,
+                 max_key_s: float | None = None, longest_s: float | None = None) -> None:
         if radio not in RIGS:
             raise ValueError(f"unknown radio {radio!r}; known: {', '.join(RIGS)}")
         if not (serial or rigctld):
-            raise ValueError("name --serial or --rigctld: nothing here can tune "
-                             "a radio it has no way to talk to")
+            raise ValueError("name --serial or --rigctld to tune the radio")
         self.descriptor = descriptor
-        spec = RIGS[radio]
+        spec = keying.profile(radio)
         self.radio = radio
         self.model, self.baud = spec["model"], spec["baud"]
         self.mode = spec["mode"]
@@ -135,8 +135,17 @@ class Rig:
         self.ptt_device = ptt_device
         self.dial_hz: int | None = None
         self._log = log
-        self._keyer = LineKeyer(ptt_device, log, alarm=log)
+        if max_key_s is None and longest_s is not None and ptt_device not in (CAT_DEVICE, VOX_DEVICE):
+            max_key_s = longest_s + OVERRUN_S
+        self._keyer = keying.keyer(ptt_device, log, log, claim_fd=descriptor,
+                                   max_key_s=max_key_s, technique="sabir")
+        if self._keyer.settled:
+            self.settle = 0.0
         self.retired = False
+        if ptt_device == CAT_DEVICE:
+            # The rigctld that tunes this radio may be the keyer's own.
+            atexit.register(self.hand_back)
+            self.arm()
 
     # -- CAT: frequency and mode, and never PTT ----------------------------
 
@@ -147,7 +156,7 @@ class Rig:
         if self.rigctld:
             return [exe, "-m", str(NET_MODEL), "-r", self.rigctld]
         return [exe, "-m", str(self.model), "-r", self.serial,
-                "-s", str(self.baud), "-P", "NONE"]
+                "-s", str(self.baud), "-P", "NONE", *cat_line_argv()]
 
     def _run(self, *args: str) -> tuple[int, str]:
         """One rigctl invocation. Direct CAT goes under the launch admission, and
@@ -257,9 +266,7 @@ class Rig:
             return False
         if self.dial_hz is None:
             raise NotPermitted(
-                "the dial has not been read back, so there is nothing to place "
-                "this emission on. Nothing keys on a frequency this process has "
-                "not verified.")
+                "the dial has not been read back; not keying.")
         self.profile.check(replace(emission, dial_hz=self.dial_hz),
                            control=self.control)
         took = self._keyer.key(True, note)
@@ -306,6 +313,9 @@ class Rig:
 #: carrier here. `--gain` is the per-run override.
 DEFAULT_TX_GAIN = levels.TX_DRIVE
 
+#: How far past its audio a burst may hold the key, unless the operator says.
+OVERRUN_S = 5.0
+
 
 def levelled(audio: np.ndarray, gain: float = DEFAULT_TX_GAIN) -> np.ndarray:
     """Peak-normalised to `gain`, which is what sets RF power on a data
@@ -337,7 +347,7 @@ def transmit(rig: Rig, audio: np.ndarray, emission: Emission, *, device=None,
     """
     block = levelled(audio, gain)
     seconds = block.size / FS
-    bound = max_key_s if max_key_s is not None else seconds + 5.0
+    bound = max_key_s if max_key_s is not None else seconds + OVERRUN_S
     if seconds >= bound:
         raise ValueError(
             f"{seconds:.1f} s of audio against a {bound:.1f} s key ceiling -- "

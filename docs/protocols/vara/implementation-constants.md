@@ -85,18 +85,16 @@ the top level.
 | Tone rows and shaping | [varatone.ROWS](../../../packages/hfmodem/hfmodem/kestrel/rx/varatone.py#L120) and [varatone_tx](../../../packages/hfmodem/hfmodem/kestrel/tx/varatone_tx.py) cover per-band geometry, labels and reference state; [tablegen.grid_row](../../../packages/hfmodem/hfmodem/kestrel/rx/tablegen.py#L968) / [tablegen.tone_pilots](../../../packages/hfmodem/hfmodem/kestrel/rx/tablegen.py#L725) define reference grids and pilots. Exact pulse coefficients: [tone_pulse](../../../packages/hfmodem/hfmodem/kestrel/tx/tone_pulse.py) and [bw500_pulse](../../../packages/hfmodem/hfmodem/kestrel/tx/bw500_pulse.py). |
 | Index rows and allocations | [varahf2300](../../../packages/hfmodem/hfmodem/kestrel/rx/varahf2300.py) / [varahf2300_tx](../../../packages/hfmodem/hfmodem/kestrel/tx/varahf2300_tx.py) and [varahf500](../../../packages/hfmodem/hfmodem/kestrel/rx/varahf500.py) / [varahf500_tx](../../../packages/hfmodem/hfmodem/kestrel/tx/varahf500_tx.py) define emission columns, strides, reference rows and coding. [tablegen](../../../packages/hfmodem/hfmodem/kestrel/rx/tablegen.py) draws every record's base bins from its gap (`index_draws`), BW2750's included. |
 | MFSK calling, native answers and tokens | [vara_frames](../../../packages/hfmodem/hfmodem/kestrel/vara/vara_frames.py) contains alphabets, preambles, callsign hash/seed derivation, packed callsigns, answer/control tails and session tokens. [vara_mfsk](../../../packages/hfmodem/hfmodem/kestrel/vara/vara_mfsk.py) and [vara_control](../../../packages/hfmodem/hfmodem/kestrel/vara/vara_control.py) specify tone placement, pulse overlap and token waveforms. |
-| Session lead state and draw cost | [vara_frames.lead_state](../../../packages/hfmodem/hfmodem/kestrel/vara/vara_frames.py#L748) seeds the caller/responder stream. [varaofdm_tx.cells](../../../packages/hfmodem/hfmodem/kestrel/tx/varaofdm_tx.py#L72) advances it by `lead*carriers` per frame, in bin-major order; a two-frame over consumes two lead blocks and transmits the second. [varatone_tx](../../../packages/hfmodem/hfmodem/kestrel/tx/varatone_tx.py) and [varahf2300_tx](../../../packages/hfmodem/hfmodem/kestrel/tx/varahf2300_tx.py) supply tone/index lead laws. |
+| Session lead state and draw cost | [vara_frames.lead_state](../../../packages/hfmodem/hfmodem/kestrel/vara/vara_frames.py#L731) seeds the caller/responder stream. [varaofdm_tx.cells](../../../packages/hfmodem/hfmodem/kestrel/tx/varaofdm_tx.py#L72) advances it by `lead*carriers` per frame, in bin-major order; a two-frame over consumes two lead blocks and transmits the second. [varatone_tx](../../../packages/hfmodem/hfmodem/kestrel/tx/varatone_tx.py) and [varahf2300_tx](../../../packages/hfmodem/hfmodem/kestrel/tx/varahf2300_tx.py) supply tone/index lead laws. |
 | Frame sizing and ARQ use of levels | [phy](../../../packages/hfmodem/hfmodem/kestrel/arq/phy.py) supplies all native frame capacities, host/internal level mapping, caller-ID framing, control byte and over scheduling; [fsm](../../../packages/hfmodem/hfmodem/kestrel/arq/fsm.py) defines adaptation and timed control policy. These thresholds/budgets are implementation policy, not all proven universal peer behavior. |
 | Source compression | [compression](../../../packages/hfmodem/hfmodem/kestrel/vara/compression.py) has Huffman symbols, escapes, mode bits and file framing. [Compression evidence and limits](08-compression.md) distinguish observed code assignments from unclosed cases. |
 
 ## Precision and evidence
 
 The PRNG inputs and table constructors are sufficient to reproduce active DATA
-permutations and phase tables. Measured bin and
-pulse literals remain public code constants, with their provenance explained
-in the relevant source/chapter. Full physical detail is in
-[physical layer](01-physical-layer.md), [coding](03-coding.md),
-[frame formats](04-frame-block-formats.md) and
-[speed adaptation](06-speed-gearshift.md). Their detailed evidence remains
-available beside the descriptions. Every row being validated on recordings does not
-establish successful RF behavior at every bandwidth and speed.
+permutations and phase tables. Measured bin and pulse literals remain public code
+constants, with their provenance explained in the relevant source/chapter. Full
+physical detail is in [physical layer](01-physical-layer.md),
+[coding](03-coding.md), [frame formats](04-frame-block-formats.md) and [speed
+adaptation](06-speed-gearshift.md). Their detailed evidence remains available
+beside the descriptions.

@@ -116,8 +116,6 @@ def test_w05_driver_keeps_the_robust_short_repeat_then_recovers_on_the_receiver_
             return run(tx, stream, raster)
 
     capture = OPERATOR_DATA/'captures'/w05.RECORD
-    if not capture.exists():
-        capture = w05.COPIED/w05.RECORD
     with patch.dict(flights.CAPTURES, {'slotrc3-w05': str(capture)}), \
             patch.object(flights, 'tape', lambda *args: audio.copy()), \
             patch.object(flights, 'own_transmissions', lambda *args: monitor_spans(recorded)), \
@@ -134,7 +132,7 @@ def test_w05_driver_keeps_the_robust_short_repeat_then_recovers_on_the_receiver_
         (7319505, Kind.WORD, 'X27', None, None),
         (7379505, Kind.SHORT, None, 13, 'A'),
         (7439505, Kind.SHORT, None, 13, 'B'),
-        (7499505, Kind.SHORT, None, 13, 'A')]
+        (7499505, Kind.SHORT, None, 13, 'B')]
     assert turns[0].outbox.arq.tx_acked_bytes == 0
     assert not [e for e in probe.link_events if e['event'] == 'slot-fault']
 
@@ -180,7 +178,7 @@ def test_w05_v27_receiver_run_recovers_the_sender_and_preserves_single_word_fall
         # Rows 2/18: unchanged captured V27 keeps the empty turn on v13;
         # the sender's own short raster remains 60000 samples throughout.
         for at, value, header in ((7423888, 13, 'A'), (7483875, 13, 'B'),
-                                  (7543898, 13, 'A')):
+                                  (7543898, 13, 'B')):
             obs = read_word(audio, at, -3.4)
             assert obs.word == 'V27'
             due = turn.last.stream_sample+60000

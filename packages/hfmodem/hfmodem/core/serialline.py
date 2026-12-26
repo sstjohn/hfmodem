@@ -33,7 +33,9 @@ def device_name(port):
 def same_port(a, b):
     if os.name == 'nt':
         return device_name(a).casefold() == device_name(b).casefold()
-    return os.path.realpath(a) == os.path.realpath(b)
+    # macOS gives each adapter two names, one for calling out and one for waiting on carrier.
+    a, b = (os.path.realpath(port).replace('/dev/tty.', '/dev/cu.') for port in (a, b))
+    return a == b
 
 
 def require_role(port, role):

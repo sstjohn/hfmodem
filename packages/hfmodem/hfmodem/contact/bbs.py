@@ -13,6 +13,9 @@ import re
 import stat
 import threading
 
+if os.name == 'nt':
+    from hfmodem.contact import bbs_windows
+
 
 class ExportError(ValueError):
     """The requested export is disabled, inaccessible, unsafe or has changed."""
@@ -83,6 +86,7 @@ class HostCatalog:
 
     Holds a directory descriptor, checks its path identity before each request,
     and opens entries relative to that descriptor without following symlinks.
+    On Windows, `bbs_windows` keeps the same promises by handle.
     Hard links, hidden files and unsafe names are excluded from both operations.
     Any count/size limit failure refuses the whole catalog, never a partial list.
     Listings bind content; readiness checks inspect metadata without reading it.
@@ -114,7 +118,8 @@ class HostCatalog:
                 allowed = tuple(sorted({_call(call) for call in allowed_calls}))
                 # Do not resolve a root symlink into a different directory.
                 path = Path(os.path.abspath(os.path.expanduser(os.fspath(root))))
-                fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                fd = (bbs_windows.open_root(path) if os.name == 'nt' else
+                      os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
                 self._fd, self._root = fd, path
                 info = os.fstat(fd)
                 self._root_identity = (info.st_dev, info.st_ino)
@@ -128,7 +133,8 @@ class HostCatalog:
     def _check_root(self):
         if self._fd is None:
             raise ExportError('BBS hosting is off')
-        info = os.stat(self._root, follow_symlinks=False)
+        info = (bbs_windows.stat_root(self._root) if os.name == 'nt' else
+                os.stat(self._root, follow_symlinks=False))
         if (not stat.S_ISDIR(info.st_mode) or not info.st_nlink
                 or (info.st_dev, info.st_ino) != self._root_identity):
             raise ExportError('BBS export root changed; enable it again explicitly')
@@ -141,6 +147,8 @@ class HostCatalog:
     def _entry(self, name, info):
         if not safe_name(name) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             return None
+        if os.name == 'nt' and bbs_windows.excluded(info):
+            return None
         if info.st_size > self.limits.file_bytes:
             raise ExportError('BBS export exceeds the per-file byte limit')
         return Entry(name, info.st_size, info.st_mtime_ns, _identity(info))
@@ -148,7 +156,7 @@ class HostCatalog:
     def _catalog(self):
         self._check_root()
         entries, total = [], 0
-        with os.scandir(self._fd) as scan:
+        with (bbs_windows.scan if os.name == 'nt' else os.scandir)(self._fd) as scan:
             for count, item in enumerate(scan, 1):
                 if count > self.limits.directory_entries:
                     raise ExportError('BBS export exceeds the directory scan limit')
@@ -220,8 +228,8 @@ class HostCatalog:
 
     def _snapshot(self, entry):
         # NONBLOCK prevents a concurrently substituted FIFO blocking open.
-        fd = os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                     dir_fd=self._fd)
+        fd = (bbs_windows.open_file(self._fd, entry.name) if os.name == 'nt' else
+              os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self._fd))
         try:
             before = os.fstat(fd)
             if self._entry(entry.name, before) != entry:

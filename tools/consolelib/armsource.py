@@ -475,10 +475,8 @@ class ArmSource(AudioSource):
             pass
         if not available(self.tap):
             raise AudioError(
-                f'{self.name} has no {"receive lane" if witness else "tap.wav"}, and nothing else will do: the session '
-                'capture is sliced into listen windows and blanked across our keyings, '
-                'and the witness is another receiver. Rehear this arm from its captures '
-                'with --wav if that is what is wanted.')
+                f'{self.name} has no {"receive lane" if witness else "tap.wav"}, which this needs. '
+                'To rehear this arm from another capture, use --wav.')
         try:
             parts = wav.segments(self.tap)
         except ValueError:

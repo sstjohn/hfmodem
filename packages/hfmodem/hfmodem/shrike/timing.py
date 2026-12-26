@@ -49,3 +49,31 @@ def timed_record(record, timing, collections=()):
     for name in collections:
         result[name] = [timed_record(row, timing) for row in result[name]]
     return result
+
+
+def ptt_lead_warning(blocksize):
+    """What to tell the operator of blocks too long for PACTOR's PTT lead and SITOR-A's
+    450 ms cycle, or None."""
+    if blocksize > 512:
+        return (f"Audio blocks of {blocksize} frames can shorten the PTT lead in PACTOR "
+                "and slow SITOR-A down; 512 or less does neither.")
+
+
+# PACTOR-1 shares 170 ms between both turnarounds. Paired calls slowed above 60 ms.
+P1_PTT_LEAD_MS = 60
+
+
+def p1_settle_warning(settle_s, setting="[rig.ptt] settle_s", *, measured_ms=0, fixed_profile=None):
+    lead_ms = settle_s * 1000
+    if lead_ms <= P1_PTT_LEAD_MS:
+        return None
+    if measured_ms > P1_PTT_LEAD_MS:
+        advice = "PACTOR-1 is not a good fit for this radio."
+    elif fixed_profile:
+        advice = f"The {fixed_profile} profile fixes the settle time."
+    elif setting:
+        advice = f"Shorten {setting} if the radio allows it."
+    else:
+        advice = "This lead is fixed."
+    return (f"PTT lead of {lead_ms:g} ms: PACTOR-1 has room for about {P1_PTT_LEAD_MS} ms, "
+            f"so calls can slow down or stop. {advice}")

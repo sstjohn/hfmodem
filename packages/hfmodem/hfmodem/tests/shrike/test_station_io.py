@@ -13,7 +13,9 @@ import pytest
 
 from hfmodem.core.audio import BurstInvalidated, StreamChunk, StreamFault
 from hfmodem.shrike import onair, pactor1
+from hfmodem.shrike.p4budget import LongDeadline
 from hfmodem.shrike.station_io import StationInput
+from hfmodem.shrike.timing import ptt_lead_warning
 from hfmodem.station.arbiter import LIVE, Refused, TxArbiter, TxRequest
 from hfmodem.station.link import Waveform
 
@@ -110,7 +112,7 @@ def port(*, capture_factory=Capture, **options):
     station = SimpleNamespace(audio=audio, rig=rig,
         cfg=SimpleNamespace(declared_power_w=10, rig=SimpleNamespace(power_w=10)))
     station.arbiter = TxArbiter(audio, rig, drive=.6)
-    link = SimpleNamespace(station=station, waveform=Waveform('pactor', 48000))
+    link = SimpleNamespace(station=station, waveform=Waveform('pactor', 48000), lost_audio=0)
     return StationInput(link, **options), station
 
 
@@ -244,11 +246,28 @@ def test_capture_overflow_is_a_missed_interval_but_a_stopped_source_is_explicit(
     assert live.read(4800).size == 4800 and not live.closed
     live.feed(chunk(4801, [42]))
     assert live.read(2).tolist() == [0, 42]
-    assert live.xruns and live.rx_skipped == 1
+    assert live.xruns and live.rx_skipped == live.link.lost_audio == 1
     stalled, _ = port(stall_timeout=.01)
     with pytest.raises(ConnectionAbortedError, match='capture stopped'):
         stalled.read(1)
     assert stalled.closed
+
+
+def test_our_own_key_is_not_counted_as_lost_audio():
+    live, st = port(depth=1)
+    live.feed(chunk(0, np.zeros(480)))
+
+    def while_keyed():
+        if st.rig.keyed:
+            live.feed(chunk(st.audio.samples, np.zeros(480)))
+            assert not live.link.lost_audio
+            fed.append(st.audio.samples)
+    fed, st.audio.before_wait = [], while_keyed
+    live.transmit(np.full(4800, .1, np.float32), at=2000, settle=.01)
+    assert fed
+    released = live.keyed_at + round(live.keyed_s * 48000)
+    live.feed(chunk(released - 100, np.zeros(480)))
+    assert live.link.lost_audio == 380
 
 
 def test_external_cancellation_wakes_and_retires_the_capture_on_its_owner():
@@ -360,6 +379,46 @@ def test_obsolete_proposal_is_rechecked_after_wait_before_physical_key():
     assert st.audio.cancelled == 1 and st.audio.pending is None
     assert not st.rig.edges and not st.audio.sent
     assert live.keyed_at is None and live.corrected_emission_end is None
+
+
+def test_admission_at_key_up_knows_the_burst_is_already_armed():
+    live, st = port()
+    armed = []
+    live.transmit(np.ones(100, np.float32) * .2, at=2000, admit=lambda: armed.append(live.armed))
+    assert armed == [False, True]
+    assert not live.armed
+
+
+@pytest.mark.parametrize('block, lat_ms', [(1024, 41.7), (128, 26.4), (480, 26.0), (128, 15.0)])
+@pytest.mark.parametrize('settle_ms', [30, 40])
+@pytest.mark.parametrize('stall_ms, keys', [(0, True), (29, True), (41, False)])
+def test_a_long_answer_keys_until_its_audio_leaves_the_card(block, lat_ms, settle_ms, stall_ms, keys):
+    live, st = port()
+    card, codec_n = st.audio, 336
+    card.blocksize, card.lat, card.tx_latency_n = block, round(lat_ms*48), codec_n
+    card.loop_lat = card.lat + codec_n
+    # The DAC plays frame `f` as the converter takes sample `f + lat`.
+    card.wait_until_dac = lambda frame, **options: card.wait_until(frame + card.lat, **options)
+    key = 48000 + round(3.4*48000)
+    limit = LongDeadline(48000, 48000, card.sample_now, lead_s=.05, answer_s=3.4,
+                         notice_s=live.key_notice/48000, wall_now=lambda: 0.)
+
+    def admit():
+        if live.armed:
+            card.samples += stall_ms*48
+        if not limit.keyable(live.key_spare_n/48000):
+            raise onair._MissedTxSlot('late LONG answer')
+
+    card.samples = key - 9600
+    send = lambda: live.transmit(np.ones(100, np.float32)*.2, at=key, settle=settle_ms/1000, admit=admit)
+    if keys:
+        send()
+        assert len(card.sent) == 1
+    else:
+        with pytest.raises(onair._MissedTxSlot):
+            send()
+        assert not card.sent and not st.rig.edges
+    assert not live.armed
 
 
 def test_no_owner_or_unsafe_waveform_cannot_key_or_claim_a_transmission():
@@ -681,7 +740,7 @@ def test_native_closing_cw_disposes_of_the_station_identity_interlock(tmp_path, 
         st.audio.wait_until(live.pos + count)
         return read(count)
     live.read = card_read
-    st.arbiter.identity = Identity('K1ABC')
+    st.arbiter.identity = Identity('K1ABC', mode='cw')
     rig = SimpleNamespace(ptt=lambda on: pytest.fail('independent PTT'), key_failure=lambda: None)
     tx = onair.RadioTx(rig, transmit=True, outdir=tmp_path, drive=.6, settle=.04)
     tx.live = onair._Retuned(live, offset) if offset else live
@@ -728,8 +787,9 @@ def test_native_closing_cw_disposes_of_the_station_identity_interlock(tmp_path, 
     assert not st.audio.closed and not st.rig.closed
 
 
-@pytest.mark.parametrize('invalid', ['missing', 'disabled', 'wrong_call', 'changed'])
-def test_station_identification_cannot_credit_an_unconfigured_or_changed_identity(invalid):
+@pytest.mark.parametrize('unproto', [False, True])
+@pytest.mark.parametrize('invalid', ['missing', 'disabled', 'wrong_call', 'changed', 'mode_changed'])
+def test_station_identification_cannot_credit_an_unconfigured_or_changed_identity(invalid, unproto):
     from hfmodem.station.arbiter import Identity
     live, st = port(capture_factory=PollingCapture)
     identity = st.arbiter.identity = Identity('K1ABC')
@@ -743,8 +803,10 @@ def test_station_identification_cannot_credit_an_unconfigured_or_changed_identit
         call = 'N0OTHER'
     elif invalid == 'changed':
         st.audio.before_wait = lambda: setattr(identity, 'mycall', 'N0OTHER')
+    elif invalid == 'mode_changed':
+        st.audio.before_wait = lambda: setattr(identity, 'mode', 'none')
     with pytest.raises(ValueError, match='station|identity changed'):
-        with live.identification_scope(call, centre_hz=1500):
+        with live.identification_scope(call, centre_hz=1500, unproto=unproto):
             live.transmit(np.full(4800, .1, np.float32), at=4000)
     assert not st.rig.edges and not st.arbiter.sent and live._identifying is None
     assert identity._last < time.monotonic() - identity.interval_s
@@ -946,3 +1008,24 @@ def test_wasapi_driver_overflow_still_retires_capture(monkeypatch):
     finally:
         live.close()
         sa.close()
+
+
+@pytest.mark.parametrize('block, notice', [(128, 384), (480, 1440), (512, 1536), (960, 1920), (1024, 2048)])
+def test_large_blocks_ask_two_of_notice_rather_than_three(block, notice):
+    live, st = port()
+    st.audio.blocksize = block
+    assert live.key_notice == 1152 + notice
+
+
+def test_a_changeover_makes_its_slot_with_1024_frame_blocks():
+    """The peer's PACTOR-3 answer is read 56 ms ahead of the changeover's key."""
+    live, st = port()
+    st.audio.blocksize, st.audio.loop_lat = 1024, 0
+    st.audio.samples = 1005 * 1024
+    assert live.clamp_late(1_031_808) == 0
+
+
+def test_blocks_above_512_frames_are_warned_about():
+    assert ptt_lead_warning(128) is ptt_lead_warning(512) is None
+    assert ptt_lead_warning(1024) == ("Audio blocks of 1024 frames can shorten the PTT lead in PACTOR "
+                                      "and slow SITOR-A down; 512 or less does neither.")

@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Offline drive.py replay, starting at the recorded probe's last sample."""
-from hfmodem.tests.evidence import optional_path as evidence_path
 import json
 from pathlib import Path
 import runpy
 import sys
 from unittest.mock import patch
 
-from hfmodem.tests.evidence import CAPTURES, require_input
+from hfmodem.tests.evidence import CAPTURES, own_code, require_input
 from hfmodem.shrike import onair
 from hfmodem.tests.shrike.test_p4_link_0927 import FS
 
@@ -21,7 +20,7 @@ def probe(arm):
 
 def replay(arm, *, ladder='chirp', end=180., queue_at=None):
     require_input(CAPTURES / f'onair-0930-{arm}/stream.flac')
-    require_input(evidence_path('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py'))
+    require_input(own_code('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py'))
     recorded = probe(arm)
     opening = recorded['emissions'][0]
     requests = [e for e in recorded['emissions'] if e.get('status') == 0x40]
@@ -54,5 +53,5 @@ def replay(arm, *, ladder='chirp', end=180., queue_at=None):
             str(opening['audio_start'] % 60000), str(opening['audio_start']), '1',
             str(opening['audio_end']/FS), str(end)]
     with patch.object(onair, '_run_p4_link', drive), patch.object(sys, 'argv', argv):
-        runpy.run_path(str(evidence_path('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py')), run_name='__main__')
+        runpy.run_path(str(own_code('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py')), run_name='__main__')
     return results[0]

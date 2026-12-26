@@ -14,6 +14,7 @@ import pytest
 from hfmodem.kestrel.arq import phy
 from hfmodem.kestrel.tx import varahf2300_tx as TX
 from hfmodem.kestrel.vara import vara_arq as A, vara_frames as VF, vara_mfsk as MK
+from .receive_window_helpers import fixed_rate_prefix
 from .test_rxwindow_xara_l2x2 import decoded, release043, station
 
 
@@ -53,7 +54,7 @@ def test_certain_slot_stream_callbacks_allow_decoder_to_finish(monkeypatch, comp
     now = [0.0]
     hs, sink = station(A, monkeypatch, now)
     hs._rx_read, hs._expect_level = (1, None), 1
-    for at in range(0, 54, 9):
+    for at in fixed_rate_prefix(hs, range(0, 54, 9)):
         single(hs, at, now)
     assert hs._rx_window.R == b''.join(sink.host) == EXP[:54]
     assert hs._holds_epoch == hs._holds_any == 6
@@ -99,7 +100,7 @@ def test_bracket_certain_slot_expires_on_silent_clock(monkeypatch):
     now = [0.0]
     hs, sink = station(A, monkeypatch, now)
     hs._rx_read, hs._expect_level = (1, None), 1
-    for at in range(0, 54, 9):
+    for at in fixed_rate_prefix(hs, range(0, 54, 9)):
         single(hs, at, now)
     before = len(sink.sent)
     events = []
@@ -133,7 +134,7 @@ def test_s12_stream_quiet_inside_certain_companion_slot(monkeypatch, ending):
     now = [0.0]
     hs, sink = station(A, monkeypatch, now)
     hs._rx_read, hs._expect_level = (1, None), 1
-    for at in range(0, 540, 9):
+    for at in fixed_rate_prefix(hs, range(0, 540, 9)):
         held = at >= 54 and (at - 54) % 18 == 0
         decoded(hs, full_l1(at), 385.19 - (531 - at) * .65, now, level=1, hold=held)
     assert hs._holds_epoch >= 6 and hs._peer_double_verdict() == 'CERTAIN'
@@ -211,7 +212,7 @@ def test_l1x2_full_head_never_credits_missing_companion(monkeypatch, release043,
     now = [100.0]
     hs, sink = station(A if path == 'wired' else release043, monkeypatch, now)
     hs._rx_read, hs._expect_level = (1, None), 1
-    for at in range(0, 54, 9):
+    for at in fixed_rate_prefix(hs, range(0, 54, 9)):
         single(hs, at, now)
     assert len(sink.sent) == 6 and b''.join(sink.host) == EXP[:54]
     positive = MK.synth_burst(hs.called, VF.SESSION_OVER_RESPONSE_SHORT)
@@ -261,9 +262,9 @@ def test_l1x2_full_head_never_credits_missing_companion(monkeypatch, release043,
 
 @pytest.mark.parametrize('path,form', [
     ('wired', 'xara-idle'), ('wired', 'phased'), ('release043', 'xara-idle'),
-], ids=['wired-Q-minus', 'wired-Q-phase', 'release043'])
+], ids=['wired-long', 'wired-pair', 'release043'])
 def test_unread_newer_l1_over_draws_nak_after_reanswer(monkeypatch, release043, path, form):
-    """Q(p) next-attempt row; Q(-) outside-bound timing backstop (§§2,6).
+    """Both query forms name the unread second over.
 
     Over #2 is wholly unread: no decoder event between the two queries.
     The late query allows a full L1 over after the re-answer's unkey.
@@ -288,10 +289,7 @@ def test_unread_newer_l1_over_draws_nak_after_reanswer(monkeypatch, release043, 
         assert hs._rx_window.A.kind == 'nak' and hs._rx_window.A.sent
         assert hs._rx_window.A.phase == 1 and not hs._rx_window.trusted
         assert hs._rx_window.R == b''.join(sink.host) == EXP[:9]
-        if form == 'phased':
-            assert hs._rx_window.T is None
-        else:
-            assert (hs._rx_window.T.start, hs._rx_window.T.frontier) == (0, 9)
+        assert hs._rx_window.T is None
         single(hs, 9, now)
         assert hs._rx_window.T is None
         assert hs._rx_window.R == b''.join(sink.host) == EXP[:18]

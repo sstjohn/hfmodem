@@ -47,7 +47,7 @@ def test_terminal_matches_parent_with_redirected_input_and_missing_tty(
         monkeypatch.setitem(sys.modules, 'readline', readline)
         namespace = dict(
             sys=streams, queue=queue, threading=SimpleNamespace(Thread=Reader),
-            os=SimpleNamespace(O_RDWR=2, isatty=lambda fd: stdin_tty, open=open_tty,
+            os=SimpleNamespace(environ={}, O_RDWR=2, isatty=lambda fd: stdin_tty, open=open_tty,
                                close=lambda fd: trace.append(('close', fd)),
                                dup=lambda fd: trace.append(('dup', fd)) or fd + 100,
                                dup2=lambda a, b: trace.append(('dup2', a, b))),

@@ -9,6 +9,7 @@ the body we had not read.
 """
 from dataclasses import replace
 import json
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -56,7 +57,8 @@ def unread(at, kind=Kind.LONG):
 
 
 def read_long(at):
-    return replace(unread(at), frame=object(), provisional=False)
+    return replace(unread(at), frame=SimpleNamespace(status=SimpleNamespace(protocol=0)),
+                   provisional=False)
 
 
 def keyed_at(proposal, observations=(), *, onset=RASTER, delay=LONG_ANSWER_S, earliest=0, since=0):

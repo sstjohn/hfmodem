@@ -255,6 +255,14 @@ def test_the_restart_ladder_has_a_top_and_the_attempt_ends_at_it():
         "the attempt sat out the rest of its window with both ladders spent")
 
 
+def test_each_answered_request_starts_the_window_again():
+    """The window bounds the wait for an answer, so a peer that answers late in it
+    still gets every link-setup and restart."""
+    io, _ = _run([], answers_every_cr=True, timeout=1.2, cr_interval=0.1, max_cr=20)
+    assert io.connect_requests == 1 + _CONNECT_MAX_RESTARTS
+    assert io.link_setups == _LINKSETUP_MAX_TX * (1 + _CONNECT_MAX_RESTARTS)
+
+
 def test_the_request_ladder_is_spread_over_the_window_it_is_given():
     """Arm 7 of 2026-08-23: eight requests inside the first 37 s of a 180 s window,
     then 143 s with nothing left to call with.

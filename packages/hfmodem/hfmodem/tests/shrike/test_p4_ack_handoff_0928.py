@@ -5,12 +5,15 @@ import contextlib
 import io
 import sys
 
+import pytest
+
 from hfmodem.shrike import onair, p4probe
+from hfmodem.shrike.p4host import P4Outbox
 from hfmodem.shrike.ptc import PtcHost
 from hfmodem.tests.shrike.test_p1_robust_0926 import _peer_wav, FS
 
 
-def test_main_hands_the_decoded_ack_to_p4_before_another_p1_cycle(tmp_path, monkeypatch):
+def _handoff(tmp_path, monkeypatch, link, text=b''):
     monkeypatch.setattr(p4probe, 'code_revision', lambda *_: dict(sha='abc1234', dirty=False))
     wav = tmp_path / 'peer.wav'
     _peer_wav(wav)
@@ -44,13 +47,18 @@ def test_main_hands_the_decoded_ack_to_p4_before_another_p1_cycle(tmp_path, monk
         handed.append(live.sample_now())
         return probe(tx, live, raster, **kwargs)
     monkeypatch.setattr(onair, '_run_p4_probe', handoff)
-    monkeypatch.setattr(onair, '_run_p4_link', lambda *args: 'handoff pin complete')
+    monkeypatch.setattr(onair, '_run_p4_link', link)
     key = onair.RadioTx._tx
     def emitted(self, audio, what, *args, **kwargs):
+        nonlocal text
         before = len(self.slots_used)
-        key(self, audio, what, *args, **kwargs)
+        result = key(self, audio, what, *args, **kwargs)
+        if len(self.slots_used) > before and text and what.startswith('P1 pkt#1'):
+            self.host.arq.on_host_data(text)
+            text = b''
         if len(self.slots_used) > before and what.startswith('P4 PROBE'):
             keys.append((self.tx_audio_start, what))
+        return result
     monkeypatch.setattr(onair.RadioTx, '_tx', emitted)
     monkeypatch.setattr(onair, '_save_capture_async', lambda *args, **kwargs: None)
     monkeypatch.setattr(sys, 'argv', [
@@ -66,3 +74,31 @@ def test_main_hands_the_decoded_ack_to_p4_before_another_p1_cycle(tmp_path, monk
     assert keys[0][0] > handed[0]
     assert keys[1][0]-keys[0][0] == 60000
     assert 'v=7 hdr=A' in keys[0][1] and 'v=38 hdr=A' in keys[1][1]
+
+
+def test_main_hands_the_decoded_ack_to_p4_before_another_p1_cycle(tmp_path, monkeypatch):
+    _handoff(tmp_path, monkeypatch, lambda *args: 'handoff pin complete')
+
+
+@pytest.mark.parametrize('text', [b'hello from the host\r', b'hi\r'])
+def test_p4_carries_all_text_queued_before_the_first_ack(tmp_path, monkeypatch, text):
+    fields = []
+
+    def link(tx, live, raster):
+        host = tx.p4_link_host
+        outbox = P4Outbox(host.arq)
+        confirmed = 0
+        while outbox.queued:
+            field = outbox.transfer(8)
+            assert field
+            fields.append(field)
+            assert host.sent_total == confirmed
+            outbox.commit()
+            confirmed += len(field)
+            assert host.sent_total == confirmed
+        assert host.arq._inflight is None
+        assert host.arq.payload_ledger.wire_pending == 0
+        return 'handoff pin complete'
+
+    _handoff(tmp_path, monkeypatch, link, text)
+    assert b''.join(fields) == text

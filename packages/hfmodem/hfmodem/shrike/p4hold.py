@@ -7,6 +7,7 @@ from time import monotonic
 import numpy as np
 
 from . import p4breakin, p4breakintx, p4frame, p4host, p4rx, p4short, p4shorttx
+from .p4observation import P4Timing
 from .p4turn import short_counter
 
 
@@ -22,7 +23,8 @@ class Copy:
 
 
 class BreakinHold:
-    def __init__(self, fs):
+    def __init__(self, fs, timing=P4Timing()):
+        self.timing = timing
         self.fs = fs
         self.events = []
         self.epoch = 0
@@ -77,8 +79,7 @@ class BreakinHold:
             counters.add(self.announced)
         valid = status.counter in counters
         if combined:
-            valid &= ((not status.extended or p4host.observed_extension(frame))
-                      and not status.source_mode
+            valid &= (p4host.readable_source(status, frame.data)
                       and (self.kind == 'normal' or status.protocol in (0, 1, 2)))
         return valid
 
@@ -128,8 +129,8 @@ class BreakinHold:
         if self.last == at:
             return self.frame
         if self.last is not None:
-            cycles = round((at - self.last) / (1.25 * self.fs))
-            if cycles < 1 or abs(at - self.last - cycles * 1.25 * self.fs) > .005 * self.fs:
+            cycles = round((at - self.last) / (self.timing.cycle_s * self.fs))
+            if cycles < 1 or abs(at - self.last - cycles * self.timing.cycle_s * self.fs) > .005 * self.fs:
                 self.reset('off raster')
         if at < origin:
             return None
@@ -219,8 +220,8 @@ class BreakinHold:
             self.passed = passed
         if self.last != at:
             if self.last is not None:
-                cycles = round((at-self.last)/(1.25*self.fs))
-                if cycles < 1 or abs(at-self.last-cycles*1.25*self.fs) > .005*self.fs:
+                cycles = round((at-self.last)/(self.timing.cycle_s*self.fs))
+                if cycles < 1 or abs(at-self.last-cycles*self.timing.cycle_s*self.fs) > .005*self.fs:
                     self.reset('off raster')
             q = float(np.mean(abs(scores)))
             if self.frame is not None:

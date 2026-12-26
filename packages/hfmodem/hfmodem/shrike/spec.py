@@ -386,6 +386,13 @@ def field_fill(n: int) -> bytes:
     return (TEMPLATE * (n // len(TEMPLATE) + 1))[:n]
 
 
+def filled(text: bytes, n: int, status: int) -> bytes:
+    """`text` with the fill behind it that a station of its data type writes."""
+    if not text and status & STATUS_TYPE:
+        return field_fill(n)
+    return text.ljust(n, bytes([IDLE]))
+
+
 def field_payload(info: bytes, status: int = 0) -> bytes:
     """A field's information bytes, less whatever fill the station wrote.
 
@@ -408,6 +415,7 @@ def field_payload(info: bytes, status: int = 0) -> bytes:
 
 
 STATUS_SEQ = 0b0000_0011
+STATUS_TYPE = 0b0001_1100
 STATUS_LONG_CYCLE = 0b0010_0000
 STATUS_CHANGEOVER = 0b0100_0000
 STATUS_QRT = 0b1000_0000

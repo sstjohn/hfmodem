@@ -48,7 +48,7 @@ def test_a_repeat_grant_renews_liveness_without_credit_or_retry_budget(bw):
     hs, io = sending(bw, b'last')
     pending, sent, progress = hs._tx_pending, len(io.sent), hs.progress
     hs._tx_retries = A._OVER_RETRY_MAX
-    hs._final_query_attempts = A._FINAL_QUERY_MAX
+    hs._final_query_attempts = A._QUERY_MAX
     hs._intermediate_query_attempts = hs._query_budget()
     began = hs._pending_answer_at
     _Clock.t = began + 30
@@ -59,7 +59,7 @@ def test_a_repeat_grant_renews_liveness_without_credit_or_retry_budget(bw):
     assert hs._tx_pending is pending and hs.payload_ledger.confirmed == 0
     assert hs.progress == progress and len(io.sent) == sent
     assert hs._tx_retries == A._OVER_RETRY_MAX
-    assert hs._final_query_attempts == A._FINAL_QUERY_MAX
+    assert hs._final_query_attempts == A._QUERY_MAX
     assert hs._intermediate_query_attempts == hs._query_budget()
     for elapsed in (61, 89.9):
         _Clock.t = began + elapsed

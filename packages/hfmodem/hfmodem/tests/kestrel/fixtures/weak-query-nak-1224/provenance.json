@@ -1,0 +1,24 @@
+{
+  "nak.wav": {
+    "source": "20261224T041059Z-W9SSJ-AJ6LG-35c4c0447e12470ebbf0d4edba091139, rx lane",
+    "start_sample": 11816736,
+    "samples": 88288,
+    "sample_rate": 48000,
+    "sha256": "418dba80bcffddf38d4a913c62937b8635ab5a0ed5ae6e60affaae741412a1a4"
+  },
+  "quiet.wav": {
+    "source": "20261224T041059Z-W9SSJ-AJ6LG-35c4c0447e12470ebbf0d4edba091139, rx lane",
+    "start_sample": 12140320,
+    "samples": 88800,
+    "sample_rate": 48000,
+    "sha256": "69fc0e21df524f27fd32f8b82c5935909716346c816d6521bed78f4d01c53038"
+  },
+  "weak-nak.wav": {
+    "source": "20261224T041059Z-W9SSJ-AJ6LG-35c4c0447e12470ebbf0d4edba091139, rx lane",
+    "start_sample": 12301600,
+    "samples": 88800,
+    "sample_rate": 48000,
+    "sha256": "105f1e6cf70bbebe567475695e59a34e0afea5d65a6c3f2c9c6cfa334fe748e3"
+  },
+  "classification": "The turnarounds behind BW500 queries 2, 4 and 5 on one unread level-4 over. AJ6LG keyed its 288/63 NAK into the first (score 1.91, 30 of 32 tones) and the third (1.28), and nothing into the second."
+}

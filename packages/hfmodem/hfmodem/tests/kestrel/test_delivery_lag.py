@@ -89,6 +89,8 @@ def idle_over_station(capture):
         sent_at.append(VA.time.monotonic() - start)
         tx(samples)
     io.tx = timed_tx
+    io.late = []
+    io.answer_late = lambda *report: io.late.append(report)
     t = transport(capture)
     before = len(io.sent)
     audio = noisy(np.r_[np.zeros(MK.FS // 2), reack.idle(), np.zeros(2 * MK.FS)])
@@ -99,7 +101,9 @@ def idle_over_station(capture):
 def test_an_idle_heard_through_a_backlog_is_not_keyed_into(timed_audio):
     hs, io, t, before, _ = idle_over_station(Capture(int(.6 * MK.FS)))
     assert len(io.sent) == before and hs._positive_reacks == 0, io.msgs
-    assert stale(io) and "session-responder-over-idle" in stale(io)[0], io.msgs
+    assert stale(io) and VF.SESSION_RESPONDER_IDLE.name in stale(io)[0], io.msgs
+    (frame, _, age, backlog), = io.late
+    assert frame == VF.SESSION_RESPONDER_IDLE.name and backlog == pytest.approx(.5, abs=.01) and age >= backlog
 
 
 @pytest.mark.parametrize("lag", [.03, .15])
@@ -109,7 +113,7 @@ def test_an_idle_heard_on_a_healthy_host_keys_as_without_a_clock(timed_audio, la
     base = idle_over_station(SimpleNamespace(samples=0))
     hs, io, t, before, sent_at = idle_over_station(Capture(int(lag * MK.FS)))
     assert len(io.sent) == before + 1 and reack.keyed(io) == hs._reack_frame, io.msgs
-    assert not stale(io), io.msgs
+    assert not stale(io) and not io.late, io.msgs
     assert [len(x) for x in io.sent] == [len(x) for x in base[1].sent]
     assert sent_at == base[4]
 
@@ -370,3 +374,126 @@ def test_a_link_up_request_under_backlog_still_brings_the_link_up(lag):
     assert hs.state == VA.VaraState.CONNECTED and io.keys == 1, io.msgs
     assert io.up == [("W9SSJ", "K0SI", "2300")]
     assert not stale(io), io.msgs
+
+
+def chat_caller():
+    """A BW500 chat caller that has released the turn and has text to send."""
+    from .test_bw500_query_recovery import _IO
+    io = _IO()
+    io.late = []
+    io.answer_late = lambda *report: io.late.append(report)
+    hs = VA.VaraStationHandshake(['N0CALL'], io, bw='500', chat=True, compression='TEXT')
+    hs.role, hs.caller, hs.called = 'initiator', 'N0CALL', 'N0TEST'
+    hs.state, hs.step, hs.turn = VA.VaraState.CONNECTED, VA._I_CONNECTED, VA._TURN_OURS
+    hs._link_high_speed = True
+    hs._start_compression('TEXT')
+    hs._took_control_burst(idle=True)
+    hs.send(b'4 <TL>')
+    return hs, io
+
+
+def owing_caller():
+    """The same behind the peer's first poll, which it has answered by asking for the turn."""
+    hs, io = chat_caller()
+    audio = polls(1)
+    for i in range(0, len(audio), 1024):
+        hs.on_rx_stream(audio[i:i + 1024])
+    assert hs.turn == VA._TURN_ASKED, io.msgs
+    return hs, io
+
+
+def polls(count, gap=2.3):
+    idle = MK.synth_burst('N0TEST', VF.for_bw(VF.SESSION_RESPONDER_IDLE, '500'))
+    quiet = np.zeros(int(gap * MK.FS))
+    return noisy(np.r_[quiet, np.tile(np.r_[idle, quiet], count)])
+
+
+def test_waiting_for_the_grant_transforms_the_stream_once(timed_audio, monkeypatch):
+    """A grant search off the shared front's grid transforms its whole buffer again
+    at full rate; only the samples past the front's newest row may be."""
+    hs, _ = owing_caller()
+    again, full = [], VA._fullrate_top3_track
+
+    def track(x, *args, **kwargs):
+        again.append(max(0, len(x) - MK.NFFT + 1))
+        return full(x, *args, **kwargs)
+    monkeypatch.setattr(VA, '_fullrate_top3_track', track)
+    audio = polls(2)
+    for i in range(0, len(audio), 1024):
+        hs.on_rx_stream(audio[i:i + 1024])
+    assert again and max(again) < MK.NFFT, again
+
+
+def test_a_poll_heard_too_late_leaves_the_next_one_readable(timed_audio):
+    hs, io = owing_caller()
+    audio = polls(3)
+    for i in range(0, len(audio), 1024):
+        hs.on_rx_stream(audio[i:i + 1024], backlog=handed(1.3 if i < 5 * MK.FS else .03))
+    assert io.late and any('asked for the turn' in m for m in io.msgs), io.msgs
+    assert not any('invariant failure' in m for m in io.msgs), io.msgs
+
+
+@pytest.mark.parametrize('lag', [.03, 1.3])
+def test_a_poll_says_the_peer_is_there_whether_or_not_it_can_be_answered(timed_audio, lag):
+    hs, io = owing_caller()
+    heard = []
+    io.peer_heard = lambda: heard.append(1)
+    audio = polls(1)
+    for i in range(0, len(audio), 1024):
+        hs.on_rx_stream(audio[i:i + 1024], backlog=handed(lag))
+    assert heard, io.msgs
+
+
+@pytest.mark.parametrize('carriers', [-1.005, .995])
+def test_a_peer_a_whole_carrier_off_is_answered_from_its_first_poll(timed_audio, carriers):
+    """Measuring it moves the shift and leaves the fraction, and so the grid, where they were."""
+    from .test_turn_law import _off_frequency
+    hs, io = chat_caller()
+    audio = _off_frequency(polls(3), carriers)[int(1.3 * MK.FS):]
+    for i in range(0, len(audio), 1024):
+        hs.on_rx_stream(audio[i:i + 1024])
+    assert hs._peer_shift == round(carriers)
+    assert not any('invariant failure' in m for m in io.msgs), io.msgs
+    assert not io.late and sum('asked for the turn in' in m for m in io.msgs) == 3, io.msgs
+
+
+@pytest.mark.parametrize('kind', ['soft', 'pairs'])
+def test_a_new_carrier_shift_drops_the_templates_of_the_old_one(timed_audio, kind):
+    hs, _ = chat_caller()
+    hs._control_reader = 'test'
+    x = np.zeros(MK.FS)
+    hs.on_rx_stream(x)
+    for shift in (0, 1, 2):
+        hs._peer_shift = shift
+        view = hs._scheduled_control(x[-4096:], (29, 98), hs._grid, 32)
+        for k in range(4):
+            tones = np.array([[40 + k, 50], [44, 55]])
+            if kind == 'soft':
+                view.frame_fit(tones, shift)
+            else:
+                view.pair_held('pairs', tones + shift, np.array([0, 64]))
+        assert sum(key[0] == 'test' for key in getattr(hs._control_schedule, kind)) == 4
+
+
+@pytest.mark.parametrize('heard', [48_000, 48_500, 49_000])
+def test_a_scan_woken_behind_a_reset_waits_for_the_shared_rows(timed_audio, monkeypatch, heard):
+    """The rows come from decimated audio, a front block at a time: a view cut from
+    too short a buffer begins behind the newest row, which the pair scorer refuses."""
+    hs, io = chat_caller()
+    views, cached = [], VA.VaraStationHandshake._cached_control
+
+    def watched(self, *args, **kwargs):
+        view = cached(self, *args, **kwargs)
+        if isinstance(view, VA.ControlView):
+            views.append((view.first, view.stop))
+        return view
+    monkeypatch.setattr(VA.VaraStationHandshake, '_cached_control', watched)
+    hs.on_rx_stream(noisy(np.zeros(heard)))
+    hs._reset_answer_search()
+    hs._wake_answer_scan(1)
+    views.clear()
+    hs.on_rx_stream(noisy(np.zeros(2528)))
+    assert all(first < stop for first, stop in views), views
+    hs.on_rx_stream(noisy(np.zeros(1024)))
+    assert views and all(first < stop for first, stop in views), views
+    assert not any('invariant failure' in m for m in io.msgs), io.msgs

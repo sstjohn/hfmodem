@@ -38,7 +38,7 @@ def test_rotation_beacons_on_arrival_resets_monitor_and_keeps_interval():
     desk.session._transcripts = {1: ['old']}
     desk.tick()
     assert desk.flow.band == 40 and BEACON not in desk.sent
-    assert moves == [(7_105_000, 7_105_000)] and not desk.session._transcripts
+    assert moves == [(7_105_000, desk.flow.channel_plan)] and not desk.session._transcripts
     wait(desk, 6)
     assert [e['dial_hz'] for e in desk.kinds('beacon')] == [7_105_000]
     last = desk.session.hopping.last_tx[40]

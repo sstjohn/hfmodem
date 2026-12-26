@@ -284,6 +284,16 @@ def test_repeated_drained_after_solicited_final_preserves_sent_nak(monkeypatch, 
     assert h._greeting_at == greeting and not io.host
 
 
+def exhaust_peer_replies(h):
+    # The identified unread over spent the first reply on its NAK.
+    assert h._reacks == h._since_progress == 0
+    for spent in range(1, A._QUERY_MAX + 1):
+        _Clock.t = 1123 + (spent - 1) * 10
+        assert h.state == A.VaraState.CONNECTED
+        assert h._peer_replies == spent
+        query(h)
+
+
 @pytest.mark.parametrize('kind', [F.SESSION_TURN_REQUEST_SHORT, F.SESSION_TURN_REQUEST],
                          ids=['short', 'long'])
 def test_repeated_request_after_unread_data_cannot_restore_greeting(kind, monkeypatch, clock):  # noqa: F811
@@ -303,7 +313,8 @@ def test_repeated_request_after_unread_data_cannot_restore_greeting(kind, monkey
     assert receive(monkeypatch, h, A._UNDECODED)  # X/E and an aired NAK.
     assert events == ['G', 'X', 'E']
     assert h._rx_window.A.kind == 'nak' and h._rx_window.A.sent
-    assert not h._rx_window.before_data and h._reacks == h._since_progress == 1
+    assert not h._rx_window.before_data
+    assert h._peer_replies == 1 and h._reacks == h._since_progress == 0
     request = on_air(M.synth_burst(h.caller, F.for_bw(kind, h.bw)))
     _Clock.t = 1119.92 - len(request) / M.FS
     sent = len(io.sent)
@@ -311,11 +322,7 @@ def test_repeated_request_after_unread_data_cannot_restore_greeting(kind, monkey
     assert _Clock.t == pytest.approx(1119.92)
     assert len(io.sent) == sent + 1  # The grant itself must still be repeated.
     after_request = h._rx_window.before_data, h._greeting_at, list(events)
-    # Astra's ten phaseless recovery queries, through 1213, without a T.
-    for at in range(1123, 1214, 10):
-        _Clock.t = at
-        if h.state == A.VaraState.CONNECTED:
-            query(h)
+    exhaust_peer_replies(h)
     assert after_request == (False, 1000, ['G', 'X', 'E'])
     assert h.state == A.VaraState.DISCONNECTED
     assert h._receive_reports[-1].code == 'budget' and not io.host
@@ -341,7 +348,7 @@ def test_initiator_repeated_request_does_not_regrant(bw, route, short, monkeypat
     assert receive(monkeypatch, h, A._UNDECODED)
     assert events == ['G', 'X', 'E']
     assert h._rx_window.A.kind == 'nak' and h._rx_window.A.sent
-    budget = h._reacks, h._since_progress
+    assert h._peer_replies == 1 and h._reacks == h._since_progress == 0
     kind = (F.SESSION_TURN_REQUEST_RESPONDER_SHORT if short
             else F.SESSION_TURN_REQUEST_RESPONDER)
     audio = on_air(M.synth_burst(h.caller, F.for_bw(kind, bw)))
@@ -358,11 +365,7 @@ def test_initiator_repeated_request_does_not_regrant(bw, route, short, monkeypat
     assert events == ['G', 'X', 'E']
     assert h._greeting_at == 1000 and not h._rx_window.before_data
     assert h._rx_window.A.kind == 'nak' and h._rx_window.A.sent
-    assert (h._reacks, h._since_progress) == budget
-    for at in range(1123, 1214, 10):
-        _Clock.t = at
-        if h.state == A.VaraState.CONNECTED:
-            query(h)
+    exhaust_peer_replies(h)
     assert h.state == A.VaraState.DISCONNECTED
     assert h._receive_reports[-1].code == 'budget' and not io.host
 

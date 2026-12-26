@@ -18,10 +18,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from hfmodem.core import config
+from hfmodem.core.locator import GRID
 from hfmodem.core.band import DIAL_OFFSET_HZ
 
 HOURS = re.compile(r'(\d{1,2})\s*-\s*(\d{1,2})')
-GRID = re.compile(r'[A-R]{2}[0-9]{2}(?:[A-X]{2}(?:[0-9]{2})?)?', re.I)
 
 
 def distance_km(peer):
@@ -187,6 +187,8 @@ def peer_for(mode, name, band, args=None):
     ranked = [(fit, p) for p in listed if wanted in (p['id'].upper(), p['call'].upper())
               and (band is None or p['band_m'] == band)
               and (fit := rank(mode, p, args)) is not None]
+    # These arms carry mail, so a call means its gateway before its chat station.
+    ranked = [(fit, p) for fit, p in ranked if p.get('kind') != 'chat'] or ranked
     # A call means the channels it has now; a full ID still names one that is gone.
     ranked = [(fit, p) for fit, p in ranked if not p.get('inactive_since')] or ranked
     best = min((fit for fit, _ in ranked), default=None)
@@ -287,7 +289,7 @@ def channels(mode, bands, now, skip=(), limit=0, order='roster', args=None):
     if geographic:
         candidates, origin = locate(listing, args)
         notes.append(f'Distances from {origin}; near <1000 km, far 1000–4000 km, '
-                     'dx >=4000 km. Geographic preference is not a propagation forecast.')
+                     'dx >=4000 km.')
         if getattr(args, 'prefer', None):
             notes.append(f'Prefer {args.prefer}: that group first, nearest first within '
                          'each group; other known distances follow, unknown last.')
@@ -303,7 +305,7 @@ def channels(mode, bands, now, skip=(), limit=0, order='roster', args=None):
     for peer in candidates:
         if wanted and not wanted & {peer['call'].upper(), peer['id'].upper()}:
             continue
-        if peer.get('inactive_since') and peer['id'].upper() not in wanted:
+        if (peer.get('inactive_since') or peer.get('kind') == 'chat') and peer['id'].upper() not in wanted:
             continue
         if peer['band_m'] not in set(bands):
             continue
@@ -410,7 +412,7 @@ def peer_arguments(parser):
 def same_channel(peer, record):
     saved = record.get('peer') or {}
     # Frequency identity matters: a reused ID must not inherit another channel's record.
-    if (record.get('call', '').upper(), record.get('centre_hz')) != (peer['call'].upper(), peer['centre_hz']):
+    if ((record.get('call') or '').upper(), record.get('centre_hz')) != (peer['call'].upper(), peer['centre_hz']):
         return False
     width = saved.get('bw_hz')
     return width is None or width == peer.get('bw_hz')
@@ -567,21 +569,32 @@ def provenance(mode, now=None):
     return said
 
 
+def burst_known():
+    from hfmodem.besra.burst.known import Known
+    from . import operator
+    return Known.for_station(operator.data_root(), arms=operator.mode_root('ardop') / 'arms')
+
+
 def spell_peers(mode, args=None):
     from types import SimpleNamespace
     now = datetime.now(timezone.utc)
+    ardop = mode.name == 'ardop'
+    seen = burst_known().stations() if ardop else {}
     yield provenance(mode, now)
     if not peers(mode):
         return
-    yield 'Channel ID\tBand\tDial Hz\tLevels / BW\tHours UTC\tMiles\tReported\tLast result\tDate'
+    yield ('Channel ID\tBand\tDial Hz\tLevels / BW\tHours UTC\tMiles\tKind\tReported\tLast result\tDate'
+           + '\tLast Burst link' * ardop)
     for peer in selected_peers(mode, args or SimpleNamespace()):
         levels = advertised_levels(peer) if mode.name == 'pactor' else None
         level = ','.join(f'P{n}' for n in levels) if levels else str(peer.get('bw_hz', '?'))
         distance = distance_km(peer) / 1.609344
         miles = f'{distance:.0f}' if math.isfinite(distance) else '?'
+        kind = ', '.join(filter(None, (peer.get('kind', 'mail'), peer.get('bbs') and f'BBS {peer["bbs"]}')))
         reported = f'{ago(peer["reported_utc"], now)} ago' if peer.get('reported_utc') else '?'
         yield (f'{peer["id"]}\t{peer["band_m"]}\t{peer["dial_hz"]}\t{level}\t'
-               f'{peer.get("hours", "?")}\t{miles}\t{reported}\t{peer["our_last_result"]}\t{peer["our_last_date"]}')
+               f'{peer.get("hours", "?")}\t{miles}\t{kind}\t{reported}\t{peer["our_last_result"]}\t{peer["our_last_date"]}'
+               + (f'\t{seen.get(peer["call"].upper().removesuffix("-0"), "-")[:10]}' if ardop else ''))
         if peer.get('inactive_since'):
             yield f'  inactive: no source lists it since {peer["inactive_since"][:10]}'
         if peer.get('offset_hz'):

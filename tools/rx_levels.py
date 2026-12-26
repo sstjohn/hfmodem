@@ -1,52 +1,32 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""What the receive working point actually is: band noise, dynamic range, and the floor.
-
-Every level criterion at this station is a peak criterion. `hfcapture check` asks for
-peaks near -10 dBFS, `codec_gain` exists to stop a capture railing, and the certified
-working point -- rig DATA OUT 45/100 with the codec input scalar at 0.040 -- was
-accepted on peak headroom and nothing railed. None of that says where the *noise floor*
-sits, and the floor is what a detector has to lift a signal out of.
-
-So nobody knows what this chain's floor and dynamic range are. Not "they are bad": not
-known. 767 session sidecars, none with a noise-floor key; no tool in the flock reports
-one. This tool reports one. It measures:
+"""Measure the receive working point: band noise, dynamic range, and the floor.
 
     band noise      in-band RMS over the windows that are live, in dBFS
     quiet floor     the very quietest windows, which on a session recording are
-                    usually our own receiver muted by our own transmitter, and are
-                    not the band at all -- these two get told apart, not averaged
+                    usually our own receiver muted by our own transmitter; reported
+                    apart from the band
     dynamic range   p99 of noise-only windows to the peak of the strongest burst
     rail            fraction of samples against full scale
 
-and recommends a change only when one of those numbers is out of bounds.
-
-Deliberately NOT a level-versus-distortion test. That hypothesis is closed: captures
-in this same chain with 8.8% of their samples railed top out at a third-harmonic image
-of -16.7 dBc, while the KB9MMT response sits at +4.9 dBc in a file with zero railed
-samples, and image level anti-correlates with fundamental level at -0.37 dB/dB. No
-static transfer curve does that, so sweeping the gain and watching the images would
-prove nothing.
-
-What did settle the images was a frequency question, and that is the shape the
-diagnostics here take. A harmonic made at the far end arrives with the same dial offset
-as its fundamental; one made after our own frequency translation arrives with that
-offset multiplied by the harmonic number. `origin` measures both offsets and their
-standard errors and reports which hypothesis survives. `sweep` writes a fixed-level
-tone sweep to play into the dongle through a loopback cable with the radio
-disconnected, and measures the images per frequency from the recording -- level held
-constant, frequency varied, which is the axis the effect actually lives on.
+A change is recommended only when one of those numbers is out of bounds.
 
     measure     at the radio: the working point that exists right now
-    state       the rig settings nothing else in the flock writes down
+    state       the rig settings no other tool records
     check       the same measurements on recordings -- no hardware
     origin      harmonic offsets: made here, or made at the far end
     sweep       write / analyse a fixed-level loopback tone sweep
 
-Receive-only throughout. It never keys, never opens a rig-control socket, never writes
-the codec's output scope, and `sweep` only ever writes a file for the operator to play
-themselves.
+`origin`: a harmonic made at the far end has the same dial offset as its fundamental,
+and one made after our own frequency translation has that offset times the harmonic
+number. Both offsets are measured, with their standard errors. `sweep` writes a tone
+sweep at constant level, for you to play into the dongle through a loopback cable
+with the radio disconnected, and measures the images per frequency from the
+recording.
+
+Receive-only: it never keys, opens no rig-control socket and does not change the
+codec's output level.
 """
 from __future__ import annotations
 

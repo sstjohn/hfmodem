@@ -136,7 +136,7 @@ def test_release_line_send_warns_on_incomplete_frame_and_saves_custody(tmp_path)
     before = list(d.host.data.sent)
     d.session.command('.')
     assert len(d.host.data.sent) == len(before) + 1
-    assert any('incomplete incoming application frame' in line for line in d.said)
+    assert any('a message is still coming in' in line for line in d.said)
     d.session.parking.store.close()
     restarted = ParkedStore(tmp_path)
     try:
@@ -210,7 +210,7 @@ def refused_short_count(d):
     assert '5 <SMR>' not in d.texts
     assert (any(event.kind == 'peer_protocol_error'
                 and 'Invalid VARA chat message length' in event.raw for event in d.host.events)
-            or any('Unrecognized VMail envelope' in line for line in d.said))
+            or any('VMail not understood' in line for line in d.said))
 
 
 @pytest.mark.parametrize('prefix', ['', '<TL>\r\n', '<QSYR>\r\n'])
@@ -369,7 +369,7 @@ def test_timeout_keeps_automatic_mail_gated_but_operator_send_warns_and_queues()
     d.receive('<SMR>')
     assert d.session.parking.store.get(first['id'])['state'] == 'uncertain'
     assert d.session.parking.store.records[-1]['state'] == 'in_flight'
-    assert any('attribution is ambiguous' in line for line in d.said)
+    assert any('for one of the two messages sent' in line for line in d.said)
 
 
 def test_cancellation_inflight_keeps_owner_and_honors_smr():
@@ -426,7 +426,7 @@ def test_delayed_email_smr_cannot_complete_parked_or_direct_mail(action):
     d.receive('<SMR>')
     assert d.session.mail_ack.kind == 'direct' and d.session.mail_ack.busy
     assert d.session.parking.store.records[-1]['state'] == 'in_flight'
-    assert any('attribution is ambiguous' in line for line in d.said)
+    assert any('for one of the two messages sent' in line for line in d.said)
     assert d.session.parking.store.records[-2]['state'] == 'queued'
 
 

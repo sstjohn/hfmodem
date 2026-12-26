@@ -10,8 +10,8 @@ import os
 from pathlib import Path
 
 from .bbs import ExportError
-from .bbs_download import validate_offer, DOWNLOAD_SECONDS
-from .filetransfer import parse_offer
+from .bbs_download import validate_offer, STALL_SECONDS
+from .filetransfer import ANSWER_SECONDS, parse_offer
 
 
 def configured_directory(override=None, *, station_path=None):
@@ -40,7 +40,6 @@ class BBSServer:
         self._future = None
         self._executor = None
         self.reset()
-        self.advertise()
 
     @property
     def active(self):
@@ -50,7 +49,7 @@ class BBSServer:
         lease, self.application_lease = self.application_lease, None
         self.phase = None
         self.payload = None
-        self.generation = self.catalog_generation = self.dial = self.deadline = None
+        self.generation = self.catalog_generation = self.dial = self.started = self.limit = None
         self.name = None
         if lease and getattr(self.session, 'bbs', None):
             self.session.bbs.transfer_done(lease, outcome)
@@ -90,8 +89,8 @@ class BBSServer:
             return
         if not self.valid_link():
             self.reset()
-        elif self.session.client.clock() >= self.deadline:
-            self.session.say('BBS send timed out; receipt unconfirmed')
+        elif self.expired():
+            self.session.say('BBS send timed out')
             leased = bool(self.application_lease)
             self.reset('failed')
             if not leased:
@@ -102,6 +101,14 @@ class BBSServer:
             if (not (c.data_writer and c.data_writer.pending) and after is not None
                     and c.buffer_sequence > after and c.buffer == 0 and not c.ptt and not c.pending):
                 self.reset('complete')
+
+    def _wait(self, phase, limit):
+        self.phase, self.started, self.limit = phase, self.session.client.clock(), limit
+
+    def expired(self):
+        """The peer's time runs from the delivery of what it has to answer."""
+        c = self.session.client
+        return min(c.clock() - self.started, c.quiet_s(sent=True)) >= self.limit
 
     def _bind(self, generation):
         s, c = self.session, self.session.client
@@ -119,7 +126,7 @@ class BBSServer:
             raise ExportError('Empty or oversized directory')
         self.session.client.send_text(message)
         if self.application_lease:
-            self.phase, self.deadline = 'directory', self.session.client.clock() + 60
+            self._wait('directory', ANSWER_SECONDS)
         else:
             self.phase = None
 
@@ -140,7 +147,7 @@ class BBSServer:
         self.payload = '<SFB>' + base64.b64encode(compressed).decode('ascii')
         self.name = name
         self._bind(snapshot.generation)
-        self.deadline, self.phase = self.session.client.clock() + 60, 'offer'
+        self._wait('offer', ANSWER_SECONDS)
         self.session.client.send_text(offer.raw)
 
     def _prepare(self, text, peer):
@@ -168,8 +175,7 @@ class BBSServer:
                 if not getattr(s, 'bbs', None) or not s.bbs.active:
                     s.files.stop('peer refused BBS file')
             elif text == '<SFRD>' and self.phase == 'offer':
-                self.phase = 'receipt'
-                self.deadline = c.clock() + DOWNLOAD_SECONDS
+                self._wait('receipt', STALL_SECONDS)
                 c.send_text(self.payload)
             elif text == '<SFOK>' and self.phase == 'receipt':
                 s.say(f'BBS file receipt confirmed by {s.peer}: {self.name}')
@@ -197,7 +203,8 @@ class BBSServer:
                 if self._executor is None:
                     self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='bbs-export')
                 self._bind(self.catalog.generation)
-                self.name, self.phase, self.deadline = text, 'preparing', c.clock() + 60
+                self.name = text
+                self._wait('preparing', ANSWER_SECONDS)
                 self._future = self._executor.submit(self._prepare, text, s.peer)
             else:
                 kind, result = self._prepare(text, s.peer)

@@ -26,10 +26,11 @@ accordingly.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
-from . import compress, p2rx, pactor2, rxfront, spec
+from . import cipher as CIPHER, compress, p2rx, pactor1, pactor2, rxfront, spec
 
 _TAG = {"connect": "CONNECT", "cs": "CS", "packet": "HEADER",
         "detect": "P2-PAIR", "fsk": "P1-FSK", "p1reply": "P1-BURST",
@@ -47,6 +48,48 @@ KeyError on its first one, discarding every later detection in that recording --
 on 10 of the 23 corpus fixtures. The lookup below is also made forgiving, because
 a monitor that stops reporting is worse than one that prints a name it does not
 recognise."""
+
+
+NO_KEY = "no payload cipher key fits this link; shown as received"
+
+ANNOUNCED = re.compile(rb"[0-9]([A-Za-z0-9/-]{3,}(\r|$)|\x1c)")
+"""A caller's first packet in the clear."""
+
+
+class _Encrypted:
+    """A link heard from its connect on, read with the installed provider."""
+
+    def __init__(self, provider, called: str):
+        self.provider, self.called = provider, called
+        self.cipher = None
+        self.clear = False
+        self.notice = None
+
+    def text(self, ev, payload: bytes) -> bytes:
+        """The packet's text in the clear, or as received when that fails."""
+        self.notice = None
+        if self.clear or ev.protocol == spec.Protocol.PACTOR1 and ev.packet[1] & spec.STATUS_QRT:
+            return payload
+        try:
+            if self.cipher is None:
+                if ANNOUNCED.match(payload):
+                    self.clear = True       # the first packet names its caller
+                    return payload
+                self.cipher = self.provider.open(CIPHER.LinkContext("", self.called, False, True))
+                if self.cipher is None:
+                    self.clear = True
+                    return payload
+                if not ANNOUNCED.match(self._opened(ev)):
+                    raise ValueError(NO_KEY)
+            return self._opened(ev)
+        except Exception as exc:
+            self.notice, self.clear = CIPHER.failed(exc), True
+            return payload
+
+    def _opened(self, ev) -> bytes:
+        text = bytes(self.cipher.open(*ev.counted_field()))
+        return (pactor1.packet_payload if ev.protocol == spec.Protocol.PACTOR1
+                else spec.field_payload)(text, ev.packet[1])
 
 
 class _Text:
@@ -73,20 +116,31 @@ class _Text:
         self._dec = compress.Decoder()
         self._si = compress.Supervisor()
         self._last = None
+        self._link = None
 
     def lines(self, ev) -> list[str]:
+        if (ev.kind == "connect" and ev.connect is not None
+                and (provider := CIPHER.provider()) is not None):
+            self._link = _Encrypted(provider, ev.connect.callsign)
         if ev.kind != "packet" or ev.packet is None:
             return []
         _, status, payload, ok = ev.packet
-        if not (ok and payload) or (status, payload) == self._last:
+        if not (ok and payload):
+            return []
+        if (status, payload) == self._last:
             return []
         self._last = (status, payload)
+        notice = None
+        if self._link is not None:
+            payload, notice = self._link.text(ev, payload), self._link.notice
         dt = (status >> 2) & (0b11 if ev.protocol == spec.Protocol.PACTOR1
                               else 0b111)
         data = self._si.feed(self._dec.feed(payload, dt, ev.protocol))
         blocks = [f"{'':7s}  {'SI':8s} " + _supervisor_text(*block)
                   for block in self._si.blocks]
         self._si.blocks.clear()
+        if notice:
+            blocks.append(f"{'':7s}  {'TEXT':8s} [{notice}]")
         printable = sum(32 <= b < 127 or b in (9, 10, 13) or b >= 128
                         for b in data)
         if not data or printable < 0.9 * len(data):
@@ -141,7 +195,8 @@ def _p2_data_events(audio) -> list[rxfront.Event]:
                     t, "packet",
                     f"P2 {path.name} {len(data)}B status=0x{st:02x} "
                     f"({rxfront._status_str(st)}) {data[:20]!r}  [CRC-VALID]",
-                    protocol="PACTOR-2", packet=(path.level + 1, st, data, True)))
+                    protocol="PACTOR-2", packet=(path.level + 1, st, data, True),
+                    cycle_long=long_frame))
     return sorted(out, key=lambda e: e.t)
 
 

@@ -147,30 +147,7 @@ def test_a_preview_leaves_the_handover_to_the_packet_that_drains_the_over(
         s.host.tick()
     assert tx.slots_used == [slot, nxt] and not tx.refused
     assert [what.split(' pkt')[0] for what in keyed] == [label]
-    if word == arq.CS_SPEED_UP:
-        assert (a._inflight.sl, a._inflight.seq, a._inflight.trial_from) == (2, 2, 1)
-        assert a._inflight.payload == b'X' * 5
-        assert bytes(a._outbuf) == b'X' * 15 and a._buffer_raw == queued
-        assert a.tx_acked_bytes == 5
-        assert not a._over_offered
-        assert not a._inflight.status & spec.STATUS_CHANGEOVER
-        # The guarded trial leaves bytes queued, so its ACK must precede the offer.
-        nxt = g.next_slot(nxt)
-        tx.aim(g, nxt)
-        live.now = live.pos = tx.key_instant(g, nxt) - onair._prekey_lead(live, 1920)
-        started = time.perf_counter()
-        # Rendering must follow this transmission, not the earlier trial.
-        keyed_before_reply = len(keyed)
-        a.on_rx_cs(arq.CS_ACK)
-        for _ in range(4):
-            if len(keyed) == 2:
-                break
-            s.host.tick()
-        assert tx.slots_used == [slot, nxt - 1, nxt] and not tx.refused
-        assert (a._inflight.sl, a._inflight.seq, a._inflight.payload) == (2, 3, b'X' * 15)
-        assert not a._outbuf and a._buffer_raw == 15 and a.tx_acked_bytes == 10
-    else:
-        assert a._inflight.payload == b'X' * queued
+    assert a._inflight.payload == b'X' * queued
     assert a._inflight.status & spec.STATUS_CHANGEOVER
     assert all(renders), renders
     assert onair.LATE_KEY not in capsys.readouterr().out

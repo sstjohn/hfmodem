@@ -132,14 +132,112 @@ def test_w6ids_long_greeting_is_read_and_answered_on_its_cycle(tmp_path, monkeyp
                                   reach=(120, 120))[:2] == (arq.CS_REQUEST, 0)
 
 
+def test_an_unread_marker_after_cs6_keeps_the_long_answer_slot(tmp_path, monkeypatch):
+    host, grid, tx, live, rx, _, delivered, settle, slot = _after_turn(tmp_path, monkeypatch)
+    grid.note_p2_packet(HEAD)
+    host.arq.cycle_long = True
+    live.audio[FRAME - onair.P2_KEY_LEAD_N:FRAME + FS // 8] = 0
+    probe, _ = onair._regear_next_slot(grid, slot, host.arq.cycle_long)
+    assert probe == slot
+    tx.aim(grid, probe)
+    token, audio, origin, _ = _collect_reply(live, grid, tx, rx, probe)
+    phase = onair._p2_irs_phase(grid, probe)
+    _, _, answered = onair._receive_p2_irs(live, grid, tx, rx, probe, audio, origin, settle, phase)
+    assert answered == tx.slot == slot + arq.LONG_TICKS - 1
+    assert grid.cycle_long and not rx.frame_seen
+    assert b"".join(delivered) == b"RMS"
+    host.arq.finish_receive_opportunity(token)
+
+
 def test_w6ids_break_in_keys_our_raster_parity(tmp_path, monkeypatch):
     host, grid, tx, live, rx, emitted, delivered, settle, slot = _after_turn(tmp_path, monkeypatch)
     host.arq.on_host_disconnect()
     keyed = _read_frame(host, grid, tx, live, rx, settle, slot)
+    assert host.arq.role == arq.IRS and keyed.swapped != FRAME_SWAPPED
     replay, at = _keyed_at(keyed, emitted[-1])
     assert p2rx.control_signal_at(replay, at, swapped=not FRAME_SWAPPED,
+                                  reach=(120, 120))[:2] == (arq.CS_REQUEST, 0)
+
+    # The greeting used the first long cycle. Three more slots reverse parity.
+    grid.cycles += 1
+    slot = keyed.slot + arq.LONG_TICKS
+    live.audio = np.pad(live.audio, (0, 4 * SLOT_N))
+    live.limit = live.audio.size
+    live.pos = keyed.emitted_end
+    live.now = live.pos + live.lat_in
+    tx.aim(grid, slot)
+    token, audio, origin, _ = _collect_reply(live, grid, tx, rx, slot)
+    phase = onair._p2_irs_phase(grid, slot)
+    _, _, answered = onair._receive_p2_irs(live, grid, tx, rx, slot, audio, origin,
+                                           settle, phase)
+    assert answered == slot
+    host.tick(elapsed_ticks=arq.LONG_TICKS, cycle_ticks=grid.ticks)
+    host.arq.finish_receive_opportunity(token)
+    keyed = grid._p2_keyed_reply
+    assert tx.slots_used == [SLOT, SLOT + 1, slot - arq.LONG_TICKS, slot]
+    assert keyed.phase == PHASE + (slot - SLOT) * SLOT_N + onair.P2_TURN_N
+    replay, at = _keyed_at(keyed, emitted[-1])
+    assert p2rx.control_signal_at(replay, at, swapped=FRAME_SWAPPED,
                                   entries=(arq.CS_BREAKIN,),
                                   reach=(120, 120))[:2] == (arq.CS_BREAKIN, 0)
-    body = p2rx.changeover_body(replay, at, bin_pair=12, swapped=not FRAME_SWAPPED)
+    body = p2rx.changeover_body(replay, at, bin_pair=12, swapped=FRAME_SWAPPED)
     assert body == pactor2.changeover_field(b"", 0)
-    assert keyed.swapped != FRAME_SWAPPED
+    assert keyed.swapped == FRAME_SWAPPED
+
+
+@pytest.mark.parametrize('long', [False, True], ids=['to-short', 'to-long'])
+def test_the_first_packet_of_a_new_cycle_length_is_answered_on_it(tmp_path, monkeypatch, long):
+    """The raster takes the length our packet was keyed at one cycle later."""
+    host, _ = granted()
+    grid = onair._MasterGrid(0, SLOT_N, 0, packet_n=46_080, cs_n=5_760, d_max_n=6_240)
+    grid.protocol = spec.Protocol.PACTOR2
+    grid.regear(not long)
+    host.arq.cycle_long = long
+    tx = onair.RadioTx(None, transmit=False, outdir=tmp_path, settle=.040, tr_switch_s=.070)
+    tx.attach(host)
+    host.peer = tx
+    monkeypatch.setattr(onair.session, "write_wav", lambda *args: None)
+    monkeypatch.setattr(onair.wav, "write", lambda *args, **kwargs: None)
+    tx.aim(grid, 1)
+    (tx.send_p2_long_packet if long else tx.send_p2_packet)(1, b"", 0x41)
+    keyed = grid._p2_keyed_reply
+    assert keyed.long_cycle is long
+    assert keyed.nominal - keyed.phase == round((3.392 if long else .892) * FS)
+
+
+@pytest.mark.parametrize('path_ms', [0, 140])
+@pytest.mark.parametrize('cycle_s', [spec.CYCLE_SHORT_S, spec.CYCLE_SHORT_LONGPATH_S],
+                         ids=['ordinary', 'longpath'])
+def test_a_long_cycle_opens_and_closes_at_the_peers_next_packet(cycle_s, path_ms):
+    slot_n = round(cycle_s * FS)
+    grid = onair._MasterGrid(1000, slot_n, 0, packet_n=46_080, cs_n=5_760, d_max_n=6_240)
+    grid.protocol = spec.Protocol.PACTOR2
+    grid.sending = False
+
+    def heard(slot):
+        """A packet whose short answer is due in `slot`, `path_ms` behind our raster."""
+        return (1000 + slot * slot_n + onair.P2_PHASE_DELAY_N
+                + round((path_ms / 1000 - .892) * FS))
+
+    # The first long packet comes one slot after the last short one.
+    grid.note_p2_packet(heard(5))
+    slot, _ = onair._regear_next_slot(grid, 6, True)
+    assert (slot, onair._p2_irs_phase(grid, slot)) == (6, heard(6))
+
+    # It is answered two slots later, and the next comes three after it.
+    grid.regear(True)
+    assert onair._p2_irs_phase(grid, 8) == heard(6)
+    grid.note_p2_packet(heard(6))
+    slot, _ = onair._regear_next_slot(grid, 11, True)
+    assert (slot, onair._p2_irs_phase(grid, slot)) == (11, heard(9))
+
+    # A return to the short cycle opens at that same packet.
+    slot, _ = onair._regear_next_slot(grid, 11, False)
+    assert (slot, onair._p2_irs_phase(grid, slot)) == (9, heard(9))
+
+
+@pytest.mark.parametrize('cycle_s, answer_s', [
+    (spec.CYCLE_SHORT_S, 3.392), (spec.CYCLE_SHORT_LONGPATH_S, 3.692)], ids=['ordinary', 'longpath'])
+def test_the_answer_to_our_long_packet_is_due_in_its_third_slot(cycle_s, answer_s):
+    keyed = onair._P2KeyedReply(1, 0, 0, arq.LONG_TICKS * round(cycle_s * FS), False)
+    assert keyed.long_cycle and keyed.nominal == round(answer_s * FS)

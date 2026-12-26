@@ -253,7 +253,7 @@ def test_acked_counter_updates_only_on_a_keyed_answer():
     assert m.acked_counter == 1
 
 
-@pytest.mark.parametrize('status', [0x05, 0x81])
+@pytest.mark.parametrize('status', [0x81, 0xe1])
 def test_single_copy_unsupported_source_still_ends_mail(status):
     at = 48000
     wave = p4shorttx.short_packet(TEXT, status)
@@ -305,16 +305,21 @@ def test_acquisition_waits_for_the_whole_bracket(delta):
 
 
 def test_p4_status_rule_per_kind():
+    from hfmodem.shrike import compress, spec
     from hfmodem.shrike.p4hold import BreakinHold
+    encoded = compress._encode_candidate(b'119 daily minutes', 40, spec.DataType.HUFFMAN,
+                                         False, spec.Protocol.PACTOR3)
+    huffman = normal(status=5, data=encoded.data).frame
     h = BreakinHold(FS)
     h.acked_counter = 0
     for kind in ('body', 'normal'):
         h._select(kind)
         assert h.status_ok(normal(status=1).frame, combined=True)
         assert not h.status_ok(normal(status=3).frame, combined=True)
-        assert not h.status_ok(normal(status=5).frame, combined=True)
+        assert h.status_ok(huffman, combined=True)
+        assert not h.status_ok(normal(status=0x0d).frame, combined=True)
         assert not h.status_ok(normal(status=0x81).frame, combined=True)
-        assert h.status_ok(normal(status=5).frame, combined=False)
+        assert h.status_ok(huffman, combined=False)
     assert h.status_ok(normal(status=0x61).frame, combined=True)
     h.acked_counter = 3
     assert [h.status_ok(normal(status=c).frame, combined=True) for c in range(4)] == [True, False, False, True]
@@ -371,6 +376,7 @@ def test_placed_normal_read_preserves_other_packets(kind):
 def test_hold_reader_preserves_recorded_long_and_chirp():
     from scipy.io import wavfile
     from hfmodem.shrike.p4receiver import Clock, Expect
+    from hfmodem.tests.shrike import corpora
     from hfmodem.tests.shrike.test_p4chirp import REAL_FIELDS
 
     fs, pcm = wavfile.read(FX/'n9vc-long-ack.wav')
@@ -383,20 +389,16 @@ def test_hold_reader_preserves_recorded_long_and_chirp():
     assert records[-1].observation.kind == Kind.LONG
     records = r.read_window(audio[:round(4.40*fs)], 0, whole=True)
     assert records[-1].observation.kind == Kind.LONG
-    chirps = FX.parent/'sigidwiki/p4-chirps/audio.npz'
-    if not chirps.exists():
-        pytest.skip(f"{chirps} is absent")
-    with np.load(chirps) as fixture:
-        fs = int(fixture['fs'])
-        for row, field in zip(fixture['audio'], REAL_FIELDS):
-            r = P4Receiver(fs, admitted=True, chirp=True)
-            r.enable_hold()
-            r.expected = True
-            r.clock = Clock(Expect.PACKET, fs//3, .33, 3.75, -242.4)
-            records = r.read_window(np.r_[np.zeros(fs//3), row, np.zeros(fs//3)], 0, whole=True)
-            assert len(records) == 1 and records[0].observation.kind == Kind.CHIRP
-            frame = records[0].observation.frame
-            assert p4frame.encode_field(frame.data, frame.status) == field
+    fs, rows, _ = corpora.chirps()
+    for row, field in zip(rows, REAL_FIELDS):
+        r = P4Receiver(fs, admitted=True, chirp=True)
+        r.enable_hold()
+        r.expected = True
+        r.clock = Clock(Expect.PACKET, fs//3, .33, 3.75, corpora.CHIRPS_CFO)
+        records = r.read_window(np.r_[np.zeros(fs//3), row, np.zeros(fs//3)], 0, whole=True)
+        assert len(records) == 1 and records[0].observation.kind == Kind.CHIRP
+        frame = records[0].observation.frame
+        assert p4frame.encode_field(frame.data, frame.status) == field
 
 
 def test_late_normal_enrichment_is_delivered_without_a_late_key():

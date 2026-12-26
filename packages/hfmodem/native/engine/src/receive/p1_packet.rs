@@ -255,6 +255,17 @@ pub struct Evidence {
     pub prefix_ok: bool,
 }
 
+const STATUS_QRT: u8 = 0x80;
+
+pub fn packet_payload(field: Bytes, status: u8) -> Bytes {
+    // QRT fill occupies fixed positions within the body.
+    if status & STATUS_QRT != 0 || matches!((status >> 2) & 3, 1 | 2) {
+        field
+    } else {
+        field.into_iter().filter(|&b| b != 0x1e).collect()
+    }
+}
+
 #[cfg_attr(test, derive(PartialEq))]
 pub struct Packet {
     pub read: usize,
@@ -365,12 +376,7 @@ async fn select_work(
                     if pass.packets.len() == limit {
                         return Err("packet observation limit exceeded");
                     }
-                    let data_type = (status >> 2) & 3;
-                    let payload = if data_type == 1 || data_type == 2 {
-                        field
-                    } else {
-                        field.into_iter().filter(|&b| b != 0x1e).collect()
-                    };
+                    let payload = packet_payload(field, status);
                     pass.packets.push(Packet {
                         read: read_id,
                         evidence: evidence_ids[polarity][i],
@@ -549,12 +555,7 @@ pub async fn expected_work(
                             trials::push(key, 0, TrialSelection::Selected)?;
                         }
                         let key = (baud, status, field.clone());
-                        let data_type = (status >> 2) & 3;
-                        let payload = if data_type == 1 || data_type == 2 {
-                            field
-                        } else {
-                            field.into_iter().filter(|&b| b != 0x1e).collect()
-                        };
+                        let payload = packet_payload(field, status);
                         let packet = Packet {
                             read: baud / 100 - 1,
                             evidence: 0,
@@ -791,6 +792,17 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn only_uncoded_non_qrt_packets_drop_fill() {
+        let field = Bytes::try_from(&b"\x1eA\x1eB\x1e"[..]).unwrap();
+        for status in [STATUS_QRT | 1, 1 << 2, 2 << 2] {
+            assert_eq!(packet_payload(field.clone(), status), field);
+        }
+        for status in [0, 3 << 2] {
+            assert_eq!(packet_payload(field.clone(), status).as_slice(), b"AB");
         }
     }
 

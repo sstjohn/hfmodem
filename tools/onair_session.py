@@ -3,63 +3,39 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """One command for a supervised on-air connect session.
 
-Operator time on a shared band is the scarcest thing in this project, and the two
-sessions that lost it were lost to improvisation at the radio: a frequency change
-without re-sensing, a power command whose failure went unread, and a detector
-argued with mid-session. Everything here is decided beforehand so the session is
-execution only.
-
 Per target, in order, stopping at the first connect:
 
     QSY to the dial  ->  verify it reads back  ->  verify the data mode reads back
          ->  verify PTT is down  ->  listen  ->  call, or skip and move on
 
 Winlink publishes the signal CENTRE; the dial is 1500 Hz below it (:data:`DIAL_OFFSET_HZ`).
-Both are printed everywhere a frequency appears, because at the radio they are two
-different numbers and only one of them goes into the VFO.
+Both are printed wherever a frequency appears; only the dial goes into the VFO.
 
 Nothing is keyed without ``--arm``, and ``--arm`` is refused unless the rig
-identifies as ``--expect-model`` and confirms the mode it was told to use — in a
-voice mode an FT-891 routes the microphone rather than the USB codec, and the
-attempt would key an unmodulated carrier for the length of every burst. The dial
-and the mode are both re-sensed after every QSY, never carried over from the
-previous frequency. A dry run does all of it except arm, which is the rehearsal
-this wants before the slot opens.
+identifies as ``--expect-model`` and confirms the mode it was told to use. In a
+voice mode an FT-891 takes its audio from the microphone, so the attempt would key
+an unmodulated carrier. Dial and mode are read again after every QSY. A dry run does
+all of it except arm.
 
-Each attempt keys the serial line named by ``--ptt-device`` and leaves rigctld to
-tune. On 2026-08-13 this station's daemon answered every command until the first
-key-down and then answered nothing — twelve unkeys out of twelve, ~8.4 s of
-unintended carrier apiece — while the line read low instantly, eight of eight.
+Each attempt keys the serial line named by ``--ptt-device``; rigctld only
+tunes, because on the FT-891 it stops answering at key-down.
 
-The callsign goes out once, in Morse, by :mod:`hfmodem.core.cwid`, at the end of the
-session and nowhere else — nothing in a connect attempt names this station, since
-the connect-request burst is keyed to the *called* gateway's callsign and our own
-call rides the link-setup, which only goes out after a gateway answers. Sent
-after every attempt it would be Morse in the middle of a run of connect
-requests and, on a session that connected, Morse inside somebody's ARQ link: a
-transmission out of turn that corrupts the exchange for the peer. So it is sent at
-the end of a communication, it is not sent at all while a link is still open, and
-the ten-minute identification reminders are printed rather than keyed. The operator
-is at the control point and identifies by hand, as he has throughout.
+The callsign is sent once, in Morse, at the end of the session, and not while a link
+is still open.
 
-Everything the session hears is kept: each target's listen window and each
-attempt's receive audio as timestamped WAVs, each attempt's full output as a
-transcript, all under ``logs/onair/<session>``. Only ``--no-record`` turns that
-off. The one on-air session that could be diagnosed afterwards was the one that
-happened to be recorded — it held two answers from a gateway this software walked
-straight past — and the ones that were not are simply gone.
+Everything the session hears is kept under ``logs/onair/<session>``: each target's
+listen window and each attempt's receive audio as timestamped WAVs, and each
+attempt's output as a transcript. ``--no-record`` turns that off.
 
-The channel sense can be overruled with ``--force``, which is what the operator's
-own ears are for; a receiver that is deaf or being muted by another transmitter
-cannot be overruled, because it is not a judgement about the band. ``--calls``
-names the stations to work and the order to work them in, over the nearest-first
-ranking.
+``--force`` overrules a busy channel when you have listened yourself. It does not
+overrule a receiver that is deaf or muted by another transmitter. ``--calls`` names
+the stations to work and their order, in place of nearest first.
 
     # rehearsal, transmits nothing
     python3 tools/onair_session.py --mycall MYCALL --band 40 --dry-run
 
     # the real thing
-    python3 tools/onair_session.py --mycall MYCALL --band 40 \
+    python3 tools/onair_session.py --mycall MYCALL --band 40 \\
         --calls KB9MMT --rigctld 127.0.0.1:4532 --expect-model FT-891 --arm
 """
 from __future__ import annotations
@@ -439,6 +415,7 @@ class Sense(NamedTuple):
     margin: float
     loud: float
     quiet: float
+    band: float
     judged: bool
 
 
@@ -455,8 +432,7 @@ def listen(secs: float, device: str, record: Path | None = None,
             sd.stop()
         a = audio[:, 0]
         busy, _per_sec, margin = is_busy(a, FS, band)
-        loud, quiet = level_range(a)
-        measured = Sense(busy, margin, loud, quiet, scores(a, FS, band) is not None)
+        measured = Sense(busy, margin, *level_range(a), scores(a, FS, band) is not None)
         from hfmodem.core.recording import RecordingSession, ResolvedRecording, resolve_recording, record_window
         resolved = ResolvedRecording(policy, 'inherited') if policy else resolve_recording()
         directory = record.parent / record.stem if record is not None else Path('logs/sense') / str(time.time_ns())
@@ -953,7 +929,7 @@ def session() -> int:
                     # whole window on it. Neither fault is `--force`'s to overrule and the
                     # sentence itself says so; this end used to let --force past the
                     # intermittent one, which is a rig somebody else is keying.
-                    fault = receiver_fault(sense.loud, sense.quiet, seconds=args.listen,
+                    fault = receiver_fault(sense.loud, sense.quiet, sense.band, seconds=args.listen,
                                            device=args.device)
                     if fault is not None:
                         print(f"\n*** {fault.reason}\n    Stopping the session: no target "
@@ -965,7 +941,7 @@ def session() -> int:
                                    f"-> {'BUSY' if sense.busy else 'clear'}")
                     else:
                         verdict = ("NO VERDICT — too little live audio in this window to "
-                                   "score, which is not the same as a clear channel")
+                                   "score")
                     if sense.busy:
                         verdict += (", but --force is set — calling anyway" if args.force
                                     else ", skipping")
@@ -1000,10 +976,9 @@ def session() -> int:
                             print(f"\n*** attempt claim problem: {exc}, after it transmitted. "
                                   "Stopping the session. ***", flush=True)
                         else:
-                            print(f"\n*** the attempt never reached the air ({exc}). That is "
-                                  "this software failing, not a gateway staying silent — the "
-                                  "lines above are the diagnosis. Stopping with the slot "
-                                  "intact. ***", flush=True)
+                            print(f"\n*** the attempt never reached the air ({exc}); see "
+                                  "the lines above. Stopping with the slot intact. ***",
+                                  flush=True)
                         result = 4
                         break
                     except claim.ClaimError as exc:
@@ -1021,9 +996,8 @@ def session() -> int:
                         print("   ", line)
                     if not attempted:
                         owes_id = already_owes_id       # this attempt added no transmission
-                        print(f"\n*** the attempt never reached the air (exit {rc}). That is this "
-                              "software failing, not a gateway staying silent — the lines above "
-                              "are the diagnosis. Stopping with the slot intact. ***")
+                        print(f"\n*** the attempt never reached the air (exit {rc}); see the "
+                              "lines above. Stopping with the slot intact. ***")
                         result = 4
                         break
                     if rc == 0 and "CONNECTED" in out:
@@ -1036,20 +1010,19 @@ def session() -> int:
                         # 2026-08-26), so an unanswered close is not by itself a peer
                         # that ignored us.
                         if "DISCONNECTED: clean close" in out:
-                            print(f"    Local session closed; disconnect sent to {call}. "
-                                  "Peer receipt is unconfirmed.")
+                            print(f"    Local session closed; disconnect sent to {call}.")
                         else:
                             link_open = call
                             print(f"    Local close to {call} did not complete. "
-                                  "Peer state is unknown; allow its inactivity timeout.")
+                                  "Allow its inactivity timeout.")
                         result = 0
                         break
                     if attempt_lost_transmitter(out):
                         # Not a per-target condition: a rig that cannot key does not get
                         # better at the next channel, and every target called over it
                         # would log the same false silence in turn.
-                        print(f"\n*** the transmitter has been taken down — not {call} "
-                              "staying silent. Stopping the session with the remaining "
+                        print("\n*** the transmitter has been taken down. "
+                              "Stopping the session with the remaining "
                               "target(s) uncalled. ***")
                         result = 6
                         break

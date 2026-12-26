@@ -130,8 +130,12 @@ def test_write_syncs_everything_before_the_rename_and_keeps_the_umask(tmp_path, 
         path = banks.write(BUILTIN, tmp_path / 'bank', tables=True)
     finally:
         os.umask(previous)
+    files = len(list(path.iterdir()))
+    if os.name == 'nt':  # neither a directory to sync nor a umask
+        assert len(synced) == files
+        return
     # Each file, the directory before the rename, and its parent after it.
-    assert len(synced) == len(list(path.iterdir())) + 2
+    assert len(synced) == files + 2
     assert (path.stat().st_mode & 0o777) == 0o755
     assert all((p.stat().st_mode & 0o777) == 0o644 for p in path.iterdir())
 

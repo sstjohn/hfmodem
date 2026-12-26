@@ -113,6 +113,8 @@ def test_a_real_greeting_is_answered(banner, gateway, challenge):
     out = s.feed(banner)
     assert s.remote_sid == "[WL2K-5.0-B2FWIHJM$]"
     assert s.challenge == challenge
+    assert out == (b";FW: W9SSJ\r[HFM-0.2-B2FHM$]\r"
+                   + f"; {gateway} DE W9SSJ (EN63)\rFF\r".encode())
     lines = out.decode().split("\r")
     assert lines[0] == ";FW: W9SSJ"
     assert lines[1] == "[HFM-0.2-B2FHM$]"
@@ -170,6 +172,42 @@ def test_secure_login_published_vectors():
     specification points to. The password's case matters."""
     assert secure_login_response("23753528", "FOOBAR") == "72768415"
     assert secure_login_response("23753528", "FooBar") == "95074758"
+
+
+@pytest.mark.parametrize("challenge, password, answer", [
+    ("12345678", "EXAMPLE1", "99498902"),
+    ("12345678", "Example1", "96878136"),
+    ("00000042", "correct horse", "12014698"),
+    ("00000058", "MADEUP", "07923182"),
+    ("00000033", "MADEUP", "01064697"),
+])
+def test_secure_login_examples(challenge, password, answer):
+    """Case, spaces and leading zeros count, and the answer is always eight digits."""
+    assert secure_login_response(challenge, password) == answer
+    s = B2FSession("W9SSJ", role="calling", target="KC9GHZ", password=password)
+    out = s.feed(KC9GHZ.replace(b"55734713", challenge.encode()))
+    assert [x for x in out.split(b"\r") if x.startswith(b";PR:")] == [f";PR: {answer}".encode()]
+
+
+@pytest.mark.parametrize("challenge", ["5573x713", "12345678901"])
+def test_a_damaged_challenge_ends_the_login(challenge):
+    s = B2FSession("W9SSJ", role="calling", target="KC9GHZ", password="MADEUP")
+    assert s.feed(KC9GHZ.replace(b"55734713", challenge.encode())) == b""
+    assert "login challenge" in s.failure
+
+
+def test_an_empty_challenge_line_asks_for_no_answer():
+    s = B2FSession("W9SSJ", role="calling", target="KC9GHZ", password="MADEUP")
+    out = s.feed(KC9GHZ.replace(b"55734713", b""))
+    assert out.startswith(b";FW: W9SSJ\r") and b";PR:" not in out
+    assert not s.failure
+
+
+def test_a_password_outside_ascii_ends_the_login_unshown():
+    s = B2FSession("W9SSJ", role="calling", target="KC9GHZ", password="MAD\u00c9UP")
+    assert s.feed(KC9GHZ) == b""
+    assert "ASCII" in s.failure
+    assert "MAD" not in s.failure + "".join(s.log_lines)
 
 
 # --------------------------------------------------------------------------- #
@@ -1368,3 +1406,10 @@ def test_a_source_gap_after_the_greeting_leaves_the_session_alone():
     assert not s.failure
     s.source_lost("counter gap")
     assert not s.failure
+
+
+@pytest.mark.parametrize('prompt', ['; W9SSJ DE N0CALL (EN34)>', ';W9SSJ DE N0CALL (EN34)>',
+                                    '; W9SSJ de N0CALL >', 'W9SSJ DE N0CALL>', '>'])
+def test_a_station_called_directly_may_spell_its_prompt_its_own_way(prompt):
+    caller = B2FSession('W9SSJ', target='N0CALL')
+    assert b';FW: W9SSJ' in caller.feed(f'[RMS Express-1.7-B2FHM$]\r{prompt}\r'.encode())

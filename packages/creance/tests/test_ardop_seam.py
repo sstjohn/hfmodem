@@ -72,7 +72,7 @@ def test_creance_can_reach_an_ardop_modem(besra_link):
 def test_the_modem_identifies_itself(besra_link):
     """A version string means the command socket carried a request and the reply
     came back correlated to it — the whole transport, in one round trip."""
-    assert besra_link.request_version().startswith("besra")
+    assert besra_link.request_version().startswith("hfmodem-")
 
 
 def test_desired_state_is_recorded_before_the_socket_exists(besra_link):

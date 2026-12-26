@@ -14,11 +14,17 @@ Project contact: [hfmodem@ssj.lol](mailto:hfmodem@ssj.lol).
 | PACTOR | Beta (1, 3 and 4); experimental (2) | shrike | [PACTOR guide](viz/pactor-explained.html), [PACTOR-4 protocol and PRNG](viz/pactor4-explained.html), [PACTOR-4 status](STATUS.md#pactor-4) |
 | VARA | Beta | kestrel | [VARA](viz/vara-explained.html) |
 | ARDOP | Beta; experimental (Burst) | besra | [ARDOP](viz/ardop-explained.html), [Burst](protocols/ardop/22-BURST.md) |
+| Mercury | Experimental | osprey | [Station setup and waveforms](implementation/mercury/MODEM.md) |
+| Data2G | Experimental | goshawk | [Station use and mode coverage](implementation/data2g/MODEM.md) |
 | Robust Packet | Experimental | brubru | [Illustrated guide](viz/robust-packet-explained.html), [waveform](protocols/robust-packet/waveform.md), [framing](protocols/robust-packet/framing.md), [link boundary](implementation/robust-packet/link.md), [station](implementation/robust-packet/station.md) |
-| RTTY, SITOR-B and NAVTEX | Experimental | lanner | [Illustrated text-mode guide](viz/rtty-explained.html), [implementation](implementation/sitor/README.md) |
+| RTTY, SITOR and NAVTEX | Experimental | lanner | [Illustrated text-mode guide](viz/rtty-explained.html), [implementation](implementation/sitor/README.md), [SITOR-A contacts](protocols/sitor/SITOR-A.md) |
 | MIL-STD-188-110, STANAG waveforms, 2G ALE and HF selcall | Alpha | bateleur | [Illustrated STANAG and military-waveform guide](viz/stanag-explained.html), [host interfaces](implementation/bateleur/README.md), [ALE and selcall console](console-hflink.md) |
 | Maritime DSC | Experimental | bateleur | [Calls and distress alerts](protocols/bateleur/DSC.md) |
 | WWV and WWVH time signals | Experimental | melierax | [Time signals](clock.md) |
+| Aether HF | Experimental; follows a published draft | kite | [Aether HF](console-radiopost.md#aether-hf) |
+| HFDL, as an aircraft or a ground station, and aviation SELCAL | Experimental | peregrine | [HF data link](protocols/hfdl/HFDL.md), [aviation SELCAL](protocols/selcal/SELCAL.md) |
+| JS8 | Experimental | harrier | [JS8](protocols/harrier/JS8.md) |
+| FT8 and WSPR | Experimental | harrier | [FT8 and WSPR](protocols/harrier/FT8-WSPR.md) |
 | sabir | Experimental | sabir | [Experimental mode](viz/sabir-explained.html) |
 | Voice and CW | Experimental | macagua, merlin | [Supervised contacts](CONSOLE.md#voice-and-cw) |
 
@@ -30,7 +36,8 @@ transfers, independent decodes and simulation results.
 
 Start with the [Winlink quickstart](CONSOLE.md#install-and-receive-winlink-mail)
 or [VARA chat quickstart](CONSOLE.md#vara-chat-quickstart)
-for an FTDX10 or FT-891 on macOS or Linux.
+for an FTDX10 or FT-891 on macOS or Linux. For another radio, see
+[Use your own radio](YOUR-RADIO.md).
 
 | Subject | Reference |
 |---|---|
@@ -44,12 +51,15 @@ for an FTDX10 or FT-891 on macOS or Linux.
 | Kestrel chat, passive QSO following and VMail | [Quickstart and commands](CONSOLE.md#vara-chat-quickstart) |
 | Supervised voice and CW | [Contact commands](CONSOLE.md#voice-and-cw) |
 | VARA transmit calibration | [Calibration](CONSOLE.md#vara-transmit-calibration) |
+| A contact went wrong: send it to the developers | [Contact reports](REPORT.md) |
 | Single-mode receive monitoring | [Console monitor](console-monitor.md) |
 | Mode announcements, sent and read | [RSID](rsid.md) |
 | Setting the clock from WWV, and sending a time signal | [Time signals](clock.md) |
+| Hearing FT8 and WSPR | [FT8 and WSPR](protocols/harrier/FT8-WSPR.md) |
 | Automatic ALE, calls and native text; selcall and paging | [HFLINK console](console-hflink.md) |
-| Application and modem hosts | [Host compatibility](HOST-COMPATIBILITY.md) |
+| Application and modem hosts | [Host compatibility](HOST-COMPATIBILITY.md), [Winlink Modem Host Interface](WMHI.md) |
 | Station files | [Configuration](CONFIG.md) |
+| The original Mercury and Data2G programs | [Use them with a station](ORIGINAL-MODEMS.md) |
 | Shared components and mode implementations | [Architecture](../ARCHITECTURE.md) |
 
 ## Technical references
@@ -58,6 +68,7 @@ for an FTDX10 or FT-891 on macOS or Linux.
 |---|---|
 | PACTOR-4 framing, coding and PRNG | [Protocol guide](viz/pactor4-explained.html), [packet framing](protocols/pactor/pactor4-framing.md), [PRNG](protocols/pactor/pactor4-prng.md), [C2 recipes](protocols/pactor/pactor4-c2-derivation.md) |
 | PACTOR generation selection | [Capability negotiation](protocols/pactor/pactor-capability.md) |
+| PACTOR payload cipher | [Plug-in interface](protocols/pactor/pactor-payload-cipher.md) |
 | PACTOR implementation inputs | [Constants, coding and permutation map](protocols/pactor/implementation-constants.md) |
 | VARA implementation inputs | [Constants and high-speed waveform map](protocols/vara/implementation-constants.md) |
 | Sources and strength of evidence | [Evidence tiers](protocols/EVIDENCE.md) |

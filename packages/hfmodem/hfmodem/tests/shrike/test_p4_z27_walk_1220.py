@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Unbroken Z27 walks a long down two copies per form to the chirp.
+"""Unbroken Z27 walks a long down to the chirp.
 
 K4MSU-40 12-20 04:02Z: a weak V27 left SL4 c3 keyed ahead of an unsettled
 c2, and eleven Z27 answered its copies; each drew SL4 c3 again. A Z27 takes
 nothing and the same bytes go at the same counter one form down, no short
-between (row 11, S2 78.712 -> 82.470); each form goes twice, the second
-Z27 heard for a cut lowering it (S2 X78.382 Z82.132; S3 1.850-4.350; camp
-seg-0029 SL3, SL3, SL2, SL2, chirps). Synthetic onsets on the long raster.
+between (S2 78.712 -> 82.470). The first Z27 behind another word lowers the
+long at once, and each lower form goes twice. Synthetic onsets on the long
+raster.
 """
 from dataclasses import replace
 
@@ -66,15 +66,15 @@ def form(packet):
 
 
 @pytest.mark.parametrize('partial', [False, True])
-def test_keyed_ahead_long_walks_to_the_chirp_two_copies_per_form(partial):
+def test_keyed_ahead_long_walks_to_the_chirp_and_keys_each_lower_form_twice(partial):
     turn, arq, predecessor, successor = keyed_ahead_under_a_weak_take()
     assert form(successor) == (Kind.LONG, 4, 3, 141)
     copies = [successor] + [z27(turn, partial) for _ in range(8)]
     assert [form(c) for c in copies] == [
-        (Kind.LONG, 4, 3, 141), (Kind.LONG, 4, 3, 141),
+        (Kind.LONG, 4, 3, 141),
         (Kind.LONG, 3, 3, 69), (Kind.LONG, 3, 3, 69),
         (Kind.LONG, 2, 3, 40), (Kind.LONG, 2, 3, 40),
-        (Kind.CHIRP, None, 3, 22), (Kind.CHIRP, None, 3, 22), (Kind.CHIRP, None, 3, 22)]
+        *[(Kind.CHIRP, None, 3, 22)]*4]
     assert all(c.payload == successor.payload[:len(c.payload)] for c in copies)
     assert arq.tx_acked_bytes == 0
     # The chirp taken settles both loans: c2 whole and c3's first 22 bytes.
@@ -85,14 +85,14 @@ def test_keyed_ahead_long_walks_to_the_chirp_two_copies_per_form(partial):
 
 
 @pytest.mark.parametrize('partial', [False, True])
-def test_held_long_walks_to_the_chirp_two_copies_per_form(partial):
+def test_held_long_walks_to_the_chirp_and_keys_each_lower_form_twice(partial):
     turn, queue, first = keyed_long(4, 0x63, 141.233, 'X27')
     copies = [first] + [heard(turn, gateway_word('Z27', first.stream_sample/FS+3.425+3.75*i),
                               partial) for i in range(8)]
     assert [form(c) for c in copies] == [
-        (Kind.LONG, 4, 3, 141), (Kind.LONG, 4, 3, 141),
+        (Kind.LONG, 4, 3, 141),
         (Kind.LONG, 3, 3, 69), (Kind.LONG, 3, 3, 69),
         (Kind.LONG, 2, 3, 40), (Kind.LONG, 2, 3, 40),
-        (Kind.CHIRP, None, 3, 22), (Kind.CHIRP, None, 3, 22), (Kind.CHIRP, None, 3, 22)]
+        *[(Kind.CHIRP, None, 3, 22)]*4]
     assert all(c.payload == first.payload[:len(c.payload)] for c in copies)
     assert queue.tx_acked_bytes == 0

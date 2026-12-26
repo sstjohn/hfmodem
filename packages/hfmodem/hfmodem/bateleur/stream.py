@@ -43,6 +43,16 @@ class Data:
 
 
 @dataclass(frozen=True)
+class Faded:
+    """The signal has been away for a second, and is waited for."""
+
+
+@dataclass(frozen=True)
+class Returned:
+    """A faded signal is heard again, in the same transmission."""
+
+
+@dataclass(frozen=True)
 class Ended:
     complete: bool              # EOM received; absent in uncoded 4285, 16-tone and synchronous 39-tone
     snr_db: float
@@ -170,10 +180,7 @@ class _Receiver(_Buffer):
         events = []
         if self.eq is None:
             return events
-        if isinstance(self, Receiver110):
-            if self._decoded(self._dec.finish(), events):
-                return events
-        elif isinstance(self, Receiver4285):
+        if isinstance(self, Receiver4285):
             if self._chains is not None:
                 c = self._chains[0]
                 self._chains = None
@@ -239,7 +246,7 @@ class _Receiver(_Buffer):
             eq.discard(self._taken if not getattr(self.mode, "walsh", False) else 0,
                        getattr(self, "_kerr_taken", len(eq.kerr)),
                        self._taken if getattr(self.mode, "walsh", False) else 0)
-            keep_from = self.eq.pos - (self.eq.n_pre + 8) * SPS
+            keep_from = self._oldest_needed()
         else:
             keep_from = self.search_from
         # Listening resumes where a decoded transmission ended, which can be
@@ -250,14 +257,19 @@ class _Receiver(_Buffer):
             self.buf = self.buf[cut:]
             self.base += cut
 
+    def _oldest_needed(self) -> int:
+        """The first baseband sample still to be read while receiving."""
+        return self.eq.pos - (self.eq.n_pre + 8) * SPS
+
     def _release(self, bits, events) -> None:
         self._sent += len(bits)
         out = self._bytes.push(bits)
         if out:
             events.append(Data(out))
 
-    def _hold(self, events):
-        safe = max(0, self._bits.size - self._HOLD_BITS)
+    def _hold(self, events, good: int | None = None):
+        safe = self._bits.size - self._HOLD_BITS
+        safe = max(0, safe if good is None else min(safe, good))
         safe -= safe % 8
         if safe:
             self._release(self._bits[:safe], events)
@@ -283,6 +295,18 @@ class Receiver110(_Receiver):
 
     #: Bits held back until they cannot be the start of the EOM.
     _HOLD_BITS = len(EOM110_BITS) + 64 + 8
+    #: Symbols the signal is judged over, 0.2 s: a whole number of frames in
+    #: every mode, and of these in every interleaver block.
+    _WINDOW = 480
+    #: Windows without the signal, in a row, that are reported, and that end
+    #: the message.
+    _FADED, _PATIENCE = 5, 50
+    #: A Walsh set's share of energy in its pattern, and a probe's squared
+    #: error, that tell signal from noise when averaged over a window.
+    _FIT, _ERROR = 0.12, 0.85
+    #: ``PathEqualizer.coast`` for Walsh sets and for one to three bits a
+    #: symbol: the denser the points, the nearer noise falls to one of them.
+    _FOLLOWED = (0.15, 0.25, 0.35, 0.55)
 
     def __init__(self, *, bit_order: str = "lsb", zero_interleave: bool = False,
                  **kw) -> None:
@@ -303,11 +327,18 @@ class Receiver110(_Receiver):
         self._data_at = hit.sample + self.base + self._n_pre * SPS
         self._extend()
         self.eq = phy.Selector(mode.unknown, mode.known, self._n_pre)
+        self.eq.a.coast = self._FOLLOWED[0 if mode.walsh else mode.bits_per_symbol]
         self.eq.start(hit.sample + self.base, hit.freq_hz, hit.gain, self.plan.constellation)
-        self._stop = phy.loss_detector(self._n_pre + 4 * self.fl,
-                                       0.007 if mode.walsh else 0.0007,
-                                       1.4 if mode.walsh else 0.8)
         self._taken = 0
+        self._window = 0                       # windows judged
+        self._last_heard = 0                   # ... up to the last with the signal in it
+        self._in_block = 0                     # ... with it, in this interleaver block
+        #: Known symbols' errors used, and those of the preamble and of the
+        #: windows with the signal in them.
+        self._kerr_taken = int(np.sum(self.plan.kind[:self._n_pre] == phy.KNOWN))
+        self._errors = None
+        self._good = 0                         # message bits the signal vouches for
+        self._rescan_from = 0
         self._dec = mil110.Decoder(mode)
         self._bits = np.zeros(0, dtype=np.uint8)    # decoded, not yet released
         self._sent = 0                         # released, from message start
@@ -322,53 +353,147 @@ class Receiver110(_Receiver):
         self.plan = phy.Plan.concat([self.plan, more])
 
     def _receive(self, events) -> bool:
-        eq = self.eq
+        eq, m = self.eq, self.mode
         if len(self.plan) - eq.k < 50 * self.fl:
             self._extend()
-        eq.advance(self.buf, self.base, self.plan, stop=self._stop)
-        m = self.mode
-        # Everything the equalizer has decided since last time, as LLRs.
-        if m.walsh:
-            n = len(eq.walsh)
-            llr = mil110.walsh_llr(np.array(eq.walsh[self._taken:n]),
-                                   np.array(eq.walsh_sig[self._taken:n])) \
-                if n > self._taken else np.zeros(0)
-        else:
-            n = len(eq.soft)
-            llr = phy.demap(np.array(eq.soft[self._taken:n]),
-                            np.array(eq.sig[self._taken:n]), gray110(m.bits_per_symbol)) \
-                if n > self._taken else np.zeros(0)
-        self._taken = n
-        if llr.size and self._decoded(self._dec.push(llr), events):
-            return True
-        if eq.stopped:
-            if self._decoded(self._dec.finish(), events):
+        eq.advance(self.buf, self.base, self.plan)
+        frames = self._WINDOW // self.fl
+        per = frames if m.walsh else frames * m.unknown
+        while len(eq.walsh if m.walsh else eq.soft) - self._taken >= per:
+            f = slice(self._window * frames, (self._window + 1) * frames)
+            if m.walsh:
+                heard = np.mean(eq.walsh_fit[f]) > self._FIT
+            else:
+                heard = np.mean(eq.probe_error[f]) < self._ERROR
+            if self._hear(heard, self._take(per), events):
                 return True
-            self._release(self._bits, events)
-            events.append(Ended(False, self._snr_db(), "signal lost before EOM"))
-            self._finish(events)
-            return True
+        if self._window > self._last_heard and self._new_preamble():
+            return self._lost(events, "signal lost before EOM")
         return False
+
+    def _hear(self, heard: bool, llr: np.ndarray, events) -> bool:
+        """One window, with the signal in it or not. -> the message ended."""
+        if heard and self._faded:
+            events.append(Returned())
+        self._judge(heard, llr.size)
+        if self._decoded(self._dec.push(np.zeros(llr.size) if self._faded else llr), events):
+            return True
+        silent = self._window - self._last_heard
+        if silent == self._FADED:
+            events.append(Faded())
+        return silent == self._PATIENCE and self._lost(events, "signal lost before EOM")
+
+    @property
+    def _faded(self) -> bool:
+        return self._window - self._last_heard >= self._FADED
+
+    def _take(self, n: int) -> np.ndarray:
+        """The LLRs of the next ``n`` equalized symbols, or Walsh sets."""
+        eq, m = self.eq, self.mode
+        at = slice(self._taken, self._taken + n)
+        self._taken += n
+        if m.walsh:
+            return mil110.walsh_llr(np.array(eq.walsh[at]), np.array(eq.walsh_sig[at]))
+        return phy.demap(np.array(eq.soft[at]), np.array(eq.sig[at]), gray110(m.bits_per_symbol))
+
+    def _judge(self, heard: bool, n_llr: int) -> None:
+        """Count a window. An interleaver block heard for two thirds of its
+        length vouches for its bits, which its rate-1/2 code can then fill in,
+        and for every bit before them: a fade the signal came back from keeps
+        its place in the message."""
+        m = self.mode
+        kerr = self.eq.kerr
+        if self._errors is None:
+            self._errors = np.array(kerr[:self._kerr_taken])
+        k = self._n_pre + self._window * self._WINDOW
+        known = self._kerr_taken + int(np.sum(self.plan.kind[k:k + self._WINDOW] == phy.KNOWN))
+        if heard:
+            self._errors = np.r_[self._errors, kerr[self._kerr_taken:known]][-8192:]
+        self._kerr_taken = known
+        self._window += 1
+        self._in_block += heard
+        if heard:
+            self._last_heard = self._window
+        block = m.frames_per_block * self.fl // self._WINDOW if m.rows else 1
+        if self._window % block == 0:
+            if 3 * self._in_block >= 2 * block:
+                self._good = self._window * n_llr // (2 * m.repeat if m.coded else 1)
+            self._in_block = 0
+
+    @property
+    def _heard_to(self) -> int:
+        """The baseband sample the signal was last heard at."""
+        return self._data_at + self._last_heard * self._WINDOW * SPS
+
+    @property
+    def unheard(self) -> int:
+        """Baseband samples since the signal being received was last heard."""
+        return self.end - self._heard_to if self.receiving else 0
+
+    def _oldest_needed(self) -> int:
+        # What came after the signal was lost may hold a new preamble.
+        return min(super()._oldest_needed(), self._heard_to)
+
+    def _snr_db(self) -> float:
+        return phy.snr_db(self.eq.kerr if self._errors is None else self._errors)
+
+    def flush(self, why: str = "recording ended before EOM") -> list:
+        events: list = []
+        if self.receiving:
+            self.eq.finish()
+            m = self.mode
+            have = len(self.eq.walsh if m.walsh else self.eq.soft) - self._taken
+            llr = self._take(have if m.walsh else have - have % m.unknown)
+            if self._faded:
+                llr = np.zeros(llr.size)
+            if not self._decoded(self._dec.push(llr), events):
+                self._lost(events, why)
+        return events
+
+    def _new_preamble(self) -> bool:
+        """Whether another transmission has begun since the signal was lost."""
+        start = max(self._heard_to, self._rescan_from)
+        span = len(self.ref) * SPS + self.after_hit
+        if self.end - start < span + _SCAN_EVERY:
+            return False
+        self._rescan_from = self.end - span
+        hit = phy.find(self.buf, self.ref, threshold=self.threshold, start=start - self.base)
+        return hit is not None and mil110.read_preamble(self.buf, hit) is not None
+
+    def _lost(self, events, why: str) -> bool:
+        """End without an EOM, at the last bit the signal vouches for."""
+        if self._decoded(self._dec.finish(), events):
+            return True
+        self._release(self._bits[:max(0, self._good - self._sent)], events)
+        events.append(Ended(False, self._snr_db(), why))
+        self._finish(events, end=self._heard_to)
+        return True
 
     def _decoded(self, bits, events) -> bool:
         """New decoded bits: look for the EOM, release what cannot be it."""
         self._bits = np.concatenate([self._bits, bits])
-        at = mil110.find_eom(self._bits, self._eom_from,
+        # The bits still in the decoder may show the last ones out of it,
+        # about to be given out, to be the start of the EOM.
+        seen = np.concatenate([self._bits, self._dec.pending()]) if self._faded else self._bits
+        at = mil110.find_eom(seen, self._eom_from,
                              flush=64 if self.mode.coded else 0,
                              errors=3 if self.mode.coded else 0)
         if at >= 0:
-            self._release(self._bits[:at], events)
+            self._release(seen[:at], events)
             end = self._data_at + mil110.data_symbols_to_end(self.mode, self._sent) * SPS
             events.append(Ended(True, self._snr_db(), "EOM"))
             self._finish(events, end=end - 16 * SPS)
             return True
-        self._hold(events)
+        if not self._faded:
+            self._hold(events, self._good - self._sent)
+        else:
+            n = min(self._bits.size, max(0, self._good - self._sent))
+            n -= n % 8
+            self._release(self._bits[:n], events)
+            self._bits = self._bits[n:]
         self._eom_from = max(0, self._bits.size - self._HOLD_BITS)
         self._eom_from -= self._eom_from % 8
         return False
-
-
-
 
 
 # --------------------------------------------------------------------------
@@ -1774,4 +1899,4 @@ def receive_whole(audio, receiver, *, start=0, parallel=False):
 
 
 __all__ = ["FrontEnd", "Receiver110", "Receiver4285", "Receiver4539", "ReceiverWbhf", "Receiver39", "Receiver16", "ReceiverFsk", "Receiver4529",
-           "Started", "Data", "Ended", "receive_whole"]
+           "Started", "Data", "Faded", "Returned", "Ended", "receive_whole"]

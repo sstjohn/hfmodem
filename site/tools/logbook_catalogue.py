@@ -160,18 +160,26 @@ def load():
     return validate(json.loads(CATALOGUE.read_text()))
 
 
+def link_protocol(mode):
+    """The protocol family that reads a contact's recording."""
+    return mode.split('-')[0].split()[0]
+
+
 def public_outcome(entry):
     """Publish only established outcomes; the curation record keeps uncertainties."""
     outcome = entry.get('outcome', {})
     facts = []
     if entry.get('activity') == 'VARA chat':
         chat = entry.get('chat_exchange', {})
-        if any(line.get('decoded') and line.get('evidence') and received_chat_text(line.get('text', ''))
-               for line in chat.get('rx', [])):
-            facts += ['VARA chat', 'remote text received']
-        if any(line.get('acknowledged') and line.get('ack_evidence') for line in chat.get('tx', [])):
-            facts.append('peer ARQ receipt')
-        facts += [f'{outcome[key]} {key}' for key in ('sent', 'received') if outcome.get(key, 0) > 0]
+        heard = any(line.get('decoded') and line.get('evidence') and received_chat_text(line.get('text', ''))
+                    for line in chat.get('rx', []))
+        taken = any(line.get('acknowledged') and line.get('ack_evidence') for line in chat.get('tx', []))
+        if heard:
+            facts += ['VARA chat', 'text both ways' if taken else 'text received']
+        elif taken:
+            facts.append('our text acknowledged')
+        facts += [f'{outcome[key]} message{"s" * (outcome[key] > 1)} {key}' for key in ('sent', 'received')
+                  if outcome.get(key, 0) > 0]
     else:
         facts += [f'{outcome[key]} {key}' for key in ('sent', 'received') if outcome.get(key, 0) > 0]
         if outcome.get('delivered', 0) > 0:

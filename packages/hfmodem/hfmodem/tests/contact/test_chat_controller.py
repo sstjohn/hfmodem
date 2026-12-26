@@ -337,7 +337,7 @@ def test_operator_reissues_service_with_warning_and_keeps_previous_outcome(famil
     _, repeated = execute(port, action)
     assert repeated.state != 'refused'
     assert len(desk.texts) > queued_before
-    assert any('Warning:' in line and 'late replies' in line for line in desk.said)
+    assert any('Warning:' in line and 'a late answer could be for either' in line for line in desk.said)
     desk.receive(reply)
     port._flush()
     assert port._results[req.id] == before

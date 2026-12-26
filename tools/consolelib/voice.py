@@ -28,12 +28,15 @@ def parser():
             'levels': 'render CQ through the TX filter to a WAV',
             'channel': 'offline loaded-word packet experiment, no devices or rig'}[name])
         sub.add_argument('--station', help='station TOML (default HFMODEM_STATION or station.toml)')
+        if name in ('fly', 'monitor'):
+            from hfmodem.core.rfgain import add_choice
+            add_choice(sub)
         if name in ('fly', 'test', 'monitor'):
             from hfmodem.core.recording import add_recording_argument
             add_recording_argument(sub)
         from hfmodem.core.rigs import RIGS
-        sub.add_argument('--rig', choices=tuple(RIGS))
-        sub.add_argument('--dial', type=float, metavar='MHZ', help='radio dial in MHz, e.g. 14.285')
+        sub.add_argument('--rig', choices=tuple(RIGS), help="radio type, in place of the station file's")
+        sub.add_argument('--dial', type=float, metavar='MHZ', help='radio dial in MHz, e.g. 14.285; fly uses the radio\'s own when omitted')
         sub.add_argument('--input', help='microphone in test mode; rig receive device otherwise')
         sub.add_argument('--output', help='speakers in test mode; rig codec otherwise')
         sub.add_argument('--preview-output', help='local monitor speakers (never the rig output by default)')
@@ -47,8 +50,8 @@ def parser():
         sub.add_argument('--voice', help='stock Kokoro voice name (default am_michael)')
         sub.add_argument('--waveform', choices=('voice', 'cw'), default='voice',
                          help='speech or keyed CW audio using the same contact loop')
-        sub.add_argument('--cw-wpm', type=float, default=20.)
-        sub.add_argument('--cw-tone', type=float, default=700., metavar='HZ')
+        sub.add_argument('--cw-wpm', type=float, default=20., help='CW speed in words a minute (default %(default)g)')
+        sub.add_argument('--cw-tone', type=float, default=700., metavar='HZ', help='CW audio tone (default %(default)g)')
         sub.add_argument('--log', help='session directory (contains WAVs, scripts and provenance)')
         if name in ('test', 'fly'):
             sub.add_argument('--cq', action='store_true', help='start with an operator-approved CQ draft')
@@ -64,8 +67,10 @@ def parser():
             sub.add_argument('--partner', help='preconfirmed simulated partner callsign; otherwise decode it from audio')
             sub.add_argument('--report', default='', help='explicit simulated report to send; omitted by default')
             sub.add_argument('--max-turns', type=int, default=8, help='finish after this many replies (default 8)')
-            sub.add_argument('--reply-timeout', type=float, default=30., metavar='S')
-            sub.add_argument('--cq-interval', type=float, default=30., metavar='S')
+            sub.add_argument('--reply-timeout', type=float, default=30., metavar='S',
+                             help='seconds without a reply before --auto signs off (default %(default)g)')
+            sub.add_argument('--cq-interval', type=float, default=30., metavar='S',
+                             help='seconds of listening between CQs with --auto (default %(default)g)')
         if name == 'fly':
             choice = sub.add_mutually_exclusive_group(required=True)
             choice.add_argument('--execute', action='store_true', help='enable Enter to key each approved over')
@@ -79,26 +84,39 @@ def parser():
             data.add_argument('--payload', help='UTF-8 packet payload')
             data.add_argument('--payload-file', help='binary packet payload, at most 255 bytes')
             data.add_argument('--decode-run', help='independently decode recognized speech from a saved offline experiment')
-            sub.add_argument('--codebook', default='hfmodem-v1')
-            sub.add_argument('--symbol-bits', type=int, choices=(1, 2, 4), default=4)
-            sub.add_argument('--method', choices=('sentence', 'logit'), default='sentence')
-            sub.add_argument('--cover', choices=('qso', 'free'), default='qso')
-            sub.add_argument('--topic', choices=('antenna', 'amplifier', 'home', 'weather', 'appointments', 'solar', 'customs'))
+            sub.add_argument('--codebook', default='hfmodem-v1',
+                             help='name both ends give the word codebook (default %(default)s)')
+            sub.add_argument('--symbol-bits', type=int, choices=(1, 2, 4), default=4,
+                             help='bits each sentence carries (default %(default)s)')
+            sub.add_argument('--method', choices=('sentence', 'logit'), default='sentence',
+                             help='carry the bits in whole sentences or in word choices (default %(default)s)')
+            sub.add_argument('--cover', choices=('qso', 'free'), default='qso',
+                             help='contact sentences, or free text with --method logit (default %(default)s)')
+            sub.add_argument('--topic', choices=('antenna', 'amplifier', 'home', 'weather', 'appointments', 'solar', 'customs'),
+                             help='keep every sentence to this topic; otherwise they take turns')
             key = sub.add_mutually_exclusive_group()
             key.add_argument('--key-file', help='shared 32-byte raw selection key; never logged')
             key.add_argument('--new-key-file', help='create a new shared selection key with private file permissions')
             sub.add_argument('--bias', type=float, default=3., help='token probability bias for the logit method')
-            sub.add_argument('--temperature', type=float, default=.7)
-            sub.add_argument('--min-words', type=int, default=6)
-            sub.add_argument('--min-fraction', type=float, default=.65)
-            sub.add_argument('--min-margin', type=int, default=3)
-            sub.add_argument('--max-words', type=int, default=24)
-            sub.add_argument('--attempts', type=int, default=12)
-            sub.add_argument('--repetitions', type=int, default=1)
-            sub.add_argument('--rounds', type=int, default=2)
-            sub.add_argument('--controls', type=int, default=4)
+            sub.add_argument('--temperature', type=float, default=.7,
+                             help='variety of the generated text, 0.1 to 2 (default %(default)s)')
+            sub.add_argument('--min-words', type=int, default=6,
+                             help='codebook words needed to read a symbol with --method logit (default %(default)s)')
+            sub.add_argument('--min-fraction', type=float, default=.65,
+                             help='share of the evidence that must agree on a symbol (default %(default)s)')
+            sub.add_argument('--min-margin', type=int, default=3,
+                             help='words by which a symbol must lead the next with --method logit (default %(default)s)')
+            sub.add_argument('--max-words', type=int, default=24, help='longest sentence, 8 to 40 words (default %(default)s)')
+            sub.add_argument('--attempts', type=int, default=12,
+                             help='tries at generating each sentence, 1 to 100 (default %(default)s)')
+            sub.add_argument('--repetitions', type=int, default=1,
+                             help='times each symbol is sent in a round, 1 to 5 (default %(default)s)')
+            sub.add_argument('--rounds', type=int, default=2,
+                             help='rounds at most, 1 to 5; each repeats what was not copied (default %(default)s)')
+            sub.add_argument('--controls', type=int, default=4,
+                             help='unmarked sentences to compare with, 0 to 100 (default %(default)s)')
             sub.add_argument('--noise', type=float, default=0., help='seeded added Gaussian noise RMS')
-            sub.add_argument('--seed', type=int, default=1)
+            sub.add_argument('--seed', type=int, default=1, help='random seed; the same one repeats a run (default %(default)s)')
             sub.add_argument('--text-only', action='store_true', help='model/text experiment; skips TTS and ASR')
     return p
 
@@ -107,6 +125,7 @@ def settings(args):
     from hfmodem.core.config import load
     cfg = load(args.station or operator.station_file(), rig_name=args.rig)
     overrides = {}
+    args.automatic_drive = args.drive is None and cfg.voice.drive is None
     if args.compression is not None:
         if args.waveform != 'voice':
             raise ValueError('--compression applies to synthesized voice only')
@@ -136,6 +155,10 @@ def settings(args):
         if not math.isfinite(args.drive) or not 0 <= args.drive <= 1:
             raise ValueError('--drive must be finite and between 0 and 1')
         overrides['drive'] = args.drive
+    elif args.automatic_drive:
+        from hfmodem.core import levels
+        drive = cfg.contact_drive() if args.action == 'fly' else None
+        overrides['drive'] = levels.TX_DRIVE if drive is None else drive
     return replace(cfg, voice=replace(cfg.voice, **overrides))
 
 
@@ -179,16 +202,14 @@ def session_power(cat, cfg):
 
 
 def radio(session, dial):
-    from hfmodem.core.rig import Cat, Rig, RigError
-    from hfmodem.core.ptt import RtsPtt
+    from hfmodem.core.rig import Cat, Rig
+    from hfmodem.core import keying
     from hfmodem.core.ftdx10 import filter_commands
     from hfmodem.core.regulatory import Control
-    from hfmodem.contact.radio import FTDX10_AGC, FTDX10_ROUTE, verify, write_raw
+    from hfmodem.contact.radio import FTDX10_AGC, FTDX10_ROUTE, verify, voice_mode, write_raw
     cfg = session.cfg
-    from hfmodem.core.config import require_supported_line_ptt
-    require_supported_line_ptt(cfg, error=RigError)
     cat_keying = cfg.rig.ptt.backend == 'cat'
-    if not cat_keying and not cfg.rig.ptt.port:
+    if cfg.rig.ptt.backend not in ('cat', 'vox') and not cfg.rig.ptt.port:
         raise ValueError('[rig.ptt] port is unset; select the configured rig or set its RTS port.')
     if cfg.selected_rig == 'ftdx10' and cfg.voice.voice_agc not in FTDX10_AGC:
         raise ValueError('FTDX10 voice_agc supports Hamlib 2 (FAST), 3 (SLOW), or 5 (MID).')
@@ -199,14 +220,12 @@ def radio(session, dial):
         line = cat.keying_line()
     else:
         cat = Cat(cfg.rig.host, cfg.rig.port)
-        line = RtsPtt(cfg.rig.ptt.port)
+        line = keying.line(cfg)
     session.rig = Rig(model=cfg.selected_rig, cat=cat, ptt=line, profile=cfg.profile,
         control=Control.LOCAL, mycall=cfg.station.mycall, transmit=cfg.station.transmit,
         max_key_s=cfg.rig.max_key_s, voice_max_key_s=cfg.rig.voice_max_key_s,
         tune_max_key_s=cfg.rig.tune_max_key_s)
-    # No unapproved proof keying: identify/arm without asserting the line.
     cat.open()
-    report = session.rig.arm(prove_ptt=False)
     notes = []
     if not session.rig._check_ptt_owner(notes):
         owner = ('the X6100 CAT helper confirms it is the sole keyer for this session'
@@ -214,6 +233,9 @@ def radio(session, dial):
                  'the CAT helper confirms the configured PTT method for this session' if cat_keying
                  else 'rigctld confirms it leaves RTS keying to this session')
         raise ValueError(f'hfmodem will not key until {owner}: ' + '; '.join(notes))
+    # Arming reads the line back low, which only an open one can answer. No proof keying.
+    line.open()
+    report = session.rig.arm(prove_ptt=False)
     if not cat_keying:
         cat.command('\\set_vfo VFOA')
     # Tune before setting mode/filter/routing: crossing a band can recall the
@@ -230,7 +252,7 @@ def radio(session, dial):
         write_raw(cat, 'RT0;')
         write_raw(cat, 'XT0;')
     else:
-        cat.set_mode('PKTUSB' if cat_keying else 'PKTLSB' if dial < 10_000_000 else 'PKTUSB', 3000)
+        cat.set_mode('PKTUSB' if cat_keying and cfg.selected_rig != 'generic' else voice_mode(cfg, dial), 3000)
     cat.command(f'L AGC {cfg.voice.voice_agc}')
     watts = session_power(cat, cfg)
     if watts is not None:
@@ -238,7 +260,6 @@ def radio(session, dial):
         session.tx_power_w = watts
     session.radio_check = lambda: verify(session)
     readback = session.radio_check()
-    line.open()
     session.event('rig_ready', report=str(report), notes=notes, readback=readback)
 
 
@@ -324,12 +345,19 @@ def run(argv):
             raise ValueError('Voice uses a two-digit report; three-digit RST reports are for --waveform cw.')
     live = args.action == 'fly'
     replay = getattr(args, 'wav', None)
-    if live and dial is None:
-        raise ValueError('voice fly requires --dial in MHz')
+    if live and dial is None and args.dry_run:
+        raise ValueError('voice fly --dry-run opens no radio; give it --dial in MHz')
     if live and not cfg.station.transmit:
         raise ValueError('[station] transmit = false; voice fly cannot key')
     if live and not args.dry_run and not sys.stdin.isatty():
         raise ValueError('voice fly needs an interactive terminal; Enter approves each over')
+    if live and dial is None:
+        from . import rigsource
+        with monitor.every_lock(env={'HFMODEM_STATION': args.station} if args.station else None) as descriptor:
+            dial = rigsource.read_dial(descriptor=descriptor).hz
+        if dial is None:
+            raise ValueError('The radio did not give its frequency; name one with --dial in MHz')
+        print(f'Dial: {dial / 1e6:.6g} MHz, from the radio', flush=True)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     directory = Path(args.log).expanduser().resolve() if args.log else HOLDS.arms / stamp
     plan = dict(arm=f'{args.waveform}-{stamp}', directory=str(directory), call=own_call,
@@ -378,6 +406,13 @@ def run(argv):
                 descriptor = held.enter_context(monitor.every_lock(env={'HFMODEM_STATION': args.station} if args.station else None))
                 held.enter_context(collector_claim(cfg, descriptor))
                 session.claim_fd = descriptor
+                # Every radio here is reached through rigctld. One keyed by CAT starts its own.
+                if live and cfg.rig.cat in ('rigctld', 'yaesu', 'civ') and cfg.rig.ptt.backend != 'cat':
+                    from hfmodem.core import hamlib, native
+                    daemon = hamlib.serve_receive_only(cfg.rig.host, cfg.rig.port, cfg.resolved_profile,
+                                                       claim_fd=descriptor)
+                    if daemon is not None:
+                        held.callback(native._end, daemon)
             held.enter_context(unkey_on_signal(lambda: session.rig))
             held.callback(session.close)
             print(f'Loading {args.waveform} contact stack ({cfg.voice.language_backend} language)…', flush=True)
@@ -394,10 +429,31 @@ def run(argv):
                 if live:
                     session.prepare_audio()
                     radio(session, dial)
+                    if args.automatic_drive:
+                        drive = cfg.contact_drive(power_w=session.tx_power_w)
+                        if drive is not None:
+                            session.cfg = replace(cfg, voice=replace(cfg.voice, drive=drive))
                 elif args.action == 'monitor' and dial and not replay:
                     from . import rigsource
                     rigsource.tune(dial, descriptor=descriptor)
+                gain = None
+                if (live or args.action == 'monitor') and not replay:
+                    from hfmodem.core.rfgain import enabled
+                    from . import rfgain, rigsource, station
+                    choice = enabled(cfg, args.rf_gain)
+                    selection = station.resolve_selection(cfg.selected_rig, environ=dict(
+                        os.environ, HFMODEM_STATION=str(args.station or operator.station_file())))
+                    if choice or rfgain.path(selection).exists():
+                        hz = dial or rigsource.read_dial(descriptor=descriptor).hz
+                        gain = rfgain.Monitor(selection, descriptor, monitor.Cat(hz, descriptor),
+                                              session=session, record=plan).start(held, choice)
+                        if gain:
+                            session.receiver = gain.voice
+                            if live:
+                                held.callback(session.finish_playback, cancelled=True)
                 session.start_audio()
+                if live and gain:
+                    gain.ready.wait(2.5)
                 terminal.run(session)
             code = 0
     finally:

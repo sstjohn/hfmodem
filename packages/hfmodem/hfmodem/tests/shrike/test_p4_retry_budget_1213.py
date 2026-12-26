@@ -11,7 +11,7 @@ import pytest
 
 from hfmodem.shrike import onair
 from hfmodem.shrike.p4observation import Registered, RegisteredObservation
-from hfmodem.shrike.p4receiver import NO_DECODE_REASON
+from hfmodem.shrike.p4receiver import NO_DECODE_REASON, P4Receiver
 from hfmodem.shrike.p4turn import CYCLE, Kind, State
 from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as flights
@@ -27,8 +27,8 @@ def test_row34_a_peer_still_keying_keeps_the_link_up_past_the_retry_budget(kind)
     turn, _ = machine(data='chirp', ladder_values=(7,))
     turn._short(0, 0)
     turn.keyed()
-    # The empty turn goes from v13 to its normal offer and stays there
-    # (k0003 1488.061).
+    # An empty turn nobody takes keeps its idle short for the budget, then
+    # offers the turn.
     for _ in range(60):
         at = turn.last.stream_sample + round(.925 * FS)
         emission = replace(word('V27', at).observation, kind=kind, word=None,
@@ -40,8 +40,7 @@ def test_row34_a_peer_still_keying_keeps_the_link_up_past_the_retry_budget(kind)
         repeated = turn.decide(at)
         assert repeated is not None and repeated.stream_sample == turn.last.stream_sample + round(CYCLE[turn.last.kind] * FS)
         turn.keyed()
-    assert turn.last.kind == Kind.NORMAL and turn.last.payload == b''
-    assert turn.retry_budget() == (2, 3)
+    assert turn.last.kind == Kind.NORMAL and turn.last.payload == b'' and turn.last.status & 0x40
 
 
 def test_row46_a_v27_run_from_the_peer_never_ends_the_link():
@@ -95,14 +94,15 @@ def test_repeat_budgets_cover_the_stock_runs(state, kind, value, budget):
 def test_slot_energy_protects_the_link_for_exactly_sixteen_short_cycles():
     # Sixteen no-decode cycles close even when carrier is still recent.
     turn, _ = machine()
-    receiver = SimpleNamespace(live_onsets=[], live_events=[
+    receiver = P4Receiver(FS, admitted=True)
+    receiver.live_events = [
         dict(event='peer extent', at=FS, reason='burst'),
         dict(event='peer extent', at=2 * FS, reason='unheard'),
-    ])
-    assert not onair._p4_peer_silent(turn, receiver, 15, 21 * FS - 1)
-    assert onair._p4_peer_silent(turn, receiver, 16, 21 * FS - 1)
-    assert onair._p4_peer_silent(turn, receiver, 16, 21 * FS)
-    assert not onair._p4_peer_silent(turn, receiver, 15, 21 * FS)
+    ]
+    for at in (21 * FS - 1, 21 * FS):
+        for silent in (15, 16):
+            receiver.restart_silence(silent)
+            assert onair._p4_peer_silent(turn, receiver, at) == (silent == 16)
 
 
 def test_slot_energy_keeps_an_exhausted_sender_keying():
@@ -143,7 +143,7 @@ def test_a_keying_peer_does_not_extend_the_four_cycle_handback_hold(managed, exp
     following = turn.decide(at + round(.25 * FS))
     assert following is not None and following.stream_sample == round(4 * 1.25 * FS)
     assert (following.kind, following.status, following.payload, following.state) == (
-        Kind.NORMAL, 0, b'', State.ISS_HOLD)
+        Kind.NORMAL, 1, b'', State.ISS_HOLD)
     assert turn.close_context is None
 
 

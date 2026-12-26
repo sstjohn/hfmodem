@@ -26,6 +26,14 @@ _SENT_S, _LONGEST_S = 30., 50.
 # Long words, of up to 29 s, name their count themselves. Until one is read, the
 # frame goes on while the next word can be heard.
 _LONG_WORDS = 4
+# Interference can hold the opening tones of a frame. It then goes on, but stands out no more
+# where the frame has its tones than half a tone later: by how many standard errors tones
+# must in a whole word that cannot be read. A fade takes the level down with the tones, below
+# this share of the opening's.
+_TONES_IN_WORD, _FADED = 3., .3
+# Later words leave the opening silent. A carrier has level but no symbol timing,
+# and shorter looks lose words weakened by a fade.
+_TIMING_S, _TIMING_ERRORS = 10, 5.
 _SILENT_ROWS = 210
 
 
@@ -48,6 +56,7 @@ class Frame:
     path_snr: float = float('nan')
     end: float = 0.
     done: bool = False
+    faint: bool = False         # its heading was not certain, and it counts only if it reads
 
     @property
     def good(self) -> int:
@@ -62,6 +71,20 @@ def decode_word(fmt: Format, llr: np.ndarray, session: int) -> bytes | None:
     return body if wire.checks(fmt, body, session) else None
 
 
+def combine(kept: list[np.ndarray], fmt: Format, word: Word, session: int) -> bytes | None:
+    """A word that could not be read, taken together with the copies of it in ``kept``."""
+    if word.index >= len(kept):
+        return None
+    total = np.clip(word.llr + kept[word.index], -60, 60)
+    body = decode_word(fmt, total, session)
+    if body is None:
+        word.llr = total
+        return None
+    # The kept copy may be of another word, which must not be marked as this one.
+    sent = 1 - 2. * stream_code(fmt.k, fmt.n).encode(wire.word_bits(body))
+    return body if np.dot(word.llr, sent) > 4 * np.linalg.norm(word.llr) else None
+
+
 class _Reader:
     def __init__(self, found: Heading, session: int, synced: bool) -> None:
         self.session, self.fmt = session, found.fmt
@@ -74,10 +97,13 @@ class _Reader:
         self.symbol = 0 if synced else fmt.head_symbols
         self.hz = found.hz
         self.sure = 0
+        self._timing_end = 0
         self.noise, self.ratio = 0., self._ratio(-20.)
         self._silence: float | None = None
         self._looked = 0
         self._heard: tuple = ()
+        self.frame.faint = found.faint
+        self.stray = False
 
     def _group(self) -> int:
         if self.frame.count is None:
@@ -96,7 +122,28 @@ class _Reader:
 
     @property
     def hopeless(self) -> bool:
-        return not self.frame.good and self.frame.snr < -13
+        return not self.frame.good and (self.stray or self.frame.snr < -13)
+
+    def _tone_rise(self, audio: np.ndarray, first: int, count: int) -> tuple[np.ndarray, np.ndarray]:
+        fmt = self.fmt
+        step = fmt.tone_body + fmt.tone_guard
+        lo = max(first - 512, 0)
+        x = analytic(audio[lo:first + (count + 1) * step])
+        starts = first - lo + step * np.arange(count)
+        on, late = (tone_energy(x, fmt, starts + off, self.hz) for off in (0, step // 2))
+        share, other = (e.max(axis=1) / np.maximum(e.sum(axis=1), 1e-30) for e in (on, late))
+        return on.sum(axis=1), share - other
+
+    def _goes_on_without_tones(self, audio: np.ndarray, base: int, errors: float) -> bool:
+        fmt = self.fmt
+        step = fmt.tone_body + fmt.tone_guard
+        first = int(self.at) - base
+        count = min(16 - (-fmt.n // fmt.bits), (len(audio) - first) // step - 1)
+        level, rise = self._tone_rise(audio, first, count)
+        if np.mean(level[16:]) < _FADED * np.mean(level[:16]):
+            return False
+        rise = rise[16:]
+        return float(np.mean(rise)) <= errors * float(np.std(rise)) / np.sqrt(len(rise))
 
     def probe(self) -> tuple[int, int, int]:
         rows = int(np.clip(np.ceil(30 / (self.fmt.carriers * self.ratio ** 2)), 2,
@@ -104,7 +151,7 @@ class _Reader:
         start = int(self.at)
         if self.asks and self.fmt.synced:
             start += 16 * (self.fmt.tone_body + self.fmt.tone_guard)
-        return start + rows * SYMBOL + 96, start, rows
+        return self._timing_end or start + rows * SYMBOL + 96, start, rows
 
     def _ratio(self, snr: float) -> float:
         if self.fmt.tone:
@@ -119,14 +166,23 @@ class _Reader:
             return False
         return not (self.fmt.control and wire.Control.unpack(words[0].body[:18]).joined)
 
-    def follows(self, audio: np.ndarray, base: int) -> bool:
+    def follows(self, audio: np.ndarray, base: int) -> bool | None:
+        """None while waiting for enough data tones to check their timing."""
         end, start, rows = self.probe()
+        if self._timing_end:
+            count = (end - start) // (self.fmt.tone_body + self.fmt.tone_guard)
+            _, tones = self._tone_rise(audio[:end - base], start - base, count)
+            return np.mean(tones) > _TIMING_ERRORS * np.std(tones) / np.sqrt(count)
         x = analytic(audio[start - base - 64:end - base])
         cells = carriers_of(mix(x, self.hz, start - 64), self.fmt.carriers, rows, 64)
         rise = np.clip(.4 * self.ratio ** -.6, .1, .4) * self.ratio
         if self.asks:
             rise = max(rise, 4 / np.sqrt(cells.size))
-        return float(np.mean(np.abs(cells) ** 2)) > self.noise * (1 + rise)
+        heard = float(np.mean(np.abs(cells) ** 2)) > self.noise * (1 + rise)
+        if heard and self.asks and self.fmt.synced and not self.frame.good:
+            self._timing_end = start + _TIMING_S * SAMPLE_RATE
+            return None
+        return heard
 
     def gone(self, audio: np.ndarray, base: int) -> bool:
         """Whether a frame longer than stations send has stopped, or never was one."""
@@ -146,8 +202,11 @@ class _Reader:
         return float(np.mean(np.abs(cells) ** 2)) < self._silence
 
     def step(self, audio: np.ndarray, base: int) -> list[Word]:
+        self._timing_end = 0
         size = self._group()
         rows = self.fmt.rows(size)
+        toneless = (self.fmt.synced and not self.frame.words
+                    and self._goes_on_without_tones(audio, base, _TONES_IN_WORD))
         lo = max(int(self.at) - base - 512, 0)
         x = analytic(audio[lo:int(self.at) - base + rows * SYMBOL + 512])
         hz, at = self.hz, self.at
@@ -160,6 +219,7 @@ class _Reader:
         out = []
         for i, llr in enumerate(llrs):
             out.append(Word(done + i, decode_word(self.fmt, llr, self.session), llr))
+        self.stray = toneless and not any(w.body for w in out)
         if not any(w.body for w in out):
             self.hz, self.at = hz, at       # what was measured may have been noise
         self.frame.words += out
@@ -326,7 +386,7 @@ def _noise(seen: np.ndarray, known: np.ndarray) -> float:
 class BurstReceiver:
     def __init__(self, width: int, session: int, *, formats: set[int] | None = None,
                  synced: tuple[int, ...] | None = None) -> None:
-        self.width, self.session = width, session
+        self.width, self.session, self._formats = width, session, formats
         self._heads = HeadingFinder(width, session, formats=formats)
         synced = synced_ids(width) if synced is None else synced
         self._sync = SyncFinder(width, synced) if synced else None
@@ -335,6 +395,8 @@ class BurstReceiver:
         self._base = 0
         self._reader: _Reader | None = None
         self._last: _Reader | None = None
+        self._beside: BurstReceiver | None = None
+        self._held: list = []
 
     @property
     def busy(self) -> bool:
@@ -343,7 +405,7 @@ class BurstReceiver:
     def restart(self, at: int) -> None:
         self._x = np.empty(0, dtype=np.float32)
         self._base = at
-        self._reader = self._last = None
+        self._reader = self._last = self._beside = None
         self._heads.reset(at)
         self._sync_hits.clear()
         if self._sync:
@@ -361,8 +423,30 @@ class BurstReceiver:
         events: list = []
         while self._advance(events):
             pass
+        if self._beside:
+            self._hear_beside(events)
         self._trim()
         return events
+
+    def _hear_beside(self, events: list) -> None:
+        """The opening tones of a long word may be interference, and the word lasts 29 s. Until
+        one is read, other frames are looked for in the same audio, and one that reads takes
+        its place."""
+        beside = self._beside
+        end = beside._base + len(beside._x)
+        self._held += beside.push(self._x[end - self._base:], end)
+        frame = next((f for _, f, _ in self._held if f.good), None)
+        if frame is None:
+            return
+        false = self._reader.frame
+        false.words.clear()
+        false.done = True
+        first = next(i for i, e in enumerate(self._held) if e[1] is frame)
+        events += [('end', false, []), *self._held[first:]]
+        self._x, self._base, self._heads = beside._x, beside._base, beside._heads
+        self._reader, self._last, self._beside = beside._reader, beside._last, None
+        self._sync_hits = beside._sync_hits
+        self._sync.reset(beside._sync.at if beside._sync else self._base)
 
     def _advance(self, events) -> bool:
         end = self._base + len(self._x)
@@ -374,25 +458,41 @@ class BurstReceiver:
             if end < reader.need:
                 if not reader.gone(self._x, self._base):
                     return False
-                self._finish(events)
-                self._last = None
-                events.append(('over', reader.frame, []))
-                return True
-            if reader.asks:
-                if reader.follows(self._x, self._base):
+                hopeless = reader.frame.faint
+            elif reader.asks:
+                follows = reader.follows(self._x, self._base)
+                if follows is None:
+                    return True
+                if follows:
                     reader.sure = len(reader.frame.words)
                     return True
-                self._finish(events, reader.hopeless)
+                hopeless = reader.hopeless
+            else:
+                words = reader.step(self._x, self._base)
+                if not reader.frame.good and (reader.frame.faint
+                                              or reader.fmt.control and reader.stray):
+                    reader.frame.words.clear()
+                    self._finish(events, True)
+                    return True
+                if reader.frame.good:
+                    self._beside = None
+                events.append(('words', reader.frame, words))
+                hopeless = reader.hopeless
+                if reader.frame.done or reader.stray or hopeless and not reader.asks:
+                    self._finish(events, hopeless)
                 return True
-            words = reader.step(self._x, self._base)
-            events.append(('words', reader.frame, words))
-            hopeless = reader.hopeless
-            if reader.frame.done or hopeless and not reader.asks:
-                self._finish(events, hopeless)
+            self._finish(events, hopeless)
+            self._last = None
+            if not hopeless:
+                events.append(('over', reader.frame, []))
             return True
         if self._last is not None and end >= self._last.probe()[0]:
-            last, self._last = self._last, None
-            if last.ended or not last.follows(self._x, self._base):
+            last = self._last
+            follows = not last.ended and last.follows(self._x, self._base)
+            if follows is None:
+                return True
+            self._last = None
+            if not follows:
                 events.append(('over', last.frame, []))
         self._heads.feed(self._x, self._base)
         if self._sync:
@@ -410,11 +510,16 @@ class BurstReceiver:
         self._reader = _Reader(found, self.session, synced)
         self._last = None
         self._sync_hits.clear()
+        if self._reader.fmt.synced and self._reader.fmt.long_word:
+            self._held = []
+            self._beside = BurstReceiver(self.width, self.session, formats=self._formats, synced=
+                                         tuple(f.id for f in self._sync.formats if f.control))
+            self._beside.restart(int(start) + SYMBOL)
         events.append(('begin', self._reader.frame, []))
         return True
 
     def _finish(self, events, hopeless: bool = False) -> None:
-        reader, self._reader = self._reader, None
+        reader, self._reader, self._beside = self._reader, None, None
         reader.frame.done = True
         events.append(('end', reader.frame, []))
         resume = int(reader.frame.end) - 40

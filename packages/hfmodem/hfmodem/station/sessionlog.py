@@ -659,9 +659,7 @@ def _settle(tops: Sequence[float], quieter: Callable[[float], int], name: str) -
             f"{name}: {len(tops)} offsets pair the log's key-downs with this capture's "
             f"silence equally well and its level tells none of them apart — "
             + ", ".join(f"{at:+.3f} s corroborated by {n} keyings" for n, at in ranked)
-            + ". Refusing rather than picking: what ties here is the key-down comb "
-            "against the key-up comb, one transmission apart, and an alignment off "
-            "by one transmission passes our own audio off as the peer's")
+            + ". Not aligned")
     return ranked[0][1]
 
 

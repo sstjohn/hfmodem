@@ -16,7 +16,7 @@ from hfmodem.kestrel.arq import phy
 from hfmodem.kestrel.vara import vara_arq as A, vara_frames as F, vara_mfsk as M
 from .test_idle_poll import clock, _Clock, _feed  # noqa: F401
 from .receive_window_helpers import (station, window, feed, assert_missing_nak,
-                                     assert_bracket_recovery_nak, query, full_body)
+                                     assert_bracket_recovery_nak, query, full_body, arm_replay)
 
 
 @pytest.mark.parametrize('bw', ['2300', '2750'])
@@ -24,7 +24,7 @@ from .receive_window_helpers import (station, window, feed, assert_missing_nak,
 @pytest.mark.parametrize('retry_level', [4, 2])
 @pytest.mark.parametrize('caller', ['W9SSJ', 'N0CALL'])
 def test_quiet_misread_double_query_requests_missing_data(
-        monkeypatch, request, record_property, bw, role, retry_level, caller, unextended=False):
+        monkeypatch, request, record_property, bw, role, retry_level, caller):
     """QUIET cannot discharge a CERTAIN companion."""
     h, io = station(bw, role, caller)
     history = []
@@ -68,7 +68,7 @@ def test_quiet_misread_double_query_requests_missing_data(
         'messages': io.msgs, 'keyings': len(io.sent),
         'expected_hex': (b''.join(bytes([i]) * 89 for i in range(1, 7))
                          + (b'' if caller == 'N0CALL' and role == 'initiator' and bw == '2750'
-                            else bytes(range(176 if unextended else 178)))).hex(),
+                            else bytes(range(178)))).hex(),
     }, default=encoded)))
     singles = [bytes([i]) * 89 for i in range(1, 7)]
     for payload in singles:
@@ -126,11 +126,8 @@ def test_quiet_misread_double_query_requests_missing_data(
     else:
         for chunk in chunks:
             feed(h, window(bw, chunk, level=retry_level, caller=caller))
-        from .receive_window_helpers import terminal_retry
-        terminal_retry(h, io, chunks[-1], b''.join(singles) + a + b, unextended=unextended)
-        if unextended:
-            assert b''.join(io.host) == b''.join(singles) + bytes(range(176))
-            return
+        assert h._rx_window.A.kind == 'final'
+    assert h._rx_window.W is None and h._rx_window.T is None
     assert b''.join(io.host) == b''.join(singles) + a + b, '\n'.join(io.msgs)
     assert not h._rx_failed and not h._owed_block
 
@@ -143,7 +140,7 @@ def test_lost_next_over_query_requests_data(bw, role):
     h, io = station(bw, role)
     feed(h, window(bw, b'A' * 89))
     before = len(io.sent)
-    query(h, delay=len(window(bw, b'B' * 89)) / M.FS + .3)
+    query(h, delay=len(window(bw, b'B' * 89)) / M.FS + .3, phase=1)
     assert_missing_nak(h, io, before)
     assert io.host == [b'A' * 89]
 
@@ -312,6 +309,8 @@ def test_expected_silent_frame_waits_for_ordered_recovery(monkeypatch, bw, role,
         assert_missing_nak(h, io, before)
     else:
         feed(h, data)
+        if missing == 'head':
+            feed(h, np.zeros(M.FS // 2))     # a peer asks no sooner than 1.2 s behind its over
         assert b''.join(io.host) == b''.join(singles)
         assert h._rx_window.W is not None or h._rx_window.A.kind == 'nak'
         if h._rx_window.A is not None and h._rx_window.A.kind == 'nak' and h._rx_window.A.sent:
@@ -339,10 +338,7 @@ def test_expected_silent_frame_waits_for_ordered_recovery(monkeypatch, bw, role,
         assert h._rx_window.A.kind == 'final'
         query(h, delay=12.)
     else:
-        before = len(io.sent)
-        query(h, delay=12.)
-        assert_missing_nak(h, io, before)
-        assert h._rx_window.T is not None
+        arm_replay(h, io)
         feed(h, window(bw, a, b))
     assert b''.join(io.host) == before_host
     if repeat_previous:
@@ -494,13 +490,3 @@ def test_expected_silent_frame_literal_new_data(monkeypatch, bw, role, route, mi
 def test_unplaced_window_literal_new_data(monkeypatch, bw, role, route):
     test_expected_silent_frame_waits_for_ordered_recovery(
         monkeypatch, bw, role, route, 'tail', False, repeat_previous=True, literal=True)
-
-
-@pytest.mark.parametrize('bw,role,caller', [
-    ('2300', 'initiator', 'W9SSJ'), ('2750', 'initiator', 'W9SSJ'),
-    ('2300', 'responder', 'W9SSJ'), ('2750', 'responder', 'W9SSJ'),
-    ('2300', 'initiator', 'N0CALL'), ('2300', 'responder', 'N0CALL'),
-    ('2750', 'responder', 'N0CALL')])
-def test_quiet_misread_terminal_unextended(monkeypatch, request, record_property, bw, role, caller):
-    test_quiet_misread_double_query_requests_missing_data(
-        monkeypatch, request, record_property, bw, role, 2, caller, unextended=True)

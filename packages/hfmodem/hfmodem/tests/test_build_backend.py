@@ -28,8 +28,8 @@ def test_build_requirements(monkeypatch, native, pure, expected):
     monkeypatch.setattr(build_meta, 'get_requires_for_build_editable', lambda settings=None: ['base'])
     monkeypatch.setattr(build_meta, 'get_requires_for_build_sdist', lambda settings=None: ['base'])
     backend = runpy.run_path(str(BACKEND))
-    # Building a wheel also runs the package's C2 table generator.
+    # Wheels and editable installs also run the package's table generators.
     assert backend['get_requires_for_build_wheel']() == [*expected, 'numpy>=1.24']
-    assert backend['get_requires_for_build_editable']() == expected
+    assert backend['get_requires_for_build_editable']() == [*expected, 'numpy>=1.24']
     assert backend['get_requires_for_build_sdist']() == expected
     assert backend['build_wheel'] is build_meta.build_wheel

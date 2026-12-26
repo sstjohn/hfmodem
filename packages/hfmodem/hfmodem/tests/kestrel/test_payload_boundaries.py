@@ -28,6 +28,29 @@ def notify_connected(modem, bw='500'):
     modem.station.io.connected('W9SSJ', 'K7ABC', bw)
 
 
+@pytest.mark.parametrize('preserve_data', [True, False])
+def test_confirmed_total_during_station_replacement(monkeypatch, preserve_data):
+    modem = VaraHostModem(IO())
+    ledger = modem.station.payload_ledger
+    ledger.queue(b'abc', b'abc')
+    ledger.settle(3)
+    # Reframing normally rejects settled bytes. Keep visible credit across the swap.
+    monkeypatch.setattr(ledger, "reframe", lambda: None)
+    totals = [modem.confirmed_total]
+
+    def observe(method):
+        def wrapped(**kwargs):
+            totals.append(modem.confirmed_total)
+            return method(**kwargs)
+        return wrapped
+
+    monkeypatch.setattr(modem, '_new_station', observe(modem._new_station))
+    monkeypatch.setattr(modem, '_cancel_pending', observe(modem._cancel_pending))
+    modem._replace_station(preserve_data=preserve_data)
+    totals.append(modem.confirmed_total)
+    assert totals == [3, 3, 3, 3]
+
+
 def test_boundary_precedes_exact_connected_notification_and_is_immutable():
     modem = VaraHostModem(IO())
     observer = Boundaries()

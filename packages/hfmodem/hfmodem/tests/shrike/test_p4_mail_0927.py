@@ -145,7 +145,7 @@ def test_mail_exchange(monkeypatch, capsys, ending, lead):
                     if proposal.kind == 'body' else
                     p4shorttx.short_packet(proposal.payload, proposal.status)))
                 if ending == 'unsupported':
-                    wave = peer_body(b'cannot decode source', 4)
+                    wave = peer_body(b'cannot decode source', 12)
                 elif proposal.status & 0x40:
                     # Row 43: the last normal's offer draws a request, not
                     # a plain ACK (k0003 1488.061 -> 1488.986).
@@ -175,19 +175,18 @@ def test_mail_exchange(monkeypatch, capsys, ending, lead):
         0, 60000, 0, packet_n=36000, cs_n=12000, d_max_n=4800))
     check()
     log = capsys.readouterr().out
-    assert closed and len(closed) == 1, (log, emitted, session.exchange, tx.p4_probe.link_events)
-    assert '[mail]' in log
+    assert len(closed) == (0 if ending == 'unsupported' else 1), (log, emitted, session.exchange)
     assert not any(e['event'] == 'Refused' for e in tx.p4_probe.link_events)
     assert len(emitted) >= 4 and all(p.kind == 'word' for p in emitted[:3])
     assert session.remote_sid == '[RMS-1.0-B2FHM$]'
     assert session.remote_text.count('RMS Trimode 1.4.4.0') == 1
     assert not host.arq._p4_lent
     if ending == 'unsupported':
-        assert session.failure == 'unsupported P4 source status 0x04'
-        assert not session.done
-        assert 'failed' in tx.p4_probe.stopped
+        assert not session.failure and not session.done
+        assert tx.p4_probe.stopped is None
+        assert 'source-unread' in log
         assert host._txbuf > 0 and not settled
-        # Row 28 / rule 1: the Y27 + 0x04 answering our counter body (placed
+        # Row 28 / rule 1: the Y27 + 0x0c answering our counter body (placed
         # at +0.920) is answered at +0.925, clear of its body. Standing rule
         # (27e2193dd) and row 34: the failed source closes nothing. Row 28:
         # each Y27 counter draws our data body again, however its body
@@ -199,6 +198,7 @@ def test_mail_exchange(monkeypatch, capsys, ending, lead):
             'body', 'counter-body', counter.status, counter.payload) for p in after)
         assert tx.p4_probe.reason == 'session ceiling'
     else:
+        assert '[mail]' in log
         wire = b''.join(settled)
         plain = compress.Supervisor().feed(wire)
         assert session.done and not session.failure
@@ -281,6 +281,7 @@ def test_partial_ack_waits_for_confirmation_then_uses_the_deferred_slot(step, re
 @pytest.mark.parametrize('step', ['data', 'peer-close', 'close-silence'])
 def test_unresolved_ack_cannot_suspend_retry_or_close_forever(step):
     from dataclasses import replace
+    from hfmodem.tests.shrike.test_p4_ack_expiry_0927 import assert_peer_close
     from hfmodem.tests.shrike.test_p4turn import machine, word
     from hfmodem.shrike.p4turn import CYCLE, State
 
@@ -306,7 +307,11 @@ def test_unresolved_ack_cannot_suspend_retry_or_close_forever(step):
         turn.state = State.ISS_CLOSE
         turn.last = replace(turn.last, kind='short', value=37)
         turn.repeats = 2
-    turn.silence(limit)
+    if step == 'peer-close':
+        turn.last = replace(turn.last, kind='word', word='X27')
+        assert_peer_close(turn, limit)
+    else:
+        turn.silence(limit)
     assert turn._waiting_ack is None
     if step in ('peer-close', 'close-silence'):
         assert turn.state == State.DOWN
@@ -327,7 +332,11 @@ def test_unresolved_ack_cannot_suspend_retry_or_close_forever(step):
             ('normal', True, True), ('body', False, False), ('body', False, True),
             ('short', True, False), ('short', True, True)]
         assert [p.value for p in keys[3:5]] == [53, 53]
-        assert {p.kind for p in keys[5:]} == {'chirp'}
+        # Silence holds the announcing short for thirty copies (K4MSU-80
+        # 12-19 22:43Z v49, 12-20 06:32Z v60), then the bytes go as a chirp.
+        assert [(p.kind, p.value, p.header) for p in keys[5:33]] == [('short', 53, 'B')] * 28
+        assert (keys[33].kind, keys[33].payload) == ('normal', b'')
+        assert {(p.kind, p.payload) for p in keys[34:]} == {('chirp', b'A' * 22)}
         assert turn.state == State.ISS_DATA and turn.close_context is None
         assert queue.tx_acked_bytes == 0 and queue._buffer_raw == 31
         return

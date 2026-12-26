@@ -20,7 +20,7 @@ def station_desk():
     desk = Desk(session_options=dict(beacon_min=5), **{BEACON: CQ_DONE})
     item, _ = attachment()
     item.client = desk.host.client
-    item.station.arbiter.identity = SimpleNamespace(burst=lambda: np.ones(4))
+    item.station.arbiter.identity = SimpleNamespace(burst=lambda: np.ones(4), hold=None)
     desk.cw = []
     item.station.arbiter.submit_result = lambda req: desk.cw.append(req) or TxResult('sent', 'committed', end=123)
     desk.session.keyer = item.identify
@@ -117,7 +117,7 @@ def test_stop_retries_an_unconfirmed_closing_identification_at_once():
     desk.hear('PTT ON', 'PTT OFF', 'DISCONNECTED')
     settle(desk)
     key, phase, action = desk.session._operator_phase()
-    assert key == ('closing', 'identification') and action == '/stop retries it now.'
+    assert key == ('closing', 'identification') and action == '/stop tries now'
     desk.session.command('/stop')
     settle(desk)
     assert receipts == [] and desk.flow.state is v.State.MONITORING and not desk.session._closing

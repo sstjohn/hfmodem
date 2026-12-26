@@ -35,10 +35,7 @@ class Wire(Sender):
 
 
 def arm_log(arm):
-    logs = sorted(evidence.optional_path('data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88').glob(f'onair-*/pactor-*-{arm}--*.log'))
-    if not logs:
-        evidence.require_input(evidence.optional_path('data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88') / f'pactor-*-{arm}--*.log')
-    return logs[0]
+    return evidence.flight_log(f'pactor-*-{arm}--*.log')
 
 
 def recorded(arm, lo, hi):
@@ -115,7 +112,9 @@ def test_the_recorded_cs4s_hold_the_even_trial_until_fallback(
                        p3_cs4_parity=parity)
     for _, cs in words:
         cycle(host, cs)
-    assert keyed(seam, 1) == [(3, now[0][1], 116)] * 2 + [(2, now[0][1], 116)]
+    # A trial fills its field: 53 of 91 recorded trials padded to the lower
+    # level's size lost the turn, none of 1449 full ones did.
+    assert keyed(seam, 1) == [now[0]] * 2 + [(2, *now[0][1:])]
     assert seam.frames[1][1:] == seam.frames[2][1:] == seam.frames[3][1:]
     assert host.arq.tx_acked_bytes == sent and host.arq._buffer_raw == queued
     assert host.arq._inflight.payload + bytes(host.arq._outbuf) == (BODY * 4)[sent:sent + queued]
@@ -154,8 +153,8 @@ def test_ws8eoc_154425_break_in_turn_opens_at_sl3_on_idle_fields():
 def test_a_data_field_climbs_as_before():
     host, seam = scene('WS8EOC', sl=3, seq=1, sent=276, queued=600, p3_cs4_parity=False)
     cycle(host, 4)
-    assert keyed(seam) == [(3, 1, 276), (4, 2, 276)]
-    assert seam.frames[-1][2] == (BODY * 4)[276:552]
+    assert keyed(seam) == [(3, 1, 276), (4, 2, 556)]
+    assert seam.frames[-1][2] == (BODY * 4)[276:832]
     assert host.arq.tx_acked_bytes == 276 and host.arq._buffer_raw == 600
     assert host.arq._inflight.payload + bytes(host.arq._outbuf) == (BODY * 4)[276:876]
     assert host.arq._inflight.trial_from == 3
@@ -184,12 +183,14 @@ def test_cs4_over_our_offer_is_one_idle_trial_that_returns_after_two_copies():
     assert seam.frames[-1][0] == 1
 
 
-def test_cs5_walk_down_on_idle_fields_is_unchanged():
-    """154106Z:772-858: CS2, CS2, CS5 x3 and CS6 against the SL4 idle seq=2."""
+def test_a_cs5_run_takes_idle_fields_one_level_down():
+    """154106Z:772-858: CS2, CS2, CS5 x3 and CS6 against the SL4 idle seq=2.
+    The first CS5 steps down, the next four ask for more copies (WS8EOC
+    15:23Z and K4MSU 15:27Z, 12-17)."""
     words, _ = recorded('20261121T154106Z', 772, 858)
     assert [cs for _, cs in words] == [2, 2, 5, 5, 5, 6]
     host, seam = scene('WS8EOC', sl=4, seq=2, sent=0, queued=0)
     for _, cs in words:
         cycle(host, cs)
-    assert [sl for sl, _, _ in keyed(seam)] == [4, 4, 4, 3, 2, 1, 1]
+    assert [sl for sl, _, _ in keyed(seam)] == [4, 4, 4, 3, 3, 3, 3]
     assert not host.arq.cycle_long

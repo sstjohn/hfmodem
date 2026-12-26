@@ -35,7 +35,10 @@ def _lane_tape(capture, metadata):
     for name in metadata['segments']:
         stem = Path(name).stem
         held = require_input(capture / f'.{stem}.pending.wav')
-        journal = extents(require_input(capture / f'.{stem}.pending.extents'), held)
+        index = capture / f'{stem}.extents'
+        if not index.exists():
+            index = require_input(capture / f'.{stem}.pending.extents')
+        journal = extents(index, held)
         assert journal.rate == FS
         raw = held.read_bytes()
         parts += [(first, np.frombuffer(raw, '<i2', count=count, offset=journal.payload + 2 * offset))
@@ -114,6 +117,9 @@ def preset():
 
 
 def declared(stack, stream):
+    # Their default clocks bind at import, which must see the real one.
+    import hfmodem.shrike.p3progress, hfmodem.shrike.p4budget  # noqa: F401
+
     now = lambda: stream.sample_now() / FS
     turn_init = p4turn.P4Turn.__init__
     short_init = p4shortlevels.ShortDecode.__init__

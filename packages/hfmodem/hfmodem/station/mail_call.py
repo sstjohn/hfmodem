@@ -1,0 +1,309 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+"""One Winlink exchange through a modem of the station that takes a host's commands."""
+import threading
+import time
+
+from hfmodem.core import console, goodbye
+from hfmodem.kestrel.host.modem_core import ModemObserver
+from hfmodem.winlink import MAIL_LIMIT_S, MailClient, MailLimit, MailMeter, MailScreen, summarize, write_inbox
+
+#: How long an operator's stop waits for the link to close before it is dropped.
+STOP_CLOSE_S = 20.
+CLOSE_S = 90.
+RETIRE_MARGIN_S = 1.
+START_S = 30.
+TICK_S = .02
+
+
+def report(mode, way, count, bps, sn=None):
+    if way == 'tx':
+        what = f'{count} bytes to confirm' if count else 'transmitting'
+    else:
+        what = f'{count} bytes delivered' if count else 'heard'
+    if sn is not None:
+        what += f', {sn:.0f} dB SNR'
+    if bps:
+        what += f', {bps} bit/s'
+    return f'  {mode} {way} {what}\n'
+
+
+class MailCall(ModemObserver):
+    """The mail client on one modem's bytes. The modem reports on its own threads;
+    what the client answers goes to the modem as far as it has room, at once."""
+
+    def __init__(self, modem, session, mode):
+        self.modem, self.mode = modem, mode
+        self.connected = self.down = False
+        self.failure = self.orderly = None
+        self._unsent = bytearray()
+        self._given = self._confirmed = self._keyed = 0
+        self._cleared = False
+        self._tx_rate = self._rx_rate = self._snr = None
+        self.frames_heard = 0
+        self._data2g = getattr(modem, 'session', None) if mode == 'data2g' else None
+        self._mercury = getattr(modem, 'state', None) if mode == 'mercury' else None
+        self._last_rx = None
+        self._lock, self._writing = threading.Lock(), False
+        self.client = MailClient(session, self.send, self.clear)
+
+    def send(self, data):
+        with self._lock:
+            if self._cleared:
+                return
+            self._unsent += data
+        self.push()
+
+    def push(self):
+        """Give the modem what it has room for. One thread writes at a time, with no lock
+        held: a modem may report from inside `transmit`, or while it holds its own lock."""
+        with self._lock:
+            if self._writing or not self.connected or self.down or not self._unsent:
+                return
+            self._writing = True
+        try:
+            room = max(0, self.modem.room)
+            with self._lock:
+                chunk = bytes(self._unsent[:room])
+                del self._unsent[:len(chunk)]
+                self._given += len(chunk)
+            if chunk:
+                self.modem.transmit(chunk)
+        except ValueError:
+            pass        # the link ended first; its report follows
+        finally:
+            self._writing = False
+
+    def clear(self):
+        with self._lock:
+            if self._cleared:
+                return
+            self._unsent.clear()
+            self._cleared = True     # Dropping the queue acknowledges nothing.
+        withdraw = getattr(self.modem, 'withdraw_tx_buffer', None)
+        if withdraw is not None:
+            withdraw()
+        else:
+            self.modem.clean_tx_buffer()
+
+    def confirmed(self):
+        """Bytes the peer has acknowledged, by the modem's last count of what it holds."""
+        return self._confirmed
+
+    def in_flight(self):
+        return max(0, self._keyed - self._confirmed)
+
+    @property
+    def written(self):
+        return not self._unsent and not self._writing
+
+    def fault(self, why):
+        self.failure = why
+
+    # -- the modem's reports
+
+    def modem_connected(self, src, dst, bw):
+        self.connected = True
+        print(f'  CONNECTED {dst} @ {bw} Hz', flush=True)
+        self.client.link_up()
+
+    def modem_over(self, orderly, unacknowledged):
+        self.orderly = orderly
+        if not self._cleared:
+            self._confirmed = max(0, self._given - unacknowledged)
+
+    def modem_disconnected(self):
+        if not self.down:
+            self.heard()
+            self.down = True
+            print('  link down', flush=True)
+
+    def modem_ptt(self, on):
+        if on:
+            if not self._cleared:
+                self._keyed = self._given
+            self.heard()
+            console.defer(report, self.mode, 'tx', 0 if self._cleared else self.in_flight(), self._tx_rate)
+            self._tx_rate = None
+        print(f'PTT {"ON" if on else "OFF"}', flush=True)
+
+    def modem_buffer(self, nbytes):
+        if not self._cleared and not self.down and self.orderly is None:
+            self._confirmed = max(0, self._given - nbytes)
+        self.push()
+
+    def modem_data_received(self, blob):
+        self.heard(len(blob))
+        self.client.on_link_data(blob)
+
+    def modem_warning(self, message):
+        print(f'  {message}', flush=True)
+
+    def modem_bitrate(self, level, bps, tx):
+        if tx:
+            self._tx_rate = bps
+        else:
+            if self._rx_rate is not None:
+                self.heard()
+            self._rx_rate = bps
+
+    def modem_snr(self, sn):
+        if self.connected and not self.down:
+            # Data2G reports SNR for public calls too. Only link traffic and
+            # an ID carrying the link key advance its peer receive times.
+            session = self._data2g
+            mark = (session.last_rx, session.peer_id_until) if session else None
+            if mark is None or mark != self._last_rx:
+                self.frames_heard += 1
+                self._last_rx = mark
+        if self._snr is not None:
+            self.heard()
+        self._snr = sn
+
+    def receptions(self):
+        # Mercury's short acknowledgement patterns update the link clock
+        # without an SNR report.
+        return self.frames_heard, self._mercury.last if self._mercury and self.connected else None
+
+    def heard(self, count=0):
+        """A reception can report speed and SNR before it delivers any bytes."""
+        if count or self._snr is not None or self._rx_rate is not None:
+            console.defer(report, self.mode, 'rx', count, self._rx_rate, self._snr)
+            self._snr = self._rx_rate = None
+
+
+def attach(lane, stopped):
+    """This lane's modem, once it takes commands."""
+    until = time.monotonic() + START_S
+    while not stopped():
+        if lane.revive():
+            return lane.modem_factory()
+        if time.monotonic() > until:
+            raise TimeoutError('the modem did not start')
+        time.sleep(TICK_S)
+
+
+def run_exchange(lane, session, gateway, bandwidth, *, timeout=MAIL_LIMIT_S, stopped=lambda: False,
+                 outdir=None, burst_limit=30.04):
+    """Call, exchange and close, and leave the transmitter idle."""
+    outbound = len(session._out)
+    call = screen = outcome = None
+    ok = linked = False
+    ended = 'the run was cut short before the link was decided'
+
+    print(f'mail: {session.mycall.upper()} -> {gateway.upper()} — connecting as {session.sid}', flush=True)
+    try:
+        if (modem := attach(lane, stopped)) is None:
+            ended = 'the run was stopped before the call'
+            outcome = goodbye.NOT_LINKED
+            return 1
+        call = MailCall(modem, session, lane.waveform.name)
+        limit = MailLimit(MailMeter(call.client, call.confirmed), timeout,
+                          heard=call.receptions, clock=time.monotonic)
+        screen = MailScreen(call.client, call.confirmed, call.in_flight).start()
+        modem.notice = call.modem_warning
+        modem.fault = call.fault
+        modem.start(call)
+        modem.set_mycall([session.mycall.upper()])
+        modem.set_bandwidth(str(bandwidth))
+        if lane.advice:
+            call.modem_warning(lane.advice)
+        if not stopped():
+            modem.connect(session.mycall.upper(), gateway.upper())
+        while not (stopped() or call.down or call.failure or session.done):
+            if call.connected and not linked:
+                linked = True
+                limit.restart()
+            if limit.left() <= 0:
+                break
+            if linked:
+                call.client.poll()
+                call.push()
+            time.sleep(TICK_S)
+        if stopped():
+            ended = 'the run was stopped'
+        elif call.failure:
+            ended = f'the modem stopped: {call.failure}'
+        elif not call.connected:
+            ended = 'no link — nothing answered the connect request'
+            print('mail: NO LINK', flush=True)
+        elif session.failure:
+            ended = 'the exchange failed and the link was closed'
+        elif session.done:
+            ok = len(session.sent_mids) == outbound
+            ended = ('the exchange finished and the link was closed' if ok else
+                     'not every outbound message was sent')
+        elif call.down:
+            ended = 'the link went down mid-exchange'
+        else:
+            ended = f'{limit.reason} and the link was closed'
+            print(limit.report(), flush=True)
+    except (ValueError, ConnectionAbortedError, TimeoutError) as error:
+        ended = str(error)
+        if call is not None:
+            call.fault(ended)
+    finally:
+        try:
+            if call is not None:
+                outcome = close(lane, call, stopped, burst_limit)
+                if outcome:
+                    ok = False
+                    ended = ('the run was stopped and the link was closed' if outcome == goodbye.CLOSED
+                             else 'the run was stopped')
+                elif call.failure or not call.down or call.orderly is False:
+                    ok = False
+                    ended = f'the modem stopped: {call.failure}' if call.failure else 'link close was not confirmed'
+        finally:
+            print('mail: exchange complete — closing' if ok else 'mail: exchange failed — ' + ended, flush=True)
+            print(f'session ended: {ended}', flush=True)
+            if screen is not None:
+                screen.finish()
+            if outcome:
+                print(outcome, flush=True)
+            print(summarize(session), flush=True)
+            if outdir is not None:
+                for path in write_inbox(session, outdir):
+                    print(f'mail: wrote {path}', flush=True)
+    return 0 if ok else 1
+
+
+def close(lane, call, stopped, burst_limit):
+    """Disconnect once the modem has the last bytes. An operator can stop the drain."""
+    modem = call.modem
+    linked = call.connected and not call.down
+    left = hung_up = False
+    until = time.monotonic() + CLOSE_S
+    while True:
+        if not left and stopped():
+            left = True
+            until = min(until, time.monotonic() + STOP_CLOSE_S)
+            call.client.leave()
+            if not (call.down or call.failure):
+                call.clear()
+        if call.down or call.failure:
+            break
+        if time.monotonic() >= until:
+            print('  the other station did not confirm the close; link dropped', flush=True)
+            modem.abort()
+            call.orderly = False
+            break
+        if not left and not hung_up and not call.client.session.done:
+            call.clear()
+        if call.connected:
+            call.client.poll()
+            call.push()
+        if not hung_up and (call.written or not call.connected):
+            hung_up = True
+            modem.disconnect()
+        time.sleep(TICK_S)
+    until = time.monotonic() + burst_limit + RETIRE_MARGIN_S
+    while lane.active and time.monotonic() < until:
+        time.sleep(TICK_S)
+    modem.stop()
+    call.heard()
+    if left:
+        if not linked:
+            return goodbye.NOT_LINKED
+        if call.down and not call.failure and call.orderly is not False:
+            return goodbye.CLOSED
+        return goodbye.unconfirmed(STOP_CLOSE_S)

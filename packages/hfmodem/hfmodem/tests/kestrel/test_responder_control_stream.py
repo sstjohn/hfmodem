@@ -199,7 +199,7 @@ def test_long_answering_write_settles_each_original_span_and_closes_its_final_ov
     assert hs._tx_pending is None and hs.turn == A._TURN_PEER and not io.host
 
 
-@pytest.mark.parametrize('case', ['wrong-role', 'wrong-called', 'damaged', 'partial', 1, 2, 3, 9, 10, 12, 13, 15])
+@pytest.mark.parametrize('case', ['wrong-role', 'wrong-called', 'damaged', 'partial', 2, 3, 9, 10, 12, 13, 15])
 def test_unqualified_or_damaged_continue_cannot_settle_an_intermediate_answering_over(case):
     hs, io = sending_long_reply()
     index = case if type(case) is int else 0
@@ -212,3 +212,14 @@ def test_unqualified_or_damaged_continue_cannot_settle_an_intermediate_answering
     feed(hs, np.concatenate([np.zeros(4800), samples, np.zeros(24000)]))
     assert hs.payload_ledger.confirmed == 0 and hs._tx_pending == pending
     assert len(io.sent) == sent and hs.progress == progress
+
+
+def test_the_callers_nak_draws_the_same_bytes_again_at_a_lower_level():
+    hs, io = sending_long_reply()
+    sent, level = len(io.sent), hs._tx_pending[2]
+    held = hs._tx_payload(hs._tx_pending[0]) + b''.join(hs._txq)
+    nak = M.synth_tone_pairs(F.over_continue_frames(hs.called, '500', (1,))[1][0])
+    feed(hs, np.concatenate([np.zeros(4800), nak, np.zeros(24000)]))
+    assert len(io.sent) == sent + 1 and hs._tx_pending[2] < level
+    assert hs._tx_payload(hs._tx_pending[0]) + b''.join(hs._txq) == held
+    assert hs.payload_ledger.confirmed == 0

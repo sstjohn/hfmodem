@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-import ast
-import inspect
 from types import SimpleNamespace
 
 import pytest
@@ -12,36 +10,12 @@ from hfmodem.tests.shrike.p3_cycle_support import emit, grant, put_packet, scene
 
 
 def hold_receive(s, tx, g, live, *, flowing=True, whole=None, prev_start=None):
-    # Execute the driver's scan, listen and bridge statements themselves: copying
-    # their intended order here would conceal the bridge regression.
-    tree = ast.parse(inspect.getsource(onair._drive_session))
-    listen = next(node for node in ast.walk(tree) if isinstance(node, ast.If)
-                  and any(isinstance(child, ast.Assign)
-                          and any(isinstance(t, ast.Name) and t.id == 'win'
-                                  for t in child.targets) for child in node.body))
-    start = next(i for i, node in enumerate(listen.body)
-                 if any(isinstance(child, ast.Call)
-                        and isinstance(child.func, ast.Name)
-                        and child.func.id == '_scan_previous_window'
-                        for child in ast.walk(node)))
-    bridge = next(node for node in ast.walk(tree) if isinstance(node, ast.If)
-                  and node.body and isinstance(node.body[0], ast.Assign)
-                  and isinstance(node.body[0].targets[0], ast.Name)
-                  and node.body[0].targets[0].id == 'seg_start'
-                  and any(isinstance(child, ast.Call)
-                          and isinstance(child.func, ast.Name)
-                          and child.func.id == '_p3_transition_window'
-                          for child in ast.walk(node)))
-    code = ast.Module(body=listen.body[start:] + bridge.body, type_ignores=[])
-    scope = dict(vars(onair), live=live, raster=g, tx=tx, host=s.host, sessrx=s.rx,
-                 slot=tx.slot, boundary=tx.boundary, key_at=tx.key_instant(g, tx.slot),
-                 whole=live.audio[:0] if whole is None else whole,
-                 prev_start=live.pos if prev_start is None else prev_start,
-                 settle_n=1920, flowing=flowing, quiet=False, listen=False,
-                 p2_prefix=live.audio[:0], p2_origin=live.pos,
-                 args=SimpleNamespace(replay=True))
-    exec(compile(code, onair.__file__, 'exec'), scope)
-    return scope
+    return onair._read_hold(
+        live, g, tx, s.host, s.rx, tx.slot, tx.boundary, tx.key_instant(g, tx.slot),
+        live.audio[:0] if whole is None else whole,
+        live.pos if prev_start is None else prev_start, 1920,
+        prefix=live.audio[:0], prefix_at=live.pos, flowing=flowing, quiet=False,
+        listen=False, args=SimpleNamespace(replay=True), h=1, final_listen=False)
 
 
 @pytest.mark.parametrize('flowing', [False, True])
@@ -68,9 +42,9 @@ def test_previous_window_delayed_revert_keys_every_short_boundary(
         s.rx.new_cycle()
         result = hold_receive(s, tx, g, live, flowing=flowing,
                               whole=whole, prev_start=prev_start)
-        deadlines.append((result['slot'], result['key_at'], live.now))
+        deadlines.append((result.slot, result.key_at, live.now))
         emitted.append(emit(s, tx, g, live))
-        whole, prev_start = result['whole'], result['seg_start']
+        whole, prev_start = result.whole, result.seg_start
         tx.aim(g, g.next_slot(tx.slot))
         tx.arm_p3_reply()
 
@@ -146,8 +120,8 @@ def test_hold_loop_reads_short_duplicate_before_long_bridge(
     result = hold_receive(s, tx, g, live, flowing=flowing)
     assert abs(s.rx._p3_delivered_at - row) <= 120
     assert not s.host.arq.cycle_command_emitted
-    assert result['slot'] == opportunity + 1
-    assert result['key_at'] == tx.key_instant(g, opportunity + 1)
+    assert result.slot == opportunity + 1
+    assert result.key_at == tx.key_instant(g, opportunity + 1)
     assert live.now < g.boundary(opportunity + 1) - live.key_notice
     assert emit(s, tx, g, live) == (opportunity + 1, 0)
 

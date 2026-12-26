@@ -120,7 +120,7 @@ def test_the_card_calls_the_native_callback_and_python_reads_off_its_thread(monk
 
 def test_a_numpy_thread_holding_the_gil_costs_the_native_callback_nothing(monkeypatch):
     sa, card, heard, burst, armed, held = _session(monkeypatch, _native_host())
-    assert len(held) >= 6 and min(held) >= 0.02
+    assert len(held) >= 6 and min(held) >= 3 * BLOCK / FS
     assert card.skipped == 0
     assert (sa.overflows, sa.underruns, sa.lost, sa._io.dropped) == (0, 0, 0, 0)
     assert not heard.resyncs and not any("overflow" in notice for notice in sa.notices)

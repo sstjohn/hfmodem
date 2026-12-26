@@ -36,7 +36,7 @@ def ready(monkeypatch):
         def __init__(self, busy):
             self.busy = iter(busy)
             self.events = []
-            self.levels = (-30.0, -40.0)
+            self.levels = (-30.0, -40.0, -35.0)
 
         def start(self):
             self.events.append((clock.now, "ready"))
@@ -59,7 +59,7 @@ def ready(monkeypatch):
 def test_returning_occupant_restarts_clear_count_in_ready_caller(ready):
     kc, clock, Io = ready
     io = Io([False, False, True, False, False, False])
-    hs = SimpleNamespace(state=kc.VaraState.CONNECTED)
+    hs = SimpleNamespace(state=kc.VaraState.CONNECTED, step=kc._I_CR_SENT)
     hs.originate = lambda _gw: io.events.append((clock.now, "originate")) or True
     assert kc.connect("W1AAA", "W9SSJ", "500", io, hs=hs, pounce_wait=60)
     assert [e[1] for e in io.events] == ["ready"] + ["sense", "consume"] * 6 + ["originate"]
@@ -112,9 +112,32 @@ def test_force_records_one_window_and_bypasses_wait_not_dead_receiver(ready):
     assert kc.wait_clear_channel(Io([True]), "500", 8, True, 60)
     assert clock.now == 8
     io = Io([True])
-    io.levels = (-99, -99)
+    io.levels = (-99, -99, -99)
     assert not kc.wait_clear_channel(io, "500", 8, True, 60)
     assert io.events == [(8, "sense", 8, "500")]
+
+
+def test_force_calls_through_a_strong_signal_that_starts_in_the_window(ready, capsys):
+    """2026-12-23 N0LCR-1: a -30 dBFS band, then 1.8 s of somebody at -4."""
+    kc, _, Io = ready
+    io = Io([True, True])
+    io.levels = (-4.0, -30.0, -30.0)
+    assert kc.wait_clear_channel(io, "2750", 8, True)
+    said = capsys.readouterr().out
+    assert "calling anyway" in said and "RECEIVER INTERMITTENT" not in said
+    with pytest.raises(kc.ChannelBusy):
+        kc.wait_clear_channel(io, "2750", 8, False)
+
+
+@pytest.mark.parametrize("loud", [-28.0, -4.0], ids=["band", "strong signal"])
+def test_a_receiver_that_drops_out_refuses_the_call_unless_forced(ready, capsys, loud):
+    kc, _, Io = ready
+    io = Io([False, False])
+    io.levels = (loud, -78.0, -30.0)
+    assert not kc.wait_clear_channel(io, "2750", 8, False)
+    assert "RECEIVER INTERMITTENT" in capsys.readouterr().out
+    assert kc.wait_clear_channel(io, "2750", 8, True)
+    assert "something else may be keying this rig" in capsys.readouterr().out
 
 
 def shell_gate(modem, *args):

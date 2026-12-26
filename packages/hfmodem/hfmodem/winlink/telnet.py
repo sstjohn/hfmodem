@@ -2,11 +2,11 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Local application-layer P2P transport for :class:`MailExchange`.
 
-Pat's ``wl2k-go/transport/telnet`` uses CR-terminated callsign and password
-prompts, then a raw binary stream (no Telnet IAC escaping). Its P2P listener
-discards the password. This adapter sends an empty password and provides the
-same unauthenticated listener, restricted to numeric IPv4 loopback addresses.
-It cannot connect to CMS, a gateway, a modem, or a nonlocal listener.
+Pat's telnet transport uses CR-terminated callsign and password prompts, then a
+raw binary stream (no Telnet IAC escaping). Its P2P listener discards the
+password. This adapter sends an empty password and provides the same
+unauthenticated listener, restricted to numeric IPv4 loopback addresses. It
+cannot connect to CMS, a gateway, a modem, or a nonlocal listener.
 
 Create a socket with ``listen()``, then ``TelnetP2P.accept()`` for an answering
 session, or use ``TelnetP2P.call()`` for a calling session. Pass the result to

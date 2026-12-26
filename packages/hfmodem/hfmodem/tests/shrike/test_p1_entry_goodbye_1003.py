@@ -9,10 +9,11 @@ from hfmodem.tests.shrike.test_p3_entry_window_1003 import (
 from hfmodem.shrike import onair, p1rx
 
 
-def current():
+def current(copies=arq.UPGRADE_SILENCE_CYCLES):
     host, tx, mark = entered(payload=b'unconfirmed application bytes')
-    grant(host)
-    host.tick()
+    for _ in range(copies - 1):
+        grant(host)
+        host.tick()
     assert host.arq._entry_p1_current and not host.arq._p3_entry_confirmed
     return host, tx, mark
 
@@ -55,7 +56,7 @@ def test_current_grant_closes_only_and_retains_exact_wire_bytes():
                                  'truncated', 'energy', 'wrong-grant',
                                  'p2-grant', 'unowned', 'higher-bad-crc', 'new-window'])
 def test_operator_close_does_not_need_a_fresh_grant(bad):
-    host, tx, _ = current()
+    host, tx, _ = current(copies=2)
     a = host.arq
     wire = a._inflight.payload + bytes(a._outbuf)
     if bad == 'initial-grant-only':
@@ -81,6 +82,11 @@ def test_operator_close_does_not_need_a_fresh_grant(bad):
             protocol=spec.Protocol.PACTOR3, packet=(1, 0, b'', False)))
     n = len(tx.emissions)
     a.on_host_disconnect()
+    if bad == 'initial-grant-only':
+        for _ in range(arq.UPGRADE_SILENCE_CYCLES):
+            host.tick()
+            assert tx.emissions[n] == tx.emissions[n - 1]
+            n += 1
     host.tick()
     assert len(tx.emissions) == n + 1 and a.said_goodbye
     assert tx.emissions[-1][:3] == (spec.Protocol.PACTOR1, 'packet',

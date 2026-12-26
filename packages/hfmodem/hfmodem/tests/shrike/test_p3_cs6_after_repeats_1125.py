@@ -111,7 +111,10 @@ def assert_unconfirmed_close(host, original):
 
 def test_six_held_cs6s_qrt_ack_keeps_provisional_bytes_unconfirmed():
     host, original = six_cs6_close()
-    cycle(host, 1 + host.arq._inflight.seq % 2)
+    assert host.arq._inflight.status == 0x98
+    cycle(host, 1)
+    assert host.arq._inflight.status == 0x99 and not host.arq.goodbye_acked
+    cycle(host, 2)
     assert host.arq.goodbye_acked
     assert_unconfirmed_close(host, original)
 
@@ -126,7 +129,29 @@ def test_six_held_cs6s_cs3_keeps_provisional_bytes_unconfirmed():
     assert_unconfirmed_close(host, original)
 
 
-def test_six_held_cs6s_retain_provisional_field_before_inflight_and_queue():
+def test_ack_after_nine_held_cs6s_settles_both_packets_once():
+    host, seam = scene('W6IDS', sl=2, seq=3, sent=23, queued=51, long_cycle=False)
+    a = host.arq
+    a.cfg.long_cycle = True
+    cycle(host, 1)
+    cycle(host, 6)
+    packet = a._inflight
+    frame = seam.frames[-1]
+    assert packet.seq == 0 and len(packet.payload) == 51
+    for _ in range(9):
+        cycle(host, 6)
+        assert a.state == arq.State.CONNECTED and not a.terminal_pending
+        assert a._inflight is packet
+        assert (packet.sl, packet.status, packet.payload) == seam.frames[-1] == frame
+        assert a.tx_acked_bytes == host.wire_sent_total == host.sent_total == 0
+    cycle(host, 1)
+    assert a.state == arq.State.CONNECTED and a._p3_unsettled is None
+    assert a._inflight.seq == 1 and a._inflight.payload == b''
+    assert a.tx_acked_bytes == host.wire_sent_total == host.sent_total == 23 + 51
+    assert a.payload_ledger.confirmed == 23 + 51 and not a.payload_ledger.unconfirmed
+
+
+def test_held_cs6s_retain_provisional_field_before_inflight_and_queue():
     host, seam = scene('VE3KPG', sl=3, seq=3, sent=276, queued=300)
     a = host.arq
     original = seam.frames[0][2]
@@ -134,10 +159,15 @@ def test_six_held_cs6s_retain_provisional_field_before_inflight_and_queue():
     cycle(host, 6)
     packet, queued = a._inflight.payload, bytes(a._outbuf)
     assert packet and queued
-    for _ in range(arq.P3_CS6_UNSETTLED_REPEATS):
+    for _ in range(arq.P3_CS6_CLOSE_REPEATS - 1):
         cycle(host, 6)
+        assert not a.terminal_pending
+    cycle(host, 6)
     assert a._inflight is a._qrt_keyed and a._inflight.status & spec.STATUS_QRT
-    cycle(host, 1 + a._inflight.seq % 2)
+    assert a._inflight.status == 0x98
+    cycle(host, 1)
+    assert a._inflight.status == 0x99 and not a.goodbye_acked
+    cycle(host, 2)
     assert a.state == arq.State.DISCONNECTED and a.goodbye_acked
     assert a._p3_unsettled is None
     assert a.tx_acked_bytes == host.wire_sent_total == host.sent_total == 0

@@ -96,6 +96,8 @@ class Profile(Protocol):
     """A set of operator-selected emission checks."""
 
     name: str
+    #: The widest passband it accepts anywhere, so a modem can leave out what it would refuse.
+    max_bandwidth_hz: float
 
     def check(self, emission: Emission, *, control: Control,
               responding: bool = False) -> None:
@@ -120,6 +122,7 @@ class Unregulated:
 
     because: str
     name: str = field(default="unregulated", init=False)
+    max_bandwidth_hz: float = field(default=float("inf"), init=False)
 
     def __post_init__(self):
         if not self.because or not self.because.strip():

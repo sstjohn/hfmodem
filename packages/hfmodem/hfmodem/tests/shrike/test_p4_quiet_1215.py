@@ -15,35 +15,30 @@ from hfmodem.shrike import arq, onair, p1rx, p4oracle, pactor1, rxfront, spec
 from hfmodem.shrike.p4observation import Kind, Registered, RegisteredObservation
 from hfmodem.shrike.p4turn import State
 from hfmodem.shrike.ptc import PtcHost
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_input, require_one_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_one_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as flights
 from hfmodem.tests.shrike.test_p4_fq_close_1215 import lane_tape
 from hfmodem.tests.shrike.test_p4turn import FS, machine
 from hfmodem.tests.shrike.test_p1qrt import _Wire
 
-SCRATCH = FLIGHT_RECORDS
 RECORDS = {
-    'n5tw-2117': ('g', 'onair-20261216T211706377419Z-b8e71d22-0ee5-4b6f-951a-36600483d811'),
-    'n5tw-2120': ('g', 'onair-20261216T212039401229Z-33b7741d-4f0a-4361-8024-62f78993ef6d'),
-    'k4msu-2054': ('f', 'onair-20261216T205416818507Z-b7414eb0-098b-454e-b3ef-fa16122be43d'),
-    'kb5lzk-2056': ('f', 'onair-20261216T205611497925Z-1fcb8696-9131-45dd-9654-af237be498ec'),
-    'ky4ry-2146': ('h', 'onair-20261216T214612035993Z-f3819996-f8d4-4159-9cf5-4eb223fa899a'),
-    'n5uxt-2153': ('h', 'onair-20261216T215335435939Z-8908b38c-21ad-4dab-b2bf-6d098077018c'),
-    'kl7edk-2309': ('i', 'onair-20261216T230923083830Z-8b281f7a-8259-43d0-9e8f-7c3a6570802c'),
-    'kl7aa-2314': ('i', 'onair-20261216T231448061000Z-87f89b2e-9a03-447a-aa2d-c4092c868247'),
+    'n5tw-2117': 'onair-20261216T211706377419Z-b8e71d22-0ee5-4b6f-951a-36600483d811',
+    'n5tw-2120': 'onair-20261216T212039401229Z-33b7741d-4f0a-4361-8024-62f78993ef6d',
+    'k4msu-2054': 'onair-20261216T205416818507Z-b7414eb0-098b-454e-b3ef-fa16122be43d',
+    'kb5lzk-2056': 'onair-20261216T205611497925Z-1fcb8696-9131-45dd-9654-af237be498ec',
+    'ky4ry-2146': 'onair-20261216T214612035993Z-f3819996-f8d4-4159-9cf5-4eb223fa899a',
+    'n5uxt-2153': 'onair-20261216T215335435939Z-8908b38c-21ad-4dab-b2bf-6d098077018c',
+    'kl7edk-2309': 'onair-20261216T230923083830Z-8b281f7a-8259-43d0-9e8f-7c3a6570802c',
+    'kl7aa-2314': 'onair-20261216T231448061000Z-87f89b2e-9a03-447a-aa2d-c4092c868247',
 }
 
 
 @cache
 def recording(name):
-    suffix, record = RECORDS[name]
+    record = RECORDS[name]
     capture = OPERATOR_DATA / 'captures' / record
-    if not capture.exists():
-        capture = SCRATCH / f'flights-1216{suffix}' / record
-    arms_dir = SCRATCH / f'flights-1216{suffix}'
-    arm = require_one_input(arms_dir, f"pactor-*{record.split('Z-')[1]}*")
-    log = require_input(arm / 'arm.log').read_text()
+    log = require_one_input(OPERATOR_DATA / 'arms', f'pactor-*{record}*/arm.log').read_text()
     with patch.object(arms, '_lane_tape', lane_tape):
         audio, submitted = arms.tape(capture), arms.tape(capture, 'submitted-tx.json')
     probe = json.loads((capture / 'p4-probe.json').read_text()) if (capture / 'p4-probe.json').exists() else {}
@@ -172,8 +167,8 @@ def test_n5tw_driver_keeps_the_recorded_t27_and_z27_opening_live():
     # Standing rule / rows 9,39: N5TW 21:17Z's T27 and three Z27s
     # are peer activity; neither the inherited P1 failure nor tries close it.
     _, probe, audio, submitted = recording('n5tw-2117')
-    suffix, name = RECORDS['n5tw-2117']
-    capture = SCRATCH / f'flights-1216{suffix}' / name
+    name = RECORDS['n5tw-2117']
+    capture = OPERATOR_DATA / 'captures' / name
     opening = probe['emissions'][:2]
     run = onair._run_p4_link
 
@@ -277,3 +272,21 @@ def test_n5tw_short_fragment_does_not_claim_a_receiver_level(capsys, tmp_path):
         assert 'DEAF' not in capsys.readouterr().out
         evidence.record('full', np.full(round(.12 * FS), .0001, np.float32), 0)
         assert 'DEAF' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('held_on_purpose', [False, True])
+def test_a_p1_peer_that_only_answers_is_held_for_the_ceiling(held_on_purpose):
+    """Ten minutes with no byte moved end the hold, as at the other levels. A host
+    that holds the link, such as a chat or a board, ends it itself."""
+    host, _ = p1_link()
+    budget = onair._HoldBudget(96, unbounded=held_on_purpose)
+    due = None
+    for h in range(1, onair.HOLD_MAX_CYCLES + 3):
+        host.arq._p1_silent_cycles = 0
+        budget.spend(1)
+        if onair._hold_close_due(host, budget, h):
+            due = h
+            break
+    assert due == (None if held_on_purpose else onair.HOLD_MAX_CYCLES)
+    if due:
+        assert 'ceiling' in budget.ran_out

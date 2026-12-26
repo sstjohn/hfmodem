@@ -15,14 +15,15 @@ import zlib
 
 MAX_COMPRESSED = 32768
 MAX_OUTPUT = 1048576
-DOWNLOAD_SECONDS = 1800
+#: A transfer ends after this long without a byte moving.
+STALL_SECONDS = 600
 
 from .filetransfer import RawTransferCapture
 
 
 class DownloadCapture(RawTransferCapture):
-    """Known file transfers allow 30 minutes; opaque experiments remain 120 s."""
-    max_seconds = DOWNLOAD_SECONDS
+    """A checked transfer lasts as long as it moves; opaque experiments remain 120 s."""
+    max_seconds = STALL_SECONDS
 
 
 def validate_offer(offer):

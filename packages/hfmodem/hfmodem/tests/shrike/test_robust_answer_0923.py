@@ -167,7 +167,7 @@ def test_ve3kpg_through_a_fade(start, sense, tone):
 
 def test_only_words_heard_on_the_air_are_recognised():
     assert p1rx.ROBUST_CS_WORDS == {0: spec.CONTROL_SIGNALS[0], 3: spec.CONTROL_SIGNALS[3]}
-    assert p1rx.ROBUST_P2_ENTRIES == (0, 6)
+    assert p1rx.ROBUST_P2_ENTRIES == (0, 6, 7)
     assert all(heard for _, heard in p1rx.ROBUST_CS_HEARD.values())
 
 

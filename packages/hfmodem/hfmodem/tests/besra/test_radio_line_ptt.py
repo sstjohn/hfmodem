@@ -41,6 +41,31 @@ termios = posix.module("termios")
 TERMIOS = pytest.mark.posix_only("drives RtsPtt's termios ioctls against a fake port")
 
 
+@pytest.mark.parametrize('limit, longest, tones', [(None, 22.4, False), (20, 14.4, False),
+                                                   (42, 32., True)])
+def test_the_stations_key_limit_sizes_what_is_sent(tmp_path, monkeypatch, limit, longest, tones):
+    from hfmodem.besra import radio
+    from hfmodem.besra.arq.modem import BesraModem
+    from hfmodem.besra.burst.formats import format_at
+    from hfmodem.core import config, keying
+    path = tmp_path / 'station.toml'
+    path.write_text('\n'.join((
+        'schema=1', '[station]', 'control="local"', 'regulatory="unregulated"', 'because="offline test"',
+        'mycall="W1TEST"', 'transmit=true', '[rig]', 'model="generic"', 'mode="PKTUSB"',
+        *([f'max_key_s={limit}'] if limit else []), '[rig.ptt]', 'backend="cat"',
+        '[rig.profiles.generic]', 'model=3073', 'cat_port="/fixture/cat"', 'baud=19200', 'settle=0.05')))
+    monkeypatch.setenv(config.STATION_ENV, str(path))
+    monkeypatch.setattr(radio, 'find_rigctl', lambda name: name)
+    monkeypatch.setattr(keying.CatKeyer, 'arm', lambda self: None)
+    rig = Rig(3073, '', 19200, ptt_device='cat', line_ptt=True)
+    atexit.unregister(rig._atexit_unkey)
+    modem = BesraModem(burst=True)
+    link = radio.RadioLink(modem, rig=rig)
+    assert rig._keyer.core.max_key_s == link.max_key_s == (limit or 30)
+    assert longest < modem.longest_key_s < link.max_key_s
+    assert (modem.longest_key_s >= format_at(42, 2400).seconds(1)) == tones
+
+
 class _FakePort:
     """Answers TIOCMGET from its own bit state, and records what was asked.
 

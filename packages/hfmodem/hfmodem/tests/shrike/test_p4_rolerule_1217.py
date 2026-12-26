@@ -12,7 +12,7 @@ from hfmodem.shrike import p4waveforms
 from hfmodem.shrike.p4host import source_payload
 from hfmodem.shrike.p4observation import Kind, Registered, RegisteredObservation
 from hfmodem.shrike.p4turn import KeyedAhead, Proposal, State
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike import test_p4_oneside_1217 as oneside
 from hfmodem.tests.shrike.test_p4_body_t27_1215 import decode
@@ -21,7 +21,6 @@ from hfmodem.tests.shrike.test_p4_late_answer_1215 import n, read_word
 from hfmodem.tests.shrike.test_p4_longgrid2_1215 import lane
 from hfmodem.tests.shrike.test_p4turn import FS, body, machine, word
 
-COPIED = FLIGHT_RECORDS / 'flights-1217b'
 RECORDS = {
     'kb33': 'onair-20261217T143336929794Z-7682a338-417c-4b1e-863e-1fd446c1bbc9',
     'kb36': 'onair-20261217T143627664189Z-79341087-ff81-417b-a6ce-2a5b10bd3042',
@@ -33,8 +32,6 @@ RECORDS = {
 @cache
 def recording(name):
     path = OPERATOR_DATA / 'captures' / RECORDS[name]
-    if not path.exists():
-        path = COPIED / RECORDS[name]
     probe = json.loads(require_input(path / 'p4-probe.json').read_text())
     with patch.object(arms, '_lane_tape', lane):
         return probe, arms.tape(path), arms.tape(path, 'submitted-tx.json')
@@ -46,9 +43,9 @@ def sender(**kwargs):
         managed_application=True, **kwargs)
 
 
-def answer(turn, obs):
+def answer(turn, obs, *, delay=.245):
     turn.observe(RegisteredObservation(obs, Registered.NEW,
-        responds_to=turn.last.stream_sample), now=obs.stream_sample+n(.245))
+        responds_to=turn.last.stream_sample), now=obs.stream_sample+n(delay))
     due = turn._own_slot()
     if turn._next is None:
         turn.silence(due-turn.lead, answer_due=due)
@@ -117,7 +114,8 @@ def test_recorded_counter_remains_irs_until_a_word_grants(name):
 
 
 @pytest.mark.parametrize('refused', [False, True])
-def test_refused_fs_body_retains_prefix_behind_v53_instead_of_fifty_four_copies(refused):
+@pytest.mark.parametrize('reply', [None, 'Z27'])
+def test_refused_fs_body_retains_prefix_behind_v53(refused, reply):
     # Row 16 B1 22:35.217/Z27/v53/chirp; K4MSU's 54 c0 FS bodies.
     probe, audio, tx = recording('k429')
     rows = [e for e in probe['emissions'] if e.get('kind') == Kind.BODY and e.get('payload', '').startswith('4653202b0d')]
@@ -144,16 +142,23 @@ def test_refused_fs_body_retains_prefix_behind_v53_instead_of_fifty_four_copies(
     assert (packet.kind, packet.value) == (Kind.SHORT, 53)
     turn._repeat()
     assert turn.keyed().header == 'B'
-    turn._repeat()
+    # K4MSU-80 12-19 22:43Z: silence keeps v53 on B.
+    due = turn._own_slot()
+    turn._repeat(heard=reply)
     chirp = turn.keyed()
+    assert chirp.stream_sample == due
+    if reply is None:
+        assert (chirp.kind, chirp.value, chirp.header) == (Kind.SHORT, 53, 'B')
+        assert not turn.outbox.inflight and bytes(queue._outbuf) == source
+        assert queue.tx_acked_bytes == 0
+        return
     assert (chirp.kind, chirp.status & 3, chirp.payload) == (Kind.CHIRP, 1, source)
     assert queue.tx_acked_bytes == 0 and turn.outbox.inflight == source
 
 
 @pytest.mark.parametrize('form', ['body', 'long', 'chirp'])
-def test_ws8eoc_unchanged_v27_advances_try_and_empty_turn_ends_in_normal_offer(form):
-    # Rows 3/18/26/46; WS8EOC 15:09Z's V27 x16 / try=1/30 trap. No stock
-    # sender with nothing queued announces a long (k0003 1483.060-1488.061).
+def test_ws8eoc_unchanged_v27_holds_thirty_idle_shorts_before_the_normal_offer(form):
+    # WS8EOC 15:09Z supplies the held V27 for all three configured forms.
     probe, audio, _ = recording('ws09')
     row = next(h for h in probe['heard'] if h.get('word') == 'V27'
         and not h['provisional'] and h['onset_sample']/FS > 135)
@@ -162,17 +167,25 @@ def test_ws8eoc_unchanged_v27_advances_try_and_empty_turn_ends_in_normal_offer(f
         long_answer_offset=3.425, managed_application=True)
     turn._heard = 'V27'
     turn._idle_turn(0, Proposal(Kind.BODY, -60000, status=0x40))
-    keys = [turn.keyed()]
-    tries = []
-    for _ in range(3):
-        keys.append(answer(turn, replace(obs, stream_sample=turn.last.stream_sample+n(.925))))
-        tries.append(turn.repeats)
-    assert [(p.kind, p.value, p.header) for p in keys[:3]] == [
-        (Kind.SHORT, 13, h) for h in 'ABA']
-    assert tries == [1, 2, 0]
-    assert (keys[-1].kind, keys[-1].status, keys[-1].payload, keys[-1].purpose) == (
-        Kind.NORMAL, 0x41, b'', 'fill')
-    assert not queue.tx_acked_bytes
+    check_idle_offer(turn, queue, turn.keyed(), obs)
+
+
+def check_idle_offer(turn, queue, first, obs):
+    # VE3KPG-80 12-24 06:18Z refused 33 premature normals. K4MSU-80
+    # 12-11 05:57Z v60 keeps B on every copy after the first.
+    assert obs.word == 'V27'
+    packet = first
+    for i in range(30):
+        assert (packet.kind, packet.value, packet.header, turn.repeats) == (
+            Kind.SHORT, 13, 'B' if i else 'A', i)
+        assert packet.stream_sample == first.stream_sample+i*n(1.25)
+        assert queue.tx_acked_bytes == 0
+        packet = answer(turn, replace(obs, stream_sample=packet.stream_sample+n(.925)))
+    assert (packet.kind, packet.status, packet.payload, packet.purpose, turn.repeats) == (
+        Kind.NORMAL, 0x41, b'', 'fill', 0)
+    assert packet.stream_sample == first.stream_sample+30*n(1.25)
+    assert packet.header == 'A' and queue.tx_acked_bytes == 0
+    return packet
 
 
 def test_stock_loaded_chirp_walks_a_b_through_v53_to_its_retained_source():
@@ -197,9 +210,6 @@ def test_stock_loaded_chirp_walks_a_b_through_v53_to_its_retained_source():
 @pytest.mark.parametrize('held', ['X27', 'V27', None])
 @pytest.mark.parametrize('kind', [Kind.NORMAL, Kind.LONG])
 def test_unchanged_data_words_and_silence_take_nothing(held, kind):
-    # Rows 2/7/12, audit 2: unchanged words have no take credit. A long goes
-    # again in its form; a normal short gives way behind its announcing
-    # shorts after three copies.
     turn, queue = sender()
     source = b'unchanged source prefix'
     queue.on_host_data(source)
@@ -217,6 +227,11 @@ def test_unchanged_data_words_and_silence_take_nothing(held, kind):
             Kind.LONG, 3, 2, source)
         assert turn.counter == 0
     else:
+        if held is None:
+            assert (packet.kind, packet.status, packet.header, packet.payload) == (
+                Kind.NORMAL, 2, 'B', source)
+            assert turn.outbox.inflight == source and not queue._outbuf
+            packet = answer(turn, word('Z27', packet.stream_sample+n(.925)).observation)
         # Row 12: a normal short goes down behind v11 (c3) and v58.
         assert (packet.kind, packet.value, packet.header) == (Kind.SHORT, 11, 'A')
         assert turn.outbox.inflight+bytes(queue._outbuf) == source
@@ -280,7 +295,8 @@ def test_stock_k0003_idle_turn_and_negotiating_counter_controls():
     keys = [turn.keyed()]
     for at in (1483.986, 1485.237, 1486.486, 1487.737):
         obs = read_word(audio, n(at-start), 3.)
-        keys.append(answer(turn, obs))
+        keys.append(answer(turn, obs, delay=.240))
+    assert [p.stream_sample for p in keys] == [n(1483.060-start)+i*n(1.25) for i in range(5)]
     assert [(p.kind,p.value) for p in keys] == [(Kind.SHORT,v) for v in (13,12,11,10)]+[(Kind.NORMAL,None)]
     assert (keys[-1].status, keys[-1].payload) == (0x40,b'')
     assert queue.tx_acked_bytes == 0
@@ -340,14 +356,7 @@ def test_recorded_receiver_run_recovery_offers_an_empty_normal(name, at):
         responds_to=held.stream_sample), now=obs.stream_sample+n(.245))
     packet = turn.decide(held.stream_sample+n(1.25)-turn.lead)
     assert (packet.kind,packet.value) == (Kind.SHORT,13)
-    turn.keyed()
-    tries = []
-    for _ in range(3):
-        packet = answer(turn, replace(obs, stream_sample=turn.last.stream_sample+n(.925)))
-        tries.append(turn.repeats+1)
-    assert tries == [2,3,1]
-    assert (packet.kind,packet.status,packet.payload) == (Kind.NORMAL,0x41,b'')
-    assert queue.tx_acked_bytes == 0
+    check_idle_offer(turn, queue, turn.keyed(), obs)
 
 
 def test_stock_k0003_1459_counter_request_control():
@@ -367,7 +376,7 @@ def test_kb5lzk_unread_opening_driver_keeps_the_packet_clock(partial_cost):
     from hfmodem.tests.shrike import test_p4_irs_slot_fixes_1114 as flights
 
     probe, audio, _ = recording('kb36')
-    path = COPIED / RECORDS['kb36']
+    path = OPERATOR_DATA / 'captures' / RECORDS['kb36']
     entry = next(e for e in probe['emissions'] if e.get('kind') == Kind.SHORT and e.get('value') == 38)
     run, init = onair._run_p4_link, type(sender()[0]).__init__
     receivers = []
@@ -456,7 +465,8 @@ def test_expired_successor_recut_settles_both_loans_exactly_once(kind,level):
     assert queue.tx_acked_bytes == len(predecessor+successor) and turn.counter == 2
 
 
-def test_body_refusal_recuts_only_the_prefix_and_keeps_its_suffix_queued():
+@pytest.mark.parametrize('reply', [None, 'Z27'])
+def test_body_refusal_recuts_only_the_prefix_and_keeps_its_suffix_queued(reply):
     # Row 16 B1 v53/chirp: the refused BODY prefix remains outstanding.
     turn, queue = sender()
     source = bytes(range(65,96))+b'waiting suffix'
@@ -467,9 +477,17 @@ def test_body_refusal_recuts_only_the_prefix_and_keeps_its_suffix_queued():
     turn.observe(word('Z27',n(.925),responds_to=0),now=n(1.17))
     assert turn.keyed().value == 53
     turn._repeat()
-    turn.keyed()
-    turn._repeat()
+    assert turn.keyed().header == 'B'
+    # K4MSU-80 12-19 22:43Z: silence keeps v53 on B.
+    due = turn._own_slot()
+    turn._repeat(heard=reply)
     chirp = turn.keyed()
+    assert chirp.stream_sample == due
+    if reply is None:
+        assert (chirp.kind, chirp.value, chirp.header) == (Kind.SHORT, 53, 'B')
+        assert not turn.outbox.inflight and bytes(queue._outbuf) == source
+        assert queue.tx_acked_bytes == 0
+        return
     assert (chirp.kind,chirp.status,chirp.payload) == (Kind.CHIRP,0x61,source[:22])
     assert turn.outbox.inflight+bytes(queue._outbuf) == source
     assert queue.tx_acked_bytes == 0 and turn.counter == 1
@@ -495,18 +513,27 @@ def test_ws8eoc_empty_body_grant_starts_idle_then_normal_offer():
         now=obs.stream_sample+n(.245))
     packet = turn.keyed()
     assert (packet.kind,packet.value,packet.header) == (Kind.SHORT,13,'A')
-    for _ in range(3):
-        packet = answer(turn,replace(obs,stream_sample=turn.last.stream_sample+n(.925)))
-    assert (packet.kind,packet.status,packet.payload) == (Kind.NORMAL,0x41,b'')
-    assert queue.tx_acked_bytes == 0
+    offer = check_idle_offer(turn, queue, packet, obs)
+    # VE3KPG-80 12-24 06:18Z: three refused offers return to the idle short at c1.
+    for i in range(1, 4):
+        at = turn.last.stream_sample+n(.925)
+        turn.observe(word('Z27', at, responds_to=turn.last.stream_sample), now=at+n(.245))
+        due = offer.stream_sample+i*n(1.25)
+        turn.silence(due-turn.lead, answer_due=due)
+        assert turn.decide(due-turn.lead).stream_sample == due
+        packet = turn.keyed()
+        assert packet.stream_sample == due and queue.tx_acked_bytes == 0
+        if i < 3:
+            assert (packet.kind, packet.status, packet.payload, packet.header) == (
+                Kind.NORMAL, 0x41, b'', 'B')
+    assert (packet.kind, packet.value, packet.header) == (Kind.SHORT, 13, 'A')
 
 
 @pytest.mark.parametrize('kind', [Kind.BODY, Kind.NORMAL])
 @pytest.mark.parametrize('associated', [False, True])
-def test_irs_transfer_preserves_a_qualified_short_class_offer_take(kind, associated):
-    # Base offer-bit contract / row 22, 2327 B2F last-body control:
-    # transferring the role must retain the already-qualified source take.
-    # The identical unassociated head changes role without crediting bytes.
+@pytest.mark.parametrize('status', [0x00, 0x20, None])
+def test_irs_transfer_holds_the_in_slot_short_class_offer(kind, associated, status):
+    # K4MSU-80 12-24 05:56Z: Y27 in the answer slot can also start a close.
     turn, queue = sender()
     source = b'qualified offer source'
     queue.on_host_data(source)
@@ -518,6 +545,15 @@ def test_irs_transfer_preserves_a_qualified_short_class_offer_take(kind, associa
     turn.observe(RegisteredObservation(head, Registered.NEW,
         responds_to=sent.stream_sample if associated else None), now=n(1.185))
     assert turn.state == State.IRS_ANSWER
-    assert queue.tx_acked_bytes == (len(source) if associated else 0)
-    assert not turn.outbox.inflight
-    assert bytes(queue._outbuf) == (b'' if associated else source)
+    assert queue.tx_acked_bytes == 0 and turn.outbox.held == source
+    assert not turn.outbox.inflight and not queue._outbuf
+    tail = b'later bytes'
+    queue.on_host_data(tail)
+    if status is None:
+        turn.link_down('capture ended')
+    else:
+        turn.observe(replace(body(head.stream_sample, b'', status), replaced=head,
+                             responds_to=sent.stream_sample if associated else None), now=n(1.735))
+    assert queue.tx_acked_bytes == (len(source) if status == 0 else 0)
+    assert bytes(queue._outbuf) == (tail if status == 0 else source+tail)
+    assert not turn.outbox.inflight and not turn.outbox.held

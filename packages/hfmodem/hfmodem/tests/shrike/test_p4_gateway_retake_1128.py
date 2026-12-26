@@ -224,7 +224,14 @@ def test_gateway_disconnect_retake_enters_peer_close():
     response = answer(m, rx, onset)
     assert (response.kind, response.word, response.state) == (
         Kind.WORD, 'X27', State.IRS_CLOSE)
-    m.silence(onset + at(2.5))
+    first = response.stream_sample + at(1.25)
+    m.silence(first)
+    assert m.state == State.IRS_CLOSE
+    assert m.decide(first) is None
+    m.silence(first + at(1.25))
+    assert m.state == State.IRS_CLOSE
+    assert m.decide(first + at(1.25)) is None
+    m.silence(first + at(2.5))
     assert (m.state, m.reason) == (State.DOWN, 'peer closed')
 
 

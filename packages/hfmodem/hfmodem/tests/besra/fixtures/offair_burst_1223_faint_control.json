@@ -1,0 +1,9 @@
+{
+ "source": "onair-1223-1949",
+ "source_sha256": "d10acea3e0935bf3906e03eda7661cb33b6f4e293cc0802587f32962c2deb7de",
+ "first_sample_s": 233.077,
+ "sample_rate": 12000,
+ "bandwidth": 500,
+ "stream": "856FA6F1-6AEA-4B49-ADA8-19D82590494D",
+ "contents": "decimated from 48 kHz. From 0.4 s a format 23 answer at -1 dB with a fade in its heading. After that interference, which from 7.0 s has the opening tones of format 41"
+}

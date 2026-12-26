@@ -153,10 +153,9 @@ the kit or changing adapter sources requires setup again.
 The channel is clean: 48 kHz in 480-sample blocks with 50 ms delay each way.
 Kestrel's synchronous TX occupies its sample interval and blocks its own receive
 cadence; its output is normalized to 0.12 RMS, and opennmsmodem keeps its default
--5 dB drive. The peer station runs with a fixed seed, so a case is repeatable.
-The kit does not exercise impaired channels, FM, KISS, encryption, real-time CPU
-deadlines, audio devices or RF. Running it does not qualify a release, operate a
-station or publish anything.
+-5 dB drive. The peer station runs with a fixed seed, so a case is repeatable. The
+kit does not exercise impaired channels, FM, KISS, encryption, real-time CPU
+deadlines, audio devices or RF.
 
 ## Any modem pair
 

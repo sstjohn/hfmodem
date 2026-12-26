@@ -10,9 +10,15 @@ winlink.org's mode, hours, grid and town stand, and the later status report
 gives the age.
 
 Some gateways listed under VARA or ARDOP run another modem, and only the feed's
-service code says so. The feed's codes therefore decide for every source, and for
+service code says so. Mercury and Data2G have lists of their own, from their codes. The feed's codes therefore decide for every source, and for
 the list already saved: such a channel is not listed, and a saved one is marked
 `inactive_since` with its `service_code`.
+
+The packet forwarding network at tprfn.net names the BBS callsigns of its hubs.
+Where a hub's station also has a VARA or ARDOP gateway, its channels carry that
+callsign as `bbs`: the same modem port answers for both. Chat stations come from
+this station's own chat records and, when asked for, from PSKReporter. They join
+the VARA and PACTOR lists with `kind` "chat", and `bbs` once one has sent its file list.
 
 Active means that the station reported to Winlink in the 48 hours before the
 newest report in that source. A listed channel that no source has any more is
@@ -28,7 +34,9 @@ import io
 import json
 import re
 import time
+from urllib.parse import urlencode
 import urllib.request
+from xml.etree import ElementTree
 
 from hfmodem import __version__
 from hfmodem.core.band import DIAL_OFFSET_HZ
@@ -36,14 +44,25 @@ from hfmodem.core.band import DIAL_OFFSET_HZ
 from . import modes, operator
 
 RADAR_URL = 'https://rmsradar.ku0hn.radio/api/gateways'
+HUBS_URL = 'https://www.tprfn.net/tprfn-hub-profiles'
+SPOTS_URL = 'https://retrieve.pskreporter.info/query'
 RADAR, WINLINK = 'rmsradar.ku0hn.radio', 'winlink.org'
+HUBS, SPOTS, OWN = 'tprfn.net', 'pskreporter.info', 'this station'
+AGENT = 'station-list/1.0'
+#: The hub list changes a few times a year.
+HUBS_CACHE_S = 86_400
+#: How far a chat slot lies from its calling frequency at most.
+SLOTS_HZ = 4_500
 ACTIVE = timedelta(hours=48)
 #: A second refresh inside this time reads the saved download.
 CACHE_S = 600
 TIMEOUT_S = 60
 LARGEST = 32_000_000
 #: The mode names of the winlink.org page, which begin the mode of every row.
-NAMES = {'pactor': 'Pactor', 'vara': 'VARA', 'ardop': 'ARDOP', 'rpr': 'Robust Packet'}
+NAMES = {'pactor': 'Pactor', 'vara': 'VARA', 'ardop': 'ARDOP', 'rpr': 'Robust Packet',
+         'mercury': 'Mercury', 'data2g': 'Data2G'}
+#: The service codes of the modes Winlink lists under another's name.
+CODES = {'mercury': 'MERCURY', 'data2g': 'DATA2G'}
 LISTED = ('advertised_mode', 'bw_hz', 'hours', 'grid', 'qth')
 
 BANDS = {160: (1_800_000, 2_000_000), 80: (3_500_000, 4_000_000),
@@ -62,6 +81,8 @@ def width(mode, advertised):
     gateway is listed as VARA 2750 and a plain one does not answer a 2750 call."""
     if mode == 'rpr':
         return 500
+    if mode in CODES:
+        return 500 if advertised.endswith(' 500') else 2300
     match = re.search(r'\b(2750|2300|2000|1000|500|200)\b', advertised)
     if match:
         return int(match[1])
@@ -100,14 +121,21 @@ def moment(text, form):
 
 
 def from_radar(text, mode):
-    """Only the PUBLIC service code: the feed lists other modems' gateways under
-    the modes VARA, ARDOP and Packet, and those do not answer this station."""
+    """The rows with this mode's service code, PUBLIC for most: the feed lists other
+    modems' gateways under VARA, ARDOP and Packet. A row under another mode's name has
+    that mode's bandwidth, of which only 500 Hz says anything here."""
+    code = CODES.get(mode, 'PUBLIC')
+
+    def advertised(row):
+        if mode not in CODES:
+            return row['raw_mode']
+        return NAMES[mode] + (' 500' if re.search(r'\b500\b', row['raw_mode']) else '')
     try:
-        return [channel(mode, station['callsign'], int(row['center_frequency_hz']), row['raw_mode'],
+        return [channel(mode, station['callsign'], int(row['center_frequency_hz']), advertised(row),
                         hours=row.get('operating_hours') or '', grid=row.get('gridsquare') or '',
                         reported=moment(station.get('last_status'), '%a, %d %b %Y %H:%M:%S %Z'))
                 for station in json.loads(text) for row in station['channels']
-                if row['service_code'] == 'PUBLIC']
+                if row['service_code'] == code]
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         raise ValueError(f'the reply is not a station list ({type(error).__name__})') from error
 
@@ -167,9 +195,9 @@ def active(rows, mode, when=None):
     return [row for row in rows if row.get('reported_utc', oldest) >= oldest]
 
 
-def get_radar():
-    """The station list, asked for with nothing about this station in the request."""
-    request = urllib.request.Request(RADAR_URL, headers={'User-Agent': f'hfmodem/{__version__}'})
+def get(url, agent=AGENT):
+    """A page, asked for with nothing about this station in the request."""
+    request = urllib.request.Request(url, headers={'User-Agent': agent})
     deadline = time.monotonic() + TIMEOUT_S
     body = bytearray()
     with urllib.request.urlopen(request, timeout=20) as reply:
@@ -182,15 +210,27 @@ def get_radar():
     return body.decode('utf-8')
 
 
+def get_radar():
+    return get(RADAR_URL, f'hfmodem/{__version__}')
+
+
+def get_hubs():
+    return get(HUBS_URL)
+
+
+def get_spots():
+    return get(SPOTS_URL + '?' + urlencode(dict(mode='VARAC', flowStartSeconds=-3600, rronly=1)))
+
+
 def get_winlink(mode):
     from hfcapture import fetch_gateways
     return fetch_gateways(NAMES[mode])
 
 
-def download(name, get, check):
-    """One reply and its time, kept for a few minutes once `check` can read it."""
+def download(name, get, check, keep=None):
+    """One reply and its time, kept for a few minutes, or `keep` seconds, once `check` can read it."""
     path = operator.data_root() / 'cache' / name
-    if path.is_file() and 0 <= time.time() - path.stat().st_mtime < CACHE_S:
+    if path.is_file() and 0 <= time.time() - path.stat().st_mtime < (CACHE_S if keep is None else keep):
         return path.read_text(encoding='utf-8'), datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
     text = get()
     check(text)
@@ -254,6 +294,121 @@ def merge(mode, peers, found, *, complete, now):
     return peers + new, said
 
 
+def base(call):
+    return call.upper().split('-')[0]
+
+
+def from_hubs(text):
+    """The BBS callsign of each hub, by the callsign without its SSID."""
+    found = {base(call): call for call in re.findall(r'\bhub-([A-Z0-9]{3,7}(?:-\d{1,2})?)\.pdf', text)}
+    if not found:
+        raise ValueError('names no hubs')
+    return found
+
+
+def mark_boards(peers, boards):
+    """Put each hub's BBS callsign on its channels. A mark the operator wrote stands."""
+    held = {peer['bbs'] for peer in peers if peer.get('bbs_source') == HUBS}
+    whole = len(boards) * 2 >= len(held)
+    for peer in peers:
+        if peer.get('kind') == 'chat' or peer.get('bbs') and not peer.get('bbs_source'):
+            continue
+        if call := boards.get(base(peer['call'])):
+            peer.update(bbs=call, bbs_source=HUBS)
+        elif whole and peer.pop('bbs_source', None):
+            del peer['bbs']
+
+
+def chat_station(call, hz, when, *, grid='', source):
+    """The mode and the channel of a chat station, or None away from the chat frequencies.
+
+    The channel is the calling frequency of the band it was heard on.
+    """
+    from hfmodem.contact import chat_channels, pchat, vchat
+    call = call.upper().removesuffix('-9')
+    mode, dial = next(((mode, dial) for mode, dials, within in (
+        ('vara', vchat.CALLING_HZ, SLOTS_HZ), ('pactor', pchat.CALLING_HZ, 0), ('js8', chat_channels.JS8_HZ, 0))
+        for dial in dials.values() if abs(hz - dial) <= within), (None, None))
+    centre = dial and dial + DIAL_OFFSET_HZ
+    if dial is None or band_for(centre) is None or not re.fullmatch(r'(?=.*\d)[A-Z0-9]{3,8}(?:-\d{1,2})?', call):
+        return None
+    band, bw = band_for(centre), {'bw_hz': 500} if mode == 'vara' else {}
+    return mode, dict(id=f'{ident(call, band, centre, bw.get("bw_hz"))}-chat', call=call, kind='chat', band_m=band,
+                      centre_hz=centre, dial_hz=dial, **bw, grid=grid, sources=[source],
+                      reported_utc=when.astimezone(timezone.utc).isoformat(timespec='seconds'))
+
+
+def from_spots(text):
+    try:
+        reports = ElementTree.fromstring(text).iter('receptionReport')
+    except ElementTree.ParseError as error:
+        raise ValueError('the reply is not a list of reports') from error
+    found = []
+    for report in reports:
+        try:
+            found.append(chat_station(
+                report.attrib['senderCallsign'], int(report.attrib['frequency']),
+                datetime.fromtimestamp(int(report.attrib['flowStartSeconds']), timezone.utc),
+                grid=report.attrib.get('senderLocator', '')[:6], source=SPOTS))
+        except (KeyError, ValueError, OverflowError, OSError):
+            continue
+    if not any(found):
+        raise ValueError('lists no HF chat stations')
+    return [one for one in found if one]
+
+
+def from_own_chat(since=None):
+    """What this station's chat sessions heard, and the stations that sent it their BBS file list.
+
+    `since` passes by the sessions that ended before it.
+    """
+    found, boards = [], set()
+    for path in sorted((operator.mode_root('vara-chat') / 'sessions').glob('*/events.jsonl')):
+        if since is not None and path.stat().st_mtime < since.timestamp():
+            continue
+        with path.open(encoding='utf-8', errors='replace') as lines:
+            for line in lines:
+                if '"heard"' not in line and '"bbs_directory"' not in line:
+                    continue
+                try:
+                    record = json.loads(line)
+                    directory = record['kind'] == 'bbs_directory' and record['text'].startswith('<BL:')
+                    if not directory and record['kind'] != 'heard':
+                        continue
+                    one = chat_station(record['peer' if directory else 'call'], record['dial_hz'],
+                                       datetime.fromisoformat(record['utc']), grid=record.get('grid') or '', source=OWN)
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    continue
+                if one:
+                    found.append(one)
+                    if directory:
+                        boards.add(one[1]['call'])
+    return found, boards
+
+
+def merge_chat(peers, found, boards, now):
+    """The list with its chat stations brought up to date.
+
+    One that has no BBS and was last heard longer ago than `ACTIVE` is dropped:
+    it was a report of one evening, not a station with a schedule.
+    """
+    oldest = (now - ACTIVE).isoformat(timespec='seconds')
+    chat = {peer['id']: dict(peer) for peer in peers if peer.get('kind') == 'chat'}
+    for one in found:
+        peer = chat.setdefault(one['id'], dict(one))
+        peer['sources'] = list(dict.fromkeys([*peer.get('sources', ()), *one['sources']]))
+        peer['reported_utc'] = max(peer.get('reported_utc', ''), one['reported_utc'])
+        peer['grid'] = one['grid'] or peer.get('grid', '')
+    for peer in chat.values():
+        if peer['call'] in boards:
+            peer['bbs'] = peer['call']
+    grids = {peer['call']: peer['grid'] for peer in chat.values() if peer.get('grid')}
+    for peer in chat.values():
+        peer['grid'] = peer.get('grid') or grids.get(peer['call'], '')
+    return ([peer for peer in peers if peer.get('kind') != 'chat']
+            + [peer for peer in chat.values() if peer.get('bbs') or peer.get('reported_utc', oldest) >= oldest])
+
+
 def describe(mode, peers, station):
     """Distance from the station's grid, and the licence note Robust Packet channels carry."""
     from hfcapture import distance_km, grid_to_latlon
@@ -261,6 +416,8 @@ def describe(mode, peers, station):
     home = grid_to_latlon(station.grid) if station and station.grid else None
     licence = rpr.licence(station) if mode == 'rpr' else None
     for peer in peers:
+        if from_listing(peer):
+            peer['kind'] = 'mail'
         if home and re.fullmatch(r'[A-Ra-r]{2}\d{2}(?:[A-Xa-x]{2})?', peer.get('grid') or ''):
             peer['distance_km'] = round(distance_km(home, grid_to_latlon(peer['grid'])), 1)
         if licence:
@@ -295,15 +452,34 @@ def reason(error):
     return f'HTTP {code}' if code else str(getattr(error, 'reason', '') or error) or type(error).__name__
 
 
-def refresh(names=operator.MODES, *, winlink=False, csv_path=None):
+def refresh(names=modes.KNOWN, *, winlink=False, spots=False, csv_path=None):
     """Bring the named modes' lists up to date and say what moved, one line a mode."""
     from hfmodem.core import config
     station = config.load(operator.station_file()).station if operator.station_file().is_file() else None
     now = datetime.now(timezone.utc)
+    if winlink or csv_path:
+        # winlink.org has no service codes, so it cannot name these.
+        names = [name for name in names if name not in CODES]
     asked = [str(csv_path)] if csv_path else [RADAR, WINLINK] if winlink else [RADAR]
     replies, failed, downloaded, lines, updated = {}, {}, {}, [], 0
     if csv_path:
         replies[str(csv_path)] = csv_path.read_text(encoding='utf-8-sig'), None
+
+    def extra(name, file, get, read, keep=None):
+        """What a source that only adds to the lists has, or None and why."""
+        try:
+            text, when = download(file, get, read, keep)
+            found = read(text)
+        except (ValueError, OSError, HTTPException) as error:
+            failed[name] = reason(error)
+            return None
+        downloaded[name] = when
+        return found
+    boards = (extra(HUBS, 'tprfn-hubs.html', get_hubs, from_hubs, HUBS_CACHE_S)
+              if {'vara', 'ardop'} & set(names) and not csv_path else None)
+    heard, own_boards = from_own_chat() if {'vara', 'pactor'} & set(names) and not csv_path else ([], set())
+    if spots and 'vara' in names and not csv_path:
+        heard += extra(SPOTS, 'pskreporter-chat.xml', get_spots, from_spots) or []
     for mode in names:
         sources, times, notes = {}, [], []
         for name in asked:
@@ -350,6 +526,10 @@ def refresh(names=operator.MODES, *, winlink=False, csv_path=None):
                 if not peer.get('inactive_since'):
                     peer['inactive_since'] = now.isoformat(timespec='seconds')
                     said['gone'].append(peer['call'])
+        if boards and mode in ('vara', 'ardop'):
+            mark_boards(peers, boards)
+        if mode in ('vara', 'pactor'):
+            peers = merge_chat(peers, [one for its, one in heard if its == mode], own_boards, now)
         describe(mode, peers, station)
         saved.pop('copied_from', None)
         saved.update(peers=peers, retrieved_utc=min(times).isoformat(timespec='seconds'), source=', '.join(sources))
@@ -365,7 +545,7 @@ def refresh(names=operator.MODES, *, winlink=False, csv_path=None):
                      + ''.join(f'; {note}' for note in notes))
     for name, why in failed.items():
         lines.append(f'{name} did not give a list ({why}).'
-                     + (' No station was marked gone.' if updated else ''))
+                     + (' No station was marked gone.' if updated and name in asked else ''))
     if not updated:
         raise ValueError('Nothing was refreshed; the saved lists are unchanged.\n' + '\n'.join(lines))
     return lines + [f'From {name}' + (f', downloaded {when:%Y-%m-%d %H:%M} UTC.' if when else '.')

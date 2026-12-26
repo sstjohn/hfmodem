@@ -204,29 +204,25 @@ def test_recorded_long_resolves_and_its_answer_uses_the_long_clock():
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_recorded_chirp_reader_is_opt_in_on_a_yielded_long_slot(enabled):
-    from pathlib import Path
     from hfmodem.shrike import p4frame
     from hfmodem.shrike.p4receiver import Clock
+    from hfmodem.tests.shrike import corpora
     from hfmodem.tests.shrike.test_p4chirp import REAL_FIELDS
 
-    path = Path(__file__).parent / "fixtures/sigidwiki/p4-chirps/audio.npz"
-    if not path.exists():
-        pytest.skip(f"{path} is absent")
-    with np.load(path) as fixture:
-        fs = int(fixture["fs"])
-        for i, row in enumerate(fixture["audio"]):
-            audio = np.r_[np.zeros(fs // 3), row, np.zeros(fs // 3)]
-            rx = P4Receiver(fs, admitted=True, chirp=enabled)
-            rx.expected = True
-            rx.clock = Clock(Expect.PACKET, fs // 3, 0.33, 3.75, -242.4)
-            records = rx.read_window(audio, 0, whole=True)
-            if not enabled:
-                assert records == []
-            else:
-                (obs,) = records
-                assert obs.observation.kind == Kind.CHIRP
-                frame = obs.observation.frame
-                assert p4frame.encode_field(frame.data, frame.status) == REAL_FIELDS[i]
+    fs, rows, _ = corpora.chirps()
+    for i, row in enumerate(rows):
+        audio = np.r_[np.zeros(fs // 3), row, np.zeros(fs // 3)]
+        rx = P4Receiver(fs, admitted=True, chirp=enabled)
+        rx.expected = True
+        rx.clock = Clock(Expect.PACKET, fs // 3, 0.33, 3.75, corpora.CHIRPS_CFO)
+        records = rx.read_window(audio, 0, whole=True)
+        if not enabled:
+            assert records == []
+        else:
+            (obs,) = records
+            assert obs.observation.kind == Kind.CHIRP
+            frame = obs.observation.frame
+            assert p4frame.encode_field(frame.data, frame.status) == REAL_FIELDS[i]
 
 
 def test_local_1228_replay_names_each_captured_answer_in_cycle():

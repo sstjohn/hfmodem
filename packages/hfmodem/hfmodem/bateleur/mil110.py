@@ -243,6 +243,10 @@ class Decoder:
             soft = soft.reshape(-1, m.repeat, 2).sum(axis=1).ravel()
         return self._vit.push(soft)
 
+    def pending(self) -> np.ndarray:
+        """The bits the decoder still holds, as they stand."""
+        return self._vit.pending() if self._vit is not None else np.zeros(0, np.uint8)
+
     def finish(self) -> np.ndarray:
         return self._vit.finish() if self._vit is not None else np.zeros(0, np.uint8)
 

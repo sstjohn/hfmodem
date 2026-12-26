@@ -51,6 +51,8 @@ from pathlib import Path
 
 import pytest
 
+from hfhost.executables import executable_path
+
 STATION = ("CAT_PORT", "PTT_PORT", "AUDIO_IN", "AUDIO_OUT", "AUDIO", "HFMODEM_AUDIO",
            "HFMODEM_RIG", "HFMODEM_STATION", "HFMODEM_PYTHON")
 REAL_PTT = os.environ.get("HFMODEM_TEST_REAL_PTT")
@@ -105,6 +107,12 @@ def allow_virtual_serial(*ports):
 
 def _serial_tripwires(monkeypatch):
     guard.install_serial_guards(monkeypatch.setattr)
+    if os.name == "nt":
+        from hfmodem.core import serialline
+        require = serialline.require_role
+        # A fake line has no USB identity for Windows to check.
+        monkeypatch.setattr(serialline, "require_role", lambda port, role:
+                            None if str(port).startswith(("fake", "/dev/fake")) else require(port, role))
 
 
 def _card_tripwire(name):
@@ -264,11 +272,13 @@ def station_kept_out(request, monkeypatch):
     threads = set(threading.enumerate())
     planted = _plant(monkeypatch)
     was_armed = guard.armed
+    # Windows proves a tool by launching it, which an armed guard refuses.
+    flac = {executable_path("flac"), shutil.which("flac")} - {None}
     guard.arm()
     try:
         admit_platform_probes(os.environ)
-        if flac := shutil.which("flac"):
-            guard.admit([flac], os.environ)
+        for program in flac:
+            guard.admit([program], os.environ)
         _serial_tripwires(monkeypatch)
         yield
     finally:

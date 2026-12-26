@@ -56,10 +56,21 @@ from pathlib import Path
 from typing import Callable
 
 from .message import Message
-from .session import B2FSession, _CHOOSING, _SAVING
+from ..core.session_transcript import one_line
+from .progress import Traffic
+from .session import B2FSession, _SAVING
 from .store import file_stem, write_durably
 
 log = logging.getLogger(__name__)
+
+#: How long the result of a contact waits for a message still going to disk.
+SAVE_WAIT_S = 5.
+#: How long an error the far end began may go without another byte before it is
+#: read as it stands. K4MSU 80 m 2026-12-24 02:29Z sent its three pieces 3.1 s apart.
+ERROR_QUIET_S = 10.
+#: The same for one word alone, which may be the callsign of a "connected to CMS"
+#: notice: longer than the silence that loses a PACTOR link.
+ERROR_WORD_QUIET_S = 90.
 
 
 @contextlib.contextmanager
@@ -114,14 +125,26 @@ class MailClient:
 
     `clear` empties the link's own transmit queue. It is called when a receive
     fails: the far end reads the next `F` it hears as proof that every message
-    of the block arrived, and a leftover `FS` starts with one.
+    of the block arrived, and a leftover `FS` starts with one. It is called
+    too at the first words of a far end's error, which leave no use for the
+    rest of a message; kept, those bytes ask for the turn and cut the error off.
+    `withdraw` is for a link whose `clear` answers as its host interface does,
+    `FAILED ` while it holds or has asked for the turn: it takes back what has
+    not been keyed in those states too.
     """
 
     def __init__(self, session: B2FSession, send: Callable[[bytes], None],
-                 clear: Callable[[], object] = lambda: None):
+                 clear: Callable[[], object] = lambda: None,
+                 withdraw: Callable[[], object] | None = None, *,
+                 reminder_s=0., say=print):
         self.session = session
+        self._reminder_s, self._say = reminder_s, say
+        self._reminder_at = None
         self._clear = clear
-        self._cleared = False
+        self._withdraw = withdraw
+        self._cleared = self._leaving = False
+        self._error_heard = None
+        self._error_told = False
         self._lock = threading.RLock()
         self._pending = deque()
         self._sending = False
@@ -129,10 +152,21 @@ class MailClient:
         self._stage = ""
         self._logged = 0
         self.progress = None
+        #: A `MailScreen`, and whether the link has come up.
+        self.screen, self.linked = None, False
+        #: Bytes the link has delivered, and what the exchange has moved  [progress].
+        self.delivered = 0
+        self.traffic = Traffic()
         self._watch()
+
+    def connected(self):
+        self.linked = True
+        if self._reminder_s > 0:
+            self._reminder_at = time.monotonic() + self._reminder_s
 
     def link_up(self) -> None:
         """The link connected: transmit whatever the session opens with."""
+        self.connected()
         with self._lock:
             self._queue(self.session.start())
             self._watch()
@@ -141,10 +175,15 @@ class MailClient:
     def on_link_data(self, blob: bytes) -> None:
         """The link delivered payload: feed it, transmit the answer."""
         with self._lock:
+            self.delivered += len(blob)
+            if self.screen is not None and blob:
+                self.screen.delivered(blob)
             self._on_link_data(blob)
         self._drain()
 
     def _on_link_data(self, blob):
+        if blob:
+            self._error_heard = time.monotonic()
         before = self.session.peer_progress
         tx = self.session.feed(blob)
         if self.progress is not None:
@@ -153,12 +192,28 @@ class MailClient:
         self._queue(tx)
         self._watch()
 
+    @property
+    def answered(self) -> int:
+        """How many of our proposals and bodies the far end has answered.
+
+        PACTOR credits its retained field on a reply. A close alone cannot
+        vouch for that field.
+        """
+        return sum(bool(m.answer) + (m.confirmed or m.turn not in ("", "FQ"))
+                   for m in getattr(self.session, "proposals", ()))
+
     def on_empty_turn(self) -> None:
         """The link accepted a new empty invitation to take the channel."""
         with self._lock:
+            if self.error_pending:
+                self.session.error_ended()
             self._queue(self.session.empty_turn())
             self._watch()
         self._drain()
+
+    @property
+    def error_pending(self) -> bool:
+        return bool(getattr(self.session, "error_tail", ""))
 
     @property
     def empty_turn_recovery_ready(self) -> bool:
@@ -170,19 +225,47 @@ class MailClient:
         return self.session.stage if self.empty_turn_recovery_ready else None
 
     def _watch(self) -> None:
+        if hasattr(self.session, "traffic"):
+            self.session.confirm()
+            self.traffic = self.session.traffic()
         for line in self.session.log_lines[self._logged:]:
             log.info("mail: %s", line)
         self._logged = len(self.session.log_lines)
         if self.session.stage != self._stage:
             self._stage = self.session.stage
             log.info("mail: stage %s", self._stage)
-        if getattr(self.session, "receive_failed", False) and not self._cleared:
+        refusal = getattr(self.session, "remote_refusal", "")
+        if refusal and not self._error_told:
+            self._error_told = True
+            log.info("mail: the far end reported an error and ended the exchange: %s",
+                     one_line(refusal))
+            for m in self.session.undelivered if self.session.role == "calling" else ():
+                log.info("mail: %s %s; it stays in the outbox", m.mid,
+                         "was not confirmed" if m.status in ("sent", "held") else "was not sent")
+        if ((getattr(self.session, "receive_failed", False) or refusal or self.error_pending)
+                and not self._cleared):
             self._cleared = True
             self._pending.clear()
             self._pending.append(None)      # in turn behind a send under way
 
+    def wait_saved(self) -> None:
+        """The last save can finish after the last delivery. A disk that hangs
+        leaves the message in the state it is in."""
+        self.session.wait_saved(SAVE_WAIT_S)
+        with self._lock:
+            self._watch()
+
+    def leave(self) -> None:
+        """Send nothing more: the operator is closing the link.
+
+        What arrives is still read, so a message that comes whole is kept.
+        """
+        with self._lock:
+            self._leaving = True
+            self._pending.clear()
+
     def _queue(self, tx: bytes) -> None:
-        if tx:
+        if tx and not self._leaving:
             self._pending.append(tx)
 
     def _push(self, tx: bytes) -> None:
@@ -204,8 +287,11 @@ class MailClient:
                         return
                     tx = self._pending.popleft()
                 if tx is None:
-                    self._clear()
+                    if self._clear() == "FAILED " and self._withdraw is not None:
+                        self._withdraw()
                     continue
+                if self.screen is not None:
+                    self.screen.queued(tx)
                 self._send(tx)
                 if self.progress is not None:
                     self.progress.update(sent=True)
@@ -216,9 +302,19 @@ class MailClient:
 
     def poll(self):
         with self._lock:
-            if (self.session._state == _CHOOSING
-                    or self.session._state == _SAVING and self.session.saves_finished):
+            if isinstance(self.session, B2FSession) and self.session.identification:
+                self.session.identification.confirm()
+            if self._reminder_at is not None and time.monotonic() >= self._reminder_at:
+                self._reminder_at = None
+                self._say('Identification is due and will follow at the end of the link.')
+            if self.session.turn_due:
                 self._on_link_data(b'')
+            quiet = (ERROR_QUIET_S if self.error_pending else
+                     ERROR_WORD_QUIET_S if getattr(self.session, "error_word", "") else None)
+            if (quiet is not None and self._error_heard is not None
+                    and time.monotonic() - self._error_heard >= quiet):
+                self.session.error_ended()
+                self._watch()
         self._drain()
 
     @property
@@ -302,8 +398,7 @@ def _delivery(session: B2FSession, m) -> str:
     accepted and carried and on one it declined at the proposal, which is the
     one distinction an operator reading the line needs. Keep the proposal answer
     and subsequent peer commands, but label our bodies as prepared and our FQ
-    as queued. This layer receives no transport drain/ACK notification and
-    cannot establish transmission or final mailbox delivery.
+    as queued. A handoff to the peer cannot establish final mailbox delivery.
     """
     said = f" FS {m.answer}" if m.answer else ""
     dispositions = {'duplicate': 'duplicate (already held by peer)',
@@ -317,41 +412,61 @@ def _delivery(session: B2FSession, m) -> str:
         return f"not transmitted {m.mid} — the proposal was never keyed: {why}"
     if not prepared:
         return f"not transmitted {m.mid} — the proposal drew no answer"
+    # What the far end has not acknowledged is the tail of our stream.
+    first, last = m.span
+    missing = last - max(first, session._queued_total - len(session.unconfirmed))
+    if missing > 0 and not m.confirmed:
+        refused = session.peer_closed or session.remote_refusal
+        return (f"not {'taken' if refused else 'confirmed'} {m.mid} — "
+                f"accepted ({said.strip()}), {missing} B of the body not acknowledged"
+                + (f"; remote reported: {session.remote_refusal}"
+                   if session.remote_refusal else ""))
     body = (f"body prepared ({m.blocks} block(s), {m.csize} B)" if not m.offset
             else f"body prepared from byte {m.offset} of {m.csize} "
                  f"({m.blocks} block(s))")
     disposition = 'accepted and held by peer' if m.status == 'held' else 'accepted'
-    facts = [f"{disposition}{said}", body,
-             "far end FF received" if session.remote_ff else "no FF from the far end",
-             "our FQ queued" if session.our_fq else "no close of ours"]
-    return (f"prepared {m.mid} — " + ", ".join(facts)
-            + (f"; remote reported: {session.remote_refusal}"
-               if session.remote_refusal else "; delivery unconfirmed by the CMS"))
+    facts = [f"{disposition}{said}", body]
+    if not m.confirmed:
+        if not m.turn:
+            facts.append("the far end took no turn after it")
+        else:
+            action = "closed" if m.turn == "FQ" else "went on"
+            facts.append(f"the far end {action} before every byte of it was confirmed")
+    elif m.turn == "FQ":
+        facts.append("the far end closed with every byte of it confirmed")
+    facts += ["far end FF received" if session.remote_ff and m.confirmed else "no FF from the far end",
+              "our FQ queued" if session.our_fq else "no close of ours"]
+    peer = session.target or "the peer"
+    end = (f"remote reported: {session.remote_refusal}" if session.remote_refusal and not m.confirmed
+           else "delivery unconfirmed by the CMS" if not session.peer_to_peer
+           else f"{peer} has the message" if m.confirmed
+           else f"{peer} has not confirmed the whole message")
+    return f"prepared {m.mid} — " + ", ".join(facts) + "; " + end
 
 
 def summarize(session: B2FSession) -> str:
     """Summarize progress, prepared outbound messages, and verified inbound mail."""
     session.settle()
     lines = [f"mail: stage {session.stage}"
-             + (f" — {session.failure}" if session.failure else "")]
+             + (f" — {one_line(session.failure)}" if session.failure else "")]
     if session.remote_sid:
-        lines.append(f"mail: remote SID {session.remote_sid}")
+        lines.append(f"mail: remote SID {one_line(session.remote_sid)}")
     for ours, said, protocol in session.exchange:
         who = "we" if ours else "peer"
         action = "queued" if ours and protocol else "sent" if protocol else "said"
-        lines.append(f"mail: {who} {action}: {said}")
+        lines.append(f"mail: {who} {action}: {one_line(said)}")
     for m in session.proposals:
         lines.append("mail: " + _delivery(session, m))
     for msg in session.inbox:
-        lines.append(f"mail: received {msg.mid} {msg.subject!r}")
+        lines.append(f"mail: received {one_line(msg.mid)} {msg.subject!r}")
     for mid in session.unfetched:
         held = session.in_flight
         if held and held[0] == mid:
-            lines.append(f"mail: accepted {mid} and got {held[1]} of {held[2]} "
+            lines.append(f"mail: accepted {one_line(mid)} and got {held[1]} of {held[2]} "
                          "bytes before the link stopped — the rest is at the "
                          "far end")
         else:
-            lines.append(f"mail: accepted {mid} and never got it — "
+            lines.append(f"mail: accepted {one_line(mid)} and never got it — "
                          "it is still at the far end")
     if not session.proposals and not session.inbox:
         lines.append("mail: nothing moved")
@@ -372,6 +487,12 @@ def load_outbound(path: str | Path, mycall: str, *, to: str = "",
                 f"{path} is not a rendered message, so --to must say where "
                 "its contents are going") from None
         return compose(mycall, to, subject or Path(path).name, data)
+
+
+def say_written(paths) -> None:
+    """Name the files `write_inbox` wrote. Their names hold the other station's MIDs."""
+    for path in paths:
+        print(f"mail: wrote {one_line(str(path))}", flush=True)
 
 
 def write_inbox(session: B2FSession, outdir: str | Path) -> list[Path]:
@@ -405,8 +526,9 @@ def write_inbox(session: B2FSession, outdir: str | Path) -> list[Path]:
         (out / 'pending.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
         print('Pending on CMS (last check): MID\tFrom\tSize\tSubject')
         for row in record['messages']:
-            print(f'{row["mid"]}\t{row["sender"]}\t{row["size"]}\t{row["subject"]}')
-    read = {m.mid for m in session.inbox} | {mid for mid, _ in session.unsaved}
+            print(f'{one_line(row["mid"])}\t{one_line(row["sender"])}\t'
+                  f'{row["size"]}\t{one_line(row["subject"])}')
+    read = {m.mid for m in session.inbox} | {mid for mid, _ in session.unsaved} | set(session.refused)
     unread = [(mid, blob) for mid, blob in session.received_blocks
               if mid not in read]
     partials = list(session.unsaved)

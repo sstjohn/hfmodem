@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Receive-only watch over every VARA chat channel the receiver's passband holds.
+"""Receive-only watch over every slot of the channel plan the receiver's passband holds.
 
-Each channel inside the passband is mixed to 1500 Hz and read by the CQ and beacon
-detector, the connect-request scanner and the BW500 frame reader. Keyed idle
-replies are read against known endpoints; an in-channel energy check against
-the gaps between channels catches what none of them decode.
-Nothing here keys.
+Each slot inside the passband is mixed to 1500 Hz once, and that audio is read for
+every mode the plan's slots carry. VARA is read here: the CQ and beacon detector, the
+connect-request scanner, the BW500 frame reader, and keyed idle replies against known
+endpoints; `slot_readers` reads ARDOP and PACTOR-1. An energy check against the gaps
+between slots catches what none of them decode. The slot the radio is tuned to is
+watched however wide it is. Nothing here keys.
 """
 from __future__ import annotations
 
@@ -19,9 +20,9 @@ import threading
 import time
 
 import numpy as np
-from scipy.signal import firwin, hilbert, lfilter, oaconvolve, remez
+from scipy.signal import firwin, hilbert, lfilter, remez
 
-from ..core.childproc import lower_priority as _lower_priority, start_single_threaded as _start_single_threaded
+from ..core.childproc import end_with_owner, lower_priority as _lower_priority, start_single_threaded as _start_single_threaded
 from ..kestrel.arq import phy
 from ..kestrel.monitor import HandshakeScanner
 from ..kestrel.rx import beacon as B, broadcast as UI
@@ -31,7 +32,9 @@ from ..kestrel.rx.bw500_locator import Receiver
 from ..kestrel.rx.cq_stream import CQDetector
 from ..kestrel.vara import cipher as CIPHER, compression, vara_frames as VF
 from ..monitor.cw import CwReader
+from . import games
 from .passive import HighSpeed, IdleReplies
+from .slot_readers import READERS
 from .vchat import BEACON_TEXT, DEFAULT_CODEC, RESUMED, SHED, SLOT_WAIT_S, label
 
 FS = 48000
@@ -45,6 +48,16 @@ MEASURE_S = 30
 REMEASURE_S = 300
 EDGE_DB = 8
 LEVELS_DB = (3, 6, EDGE_DB, 10)
+#: A strong signal reads as a narrow filter. Past a filter's edge the audio falls away by
+#: FILTERED_DB, or to the receiver's own floor, measured FLOOR_HZ up; past a signal's, the
+#: band noise lies level and FLOOR_DB or more over that floor. FAR_HZ of it is looked at, the farthest from the signal, CLEAR_HZ short of the
+#: old filter's own slope.
+LEVEL_DB = 3
+FILTERED_DB = 45
+FLOOR_DB = 20
+FLOOR_HZ = 5000
+CLEAR_HZ = 300
+FAR_HZ = 200
 BIN_HZ = 10
 SPAN_HZ = 6000
 #: Reported again when an edge moves this far or the channels change.
@@ -71,6 +84,8 @@ IDLE_S = 60
 #: A CQ naming a slot names the called station of a link that starts there this soon.
 CQ_WAIT_S = SLOT_WAIT_S + 30
 IDENT_STEP = 8
+#: A station's ID frames nearer than this list it once.
+ID_REPEAT_S = 60
 #: Energy: a 0.5 s block counts when the channel stands this far over its own floor,
 #: the floor a low percentile of its last ten minutes against the inter-channel gaps.
 SIGNAL_DB = 3.0
@@ -81,6 +96,14 @@ FLOOR_PERCENTILE = 10
 #: on the 10-23 tape decoded no frame. Energy never holds a link: the calling
 #: frequency's beacons would keep one busy for good.
 WINDOW_BLOCKS = 40
+#: The decoders sleep while a slot holds band noise alone: its power against the gaps,
+#: over the last second and over the last two, stays within WAKE_DB and LEAN_DB of the
+#: floor. LEAN_DB is a signal 7 dB under the noise in its own 500 Hz. They start
+#: LEAD_BLOCKS back, and read on for AWAKE_S, longer than the longest frame and the
+#: ARDOP window that holds it.
+WAKE_DB, LEAN_DB, BLIND_DB = 1.8, 1., 3.
+LEAD_BLOCKS = 6
+AWAKE_S = 10
 SIGNAL_SHARE = 1 / 3
 STABLE_S = 5
 SIGNAL_HOLD_S = 60
@@ -92,45 +115,74 @@ TAG = re.compile(r'<([A-Z]{1,6})(?::[^<>]*)?>')
 SIGNED = re.compile(r'(?:[0-9]+ )?de ([A-Z0-9/-]+) <R[+-][0-9]{2}>'
                     r'(?: <S:[A-Z]+>)?')
 TEXT_KEEP = 160
+#: Data frames kept of a link in case a game turns up in it.
+FRAMES_KEEP = 4000
 GAP_FILL_S = 1
 #: The live watch reads at most this share of real time before it stops reading a
-#: channel, rather than fall behind and lose every channel's audio; under the lower
-#: share it reads one again. Apart far enough that a channel's own share cannot
-#: carry the load from one across the other. The load is averaged over LOAD_S of
-#: audio, and changed at most once per BALANCE_S.
-SHED_LOAD, RESUME_LOAD = .8, .35
+#: channel, rather than fall behind and lose every channel's audio; it reads one again
+#: once the load with it would stay under the lower share. The load is averaged over
+#: LOAD_S of audio, and changed at most once per BALANCE_S. It starts with the modem's
+#: own channel and takes the others GROW_S apart.
+SHED_LOAD, RESUME_LOAD = .8, .72
 LOAD_S = 30
 BALANCE_S = 30
+GROW_S = 2
 
 
-def channels(dial, calling, *, offset=0, codec=DEFAULT_CODEC, passband=PASSBAND_HZ):
+@dataclass(frozen=True)
+class Plan:
+    """What the watch needs of a channel plan: the slots around `calling`, how wide one
+    is, and the modes read in each."""
+    calling: int
+    slots: tuple = ()
+    width_hz: int = 2 * HALF_HZ
+    modes: tuple = ('vara', 'ardop')
+
+    @classmethod
+    def of(cls, plan):
+        """`plan` is a Plan, a `chat_channels.Channel`, or a calling frequency with VARA chat's slots."""
+        if isinstance(plan, cls):
+            return plan
+        if hasattr(plan, 'slot_dials'):
+            return cls(plan.calling_hz or plan.dial_hz, plan.slot_dials, plan.slot_width_hz, plan.slot_modes)
+        return cls(plan, tuple((slot, plan + DEFAULT_CODEC.offset_hz(slot)) for slot in DEFAULT_CODEC.slots))
+
+    @property
+    def dials(self):
+        return (None, self.calling), *self.slots
+
+
+def channels(dial, plan, *, offset=0, passband=PASSBAND_HZ):
     """`[(slot, audio Hz)]` for the calling frequency (slot None) and each slot whose
-    500 Hz band the passband holds, heard with the rig `offset` Hz off `dial`."""
-    rig = dial + offset
-    grid = [(None, 0)] + [(slot, codec.offset_hz(slot)) for slot in codec.slots]
-    if dial != calling and all(calling + hz != dial for _, hz in grid):
-        grid.append((f'hz:{dial}', dial - calling))
-    held = [(slot, CENTRE_HZ + calling + hz - rig) for slot, hz in grid]
+    whole width the passband holds, heard with the rig `offset` Hz off `dial`."""
+    plan = Plan.of(plan)
+    grid, half = list(plan.dials), plan.width_hz / 2
+    if all(hz != dial for _, hz in grid):
+        grid.append((f'hz:{dial}', dial))
+    held = [(slot, CENTRE_HZ + hz - dial - offset) for slot, hz in grid]
     return sorted(((slot, audio) for slot, audio in held
-                   if passband[0] <= audio - HALF_HZ and audio + HALF_HZ <= passband[1]),
+                   if passband[0] <= audio - half and audio + half <= passband[1]),
                   key=lambda item: item[1])
 
 
-def wide_offset(passband=PASSBAND_HZ, tx=TX_BPF_HZ, codec=DEFAULT_CODEC):
+def wide_offset(passband=PASSBAND_HZ, tx=TX_BPF_HZ, plan=0):
     """The dial offset, in 50 Hz steps, that holds the most channels inside `passband`
     from the calling frequency while our own, sent and heard at 1500 - offset, stays
     inside the TX bandpass `tx`; of those, the one with the most room at the passband's
     edges, then the nearest the channel."""
+    plan = Plan.of(plan)
+    half = plan.width_hz / 2
+
     def held(offset):
-        return channels(0, 0, offset=offset, codec=codec, passband=passband)
+        return channels(plan.calling, plan, offset=offset, passband=passband)
 
     def score(offset):
         audio = [hz for _, hz in held(offset)]
-        room = min(min(hz - HALF_HZ - passband[0], passband[1] - hz - HALF_HZ) for hz in audio)
+        room = min(min(hz - half - passband[0], passband[1] - hz - half) for hz in audio)
         return len(audio), room, -abs(offset)
 
     ours = [offset for offset in range(-1500, 1501, 50)
-            if tx[0] <= CENTRE_HZ - offset - HALF_HZ and CENTRE_HZ - offset + HALF_HZ <= tx[1]
+            if tx[0] <= CENTRE_HZ - offset - half and CENTRE_HZ - offset + half <= tx[1]
             and (None, CENTRE_HZ - offset) in held(offset)]
     return max(ours, key=score, default=0)
 
@@ -154,19 +206,39 @@ class Passband:
                          if level != EDGE_DB) + ' Hz'
 
 
-def measure(spectra):
-    """The Passband of BLOCK-sample power spectra of receiver noise: their median per
-    BIN_HZ, against the median of the bins within 10 dB of the top. The noise is not
-    flat across the passband, and its 95th percentile alone put the -3 dB points of
-    30 s windows of the 10-23 tape anywhere from 1042 to 1943 Hz."""
+def _levels(spectra):
+    """Each BIN_HZ's frequency and its median power over BLOCK-sample spectra, in dB over
+    the median of the bins within 10 dB of the top."""
     per = BIN_HZ * BLOCK // FS
     n = SPAN_HZ // BIN_HZ
     binned = np.asarray(spectra)[:, :n * per].reshape(len(spectra), n, per).mean(axis=2)
     curve = np.maximum(np.median(binned, axis=0), 1e-30)
     top = np.percentile(curve, 95)
-    db = 10 * np.log10(curve / np.median(curve[curve >= top / 10]))
     f = (np.arange(n) * per + (per - 1) / 2) * FS / BLOCK
+    return f, 10 * np.log10(curve / np.median(curve[curve >= top / 10]))
+
+
+def measure(spectra):
+    """The Passband of spectra of receiver noise. The noise is not flat across the
+    passband, and its 95th percentile alone put the -3 dB points of 30 s windows of the
+    10-23 tape anywhere from 1042 to 1943 Hz."""
+    f, db = _levels(spectra)
     return Passband({level: _edges(f, db, -level) for level in LEVELS_DB})
+
+
+def beside_signal(spectra, passband, before):
+    """Whether `passband` is narrower than the one `before` because of a signal, with
+    level band noise beside it."""
+    f, db = _levels(spectra)
+    floor = np.median(db[f >= FLOOR_HZ])
+    low, high = before[0] + CLEAR_HZ / 2, before[1] - CLEAR_HZ
+    for a, b in ((low, min(passband[0] - MOVED_HZ, low + FAR_HZ)), (max(passband[1] + MOVED_HZ, high - FAR_HZ), high)):
+        past = db[(f >= a) & (f <= b)]
+        if len(past) >= MOVED_HZ // BIN_HZ:
+            middle, least = np.percentile(past, (50, 20))
+            if middle > max(floor + FLOOR_DB, -FILTERED_DB) and middle - least < LEVEL_DB:
+                return True
+    return False
 
 
 def _edges(f, db, level):
@@ -207,7 +279,7 @@ def _named(result):
 
 @dataclass(frozen=True)
 class Activity:
-    """One channel as last judged: `busy` is a VARA link, held LINK_HOLD_S after the
+    """One channel as last judged: `busy` is a link in `mode`, held LINK_HOLD_S after the
     last thing read from it; `signal` is energy or a CQ or beacon. `caller` and
     `called` name the link's stations where something said which is which, the caller
     with a `?` while only its frames' trailer names it; `one_side` is whether all that
@@ -228,6 +300,11 @@ class Activity:
     at: float = 0.
     sn: float | None = None
     one_side: bool = False
+    mode: str = ''
+    #: The waveform its data came in, for a mode without VARA's levels.
+    form: str = ''
+    #: Whether it is read, or waits until the computer has room.
+    read: bool = True
 
     @property
     def name(self):
@@ -268,8 +345,7 @@ def payload_text(payload, *, text_encoded=False):
         preview = repr(preview_bytes.decode('utf-8'))
     except UnicodeDecodeError:
         preview = repr(preview_bytes)[1:]  # Byte escapes, without pretending Latin-1 is text.
-    detail = (f'decoded payload bytes ({len(original)} bytes); '
-              'text encoding/compression not resolved; preview ' + preview
+    detail = (f'{len(original)} bytes, not plain text: ' + preview
               + ('…' if len(original) > 32 else '') + '; hex ' + preview_bytes.hex()
               + ('…' if len(original) > 32 else ''))
     return None, detail
@@ -287,11 +363,38 @@ class Said:
     station: str = ''
     duration_s: float | None = None
     identity: str = ''
+    mode: str = ''
+
+
+@dataclass
+class HeardFrame:
+    """One data frame of another stations' link, as it came."""
+    at: float
+    body: bytes
+    level: int | None      # VARA's alone
+    sn: float | None
+    text: str = ''
+    station: str = ''
+    repeat: bool = False
+
+
+@dataclass(frozen=True)
+class GameHeard:
+    """Frames of a contact in which two stations play a game: with the first game message everything
+    kept since the link began, then each frame as it comes."""
+    slot: int | str | None
+    at: float
+    caller: str
+    called: str
+    frames: tuple
+    first: bool
 
 
 @dataclass
 class _Evidence:
     since: float | None = None
+    mode: str = ''
+    form: str = ''
     active: float = -1e9
     frame: float = -1e9
     closed: bool = False
@@ -315,32 +418,65 @@ class _Evidence:
     cipher_warned: tuple = ()
     #: The called station as a decoded connect-request or CQ named it.
     called_heard: str = ''
+    frames: deque = field(default_factory=lambda: deque(maxlen=FRAMES_KEEP))
+    #: Whether a game message has been read on this link.
+    game: bool = False
+
+
+class Front:
+    """The receive audio's spectrum, taken once per block for every slot: of the block and
+    the one before it, a bin to the hertz."""
+
+    def __init__(self):
+        self.last = np.zeros(BLOCK)
+        self.n = -1
+
+    def __call__(self, x):
+        self.n += 1
+        spectrum = np.fft.rfft(np.concatenate((self.last, x)))[:SPAN_HZ]
+        self.last = x
+        return self.n, spectrum
+
+    @staticmethod
+    def power(spectrum):
+        """Each bin's power through a Hann window over the spectrum's second."""
+        hann = spectrum.copy()
+        hann[1:-1] -= (spectrum[:-2] + spectrum[2:]) / 2
+        return hann.real ** 2 + hann.imag ** 2
 
 
 class Mixer:
-    """One channel, band-limited to +-375 Hz and moved to 1500 Hz real audio."""
+    """One channel, band-limited to +-375 Hz and moved to 1500 Hz real audio, from the
+    Front's spectra. Half of each is the block before, so the filter's ends wrap there."""
     TAPS = 801
+    REACH_HZ = 600
+    RESPONSE = np.roll(np.fft.fft(firwin(TAPS, 375, fs=FS), 2 * BLOCK), REACH_HZ)[:2 * REACH_HZ + 1]
 
     def __init__(self, audio_hz):
-        n = np.arange(self.TAPS) - self.TAPS // 2
-        self.h = 2 * firwin(self.TAPS, 375, fs=FS) * np.exp(2j * np.pi * audio_hz * n / FS)
-        self.tail = np.zeros(self.TAPS - 1, complex)
-        self.hz = CENTRE_HZ - audio_hz
-        self.n = 0
+        low = max(audio_hz - self.REACH_HZ, 1)
+        self.taken = slice(low, audio_hz + self.REACH_HZ + 1)
+        self.response = self.RESPONSE[low - audio_hz + self.REACH_HZ:]
+        self.moved = low + CENTRE_HZ - audio_hz
 
-    def __call__(self, x):
-        joined = np.concatenate((self.tail, x))
-        self.tail = joined[-(self.TAPS - 1):]
-        y = oaconvolve(joined, self.h, mode='valid')
-        k = self.n + np.arange(len(y))
-        self.n = (self.n + len(y)) % FS
-        return np.real(y * np.exp(2j * np.pi * self.hz * k / FS))
+    def __call__(self, n, spectrum):
+        moved = np.zeros(BLOCK + 1, complex)
+        band = spectrum[self.taken]
+        moved[self.moved:self.moved + len(band)] = band * self.response[:len(band)]
+        y = np.fft.irfft(moved)[BLOCK:]
+        # The carrier that moves the slot goes on from the block before.
+        return -y if (self.moved - self.taken.start) * n % 2 else y
 
 
 class _Channel:
-    def __init__(self, slot, audio_hz, calls, home):
+    def __init__(self, slot, audio_hz, calls, home, modes=('vara',)):
         self.slot, self.audio_hz, self.home = slot, audio_hz, home
+        #: The next block to read, and when the slot last held more than band noise.
+        self.next = 0
+        self.awake = -1e9
         self.mixer = Mixer(audio_hz)
+        self.vara = 'vara' in modes
+        self.readers = [READERS[mode]() for mode in modes if mode in READERS]
+        self.ids = {}
         self.cq = CQDetector(FS)
         self.ui_group = None
         self.ui_seen = None
@@ -355,6 +491,7 @@ class _Channel:
         # The mix holds nothing above 1900 Hz, so it is read at an eighth of the rate.
         self.ident = CwReader(FS // IDENT_STEP, CENTRE_HZ)
         self.ratios = deque(maxlen=FLOOR_BLOCKS)
+        self.short, self.long = deque(maxlen=FLOOR_BLOCKS), deque(maxlen=FLOOR_BLOCKS)
         self.hot = deque(maxlen=WINDOW_BLOCKS)
         self.excess = deque(maxlen=WINDOW_BLOCKS // 2)
 
@@ -363,13 +500,14 @@ class SlotMonitor:
     """Feed it the receive audio as heard at `dial` (the dial the modem works; the rig
     sits `offset` Hz off it). `feed` returns `('state', slot, Activity)` when a
     channel's state or its named stations change, `('qso', slot, Said)` for each line
-    of a channel's QSO, and `('cq' | 'beacon', slot, result)` for each frame heard off
-    the modem's own channel, which the host already reports.
+    of a channel's QSO, and `('cq' | 'beacon' | 'broadcast', slot, result)` for each VARA
+    frame, or `('heard', slot, Found)` for another mode's; the session leaves out what a
+    mode's own host reports of the channel it is on.
     `('passband', None, Measured)` says what a measurement of the passband changed;
     `passband` is the one watched until the first."""
 
-    def __init__(self, dial, calling, *, offset=0, mycall='', codec=DEFAULT_CODEC, passband=PASSBAND_HZ):
-        self.calling, self.offset, self.codec, self.passband = calling, offset, codec, passband
+    def __init__(self, dial, plan, *, offset=0, mycall='', passband=PASSBAND_HZ):
+        self.plan, self.offset, self.passband = Plan.of(plan), offset, passband
         self._initial_passband = passband
         self.mycall = mycall.upper()
         self.calls = [mycall.upper()] if mycall else []
@@ -384,34 +522,55 @@ class SlotMonitor:
     def now(self):
         return self.samples / FS
 
-    def retune(self, dial, calling=None):
-        """A new `calling` frequency is another band: what was read of the last one is
-        dropped, and the passband measured there is reported again once it is measured here."""
-        if calling is not None and calling != self.calling:
-            self.calling, self._reported = calling, None
+    def retune(self, dial, plan=None):
+        """Another `plan` is another band: what was read of the last one is dropped, and
+        the passband measured there is reported again once it is measured here."""
+        if plan is not None and Plan.of(plan) != self.plan:
+            self.plan, self._reported = Plan.of(plan), None
             self.passband = self._initial_passband
             self.calls = [self.mycall] if self.mycall else []
             self._evidence, self._judged, self._cqs = {}, {}, {}
         self.dial = dial
         self._high_cursor = 0
         self._high_credit = .2
-        self._channels, self._shed = [], set()
+        self._channels, self._shed, self._held = [], set(), set()
+        self._front, self._lead = Front(), deque(maxlen=LEAD_BLOCKS)
+        self._gaps, self._gap_levels = [], deque(maxlen=FLOOR_BLOCKS)
+        self._powers = deque(maxlen=3)
         self._place()
         self._pending = np.empty(0)
         self._spectra, self._measure_from = [], self.now
 
     def _place(self):
-        """Watch the channels the passband holds, keeping the readers of those it held."""
-        rig = self.dial + self.offset
+        """Watch the channels the passband holds, keeping the readers of those it held. Our
+        own is watched whether it is held or not."""
         kept = {(ch.slot, ch.audio_hz): ch for ch in self._channels}
-        self._channels = [kept.get((slot, audio)) or
-                          _Channel(slot, audio, self.calls, audio == CENTRE_HZ + self.dial - rig)
-                          for slot, audio in channels(self.dial, self.calling, offset=self.offset,
-                                                      codec=self.codec, passband=self.passband)]
-        grid = [CENTRE_HZ + self.calling + hz - rig for hz in range(-4500, 4501, 750)]
-        lo, hi = self.passband
-        self._gaps = [(g + 300, g + 450) for g in grid if lo + 50 <= g + 300 and g + 450 <= hi - 50]
+        ours = (next((slot for slot, hz in self.plan.dials if hz == self.dial), f'hz:{self.dial}'),
+                CENTRE_HZ - self.offset)
+        held = channels(self.dial, self.plan, offset=self.offset, passband=self.passband)
+        self._channels = [kept.get(at) or _Channel(*at, self.calls, at == ours, self.plan.modes)
+                          for at in sorted({*held, ours}, key=lambda at: at[1])]
+        before, self._gaps = self._gaps, self._between()
+        if self._gaps != before:
+            for past in (self._gap_levels, *(past for ch in self._channels for past in (ch.short, ch.long))):
+                past.clear()    # measured against other gaps
         return set(kept) != {(ch.slot, ch.audio_hz) for ch in self._channels}
+
+    def _between(self):
+        """The audio between the slots, 50 Hz clear of each; where wide slots leave none,
+        all the passband holds clear of a narrow signal on our own."""
+        lo, hi = self.passband
+        clear = self.plan.width_hz / 2 + 50
+        centres = sorted(CENTRE_HZ + hz - self.dial - self.offset for _, hz in self.plan.dials)
+        if len(centres) > 1:
+            step = min(b - a for a, b in zip(centres, centres[1:]))
+            spaces = [(a + clear, b - clear) for a, b in zip(
+                [centres[0] - step, *centres], [*centres, centres[-1] + step])]
+            spaces.append((centres[-1] + step + clear, centres[-1] + 2 * step - clear))
+            if gaps := [(a, b) for a, b in spaces if a < b and lo + 50 <= a and b <= hi - 50]:
+                return gaps
+        ours = CENTRE_HZ - self.offset
+        return [(a, b) for a, b in ((lo + 50, ours - HALF_HZ - 50), (ours + HALF_HZ + 50, hi - 50)) if a < b]
 
     def _measure(self, spectrum):
         # Keyed, the watch is fed silence, which says nothing about the receiver.
@@ -420,14 +579,16 @@ class SlotMonitor:
         self._spectra.append(spectrum[:SPAN_HZ * BLOCK // FS])
         if len(self._spectra) < MEASURE_S * FS // BLOCK:
             return []
-        measured = measure(self._spectra)
-        self._spectra, self._measure_from = [], self.now + REMEASURE_S
+        spectra, self._spectra, measured = self._spectra, [], measure(self._spectra)
+        if beside_signal(spectra, measured.usable, self.passband):
+            return []
+        self._measure_from = self.now + REMEASURE_S
         self.passband = measured.usable
         if not (self._place() or measured.moved(self._reported)):
             return []
         self._reported = measured
         return [('passband', None, Measured(measured, tuple(ch.slot for ch in self._channels),
-                                            self.offset, wide_offset(measured.usable, codec=self.codec)))]
+                                            self.offset, wide_offset(measured.usable, plan=self.plan)))]
 
     def table(self):
         return [self._judge(ch) for ch in self._channels]
@@ -451,15 +612,19 @@ class SlotMonitor:
         self._pending = x
         return out
 
-    def gap(self, n):
-        """`n` samples of audio the watch never got. A dropout up to GAP_FILL_S is read
+    def gap(self, n, *, rested=False):
+        """`n` samples of audio the watch never got, or `rested` through a contact. A dropout up to GAP_FILL_S is read
         as silence, so a frame it falls outside the symbols of still decodes; a longer
         one is passed over, as filling it would only put the watch further behind."""
         for ch in self._channels:
             ch.ui_group = None
+            for reader in ch.readers:
+                reader.skip(n)
         for ev in self._evidence.values():
             ev.text, ev.last_chunk = '', None
-        out = [self._said(ch, 'coverage', f'passive audio gap: {n / FS:.2f} seconds skipped', duration_s=n / FS)
+        said = ('watch rested {:.2f} seconds for a contact' if rested
+                else 'passive audio gap: {:.2f} seconds skipped').format(n / FS)
+        out = [self._said(ch, 'coverage', said, duration_s=n / FS)
                for ch in self._channels]
         if n > GAP_FILL_S * FS:
             self.samples += n
@@ -472,6 +637,13 @@ class SlotMonitor:
         f = np.fft.rfftfreq(len(x), 1 / FS)
         out = self._measure(spectrum)
         gap = np.mean([spectrum[(f >= a) & (f < b)].mean() for a, b in self._gaps]) if self._gaps else 0
+        n, taken = self._front(x)
+        self._lead.append((n, taken))
+        self._powers.append(self._front.power(taken))
+        long = np.mean(self._powers, axis=0)
+        # A signal between the slots hides one in them, so everything is read through it.
+        self._gap_levels.append(10 * np.log10(max(gap, 1e-30)))
+        blind = self._gap_levels[-1] - np.percentile(self._gap_levels, FLOOR_PERCENTILE) > BLIND_DB
         for ch in self._channels:
             if ch.slot in self._shed:
                 continue
@@ -479,7 +651,12 @@ class SlotMonitor:
             band = spectrum[(f >= ch.audio_hz - HALF_HZ) & (f < ch.audio_hz + HALF_HZ)].mean()
             if gap > 0:
                 self._energy(ch, ev, 10 * np.log10(max(band, 1e-30) / gap))
-            out += self._read(ch, ev, ch.mixer(x))
+            if self._wakes(ch, ev, long) or blind:
+                ch.awake = self.now
+            if self.now - ch.awake < AWAKE_S:
+                for n, taken in self._lead:
+                    if n >= ch.next:
+                        out += self._decode(ch, ev, n, taken)
             out += self._idle(ch, ev)
             judged = self._judge(ch)
             before = self._judged.get(ch.slot)
@@ -489,7 +666,7 @@ class SlotMonitor:
                   or (judged.state != 'quiet' and set(judged.calls) - set(before.calls))):
                 self._judged[ch.slot] = judged
                 if before is not None and before.state == 'busy' and judged.state != 'busy':
-                    out.append(self._said(ch, 'stage', 'quiet; the link is over'))
+                    out.append(self._said(ch, 'stage', 'quiet; the link is over', mode=before.mode))
                 out.append(('state', ch.slot, judged))
         # One bounded emission across the entire watch per half-second block.
         # Rotate priority so simultaneous busy channels do not starve the last.
@@ -502,9 +679,11 @@ class SlotMonitor:
                 break
             j = (self._high_cursor + i) % len(self._channels)
             ch = self._channels[j]
+            ev = self._evidence.get(ch.slot)
+            if ev is not None and ev.since is not None and ev.mode not in ('', 'vara'):
+                ch.high.pending.clear()    # another mode's link
             if ch.high.ready:
                 self._high_cursor = (j + 1) % len(self._channels)
-                ev = self._evidence[ch.slot]
                 began = time.monotonic()
                 frames = ch.high.read()
                 self._high_credit -= time.monotonic() - began
@@ -518,6 +697,45 @@ class SlotMonitor:
                     ev.text, ev.last_chunk = '', None
                 break
         return out
+
+    def _wakes(self, ch, ev, long):
+        """The cheap test before any decoder: a link, or more than the slot's noise floor."""
+        if not self._gaps:
+            return True
+        loud = False
+        for power, past, limit in ((self._powers[-1], ch.short, WAKE_DB), (long, ch.long, LEAN_DB)):
+            gap = np.concatenate([power[int(a):int(b)] for a, b in self._gaps]).mean()
+            band = power[max(ch.audio_hz - HALF_HZ, 0):ch.audio_hz + HALF_HZ].mean()
+            past.append(10 * np.log10(max(band, 1e-30) / max(gap, 1e-30)))
+            loud |= past[-1] - np.percentile(past, FLOOR_PERCENTILE) > limit
+        return loud or ev.since is not None or len(ch.long) < WINDOW_BLOCKS
+
+    def _decode(self, ch, ev, n, taken):
+        out = []
+        if ch.next and n > ch.next:
+            for reader in ch.readers:
+                reader.skip((n - ch.next) * BLOCK)
+        ch.next = n + 1
+        y = ch.mixer(n, taken)
+        if ch.vara:
+            out += self._read(ch, ev, y)
+        for reader in ch.readers:
+            for found in reader.feed(y):
+                out += self._games(ch, ev, self._found(ch, ev, reader.mode, found))
+        return out
+
+    @property
+    def reading(self):
+        return len(self._channels) - len(self._shed)
+
+    @property
+    def held(self):
+        return bool(self._held)
+
+    def hold(self):
+        """Read the modem's own channel alone, until `resume` takes the others one by one."""
+        self._held = {ch.slot for ch in self._channels if not ch.home}
+        self._shed |= self._held
 
     def shed(self):
         """Stop reading one channel other than the modem's own, the quietest, then the
@@ -536,7 +754,10 @@ class SlotMonitor:
         for i, ch in enumerate(self._channels):
             if ch.slot in self._shed:
                 self._shed.discard(ch.slot)
-                self._channels[i] = _Channel(ch.slot, ch.audio_hz, self.calls, ch.home)
+                self._channels[i] = _Channel(ch.slot, ch.audio_hz, self.calls, ch.home, self.plan.modes)
+                if ch.slot in self._held:
+                    self._held.discard(ch.slot)
+                    return []
                 return [self._said(ch, 'coverage', RESUMED)]
         return []
 
@@ -546,8 +767,11 @@ class SlotMonitor:
             ev.text, ev.last_chunk = '', None
         return [self._said(ch, 'coverage', notice) for notice in notices]
 
-    def _said(self, ch, kind, text, station='', duration_s=None, identity=''):
-        return 'qso', ch.slot, Said(ch.slot, self.now, kind, text, station, duration_s, identity)
+    def _said(self, ch, kind, text, station='', duration_s=None, identity='', mode=None):
+        if mode is None and kind != 'coverage':
+            ev = self._evidence.get(ch.slot)
+            mode = ev.mode if ev is not None else ''
+        return 'qso', ch.slot, Said(ch.slot, self.now, kind, text, station, duration_s, identity, mode or '')
 
     def _lit(self, ev, decoded=False):
         if self.now - ev.signal >= SIGNAL_HOLD_S:
@@ -565,9 +789,14 @@ class SlotMonitor:
         if ch.hot[-1] and sum(ch.hot) >= SIGNAL_SHARE * WINDOW_BLOCKS:
             self._lit(ev)
 
-    def _link(self, ch, ev):
+    def _link(self, ch, ev, mode='vara'):
         """Whether this is a new link: one that starts on a slot a CQ named soon before
-        is that CQ's answer."""
+        is that CQ's answer. One in another mode is another link."""
+        if ev.mode != mode:
+            if ev.mode:
+                ev.__dict__.update(_Evidence(heard=ev.heard, signal=ev.signal,
+                                             signal_since=ev.signal_since).__dict__)
+            ev.mode = mode
         ev.active = ev.heard = self.now
         if ev.since is not None:
             return False
@@ -579,7 +808,8 @@ class SlotMonitor:
 
     def _read(self, ch, ev, y):
         out = []
-        for call in ch.idles.feed(y, (self.mycall, ev.caller, ev.called, ev.keyed)):
+        ends = (ev.caller, ev.called, ev.keyed) if ev.mode in ('', 'vara') else ()
+        for call in ch.idles.feed(y, (self.mycall, *ends)):
             self._link(ch, ev)
             self._lit(ev, decoded=True)
             ev.stage = 'idle or polling'
@@ -589,7 +819,7 @@ class SlotMonitor:
         for result in ch.cq.feed(y):
             kind = 'broadcast' if isinstance(result, (Broadcast, UIFrame)) else 'cq' if hasattr(result, 'call') else 'beacon'
             if kind == 'broadcast':
-                out += self._broadcast(ch, ev, result, forward=not ch.home)
+                out += self._broadcast(ch, ev, result)
                 continue
             beacon = BEACON_TEXT.fullmatch(result.text) if kind == 'beacon' else None
             name = result.call if kind == 'cq' else beacon[3] if beacon else ''
@@ -601,12 +831,11 @@ class SlotMonitor:
                 slot = None
                 if kind == 'cq':
                     try:
-                        slot = self.codec.decode(name)[1]
+                        slot = DEFAULT_CODEC.decode(name)[1]
                     except ValueError:
                         pass
                 self.heard(name.split('-')[0], slot)
-            if not ch.home:
-                out.append((kind, ch.slot, result))
+            out.append((kind, ch.slot, result))
         for _, result in ch.requests.push(y):
             if not _named(result):
                 continue
@@ -645,7 +874,7 @@ class SlotMonitor:
             ch.ui_group = None
             ev.text, ev.last_chunk = '', None
             out.append(self._said(ch, 'coverage',
-                'passive base-data gap: candidate budget exhausted; validated frames retained'))
+                'too many weak candidates; some were skipped'))
         for over in overs:
             for frame in over.frames:
                 if frame.crc_ok:
@@ -655,7 +884,7 @@ class SlotMonitor:
                 ev.text, ev.last_chunk = '', None
         return out
 
-    def _broadcast(self, ch, ev, message, *, forward=True):
+    def _broadcast(self, ch, ev, message):
         if _station(message.source) == _station(self.mycall):
             return []
         self._lit(ev, decoded=True)
@@ -665,9 +894,21 @@ class SlotMonitor:
             return []
         ch.ui_seen = (key, self.now)
         self.heard(message.source.split('-')[0], None)
-        return [('broadcast', ch.slot, message)] if forward else []
+        return [('broadcast', ch.slot, message)]
 
     def _frame(self, ch, ev, frame):
+        return self._games(ch, ev, self._read_frame(ch, ev, frame))
+
+    def _games(self, ch, ev, out):
+        """What was read, with the link's frames once a game shows in its text."""
+        if ev.frames and (ev.game or games.read(ev.text)):
+            out.append(('game', ch.slot, GameHeard(ch.slot, self.now, ev.caller or ev.keyed, ev.called,
+                                                   tuple(ev.frames), not ev.game)))
+            ev.game = True
+            ev.frames.clear()
+        return out
+
+    def _read_frame(self, ch, ev, frame):
         body = frame.frame_bytes
         group = getattr(ch, 'ui_group', None)
         if group is not None:
@@ -677,7 +918,7 @@ class SlotMonitor:
             if consumed:
                 self._lit(ev, decoded=True)
                 if message is not None:
-                    return self._broadcast(ch, ev, message, forward=not ch.home)
+                    return self._broadcast(ch, ev, message)
                 return []
         if B.parse_payload(body) is not None:
             self._lit(ev, decoded=True)
@@ -692,6 +933,8 @@ class SlotMonitor:
             return []
         new = self._link(ch, ev)
         ev.frame = self.now
+        kept = HeardFrame(self.now, bytes(body), frame.level, max(ch.excess, default=None))
+        ev.frames.append(kept)
         if VF.is_link_setup(body, passive=True):
             caller = VF.caller_from_link_setup(body)
             if CALL.fullmatch(caller):
@@ -752,22 +995,31 @@ class SlotMonitor:
             payload = plain
         text, detail = payload_text(payload, text_encoded=bool(body[-1] & compression.TEXT_FLAG))
         if text is None:
+            kept.text = f'({detail})'
             ev.text = ''  # Never join text across an unresolved binary/compressed gap.
             out.append(self._said(ch, 'payload', detail))
             return out
+        kept.text = text
         if ev.last_chunk is not None:
             previous, level, at = ev.last_chunk
             if (self.now - at < 30 and text and previous and
                     (text == previous or frame.level < level and previous.startswith(text))):
+                kept.repeat = True
                 out.append(self._said(ch, 'coverage',
-                    'possible retransmission; showing this decoded chunk separately'))
+                    'the next text may be a repeat'))
         ev.last_chunk = (text, frame.level, self.now)
         self._keyed(ev, body[:-2])
+        return out + self._text(ch, ev, kept)
+
+    def _text(self, ch, ev, kept):
+        """What a link's text says: its lines, who signed it, and its chat tags."""
+        text = kept.text
         ev.text = (ev.text + text)[-TEXT_KEEP:]
         signed = SIGNED.fullmatch(text.strip())
         station = signed[1] if signed and CALL.fullmatch(signed[1]) else ''
         if ev.caller and ev.called and station not in (ev.caller, ev.called):
             station = ''  # An embedded declaration cannot add a third endpoint.
+        kept.station = station
         if station:
             ev.sent.add(station)
             # Of a link's two stations, one that signs and is not the known one is the other.
@@ -780,7 +1032,7 @@ class SlotMonitor:
                 self.heard(station.split('-')[0])
         if ev.stage not in ('closing', 'QSY'):
             ev.stage = 'chatting'
-        out += [self._said(ch, 'text', line.strip(), station)
+        out = [self._said(ch, 'text', line.strip(), station)
                 for line in text.replace('\r', '\n').split('\n') if line.strip()]
         for tag in TAG.findall(ev.text):
             if tag in ev.tags:
@@ -793,6 +1045,85 @@ class SlotMonitor:
                 ev.stage = 'QSY'
                 out.append(self._said(ch, 'stage', 'QSY ' + re.search(rf'<{tag}[:>][^<>]*>?', ev.text)[0]))
         return out
+
+    def _found(self, ch, ev, mode, found):
+        """What a mode's reader read, taken as `_read` takes VARA's."""
+        kind = found.kind
+        if kind == 'broadcast':
+            return [('heard', slot, found) for _, slot, _ in self._broadcast(ch, ev, found.message)]
+        if kind == 'heard':
+            return self._entry(ch, ev, mode, found)
+        if kind == 'ping':
+            self._lit(ev, decoded=True)
+            return [self._said(ch, 'control', f'ping: {found.caller} to {found.called}', mode=mode)]
+        if kind == 'text' and not found.linked:
+            self._lit(ev, decoded=True)
+            text, detail = payload_text(found.data)
+            return ([self._said(ch, 'payload', detail, mode=mode)] if text is None else
+                    [self._said(ch, 'text', line.strip(), mode=mode)
+                     for line in text.replace('\r', '\n').split('\n') if line.strip()])
+        if kind in ('alive', 'close', 'refuse', 'accept') and (ev.since is None or ev.mode != mode):
+            return []
+        new = self._link(ch, ev, mode)
+        ev.frame = self.now
+        if found.both:
+            ev.sent |= {'caller', 'called'}
+        if kind == 'connect':
+            ev.caller, ev.keyed, ev.called = found.caller, '', found.called
+            ev.calls, ev.sent, ev.text, ev.form = [], {'caller'}, '', ''
+            ev.frames.clear()
+            ev.game = False
+            ev.closed, ev.stage, ev.tags = False, 'connecting', []
+            for call in filter(None, (found.caller, found.called)):
+                self.heard(call.split('-')[0])
+            return [self._said(ch, 'stage', f'connect request: {found.caller or "?"} calling {found.called}')]
+        if kind == 'accept':
+            ev.stage = 'link up'
+            ev.sent.add('called')
+            return [self._said(ch, 'stage', f'link up: {ev.caller or "?"} calling {ev.called or "?"}')]
+        if kind in ('close', 'refuse'):
+            if ev.closed:
+                return []
+            ev.closed, ev.stage = True, 'closing'
+            return [self._said(ch, 'stage', 'closing' if kind == 'close' else f'connect request refused: {found.form}')]
+        if found.fresh and not new:
+            ev.caller = ev.called = ev.keyed = ''
+            ev.calls, ev.sent, ev.text, ev.tags, new = [], set(), '', [], True
+            ev.frames.clear()
+            ev.game = False
+        ev.closed = False
+        ev.sent = ev.sent or {'a station'}
+        out = []
+        if new:
+            out.append(self._said(ch, 'stage', 'link heard' + (f' in {found.form}' if found.form else '')))
+        if kind != 'text':
+            return out
+        if not new and found.form != ev.form:
+            out.append(self._said(ch, 'level', found.form))
+        ev.form, ev.sn = found.form, max(ch.excess, default=None)
+        text, detail = payload_text(found.data)
+        kept = HeardFrame(self.now, bytes(found.data), None, ev.sn, f'({detail})' if text is None else text)
+        ev.frames.append(kept)
+        if text is None:
+            ev.text = ''
+            return [*out, self._said(ch, 'payload', detail)]
+        return out + self._text(ch, ev, kept)
+
+    def _entry(self, ch, ev, mode, found):
+        """A beacon, CQ or ID. The watch is fed silence while we key, so our own is never one."""
+        call = found.entry.call
+        self._lit(ev, decoded=True)
+        self.heard(call.split('-')[0], found.entry.slot)
+        out = []
+        if found.frame == 'id':
+            linked = ev.since is not None and ev.mode == mode
+            if linked:
+                self._link(ch, ev, mode)
+            out.append(self._said(ch, 'stage', f'ID {call}', mode=mode))
+            before, ch.ids[call] = ch.ids.get(call, -1e9), self.now
+            if linked and call in (ev.caller, ev.called) or self.now - before < ID_REPEAT_S:
+                return out
+        return [*out, ('heard', ch.slot, found)]
 
     @staticmethod
     def _cipher_link(ev, level):
@@ -868,34 +1199,47 @@ class SlotMonitor:
         sides = {'caller' if s == caller else 'called' if s == ev.called else s for s in ev.sent}
         return Activity(ch.slot, ch.audio_hz, state, ev.heard, calls, ev.level, tuple(ev.tags), ch.home,
                         ev.caller or (f'{ev.keyed}?' if ev.keyed else ''), ev.called, ev.stage, ev.since,
-                        now, ev.sn, len(sides) == 1)
+                        now, ev.sn, len(sides) == 1, ev.mode if ev.since is not None else '', ev.form,
+                        ch.slot not in self._shed)
 
 
 # Passive decoder shutdown must leave room inside the launcher's two-second quit contract.
 WATCH_CLOSE_GRACE_S = .1
 WATCH_CLOSE_REAP_S = .2
+#: Below ARDOP's own decoder process, at 10.
+WATCH_NICE = 15
 
 
 class SlotWatch:
-    """A SlotMonitor in a child process at nice 10, so its reading never holds the
-    modem's interpreter while an answer is due. `put` takes audio from the capture
-    callback without blocking it, `poll` hands the session what changed, `table`
-    the channels as last judged."""
+    """A SlotMonitor in a child process at nice 15, so its reading never holds the modem's
+    interpreter while an answer is due, and gives way to the modems' own decoders. `put`
+    takes audio from the capture callback without blocking it, `poll` hands the session
+    what changed, `table` the channels as last judged."""
 
     #: A parked session's watch hears nothing; the next `retune` starts it afresh.
     paused = False
+    #: Set through a contact, so the child skips the audio already queued.
+    _resting = threading.Event()
+    _rested = False
 
-    def __init__(self, dial, calling, **monitor):
-        self._calling, self._generation = calling, 0
+    @staticmethod
+    def engaged():
+        """Whether the station has a contact, through which the watch reads nothing."""
+        return False
+
+    def __init__(self, dial, plan, **monitor):
+        plan = Plan.of(plan)
+        self._plan, self._generation = plan, 0
         context = multiprocessing.get_context('spawn')
         self._in, self._out = context.Queue(maxsize=64), context.Queue(maxsize=512)
+        self._resting = context.Event()
         self._dropped = 0
         self._gap_pending = False
         self._hints_lost = 0
         self._commands = deque()
         self._command_lock = threading.Lock()
-        self._table, self._now, self._found = SlotMonitor(dial, calling, **monitor).table(), 0., []
-        self._process = context.Process(target=_watch, args=(self._in, self._out, dial, calling, monitor),
+        self._table, self._now, self._found = SlotMonitor(dial, plan, **monitor).table(), 0., []
+        self._process = context.Process(target=_watch, args=(self._in, self._out, dial, plan, monitor, self._resting),
                                         daemon=True)
         _start_single_threaded(self._process)
 
@@ -928,6 +1272,12 @@ class SlotWatch:
     def put(self, frame):
         if self.paused:
             return
+        if self.engaged():
+            self._resting.set()
+            self._rested = True
+            self.gap(frame[1] if isinstance(frame, tuple) else len(frame))
+            return
+        self._resting.clear()
         # Capture never waits. Hold one lock across pending controls, gap and
         # audio so a UI retune cannot slip between them and mislabel old audio.
         if not self._command_lock.acquire(blocking=False):
@@ -939,8 +1289,8 @@ class SlotWatch:
                 return
             try:
                 if self._dropped or getattr(self, '_gap_pending', False):
-                    self._in.put_nowait(('gap', self._dropped))
-                    self._dropped = 0
+                    self._in.put_nowait(('rest' if self._rested else 'gap', self._dropped))
+                    self._dropped, self._rested = 0, False
                     self._gap_pending = False
                 self._in.put_nowait(frame)
             except queue.Full:
@@ -952,18 +1302,18 @@ class SlotWatch:
         self._dropped += frames
         self._gap_pending = True
 
-    def retune(self, dial, calling=None):
+    def retune(self, dial, plan=None):
         if not hasattr(self, '_commands'):
             self._commands, self._command_lock = deque(), threading.Lock()
         with self._command_lock:
             self._generation += 1
             self._found, self._table = [], []
-            if calling is not None and calling != self._calling:
-                self._calling, self._table = calling, []
+            if plan is not None:
+                self._plan = Plan.of(plan)
             # The latest tune carries authoritative band state, even when an
             # unsent band change was followed by a slot-only tune.
             self._commands.clear()
-            self._commands.append(('tune', dial, self._calling, self._generation))
+            self._commands.append(('tune', dial, self._plan, self._generation))
             self._flush_controls()
 
     def heard(self, call, slot=None):
@@ -1032,35 +1382,53 @@ class SlotWatch:
         return self._table, self._now
 
 
-def _watch(inbox, outbox, dial, calling, monitor):
-    _lower_priority(10)
-    generation, load, balanced = 0, 0., 0.
+def _watch(inbox, outbox, dial, plan, monitor, resting=None):
+    _lower_priority(WATCH_NICE)
+    end_with_owner()
+    generation, load, measured, balanced, unread = 0, 0., 0., 0., 0
     try:
-        watch = SlotMonitor(dial, calling, **monitor)
+        watch = SlotMonitor(dial, plan, **monitor)
+        watch.hold()
         while (item := inbox.get()) is not None:
             if isinstance(item, tuple):
                 if item[0] == 'tune':
-                    _, dial, calling, generation = item
-                    watch.retune(dial, calling)
+                    _, dial, plan, generation = item
+                    share = load / max(watch.reading, 1)
+                    watch.retune(dial, plan)
+                    if not measured or share * watch.reading > RESUME_LOAD:
+                        watch.hold()
+                        load = share
+                    balanced = watch.now
                     outbox.put((generation, ('table', watch.table(), watch.now)))
                 elif item[0] == 'hint-gap':
                     for ch in watch._channels:
                         outbox.put((generation, watch._said(ch, 'coverage',
-                            f'passive station hints skipped: {item[1]}; identities may remain unknown')))
-                elif item[0] == 'gap':
-                    for record in watch.gap(item[1]):
+                            f'passive station hints skipped: {item[1]}')))
+                elif item[0] in ('gap', 'rest'):
+                    for record in watch.gap(item[1] + unread, rested=item[0] == 'rest'):
                         outbox.put((generation, record))
+                    unread = 0
                 else:
                     watch.heard(*item[1:])
+                continue
+            if resting is not None and resting.is_set():
+                # What was queued as the contact began; the gap that follows counts it.
+                unread += len(item)
                 continue
             before, began = watch.now, time.monotonic()
             records = watch.feed(item)
             seconds = max(np.size(item), 1) / FS
-            load += ((time.monotonic() - began) / seconds - load) * min(1, seconds / LOAD_S)
-            if watch.now - balanced >= BALANCE_S and (load > SHED_LOAD or load < RESUME_LOAD):
-                change = watch.shed() if load > SHED_LOAD else watch.resume()
-                if change:
-                    records, balanced = records + change, watch.now
+            measured = min(measured + seconds, LOAD_S)
+            load += ((time.monotonic() - began) / seconds - load) * min(1, seconds / measured)
+            reading = watch.reading
+            grown = load * (reading + 1) / max(reading, 1)
+            since = watch.now - balanced
+            over = load > SHED_LOAD
+            if since >= BALANCE_S and over or grown < RESUME_LOAD and since >= (GROW_S if watch.held else BALANCE_S):
+                records += watch.shed() if over else watch.resume()
+                if watch.reading != reading:
+                    # The average starts from what the change makes of it.
+                    load, balanced = load * watch.reading / max(reading, 1), watch.now
             for record in records:
                 outbox.put((generation, record))
             if watch.now != before:

@@ -149,16 +149,22 @@ def test_u27_and_accepting_word_chain(policy):
     first = ladder(m)
     reply(m, 'U27')
     event = [e for e in m.link_events if e['event'] == 'IssAck'][-1]
-    assert event['heard'] == 'U27' and event['verdict'] == policy
-    if policy == 'repeat':
-        assert m._next.repeat and m._next.payload == first.payload
-        assert a._buffer_raw == 70
-        m.keyed()
-        reply(m, 'X27')
-    else:
-        assert a._buffer_raw == 1
+    # VE3KPG-40 12-19 22:24Z: repeated U27 leaves the whole long owed.
+    assert event['heard'] == 'U27' and event['verdict'] == 'repeat'
+    assert m._next.repeat and m._next.payload == first.payload == b'B'*69
+    assert (m._next.kind, m._next.level, m._next.status, m._next.stream_sample) == (
+        Kind.LONG, 3, 0x62, round(7.5*FS))
+    assert a._buffer_raw == 70 and a.tx_acked_bytes == 0
     m.keyed()
-    assert m._heard == ('U27' if policy == 'ack' else 'X27')
+    reply(m, 'X27')
+    following = m.keyed()
+    assert (following.level, following.status, following.payload) == (3, 0x43, b'B')
+    assert m._heard == 'X27' and a._buffer_raw == 1 and a.tx_acked_bytes == 69
+    # B1 22:42.247: U27 behind X27 is a change of register.
+    reply(m, 'U27')
+    event = [e for e in m.link_events if e['event'] == 'IssAck'][-1]
+    assert event['heard'] == 'X27' and event['verdict'] == policy
+    assert a.tx_acked_bytes == (70 if policy == 'ack' else 69)
 
 
 def test_an_unanswered_long_keeps_its_form_and_retains_its_source_at_the_bound():
@@ -193,8 +199,6 @@ def test_refusals_take_the_bytes_down_a_form_at_a_time_without_a_close():
     m, a = caller(b'final')
     sl3 = ladder(m)
     reply(m, 'Z27')
-    assert m.keyed().repeat
-    reply(m, 'Z27')
     sl2 = m.keyed()
     assert (sl2.kind, sl2.level, sl2.status, sl2.payload, sl2.repeat) == (
         Kind.LONG, 2, sl3.status, b'final', False)
@@ -210,7 +214,7 @@ def test_refusals_take_the_bytes_down_a_form_at_a_time_without_a_close():
     assert chirp.stream_sample == sl2.stream_sample + round(3.75 * FS)
     assert m.close_context is None
     assert [e['verdict'] for e in m.link_events
-            if e['event'] == 'IssAck' and e['word'] == 'Z27'] == ['repeat', 'refused']*2
+            if e['event'] == 'IssAck' and e['word'] == 'Z27'] == ['refused', 'repeat', 'refused']
 
 
 @pytest.mark.parametrize('answer', ['X27', 'T27'])
@@ -244,8 +248,6 @@ def test_a_refused_c3_goes_again_in_the_form_below_and_draws_x27(policy):
     reply(m, 'X27')
     packet = m.keyed()
     assert packet.status & 3 == 3
-    reply(m, 'Z27')
-    assert m.keyed().repeat
     reply(m, 'Z27')
     recut = m.keyed()
     assert (recut.level, recut.status & 3, recut.payload, recut.repeat) == (
@@ -414,7 +416,8 @@ def test_counter_wraps_under_alternating_words():
 
 
 @pytest.mark.parametrize('level', [2,3,4])
-def test_last_rung_silence_and_the_same_word_repeat_it_then_step_down(level):
+@pytest.mark.parametrize('refused', [False, True])
+def test_last_rung_holds_in_silence_and_steps_down_on_refusal(level, refused):
     m, a = caller(b'final', long_level=level)
     while m._next.index < len(m.ladder)-1:
         m.keyed()
@@ -424,11 +427,14 @@ def test_last_rung_silence_and_the_same_word_repeat_it_then_step_down(level):
     reply(m, m._heard)
     p = m.keyed()
     assert p.value == rung and p.header == 'B'
-    # S3 1.850-4.350, S4 86.290-88.790, mon 4000.717-4004.449: unanswered
-    # on A and B, the rung gives way to the one below.
-    m.silence(m.last.stream_sample+FS)
+    # S3 1.850-4.350 lowers on Z27. K4MSU-80 12-20 06:32Z holds in silence.
+    if refused:
+        reply(m, 'Z27')
+    else:
+        m.silence(m.last.stream_sample+FS)
     assert (m._next.kind, m._next.value, m._next.header) == (
-        Kind.SHORT, rung_below(rung)[1], 'A')
+        (Kind.SHORT, rung_below(rung)[1], 'A') if refused else (Kind.SHORT, rung, 'B'))
+    assert m._next.stream_sample == p.stream_sample + round(1.25*FS)
     assert m.state == State.ISS_LADDER and m.close_context is None
     assert a._buffer_raw == 5 and bytes(a._outbuf) == b'final'
 

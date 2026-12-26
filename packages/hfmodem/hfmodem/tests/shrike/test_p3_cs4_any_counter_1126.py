@@ -105,7 +105,7 @@ def test_unread_even_trial_is_never_credited_by_following_control(answer):
     assert a.tx_acked_bytes == a.payload_ledger.confirmed == len(HEAD)
     assert host.sent_total == host.wire_sent_total == len(HEAD)
     assert a.tx_seq == 0 and a._p3_unsettled is None
-    assert seam.frames[-1] == (2 if answer == 4 else 1, trial[1], trial[2])
+    assert seam.frames[-1] == (trial if answer == 4 else (1, trial[1], trial[2][:36]))
     assert HEAD + a._inflight.payload + bytes(a._outbuf) == message
 
 
@@ -126,7 +126,7 @@ def test_abort_after_even_trial_cs4_retains_trial_and_host_suffix():
 
 
 @pytest.mark.parametrize('cs4s', [0, 5], ids=['repeat-maxtry', 'cs4s-then-repeat'])
-def test_failed_even_sl2_trial_falls_back_with_byte_identical_field(cs4s):
+def test_failed_even_sl2_trial_returns_with_the_start_of_its_field(cs4s):
     host, seam, message = unread_sl2_trial(long_cycle=False)
     a = host.arq
     trial = seam.frames[-1]
@@ -140,10 +140,9 @@ def test_failed_even_sl2_trial_falls_back_with_byte_identical_field(cs4s):
         control(host, 2)
     assert a.speed_level == 1 and a.tx_seq == 0
     assert a._inflight.trial_from is None
-    assert seam.frames[-1] == (1, trial[1], trial[2])
-    assert all(status == trial[1] and field == trial[2]
-               for _, status, field in seam.frames[1:])
-    assert len(trial[2]) == 5
+    assert seam.frames[-1] == (1, trial[1], trial[2][:5])
+    assert all(frame == trial for frame in seam.frames[1:-1])
+    assert len(trial[2]) == 23
     assert a.tx_acked_bytes == a.payload_ledger.confirmed == 5
     assert message[:5] + a._inflight.payload + bytes(a._outbuf) == message
 

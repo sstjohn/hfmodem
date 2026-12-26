@@ -9,7 +9,8 @@
 
 [tool.pytest.ini_options]
 testpaths = ["packages", "tools/consolelib/test_operator.py", "tools/consolelib/test_hflink.py",
-             "tools/logbook_view/test_tx_timing.py", "tools/logbook_view/test_vara_packets.py",
+             "tools/logbook_view/test_live_over.py", "tools/logbook_view/test_tx_timing.py",
+             "tools/logbook_view/test_vara_packets.py",
              "tools/logbook_view/test_vara_timing.py"]
 norecursedirs = ["working", "perf", ".venv", "*.egg-info", "build"]
 markers = [

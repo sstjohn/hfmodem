@@ -21,8 +21,10 @@ expects under --audio-base.
 from __future__ import annotations
 
 import argparse
+import base64
 import csv
 import functools
+import hashlib
 import json
 import math
 import os
@@ -55,6 +57,7 @@ from logbook_view import audio, link, viewer
 from logbook_view.viewer_jobs import Replays, roots
 
 HERE = Path(__file__).resolve().parents[1] / 'logbook_view'
+INLINE_SCRIPT = re.compile(rb'<script(?: type="module")?>(.*?)</script>', re.DOTALL)
 mimetypes.add_type('audio/flac', '.flac')  # the stdlib table still says audio/x-flac
 
 # Our own sense and keying; anything past these means the far end was heard.
@@ -306,7 +309,8 @@ def qso_adif(e: dict, station: dict) -> str:
         'QSO_DATE': f'{started:%Y%m%d}', 'TIME_ON': f'{started:%H%M%S}',
         'BAND': f"{e['band_m']}m", 'FREQ': f"{(e['centre_hz'] or e['dial_hz']) / 1e6:.6f}",
         # ADIF 3.1.7 carries ARDOP as its own MODE with no listed submodes.
-        'MODE': {'pactor': 'PAC', 'vara': 'DYNAMIC', 'ardop': 'ARDOP'}[e['protocol']], 'SUBMODE': e['submode'],
+        'MODE': {'pactor': 'PAC', 'vara': 'DYNAMIC', 'ardop': 'ARDOP', 'rpr': 'PKT', 'mercury': 'DYNAMIC',
+                 'data2g': 'DYNAMIC'}[e['protocol']], 'SUBMODE': e['submode'],
         'GRIDSQUARE': e['grid'],
         'STATION_CALLSIGN': station['call'], 'MY_GRIDSQUARE': e['my_grid'],
     }
@@ -767,20 +771,27 @@ class Handler:
         url = urlsplit(self.path)
         path = unquote(url.path)
         if path == '/':
-            self.send_bytes((HERE / 'index.html').read_bytes(), 'text/html; charset=utf-8')
-        elif path in ('/station_chat.mjs', '/hfdesk_chat.mjs'):
-            from importlib.resources import files
-            self.send_bytes(files('hfmodem.ui').joinpath('assets', path[1:]).read_bytes(),
-                            'text/javascript; charset=utf-8')
-        elif path == '/chat_mock.mjs':
-            self.send_bytes((HERE / 'chat_mock.mjs').read_bytes(), 'text/javascript; charset=utf-8')
+            self.send_page('index.html')
+        elif path == '/world.json':
+            self.send_bytes((HERE / 'world.json').read_bytes(), 'application/json')
+        elif path in ('/views.mjs', '/run.mjs', '/chat.mjs', '/receive.mjs', '/waterfall.mjs', '/listen.mjs',
+                      '/mail.mjs', '/live.mjs', '/sounding.mjs', '/games.mjs', '/battleship.mjs', '/chess.mjs'):
+            self.send_bytes((HERE / path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
+        elif path == '/live.css':
+            self.send_bytes((HERE / 'live.css').read_bytes(), 'text/css; charset=utf-8')
         elif path == '/recording_audio.js':
             self.send_bytes((HERE / 'recording_audio.js').read_bytes(), 'text/javascript; charset=utf-8')
         elif path == '/summary.js':
             self.send_bytes((HERE / 'summary.js').read_bytes(), 'text/javascript; charset=utf-8')
-        elif path in ('/inspect', '/viewer.js', '/viewer.css', '/link_state.mjs', '/waveforms.json'):
-            name = {'/inspect': 'viewer.html', '/viewer.js': 'viewer.js', '/viewer.css': 'viewer.css', '/link_state.mjs': 'link_state.mjs', '/waveforms.json': 'waveforms.json'}[path]
-            kind = {'/inspect': 'text/html', '/viewer.js': 'text/javascript', '/viewer.css': 'text/css', '/link_state.mjs': 'text/javascript', '/waveforms.json': 'application/json'}[path]
+        elif path == '/leaflet.js':
+            self.send_bytes((HERE / 'leaflet.js').read_bytes(), 'text/javascript; charset=utf-8')
+        elif path in ('/leaflet.css', '/mail.css', '/sounding.css', '/games.css', '/battleship.css'):
+            self.send_bytes((HERE / path[1:]).read_bytes(), 'text/css; charset=utf-8')
+        elif path == '/inspect':
+            self.send_page('viewer.html')
+        elif path in ('/viewer.js', '/viewer.css', '/link_state.mjs', '/waveforms.json'):
+            name = {'/viewer.js': 'viewer.js', '/viewer.css': 'viewer.css', '/link_state.mjs': 'link_state.mjs', '/waveforms.json': 'waveforms.json'}[path]
+            kind = {'/viewer.js': 'text/javascript', '/viewer.css': 'text/css', '/link_state.mjs': 'text/javascript', '/waveforms.json': 'application/json'}[path]
             self.send_bytes((HERE / name).read_bytes(), kind + '; charset=utf-8')
         elif path == '/api/inspect/job':
             key = parse_qs(url.query).get('id', [''])[0]
@@ -845,6 +856,18 @@ class Handler:
         name = f"{book['station']['call']}-{datetime.now(UTC):%Y%m%d}.adi"
         self.send_bytes(adif(entries, book['station']).encode(), 'text/plain; charset=utf-8',
                         ('Content-Disposition', f'attachment; filename="{name}"'))
+
+    def send_page(self, name):
+        """The page may run only its own scripts and reach only this service and the map's tiles."""
+        body = (HERE / name).read_bytes()
+        scripts = ' '.join(f"'sha256-{base64.b64encode(hashlib.sha256(script).digest()).decode()}'"
+                           for script in INLINE_SCRIPT.findall(body))
+        self.send_bytes(body, 'text/html; charset=utf-8', ('Content-Security-Policy', '; '.join([
+            "default-src 'self'", f"script-src 'self' {scripts}".rstrip(), "style-src 'self' 'unsafe-inline'",
+            # Some browsers do not count a WebSocket to the page's own address as its own.
+            f"connect-src 'self' ws://{self.headers.get('Host')}",
+            "img-src 'self' data: https://tile.openstreetmap.org", "media-src 'self' blob:",
+            "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'self'"])))
 
     def send_bytes(self, body: bytes, kind: str, *headers: tuple[str, str]):
         self.send_response(HTTPStatus.OK)
@@ -946,8 +969,8 @@ def export(book: Logbook, out: Path, audio_base: str | None, hostname: str | Non
         raise SystemExit(f'refusing to publish: log.json names a path under {Path.home()}')
     out.mkdir(parents=True, exist_ok=True)
     (out / 'index.html').write_bytes((HERE / 'index.html').read_bytes())
-    (out / 'recording_audio.js').write_bytes((HERE / 'recording_audio.js').read_bytes())
-    (out / 'summary.js').write_bytes((HERE / 'summary.js').read_bytes())
+    for name in ('recording_audio.js', 'summary.js', 'leaflet.js', 'leaflet.css'):
+        (out / name).write_bytes((HERE / name).read_bytes())
     (out / 'log.json').write_text(body)
     if hostname:
         (out / 'CNAME').write_text(hostname + '\n')
@@ -983,12 +1006,37 @@ def mount(service, data_root, config, also=()):
             method()
 
     service.mount('/', handle)
+    from hfmodem.contact import pchat, vchat
+    from hfmodem.contact.chat_channels import JS8_HZ
+    from hfmodem.station import web_audio, web_live, web_run
+    from hfmodem.station.web_chat import PREFIX, WebChat
+    console = [sys.executable, str(HERE.parent / 'console.py')]
+    service.web = WebChat(service, sessions=Path(data_root) / 'working' / 'vara-chat' / 'sessions',
+                          command=[*console, 'chat'],
+                          bands={mode: sorted(dials, reverse=True) for mode, dials in (
+                              ('vara', vchat.CALLING_HZ), ('pactor', pchat.CALLING_HZ), ('js8', JS8_HZ))})
+    service.mount(PREFIX, service.web.handle)
+    service.run = web_run.WebRun(service, console)
+    service.mount(web_run.PREFIX, service.run.handle)
+    service.mount(web_audio.PREFIX, web_audio.WebAudio(service).handle)
+    from desk import plans, web_chess, web_mail
+    service.mount(web_mail.PREFIX, web_mail.WebMail(service).handle)
+    service.mount(plans.PREFIX, plans.Plans(service).handle)
+    service.mount(web_chess.PREFIX, web_chess.WebChess(service).handle)
+    service.mount(web_live.PREFIX, web_live.WebLive(
+        service, Path(data_root) / 'working' / 'rtty-qso' / 'buttons.json').handle)
+    if config.desk.lan_address:
+        try:
+            service.open_lan(config.desk.lan_address)
+            print(f'station console also on http://{service.lan}:{service.port}/; its Chat page has the link')
+        except OSError as exc:
+            print(f'[desk] lan_address {config.desk.lan_address} not opened: {exc}', file=sys.stderr)
     return book
 
 
 def build_parser():
     ap = argparse.ArgumentParser(prog='console logbook', description=__doc__.splitlines()[0])
-    ap.add_argument('--root', type=Path, default=None, help='repository holding working/ and station.toml')
+    ap.add_argument('--root', type=Path, default=None, help='repository that holds station.toml and the working folder')
     ap.add_argument('--viewer-root', type=Path, help='derived replay artifact directory')
     ap.add_argument('--adif', type=Path, action='append', default=[], help='another ADIF log to import (repeatable)')
     ap.add_argument('--export', type=Path, metavar='DIR', help='write the public snapshot to DIR and exit')

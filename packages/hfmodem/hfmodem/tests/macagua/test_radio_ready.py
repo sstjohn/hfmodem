@@ -8,6 +8,7 @@ import sys
 import numpy as np
 import pytest
 
+from hfmodem.contact import runtime
 from hfmodem.contact.runtime import Session
 from hfmodem.contact.radio import raw, verify
 from hfmodem.contact.terminal import Terminal
@@ -77,8 +78,8 @@ class FakePtt:
     def __init__(self, port='fake'):
         self.port = port
         self.calls = []
-        self.high = False
-    def open(self): self.calls.append('open')
+        self.high = None
+    def open(self): self.calls.append('open'); self.high = False
     def assert_(self, on): self.calls.append(on); self.high = on
     def sense(self): return self.high
     def release(self): self.assert_(False)
@@ -119,8 +120,12 @@ def live(tmp_path, monkeypatch):
         rig=dict(model='ftdx10', power_w=20, ptt=dict(port='fake', settle_s=0))), environ={})
     audio = Audio()
     monkeypatch.setitem(sys.modules, 'sounddevice', audio)
+    if sys.platform == 'win32':  # real selectors there name a WASAPI endpoint
+        names = [device['name'] for device in audio.query_devices()]
+        monkeypatch.setattr(runtime, 'pcm_device', lambda name, kind: names.index(name) if name in names else name)
     session = Session(cfg, tmp_path, dial_hz=14285000, input_device='Rig codec', output_device='Rig codec')
     ptt, cat = FakePtt(), FakeCat()
+    ptt.open()
     session.rig = Rig(model='ftdx10', cat=cat, ptt=ptt, profile=cfg.profile,
                       control=cfg.station.control, transmit=True, max_key_s=30)
     session.rig.arm(prove_ptt=False)
@@ -284,11 +289,12 @@ def test_radio_startup_prepares_and_reads_back_without_keying(live, monkeypatch,
     session, cat, line, audio = live
     session.rig.close()
     session.rig = None
+    line.high = None
     monkeypatch.setattr(core_rig, 'Cat', lambda *args: cat)
-    monkeypatch.setattr(core_ptt, 'RtsPtt', lambda *args: line)
+    monkeypatch.setattr(core_ptt, 'RtsPtt', lambda *args, **kw: line)
     voice.radio(session, 14285000)
     assert True not in line.calls and session.rig.dial() == 14285000
-    assert line.calls[-1] == 'open'
+    assert line.calls[-1] == 'open' and line.sense() is False
     assert verify(session)['power_w'] == 20
 
 
@@ -298,9 +304,10 @@ def test_lower_sideband_startup_keeps_exact_requested_phone_dial(live, monkeypat
     session, cat, line, audio = live
     session.rig.close()
     session.rig = None
+    line.high = None
     session.dial_hz = 7208000
     monkeypatch.setattr(core_rig, 'Cat', lambda *args: cat)
-    monkeypatch.setattr(core_ptt, 'RtsPtt', lambda *args: line)
+    monkeypatch.setattr(core_ptt, 'RtsPtt', lambda *args, **kw: line)
     voice.radio(session, 7208000)
     assert True not in line.calls
     assert verify(session)['mode'] == 'DATA-L' and cat.hz == 7208000
@@ -312,9 +319,10 @@ def test_missing_daemon_ptt_type_refuses_startup_before_line_open(live, monkeypa
     session, cat, line, audio = live
     session.rig.close()
     session.rig = None
+    line.high = None
     line.calls.clear()
     monkeypatch.setattr(core_rig, 'Cat', lambda *args: cat)
-    monkeypatch.setattr(core_ptt, 'RtsPtt', lambda *args: line)
+    monkeypatch.setattr(core_ptt, 'RtsPtt', lambda *args, **kw: line)
     monkeypatch.setattr(cat, 'get_conf', lambda *args, **kwargs: 'RPRT 0')
     with pytest.raises(ValueError, match='does not report its PTT type'):
         voice.radio(session, 7208000)
@@ -327,9 +335,10 @@ def test_distro_rigctld_refusing_ptt_type_names_the_pinned_hamlib(live, monkeypa
     session, cat, line, audio = live
     session.rig.close()
     session.rig = None
+    line.high = None
     line.calls.clear()
     monkeypatch.setattr(core_rig, 'Cat', lambda *args: cat)
-    monkeypatch.setattr(core_ptt, 'RtsPtt', lambda *args: line)
+    monkeypatch.setattr(core_ptt, 'RtsPtt', lambda *args, **kw: line)
     daemon = FakeRigctld(no_ptt_type=True)
     wire = RealCat(port=daemon.port)
     try:
@@ -356,13 +365,14 @@ def test_band_recall_happens_before_voice_settings_are_applied(live, monkeypatch
     session, cat, line, audio = live
     session.rig.close()
     session.rig = None
+    line.high = None
     session.dial_hz = 7208000
     def recall(hz):
         cat.hz = hz
         cat.values.update(MD0='2', GT0='0', SH0='011', RF0='9', NA0='1')
     monkeypatch.setattr(cat, 'set_freq', recall)
     monkeypatch.setattr(core_rig, 'Cat', lambda *args: cat)
-    monkeypatch.setattr(core_ptt, 'RtsPtt', lambda *args: line)
+    monkeypatch.setattr(core_ptt, 'RtsPtt', lambda *args, **kw: line)
     voice.radio(session, 7208000)
     assert verify(session)['mode'] == 'DATA-L' and True not in line.calls
 

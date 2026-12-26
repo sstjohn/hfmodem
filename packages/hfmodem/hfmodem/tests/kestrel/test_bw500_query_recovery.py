@@ -96,7 +96,7 @@ def test_the_queries_follow_peer_and_close_after_eighteen(clock, monkeypatch):
     start = clock.now
     _drive(hs, clock, start + 90)
     queries = [(t - start, n) for t, n in keyed_at if "query" in n]
-    assert len(queries) == VA._BW500_QUERY_MAX
+    assert len(queries) == VA._QUERY_MAX
     assert queries[0][1] == "session-answer-query-short-a"
     assert {n for _, n in queries[1:]} == {"session-intermediate-answer-query-a"}
     assert queries[0][0] == pytest.approx(1.2, abs=0.06)
@@ -124,3 +124,21 @@ def test_the_turn_request_behind_our_query_says_the_close_was_read(clock):
         hs.on_rx_stream(x[at:at + 960])
     assert any("behind our final over" in m for m in io.msgs), io.msgs
     assert hs._tx_pending is None and hs.state is VA.VaraState.CONNECTED
+
+
+@pytest.mark.parametrize("offset", range(0, MK.HOP, 256))
+def test_the_answer_behind_our_query_is_read_wherever_it_falls(clock, offset):
+    hs, io = _k5fit_close(clock, overs_before=0)
+    hs._link_high_speed = False
+    hs._tx_pending = (VA._phy.vara_body(bytes(43), "W9SSJ", tail=0x89, body_len=44), 1, 4)
+    _drive(hs, clock, clock.now + 1.3)
+    assert any("intermediate query 1/18" in m for m in io.msgs), io.msgs
+    answer = MK.synth_burst("K5FIT", VF.for_bw(VF.SESSION_INTERMEDIATE_QUERY_ANSWER, "500"))
+    x = np.concatenate([np.zeros(FS // 10 + offset), answer / np.abs(answer).max() / 2,
+                        np.zeros(FS // 4)])
+    x += np.random.default_rng(1).normal(size=len(x)) * .003
+    for at in range(0, len(x), 480):
+        clock.now += 480 / FS
+        hs.on_rx_stream(x[at:at + 480])
+    assert any("session-intermediate-query-answer" in m and "acknowledged" in m
+               for m in io.msgs), io.msgs

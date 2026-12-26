@@ -2,13 +2,31 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # DATA acknowledgements and lost-answer recovery
 
-Measured in peer-to-peer and Kestrel-to-peer BW2300 exchanges on 2026-09-19. This section supersedes any earlier
-suggestion that silence after DATA means the DATA should be repeated.
+Measured in peer-to-peer and Kestrel-to-peer BW2300 exchanges on 2026-09-19. Silence
+after DATA is not a request to repeat it.
 
 A missing answer is ambiguous: the peer may have received DATA and advanced, or
 may still be missing it. Preserve the outstanding bytes and ask for state.
 Only a decoded negative answer licenses a DATA retransmission. Energy, duration,
 and a turn request alone do not establish delivery.
+
+That is the rule for the station that sent the DATA. The station that receives must
+not rely on it: a sender may take a turn request behind its DATA, or behind its query,
+as the acknowledgement, and retire the bytes. Seen twice at BW500, 2026-10-21 and
+2026-11-08. While DATA is due or unread a receiver therefore answers with the NAK and
+asks for the turn afterwards, also when it wants the turn only to disconnect in.
+
+With CHAT ON, the eleven-symbol control frame 0 can both acknowledge the
+last over and ask for the turn. In the BW500 overlap recording of 2026-10-18,
+the called station queued its data at 22.32 s, continued each full over and
+sent frame 0 at 56.575 s, 0.145 s after the caller's last over. The caller
+granted the turn. Kestrel accepts this combined answer only for a final over,
+within two seconds of DATA or its query on both the clock and the receive stream.
+
+In the BW500 recordings of 2026-10-21, a missed retry drew silence until
+the sender queried with 289/331. The caller answered with 60/1117 before it
+had read any of the delivery and 61/541 after it had read an over. In both
+cases the sender repeated at level 3 after the missed level 5 transmission.
 
 ## Observed exchanges
 
@@ -19,42 +37,75 @@ Billy Penley describes a different exchange.
 | Situation | Caller action | Responder answer | Result |
 | --- | --- | --- | --- |
 | Intact intermediate answer | Decode the eight-symbol two-tone continue | — | Retire exactly one pending block, send the next |
-| Lost intermediate answer | Called-keyed 60/683 or 60/745, alternating with successful full DATA boundaries | Called-keyed 288/1 | Pending DATA was received; advance exactly once |
+| Lost intermediate answer | Called-keyed 60/683 or 60/745, according to the keyed over | Called-keyed 288/1 | Pending DATA was received; advance exactly once |
 | Lost intermediate answer with a speed decrease | Same phased query | Called-keyed 288/311 | Pending DATA was received; lower the next record one step and repack unsent bytes |
 | DATA itself unread | Same query, pending bytes retained | Called-keyed 288/1117 (`SESSION_OVER_NAK_RESPONDER`) | Retain the block; retransmission is now justified |
-| Lost short-final answer, no further blocks queued | Called-keyed 60/683 | Fresh caller-keyed responder turn request | Send called-keyed 60/807 (`SESSION_DRAINED`); retire pending only after that handover transmits |
+| Lost short-final answer, no further blocks queued | Called-keyed 60/683 or 60/745 | Fresh caller-keyed responder turn request | Send called-keyed 60/807 (`SESSION_DRAINED`); retire pending only after that handover transmits |
 | Query or its answer also unreadable | Repeat the same pending block's query, bounded | No valid positive answer | Never advance or blindly replay DATA; stop querying at the local budget and retain the link until no-decode loss |
 
 Both wide bandwidths, 2300 and 2750, have recorded delivered-DATA and
 missing-DATA evidence. A recorded BW2300 exchange with four lost answers reproduced the prior
 BW2750 sequence: queries 683, 745, 683, 745; replies 1, 1, 1, 311.
-The full-DATA phase advances on every successfully keyed full frame, including
-a NAK retry. Queries, refused writes and unrelated idles do not advance it.
+The query carries the phase of the last DATA over keyed, including a short
+final. The first over after a turn change has phase zero. Each subsequent
+keying flips the phase. A pair counts once and a resend after a NAK counts
+as a new over. Queries, refused writes and unrelated idles leave it unchanged.
+
+| Query stream | Phase 0 | Phase 1 |
+|---|---|---|
+| Caller, 32 symbols | 60/683 | 60/745 |
+| Answerer, 32 symbols | 288/683 | 288/745 |
+| Caller, 16 symbols | 61/331 | 61/361 |
+| Answerer, 16 symbols | 289/331 | 289/361 |
+| Either station, 8 symbols | Frame 11 | Frame 12 |
+
+With a synchronized count, a matching phase asks for the previous answer.
+A change identifies an unread over, even when its text repeats. The BW2300
+AA5AF and WC9P-10 exchanges and the BW2750 KC9GHZ exchange include 288/745
+after short finals. At BW500 frame 12 can also be an idle poll outside a
+continued delivery.
+
+Both frames of a pair share a phase. At levels 1–4, a late matching
+query after one full frame can also name a pair whose second frame was
+silent. The receiver requests the pair and checks the retry against the
+delivered prefix. A NAK ends any earlier run of known single frames.
+
+A NAK of an answer carries no phase. Without a trusted comparison, the
+receiver accepts matching retry pieces through the previous boundary,
+records the undecided bytes once and delivers only the new suffix.
+A shorter final can identify new text. When a retry restarts, the text must
+match exactly one position, either the cursor or the restart point.
+If both or neither match, the receiver closes with R8 without answering.
+
 A recorded exchange with a lost DATA and a lost retry ACK exposed the retry case; see
 [lower-record recovery](../../implementation/vara/24-lower-record-recovery.md).
 
-The implementation starts the intermediate query deadline 1.8 seconds after
-DATA unkey. It allows 4.5 seconds per intermediate query reply and at most three
-successfully transmitted queries per pending block. These are bounded recovery
-policy values, not a claim that stations use exactly these retry limits. Exhaustion
-ends the local query train, retaining the pending bytes. It does not close the
-link before 60 seconds without a decoded peer frame, the recorded loss interval
-in [peer-turn measurements](20-peer-turn-measurements.md). Decoded idles and
-NAKs renew liveness without confirming the pending DATA. Refused
-transport writes spend no transmission budget. An explicit NAK retry starts a
-new DATA reply window without replenishing either budget.
+On wide links the caller’s first intermediate query is due 1.8 seconds after DATA
+unkey. Each reply has a 4.5-second window. At every bandwidth either station
+can send up to 18 intermediate or final queries per transmitted over, or
+seven in chat. The [60-second no-decode clock](20-peer-turn-measurements.md)
+can close the link sooner. Decoded idles and NAKs renew that clock without
+confirming DATA. Refused writes spend no transmission budget.
+
+The first query the receiver hears for unread DATA can draw a 16-symbol
+over-NAK, even when earlier queries were lost. A sender accepts this form
+in any fresh query window before the first retry. The sender can retry
+the same over up to 18 times. Each retry requires a fresh NAK and starts
+its own query window.
 
 Final-query confirmation retains the existing two-second wall/sample freshness
 bounds and requires the raw receive stream's complete reply. A pre-query or stale
-turn request can prompt a query but cannot itself retire DATA.
+turn request can prompt a query but cannot itself retire DATA. At BW500 the
+called station accepts the caller's 32-symbol request in this window and
+retires the final over once its grant has gone out.
 
-## Why yesterday's short replies were missed
+## Eight-symbol replies without their opening symbol
 
-Earlier September 18 changes already measured the link's fractional frequency
-offset and added a whole-frame matcher for damaged eleven-symbol final ACKs.
-The remaining eight-symbol continuation failures have a separate cause: the
-receiver mute and the transport's post-transmit guard remove the opening symbol.
-A generic shape detector correctly refuses a burst without that symbol.
+A whole-frame matcher, using the link's measured fractional frequency offset, reads
+damaged eleven-symbol final ACKs. Eight-symbol continuation replies need a separate
+matcher, because the receiver mute and the transport's post-transmit guard remove the
+opening symbol. A generic shape detector correctly refuses a burst without that
+symbol.
 
 Three native KC9GHZ BW2300 reply windows from September 18 have all seven tail
 pairs intact. They agree with three independently confirmed recorded replies
@@ -158,9 +209,14 @@ The two-ACK-loss B2F run used the production CLI defaults. Existing
 `--no-data-retries` and `--probe-intermediate-query` options remain accepted for
 script compatibility; wideband state queries no longer require them.
 
-These results do not establish RF fading performance. Recovery includes the base-record wideband caller states measured here and
-the [qualified lower records](../../implementation/vara/24-lower-record-recovery.md).
-Unsupported bandwidth/record/queue states close with bytes unconfirmed rather
-than speculatively retransmitting or advancing them. Fresh solicited NAKs at a full base frame can now trigger the measured
-[lower-record repacketization](23-nak-repacketization.md); other NAK retries
-retain the current record and block geometry.
+These results do not cover RF fading. Recovery includes the base-record wideband
+caller states measured here and the [qualified lower
+records](../../implementation/vara/24-lower-record-recovery.md). Unsupported
+bandwidth/record/queue states close with bytes unconfirmed rather than speculatively
+retransmitting or advancing them. Fresh solicited NAKs at a full base frame can now
+trigger the measured [lower-record repacketization](23-nak-repacketization.md); other
+NAK retries retain the current record and block geometry.
+
+A BW500 NAK too weak for its tones to be counted is read whole, by its power against
+every other answer to the query, when the next query comes due. The retry then goes
+in that query's place.

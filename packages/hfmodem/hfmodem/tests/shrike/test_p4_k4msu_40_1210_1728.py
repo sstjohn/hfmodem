@@ -19,7 +19,7 @@ The V27s at 40.360, 41.610 and 42.860 were read behind our next key and
 counted for nothing, so the request waited for 46.935. A V27 read behind the
 key now stands in the run it belongs to, and with nothing queued that run
 hands us the turn without a request (row 46): v13 goes out 0.325 s after the
-V27 at 40.360, then walks down under the unchanged word."""
+V27 at 40.360, then repeats under the unchanged word."""
 
 import json
 from bisect import bisect_right
@@ -143,14 +143,14 @@ def test_every_owned_slot_is_keyed_while_the_gateway_is_on_the_air(probe):
 
 
 def test_an_empty_turn_drawing_v27_stays_on_the_shorts(probe):
-    # An empty turn has nothing to walk down for: v13, then the empty normal's
-    # offer until it is asked (k0003 1483.060-1488.061).
+    # VE3KPG-80 12-24 06:18Z refused the normals behind an untaken idle short.
     after = keys(probe, GRANT)
     shorts = [e for e in after if e['kind'] == Kind.SHORT]
     assert shorts[1]['at'] - shorts[0]['at'] == pytest.approx(CYCLE, abs=.004 * FS)
-    assert [(e['value'], e['header']) for e in shorts] == [(13, 'A'), (13, 'B'), (13, 'A')]
-    packets = after[3:]
-    assert len(packets) >= 5 and all(
+    assert [(e['value'], e['header']) for e in shorts] == [(13, 'A')] + [(13, 'B')]*29
+    assert [e['at'] for e in after] == [1952898 + i*CYCLE for i in range(53)]
+    packets = after[30:]
+    assert len(packets) == 23 and all(
         (e['kind'], e['status'], e.get('payload'), e['purpose']) == (Kind.NORMAL, 0x41, '', 'fill')
         for e in packets)
     assert all(b['at'] - a['at'] == CYCLE for a, b in zip(packets, packets[1:]))
@@ -216,10 +216,8 @@ def test_no_burst_is_refused(probe):
                 for e in probe.link_events if e['event'] == 'Refused']
 
 
-def test_the_link_stays_up_until_the_gateway_falls_silent(probe):
+def test_the_link_stays_up_to_the_end_of_the_capture(probe):
     closing = [e for e in keys(probe) if (e.get('status') or 0) & 0x20
                or e.get('purpose') in ('close-request', 'close-grant')]
     assert not closing
-    # An empty turn stays on the short raster, where sixteen silent cycles fit
-    # in the rest of this 17:28Z capture.
-    assert probe.reason == 'no decode in 16 cycles'
+    assert probe.reason == 'session ceiling'

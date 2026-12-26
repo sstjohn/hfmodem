@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 import hashlib
 import json
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,12 +13,14 @@ from hfmodem.besra.burst import discovery, waveform, wire
 from hfmodem.besra.burst.acquire import HeadingFinder
 from hfmodem.besra.burst.code import discovery_code, interleaver, stream_code
 from hfmodem.besra.burst.demod import analytic
-from hfmodem.besra.burst.formats import (CARRIERS, SAMPLE_RATE, SYMBOL, format_at,
-                                         format_ids, synced_ids)
+from hfmodem.besra.burst.formats import (CALL, CALL_SLOW, CARRIERS, SAMPLE_RATE, SYMBOL,
+                                         format_at, format_ids, synced_ids)
 from hfmodem.besra.burst.link import BurstLink
 from hfmodem.besra.burst.receiver import BurstReceiver
 from hfmodem.besra.burst.stream import Stream
 from hfmodem.besra.burst.waveform import render
+from hfmodem.core.wav import read_pcm
+from hfmodem.tests.evidence import require_input
 from hfmodem.tests.float_reference import assert_fingerprint, fingerprint
 
 VECTOR_FILE = Path(__file__).parent / 'fixtures/burst_vectors.json'
@@ -210,6 +213,15 @@ def a_frame(fid, width, words, session, rng):
     return raw, render(fmt, session, value, [wire.word_bits(r) for r in raw], shape=True)
 
 
+def recorded_burst(filename):
+    clip = Path(__file__).parent / 'fixtures' / filename
+    audio = np.frombuffer(read_pcm(require_input(clip))[1], '<i2').astype(np.float32)
+    about = json.loads(clip.with_suffix('.json').read_text())
+    session = wire.session_value(uuid.UUID(about['stream']).bytes_le)
+    width = about['bandwidth']
+    return BurstReceiver(width, session, formats=set(format_ids(width)) - {CALL, CALL_SLOW}), audio
+
+
 def read(receiver, audio, step=2400):
     events = []
     for at in range(0, len(audio), step):
@@ -339,10 +351,9 @@ def test_the_wide_and_tone_formats_never_carry_data(width):
 
 
 def test_lost_words_leave_the_reported_noise_alone():
-    rng = np.random.default_rng(8)
-    _, samples = a_frame(9, 1000, 2, 77, rng)
-    events = read(BurstReceiver(1000, 77), through_air(samples, rng, 6))
-    frame = next(f for what, f, _ in events if what == 'end')
+    events = read(*recorded_burst('offair_burst_1223_weak_word.flac'))
+    frame, = [f for what, f, _ in events if what == 'end']
+    assert frame.fmt.id == 4 and [w.body for w in frame.words] == [None]
     assert not frame.good and frame.path_snr == frame.snr
 
 
@@ -525,6 +536,14 @@ def test_receiver_ignores_noise_and_frames_keyed_to_others():
         assert not read(BurstReceiver(1000, 0x3a71), through_air(samples, rng, snr)), fid
 
 
+def test_receiver_ignores_band_noise_and_words_for_another_stream():
+    receiver, audio = recorded_burst('offair_burst_1223_unread_control.flac')
+    assert not read(receiver, audio[-6 * SAMPLE_RATE:])
+    for filename in ('offair_burst_1223_weak_word.flac', 'offair_burst_1224_joined_answer.flac'):
+        receiver, audio = recorded_burst(filename)
+        assert not read(BurstReceiver(receiver.width, receiver.session - 1), audio), filename
+
+
 @pytest.mark.parametrize('fid', [4, 15, 24, 38])
 def test_a_strong_frame_is_found_once_and_where_it_starts(fid):
     rng = np.random.default_rng(fid)
@@ -555,13 +574,16 @@ def test_a_heading_is_clipped_as_hard_as_its_words(fid):
 
 
 def test_receiver_follows_a_data_frame_behind_a_control_word():
-    rng = np.random.default_rng(4)
-    first, a = a_frame(16, 2000, 1, 9, rng)
-    second, b = a_frame(8, 2000, 3, 9, rng)
-    events = read(BurstReceiver(2000, 9), through_air(np.concatenate((a, b)), rng, 15))
-    assert [w.body for _, _, ws in events for w in ws] == first + second
-    assert [what for what, _, _ in events if what != 'words'] == [
-        'begin', 'end', 'begin', 'end', 'over']
+    receiver, audio = recorded_burst('offair_burst_1224_joined_answer.flac')
+    answer = wire.Control(wire.ANSWERING, 1, 1, 95, 5, 4, gap=True, snr=-7, measured=True,
+                          short=True, joined=True)
+    data = wire.DataWord(168, b'FS Y\r')
+    events = read(receiver, audio)
+    assert [(f.fmt.id, w.body) for _, f, ws in events for w in ws] == [
+        (23, wire.pack_control(answer.pack(), receiver.session)),
+        (14, wire.pack_data(format_at(14, receiver.width), data, receiver.session))]
+    assert [what for what, _, _ in events] == [
+        'begin', 'words', 'end', 'begin', 'words', 'end', 'over']
 
 
 @pytest.mark.parametrize('mode,snr', [(discovery.SPREAD, 0), (discovery.TONES, -8),
@@ -576,3 +598,19 @@ def test_discovery_frame_through_noise(mode, snr):
         got += receiver.push(heard[at:at + 1200], at)
     assert [(d.mode, d.session, d.capsule) for d in got] == [(mode, 0x93, capsule)]
     assert abs(got[0].hz - 31) < 3
+
+
+@pytest.mark.parametrize('offset', [-70., -41.5, -36., 36., 41.5, 70.])
+@pytest.mark.parametrize('mode', discovery.MODES)
+def test_a_call_or_answer_is_read_off_tune(mode, offset):
+    rng = np.random.default_rng(mode)
+    capsule = wire.Capsule(wire.OFFER, wire.fresh_mark(), limited=True).pack()
+    samples = discovery.render(mode, discovery.pack(mode, 0x93, capsule))
+    got = read(discovery.DiscoveryReceiver(), through_air(samples, rng, 5, offset), step=1200)
+    assert [(d.mode, d.session, d.capsule) for d in got] == [(mode, 0x93, capsule)]
+    assert abs(got[0].hz - offset) < 3
+
+
+def test_welch_sync_rows():
+    rows = b''.join(bytes(waveform._SYNC[frame]) for frame in range(38, 42))
+    assert hashlib.sha256(rows).hexdigest() == 'f3f9cf40a60905a368401baf0a2785ef8b10b88c565290aaba35cba6305795d4'

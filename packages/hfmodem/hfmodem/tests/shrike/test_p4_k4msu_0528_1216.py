@@ -12,21 +12,18 @@ from hfmodem.shrike.p4host import source_payload
 from hfmodem.shrike.p4observation import Registered, RegisteredObservation
 from hfmodem.shrike.p4receiver import Emission, Expect, P4Receiver, Role
 from hfmodem.shrike.p4turn import Kind, State
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike.test_p4_body_t27_1215 import decode
 from hfmodem.tests.shrike.test_p4_late_answer_1215 import n, pending_tape, read_word
 from hfmodem.tests.shrike.test_p4turn import FS, machine
 
 RECORD = 'onair-20261216T052834257836Z-3bbd0dd9-1642-4978-bfb1-69447f00f503'
-COPIED = FLIGHT_RECORDS / 'flights-0525'
 
 
 @cache
 def recording():
     capture = OPERATOR_DATA / 'captures' / RECORD
-    if not capture.exists():
-        capture = COPIED / RECORD
     probe = json.loads(require_input(capture / 'p4-probe.json').read_text())
     with patch.object(arms, '_lane_tape', pending_tape):
         return probe, arms.tape(capture), arms.tape(capture, 'submitted-tx.json')
@@ -141,15 +138,16 @@ def test_v27_to_our_empty_counter_starts_the_idle_ladder_within_one_cycle(bad, h
         assert proposal.stream_sample == due
         turn.keyed()
         assert turn.state == State.ISS_LADDER and turn.close_context is None
-        # Three copies of v13, then the offering normal (k0003 1488.061).
-        for k, (kind, value, header) in enumerate([
-                (Kind.SHORT, 13, 'B'), (Kind.SHORT, 13, 'A'),
-                (Kind.NORMAL, None, 'A'), (Kind.NORMAL, None, 'B')], 1):
+        # VE3KPG-80 12-24 01:22Z refused 32 normals behind an untaken short.
+        copies = [(Kind.SHORT, 13, 'B')]*29 + [(Kind.NORMAL, None, h) for h in 'AB']
+        for k, (kind, value, header) in enumerate(copies, 1):
             at = due+k*n(1.25)
             turn.silence(at-turn.lead, answer_due=at)
             next_packet = turn.decide(at-turn.lead)
             assert next_packet is not None and (next_packet.kind, next_packet.value, next_packet.header) == (kind, value, header)
             assert next_packet.stream_sample == at
+            if kind == Kind.NORMAL:
+                assert (next_packet.status, next_packet.payload) == (0x41, b'')
             turn.keyed()
         assert queue.tx_acked_bytes == 0 and turn.close_context is None
     else:

@@ -11,7 +11,7 @@ from hfmodem.kestrel.rx.broadcast import compact, parse_compact
 from hfmodem.kestrel.broadcast import Broadcast, decode_ui
 from hfmodem.kestrel.tx.beacon import synth_beacon
 from hfmodem.kestrel.tx.cq import synth_cq
-from hfmodem.contact.slots import Mixer
+from hfmodem.tests.slot_audio import slot_audio
 from .test_beacon import host
 from .test_cq import replay
 
@@ -120,7 +120,7 @@ def test_cq_sn_survives_the_passive_cf_filter(offset, sigma, iq):
     air = synth_cq('AB4EJ-9', 500, amplitude=.1)
     x = np.r_[np.zeros(24000), shifted(air, 48000, offset), np.zeros(48000)]
     x += np.random.default_rng(79).normal(0, sigma, len(x))
-    filtered = Mixer(1500)(x)
+    filtered = slot_audio(x)
     if iq:
         rotation = np.exp(-2j * np.pi * 1500 * np.arange(len(x)) / 48000)
         x, filtered = hilbert(x) * rotation, hilbert(filtered) * rotation

@@ -103,7 +103,7 @@ def _run(args, dial, admission):
             raise SystemExit(f"NOT KEYING: {exc}") from None
         rig = Rig(r["model"], args.serial, args.baud or r["baud"],
                   ptt_type="LINE", ptt_port=ptt_port, ptt_line=ptt_line(),
-                  descriptor=admission.claim)
+                  descriptor=admission.claim, max_key_s=args.max_key)
     try:
         if not (rig.set_mode(r["mode"], mode_passband(r, FILTER_HZ)) and rig.set_freq(dial)):
             raise SystemExit(f"NOT KEYING: rigctl on {args.serial} did not take "

@@ -20,6 +20,7 @@ from scipy.io import wavfile
 
 from hfmodem.contact.exchange import Contact
 from hfmodem.contact.language import Language
+from hfmodem.core import audio_copy, levels, quiet, rates
 from hfmodem.core.audio import host_api_name, playback_callback, timestamp_limitation
 from hfmodem.core.devices import find_device
 from hfmodem.core.regulatory import Emission
@@ -99,6 +100,7 @@ class Session:
         self.facts = facts_from(cfg)
         self.events, self.blocks = queue.Queue(), queue.Queue(maxsize=1800)
         self.stop, self.output_done = threading.Event(), threading.Event()
+        self.receiver = None
         self.capture = self.output = self.rig = self.speech = self.language = None
         self._capture_stamps = True
         self.thread = None
@@ -199,9 +201,10 @@ class Session:
         import subprocess
         language_rss = 0
         if self.language.process is not None:
-            rss = subprocess.run(['ps', '-o', 'rss=', '-p', str(self.language.process.pid)],
+            # The host and the process that keeps it are a group of their own.
+            rss = subprocess.run(['ps', '-o', 'rss=', '-g', str(self.language.process.pid)],
                                  capture_output=True, text=True, timeout=2)
-            language_rss = int(rss.stdout.strip() or 0) * 1024 / 1e9
+            language_rss = sum(map(int, rss.stdout.split())) * 1024 / 1e9
         total = self.speech.ready['rss_gb'] + language_rss
         self.event('models_loaded', measured_rss_gb=total, memory_gb=self.cfg.models.memory_gb,
                    settings=asdict(self.cfg.voice))
@@ -218,7 +221,11 @@ class Session:
                 self.prepare_audio()
             self.capture = sd.InputStream(device=pcm_device(self.input_device, 'in'),
                 samplerate=RATE, channels=1, blocksize=BLOCK, dtype='float32', callback=self._capture)
-            self._capture_stamps = not timestamp_limitation(host_api_name(self.capture))
+            audio_copy.offer(self)
+            host = host_api_name(self.capture)
+            self._capture_stamps = not timestamp_limitation(host)
+            if host == 'ALSA':
+                self._record_rx.alsa_loss = rates.AlsaLoss(BLOCK, RATE)
             self.capture.start()
             self.thread = threading.Thread(target=self._receive, daemon=True)
         self.thread.start()
@@ -285,6 +292,9 @@ class Session:
             self.recording.report_later(f'Recording voice RX: {exc}')
         item = (audio[:, 0].copy(), self.playing is not None or at < self.self_until, at,
                 candidate)
+        audio_copy.captured(self, item[0], transmitting=item[1])
+        if self.receiver is not None:
+            self.receiver(item[0], item[1], candidate is not None)
         try:
             self.blocks.put_nowait(item)
         except queue.Full:
@@ -476,7 +486,8 @@ class Session:
         timing = self.speech.request('synthesize', text=spoken)
         audio, rate = np.asarray(timing['audio'], np.float32), timing['rate']
         options = {'compression': self.cfg.voice.compression} if self.waveform.name == 'voice' else {}
-        audio = self.waveform.condition(audio, rate, self.cfg.voice.drive, **options)
+        drive = self.cfg.voice.drive
+        audio = self.waveform.condition(audio, rate, levels.TX_DRIVE if drive is None else drive, **options)
         duration = len(audio) / RATE
         ceiling = self.voice_key_limit_s - self.cfg.rig.ptt.settle_s
         if self.test and self.waveform.name == 'cw' and tag.mode != 'off':
@@ -632,11 +643,12 @@ class Session:
                     self._candidate_tx = True
         callback = playback_callback(audio, submitted=submitted if not preview else None,
             complete=lambda: playing.update(audio_complete=True),
-            failed=lambda status: playing.update(audio_status=status))
+            failed=lambda status: playing.update(audio_status=status), transmit=not preview)
         def finished():
             if self.playing is playing:
                 self.output_done.set()
         try:
+            quiet.check()
             self.output = sd.OutputStream(device=device, samplerate=RATE,
                 channels=1, blocksize=BLOCK, dtype='float32', callback=callback,
                 finished_callback=finished)
@@ -775,6 +787,7 @@ class Session:
         if self.capture is not None:
             clean(self.capture.abort)
             clean(self.capture.close)
+            audio_copy.withdraw(self)
         clean(self.cancel_draft)
         clean(lambda: self.executor.shutdown(wait=False, cancel_futures=True))
         if self.speech is not None:

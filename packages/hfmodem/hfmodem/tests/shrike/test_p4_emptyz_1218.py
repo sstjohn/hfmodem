@@ -86,7 +86,6 @@ def test_z27_to_a_refused_cut_with_bytes_still_recuts_them():
     c1 = row_at(VE3KPG, C1)
     turn, queue, source, _ = seed(c1, tail=b'')
     turn._heard = 'X27'
-    assert answer(turn, 'Z27').repeat
     cut = answer(turn, 'Z27')
     assert (cut.kind, cut.level, cut.status, cut.payload) == (Kind.LONG, 4, 0x41, source)
     assert queue.tx_acked_bytes == 0

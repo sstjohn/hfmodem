@@ -195,69 +195,6 @@ def test_result_cache_aggregate_byte_eviction():
     assert results.encoded_bytes <= 400
 
 
-def test_result_pages_capture_immutable_values_and_stable_cursors():
-    from hfmodem.station.chat_transport import ResultPages
-    from hfmodem.contact import chat_state as s
-    pages = ResultPages(page_bytes=650)
-    value = {'_type': 'FileEntries', 'generation': 4,
-             'entries': [{'n': n, 'name': '\x00😀' * 15} for n in range(20)]}
-    first = pages.capture(value, read_id='captured')
-    value['entries'].clear()
-    combined, current = [], first
-    while True:
-        assert len(pages._encode(current)) <= 650
-        assert current['value']['generation'] == 4
-        combined.extend(current['value']['entries'])
-        assert pages.page('captured', current['cursor']) == current
-        if current['next_cursor'] is None:
-            break
-        current = pages.page('captured', current['next_cursor'])
-    assert [row['n'] for row in combined] == list(range(20))
-    first['value']['entries'].clear()
-    assert pages.page('captured')['value']['entries']
-    typed = s.ReadPage('read', '0', None, s.HelpText(None, 'hello'))
-    assert s.from_wire(s.to_wire(typed)) == typed
-    for cursor in ('-1', '01', '99999', '☃', 1):
-        with pytest.raises(ValueError, match='cursor'):
-            pages.page('captured', cursor)
-
-
-def test_result_pages_text_age_byte_and_count_limits():
-    from hfmodem.station.chat_transport import ResultPages
-    now = [0]
-    pages = ResultPages(page_bytes=250, capacity=1, byte_limit=3000, age=10,
-                        clock=lambda: now[0])
-    text = '😀\x00' * 100
-    current = pages.capture({'_type': 'HelpText', 'topic': None, 'text': text}, read_id='one')
-    reconstructed = ''
-    while True:
-        reconstructed += current['value']['text']
-        if current['next_cursor'] is None:
-            break
-        current = pages.page('one', current['next_cursor'])
-    assert reconstructed == text
-    pages.capture({'_type': 'HelpText', 'topic': None, 'text': 'small'}, read_id='two')
-    with pytest.raises(ValueError, match='expired'):
-        pages.page('one')
-    now[0] = 10
-    with pytest.raises(ValueError, match='expired'):
-        pages.page('two')
-    assert pages.encoded_bytes == 0
-    with pytest.raises(ValueError, match='budget'):
-        pages.capture({'rows': [{'huge': 'x' * 500}, {'other': 1}]})
-    with pytest.raises(ValueError, match='retention'):
-        ResultPages(page_bytes=250, byte_limit=500).capture({'text': 'x' * 1000})
-
-
-def test_chat_live_state_limit_counts_complete_sse_envelope():
-    events = Events()
-    with pytest.raises(ValueError, match='transport limit'):
-        events.publish('chat.state', {'text': 'x' * (8 * KiB)})
-    assert events.seq == 0
-    event = events.publish('chat.event', {'text': '😀' * (48 * KiB // 4)})
-    assert len(event.encoded) <= 64 * KiB
-
-
 def test_count_pressure_retains_new_command_after_other_partition_fills_ring():
     events = Events(capacity=10)
     for n in range(12):

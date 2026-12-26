@@ -39,12 +39,12 @@ def test_search_overrun_restores_the_inline_sum_and_members(monkeypatch):
 def test_combined_status_gate_does_not_restrict_single_copies(monkeypatch):
     from hfmodem.shrike import p4hold
 
-    frame, llr = scores(4)
+    frame, llr = scores(12)
     hold = p4hold.BreakinHold(48000)
     monkeypatch.setattr(p4hold.p4breakin, 'decode_scores', lambda *a: frame)
     hold.members = [p4hold.Copy(0, 0, 0, 1, llr), p4hold.Copy(60000, 0, 0, 1, llr)]
     assert hold._accept() is None
-    assert hold.events[-1] == dict(event='status-rejected', status=4)
+    assert hold.events[-1] == dict(event='status-rejected', status=12)
     hold.members.pop()
     assert hold._accept() == frame
 
@@ -302,14 +302,14 @@ def test_independent_fallback_preserves_unsupported_source_for_the_host(monkeypa
     from hfmodem.shrike import p4hold
     from hfmodem.tests.shrike.test_p4turn import word, FS
 
-    _, llr = scores(4)
+    _, llr = scores(12)
     hold = p4hold.BreakinHold(FS)
     hold.members = [p4hold.Copy(0, 0, 0., 10., -llr)]
     hold.last = 0
     epoch = hold.epoch
     monkeypatch.setattr(p4hold.p4breakin, 'body_scores', lambda *a, **kw: llr)
     frame = hold.inline(np.zeros(FS), 60000, word('Y27', 60000).observation)
-    assert frame.status.byte == 4
+    assert frame.status.byte == 12
     assert hold.epoch == epoch+1 and len(hold.members) == 1
 
 

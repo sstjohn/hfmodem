@@ -8,7 +8,7 @@
 # usage: sh build-pat.sh <pat-version-or-tag> [output]   (default output ./pat)
 # needs: go, git, network access for the clones, and a Go module cache. Fetches
 # Pat and ptc-go v2.2.4 into a temp directory, applies
-# ptc-go-{crc-frames,darwin-pty,disconnect-drain}.patch (next to this script),
+# ptc-go-{crc-frames,darwin-pty,disconnect-drain,serial}.patch (next to this script),
 # and builds with a go.mod replace. Dependencies stay in Pat's module graph.
 # Refuses any Pat version that does not pin ptc-go v2.2.4.
 set -eu
@@ -29,5 +29,6 @@ git -c advice.detachedHead=false clone -q --depth 1 --branch v2.2.4 https://gith
 git -C "$tmp/ptc-go" apply "$here/ptc-go-crc-frames.patch"
 git -C "$tmp/ptc-go" apply "$here/ptc-go-darwin-pty.patch"
 git -C "$tmp/ptc-go" apply "$here/ptc-go-disconnect-drain.patch"
+git -C "$tmp/ptc-go" apply "$here/ptc-go-serial.patch"
 (cd "$tmp/pat" && go mod edit -replace "github.com/harenber/ptc-go/v2=$tmp/ptc-go" && go build -tags hfmodem_pat_patched -o "$out" .)
 echo "built $out (Pat $ref, patched ptc-go v2.2.4)"

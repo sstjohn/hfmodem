@@ -74,6 +74,7 @@ def playback(request, monkeypatch):
         played = SimpleNamespace(samples=0, queued=0, started=audio_clock.now)
         class Output:
             latency = .1
+            ring = 4800
             active = True
             def __init__(self, **kw): pass
             def start(self):
@@ -84,13 +85,18 @@ def playback(request, monkeypatch):
                 if failure.kind == 'partial' and played.samples >= 67072 + PERIOD[4] - 1:
                     raise OSError('playback failed')
                 return audio_clock.now
+            @property
+            def write_available(self):
+                taken = round((audio_clock.now - played.started) * 48000)
+                return self.ring - max(0, played.queued - taken)
             def stop(self):
                 audio_clock.now = max(audio_clock.now,
                                       played.started + self.latency + played.queued / 48000)
             def close(self): pass
             def write(self, block):
                 played.queued += len(block)
-                audio_clock.now = max(audio_clock.now, played.started + played.queued / 48000)
+                audio_clock.now = max(audio_clock.now,
+                                      played.started + (played.queued - self.ring) / 48000)
                 transport.samples += len(block)
                 transport._buf.append(np.zeros(len(block)))
         monkeypatch.setitem(sys.modules, 'sounddevice', SimpleNamespace(OutputStream=Output))

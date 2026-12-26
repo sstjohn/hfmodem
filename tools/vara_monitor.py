@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Receive-only VARA HF channel monitor — who is calling whom, and which gateways
-are busy or idle.
+"""Receive-only VARA HF channel monitor: who is calling whom, and which gateways are
+busy or idle.
 
-It listens to receiver audio (a live rig audio input, or a recorded WAV),
-segments every keyed burst, classifies it against the VARA waveforms kestrel
-already decodes, and prints a live traffic log:
+It listens to receiver audio (a live rig audio input, or a recorded WAV), classifies
+every keyed burst and prints a live traffic log:
 
     [t] CR calling <gateway>            (initiator dialing that gateway)
     [t] connect-response to <call>      (a gateway answering)
@@ -15,25 +14,14 @@ already decodes, and prints a live traffic log:
     [t] data-ACK / NAK                  (short DBPSK control tokens)
     [t] DATA over (<n> payload bytes)
 
-The CR and connect-response are keyed to the CALLED callsign, so they're named by
+The CR and connect-response are keyed to the called callsign, so they are named by
 matching against the Winlink VARA gateway list (fetched once and cached). The
-link-setup over carries the CALLER's callsign 6-bit-packed in the clear, so that
-one is decoded outright, whoever it is. The connected-ack names nobody.
+link-setup carries the caller's callsign and is decoded outright. The connected-ack
+names nobody. This station's own calls come back through the receiver and are logged
+like any other.
 
-WHOSE TRANSMISSION IT WAS is not among the things this can answer. It has one
-audio input and no knowledge of the station's own transmit schedule, so our own
-calls come back through the receiver and are logged like anybody else's — on a
-connect attempt against NS0A the eight `CR calling NS0A` lines in the log ARE the
-eight connect requests this station sent. Nothing here should be read as a third
-party unless a decoded callsign says so.
-
-Those two named bursts are found by :class:`HandshakeScanner`, which reads them off
-the raw stream rather than out of a bracketed keying — an energy gate cannot see a
-burst that arrives through our own muted receiver, or one that sits level with the
-band noise, and both happen on every session this has been measured against. The
-gate still brackets everything else: wideband overs, session frames, control
-tokens. Between bursts the channel line reports occupancy from
-``core.busy.is_busy``, so traffic nobody here can decode still reads as busy.
+Between bursts the channel line reports occupancy from ``core.busy.is_busy``, so
+traffic that is not decoded still reads as busy.
 
     # live off the rig's receive audio (never transmits):
     python3 tools/vara_monitor.py --device "USB Audio Device"
@@ -45,8 +33,8 @@ tokens. Between bursts the channel line reports occupancy from
     python3 tools/vara_monitor.py --device "USB Audio Device" --grid EN54id
     python3 tools/vara_monitor.py --wav capture.wav --calls AAAA1,BBBB2
 
-THIS TOOL NEVER TRANSMITS. It only ever opens an audio INPUT (or reads a WAV) —
-no PTT, no rigctld, no audio output.
+The tool never transmits: it opens an audio input or a WAV, and no PTT, rigctld or
+audio output.
 """
 from __future__ import annotations
 
@@ -192,7 +180,7 @@ class Session:
         age = t - self.last_burst_t
         if age >= IDLE_AFTER:
             return f"idle (last burst {age:.0f}s ago)"
-        return f"ACTIVE (a burst {age:.0f}s ago, not an occupancy measurement)"
+        return f"ACTIVE (a burst {age:.0f}s ago)"
 
     def maybe_status(self, t: float) -> str | None:
         if self.mute_line is not None:

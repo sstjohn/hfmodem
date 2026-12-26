@@ -26,7 +26,8 @@ def station(*, ownership_preflight):
     item.cw_identity = None
     item.cfg = SimpleNamespace(station=SimpleNamespace(mycall='W9SSJ', id_interval_s=10,
                                                       id_mode='cw'),
-                               audio=SimpleNamespace(tx_drive=1.),
+                               audio=SimpleNamespace(tx_drive=1.), monitored_drive=lambda: (1., None),
+                               listener=SimpleNamespace(answer_before_id=False),
                                rig=SimpleNamespace(ptt=SimpleNamespace(settle_s=0),
                                                  voice_max_key_s=180., tune_max_key_s=20.))
     item.sessions = Registry(authority=lambda sid: item.arbiter.authority(sid))

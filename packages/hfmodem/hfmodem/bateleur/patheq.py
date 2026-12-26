@@ -66,6 +66,9 @@ _RESEARCH_SYMBOLS = 1200
 #: that is wrong, not the signal.
 _MAX_PPM = 300e-6
 _MAX_HZ = 6.0
+#: Per symbol, the averages of the loops that a fade is waited out on: about
+#: two seconds, so the last tenth, when the signal was going, hardly counts.
+_STEADY = 1 - 1 / 4800
 
 
 class _Pulse:
@@ -315,6 +318,11 @@ class PathEqualizer:
         self.full = full
         self.ff_pre, self.ff_post = n_pre, n_post
         self.every = every
+        #: For a receiver that waits for a faded signal to come back: the
+        #: share of the received energy, over some fifty milliseconds, that
+        #: the gains have to predict for the loops and the path search to act
+        #: on it. On noise they would wander symbols away from the signal.
+        self.coast: float | None = None
         #: How far behind ``pos`` the equalizer still reads, in symbols; the
         #: stream receivers keep that much of the buffer.
         self.n_pre = _REACH // SPS + 4
@@ -337,6 +345,7 @@ class PathEqualizer:
         self.perr = phy.History()
         self.walsh = phy.History()
         self.walsh_sig = phy.History()
+        self.walsh_fit = phy.History()    # share of each set's energy in its pattern
         self.delays: list[float] = []
 
     def needs(self) -> int:
@@ -387,6 +396,9 @@ class PathEqualizer:
         self._ph0, self._n0 = 0.0, self.s0
         self._tau = 0.0                                  # samples, common delay
         self._t_rate = 0.0
+        self._tracked = 0                                # symbol of the last fit
+        self._steady = 0.0, 0.0                          # frequency and timing rate, averaged
+        self._predicted = self._received = 0.0           # energy, smoothed
         self._dec = phy.SymbolWindow(np.zeros(max(len(plan), 1), dtype=np.complex128))
         self._final = -1                                 # decisions settled up to here
         self._fed = 0                                    # next sample (rel s0) to track
@@ -428,7 +440,7 @@ class PathEqualizer:
         """Search the decided symbols for a path the model does not have."""
         last = min(self._final, k - self.lag)
         first = last - _RESEARCH_SYMBOLS
-        if first < 0:
+        if first < 0 or not self._following:
             return
         sym = self._dec[first:last].copy()
         n0 = self.s0 + SPS * first
@@ -504,6 +516,10 @@ class PathEqualizer:
         self._b = H[self._fb] @ np.conj(w)
 
     # -- running --------------------------------------------------------------
+
+    @property
+    def _following(self) -> bool:
+        return self.coast is None or self._predicted > self.coast * self._received
 
     def _derot(self, n):
         return np.exp(-1j * (self._w0 * (n - self.s0) + self._ph0 + self._om * (n - self._n0)))
@@ -592,10 +608,15 @@ class PathEqualizer:
         base = int(self._set[0][3])
         z = ys * _PTS[(-rots) % 8]
         rows = patterns[base:base + 4]
-        corr = np.real(np.conj(_PTS[rows]) @ z)
-        best = int(np.argmax(corr))
+        both = np.conj(_PTS[rows]) @ z
+        corr = np.real(both)
+        # With the signal just back from a fade the gains' phase is stale:
+        # the pattern is then chosen on size, and training on it turns them.
+        best = int(np.argmax(corr if self._following else np.abs(both)))
         self.walsh.append(corr)
         self.walsh_sig.append(var)
+        energy = z.size * float(np.vdot(z, z).real)
+        self.walsh_fit.append(abs(both[best]) ** 2 / energy if energy > 0 else 0.0)
         d = _PTS[(rows[best] + rots) % 8]
         self._dec[ks] = d
         e = d - ys
@@ -634,7 +655,8 @@ class PathEqualizer:
             X = np.einsum("plm,lm->lp", qt[:, col], dv)               # (L, P)
             Xd = np.einsum("plm,lm->lp", dqt[:, col], dv)
             obs = buf[n - base] * self._derot(n)
-            e = obs - X @ a
+            model = X @ a
+            e = obs - model
             # Block RLS: the block's samples weighted alike, forgotten as one.
             L = rel.size
             lam = self.lam ** L
@@ -644,6 +666,11 @@ class PathEqualizer:
             a = a + K @ e
             Pm = (Pm - K @ X @ Pm) / lam
             Pm = 0.5 * (Pm + Pm.conj().T)
+            f = 0.998 ** L
+            self._predicted = f * self._predicted + (1 - f) * float(np.vdot(model, obs).real)
+            self._received = f * self._received + (1 - f) * float(np.vdot(obs, obs).real)
+            if not np.any(obs):
+                self._predicted = 0.0                    # a muted receiver
             f = 0.999 ** L
             e2 = np.abs(e) ** 2
             self._sigma2 = max(f * self._sigma2 + (1 - f) * float(np.mean(e2)), 1e-5)
@@ -652,22 +679,38 @@ class PathEqualizer:
             num = float(np.real(np.vdot(g, e)))
             den = float(np.real(np.vdot(g, g)))
         self._a, self._Pm = a, Pm
+        # Symbols decided in sets of 32 are fitted a set at a time: the timing
+        # loop then moves by the time the fit covered, not by the fit.
+        steps = (k - self._tracked) / self.track_every if self.coast is not None else 1
+        self._tracked = k
+        following = self._following
+        if self.coast is not None:
+            if following:
+                keep = _STEADY ** (steps * self.track_every)
+                self._steady = (keep * self._steady[0] + (1 - keep) * self._om,
+                                keep * self._steady[1] + (1 - keep) * self._t_rate)
+            else:
+                # The loops' last readings were already of the signal going.
+                self._turn(k, self._steady[0])
+                self._t_rate = self._steady[1]
         # Frequency: the gains' common rotation since the last symbol.
-        if self.f_loop:
+        if self.f_loop and following:
             z = np.vdot(self._a_prev, a)
             if abs(z) > 1e-12:
-                n = self.s0 + SPS * k
-                self._ph0 += self._om * (n - self._n0)
-                self._n0 = n
                 lim = 2 * np.pi * _MAX_HZ / phy.FS
-                self._om = max(-lim, min(lim, self._om + self.f_loop * float(np.angle(z)) / SPS))
+                self._turn(k, max(-lim, min(lim, self._om + self.f_loop
+                                            * float(np.angle(z)) / SPS)))
         self._a_prev = a.copy()
         # Timing: the residual against the pulse's slope says how far late.
-        if self.t_kp and den > 1e-9:
-            te = -num / den
-            te = max(-0.5, min(0.5, te))
+        if self.t_kp and (den > 1e-9 or not following):
+            te = max(-0.5, min(0.5, -num / den)) if following else 0.0
             lim = _MAX_PPM * SPS
-            self._t_rate = max(-lim, min(lim, self._t_rate + self.t_ki * te))
-            self._tau += self._t_rate + self.t_kp * te
+            self._t_rate = max(-lim, min(lim, self._t_rate + self.t_ki * te * steps))
+            self._tau += (self._t_rate + self.t_kp * te) * steps
             self._layout()
 
+    def _turn(self, k, om) -> None:
+        """Derotate at ``om`` from symbol ``k`` on, the phase continuous."""
+        n = self.s0 + SPS * k
+        self._ph0 += self._om * (n - self._n0)
+        self._n0, self._om = n, om

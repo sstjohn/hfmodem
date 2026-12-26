@@ -54,17 +54,21 @@ require one second of contiguous audio after the affected block. [T: access test
 
 PTT assertion supplies the card index used to schedule TXDELAY. Audio is published
 only if its scheduled end and unkey margin fit the keyed deadline. Callback health
-and actual buffer consumption are checked separately, including the silent lead
-and playback tail. The stall allowance includes reported output latency and
-measured delivery jitter. Resource close waits for admitted operations and rejects later
+and actual buffer consumption are checked separately, including the silent lead and
+playback tail. The stall allowance includes reported output latency and measured
+delivery jitter. Resource close waits for admitted operations and rejects later
 calls. A worker or resource that cannot drain triggers fatal shutdown: a five-second
 deadman, an attempted unkey, an explicit confirmation outcome, and nonzero process
-termination. A worker arms the kernel timer before signaling the main thread.
-Once installed, the timer handler needs interpreter progress; software tests establish no physical unkey guarantee. [T: fake resources
-and subprocess tests]
+termination. A worker arms the kernel timer before signaling the main thread. Once
+installed, the timer handler needs interpreter progress; the software tests do not
+cover physical unkeying. [T: fake resources and subprocess tests]
 
 Connected sessions use the Tracker and AGWPE hosts described above; `host = "mail"`
 runs hfmodem's own Winlink client over such a session, in process and with no
 network endpoint. See [the console](../../CONSOLE.md#robust-packet-winlink).
-Independent receiver interoperability and sensitivity need their own bench
-measurements; software loopback does not establish them.
+`console chat` attaches its own host in process, whatever `host` says: it answers
+the plain call and up to four SSIDs, calls through up to eight digipeaters, and
+rests the receiver while another mode is in contact. A frame the transmitter turns
+away is treated as lost on the air, and the link's own retry sends it again. See
+[packet chat](../../CONSOLE.md#robust-packet-chat-and-bbs). Independent receiver
+interoperability and sensitivity need their own bench measurements.

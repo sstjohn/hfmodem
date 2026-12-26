@@ -69,13 +69,8 @@ SHARED = ('band', 'cycles', 'order', 'skip', 'limit', 'dwell', 'assess', 'sense'
           'min_distance_km', 'max_distance_km')
 
 MODE_SWITCH = (
-    'Within a band the pass also finishes one mode before it starts the next, and that '
-    "cost is in onair.sh rather than in the physics: the `pactor` verb opens by stopping "
-    'rigctld, because shrike owns the CAT port itself, and `vara-mail` opens by starting '
-    'it. onair.sh bounds the stop at about 13 s of waiting on the process, the socket and '
-    'the CAT port, and gives the start twelve tries to answer -- and a start that finds '
-    '4532 still held refuses the arm outright, which costs the arm and not the seconds. '
-    'Grouping pays that once per mode per band, not once per channel.')
+    'Within a band the pass finishes one mode before it starts the next, because changing '
+    'mode can stop and restart rigctld, which takes seconds.')
 
 
 def advertised(listed, names):
@@ -199,8 +194,7 @@ def heading(chosen, picked, now):
 def run(chosen, now):
     shared = agree(chosen)
     if not shared.band:
-        raise ValueError('--band is required: name the band(s) this campaign may call. '
-                         'A campaign never calls a band by omission.')
+        raise ValueError('--band is required: name the band(s) this campaign may call.')
     if shared.cycles < 1:
         raise ValueError('--cycles takes a whole number of passes, at least one.')
     calls, notes, picked = plan(chosen, now)

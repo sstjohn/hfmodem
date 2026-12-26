@@ -90,6 +90,6 @@ def test_n5tws_cs1_ends_the_opening_and_its_cs5_drops_to_level_1(tmp_path, monke
     assert '[robust opening] cycles=1 cs1_cycle=1' in log, log
     assert log.count('bridge CS5 -> callsign packet repeats at level 1') == 1, log
     bridge = [w for _, w, _ in keyed if 'ROBUST BRIDGE' in w]
-    level1 = pactor2.build_field(bytes.fromhex('1e1e773973') + b'\x01', pactor2.PATHS[0]).hex()
+    level1 = pactor2.build_field(bytes.fromhex('1e77397373') + b'\x01', pactor2.PATHS[0]).hex()
     form = ['marker=0' in w and f'field={level1}' in w for w in bridge]
     assert form[:5] == [False] * 5 and form[5:] and all(form[5:]), bridge

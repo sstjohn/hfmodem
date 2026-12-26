@@ -15,14 +15,13 @@ from hfmodem.shrike import onair, p4chirprx, p4host, p4oracle
 from hfmodem.shrike.p4observation import Kind, Observation, Registered, RegisteredObservation
 from hfmodem.shrike.p4receiver import Emission, Role
 from hfmodem.shrike.p4turn import P4Turn, PeerPhase, Proposal, State
-from hfmodem.tests.evidence import FLIGHT_RECORDS, OPERATOR_DATA, require_input
+from hfmodem.tests.evidence import OPERATOR_DATA, require_input
 from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike.test_p4_late_answer_1215 import n, pending_tape
 from hfmodem.tests.shrike.test_p4_link_0927 import Stream, Tx
 from hfmodem.tests.shrike.test_p4turn import FS, machine
 
 RECORD = 'onair-20261217T052620986096Z-616ee8e1-fb39-4cf3-ab58-145864b38a03'
-COPIED = FLIGHT_RECORDS / 'flights-1217a'
 CHIRP, REQUEST, GRANT = 9946385, 10110785, 10154880
 DUE = REQUEST + n(1.25)
 SOURCE = b'FS +\r'
@@ -31,8 +30,6 @@ SOURCE = b'FS +\r'
 @cache
 def recording():
     capture = OPERATOR_DATA / 'captures' / RECORD
-    if not capture.exists():
-        capture = COPIED / RECORD
     probe = json.loads(require_input(capture / 'p4-probe.json').read_text())
     with patch.object(arms, '_lane_tape', pending_tape):
         return probe, arms.tape(capture), arms.tape(capture, 'submitted-tx.json')
@@ -272,19 +269,14 @@ def test_driver_ws8eoc_0526_keys_v13_without_a_missed_or_refused_slot(suffix):
     keys = [e for e in tx.p4_probe.link_events if e['event'] == 'Keyed' and e['at'] > REQUEST]
     expected = [(Kind.SHORT, 13, 'A', State.ISS_LADDER, DUE)]
     if suffix:
+        rungs = [(13, 'A')] + [(13, 'B')]*8 + [(49, 'A'), (49, 'B'), (49, 'B')]
         expected = [(Kind.SHORT, value, header, State.ISS_LADDER, DUE+i*n(1.25))
-            for i, (value, header) in enumerate(((13, 'A'), (13, 'B'), (49, 'A'),
-                                               (49, 'B'), (53, 'A'), (53, 'B')))]
-        chirp = next(e for e in probe['emissions'] if e.get('kind') == Kind.CHIRP
-                     and e['audio_start'] > REQUEST)
-        first_chirp = DUE+6*n(1.25)+chirp['audio_start']-chirp['proposed_at']
-        expected += [(Kind.CHIRP, None, 'A', State.ISS_DATA, first_chirp+i*n(3.75))
-                     for i in range(2)]
+                    for i, (value, header) in enumerate(rungs)]
         assert any(h['word'] == 'V27' and not h['provisional'] and not h['weak']
                    and abs(h['onset_sample']-n(222.810)) < n(.003)
+                   and h['responds_to'] == DUE+8*n(1.25)
                    for h in tx.p4_probe.heard)
-        assert all(e['status'] == 0x41 and bytes.fromhex(e['payload']) == SOURCE
-                   for e in tx.p4_probe.emissions if e['kind'] == Kind.CHIRP)
+        assert bytes(turns[0].outbox.arq._outbuf) == SOURCE
     assert [(e['kind'], e['value'], e['header'], e['state'], e['at']) for e in keys] == expected
     assert not [e for e in tx.p4_probe.link_events if e['event'] in ('Refused', 'KeyGuarantee')]
     assert all(e['missed_slots'] == 0 for e in tx.p4_probe.link_events if e['event'] == 'Decision')

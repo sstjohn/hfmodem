@@ -13,8 +13,8 @@ seventh, which `p4normal` constructs. Section 10 shapes every chip with the
 129-tap pulse `p4rx` prints, 16 samples to the chip, on the 1500 Hz centre.
 `p4short` reads the result back.
 
-Three things the document leaves open, and what the two CRC-valid Dragon frames
-in `tests/shrike/fixtures/sigidwiki/p4-short/audio.npz` say about them:
+Three things the document leaves open, and what two CRC-valid Dragon frames, off
+sigidwiki's PACTOR IV recording, say about them:
 
 THE TAIL. Section 3's dimensions leave 352 systematic bits over a 43-byte
 field's 344 and name no layout for the difference. Both recorded frames spend it
@@ -56,7 +56,7 @@ erases the last fifteen body symbols although the seventh training now stands
 behind them, so fifteen of the 1056 coded bits are read as erasures on the
 return trip rather than as the observations they are.
 
-Source recording and provenance: `tests/shrike/sigidwiki-p4-short.md`.
+`test_p4shorttx.py` holds the same chain to two short frames received here.
 """
 from __future__ import annotations
 

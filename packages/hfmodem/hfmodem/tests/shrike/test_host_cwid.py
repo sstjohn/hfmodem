@@ -6,7 +6,7 @@ import pytest
 
 from hfhost import ptc
 from hfmodem.core import cwid, levels
-from hfmodem.shrike import arq, host_cwid, onair
+from hfmodem.shrike import arq, onair
 from hfmodem.shrike.ptc import PtcHost
 from .test_identify import transmitter, CALL
 from .test_ptc_compatibility import Client
@@ -54,77 +54,69 @@ def test_station_refuses_requested_cw_for_a_different_configured_identity(runnin
         client.close()
 
 
-def test_interval_uses_sample_clock_and_only_completed_output_renews_it():
-    now = [100]
-    schedule = host_cwid.Schedule(CALL, lambda: now[0])
-    assert not schedule.due and not schedule.defer_data()
-    schedule.note_transmission(100)
-    assert schedule.deadline == 100 + 420*48000
-    now[0] = schedule.deadline - 1
-    schedule.note_transmission(now[0])
-    assert not schedule.due  # Ordinary DATA does not postpone identification.
-    now[0] += 1
-    assert schedule.defer_data() and schedule.waiting and schedule.completed == 0
-    now[0] += 4*48000
-    assert schedule.defer_data() and schedule.waiting  # A request is not completion.
-    schedule.identified(now[0])
-    assert schedule.completed == 1 and not schedule.waiting and not schedule.due
-    assert schedule.deadline == now[0] + 420*48000
+@pytest.mark.parametrize('seconds', [419, 420, 424, 1800])
+def test_sample_clock_expiry_does_not_hold_data(tmp_path, seconds):
+    tx, host, packets, original = pending_interval(tmp_path, seconds)
+    assert len(packets) == 1 and not tx.live.sent
+    assert host.arq.payload_ledger.pending == len(original)
+    assert host.arq.payload_ledger.confirmed == 0
 
 
-def pending_interval(tmp_path):
+def pending_interval(tmp_path, seconds=1800, *, protocol=None, original=b'not acknowledged\x00\xff\x1c'):
     tx, _, _ = transmitter(tmp_path)
     host = PtcHost(tx, mycall=CALL)
     host.feed(b'CWS 70\rFSKA 1500\rCWID 4 2\r')
     client = Client(host)
     host.arq.state, host.arq.role = arq.State.CONNECTED, arq.ISS
     host.arq.dxcall = 'N0DX'
-    schedule = host_cwid.Schedule(CALL, lambda: tx.live.samples)
-    host._cw_schedule = tx._host_cw_schedule = schedule
-    schedule.note_transmission(tx.live.samples)
-    # Inject interval expiry; the independent clock test above checks 420 s.
-    schedule.deadline = tx.live.samples
-    original = b'not acknowledged\x00\xff\x1c'
+    if protocol is not None:
+        host.settings['MYLEVEL'] = '4'
+        host.protocol = protocol
+    packets = []
+    host._send_packet_wire = lambda *a, **kw: packets.append(a)
+    tx.live.now += seconds * 48000
     assert client.exchange(original, False).code == ptc.OK
     host.arq._start_next_packet()
-    assert schedule.waiting and not tx.live.sent
-    return tx, host, schedule, original
+    assert len(packets) == 1 and not tx.live.sent
+    return tx, host, packets, original
 
 
-def test_expired_interval_defers_data_and_renders_actual_1400_hz_fourteen_wpm_cw(tmp_path):
-    tx, host, schedule, original = pending_interval(tmp_path)
+def test_data_goes_first_and_closing_cw_uses_1400_hz_fourteen_wpm(tmp_path):
+    tx, host, packets, original = pending_interval(tmp_path, 0)
     pending = host.arq._inflight
     before = (host.arq.payload_ledger.accepted, host.arq.payload_ledger.confirmed,
               host.arq.payload_ledger.pending)
-    onair._service_host_cwid(tx, host, tx.live, tx.raster, tx.slot)
+    host.arq.state = arq.State.LISTENING
+    tx.identify(CALL, scs_profile=True)
     assert len(tx.live.sent) == 1 and tx.rig.edges == [True, False]
     expected = levels.at_drive(cwid.audio(CALL, wpm=14, tone_hz=1400),
                                tx._fsk_drive * 10**(-3/20))
     expected = onair._trim_silence(expected)
-    np.testing.assert_array_equal(tx.live.sent[-1], expected)
-    assert schedule.completed == 1 and not schedule.waiting
-    assert schedule.deadline == tx.tx_end + 420*48000
+    assert len(tx.live.sent[-1]) == len(expected)
+    np.testing.assert_allclose(tx.live.sent[-1], expected, rtol=1e-6, atol=2e-8)
+    assert len(packets) == 1
     assert host.arq._inflight is pending
     assert (host.arq.payload_ledger.accepted, host.arq.payload_ledger.confirmed,
             host.arq.payload_ledger.pending) == before == (len(original), 0, len(original))
 
 
 def test_interval_never_interrupts_the_peer_turn(tmp_path):
-    tx, host, schedule, _ = pending_interval(tmp_path)
+    tx, host, packets, _ = pending_interval(tmp_path)
     host.arq.role = arq.IRS
-    slot = tx.slot
-    assert onair._service_host_cwid(tx, host, tx.live, tx.raster, slot) == slot
-    assert not tx.live.sent and schedule.waiting and schedule.completed == 0
+    slot, answers = tx.slot, []
+    host.send_cs = lambda *a, **kw: answers.append(a)
+    host.tick()
+    assert host.arq.role == arq.IRS and tx.slot == slot
+    assert len(answers) == len(packets) == 1 and not tx.live.sent and not tx.rig.edges
 
 
-def test_refused_cw_preserves_interval_obligation_and_pending_originals(tmp_path, capsys):
-    tx, host, schedule, original = pending_interval(tmp_path)
+def test_refused_closing_cw_preserves_pending_originals(tmp_path, capsys):
+    tx, host, packets, original = pending_interval(tmp_path, 0)
+    host.arq.state = arq.State.LISTENING
     tx.max_key = .1
-    with pytest.raises(ValueError, match='identification did not complete'):
-        onair._service_host_cwid(tx, host, tx.live, tx.raster, tx.slot)
+    tx.identify(CALL, scs_profile=True)
     assert 'max-key' in capsys.readouterr().out
-    assert not tx.live.sent and not tx.rig.edges
-    assert schedule.waiting and schedule.due and schedule.completed == 0
+    assert len(packets) == 1 and not tx.live.sent and not tx.rig.edges
     assert host.arq.payload_ledger.pending == len(original)
     assert host.arq.payload_ledger.confirmed == 0
 
@@ -155,8 +147,8 @@ def test_serial_cwid_profile_drives_native_closing_audio_and_retires_its_contact
             assert client.command('C N0DX').code == ptc.OK
         eventually(lambda: station.rig.keyed, timeout=10)
         tx = runtime.tx
-        assert runtime.host._cw_schedule is tx._host_cw_schedule
-        assert runtime.host._cw_schedule is not None
+        assert runtime.host.settings['CWID'] == '4 2'
+        assert station.arbiter.identity._in_communication
         assert client.command('#CWID 0').code == ptc.FAIL
         assert client.command('DD').code == ptc.OK
         eventually(lambda: len(station.audio.sent) >= 2 and not runtime.active, timeout=15)
@@ -166,7 +158,7 @@ def test_serial_cwid_profile_drives_native_closing_audio_and_retires_its_contact
         np.testing.assert_allclose(station.audio.sent[-1][1], expected, rtol=1e-6, atol=2e-8)
         assert station.arbiter.last_sent['ident'] == station.audio.sent[-1][0] + len(expected)
         assert not station.arbiter.identity.due and not station.rig.keyed
-        assert runtime.host._cw_schedule is tx._host_cw_schedule is None
+        assert not station.arbiter.identity._in_communication
         assert runtime.failure is None and station.audio.failure is None
     finally:
         client.close()
@@ -228,7 +220,7 @@ def test_peer_qrt_after_binary_receive_emits_the_requested_closing_cw(running):
             contact_tx._fsk_drive * 10**(-3/20)))
         np.testing.assert_allclose(station.audio.sent[-1][1], expected,
                                    atol=2e-8, rtol=1e-6)
-        assert runtime.host._cw_schedule is contact_tx._host_cw_schedule is None
+        assert not station.arbiter.identity._in_communication
         assert runtime.host.sent_total == 0
     finally:
         client.close()

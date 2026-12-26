@@ -300,7 +300,7 @@ def p4_replay(audio,out,progress=print,tx=()):
                        'status':'decoded control' if header in ('A','B') and value is not None else 'partial robust field',
                        'symbols':name,'stage':'spread differential PSK · 112.5 symbols/s · robust field',
                        'origin':'PACTOR-4 robust-field audio decoder',
-                       'detail':f'Spread coherence {fraction:.2f}; Walsh peak {field["p4_walsh_peak"]}/64. Header uses quarter turns; the Walsh field uses binary phase steps. This is a decoded symbol window, not a measured RF envelope or a payload CRC.',
+                       'detail':f'Spread coherence {fraction:.2f}; Walsh peak {field["p4_walsh_peak"]}/64. Header uses quarter turns; the Walsh field uses binary phase steps.',
                        'timing_precision':'85-symbol window on the acquired despreader clock'})
     progress(f'  PACTOR-4: {len(events)} observations; {sum(e["status"]=="CRC pass" for e in events)} CRC-valid bodies',flush=True)
     return events

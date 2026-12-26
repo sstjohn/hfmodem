@@ -19,14 +19,16 @@ precedence = "override"
 SPDX-License-Identifier = "NOASSERTION"
 
 [[annotations]]
-path = ["docs/protocols/**", "docs/viz/**", "evidence/**", "site/**", "NOTICE-REMOVED-RELEASES.md"]
+path = ["docs/implementation/data2g/MODEM.md", "docs/protocols/**", "docs/viz/**", "evidence/**", "site/**", "NOTICE-REMOVED-RELEASES.md"]
 SPDX-FileCopyrightText = "2026 Saul St John (W9SSJ)"
 SPDX-License-Identifier = "CC-BY-4.0"
 
-# The one file licensed against its location, by the operator's decision: the
-# works-cited list sits at the root beside README.md, under CC BY 4.0.
+# Text licensed apart from its location: the works-cited list, which sits at the
+# root beside README.md, and some of the operator guides.
 [[annotations]]
-path = "RELATED-WORK.md"
+path = ["RELATED-WORK.md", "docs/CHAT-BATTLESHIP.md", "docs/CHAT-CHESS.md", "docs/ORIGINAL-MODEMS.md",
+        "docs/implementation/mercury/MODEM.md", "docs/implementation/data2g/MODEM.md",
+        "docs/REPORT.md", "docs/WMHI.md", "docs/YOUR-RADIO.md"]
 SPDX-FileCopyrightText = "2026 Saul St John (W9SSJ)"
 SPDX-License-Identifier = "CC-BY-4.0"
 
@@ -59,10 +61,17 @@ path = ["packages/**/fixtures/**.py", "packages/**/fixtures/**README.md",
 SPDX-FileCopyrightText = "2026 Saul St John (W9SSJ)"
 SPDX-License-Identifier = "AGPL-3.0-only"
 
+# Published test vectors of the RadioPost specifications.
 [[annotations]]
-path = "packages/**/fixtures/sigidwiki/**"
-SPDX-FileCopyrightText = "Signal Identification Wiki contributors"
-SPDX-License-Identifier = "CC-BY-SA-3.0"
+path = "packages/hfmodem/hfmodem/tests/radiopost/fixtures/*.json"
+SPDX-FileCopyrightText = "2026 The RadioPost project"
+SPDX-License-Identifier = "CC-BY-4.0"
+
+# Published cross-validation data of the Aether HF draft.
+[[annotations]]
+path = "packages/hfmodem/hfmodem/tests/kite/fixtures/*.json"
+SPDX-FileCopyrightText = "2026 KK4ODA and Aether HF contributors"
+SPDX-License-Identifier = "MIT"
 
 # Symbol decisions read from signals.taunus.de's PACTOR-IV recording
 # (PACTOR-IV_112-5_DQPSK.WAV), which that site publishes under no licence.
@@ -90,20 +99,51 @@ path = ["packages/hfmodem/hfmodem/tests/contact/fixtures/forwarded-vmail-1024.js
 SPDX-FileCopyrightText = "2026 Saul St John (W9SSJ)"
 SPDX-License-Identifier = "AGPL-3.0-only"
 
-# The B2F secure-login response is a port of wl2k-go's fbb/secure.go.
+# The map library the logbook page draws with.
 [[annotations]]
-path = "packages/hfmodem/hfmodem/winlink/session.py"
-SPDX-FileCopyrightText = ["2026 Saul St John (W9SSJ)", "Copyright (c) 2014-2017 Martin Hebnes Pedersen (LA5NTA)"]
+path = ["tools/logbook_view/leaflet.js", "tools/logbook_view/leaflet.css"]
+SPDX-FileCopyrightText = "2010-2023 Volodymyr Agafonkin, 2010-2011 CloudMade"
+SPDX-License-Identifier = "BSD-2-Clause"
+
+# The outline map of the station page, from Natural Earth's public domain files.
+[[annotations]]
+path = "tools/logbook_view/world.json"
+SPDX-License-Identifier = "NOASSERTION"
+
+# The licences of the Rust libraries in the native wheels.
+[[annotations]]
+path = "packages/hfmodem/native/THIRD-PARTY-RUST.txt"
+SPDX-License-Identifier = "NOASSERTION"
+
+# Changes to ptc-go, which quote it.
+[[annotations]]
+path = "contrib/pat/*.patch"
+SPDX-FileCopyrightText = ["2026 Saul St John (W9SSJ)", "2019-2020 Torsten Harenberg (DL1THM)"]
 SPDX-License-Identifier = "AGPL-3.0-only AND MIT"
 
-# Edits applied to Frotz's GPL source, carrying fragments of it.
 [[annotations]]
-path = "packages/hfmodem/hfmodem/bbs/recipes/frotz_hook.py"
-SPDX-FileCopyrightText = "2026 Saul St John (W9SSJ)"
-SPDX-License-Identifier = "GPL-2.0-or-later"
+path = "packages/hfmodem/hfmodem/osprey/T2.txt"
+SPDX-FileCopyrightText = "NOASSERTION"
+SPDX-License-Identifier = "NOASSERTION"
 
-# Edits applied to LORD.ts's GPL source, carrying fragments of it.
 [[annotations]]
-path = "packages/hfmodem/hfmodem/bbs/recipes/lord_hook.py"
+path = "packages/hfmodem/hfmodem/osprey/assets/t1/*.flac"
+SPDX-FileCopyrightText = "NOASSERTION"
+SPDX-License-Identifier = "NOASSERTION"
+
+[[annotations]]
+path = "packages/hfmodem/hfmodem/goshawk/format.json"
 SPDX-FileCopyrightText = "2026 Saul St John (W9SSJ)"
-SPDX-License-Identifier = "GPL-3.0-only"
+SPDX-License-Identifier = "AGPL-3.0-only"
+
+[[annotations]]
+path = "packages/hfmodem/hfmodem/goshawk/assets/*.flac"
+precedence = "override"
+SPDX-FileCopyrightText = "NOASSERTION"
+SPDX-License-Identifier = "NOASSERTION"
+
+# The interoperability values carry no copyright or licence claim.
+[[annotations]]
+path = "packages/hfmodem/hfmodem/goshawk/dictionary.png"
+precedence = "override"
+SPDX-License-Identifier = "NOASSERTION"

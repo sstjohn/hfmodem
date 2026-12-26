@@ -254,6 +254,7 @@ class _VaraPeer:
         self.naks = 0
         self.releases = 0
         self._last_tx = None
+        self._query_phase = 1
         self._released_at = -1
         #: Consecutive full overs this end has been acknowledged for, and the
         #: run at which a sender starts keying two blocks per window
@@ -271,17 +272,17 @@ class _VaraPeer:
         self._deaf_at = nth
 
     def idle(self) -> None:
-        """One turn of the responder's own cadence: with an over outstanding a
-        station keys `SESSION_RESPONDER_IDLE` every 3.3-3.5 s until the
-        answer comes. Not the over-idle beside it: 745 is what the same station
-        keys at a turn-request while it still holds the turn  [vara_frames,
-        SESSION_RESPONDER_IDLE]."""
+        """A repeated query keeps the outstanding over's phase."""
         if not self._await_ack:
             return
         self.idles += 1
         self._clean = 0
-        self.transmit(self._mk.synth_burst(
-            self.mycall, self._vf.SESSION_RESPONDER_IDLE))
+        kinds = self._vf.SESSION_RESPONDER_IDLE, self._vf.SESSION_RESPONDER_OVER_IDLE
+        self.transmit(self._mk.synth_burst(self.mycall, kinds[self._query_phase]))
+
+    def _key_over(self):
+        self._query_phase ^= 1
+        self.transmit(self._last_tx)
 
     def send(self, blob: bytes) -> None:
         n = self._phy.payload_size("2300")
@@ -319,12 +320,14 @@ class _VaraPeer:
         self._full = len(window[-1]) == n
         self._last_tx = (bursts[0] if len(bursts) == 1
                          else self._np.concatenate(bursts))
-        self.transmit(self._last_tx)
+        self._key_over()
         self._await_ack = True
 
     def _acknowledged(self) -> None:
         # A hold answering a frame whose hint is 2 resets the count at both ends.
         self._await_ack = False
+        if not self._full:
+            self._query_phase = 1
         self._clean = self._clean + 1 if self._full and self._hint != 2 else 0
 
     def _is_nak(self, pairs) -> bool:
@@ -344,6 +347,7 @@ class _VaraPeer:
         if self._outq or self._released_at == self._over:
             return
         self._released_at = self._over
+        self._query_phase = 1
         self.releases += 1
         self.transmit(self._mk.synth_burst(
             self.mycall, self._vf.SESSION_TURN_RELEASE_RESPONDER))
@@ -408,7 +412,7 @@ class _VaraPeer:
                 # and this end holds no other rendering of the over.
                 self.naks += 1
                 self._clean = 0
-                self.transmit(self._last_tx)
+                self._key_over()
             return
         if n_sym == vf.CONNECTED_ACK_NSYM:
             # The control burst, which is what answers a DATA over:
@@ -438,7 +442,7 @@ class _VaraPeer:
             # *Keep sending*, in the 32-symbol frame's 16-symbol sibling on the
             # same lattice: what the station keys at a full over once the turn
             # has been its and gone back, and what a responder reads
-            # 18 of 18 [vara_arq, OVER_CONTINUE_AFTER_DEFAULT].
+            # 18 of 18 [vara_arq, over_continue_default].
             if mk.demod_tones(samples, n_sym) == vf.handshake_tones(
                     self.mycall, short):
                 self.answers.append(self._over)
@@ -648,7 +652,7 @@ def run(args) -> int:
     """The `hfmodem mail` verb: a full B2F exchange over the chosen modem's
     own byte path, and the on-air command that carries the same exchange to
     a rig."""
-    from hfmodem.winlink import InboxStore, load_outbound, write_inbox
+    from hfmodem.winlink import InboxStore, load_outbound, say_written, write_inbox
 
     if not args.send and not args.fetch:
         print("nothing to do: give --send FILE, --fetch, or both.",
@@ -678,8 +682,7 @@ def run(args) -> int:
           f"{args.mycall.upper()} -> {args.gateway.upper()}, "
           f"announcing as {session.sid}")
     print(MailExchange(session, transport).run())
-    for p in write_inbox(session, args.out):
-        print(f"mail: wrote {p}")
+    say_written(write_inbox(session, args.out))
     print("\non air, this exchange is:\n  " + _onair_command(args))
 
     ok = session.done and not session.failure

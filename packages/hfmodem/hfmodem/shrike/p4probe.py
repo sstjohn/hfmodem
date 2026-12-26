@@ -21,22 +21,35 @@ def code_revision(directory=None):
         return None
 
 
+def answer_offsets(args, link):
+    from .p4observation import Kind
+    from .p4turn import ANSWER_S, LONG_ANSWER_S
+
+    # argparse retains the default object. An explicit offset, even of
+    # the same duration, is an absolute air time.
+    short = getattr(args, 'p4_answer_offset', ANSWER_S)
+    long = getattr(args, 'p4_long_answer_offset', LONG_ANSWER_S)
+    return (link.ours(Kind.SHORT) if short is ANSWER_S else short,
+            link.ours(Kind.LONG) if long is LONG_ANSWER_S else long)
+
+
 def probe_config(args):
     knobs = {key: value for key, value in vars(args).items() if key.startswith('p4_')}
     for key in ('after_connect', 'after_robust', 'p1_robust_stall', 'p1_status_bits45',
                 'hold', 'tx_latency_ms', 'qrm_guard', 'long_cycle', 'tx_drive', 'p1_drive'):
         knobs[key] = getattr(args, key, None)
-    from .p4turn import ANSWER_S, LONG_ANSWER_S
+    from .p4observation import P4Timing
     plan = getattr(args, 'tx_timing_plan', None)
     timing = asdict(plan) if plan is not None else {}
-    offset = knobs.get('p4_answer_offset', ANSWER_S)
-    long_offset = knobs.get('p4_long_answer_offset', LONG_ANSWER_S)
+    link = P4Timing(getattr(args, 'cycle', 1.25), bool(getattr(args, 'dxcall', True)))
+    offset, long_offset = answer_offsets(args, link)
     latency = timing.get('tx_latency_ms', knobs['tx_latency_ms'] or 0.)
     residual = timing.get('p4_answer_residual_ms', 0.)
     correction = (timing.get('latency_samples', round(latency*48))
                   + timing.get('p4_answer_residual_samples', round(residual*48))
                   - timing.get('geometry_samples', 0)) / 48000
-    knobs.update(tx_latency_ms=latency, p4_answer_residual_ms=residual)
+    knobs.update(tx_latency_ms=latency, p4_answer_residual_ms=residual,
+                 p4_answer_offset=offset, p4_long_answer_offset=long_offset)
     timing.update(answer_offset_s=offset, tx_latency_ms=latency,
                   p4_answer_residual_ms=residual,
                   scheduled_offset_s=offset-correction,
@@ -88,6 +101,7 @@ class EntryProbe:
     config: dict = field(default_factory=dict)
     id: list = field(default_factory=list)
     closing_id_completed: bool | None = None
+    closing_id_disabled: bool = False
 
     def note_id(self, payload, kind, start, end):
         call = getattr(self, 'mycall', '')
@@ -130,13 +144,15 @@ class EntryProbe:
                 previous = identity
             row['copy_index'] = seen[onset]
         last_tx = max((e.get('audio_end', 0) for e in self.emissions), default=0)
-        last_id = max((e.get('end_sample') or 0 for e in self.id if e['kind'] != 'cw'),
+        last_id = max((e.get('end_sample') or 0 for e in self.id if e['kind'] not in ('cw', 'unproto')),
                       default=0)
-        closing_id = any(e['kind'] == 'cw' and e.get('start_sample') is not None
+        closing_id = any(e['kind'] in ('cw', 'unproto') and e.get('start_sample') is not None
                          and e['start_sample'] >= max(last_tx, last_id)
                          and (e.get('end_sample') or 0) > e['start_sample'] for e in self.id)
         result = dict(schema='p4-mail/1', config=self.config, id=self.id,
-                    missing_closing_id=not closing_id or self.closing_id_completed is False,
+                    closing_id_disabled=self.closing_id_disabled,
+                    missing_closing_id=not self.closing_id_disabled and (
+                        not closing_id or self.closing_id_completed is False),
                     scope='P4 entry probe; no connected P4 acceptance claim',
                     sample_rate=fs, requested=self.requested, reason=self.reason,
                     trigger_word=self.trigger_word,

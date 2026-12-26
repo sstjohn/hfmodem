@@ -5,7 +5,7 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
-
+import re
 
 from .chat_names import current
 from .chat_state import Observation
@@ -61,11 +61,55 @@ def listening_dial(record, listening_dial_hz):
     return listening_dial_hz
 
 
+def envelope_heard(message, at):
+    """The heard row of a checked beacon or CQ envelope, or a broadcast envelope's message; else None."""
+    from ..kestrel.broadcast import Broadcast
+    from ..shrike.pchat_unproto import safe_text
+    from .vchat import Heard, callsign
+    if message.check_status != 'valid':
+        return None
+    sender = safe_text(message.sender)
+    try:
+        callsign(sender)
+        if message.type == b'3' and message.body is not None:
+            return Broadcast(1, sender, safe_text(message.fields[2]), message.body)
+        if message.type not in (b'1', b'2'):
+            return None
+        entry = Heard.parse(0, f'CQFRAME {sender} 500', None, at)
+    except ValueError:
+        return None
+    entry.beacon = message.type == b'1'
+    entry.grid = message.locator or ''
+    entry.status = safe_text(message.fields[2])
+    return entry
+
+
+def fec_heard(payload, at):
+    """What one ARDOP FEC frame's bytes announce, as `envelope_heard`: the chat's beacon,
+    CQ or broadcast in either of its written forms."""
+    from ..shrike.pchat_unproto import Envelope, Parser
+    from .vchat import BEACON_TEXT, Heard, callsign
+    try:
+        text = payload.decode('ascii').strip()
+        if BEACON_TEXT.fullmatch(text):
+            entry = Heard.advanced(0, text, None, at)
+        elif re.fullmatch(r'CQFRAME [A-Z0-9/-]+ (?:200|500|2300|2750)', text):
+            entry = Heard.parse(0, text, None, at)
+        else:
+            messages = Parser().feed(payload, at, source='ardop')
+            return (envelope_heard(messages[0], at)
+                    if len(messages) == 1 and isinstance(messages[0], Envelope) else None)
+        callsign(entry.call)
+    except (UnicodeError, ValueError):
+        return None
+    return entry
+
+
 class MonitorHeard:
     """Normalized shrike monitor events in the heard list.
 
-    A PACTOR session answers what it heard on its own calling dial; anything
-    else, and every row seen without one, is receive-only.
+    A PACTOR session answers what it heard on the dial it is tuned to or its calling
+    dial; anything else, and every row seen without a dial, is receive-only.
     """
 
     def __init__(self):
@@ -121,7 +165,7 @@ class MonitorHeard:
         flow = getattr(session, 'flow', None)
         plan = flow.channel_plan if flow is not None else None
         here = (plan is not None and (session.link.profile.protocol, session.link.profile.name) == ('pactor', 'pchat')
-                and dial_hz is not None and dial_hz == flow.calling_hz and band == plan.band)
+                and dial_hz in (flow.calling_hz, flow.dial) and dial_hz is not None and band == plan.band)
         observation = Observation(identity, 1, 'pactor', plan.id if here else channel, 'pchat', dial_hz,
                                   'USB dial' if dial_hz is not None else 'RF centre' if record.get('rf_hz') is not None else 'unknown', source, epoch,
                                   first, last, kind, evidence, validation, here and kind in ('beacon', 'rup-beacon', 'cq'), slot,
@@ -129,7 +173,8 @@ class MonitorHeard:
                                   channel_revision=plan.revision if here else 1,
                                   attachment_epoch=session.link.attachment if here else '',
                                   form=form_of(meta))
-        entry = Heard(max((e.n for e in session.heard), default=0) + 1, call, None,
+        entry = Heard(max((e.n for e in session.heard), default=0) + 1, call,
+                      plan.listens(None, dial_hz)[0] if here else None,
                       session.bandwidth if here else 0, sn,
                       session.client.clock(), kind in ('beacon', 'rup-beacon'), grid,
                       via=source, band=band, observation=observation, observation_id=identity, offers=offered)

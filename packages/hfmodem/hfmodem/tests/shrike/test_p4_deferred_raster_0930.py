@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """0210: a late post-key observation must not schedule the next turn in the past."""
-from hfmodem.tests.evidence import optional_path as evidence_path
 import json
 import runpy
 import sys
 
 import pytest
 
-from hfmodem.tests.evidence import CAPTURES, require_input
+from hfmodem.tests.evidence import CAPTURES, own_code, require_input
 from hfmodem.shrike import onair
 from hfmodem.shrike.p4observation import Kind
 from hfmodem.tests.shrike import test_p4_link_0927 as support
@@ -19,7 +18,7 @@ def test_0210_deferred_opening_does_not_poison_following_deadlines(monkeypatch, 
     capture = CAPTURES/'onair-0930-0210'
     require_input(capture/'stream.flac')
     require_input(capture/'p4-probe.json')
-    require_input(evidence_path('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py'))
+    require_input(own_code('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py'))
     probe = json.loads((capture/'p4-probe.json').read_text())
     opening = probe['emissions'][0]
     fs = support.FS
@@ -81,7 +80,7 @@ def test_0210_deferred_opening_does_not_poison_following_deadlines(monkeypatch, 
     monkeypatch.setattr(sys, 'argv', ['drive.py', str(capture/'stream.flac'),
         str(opening['audio_start'] % 60000), str(opening['audio_start']), '1',
         str(opening['audio_end']/fs), '24'])
-    runpy.run_path(str(evidence_path('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py')), run_name='__main__')
+    runpy.run_path(str(own_code('data/evidence/98d4aa1beb609dcbe604db5ccb86b24d44e1ce9c8bd56947afb68f0da1784490/drive.py')), run_name='__main__')
     result, = results
     deferred = [e for e in result.link_events if e['event'] == 'answer-deferred']
     if body_ms == 50:

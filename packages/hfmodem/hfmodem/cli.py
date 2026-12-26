@@ -6,6 +6,9 @@
     hfmodem winlink  [pactor|vara|ardop]
                                         guided Winlink mail call
     hfmodem console  ...                the operator console
+    hfmodem report   [NUMBER]           pack a contact that went wrong into one
+                                        file for the developers; `report open
+                                        FILE` checks and replays one
     hfmodem devices                     what sound cards this machine has
     hfmodem config   FILE               load a station file and print what it means
     hfmodem rig      FILE [--arm]       talk to the radio; --arm proves the PTT line
@@ -21,12 +24,13 @@
                                         and set it when told to
     hfmodem wwv      [FILE] [--wav F]   send a WWV-style time signal, or write
                                         it to a file
+    hfmodem harrier  encode|decode      FT8, WSPR and JS8 messages to WAV files and back
     hfmodem version
     hfmodem bbs local --config FILE     open the shared BBS without a radio; `bbs doors`
                                         installs games, `bbs messages` manages mail
 
 Every verb that can key a transmitter refuses unless the station file says
-`transmit = true`, and says so rather than doing nothing quietly.
+`transmit = true`.
 """
 from __future__ import annotations
 
@@ -70,7 +74,7 @@ def _ptt_verdict(port: str) -> str:
 def cmd_down(args) -> int:
     from hfmodem.core import down
     from hfmodem.station import client
-    return down.run(args.file, client)
+    return down.run(args.file, client, prove_only=args.prove_only)
 
 
 def cmd_clock(args) -> int:
@@ -81,6 +85,11 @@ def cmd_clock(args) -> int:
 def cmd_wwv(args) -> int:
     from hfmodem.melierax import station_runtime
     return station_runtime.run(args)
+
+
+def cmd_harrier(args) -> int:
+    from hfmodem.harrier import command
+    return command.run(args)
 
 
 def cmd_config(args) -> int:
@@ -113,10 +122,6 @@ def cmd_rig(args) -> int:
     from hfmodem.core.rigs import CAT_BACKENDS
 
     cfg = _config(args.file)
-    if args.arm:
-        from hfmodem.core.config import require_supported_line_ptt
-        from hfmodem.core.rig import RigError
-        require_supported_line_ptt(cfg, error=RigError)
     if (args.arm or args.preflight) and not cfg.station.transmit:
         what = ("proving the PTT line" if args.arm
                 else "measuring what the rig does when it is keyed")
@@ -151,13 +156,11 @@ def cmd_rig(args) -> int:
 
 
 def _claimed_rig(args, cfg) -> int:
-    from hfmodem.core import ptt as pttmod
+    from hfmodem.core import keying
+    from hfmodem.core.ptt import PttError
     from hfmodem.core.rig import Rig, RigError, unkey_on_signal
     from hfmodem.station.process import cat_driver
 
-    if args.arm:
-        from hfmodem.core.config import require_supported_line_ptt
-        require_supported_line_ptt(cfg, error=RigError)
     if args.preflight:
         from hfmodem.station import preflight
         return preflight.run(cfg, **({"claim_fd": getattr(args, "_rig_claim", 9)}
@@ -167,7 +170,7 @@ def _claimed_rig(args, cfg) -> int:
     if cfg.rig.ptt.backend == "cat":
         cat.claim_fd = getattr(args, "_rig_claim", 9)
     line = (cat.keying_line() if cfg.rig.ptt.backend == "cat" else
-            pttmod.RtsPtt(cfg.rig.ptt.port)) if args.arm else None
+            keying.line(cfg)) if args.arm else None
 
     rig = Rig(model=cfg.rig.model, cat=cat, ptt=line, profile=cfg.profile,
               control=cfg.control, mycall=cfg.station.mycall,
@@ -176,8 +179,8 @@ def _claimed_rig(args, cfg) -> int:
         try:
             if line is not None:
                 line.open()
-            print(rig.arm(prove_ptt=args.arm))
-        except (RigError, pttmod.PttError) as exc:
+            print(rig.arm(prove_ptt=args.arm and cfg.rig.ptt.backend != "vox"))
+        except (RigError, PttError) as exc:
             print(f"arm failed: {exc}", file=sys.stderr)
             return 1
         finally:
@@ -191,7 +194,7 @@ def cmd_station(args) -> int:
     from hfmodem.station import wire
     from hfmodem.core.rig import RigError
     from hfmodem.core.audio import AudioError
-    from hfmodem.core.config import STATION_ENV
+    from hfmodem.core.config import STATION_ENV, with_recognition
 
     args.file = args.file or Path(os.environ.get(STATION_ENV, "station.toml"))
     if str(args.file) == "stop":
@@ -215,8 +218,9 @@ def cmd_station(args) -> int:
     except BindConflict as exc:
         print(str(exc), file=sys.stderr)
         return exc.exit_code
+    reports = None
     try:
-        cfg = _config(service.station_file)
+        cfg = with_recognition(_config(service.station_file), args)
         from hfmodem.kestrel.host import table_bank
         table_bank.start(path=service.station_file, cfg=cfg)
         from hfmodem.core.recording import resolve_recording
@@ -226,11 +230,21 @@ def cmd_station(args) -> int:
         if args.record is not None:
             from dataclasses import replace
             cfg = replace(cfg, audio=replace(cfg.audio, capture_dir=str(args.record)))
-        from hfmodem.operator.bootstrap import face
-        desk = face()
+        from hfmodem.operator import bootstrap
+        desk = bootstrap.face()
         if desk is not None:
+            # What the page reads, and the commands it starts, are for this station's file and data.
+            os.environ[STATION_ENV] = str(service.station_file)
+            bootstrap.environment(desk.source_root, desk.installed)
             desk.mount(service, desk.data_root, cfg, also=[desk.source_root])
         station = Station(cfg, station_file=service.station_file, recording_selection=selected)
+        if not args.preflight and any(p.enabled for name, p in cfg.protocols.items() if name in ('vara', 'pactor')):
+            from hfmodem.station.pskreporter import reporter
+            reports = reporter(cfg, args.pskreporter)
+        if reports is not None:
+            from hfmodem.station.overheard import Overheard
+            station.overheard = Overheard(reports.offer)
+        station.rf_gain_choice = getattr(args, 'rf_gain', None)
         station.service = service
         service.station = station
         return station.run(detach=args.detach, preflight=args.preflight)
@@ -242,6 +256,8 @@ def cmd_station(args) -> int:
         return wire.EXIT_LAUNCH_FAILED
     finally:
         service.close()
+        if reports is not None:
+            reports.close()
 
 
 def cmd_mail(args) -> int:
@@ -333,6 +349,11 @@ def cmd_bbs(argv: list[str]) -> int:
     return 2
 
 
+def cmd_report(argv: list[str]) -> int:
+    from hfmodem.operator.report.command import main as report_main
+    return report_main(argv)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="hfmodem", description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="verb", required=True)
@@ -344,12 +365,17 @@ def build_parser() -> argparse.ArgumentParser:
     console = sub.add_parser('console', help='operator console: setup, peers, calls and monitors', add_help=False)
     console.add_argument('args', nargs=argparse.REMAINDER)
     console.set_defaults(fn=lambda args: __import__('hfmodem.operator.bootstrap', fromlist=['console']).console(args.args))
-    winlink = sub.add_parser('winlink', help='guided PACTOR-3, VARA or ARDOP Winlink mail session', add_help=False)
+    winlink = sub.add_parser('winlink', help='guided PACTOR, VARA or ARDOP Winlink mail session', add_help=False)
     winlink.add_argument('args', nargs=argparse.REMAINDER)
     winlink.set_defaults(fn=lambda args: __import__('hfmodem.operator.bootstrap', fromlist=['winlink']).winlink(args.args))
 
+    report = sub.add_parser('report', help='pack a contact that went wrong into one file for the developers',
+                            add_help=False)
+    report.add_argument('args', nargs=argparse.REMAINDER)
+    report.set_defaults(fn=lambda args: cmd_report(args.args))
+
     pat = sub.add_parser('pat', help='Winlink mail with Pat over one owned station modem')
-    pat.add_argument('protocol', choices=('pactor', 'vara', 'ardop'))
+    pat.add_argument('protocol', choices=('pactor', 'vara', 'ardop', 'mercury', 'data2g'))
     pat.add_argument('gateway')
     pat.add_argument('--station', type=Path)
     pat.add_argument('--mbox', type=Path, required=True)
@@ -360,6 +386,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     d = sub.add_parser("down", help="stop rig users and prove cleanup")
     d.add_argument("file", type=Path, nargs="?")
+    d.add_argument("--prove-only", action="store_true",
+                   help="stop nothing: take the free rig claim, unkey and read the transmitter back")
     d.set_defaults(fn=cmd_down)
 
     k = sub.add_parser("clock", help="check or set this computer's clock from WWV or WWVH")
@@ -384,6 +412,32 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--minutes", type=float, default=5.0, help="how long to send")
     w.add_argument("--wav", type=Path, help="write the audio here and key nothing")
     w.set_defaults(fn=cmd_wwv)
+
+    h = sub.add_parser("harrier", help="FT8, WSPR and JS8 messages to WAV files and back")
+    verbs = h.add_subparsers(dest="action", required=True)
+    enc = verbs.add_parser("encode", help="write one slot with a message in it, and a JSON beside it")
+    enc.add_argument("--mode", choices=("ft8", "wspr", "js8"), required=True)
+    enc.add_argument("--message", metavar="TEXT", help="the message to pack")
+    enc.add_argument("--bits", metavar="HEX",
+                     help="the packed message as a number; with --message, they must agree")
+    enc.add_argument("--freq", type=float, default=1500.0, metavar="HZ",
+                     help="audio frequency: FT8's lowest tone, or the middle of WSPR's four")
+    enc.add_argument("--start-offset", type=float, default=0.0, metavar="S",
+                     help="seconds the transmission starts after its usual place in the slot")
+    enc.add_argument("--rate", type=int, default=12000)
+    enc.add_argument("--call", default="", help="JS8: the callsign that sends it")
+    enc.add_argument("--grid", default="", help="JS8: that station's locator")
+    enc.add_argument("--out", type=Path, required=True, metavar="WAV")
+    dec = verbs.add_parser("decode", help="read a slot from a WAV and list what was heard")
+    dec.add_argument("--mode", choices=("ft8", "wspr", "js8"), required=True)
+    dec.add_argument("wav", type=Path)
+    dec.add_argument("--slot-start", type=float, default=0.0, metavar="S",
+                     help="where the slot begins in the file, in seconds")
+    dec.add_argument("--out", type=Path, metavar="JSON", help="default: standard output")
+    for verb in (enc, dec):
+        verb.add_argument("--speed", choices=("slow", "normal", "fast", "turbo", "ultra"),
+                          default="normal", help="JS8: how fast (default %(default)s)")
+    h.set_defaults(fn=cmd_harrier)
 
     c = sub.add_parser("config", help="load a station file and print what it means")
     c.add_argument("file", type=Path)
@@ -410,6 +464,12 @@ def build_parser() -> argparse.ArgumentParser:
     mode = s.add_mutually_exclusive_group()
     mode.add_argument("--detach", action="store_true", help="serve in observing mode")
     mode.add_argument("--preflight", action="store_true", help="own, measure and release the station")
+    from hfmodem.station.pskreporter import add_choice
+    add_choice(s)
+    from hfmodem.core.config import add_recognition
+    add_recognition(s, upgrade=False)
+    from hfmodem.core import rfgain
+    rfgain.add_choice(s)
     s.set_defaults(fn=cmd_station)
 
     m = sub.add_parser(
@@ -484,6 +544,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_version(None)
     if argv[:1] == ['bbs']:
         return cmd_bbs(argv[1:])
+    if argv[:1] == ['report']:
+        return cmd_report(argv[1:])
     if argv and argv[0] in ('console', 'winlink'):
         from hfmodem.operator import bootstrap
         return getattr(bootstrap, argv[0])(argv[1:])

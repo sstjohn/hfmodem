@@ -28,9 +28,10 @@ request line is closed before any command or data in its body is handled.
 The check preserves the first command's bytes and framing; binary openings
 are released as soon as they cannot be an HTTP method prefix.
 
-Bateleur, ALE, selcall and DSC command lines are limited to 4096 bytes. Socket
-writers wait at 64 queued writes or 256 KiB; a client that takes nothing for two
-seconds while output waits, or lets 8 MiB build up, is disconnected.
+Bateleur, ALE, selcall, DSC, HFDL and aviation SELCAL command lines are limited
+to 4096 bytes. Socket writers wait at 64 queued writes or 256 KiB; a client that
+takes nothing for two seconds while output waits, or lets 8 MiB build up, is
+disconnected.
 Modem callbacks and SIS indications hand off to a delivery thread for each
 connection, so socket backpressure never waits on reception or station ticks.
 Explicit close drains output for up to 250 ms before shutting down.
@@ -87,6 +88,8 @@ fails.
 | Line | Meaning |
 |---|---|
 | `RX START <std> <mode> OFFSET <hz>` | A transmission was found. For 188-110, 4539 and WBHF the mode is the one its preamble named; the offset is the carrier error. |
+| `RX FADE` | The 188-110 signal has been away for a second, and is waited for: up to 10 s, or until another transmission begins. |
+| `RX RETURN` | It is heard again, in the same transmission. |
 | `RX END EOM SNR <db> <detail>` | A message ended with its end-of-message marker: 188-110, 4539, WBHF, or 4285 in a coded mode (STANAG 4285 Annex E framing). |
 | `RX END LOST SNR <db> <detail>` | The signal went away before an end-of-message marker. Uncoded 4285, the 16-tone mode and FSK have no marker, so they always end this way. |
 | `TX START <std> <mode> <bytes> <seconds>` | One transmission is keying. |

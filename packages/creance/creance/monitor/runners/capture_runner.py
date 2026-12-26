@@ -58,7 +58,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def capture(argv, admission, status) -> int:
+    import numpy as np
     import sounddevice as sd
+    from hfmodem.core import audio_copy
     from hfmodem.core.devices import find_device
 
     args = sys.argv[1:] if argv is None else argv
@@ -69,8 +71,12 @@ def capture(argv, admission, status) -> int:
     blocks: queue.Queue[bytes] = queue.Queue()
     stop, streaming = threading.Event(), threading.Event()
 
+    audio_copy.offer(blocks)
+
     def on_block(pcm, frames, stamp, status) -> None:
-        blocks.put(bytes(pcm))
+        pcm = bytes(pcm)
+        blocks.put(pcm)
+        audio_copy.captured(blocks, np.frombuffer(pcm, np.int16))
 
     def halt(*_) -> None:
         first = not stop.is_set()
@@ -99,6 +105,8 @@ def capture(argv, admission, status) -> int:
                     pcm = pcm[os.write(out, pcm):]
         except (BrokenPipeError, _Stopped):
             pass
+        finally:
+            audio_copy.withdraw(blocks)
     return 0
 
 

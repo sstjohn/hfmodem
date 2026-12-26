@@ -37,6 +37,8 @@ import threading
 import time
 from collections.abc import Sequence
 
+from hfmodem.core.hostio import report_over
+
 
 class ModemObserver(abc.ABC):
     """Callbacks a :class:`ModemCore` uses to report link events to the server.
@@ -68,6 +70,10 @@ class ModemObserver(abc.ABC):
 
     # -- optional / channel-state events (default: no-op) ------------------
 
+    def modem_over(self, orderly: bool, unacknowledged: int) -> None:
+        """How the link that `modem_disconnected` is about to report ended: whether either
+        station closed it, and how many of our bytes the other has not acknowledged."""
+
     def modem_warning(self, message: str) -> None:
         """Report a receive-stream fault on the command port."""
 
@@ -80,6 +86,9 @@ class ModemObserver(abc.ABC):
 
     def modem_pending(self, cancel: bool = False) -> None:
         """Inbound connect detected / aborted -> ``PENDING`` / ``CANCELPENDING``."""
+
+    def modem_too_wide(self, called: str, bw: str) -> None:
+        """A caller above the answer limit gives ``UNANSWERED called bw``."""
 
     def modem_registered(self, text: str = "LINK REGISTERED") -> None:
         """Capability status -> e.g. ``LINK REGISTERED``."""
@@ -257,6 +266,11 @@ class LoopbackModem(ModemCore):
         with self._lock:
             return self._connected
 
+    @property
+    def unacknowledged(self) -> int:
+        with self._lock:
+            return self._buffer
+
     # -- session verbs -----------------------------------------------------
 
     def connect(self, src: str, dst: str,
@@ -383,12 +397,14 @@ class LoopbackModem(ModemCore):
     def _finish_disconnect(self) -> None:
         obs = self._observer
         with self._lock:
-            was = self._connected
+            was, lost = self._connected, self._buffer
             self._connected = False
             self._link = None
             self._buffer = 0
             self._preconnect = []
         if obs is not None:
+            if was:
+                report_over(obs, True, lost)
             obs.modem_disconnected()
             if was:
                 obs.modem_busy(False)   # cleared at teardown, as `fsm.py` does

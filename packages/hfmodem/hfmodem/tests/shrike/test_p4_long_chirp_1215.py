@@ -29,6 +29,7 @@ def test_ws8eoc_0048_sl2_acceptance_advances_but_refusal_keeps_source_on_the_lon
     turn.counter, turn._first_data, turn._heard = 1, False, previous
     turn._next = Proposal(Kind.LONG, row['audio_start'], payload=payload, status=0x61,
                           state=State.ISS_DATA, level=2)
+    turn._cut_word = previous
     sent = turn.keyed()
     following = heard(turn, word, False)
     assert following.stream_sample == sent.stream_sample + n(3.75)

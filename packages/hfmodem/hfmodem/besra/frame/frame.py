@@ -33,7 +33,7 @@ class Mod(Enum):
 class FrameDef:
     """One frame type. For control frames ``k``/``r`` describe the fixed payload;
     ``carriers``/``mod``/``baud`` describe the waveform. ``forces_session`` marks
-    the frames that pin Session ID to 0xFF (unconnected/FEC/ConReq/Ping)."""
+    the frames that pin Session ID to 0xFF (unconnected/FEC/ConReq/Ping/PingAck)."""
     type: int
     name: str
     carriers: int
@@ -92,13 +92,13 @@ _CONTROL = [
     (0x36, "ConReq500F", 12, 4, False, True),
     (0x37, "ConReq1000F", 12, 4, False, True),
     (0x38, "ConReq2000F", 12, 4, False, True),
-    # ConAck/PingAck carry the real (pending) session so the peer can verify it;
-    # only the unconnected ConReq/Ping/ID force 0xFF on the wire (spec §2.1).
+    # ConAck carries the real (pending) session so the peer can verify it; the
+    # unconnected ConReq/Ping/PingAck/ID force 0xFF on the wire (spec §2.1).
     (0x39, "ConAck200", 3, 0, False, False),
     (0x3A, "ConAck500", 3, 0, False, False),
     (0x3B, "ConAck1000", 3, 0, False, False),
     (0x3C, "ConAck2000", 3, 0, False, False),
-    (0x3D, "PingAck", 3, 0, False, False),
+    (0x3D, "PingAck", 3, 0, False, True),
     (0x3E, "Ping", 12, 4, False, True),
 ]
 

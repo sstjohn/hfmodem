@@ -4,8 +4,9 @@
 from collections import Counter
 
 import numpy as np
+from scipy.signal import resample_poly
 
-from hfmodem.shrike import compress, p2rx, pactor2, pchat_unproto, spec
+from hfmodem.shrike import compress, p2rx, p4host, pactor2, pchat_unproto, spec
 from hfmodem.shrike.pchat_connected import Record
 
 from .gate import Gate, add_candidates, ranked_candidates
@@ -89,95 +90,80 @@ def p2_fields(audio, fs, evidence=None):
                    marker_score=float(score), marker_bin=int(pair), marker_sense=int(sense))
 
 
-def p4_fields(audio, fs, evidence=None, *, carrier=None, searches=None):
-    """Finite overlapping receive windows; no host, device, ARQ or emissions.
+def p4_fields(audio, fs, evidence=None, *, carriers=(), searches=None):
+    """Every CRC-valid PACTOR-4 packet in ``audio``; no host, device, ARQ or
+    emissions, and no knowledge of the link.
 
-    Only CRC-valid frames are called decoded. Header/word-only observations
-    remain candidates. The receiver's existing acquisition limits still apply,
-    and a normal-short it leaves unread is read once more off its own lattice.
+    `p4stream.Reader` finds packets of every form on their own. The link
+    receiver's windows add the entry chirps, and what its longer searches read.
+    The chat pane gives a search budget per window. Between full scans it
+    follows recent carriers and the dial centre, including entry chirps.
     """
     from hfmodem.shrike.p4receiver import P4Receiver
-    from hfmodem.shrike import p4rx, p4short, p4shorttx
-    receiver = P4Receiver(fs, admitted=True, chirp=True, breakin=True)
-    seen, attempted, rows = set(), set(), []
+    from .p4stream import FS, Reader
     if evidence is not None:
         from .evidence import p4_acquisitions
         evidence.extend(p4_acquisitions(audio, fs))
+    samples = resample_poly(audio, FS, fs) if fs != FS else audio
+    centres = (0., *carriers)
+    reader = Reader(carriers=centres if searches == 0 else None)
+    packets, _ = reader.push(samples, last=True)
+    rows = [_p4_row(p.at/FS, p.duration, p.frame, p.level, p.form, cfo_hz=round(p.cfo_hz, 1))
+            for p in packets]
+    if searches is not None:
+        rows.extend(_pane_chirps(samples, carriers, searches))
+        yield from sorted(rows, key=lambda row: row['offset_s'])
+        return
+    receiver = P4Receiver(fs, admitted=True, chirp=True, breakin=True)
     for start in range(0, len(audio), 3 * fs):
         lo = max(0, start - 4 * fs)
         receiver.read_window(audio[lo:start + 3 * fs], lo, whole=True)
         for observation in receiver.observations:
-            frame = observation.frame
-            # Passive acquisition names a normal's training lattice without
-            # an ARQ clock. The finite offline body reader can decode it now.
-            if (frame is None and observation.kind == 'normal' and observation.lattice >= .35
-                    and observation.stream_sample not in attempted):
-                begin = max(0, observation.stream_sample - round(.1 * fs))
-                end = observation.stream_sample + round(1.0 * fs)
-                if end > len(audio):
-                    continue
-                attempted.add(observation.stream_sample)
-                baseband = p4rx.audio_to_baseband(audio[begin:end], fs)
-                training = round((observation.stream_sample-begin)*p4rx.SAMPLE_RATE/fs) + p4shorttx.HEADER_CHIPS*16
-                frame = p4short.decode_body(baseband, first_training_start=training,
-                                            frequency_offset=observation.cfo_hz)
-            if frame is None or observation.provisional:
+            at, frame = observation.stream_sample/fs, observation.frame
+            if (frame is None or observation.provisional
+                    or any(abs(at - row['offset_s']) < .2 for row in rows)):
                 continue
-            key = (observation.stream_sample, frame.status.byte, frame.data)
-            if key in seen:
-                continue
-            seen.add(key)
-            rows.append(_p4_row(observation.stream_sample/fs, observation.duration_s, frame,
-                                observation.speedlevel, str(observation.kind)))
-    rows += p4_normals(audio, fs, carrier, skip=[row['offset_s'] for row in rows], searches=searches)
+            level = str(observation.speedlevel or '').removeprefix('SL').partition('-')[0]
+            rows.append(_p4_row(at, observation.duration_s, frame, level, str(observation.kind)))
     yield from sorted(rows, key=lambda row: row['offset_s'])
 
 
-#: A normal-short is 0.805 s on the air, but over a noise floor the segmenter
-#: runs it into the answer word 0.16 s behind it.
-NORMAL_MAX_S = 1.25
+def _pane_chirps(audio, carriers, searches):
+    from corpuslib import detector
+    from hfmodem.shrike import p4chirp, p4frame
+    from .p4stream import Reader
 
-
-def p4_normals(audio, fs, carrier=None, *, skip=(), searches=None):
-    """Every normal-short burst read whole off its own training lattice.
-
-    Any carrier and any level: the stock link a monitor hears is seldom on its
-    centre, and climbs to SL8. `carrier` is a link's known offset from 1500 Hz,
-    and each read hands its own to the next. A burst it does not read costs a
-    search of the whole span, of which at most `searches` are made. Bursts
-    starting within 0.2 s of a `skip` offset are already read.
-    """
-    from hfmodem.shrike import p4oracle
-    rows = []
-    for onset, duration in p4oracle.bursts(audio, fs):
-        if (not p4oracle.NORMAL_MIN_S <= duration <= NORMAL_MAX_S
-                or any(abs(onset - at) < .2 for at in skip)
-                or p4oracle.occupied_bw(audio[round(onset*fs):round((onset+duration)*fs)], fs)
-                <= p4oracle.NORMAL_BW_HZ):
+    # A decoded carrier needs only the link's drift allowance. The dial centre
+    # and the coarse sweep estimate cover a wider range.
+    places = [(0., 60.)]
+    if searches:
+        hz, strength = detector.chirp_carrier(audio)
+        if strength >= detector.CARRIER_KNEE:
+            places.append((hz, 60.))
+    places.extend((hz, Reader.LINK_HZ) for hz in carriers)
+    tried = []
+    for centre, width in places:
+        if any(abs(centre - hz) <= span / 2 for hz, span in tried):
             continue
-        lo = max(0, round((onset - .15) * fs))
-        piece = audio[lo:round((onset + duration + .2) * fs)]
-        read = carrier is not None and p4oracle.read_normal(piece, fs, carrier)
-        if not read and searches != 0:
-            searches = None if searches is None else searches - 1
-            read = p4oracle.read_normal(piece, fs)
-        if not read:
-            continue
-        carrier = read.cfo_hz
-        rows.append(_p4_row((lo + read.first) / fs, duration, read.frame, read.level, 'normal',
-                            cfo_hz=round(read.cfo_hz, 1)))
-    return rows
+        tried.append((centre, width))
+        for event in detector.chirp_events(audio, width, centre):
+            if 'raw_hex' in event:
+                frame = p4frame.Frame(bytes.fromhex(event['raw_hex']),
+                                      p4frame.Status.from_byte(event['status']), 0)
+                yield _p4_row(event['t'], p4chirp.PACKET_S, frame, '1', 'chirp',
+                              cfo_hz=event['offset_hz'])
 
 
 def _p4_row(at, duration, frame, level, kind, **extra):
-    # Unknown extended source framing is retained as bytes, not text.
-    text = b''
-    reason = None
-    if frame.status.extended:
-        reason = 'unsupported source framing; raw field retained'
+    if p4host.readable_source(frame.status, frame.data):
+        payload = p4host.source_payload(frame.status, frame.data)
+        if not frame.status.source_mode:
+            payload = compress.decompress(payload, spec.DataType.ASCII_8BIT)
+        text = compress.Supervisor().feed(payload)
+        reason = None
     else:
-        text = compress.Supervisor().feed(compress.decompress(
-            frame.data, frame.status.source_mode, spec.Protocol.PACTOR3))
+        text = b''
+        reason = 'unsupported source framing; raw field retained'
     return dict(offset_s=at, end_offset_s=at + duration, frame_type='P4 packet', mode='P4',
                 sender=None, raw_hex=frame.data.hex(), body=pchat_unproto.safe_text(text),
                 text_hex=text.hex(), status=frame.status.byte, check='CRC valid',

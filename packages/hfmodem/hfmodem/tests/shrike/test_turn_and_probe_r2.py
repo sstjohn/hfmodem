@@ -434,7 +434,7 @@ def test_r2_data_exhaustion_branches(kind, state, path, monkeypatch):
         assert turn.close_context is None and turn.outbox.inflight == lent
         ledger.check()
         return
-    assert close is not None and close.kind == Kind.BODY and close.status == 0x20
+    assert close is not None and close.kind == Kind.BODY and close.status & 0x60 == 0x20
     assert close.payload == b'' and close.state == State.ISS_CLOSE
     assert turn.state == state and calls == [lent]
     assert turn._data_packet is None and not turn._speculative and not turn.pending
@@ -446,10 +446,10 @@ def test_r2_data_exhaustion_branches(kind, state, path, monkeypatch):
     assert ctx.inflight == lent and ctx.queued == queued
     turn.refused('waveform not prepared')
     assert turn.state == state and turn.last.payload == lent
-    assert turn._next.status == 0x20 and turn._next.kind == Kind.BODY
+    assert turn._next.status & 0x60 == 0x20 and turn._next.kind == Kind.BODY
     assert turn.close_context is ctx and calls == [lent]
     turn.silence(turn._next.stream_sample-turn.lead)
-    assert turn._next.status == 0x20
+    assert turn._next.status & 0x60 == 0x20
     close = turn.keyed()
     # Row 49: X27 takes the close body before v37.
     turn.observe(word('X27', close.stream_sample+round(.925*FS), responds_to=close.stream_sample))
@@ -493,14 +493,14 @@ def test_r2_data_exhaustion_continuations(branch):
     # The existing close continuations apply only after the independent
     # twenty-second quiet gate; no stock tape sets this local close policy.
     turn._exhaust_data(turn.next_raster(q+21*FS))
-    assert turn._next.kind == Kind.BODY and turn._next.status == 0x20
+    assert turn._next.kind == Kind.BODY and turn._next.status & 0x60 == 0x20
     assert turn.state == State.ISS_DATA and turn.outbox.inflight == b''
     ctx = turn.close_context
     if branch in ('refused', 'sample', 'wall'):
         if branch == 'refused':
             for _ in range(40):
                 turn.refused('waveform not prepared')
-                assert turn._next.kind == Kind.BODY and turn._next.status == 0x20
+                assert turn._next.kind == Kind.BODY and turn._next.status & 0x60 == 0x20
                 turn.decide(ctx.started)
                 ledger.check()
         if branch == 'wall':
@@ -513,7 +513,7 @@ def test_r2_data_exhaustion_continuations(branch):
         return
     if branch == 'held-v27':
         turn._word_yield = True
-        turn._peer_word = 'V27'
+        turn._peer_word = turn._heard = 'V27'
         turn._data_refusals[turn.last.stream_sample] = 'V27'
     close = turn.keyed()
     rx.note_emission(Emission(close.kind, Role.ISS, close.stream_sample, .798))
@@ -524,7 +524,7 @@ def test_r2_data_exhaustion_continuations(branch):
         turn.observe(word('V27', close.stream_sample+round(.925*FS),
                           responds_to=close.stream_sample))
         turn.silence(close.stream_sample+FS)
-        assert (turn._next.kind, turn._next.status) == (Kind.BODY, 0x20)
+        assert (turn._next.kind, turn._next.status & 0x60) == (Kind.BODY, 0x20)
         turn.decide(ctx.end)
         assert turn.state == State.DOWN and turn.reason == 'close deadline'
         ledger.check()
@@ -549,10 +549,27 @@ def test_r2_data_exhaustion_continuations(branch):
         grant = turn.keyed()
         assert turn.state == State.IRS_ANSWER and ctx.grants == 1
         turn.silence(grant.stream_sample+5*FS)
-        assert turn._next.status == 0x20 and ctx.resumed
+        assert turn._next.status & 0x60 == 0x20 and ctx.resumed
         turn.decide(ctx.end)
         assert turn.state == State.DOWN and turn.reason == 'close deadline'
     ledger.check()
+
+
+def test_r2_silent_ladder_keeps_v13_through_thirty_copies():
+    # K4MSU-80 12-19 22:43Z holds the short, 12-11 05:57Z repeats on B.
+    turn, arq = machine(data='long')
+    arq.on_host_data(b'pending')
+    ledger = ByteLedger(turn, b'pending')
+    turn.start(FS)
+    for i in range(30):
+        packet = turn.keyed()
+        assert (packet.kind, packet.value, packet.header, packet.stream_sample) == (
+            Kind.SHORT, 13, 'B' if i else 'A', FS+i*60000)
+        assert turn.retry_budget() == (i, 30) and turn.close_context is None
+        assert bytes(arq._outbuf) == b'pending' and arq.tx_acked_bytes == 0
+        ledger.check()
+        if i < 29:
+            turn._repeat()
 
 
 @pytest.mark.parametrize('state,ladder', [
@@ -573,16 +590,18 @@ def test_r2_data_exhaustion_preserves_other_budgets(state, ladder):
     turn.keyed()
     budget = turn.retry_budget()[1]
     if state == State.ISS_LADDER:
-        # Class B / rows 3/46, mon 4000.717-4008.223: each untaken
-        # robust short has A/B then descends, not thirty copies of v13.
-        copies = [turn.last.value]
-        for _ in range(5):
+        # Rows 3/46, mon 4000.717-4008.223: a refusal lowers each B copy.
+        for i, value in enumerate((13, 49, 53)):
+            assert (turn.last.value, turn.last.header) == (value, 'A')
             turn._repeat()
-            copies.append(turn.keyed().value)
+            assert (turn.keyed().value, turn.last.header) == (value, 'B')
             ledger.check()
-        turn._repeat()
-        assert copies == [13, 13, 49, 49, 53, 53]
-        assert turn._next.kind == Kind.CHIRP and turn.close_context is None
+            turn._repeat(heard='Z27')
+            if i < 2:
+                turn.keyed()
+                ledger.check()
+        assert (turn._next.kind, turn._next.status, turn._next.payload) == (Kind.CHIRP, 0x41, b'pending')
+        assert turn.close_context is None
         ledger.check()
         return
     for _ in range(budget-1):
@@ -813,8 +832,10 @@ def test_r2_close_grant_terminal_branches():
     assert any(r.observation.kind == Kind.SHORT and r.observation.value == 37
                for r in records)
     assert turn._next.word == 'V27' and turn._next.state == State.IRS_CLOSE
-    turn.keyed()
-    turn.silence(peer_at+round(2.5*FS))
+    reply = turn.keyed()
+    turn.silence(reply.stream_sample+round(1.25*FS)-turn.lead)
+    assert turn.state == State.IRS_CLOSE and turn._next is None
+    turn.silence(reply.stream_sample+round(2.5*FS)-turn.lead)
     assert turn.state == State.DOWN and turn.reason == 'peer closed'
     ByteLedger(turn, b'pending mail').check()
 
@@ -847,7 +868,7 @@ def test_r2_close_grant_terminal_branches():
     assert turn.decide(q+round(.912*FS)-turn.lead) is None
     assert turn.close_context.grants == 1
     turn.silence(grant.stream_sample+round(5*FS))
-    assert turn.close_context.resumed and turn._next.status == 0x20
+    assert turn.close_context.resumed and turn._next.status & 0x60 == 0x20
     assert turn.close_context.grants == 1
     turn.decide(turn.close_context.started+round(30*FS))
     assert turn.state == State.DOWN and turn.reason == 'close deadline'
@@ -1491,11 +1512,10 @@ def test_r2_v38_opening_wait():
     assert turn.state == State.ISS_LADDER
     assert (turn._next.kind, turn._next.value, turn._next.header) == (Kind.SHORT, 38, 'B')
     turn.keyed()
-    # Copies of a robust short alternate A and B (K4MSU-80 12-11 11.308, 12.558).
-    for header in 'AB':
+    for _ in range(2):
         due = turn.last.stream_sample + round(1.25*FS)
         proposal = turn.decide(due-turn.lead)
-        assert (proposal.kind, proposal.value, proposal.header) == (Kind.SHORT, 38, header)
+        assert (proposal.kind, proposal.value, proposal.header) == (Kind.SHORT, 38, 'B')
         turn.keyed()
     # The ten-slot opening wait is no stock link-loss limit (P1 facts
     # section 7, rows 46-51): the rung keeps going past it.

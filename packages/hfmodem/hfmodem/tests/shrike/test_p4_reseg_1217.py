@@ -3,8 +3,6 @@
 
 from functools import cache
 import json
-import os
-from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
@@ -20,7 +18,7 @@ from hfmodem.tests.shrike import test_p4_arm_replay_1112 as arms
 from hfmodem.tests.shrike.ledger import Packet
 from hfmodem.tests.shrike.test_p4_longgrid2_1215 import lane
 from hfmodem.tests.shrike.test_p4_receive_gap_1215 import (
-    SCRATCH, accept, decode_observation, frame, mail_host,
+    accept, decode_observation, frame, mail_host,
 )
 from hfmodem.tests.shrike.test_p4turn import FS, machine
 
@@ -31,8 +29,6 @@ FIRST = 17983462
 @cache
 def recording():
     capture = OPERATOR_DATA / 'captures' / RECORD
-    if not capture.exists():
-        capture = Path(os.environ.get('HFMODEM_RESEG_RECORDS', SCRATCH)) / 'flights-1217b' / RECORD
     return capture, json.loads(require_input(capture / 'p4-probe.json').read_text())
 
 

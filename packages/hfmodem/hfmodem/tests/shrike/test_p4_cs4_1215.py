@@ -15,7 +15,7 @@ W6IM = 'onair-20261217T050119957851Z-5f90f0b4-ced9-4ef7-9c1e-9cc6ae76bf94'
 
 
 def station(tmp_path, monkeypatch, name):
-    monkeypatch.setitem(RECORDS, 'w6im', ('flights-1217a', W6IM))
+    monkeypatch.setitem(RECORDS, 'w6im', W6IM)
     return opening_station(tmp_path, name)
 
 

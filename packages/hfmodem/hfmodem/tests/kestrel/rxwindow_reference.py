@@ -13,6 +13,8 @@ class Saved:
     effect: tuple | None = None
     retry_double: bool = False
     retry_level: int | None = None
+    retry_phase: int | None = None
+    refused: bool = False
 
 
 class DecisionHistory:
@@ -20,6 +22,8 @@ class DecisionHistory:
         self.stream = b''
         self.anchor = None
         self.replay = None
+        self.uncertain = True
+        self.nested = False
         self.alt, self.trusted = 0, True
         self.saved = Saved(None, 'nak', 0)
         self.close = None
@@ -46,13 +50,18 @@ class DecisionHistory:
                 self.reject('POSSIBLE single recovery backstop')
                 return
             effect = self.anchor[0], self.replay[2] if self.replay else len(self.stream)
-        self.saved = Saved(None, 'nak', self.alt if phase is None else phase, effect=effect)
+        self.saved = Saved(None, 'nak', self.alt if phase is None else phase,
+                           effect=effect, refused=arm and not self.saved.sent)
         self.expected, self.basis = 'nak', 'unread'
 
     def recovery(self, *, phase, inside, silent, phaseless, poll, explicit=True):
         self.close = None
         self.expected = self.basis = None
         a = self.saved
+        if a.kind == 'nak' and not silent and not phaseless and phase is not None:
+            a.retry_phase = phase ^ 1
+        elif a.kind == 'nak' and a.sent and not inside:
+            a.retry_phase = None
         if a.kind == 'nak' and not a.sent:
             self.expected, self.basis = 'nak', 'debt'
             return
@@ -65,15 +74,17 @@ class DecisionHistory:
             elif not inside:
                 self.negative(arm=True)
             return
-        proof = (self.trusted and phase in (0, 1) and not phaseless
-                 and not (poll and a.phase == 1) and (a.phase, phase) != (0, 0))
-        if a.kind == 'frame10' and (proof and a.phase == phase or inside):
-            self.expected, self.basis = 'frame10', 'phase' if proof and a.phase == phase else 'bound'
-        elif proof:
+        proof = ((self.trusted or a.kind == 'frame10' and a.retry_phase is not None) and phase in (0, 1) and not phaseless
+                 and not (poll and a.phase == 1))
+        if proof:
             if a.phase == phase:
-                self.expected, self.basis = a.kind, 'phase'
+                if not inside and a.kind == 'continue' and self.anchor and self.anchor[2]:
+                    self.reject('POSSIBLE single recovery backstop')
+                else:
+                    self.expected, self.basis = a.kind, 'phase'
             else:
-                self.negative()
+                self.negative(phase=phase)
+                self.saved.retry_phase = phase ^ 1
         elif a.kind in ('continue', 'frame10'):
             if inside:
                 self.expected, self.basis = a.kind, 'bound'
@@ -90,6 +101,8 @@ class DecisionHistory:
         observed = [s for s in statuses if s != 'invisible']
         if not observed:
             return
+        if self.saved.sent and self.saved.retry_phase is not None:
+            self.alt, self.trusted = self.saved.retry_phase, True
         if self.retry_double and attempt.level <= self.retry_level:
             if attempt.level < self.retry_level:
                 verdict = 'NONE'
@@ -118,6 +131,7 @@ class DecisionHistory:
         credited = read[:1] if self.partial else read
         data = b''.join(f.replay for _, f in credited)
         start, end_replay = len(self.stream), self.replay
+        prefix = b''
         if self.replay:
             low, frontier, cursor, other = self.replay
             if verdict == 'POSSIBLE' and len(credited) != 2:
@@ -126,12 +140,18 @@ class DecisionHistory:
             start = low if cursor is None else cursor
             overlap = min(len(data), frontier-start)
             matches = data[:overlap] == self.stream[start:start+overlap]
+            if self.uncertain and not self.nested and other is None:
+                if not matches or (not self.partial and credited[-1][1].last and start + len(data) < frontier):
+                    prefix = self.stream[low:start] if cursor is not None else b''
+                    start = frontier
+                    end_replay = None
+                    matches = False
+                    cursor = None
             if other is not None:
                 n = min(len(data), frontier-other)
                 alternate = data[:n] == self.stream[other:other+n]
                 if matches == alternate:
-                    self.reject('nested candidates both agree' if matches else
-                                'nested candidates neither agrees', data)
+                    self.reject('nested candidates both agree' if matches else 'nested candidates neither agrees', data)
                     return
                 if alternate:
                     start = other
@@ -143,8 +163,9 @@ class DecisionHistory:
                 start, end_replay = len(self.stream), None
             else:
                 end_replay = (low, frontier, start+len(data), None) if start+len(data) < frontier else None
-        self.new = data[max(0, len(self.stream)-start):]
-        self.span = start, start+len(data)
+        self.new = prefix + data[max(0, len(self.stream)-start):]
+        self.span = start, start+len(prefix)+len(data)
+        start += len(prefix)
         self.next_replay = end_replay
         terminal = not self.partial and credited[-1][1].last
         self.expected = 'frame10' if self.partial else 'final' if terminal else 'continue'
@@ -169,12 +190,16 @@ class DecisionHistory:
             a.sent = True
             self.alt ^= 1
             if a.kind in ('nak', 'frame10'):
+                if self.trusted and not a.effect:
+                    a.retry_phase = 1 - a.phase
                 self.trusted = False
             if a.kind == 'nak':
                 self.retry_double = a.retry_double
                 self.retry_level = a.retry_level
             if a.kind == 'nak' and a.effect:
+                self.uncertain = not a.refused
                 low, other = a.effect
+                self.nested = other < len(self.stream)
                 self.replay = (low, len(self.stream), None,
                                other if other < len(self.stream) else None)
             if a.kind == 'final':

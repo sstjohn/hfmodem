@@ -20,7 +20,7 @@ fcntl = posix.module("fcntl")
 
 
 class FakeLineKeyer:
-    def __init__(self, device, log, *, delay=0.0, events: Path | None = None):
+    def __init__(self, device, log, alarm=None, *, line="rts", max_key_s=None, delay=0.0, events: Path | None = None):
         self.device, self.log = device, log
         self.delay, self.events = delay, events
         self.calls = []
@@ -142,7 +142,7 @@ class FakeLine:
 
     released_low: bool | None = None
 
-    def __init__(self, port: str, *, line: str = "rts") -> None:
+    def __init__(self, port: str, *, line: str = "rts", max_key_s: float | None = None) -> None:
         self.port = port
         self._line = LineRecord(Path(os.environ[LINE_ENV]))
         self._open = False
@@ -177,6 +177,9 @@ def pty_line():
     """A keying line to name: the far end of a pty held open for the fixture's life,
     a character device the arm gate accepts and the claim finds unheld (/dev/null is
     held by every process). Every open of it under `install` is a `FakeLine`."""
+    if not hasattr(os, 'openpty'):
+        import pytest
+        pytest.skip('POSIX only: a pseudo-terminal keying line')
     near, far = os.openpty()
     path = os.ttyname(far)
     os.close(far)

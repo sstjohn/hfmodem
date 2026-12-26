@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
-# Lanner: RTTY, SITOR-B and NAVTEX
+# Lanner: RTTY, SITOR and NAVTEX
 
 Lanner implements the ITA2 alphabet and character framing, CCIR 476 seven-unit
-codewords, collective SITOR-B time-diversity FEC, and NAVTEX bulletin parsing.
+codewords, SITOR-A two-way ARQ, collective SITOR-B time-diversity FEC, and NAVTEX bulletin parsing.
 The [code tables and primary sources](../../protocols/sitor/code-tables.md) describe the wire codes.
 
 ## Operator entry points
@@ -31,13 +31,14 @@ corresponds to a 516.3 kHz USB dial.
 
 ## Scope and evidence
 
-The library includes waveform generation for RTTY and collective SITOR-B.
+The library includes waveform generation for RTTY and SITOR.
 The monitors only receive; `console rtty qso` is the two-way RTTY
-terminal.
+terminal and `console sitor-a station` the two-way [SITOR-A](../../protocols/sitor/SITOR-A.md)
+station. Selective Mode-B addressing is not provided. NAVTEX parsing does not certify a bulletin's operational accuracy.
 
 `tests/lanner/` covers the character tables, modulation/demodulation, stream
 boundaries, tone/sample offsets, noise, time diversity and bulletin assembly.
-See [implementation evidence](../../STATUS.md#lanner-rtty-sitor-b-and-navtex).
+See [implementation evidence](../../STATUS.md#lanner-rtty-sitor-and-navtex).
 
 SITOR-A ARQ and selective Mode-B addressing are outside this package. Do not use
 decoded NAVTEX for navigation: parsing does not certify a bulletin's accuracy.

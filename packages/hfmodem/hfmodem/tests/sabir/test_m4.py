@@ -125,7 +125,7 @@ def test_fsm_session_id_screens_and_stamps():
     assert len(io.controls) == n
 
 
-def test_fsm_station_id_cadence_and_disc_callsign():
+def test_fsm_only_names_the_station_in_the_disconnect():
     now = [0.0]
     io, fsm = _connected_initiator(now)
     fsm.on_host_data(bytes(3 * 732))         # three 12-codeword frames
@@ -137,8 +137,8 @@ def test_fsm_station_id_cadence_and_disc_callsign():
                                     mask=wire.cw_mask(range(n_cw)),
                                     aux=wire.ack_aux(None)))
     ids = [c for c in io.controls if c.type == wire.ID]
-    assert ids and ids[0].call == "ALICE"
-    assert fsm.stats["ids"] == [600.0]       # 0 -> 600 s: the configured identification interval
+    assert not ids
+    assert fsm.stats["ids"] == []
     disc = [c for c in io.controls if c.type == wire.DISC]
     assert disc and disc[0].call == "ALICE"
 

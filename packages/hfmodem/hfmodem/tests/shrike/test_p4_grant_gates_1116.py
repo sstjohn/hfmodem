@@ -65,10 +65,10 @@ def test_k4msu_turn_is_taken_on_the_peers_carrier():
     assert round(turns[0]['at'] / FS, 2) == 137.86
     first = next(e for e in keyed(probe, 136.6) if e['kind'] == 'body')
     assert round(first['at'] / FS, 2) == 140.66
-    # The unanswered body walks down to chirps, 3.75 s apart, and their silent
-    # slots outlast the tape.
+    # The first strong V27 behind v53 is at 149.109, on its fourth copy.
     data = [e for e in keyed(probe, 136.6) if e['kind'] != 'word']
-    assert [e['kind'] for e in data[:6]] == ['body']*3 + ['short']*2 + ['chirp']
+    assert [e['kind'] for e in data[:8]] == ['body']*3 + ['short']*4 + ['chirp']
+    assert [(e['value'], e['header']) for e in data[3:7]] == [(53, h) for h in 'ABBB']
     assert not [e for e in data if e['state'] == 'ISS_CLOSE']
     assert probe.reason == 'session ceiling'
 

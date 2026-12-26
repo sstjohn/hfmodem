@@ -13,15 +13,19 @@ radio anywhere near the test."""
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import wave
+from itertools import count
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -32,8 +36,11 @@ from hfmodem.tests import evidence
 from hfmodem.core import wav as recordings
 from hfmodem.core.resample import to_card
 from hfmodem.besra import monitor
+from hfmodem.besra.burst.known import Known
 from hfmodem.besra.phy import demodulator as D
 from hfmodem.besra.phy import modulator as M
+
+from .burst_link import PAIR, burst_link
 
 SIGTERM = pytest.mark.posix_only("Windows ends a process on SIGTERM without running its handler")
 
@@ -98,6 +105,127 @@ def _live(blocks, tmp_path, capsys):
 
 def _frame_lines(out: str) -> list[str]:
     return [ln for ln in out.splitlines() if "  0x" in ln]
+
+
+@pytest.mark.parametrize("source", ["wav", "stdin", "live"])
+def test_an_answer_names_a_link_from_the_station_list(source, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HFMODEM_DATA_DIR", str(tmp_path))
+    for station in PAIR:
+        Known().keep(station)
+    audio, marks = burst_link(turns=((0, b"hello"),))
+    audio = audio[marks["answer"] - 3000:].astype("<i2")
+    if source == "live":
+        out, _ = _live(_card(audio), tmp_path, capsys)
+    else:
+        if source == "wav":
+            path = tmp_path / "answer.wav"
+            with wave.open(str(path), "w") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(D.SAMPLE_RATE)
+                w.writeframes(audio.tobytes())
+            arg = str(path)
+        else:
+            monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(audio.tobytes())))
+            arg = "--stdin"
+        monkeypatch.setattr(sys, "argv", ["monitor", arg])
+        assert monitor.main() == 0
+        out = capsys.readouterr().out
+    assert "W9SSJ > K7ABC  Burst link heard midway" in out
+    assert "W9SSJ: 'hello'" in out
+
+
+def test_close_drops_a_minute_of_decode_but_keeps_the_capture(tmp_path, capsys, monkeypatch):
+    mon = monitor.LiveMonitor(D.Demodulator(), tmp_path / "late.wav")
+
+    def slow(audio):
+        time.sleep(.04 * len(audio) / D.SAMPLE_RATE)
+        return []
+
+    monkeypatch.setattr(mon._burst, "feed", slow)
+    block = np.full(2 * R.FS_RADIO, .25, dtype=np.float32)
+    for _ in range(30):
+        mon.push(block)
+        # Only the decoder is behind. Let the recorder keep up with the source.
+        written = threading.Event()
+        mon.session.after_pending(written.set)
+        assert written.wait(5)
+    start = time.monotonic()
+    mon.close()
+    assert time.monotonic() - start < 2
+    assert capsys.readouterr().out.count("60.0 s not decoded") == 1
+    facts = json.loads((tmp_path / "late.json").read_text())
+    assert facts["samples"] == 60 * R.FS_RADIO and facts["peak"] == .25
+    with wave.open(recordings.source(recordings.segments(tmp_path / facts["wav"])[0])) as w:
+        assert w.getnframes() == 60 * R.FS_RADIO
+
+
+def test_pump_skips_late_burst_and_close_shows_the_last_ardop_frame(tmp_path, capsys, monkeypatch):
+    mon = monitor.LiveMonitor(D.Demodulator(), tmp_path / "tail.wav")
+    skipped = []
+    skip = mon._burst.skip
+
+    def count(n):
+        skipped.append(n)
+        skip(n)
+
+    monkeypatch.setattr(mon._burst, "skip", count)
+    mon.push(np.zeros(11 * R.FS_RADIO, dtype=np.float32))
+    while mon._n < mon._acquired:
+        mon.pump()
+    frame = M.render_frame(0x30, caller="W9SSJ", grid="EN63", session_id=0xFF)
+    blocks = _card(frame)
+    for block in blocks[:-6]:
+        mon.push(block)
+        mon.pump()
+    assert not mon._frames
+    for block in blocks[-6:]:
+        mon.push(block)
+    mon.close()
+    out = capsys.readouterr().out
+    assert "W9SSJ  EN63" in out and mon._frames == 1
+    assert sum(skipped) == 10 * D.SAMPLE_RATE and "skipped" in out
+    assert mon._burst._at == 11 * D.SAMPLE_RATE + len(frame)
+
+
+def _slow_clock():
+    clock = Mock(wraps=time)
+    clock.monotonic.side_effect = count(step=2)
+    return clock
+
+
+def test_pump_keeps_short_backlogs_and_catches_up_across_calls(tmp_path, monkeypatch):
+    mon = monitor.LiveMonitor(D.Demodulator(), tmp_path / "busy.wav")
+    skipped = []
+    monkeypatch.setattr(mon._burst, "skip", skipped.append)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(monitor, "time", _slow_clock())
+            for seconds, lost in ((9, 0), (10, 9), (2, 0)):
+                mon.push(np.zeros(seconds * R.FS_RADIO, dtype=np.float32))
+                for n in range(seconds):
+                    mon.pump()
+                    assert mon._acquired - mon._n == (seconds - n - 1) * R.FS_RADIO
+                assert skipped == [D.SAMPLE_RATE] * lost
+                skipped.clear()
+    finally:
+        mon.close()
+
+
+def test_runner_reads_the_close_in_a_slow_last_block(monkeypatch, capsys, tmp_path):
+    from creance.monitor.runners import besra_runner as runner
+
+    monkeypatch.setenv("HFMODEM_DATA_DIR", str(tmp_path))
+    audio, _ = burst_link(turns=((0, b"hello"),))
+    block = int(runner.BLOCK_S * D.SAMPLE_RATE)
+    audio = np.pad(audio, ((-len(audio) - D.SAMPLE_RATE) % block, 0))
+    raw = resample_poly(audio, 4, 1).astype("<i2").tobytes()
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw)))
+    monkeypatch.setattr(runner, "time", _slow_clock(), raising=False)
+    assert runner.main([]) == 0
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert lines[-1]["kind"] == "Burst closed"
+    assert lines[-1]["station"] == PAIR[0]
 
 
 def test_live_monitor_keeps_frames_acquired_out_of_order(tmp_path, capsys):
@@ -257,15 +385,6 @@ _CORPUS = evidence.CORPUS
 _KC3OWM = {"7102k_065457": ("KC3OWM", "K4PAR-2"), "7101k_065546": ("KC3OWM", "AB4NW")}
 
 
-#: Extra ConReqs the rolling window finds that a whole-capture pass over the same
-#: recording does not. Not false ones: this station repeats its ConReq on a 3.59 s
-#: grid (a 1.745 s frame plus the 2.0 s interval), these fill it in unbroken from
-#: 1.78 to 16.13 s, and every one decodes the same RS-validated KC3OWM > K4PAR-2
-#: callsign block. A 44 s pass buries them because the demodulator's silence gate
-#: is a fraction of the *capture's* peak, where a 6 s window sets a far lower bar.
-_EXTRA = {"7102k_065457": [1.78, 5.37, 12.55]}
-
-
 @pytest.mark.parametrize("name,call", sorted(_KC3OWM.items()))
 def test_live_path_finds_the_offair_conreqs_the_file_path_does(name, call, tmp_path, capsys):
     """The acceptance test for the live decode: real off-air ARDOP, played into the
@@ -283,8 +402,7 @@ def test_live_path_finds_the_offair_conreqs_the_file_path_does(name, call, tmp_p
 
     at12 = np.clip(np.round(resample_poly(raw.astype(np.float64), 12000, R.FS_RADIO)),
                    -32768, 32767).astype("<i2")
-    expect = sorted([f.offset / D.SAMPLE_RATE for f in D.decode(at12) if f.ok]
-                    + _EXTRA.get(name, []))
+    expect = [f.offset / D.SAMPLE_RATE for f in D.decode(at12) if f.ok]
     caller, target = call
     assert len(expect) >= 2, f"corpus changed: {name} now decodes {len(expect)} frames"
 

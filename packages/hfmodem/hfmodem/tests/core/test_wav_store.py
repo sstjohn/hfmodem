@@ -252,15 +252,20 @@ def test_rehear_finds_each_recording_once_in_whichever_form_it_rests(tmp_path):
 
 
 def test_flac_spawn_closes_handles_only_on_windows(monkeypatch):
-    from types import SimpleNamespace
-    import os
     calls = []
-    def run(argv, **kwargs):
-        calls.append((argv, kwargs))
-        return SimpleNamespace(returncode=0)
+    class Launch:
+        returncode = 0
+        def __init__(self, argv, **kwargs):
+            calls.append((argv, kwargs))
+        def __enter__(self):
+            return self
+        def __exit__(self, *exc):
+            pass
+        def communicate(self, timeout=None):
+            return None, ""
     with monkeypatch.context() as patch:
         patch.setattr(wav, "_flac_exe", lambda: "/absolute/flac")
-        patch.setattr(wav.subprocess, "run", run)
+        patch.setattr(wav.subprocess, "Popen", Launch)
         wav._flac("--version")
     assert calls[0][0] == ["/absolute/flac", "-s", "-f", "--version"]
     assert calls[0][1]["close_fds"] is (os.name == "nt")
@@ -312,11 +317,141 @@ def test_a_finished_capture_segment_is_compressed_before_close(tmp_path, monkeyp
 def test_a_detached_store_compresses_a_finished_segment(tmp_path):
     path = tmp_path / "receive.wav"
     wav.write(path, np.zeros(4800), FS)
-    wav.store_detached(path, tmp_path / "receive.store.log")
+    sidecar = tmp_path / "receive.json"
+    sidecar.write_text(json.dumps({"wav": path.name, "segments": [path.name]}))
+    wav.store_detached(tmp_path, sidecar.name, tmp_path / "receive.store.log")
     deadline = time.monotonic() + 20
-    while path.exists() and time.monotonic() < deadline:
+    while "sha256" not in sidecar.read_text() and time.monotonic() < deadline:
         time.sleep(0.05)
     assert (tmp_path / "receive.flac").is_file() and not path.exists()
+    side = json.loads(sidecar.read_text())
+    assert side["wav"] == "receive.flac" and side["segments"] == ["receive.flac"]
+
+
+def test_close_returns_while_a_segment_is_still_being_stored(tmp_path, monkeypatch):
+    """Two segments, the first mid-FLAC: close leaves both whole and stores them after."""
+    monkeypatch.setattr(wav, "SEGMENT_SAMPLES", 60 * 48000)
+    flac, busy, let = wav._flac, threading.Event(), threading.Event()
+
+    def held(*args, stop=None):
+        busy.set()
+        while not let.is_set():
+            if stop.is_set():
+                raise OSError("interrupted")
+            time.sleep(0.01)
+        return flac(*args, stop=stop)
+
+    monkeypatch.setattr(wav, "_flac", held)
+    rec = wav.CaptureRecorder(tmp_path / "receive.wav", rate=FS, store_behind=True)
+    samples = np.random.default_rng(7).uniform(-.5, .5, 60 * FS + 4800).astype(np.float32)
+    rec.push(samples)
+    rec.drain()
+    assert busy.wait(20)
+    rec.close()
+    sidecar = tmp_path / "receive.json"
+    side = json.loads(sidecar.read_text())
+    assert side["samples"] == len(samples) and "rms_dbfs" in side
+    assert [Path(name).suffix for name in side["segments"]] == [".wav", ".wav"]
+    expect = np.clip(np.round(samples * 32768.0), -32768, 32767) / 32768
+    assert np.array_equal(wav.read(tmp_path / "receive.wav"), expect)
+    let.set()
+    deadline = time.monotonic() + 30
+    while ".wav" in "".join(json.loads(sidecar.read_text())["segments"]) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert [p.suffix for p in wav.segments(tmp_path / "receive.wav")] == [".flac", ".flac"]
+    assert json.loads(sidecar.read_text())["samples"] == len(samples)
+    assert np.array_equal(wav.read(tmp_path / "receive.wav"), expect)
+
+
+def test_an_exit_hands_unfinished_stores_to_a_child(tmp_path):
+    """The process ends at once; the FLAC and the sidecar naming it follow."""
+    code = f"""
+import numpy as np, time
+from pathlib import Path
+from hfmodem.core import wav
+def slow(*args, stop=None):
+    while not stop.is_set():
+        time.sleep(.01)
+    raise OSError('interrupted')
+wav._flac = slow
+rec = wav.CaptureRecorder(Path({str(tmp_path)!r}) / 'receive.wav', rate={FS}, store_behind=True)
+rec.push(np.zeros(4800, np.float32))
+rec.close()
+"""
+    package = str(Path(wav.__file__).resolve().parents[2])
+    env = os.environ | {"PYTHONPATH": os.pathsep.join(filter(None, (package, os.environ.get("PYTHONPATH"))))}
+    ended = subprocess.run([sys.executable, "-c", code], env=env, check=True, timeout=60, capture_output=True, text=True)
+    assert ended.stderr == ""
+    sidecar = tmp_path / "receive.json"
+    deadline = time.monotonic() + 30
+    while "sha256" not in sidecar.read_text() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    side = json.loads(sidecar.read_text())
+    assert side["wav"].endswith(".flac") and side["segments"] == [side["wav"]] and side["samples"] == 4800
+    assert [p.suffix for p in wav.segments(tmp_path / "receive.wav")] == [".flac"]
+
+
+def _left(directory, seconds=0.1):
+    """A closed recording whose owner ended partway through its FLAC."""
+    directory.mkdir(parents=True)
+    path = directory / "receive-20261223T0101Z.wav"
+    _tap(path, seconds)
+    path.with_suffix(".flac.part").write_bytes(b"fLaC cut short")
+    (directory / "receive.json").write_text(json.dumps({"wav": path.name, "segments": [path.name], "samples": 4800}))
+    return path, _sha(path.read_bytes())
+
+
+def test_a_start_finishes_the_stores_of_owners_that_are_gone(tmp_path):
+    path, original = _left(tmp_path / "earlier")
+    owned, _ = _left(tmp_path / "owned")
+    claim = wav._claim_stores(owned.with_name("receive.json"))
+    wav.resume_stores(tmp_path, "*/receive.json")
+    sidecar = path.with_name("receive.json")
+    deadline = time.monotonic() + 30
+    while (path.exists() or list(path.parent.glob("*.lock"))) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    side = json.loads(sidecar.read_text())
+    assert side["wav"] == path.with_suffix(".flac").name and side["segments"] == [side["wav"]]
+    assert side["sha256"] == original == _sha(wav.source(path.with_suffix(".flac")).read())
+    assert sorted(p.name for p in path.parent.iterdir()) == [side["wav"], "receive.json"]
+    assert owned.is_file() and owned.with_suffix(".flac.part").is_file()
+    wav._release_stores(claim)
+
+
+def test_a_store_that_ended_before_its_sidecar_is_named(tmp_path):
+    path, original = _left(tmp_path / "earlier")
+    wav.store(path)
+    path.with_suffix(".flac.part").touch()
+    wav.finish_stores(tmp_path, "*/receive.json")
+    side = json.loads(path.with_name("receive.json").read_text())
+    assert side["segments"] == [path.with_suffix(".flac").name] and side["sha256"] == original
+    assert not path.with_suffix(".flac.part").exists()
+
+
+def test_a_start_with_nothing_left_starts_no_process(tmp_path, monkeypatch):
+    path, _ = _left(tmp_path / "earlier")
+    wav.finish_stores(tmp_path, "*/receive.json")
+    monkeypatch.setattr(wav, "store_detached", lambda *a, **k: pytest.fail("nothing to store"))
+    wav.resume_stores(tmp_path, "*/receive.json")
+
+
+@pytest.mark.parametrize("exiting", [True, False])
+@pytest.mark.parametrize("contained", [True, False])
+def test_windows_detaches_a_store_from_the_job_and_the_child_tree(monkeypatch, exiting, contained):
+    calls = []
+
+    def launch(command, *, timeout, creationflags, **streams):
+        calls.append(("parent", command[-2:], creationflags))
+        if contained:
+            raise PermissionError(5, "Access is denied")
+
+    monkeypatch.setattr(wav.subprocess, "run", launch)
+    monkeypatch.setattr(wav.subprocess, "Popen", lambda command, *, creationflags:
+                        calls.append(("child", command, creationflags)))
+    wav._detach_windows(["python", "store"], exiting, {})
+    parent = ("parent", ["python", "store"], 0x09000200)
+    plain = ("child", ["python", "store"], 0x08000200)
+    assert calls == ([parent, plain] if contained and not exiting else [parent])
 
 
 def test_rehear_folds_segments_into_one_logical_recording(tmp_path, monkeypatch):

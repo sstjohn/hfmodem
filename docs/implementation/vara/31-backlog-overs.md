@@ -15,6 +15,11 @@ base capacity. Pending bodies, announced finals, actual NAK recovery, FILES cont
 and explicit TX ladders keep their protection. An already announced delivery is never
 extended, and the turn release that a final owes is always sent.
 
+A fit hint of 6 names no end: more is queued than any level's remainder can say.
+On a wide high-speed link, bytes written behind such a frame extend its
+delivery. A named remainder, a recovery and a BW500 link keep the protected
+prefix described above.
+
 ## Recorded behavior
 
 The recorded VARA HF exchanges include 58 BW500 level-13 DATA rows,

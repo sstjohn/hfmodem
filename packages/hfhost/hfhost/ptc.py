@@ -26,6 +26,7 @@ direction-aware. That is a property of the dialect, not a shortcut here.
 
 from __future__ import annotations
 
+import math
 import re
 import threading
 import time
@@ -36,6 +37,12 @@ HEADER = b"\xaa\xaa"
 REQUEST = b"\xaa\xaa\xaa\x55"          # modem asks for a repeat after a bad CRC
 MAX_DATA = 256                          # manual 10.9.3
 NACK_TIMEOUT = 0.25                     # manual 10.9.3, a minimum
+FRAME_RETRIES = 3
+# Allow one long cycle and a cycle for decode/backlog, plus a capture
+# stall. P3 longpath (4.2 s) covers normal P3 and P4 (3.75 s).
+SILENCE_RETRIES = math.ceil((2 * 4.2 + 2.0) / NACK_TIMEOUT) - 1
+# The transport must also allow a frame in progress and scheduling jitter.
+EXCHANGE_LIMIT_S = (SILENCE_RETRIES + 1) * NACK_TIMEOUT + 1.0
 
 # modem -> host response codes (manual 10.6 / WA8DED guide)
 OK, MSG, FAIL, LINK = 0, 1, 2, 3
@@ -320,6 +327,9 @@ class PtcClient:
         self._counter = 0
         self._buffered = b""
         self._first = True
+        self._last: Response | None = None
+        self._copies = 0
+        self._check_channel: int | None = None
 
     # -- terminal mode -----------------------------------------------------
 
@@ -340,6 +350,8 @@ class PtcClient:
         with self._lock:
             self.deframer = Deframer()
             self._counter, self._buffered, self._first = 0, b"", True
+            self._last, self._copies = None, 0
+            self._check_channel = None
             self._hostmode = True
 
     def leave_hostmode(self, timeout: float = NACK_TIMEOUT) -> None:
@@ -359,11 +371,10 @@ class PtcClient:
         it on the wire (10.9.3)."""
         with self._lock:
             self._counter ^= 1
-            frame = replace(packet, counter=self._counter,
-                            ignore_counter=self._first).encode()
+            stamped = replace(packet, counter=self._counter, ignore_counter=self._first)
+            self._buffered = stamped.encode()
             self._first = False
-            self._buffered = frame
-            self._write(frame)
+            self._write(self._buffered)
 
     def repeat(self) -> None:
         """Retransmit the buffered packet, request bit unchanged (10.9.3)."""
@@ -374,23 +385,45 @@ class PtcClient:
             self._write(self._buffered)
 
     def exchange(self, packet: Packet, *, timeout: float = NACK_TIMEOUT,
-                 retries: int = 3) -> Response:
-        """One host action and the one modem reaction it draws (10.9.2).
-
-        Silence past `timeout`, a request packet, or a reply that fails its CRC
-        are all NACK conditions, and all draw the same reaction: send the
-        buffered packet again.
-        """
+                 retries: int | None = None) -> Response:
+        """Drop possible copies and repeat the action on timeout or NACK.
+        If equal replies leave the copy count uncertain, use L on another
+        channel before the next retryable action on this one."""
         with self._lock:
+            # Only L can safely run again with bit 6 set.
+            first = self._hostmode and self._first
+            if first and packet.is_command:
+                first = packet.data.upper().split(maxsplit=1)[:1] != [b"L"]
+            if retries != 0 and (first or packet.channel == self._check_channel):
+                self.ask("L", 0 if packet.channel else 1, timeout=timeout, retries=retries)
+            owed = self._copies
             self.send(packet)
-            left = retries
-            while (resp := self._reaction(timeout)) is None:
-                if not left:
+            limit = FRAME_RETRIES if retries is None else retries
+            if retries is None and timeout == NACK_TIMEOUT:
+                limit = SILENCE_RETRIES
+            repeated = 0
+            nacks = self.deframer.nacks
+            while True:
+                resp, extra = self._reaction(timeout, packet.channel)
+                if resp is not None:
+                    # A NACK can belong to an outstanding repeat of the previous action.
+                    current_nacks = max(0, self.deframer.nacks - nacks - self._copies)
+                    self._copies = max(0, repeated - current_nacks - extra)
+                    # A lost copy looks just like a slow equal answer with a replay still due.
+                    self._check_channel = None
+                    if owed and resp == self._last and self._copies:
+                        self._check_channel = resp.channel
+                    self._last = resp
+                    return resp
+                if retries is None and (self.deframer.nacks != nacks or self.deframer.partial):
+                    limit = FRAME_RETRIES
+                if repeated >= limit:
+                    if retries == 0:
+                        self._check_channel = packet.channel
                     raise PtcError(f"no reaction to {packet.data[:24]!r}"
-                                   f" after {retries} repeats")
-                left -= 1
+                                   f" after {repeated} repeats")
+                repeated += 1
                 self.repeat()
-            return resp
 
     def cmd(self, text: str, channel: int | None = None) -> None:
         ch = self.channel if channel is None else channel
@@ -426,25 +459,29 @@ class PtcClient:
 
     # -- transport ---------------------------------------------------------
 
-    def _reaction(self, timeout: float) -> Response | None:
-        """Wait out one modem reaction, or None for a NACK condition (10.9.3)."""
+    def _reaction(self, timeout: float, channel: int) -> tuple[Response | None, int]:
+        """Return the reaction and copies already read, or None on a NACK."""
         nacks = self.deframer.nacks
         deadline = time.monotonic() + timeout
         while True:
             chunk = self._read_some()
             if chunk:
-                # Exactly one reaction follows one action (10.9.2), so a second
-                # response here would be the modem breaking the protocol.
-                for resp in self.deframer.feed(chunk):
-                    return resp
+                replies = self.deframer.feed(chunk)
+                for i, resp in enumerate(replies):
+                    # A timed-out one-shot may answer before the other channel does.
+                    if self._check_channel is not None and resp.channel != channel:
+                        continue
+                    if not self._copies or resp != self._last:
+                        return resp, len(replies) - i - 1
+                    self._copies -= 1
                 if self.deframer.nacks != nacks:
-                    return None
+                    return None, 0
                 # "Timeout watchdog is stopped as soon as a packet-header is
                 # received" (10.9.3): a frame that has begun gets its own window.
                 if self.deframer.partial:
                     deadline = time.monotonic() + timeout
             elif time.monotonic() >= deadline:
-                return None
+                return None, 0
             else:
                 time.sleep(0.001)
 

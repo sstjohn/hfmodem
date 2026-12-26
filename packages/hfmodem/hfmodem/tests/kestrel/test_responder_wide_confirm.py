@@ -125,3 +125,13 @@ def test_empty_initial_wide_turn_keeps_polling_on_the_responder_cadence(bw, rout
     hs.idle_keepalive()
     assert len(io.sent) == sent+1
     assert np.array_equal(io.sent[-1], M.synth_tone_pairs(F.control_bursts(hs.caller, bw, 1)[1]))
+
+
+def test_only_the_expected_caller_gets_a_link_setup_ack():
+    io = _IO()
+    io.accept_caller = lambda caller, called: caller == 'N0TEST'
+    hs = A.VaraStationHandshake(['W9SSJ'], io, bw='2300')
+    hs.role, hs.called, hs.state = 'responder', 'W9SSJ', A.VaraState.CONNECTING
+    frame = F.link_setup_frame('W1AW', bw='2300', high_speed=False, compression='OFF')
+    assert not hs._take_link_setup(frame)
+    assert not io.sent and hs.state == A.VaraState.DISCONNECTED

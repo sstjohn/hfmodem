@@ -375,13 +375,13 @@ HB9AK. The long-cycle placement lacks a stock P2 recording.
 | position | `pactor2.cs_slot`: **0.892 s** short, **3.392 s** long, from the answered packet's phase reference | HB9AK short-cycle answers: median 892.15 ms (n=26); long-cycle placement is unmeasured on stock P2 |
 | stagger | the same T/2 the two virtual carriers carry everywhere else in PACTOR-2, and the swap with them | §1.4, §7.11 |
 
-**Local round trip.** Our own renderer and our own reader close:
-every codeword reads at zero bit errors in both arrangements at 48 and 12 kHz, no
-codeword is manufactured out of 400 windows of noise or out of 40 SL3 data
-fields, and a whole rendered link — connect, announcement, twelve PACTOR-2
-packets at three levels with the peer answering on the raster — returns 12 of 12
-fields byte-exact and 12 of 12 codewords at zero errors. That is a round trip and
-it does not establish a completed native link with a stock PACTOR-2 station.
+**Local round trip.** Our own renderer and our own reader close: every codeword
+reads at zero bit errors in both arrangements at 48 and 12 kHz, no codeword is
+manufactured out of 400 windows of noise or out of 40 SL3 data fields, and a
+whole rendered link — connect, announcement, twelve PACTOR-2 packets at three
+levels with the peer answering on the raster — returns 12 of 12 fields byte-exact
+and 12 of 12 codewords at zero errors. That is a round trip, not a link with a
+stock PACTOR-2 station.
 
 **An independent monitor cannot arbitrate it, and that is now measured rather
 than assumed.**
@@ -709,10 +709,10 @@ and the lower carrier at `2k+1` for symbol `k`. Each carrier is sampled on its
 own fitted symbol grid; the lower carrier leads by half a symbol (§1.4.1).
 There is no additional whole-symbol lane lag.
 
-`tests/shrike/test_p2rx.py` checks the differential demodulator against fixed
-reference vectors on the published FEC recording. The comparison searches
-carrier offset, symbol period and alignment, and includes shuffled-vector and
-wrong-recording controls. Carrier order does not settle constellation polarity:
+`tests/shrike/test_p2rx.py` checks the differential demodulator on recorded
+packets with a valid CRC, which say what every symbol on each carrier was. The
+comparison searches symbol period and alignment, and includes shuffled-symbol
+and wrong-carrier controls. Carrier order does not settle constellation polarity:
 a four-phase alphabet permits quarter-turn rotations, which the frame CRC must
 resolve.
 
@@ -851,7 +851,7 @@ end that could see them.
 
 ### 7.7 The ARQ recording does not demodulate, and is not evidence  [P: 2 clips]
 
-Both published recordings had been treated as two negatives. Only one of them is.
+Of the two published recordings, only one is a negative.
 
 At packet granularity — 72 symbols, the standard cycle's data field — with the
 symbol period and phase fitted freely inside each packet, and a null built by

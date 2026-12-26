@@ -386,6 +386,37 @@ def test_a_long_answer_placed_by_packet_length(tr, read):
     assert _read(rx, audio, phase, cycle_n=long_n) == (0 if read else None)
 
 
+@pytest.mark.parametrize("late_ms", [0, 46, 57, 65])
+def test_a_long_answer_is_read_as_late_as_a_short_one(late_ms):
+    """Twice, cold and then where the first was read, in a window that closes
+    where the read says it needs no more: 14 ms ahead of the FTDX10's own
+    deadline, 3.682 s."""
+    rx = _iss()
+    rx.host.peer.invert = False
+    phase, long_n = FS // 2, round(spec.CYCLE_LONG_S * FS)
+    end = rx._p2_read_end(onair._P2KeyedReply(1, phase, phase + round(3.298 * FS), long_n, False))
+    assert end - phase <= round(3.669 * FS)
+    audio = _answer_at(phase + round((3.392 + late_ms / 1000) * FS), phase + long_n, 0, False)
+    for slot in (1, 4):
+        assert _read(rx, audio, phase, slot=slot, cycle_n=long_n, end=end) == 0
+
+
+@pytest.mark.parametrize("ours, reads", [(True, 1), (False, 0)])
+def test_only_a_peer_that_followed_us_up_is_listened_for_in_pactor_1(monkeypatch, ours, reads):
+    """The peer that opened PACTOR-2 has no upgrade of ours to refuse."""
+    rx, asked = _iss(), []
+    monkeypatch.setattr(rx, "_p1_cs", lambda seg, at: asked.append(at))
+    phase = FS // 2
+    emitted = phase + round(.818 * FS)
+    raster = SimpleNamespace(
+        _p2_keyed_reply=onair._P2KeyedReply(1, phase, emitted, SLOT_N, False),
+        _p3_keyed_reply=None, keyed_slot=1, sending=True, _p2_grid_ours=ours,
+        rx_due_in=lambda lo, hi: _nominal(phase))
+    window = np.zeros(phase + SLOT_N - emitted)
+    assert rx.control_signal_in(window, emitted, raster)[0] is None
+    assert len(asked) == reads
+
+
 def test_the_short_cycle_keeps_its_12_ms():
     audio = _answer_at(FS // 2 + round(.872 * FS), FS // 2 + SLOT_N, 0, False)
     assert _read(_iss(), audio, FS // 2) is None

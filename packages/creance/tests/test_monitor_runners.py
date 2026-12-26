@@ -511,16 +511,15 @@ def test_shrike_says_no_pactor3_codeword_over_vara(fixture):
 
 
 def _dragon_chirp(index: int, hz: float) -> bytes:
-    """One of the four recorded Dragon chirps, as `corpuslib/test_watch` prepares
-    them: lifted by the 242.4 Hz its README says the recording sits low, then by
-    ``hz`` more, and set 6 s into a stream so it crosses a block boundary."""
+    """One of the four recorded Dragon chirps, brought to centre and then moved
+    by ``hz``, and set 6 s into a stream so it crosses a block boundary."""
     import numpy as np
-    from hfmodem import tests
+    from hfmodem.tests.shrike import corpora
     from scipy.signal import hilbert, resample_poly
 
-    with np.load(Path(tests.__file__).parent / "shrike/fixtures/sigidwiki/p4-chirps/audio.npz") as z:
-        fs, x = int(z["fs"]), z["audio"][index].astype(float)
-    x = (hilbert(x) * np.exp(2j * np.pi * (242.4 + hz) * np.arange(x.size) / fs)).real
+    fs, rows, _ = corpora.chirps()
+    x = rows[index]
+    x = (hilbert(x) * np.exp(2j * np.pi * (hz - corpora.CHIRPS_CFO) * np.arange(x.size) / fs)).real
     x = np.r_[np.zeros(6 * 48000), resample_poly(x, 48000, fs), np.zeros(4800)]
     return (x / np.abs(x).max() * 0.5 * 32767).astype("<i2").tobytes()
 
@@ -528,8 +527,7 @@ def _dragon_chirp(index: int, hz: float) -> bytes:
 @_live(P4)
 @pytest.mark.parametrize("index", range(4))
 def test_p4_reads_the_chirp_offset(index):
-    """Lifted by the 242.4 Hz the fixture's note says the recording sits low,
-    the chirp's truth is 0 Hz, and the dual-lane header search reads it within
+    """Brought to centre, the chirp's truth is 0 Hz, and the dual-lane header search reads it within
     what its 150 ms header resolves, 1 / 0.15 s = 6.7 Hz, plus one step of its
     4 Hz grid. Slid by a known amount, the reading follows the slide to the
     grid."""
@@ -600,10 +598,110 @@ def test_p4_reads_a_chat_frame_504_hz_up_as_it_is_heard():
     heard = _run(P4, np.r_[band, pcm, band].tobytes())
     got = [d for d in heard if d["kind"] == "P4-FRAME"]
     assert [(d["grade"], round(d["t"], 1)) for d in got] == [(CONFIRMED, 3.3)]
-    assert "SL8 normal 128B status=0x12" in got[0]["detail"]
+    assert "SL8 normal short 128B status=0x12" in got[0]["detail"]
     assert abs(got[0]["offset_hz"] - 504.0) < 3
     assert got[0]["text_lines"][0].startswith("115 OK, going to disconnect")
     assert not any(d["kind"] == "P4-NORMAL" for d in heard)
+
+
+@pytest.mark.skipif(not P4.available(), reason="p4 needs the corpus collector beside it")
+@pytest.mark.parametrize("args", [(), ("--exhaustive",)])
+def test_p4_prints_a_longpath_greeting(args):
+    """K4MSU's link on 12-24 from its entry chirp: longs 4.2 s apart, some sent
+    again, one under a carrier."""
+    import dataclasses
+    import numpy as np
+    from hfmodem import tests
+    from hfmodem.tests.evidence import require_input
+    from scipy.io import wavfile
+    from scipy.signal import resample_poly
+
+    rate, pcm = wavfile.read(require_input(
+        Path(tests.__file__).parent / "shrike/fixtures/k4msu-1224-longpath-greeting.wav"))
+    audio = np.clip(resample_poly(pcm.astype(float), 48000 // rate, 1), -32768, 32767)
+    heard = _run(dataclasses.replace(P4, args=(*P4.args, *args)), audio.astype("<i2").tobytes())
+    assert [d["kind"] for d in heard] == ["P4-CHIRP-CRC"] + ["P4-FRAME"] * 9
+    assert all(d["grade"] == CONFIRMED and d["packet"][3] for d in heard)
+    assert ["repeat" in d["detail"] for d in heard] == [
+        False, False, True, False, True, True, True, False, False, False]
+    assert [line for d in heard for line in d["text_lines"]] == [
+        "lcome to K4MSU Winlink", " Gateway at Murray State University", "N5P",
+        "Z has 120 daily minutes remaining with K", "4MSU (EM56UO)",
+        "{SFI = 88 On 2026-12-23", " 23:00 UTC}", "[WL2K-5.0-B2FWIHJM$]", ";PQ: 1",
+        "8982617", "CMS via K4MSU >"]
+
+
+@pytest.mark.skipif(not P4.available(), reason="p4 needs the corpus collector beside it")
+def test_p4_prints_both_of_two_stations_heard_at_once():
+    """VE3KPG 400 Hz above K4MSU, 10 s into its greeting: one long of each starts
+    within half a second of one of the other's."""
+    import numpy as np
+    from hfmodem import tests
+    from hfmodem.tests.evidence import require_input
+    from scipy.io import wavfile
+    from scipy.signal import hilbert, resample_poly
+
+    def audio(name):
+        rate, pcm = wavfile.read(require_input(Path(tests.__file__).parent / "shrike/fixtures" / name))
+        x = resample_poly(pcm / 32768, 48000 // rate, 1)
+        return x / x.std()
+
+    one, two = audio("k4msu-1224-longpath-greeting.wav"), audio("ve3kpg-0929-greeting-longs.wav")
+    both, at = one.copy(), 10 * 48000
+    size = min(len(two), len(one) - at)
+    both[at:at + size] += (hilbert(two) * np.exp(
+        2j * np.pi * 400 * np.arange(len(two)) / 48000)).real[:size]
+    heard = [d for d in _run(P4, (both / abs(both).max() * 30000).astype("<i2").tobytes())
+             if d["kind"] == "P4-FRAME"]
+    up = [d for d in heard if abs(d["offset_hz"] - 401) < 10]
+    assert any(abs(d["t"] - u["t"]) < p4.DEDUP_S for u in up for d in heard if d not in up)
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_p4_slow_clock_only_limits_live_searches(monkeypatch, capsys, live):
+    import io
+    from types import SimpleNamespace
+    monkeypatch.syspath_prepend(Path(__file__).resolve().parents[3] / 'tools')
+    from corpuslib import detector
+    from pchat_watch import p4stream
+
+    searches, words = [], []
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(bytes(4 * 96000))))
+    monkeypatch.setattr(p4.Pace, "lag_s", property(lambda self: 600.))
+    monkeypatch.setattr(detector, "chirp_events", lambda *args: [])
+    monkeypatch.setattr(detector, "chirp_carrier", lambda audio: (0., 0.))
+    monkeypatch.setattr(p4stream.Reader, "push", lambda self, audio, *, last, link_only:
+                        searches.append(link_only) or ([], []))
+    monkeypatch.setattr(p4stream.Reader, "linked", lambda *args: True)
+    monkeypatch.setattr(p4, "spreads", lambda *args: [])
+    monkeypatch.setattr(p4, "bursts", lambda *args: words.append(True) or ([], []))
+    assert p4.main([] if live else ["--recording"]) == 0
+    assert searches == [live] * 3
+    assert len(words) == (0 if live else 3)
+    warnings = capsys.readouterr().err.splitlines()
+    assert len(warnings) == int(live)
+    if live:
+        assert "PACTOR-4" in warnings[0]
+
+
+def test_p4_pace_counts_audio_taken_in_without_a_wait():
+    now = [0.0]
+    pace = p4.Pace(lambda: now[0])
+
+    class Stream:
+        waits = 0.0
+
+        def read(self, size):
+            now[0] += self.waits
+            return bytes(size)
+
+    stream = Stream()
+    now[0] = 4.0
+    pace.read(stream, 96000)
+    assert pace.lag_s == 3.0
+    stream.waits = .1
+    pace.read(stream, 9600)
+    assert pace.lag_s == 0.0
 
 
 PACTORIV_AUDIO1 = CORPUS / "sigidwiki" / "PACTORIVaudio1.mp3"

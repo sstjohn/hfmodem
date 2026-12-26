@@ -1,0 +1,10 @@
+{
+  "aj6lg.flac": {
+    "source": "20261224T041930Z-W9SSJ-AJ6LG-338c2eadedb64f84be334cf85da71a7c, rx lane",
+    "start_sample": 3072000,
+    "samples": 384000,
+    "sample_rate": 48000,
+    "sha256": "765b41a28414791cfecfe7057466ce4004c0a0e8c04f2010092f316b98a6372f"
+  },
+  "classification": "BW500 turn request from AJ6LG to W9SSJ, 4.90-6.27 s into the clip and 5.1 s after a level-4 link-setup, under a rise in band noise. 15 of its 32 tones stand clear, 7 of them right; the whole frame scores 1.18."
+}

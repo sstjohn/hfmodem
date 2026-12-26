@@ -76,12 +76,12 @@ def test_acknowledged_whole_field_starts_new_counter_at_requested_lower_level():
     host, seam = _sender(message, sl=3, seq=2, trial_from=2)
     a = host.arq
     field = seam.frames[-1][2]
-    assert len(field) == 23
+    assert len(field) == 59
     a.note_unreadable_answer(answer=True)
     cycle(host, 5)
     cycle(host, 5)
     # P3-DESC-1217: the second CS5 still requests SL2; the sixth asks SL1.
-    assert seam.frames[-1] == (2, 2, field) and a.speed_level == 2
+    assert seam.frames[-1] == (2, 2, field[:23]) and a.speed_level == 2
     for _ in range(4):
         cycle(host, 5)
     # Class B P3-CS5-1218: the sixth command physically cuts to SL1.
@@ -98,15 +98,15 @@ def test_trial_cs4_then_first_and_sixth_cs5_recut_the_unread_field():
     host, seam = _sender(message, sl=3, seq=2, trial_from=2)
     a = host.arq
     field = seam.frames[-1][2]
-    assert len(field) == 23
+    assert len(field) == 59
     cycle(host, 4)
     assert seam.frames[-1] == (3, 2, field)
     cycle(host, 5)
-    assert seam.frames[-1] == (2, 2, field)
+    assert seam.frames[-1] == (2, 2, field[:23])
     # P3-DESC-1217: four held requests retain the exact field before SL1.
     for _ in range(4):
         cycle(host, 5)
-        assert seam.frames[-1] == (2, 2, field)
+        assert seam.frames[-1] == (2, 2, field[:23])
     cycle(host, 5)
     assert seam.frames[-1] == (1, 2, field[:5]) and a.speed_level == 1
     assert a._inflight.payload + bytes(a._outbuf) == message

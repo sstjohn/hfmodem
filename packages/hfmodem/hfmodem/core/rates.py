@@ -15,13 +15,10 @@ reported at is what a session's cadence is measured against: shrike's peer holds
 a 1.25 s raster to a tenth of a millisecond over 77 seconds, and a timebase that
 drifts cannot see that.
 
-Which leaves the two ways that timebase can be wrong, and they are here because
-three capture front ends ask the same question of the same card and had been
-answering it from three states of repair. `lost_step` is capture the converter
-timestamped and Python was never handed; `rate_fit` is the rate itself. They are
-read together — the fit's numerator is the count Python was handed, so a block
-the interpreter was too busy to accept subtracts from it exactly as a slow
-oscillator would, and only the loss count separates them.
+The host loss rules measure capture the converter timestamped and Python
+never received. ALSA and WASAPI both need history to distinguish a loss from
+a returning timestamp excursion. The numerator of `rate_fit` counts delivered
+samples, so lost capture reduces the slope just as a slow oscillator would.
 
 `host_report` is neither, and is here because it is read on the same line: what
 the machine was when the reading was taken, for want of which a seven-day ramp
@@ -31,6 +28,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import deque
 from collections.abc import Sequence
 
 import numpy as np
@@ -120,6 +118,122 @@ class FloorLoss:
         return 0, self._last_good
 
 
+class AlsaLoss:
+    """Confirm discrete ADC advances against the level before the excursion.
+
+    Like FloorLoss, wait for half a second of delivered samples. ALSA can
+    return to the old level more than 120 callbacks later. Start at each
+    edge (187 further 128-frame callbacks at 48 kHz), so two losses inside
+    one window keep separate positions. A slope alone never opens a window.
+    """
+
+    def __init__(self, blocksize: int, fs: int) -> None:
+        self.fs = fs
+        self._threshold = blocksize / 2
+        self._window = round(FloorLoss.WINDOW_S * fs)
+        self._large = round(.005 * fs)
+        self._steps: deque[tuple[int, int, float]] = deque()
+        # Outlasts the paired low stamps ALSA gives before a high pair.
+        self._before: deque[float] = deque(maxlen=15)
+        self._level = 0.
+        self._dip_until = 0
+        self.pending = 0
+        self.at = 0
+        self.silence = 0.
+
+    @property
+    def first_pending(self) -> int | None:
+        return self._steps[0][0] if self._steps else None
+
+    def update(self, ahead: float, prev: float | None, n0: int, frames: int,
+               overflow: bool = False, silence: float = 0.) -> int:
+        """Return confirmed samples. Only a confirmation publishes at and silence."""
+        steps = self._steps
+        if not self._threshold:
+            self._threshold = frames / 2
+        if prev is None:
+            self._dip_until = 0
+            self._level = ahead
+            self._before.clear()
+            steps.clear()
+            self.pending = 0
+            return 0
+
+        delta = round((ahead - prev) * self.fs)
+        if not steps:
+            # Keep a downward excursion from turning its rebound into a loss.
+            if n0 < self._dip_until:
+                if (ahead - self._level) * self.fs < -self._threshold / 2:
+                    return 0
+                self._dip_until = 0
+            else:
+                self._before.append(prev)
+                if abs(delta) < self._threshold:
+                    return 0
+                self._level = sorted(self._before)[len(self._before) // 2]
+                if delta < 0:
+                    if (ahead - self._level) * self.fs <= -self._threshold:
+                        self._dip_until = n0 + self._window
+                    return 0
+        rise = round((ahead - self._level) * self.fs)
+        step = rise - self.pending
+        if step >= self._threshold and (not steps or delta >= self._threshold):
+            # Keep the journal ordered even if a flag arrives during a hold.
+            # A late callback can shift one stamp, so silence alone vouches
+            # only for a step past the size jitter reaches.
+            if not steps and (overflow or step > self._large
+                              and round(silence * self.fs) >= frames + step):
+                self.at, self.silence = n0, silence
+                self._moved(step)
+                return step
+            steps.append((n0, step, silence))
+            self.pending += step
+        elif steps and step <= -self._threshold / 2:
+            # An excursion can end after a second, independent advance.
+            # Match the closest return within the stamp noise, latest on ties.
+            if len(steps) > 1 and steps[-1][1] != -step:
+                best = steps[-1]
+                error = abs(best[1] + step)
+                for edge in reversed(steps):
+                    distance = abs(edge[1] + step)
+                    if distance < error:
+                        best, error = edge, distance
+                if error < self._threshold / 2:
+                    steps.remove(best)
+                    self.pending -= best[1]
+            while steps and self.pending - rise >= self._threshold / 2:
+                at, size, gap = steps.pop()
+                self.pending -= size
+                # A real edge and a jitter peak may have landed together.
+                if rise - self.pending >= self._threshold:
+                    steps.append((at, rise - self.pending, gap))
+                    self.pending = rise
+                    break
+
+        if steps and n0 + frames - steps[0][0] >= self._window:
+            self.at, lost, self.silence = steps.popleft()
+            self.pending -= lost
+            self._moved(lost)
+            return lost
+        return 0
+
+    def _moved(self, lost: int) -> None:
+        shift = lost / self.fs
+        self._level += shift
+        self._before = deque((stamp + shift for stamp in self._before),
+                             self._before.maxlen)
+
+
+def split_fit(points: list[tuple[float, int]], at: int) -> list[tuple[float, int]]:
+    """Leave the closed stretch in place and return points already past the hole."""
+    i = len(points)
+    while i and points[i - 1][1] >= at:
+        i -= 1
+    tail = points[i:]
+    del points[i:]
+    return tail
+
+
 def rate_fit(points: Sequence[tuple[float, int]], fs: int) -> tuple[float, float]:
     """(ppm, 1 sigma) of the capture clock against the system clock.
 
@@ -157,7 +271,7 @@ def rate_fit(points: Sequence[tuple[float, int]], fs: int) -> tuple[float, float
     indistinguishable here. Sessions read −750 to −6091 ppm on a card preflight
     measured at +7.4 twenty minutes earlier, and every reading past ±20 ppm in
     this station's whole record is negative — which a crystal has no reason to be
-    and lost capture can only be. `lost_step` is what separates them.
+    and lost capture can only be. The loss count separates them.
 
     The machine's built-in microphone — a different converter at a different rate
     — reads the same +1.3 to +1.4 ppm, so this is the offset of the whole audio
@@ -238,7 +352,8 @@ def host_report() -> str:
 
 def clock_report(*, samples: int, lost: int, xruns: int, underruns: int,
                  points: Sequence[tuple[float, int]], blocksize: int,
-                 fs: int = CARD_RATE_HZ, breaks: int = 0, delivery: bool = False) -> str:
+                 fs: int = CARD_RATE_HZ, breaks: int = 0, delivery: bool = False,
+                 confirmed: bool = False) -> str:
     """The line every capture path prints about its own timebase.
 
     One wording, because `tools/clock_shortfall.py` parses it out of every log on
@@ -268,7 +383,7 @@ def clock_report(*, samples: int, lost: int, xruns: int, underruns: int,
         return (f'capture delivery: {samples} samples ({samples / fs:.1f} s), '
                 f'{xruns} xruns, {underruns} TX underruns, {fit}; '
                 f'{lost} missing samples ({lost / fs:.3f} s), delivered fraction {fraction:.2%}; '
-                'the fit includes delivery gaps, not a measured codec clock error')
+                'the fit includes delivery gaps')
     got = (f"{ppm:+.2f} ppm vs the system clock (fit sigma {sigma:.2f})"
            if ppm == ppm else "too short to measure the clock (a slope needs "
            "three points across a nonzero baseline)")
@@ -280,10 +395,8 @@ def clock_report(*, samples: int, lost: int, xruns: int, underruns: int,
               f"unbroken stretches, {points[-1][0] - points[0][0]:.0f} s of it"
               if breaks and len(points) > 1 else
               ", and a shortfall is what any ppm above is measuring")
-           if lost >= blocksize else
-           " -- and no loss we can see, which is as far as this goes: the count "
-           "is anchored on the converter's own timestamps and says nothing about "
-           "capture lost upstream of them")
+           if lost >= blocksize or confirmed and lost else
+           " -- and no loss we can see")
     return (f"capture clock: {samples} samples ({samples / fs:.1f} s), "
             f"{xruns} xruns, {underruns} TX underruns, {got}{gap}")
 
@@ -300,8 +413,9 @@ def missing_air(n0: int, frames: int, step: int, overflow: bool, silence: float,
     """
     if timestamp_limitation:
         return 0, step_counted
+    # ALSA journals AlsaLoss confirmations directly, at the original edge.
     if host_api == 'ALSA':
-        return step, step_counted
+        return 0, step_counted
     missing = 0
     if step and round(silence * fs) - frames > step - frames // 2:
         missing = step

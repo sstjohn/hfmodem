@@ -160,6 +160,10 @@ class NativeChild:
             return self._stop(REAP_GRACE_S)
         return self._signal(signal.SIGTERM)
 
+    def ask(self):
+        """Give a launcher a copy of a Ctrl-C its terminal may have given it already."""
+        return self._signal(signal.SIGUSR2)
+
     def interrupt(self):
         if os.name == "nt":
             from . import winproc
@@ -558,7 +562,7 @@ def _observation(argv, device):
         except ValueError as exc:
             raise claim.ClaimError(f"invalid rigctld listen endpoint: {host}") from exc
         return _Observation((), None, False, (host, port))
-    pc_listener = _x6100_listener(argv, device)
+    pc_listener = _owned_listener(argv, device)
     device = _serial_device(argv, device)
     if os.name == "nt":
         from . import winclaim
@@ -570,20 +574,25 @@ X6100_CONF = ('ptt_type=RIG,write_delay=0,timeout=1250,retry=0,timeout_retry=0,'
               'rts_state=OFF,dtr_state=OFF')
 
 
+def owned_rigctld_argv(program, model, device, baud, port, conf=''):
+    return [program, '-m', str(model), '-r', device, '-s', str(baud),
+            *(['--set-conf=' + conf] if conf else []), '-T', '127.0.0.1', '-t', str(port)]
+
+
 def x6100_rigctld_argv(program, device, baud, port):
-    return [program, '-m', '3087', '-r', device, '-s', str(baud),
-            '--set-conf=' + X6100_CONF, '-T', '127.0.0.1', '-t', str(port)]
+    return owned_rigctld_argv(program, 3087, device, baud, port, X6100_CONF)
 
 
-def _x6100_listener(argv, device):
-    if not (_rigctld(argv) and len(argv) == 12 and device
-            and argv == x6100_rigctld_argv(argv[0], device, argv[6], argv[11])):
+def _owned_listener(argv, device):
+    """The endpoint of a daemon our CAT helper starts, or None for any other argv."""
+    if not (_rigctld(argv) and len(argv) in (11, 12) and device):
         return None
-    if (not argv[6].isdecimal() or int(argv[6]) <= 0 or
-            not argv[11].isdecimal() or not 0 < int(argv[11]) < 65536
-            or str(int(argv[11])) != argv[11]):
-        raise claim.ClaimError('invalid X6100 daemon endpoint or baud')
-    return ('127.0.0.1', int(argv[11]))
+    conf = argv[7].partition('--set-conf=')[2] if len(argv) == 12 else ''
+    if argv != owned_rigctld_argv(argv[0], argv[2], device, argv[6], argv[-1], conf):
+        return None
+    if not all(re.fullmatch(r'[1-9][0-9]*', value) for value in (argv[2], argv[6], argv[-1])) or int(argv[-1]) > 65535:
+        raise claim.ClaimError('invalid CAT daemon model, baud or port')
+    return ('127.0.0.1', int(argv[-1]))
 
 
 #: Opening the X6100 helper and its daemon is startup, outside any keyed-time
@@ -593,13 +602,13 @@ X6100_OPEN_S = 10.0
 
 
 def spawn_owned_rigctld(argv, *, claim_fd, device, published):
-    """Direct child for the X6100 supervisor, with serial and listener evidence.
+    """Direct child for the CAT supervisor, with serial and listener evidence.
 
     The caller retains parenting and teardown; the usual detached native
     supervisor cannot reap a daemon on this owner's control-channel EOF.
     """
-    if os.name != 'posix' or _x6100_listener(argv, device) is None:
-        raise claim.ClaimError('expected the dedicated POSIX X6100 daemon argv')
+    if os.name != 'posix' or _owned_listener(argv, device) is None:
+        raise claim.ClaimError('expected the dedicated POSIX CAT daemon argv')
     admission = claim.inherited(claim_fd, launch=True, deadline=time.monotonic() + X6100_OPEN_S)
     child = None
     try:
@@ -1286,17 +1295,17 @@ def _spawn_windows_owned(argv, *, claim_fd, cleanup_fd, long_lived, device, stre
 
 
 def spawn_native(argv, *, claim_fd, cleanup_fd=None, long_lived=False, device=None,
-                 own_session=False, timeout=None):
+                 own_session=False, streams=None, owned=False, timeout=None):
     """`own_session` puts a one-shot in a session of its own, out of reach of the
     terminal's Ctrl-C; a long-lived child always has one, under its supervisor.
+    `owned` ends a long-lived child when this process ends, however that happens.
     `timeout` bounds a POSIX one-shot's admission and exec, and kills one that is late."""
-    return _spawn_native(argv, claim_fd=claim_fd, cleanup_fd=cleanup_fd,
-                         long_lived=long_lived, device=device, own_session=own_session,
-                         timeout=timeout)
+    return _spawn_native(argv, claim_fd=claim_fd, cleanup_fd=cleanup_fd, long_lived=long_lived,
+                         device=device, own_session=own_session, streams=streams, owned=owned, timeout=timeout)
 
 
 def _spawn_native(argv, *, claim_fd, cleanup_fd=None, long_lived=False, device=None,
-                  streams=None, own_session=False, timeout=None):
+                  streams=None, own_session=False, owned=False, timeout=None):
     deadline = None if timeout is None else time.monotonic() + timeout
     if os.name == "nt":
         return _spawn_windows(argv, claim_fd=claim_fd, cleanup_fd=cleanup_fd,
@@ -1342,7 +1351,9 @@ def _spawn_native(argv, *, claim_fd, cleanup_fd=None, long_lived=False, device=N
                           streams=child_streams,
                           output_fd=stdout_read, output=output, nodes=nodes, audio=audio,
                           listener=listener)
-            process = _helper("--supervise", config, start_new_session=True,
+            env = dict(os.environ, HFMODEM_OWNER_PID=str(os.getpid()),
+                       HFMODEM_OWNER_STARTED=claim.process_started(os.getpid())) if owned else None
+            process = _helper("--supervise", config, start_new_session=True, env=env,
                               pass_fds=(inherited, status_write, *child_streams, stdout_read),
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL)

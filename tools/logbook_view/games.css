@@ -1,0 +1,51 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) */
+#chatViewPanel .play { margin-left:auto; }
+#chatViewPanel.gaming { grid-template-columns:minmax(0,1fr) minmax(400px,46%); }
+#chatViewPanel.gaming aside { display:none; }
+#chatViewPanel .games { grid-row:2 / 5; grid-column:2; overflow:auto; border-left:1px solid var(--line); padding:12px 16px; display:flex; flex-direction:column; gap:10px; }
+#chatViewPanel .games p { margin:0; color:var(--muted); }
+#chatViewPanel .games .bad { color:var(--accent); }
+#chatViewPanel .games .bad:empty { display:none; }
+#chatViewPanel .games select { font:14px var(--sans); max-width:100%; }
+#chatViewPanel .games .primary { border-color:var(--accent); color:var(--accent); font-weight:bold; }
+#chatViewPanel .games .tabs button { border-width:0 0 2px; border-color:transparent; border-radius:0; background:none; }
+#chatViewPanel .games .tabs button[aria-pressed=true] { border-color:var(--accent); }
+#chatViewPanel .games .match { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:8px 12px; background:var(--accent-bg); }
+#chatViewPanel .games .match b { flex:1 1 180px; }
+#chatViewPanel .chess { display:grid; gap:10px; grid-template-columns:minmax(0,1fr); }
+#chatViewPanel .chess .playing { width:100%; max-width:min(520px, 100dvh - 260px); min-width:min(100%, 280px); display:grid; gap:8px; }
+#chatViewPanel .chess .standing b { font-size:16px; }
+#chatViewPanel .chess .standing span { color:var(--muted); }
+#chatViewPanel .chess .row:not(:has(> :not([hidden]))) { display:none; }
+#chatViewPanel .chess .squares { border:1px solid var(--attempt); }
+#chatViewPanel .chess .squares > div { display:grid; grid-template-columns:repeat(8,minmax(0,1fr)); }
+#chatViewPanel .chess .squares button { position:relative; aspect-ratio:1; min-height:0; min-width:0; padding:0; border:0; border-radius:0; color:#242522; }
+#chatViewPanel .chess .squares .light { background:#e3ddcc; }
+#chatViewPanel .chess .squares .dark { background:#a89f88; }
+#chatViewPanel .chess .squares .last { background:#cdb777; }
+#chatViewPanel .chess .squares .chosen { background:#d98d6f; }
+#chatViewPanel .chess .squares .check { box-shadow:inset 0 0 0 4px #b63827; }
+#chatViewPanel .chess .squares button:focus-visible { outline:3px solid #1d4f7c; outline-offset:-3px; z-index:1; }
+#chatViewPanel .chess .squares .end::after { content:''; position:absolute; inset:37%; border-radius:50%; background:#b63827; }
+#chatViewPanel .chess .squares .end:has(svg)::after { inset:5%; background:none; border:3px solid #b63827; }
+#chatViewPanel .chess .squares svg { position:absolute; inset:4%; width:92%; height:92%; stroke-width:1.5; stroke-linejoin:round; stroke-linecap:round; }
+#chatViewPanel .chess .squares .white { fill:#fffdf6; stroke:#242522; }
+#chatViewPanel .chess .squares .black { fill:#2c2d2a; stroke:#f0ece0; stroke-width:1; }
+#chatViewPanel .chess .squares i { position:absolute; font:normal 10px/1 var(--mono); opacity:.75; }
+#chatViewPanel .chess .rank { left:3px; top:3px; }
+#chatViewPanel .chess .file { right:3px; bottom:3px; }
+#chatViewPanel .chess .record { display:grid; gap:10px; }
+#chatViewPanel .chess .moves { list-style:none; margin:0; padding:6px 10px; max-height:9.5em; overflow:auto; background:var(--panel); font:13px/1.6 var(--mono); }
+#chatViewPanel .chess .moves li { display:grid; grid-template-columns:3em 1fr 1fr; }
+#chatViewPanel .chess .moves span:first-child { color:var(--muted); }
+#chatViewPanel .chess details > :not(summary) { margin-top:8px; }
+#chatViewPanel .chess summary { cursor:pointer; padding:2px 0; }
+#chatViewPanel .chess textarea { width:100%; font:12px/1.5 var(--mono); resize:vertical; }
+@media (max-width:760px) {
+  #chatViewPanel.gaming > .talk { display:none; }
+  #chatViewPanel .games { flex:1; min-height:0; border-left:0; padding:10px 16px; }
+  #chatViewPanel .chess .playing { max-width:none; }
+  #chatViewPanel .games :is(button, select, input):not(.squares button) { min-height:40px; }
+  #chatViewPanel .games :is(input, textarea, select) { font-size:16px; }
+}
