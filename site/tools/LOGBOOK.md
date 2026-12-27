@@ -285,6 +285,21 @@ FS + to its last byte.
 Two of these contacts have listening audio, 22:11Z and 22:59Z; the others keep
 their spectrum, frames and session record, and their recordings are retained.
 
+Nine contacts of December 26 follow, each with one message sent. All but the 18:13Z
+contact closed with the gateway's confirmation. No destination receipt is counted. N5TW on 20 m (dial 14108.5 kHz) took
+AYFN71DI4ZSU, 42,131 bytes on the link, over ARDOP Burst at 2000 Hz (16:42:18Z), and
+X2W37KKWZ8TD, 11,118 bytes, at 500 Hz (16:52:15Z). KU0HN-10 on 40 m (dial 7101.3
+kHz) took I0ZJNNCUPUI1, 4,894 bytes (17:19:09Z), and WOT4THN5O40B, 33,866 bytes
+(17:21:47Z), over Data2G at 2300 Hz, the station's first mail over Data2G. The
+same station took 1TQET61K30U5, 4,884 bytes (17:44:14Z), over Mercury at 500 Hz, the
+station's first mail over Mercury. It then took 1UQYIDDQ0JQI, 33,874 bytes
+(18:13:46Z), over Data2G; it confirmed our FQ, and no answer to our disconnect was
+heard. Three more followed: 4QGKG6TDBGWG, 4,882 bytes (19:17:39Z), over Data2G;
+LHFHMA2OVULV, 4,893 bytes (19:20:49Z), over Mercury at 500 Hz; and E1CLCRI5TEX5,
+42,141 bytes (19:27:49Z), over Data2G. The Data2G and Mercury contacts have listening
+audio. The Mercury calls to
+KU0HN-10 at 17:09Z, 17:15Z, 17:32Z, 18:21Z and 19:03Z moved no message and are not listed.
+
 `ARDOP Burst` is a mode of its own for a contact whose transcript records
 `BURST-STREAM CONNECTED`; an offer that went unanswered leaves the contact
 `ARDOP`. Its manifest protocol stays `ARDOP`. `tools/logbook_view/burst_view.py`
@@ -298,6 +313,25 @@ The page takes the link's state and progress from the `burst` fields.
 A receive recording made with the rig's monitor off is silent while this station
 keys; there the reader takes our frames from the capture's submitted transmit
 audio, and each such frame names that origin.
+
+`Data2G` is a mode of its own, and its manifest protocol is `Data2G`.
+`tools/logbook_view/goshawk_view.py` reads both stations' bursts with goshawk's own
+receiver. The link's key names the sender of every burst that was read. Each burst has
+a `waveform`: its width, signal, code rate, number of data parts and length. Its
+`summary` and `burst` fields follow ARDOP Burst's, and `detail` gives the signal the
+station asks for next. A burst whose heading alone was read is `Burst · not read`, and
+takes its sender from the transmit lane. A repeat is read alone first, then with the
+earlier copies of its parts. This station's bursts are always read from the submitted
+transmit audio, since the receive lane also holds them when the rig's monitor is on.
+
+`Mercury` is another such mode, read by `tools/logbook_view/osprey_view.py` with
+osprey's own receiver. An event is one transmission, which can hold up to fifteen frames
+of data; its `anatomy` names each frame. The call and its answer give the check value
+of every later frame, so the recording has to hold both.
+Data travels in pieces of a block. A piece in the clear has its place in the sender's
+stream. A repair piece has none, and the bytes it helps to restore are named by the
+transmission that completes their block. A tone pattern carries no CRC and is shown as a
+decoded control, as is the closing callsign in CW.
 
 The December 19 contacts each sent a message that the destination mailbox
 holds; through 15:42Z no CMS FF was logged for any of them. 02:05:21Z K4MSU (PACTOR-3, dial

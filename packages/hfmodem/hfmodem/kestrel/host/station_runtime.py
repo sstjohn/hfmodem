@@ -144,6 +144,9 @@ class StationTransport(VaraIO):
             if alive is not None:
                 alive()
         except AudioError as error:
+            reconnect = getattr(self.link.station, 'reconnect', None)
+            if reconnect is not None and reconnect.explains(error):
+                return None
             return str(error)
         return None
 

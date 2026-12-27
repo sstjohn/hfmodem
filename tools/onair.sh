@@ -20,6 +20,7 @@
 #   ./tools/onair.sh rpr-mail GW CENTRE --mail-timeout S  # Winlink exchange, RPR
 #   ./tools/onair.sh mercury-mail GW CENTRE BW --mail-…   # Winlink exchange, Mercury
 #   ./tools/onair.sh data2g-mail GW CENTRE BW --mail-…    # Winlink exchange, Data2G
+#   ./tools/onair.sh aether-mail GW CENTRE BW --mail-…    # Winlink exchange, Aether HF
 #   ./tools/onair.sh vara-mail GW CENTRE [BW] --mail-…  # Winlink exchange, VARA
 #            # BW is 2300 (the default), 500, or 2750 — 2750 is bench-proven only
 #   ./tools/onair.sh vara-chat | pactor-chat | chat     # chat sessions
@@ -139,7 +140,7 @@ case "${RIG_GENERIC_KEY:-}:$launcher_verb:$launcher_flight" in
   cat:pactor:*|cat:pactor-answer:*|cat:preflight:*|cat:pounce:pactor) ;;
   cat:*|vox:*)
     case "$launcher_verb" in
-      pactor|pactor-answer|preflight|vara|vara-mail|ardop|ardop-mail|rpr-mail|mercury-mail|data2g-mail|sabir|vara-chat|pactor-chat|chat|vara-txcal|rtty|pounce)
+      pactor|pactor-answer|preflight|vara|vara-mail|ardop|ardop-mail|rpr-mail|mercury-mail|data2g-mail|aether-mail|sabir|vara-chat|pactor-chat|chat|vara-txcal|rtty|pounce)
         exec "${HFMODEM_PYTHON:-$VENV/python}" "$(dirname "${BASH_SOURCE[0]}")/onair.py" "$@" ;;
     esac ;;
 esac
@@ -192,7 +193,7 @@ relaunch=0
 recording_verb="${1:-}"
 [ "$relaunch" = 0 ] || recording_verb="${2:-}"
 case "$recording_verb" in
-  pactor*|vara*|ardop*|rpr-mail|mercury-mail|data2g-mail|sabir|rtty|pounce)
+  pactor*|vara*|ardop*|rpr-mail|mercury-mail|data2g-mail|aether-mail|sabir|rtty|pounce)
     # The prepared pass is the first pass's re-exec: its flags were consumed
     # there and the policy it exported is the one this attempt runs under.
     if [ "$relaunch" = 1 ]; then
@@ -232,14 +233,14 @@ if [ -n "$RECORDING_DESTINATION" ]; then
 fi
 if [ "$relaunch" = 0 ]; then
 case "$identity_verb" in
-  pactor*|vara*|ardop*|rpr-mail|mercury-mail|data2g-mail|sabir|chat)
+  pactor*|vara*|ardop*|rpr-mail|mercury-mail|data2g-mail|aether-mail|sabir|chat)
     MYCALL="$(station_mycall)"
     [ -n "$MYCALL" ] || die "set MYCALL or [station] mycall before calling"
     ;;
   rtty) MYCALL="$(station_mycall)" ;;
 esac
 case "$identity_verb" in
-  pactor|pactor-answer|pactor-chat|vara|vara-mail|vara-chat|ardop|ardop-mail|rpr-mail|mercury-mail|data2g-mail|chat)
+  pactor|pactor-answer|pactor-chat|vara|vara-mail|vara-chat|ardop|ardop-mail|rpr-mail|mercury-mail|data2g-mail|aether-mail|chat)
     # Resolve final identity flags before CAT/audio setup. Freeze the fallback
     # so edits to the station file during a pounce cannot change this attempt.
     # Module launchers must validate in their actual snapshot environment.
@@ -476,7 +477,7 @@ export WINLINK_PASSWORD="${WINLINK_PASSWORD:-}"
 # avoiding, so a verb with nothing to witness says so rather than ignoring it.
 if [ -n "$WITNESS" ]; then
   case "${1:-}" in
-    pactor|vara|ardop|ardop-mail|rpr-mail|mercury-mail|data2g-mail|vara-mail|sabir|pounce) ;;
+    pactor|vara|ardop|ardop-mail|rpr-mail|mercury-mail|data2g-mail|aether-mail|vara-mail|sabir|pounce) ;;
     *) die "--witness records a third-party receiver alongside a transmission, \
 and '${1:-}' does not key" ;;
   esac
@@ -919,7 +920,7 @@ ${BASH_SOURCE[0]##*/} says what each verb reads, and its flags come after"
     return 0
   fi
   case "$KEY_FORCE:$modem" in
-    --force:mercury|--force:data2g)
+    --force:mercury|--force:data2g|--force:aether)
       tune "$dial"
       echo "  --force: calling now, without listening first"
       return 0 ;;
@@ -1420,7 +1421,7 @@ ardop-mail)  # A whole Winlink exchange over one held ARDOP link: run_server own
   unkey_and_exit "$rc" "$((centre - 1500))" "besra run_server"
   ;;
 
-rpr-mail|mercury-mail|data2g-mail)
+rpr-mail|mercury-mail|data2g-mail|aether-mail)
   gw="${2:?gateway callsign}"; centre="${3:?channel centre Hz}"
   positional centre "$centre"
   station_mode="${1%-mail}"; bw=500; rest=4
@@ -1429,7 +1430,7 @@ rpr-mail|mercury-mail|data2g-mail)
     positional bandwidth "$bw"
     rest=5
   fi
-  case "$station_mode" in rpr) title=RPR ;; mercury) title=Mercury ;; data2g) title=Data2G ;; esac
+  case "$station_mode" in rpr) title=RPR ;; mercury) title=Mercury ;; data2g) title=Data2G ;; aether) title='Aether HF' ;; esac
   require_hardware
   say "$title mail $MYCALL <-> $gw, centre $centre (dial $((centre - 1500))), BW$bw"
   rigctld_start none
@@ -1792,7 +1793,7 @@ pounce)  # ./tools/onair.sh pounce <verb> <gw> <centre> [more…]
       fi
     fi
     run=claim_run
-    case "$verb" in vara|vara-mail|ardop|ardop-mail|rpr-mail|mercury-mail|data2g-mail) run=goodbye_run ;; esac
+    case "$verb" in vara|vara-mail|ardop|ardop-mail|rpr-mail|mercury-mail|data2g-mail|aether-mail) run=goodbye_run ;; esac
     echo 'Ctrl-C: stop at once; nothing is keyed until the call begins'
     POUNCE_WAIT="${POUNCE_WAIT:-900}" "$run" "$0" ${WITNESS:+--witness} "${@:2}" \
       ${destination_args[@]+"${destination_args[@]}"} \

@@ -375,7 +375,7 @@ def build_parser() -> argparse.ArgumentParser:
     report.set_defaults(fn=lambda args: cmd_report(args.args))
 
     pat = sub.add_parser('pat', help='Winlink mail with Pat over one owned station modem')
-    pat.add_argument('protocol', choices=('pactor', 'vara', 'ardop', 'mercury', 'data2g'))
+    pat.add_argument('protocol', choices=('pactor', 'vara', 'ardop', 'mercury', 'data2g', 'aether'))
     pat.add_argument('gateway')
     pat.add_argument('--station', type=Path)
     pat.add_argument('--mbox', type=Path, required=True)

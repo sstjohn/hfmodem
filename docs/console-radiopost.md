@@ -82,7 +82,9 @@ connected contact: chat, the BBS, Winlink mail between stations, and RadioPost.
 hfmodem follows the draft of 2026-12-22 (revision 74ede348c, link protocol 13).
 
 `console chat` and the answering station receive it beside the other
-modes; `/call CALL aether` calls with it. For other programs, enable
+modes; `/call CALL aether` calls with it, and
+[`console aether fly`](CONSOLE.md#mercury-data2g-and-aether-hf-winlink) exchanges mail with
+a Winlink gateway. For other programs, enable
 [`[protocols.aether]`](../examples/station.toml), which takes VARA's host commands.
 Then `rp mail call N0CALL-5 --mode aether` uses it too.
 `python -m hfmodem.kite FILE.wav` prints the frames in a recording.

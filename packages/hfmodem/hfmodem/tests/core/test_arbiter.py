@@ -1876,6 +1876,37 @@ def test_vara_closing_id_order(rig, tmp_path, monkeypatch, peer):
         arb.close()
 
 
+@pytest.mark.parametrize('closer,sends,wait', [('peer', True, (3., 3.7)), ('peer', False, (8., 8.2)),
+                                               ('us', True, (0., .1))])
+def test_the_last_id_waits_for_the_station_that_closed(rig, tmp_path, monkeypatch, closer, sends, wait):
+    monkeypatch.setenv('HFMODEM_DATA_DIR', str(tmp_path))
+    station = Station(config.StationConfig(station=config.Station(), rig=config.Rig(power_w=10),
+                                           audio=config.Audio(), protocols={}))
+    fs = 48000
+    rig.max_key_s = 10.
+    air = np.random.default_rng(1).normal(0, .01, 60 * fs).astype(np.float32)
+    ends = 5 * fs
+    if sends:
+        air[ends + fs:ends + 3 * fs] += .3 * np.sin(2 * np.pi * 1500 * np.arange(2 * fs) / fs)
+    card = station.audio = ReplayAudio(air, blocksize=fs // 20)
+    station.rig, station.closing_cwid = rig, True
+    arb = station.arbiter = TxArbiter(card, rig, identity=Identity('N0CALL', clock=lambda: card.samples / fs))
+    from hfmodem.station import process
+    monkeypatch.setattr(process, 'time', SimpleNamespace(monotonic=lambda: card.samples / fs,
+                                                         sleep=lambda seconds: card.pump()))
+    try:
+        token = arb.claim_contact('data2g')
+        arb.submit(req(protocol='data2g', identifies=True))
+        while card.samples < ends:
+            card.pump()
+        arb.release_contact('data2g', token, peer_closed=closer == 'peer')
+        station._closing_id()
+        assert len(card.transmitted) == 2
+        assert wait[0] <= card.transmitted[-1][0] / fs - 5 <= wait[1]
+    finally:
+        arb.close()
+
+
 def test_only_a_contact_that_keyed_brings_the_id_forward(bench):
     now = 0
     identity = bench.identity = Identity('N0CALL', interval_s=80, clock=lambda: now)

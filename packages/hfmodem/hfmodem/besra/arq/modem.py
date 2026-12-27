@@ -301,6 +301,12 @@ class BesraModem(ModemCore):
         return session._in_process or (burst.in_flight if burst is not None else 0)
 
     @property
+    def ahead(self) -> int:
+        """Bytes the peer has behind a gap in what it acknowledged, read without the lock."""
+        burst = self._session.burst if self._session else None
+        return burst.ahead if burst is not None else 0
+
+    @property
     def heard(self) -> int:
         """Frames of this link heard from the peer, read without the lock."""
         session = self._session
@@ -892,8 +898,9 @@ class BesraModem(ModemCore):
         if payload_bytes and position is not None:
             stream = self._burst.stream if label.startswith('Burst.') and self._burst else None
             if stream is not None:
-                log.info("payload %d bytes at %d repeated=%d new=%d:%d try=%d", payload_bytes, position,
-                         stream.repeated, stream.new_from, stream.sent, attempt)
+                log.info("payload %d bytes at %d repeated=%d new=%d:%d try=%d again=%d",
+                         payload_bytes, position,
+                         stream.repeated, stream.new_from, stream.sent, attempt, stream.again)
             else:
                 log.info("payload %d bytes at %d", payload_bytes, position)
         log.info("TX %s %.2fs", label, len(samples) / SAMPLE_RATE)

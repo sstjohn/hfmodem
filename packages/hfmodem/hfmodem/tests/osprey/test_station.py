@@ -14,8 +14,12 @@ import pytest
 from hfmodem.core import childproc
 from hfmodem.core.rates import CARD_RATE_HZ as CARD
 from hfmodem.core.resample import for_card
-from hfmodem.osprey import coding
+from hfmodem.osprey import coding, words
+from hfmodem.osprey.frames import Control
+from hfmodem.osprey.link import Burst
 from hfmodem.osprey.modem import WAVEFORMS, Waveform
+from hfmodem.osprey.profile import CONTROL, LADDERS
+from hfmodem.osprey.sequences import patterns
 from hfmodem.osprey.station_runtime import MercuryRuntime
 
 
@@ -109,11 +113,84 @@ def test_runtime():
             break
         (b if b.runtime.state.when < a.runtime.state.when else a).send_to(
             a if b.runtime.state.when < a.runtime.state.when else b)
+    said = [[args for name, *args in station.host.events if name == "modem_told"] for station in (a, b)]
+    assert said[0][0] == ["tx", "call W1AW, 190 Hz QPSK 1/3, 3.6 s"]
+    assert said[0][1][1].startswith("accepts the call, 190 Hz QPSK 1/3, 3.6 s, ")
+    assert any(way == "tx" and text.startswith("data, ") and "1 part" in text for way, text in said[0])
+    assert any(way == "rx" and text.startswith("data, ") and ", 5 bytes" in text for way, text in said[1])
+    assert any(way == "rx" and "hears us at " in text and "has all we sent" in text for way, text in said[0])
+    assert ["link", "closed by us"] in said[0] and ["link", "closed by N0CALL"] in said[1]
     assert (a.runtime.contact.closings, b.runtime.contact.closings) == ([False], [True])
     for station in a, b:
         assert not station.runtime.active
         assert station.host.events[-2:] == [("modem_over", True, 0), ("modem_disconnected",)]
         assert station.runtime.contact.token is None
+        station.modem.stop()
+
+
+def told(station):
+    return [tuple(args) for name, *args in station.host.events if name == "modem_told"]
+
+
+def test_short_tones_are_shown_as_answers():
+    a, b = Station("N0CALL"), Station("W1AW")
+    a.modem.connect("N0CALL", "W1AW")
+    a.send_to(b)
+    b.send_to(a)
+    a.modem.transmit(b"3 BBS")
+    while not a.runtime.state.last_round:
+        a.send_to(b)
+        if not a.runtime.state.last_round:
+            b.send_to(a)
+    peer = b.runtime.state
+    ack = tuple(patterns(peer.seed, peer.waves[CONTROL].tables)[0])
+    peer.linked_burst = lambda: Burst(peer.pattern_mode, (), pattern=ack)
+    b.send_to(a)
+    line = "answer, 500 Hz short tones: carry on with new data at this speed"
+    assert told(b)[-1] == ("tx", line) and told(a)[-1] == ("rx", line)
+    for station in a, b:
+        station.modem.stop()
+
+
+def test_pieces_that_arrive_are_reported_before_their_block_is_whole():
+    a, b = Station("N0CALL"), Station("W1AW")
+    a.modem.connect("N0CALL", "W1AW")
+    a.send_to(b)
+    b.send_to(a)
+    a.modem.transmit(bytes(6000))
+    for _ in range(3):
+        a.send_to(b)
+        b.send_to(a)
+    left = [args[0] for name, *args in a.host.events if name == "modem_arrived"]
+    held = [args[0] for name, *args in a.host.events if name == "modem_buffer"]
+    assert left == sorted(left, reverse=True) and 0 < left[-1] < 6000 == held[-1] == a.modem.unacknowledged
+    for station in a, b:
+        station.modem.stop()
+
+
+def test_a_narrower_answer_is_told():
+    said = lambda bandwidth: words.accepts(SimpleNamespace(active=True, bandwidth=bandwidth, width=2300))
+    assert said(2300) == "accepts the call"
+    assert said(500) == "accepts the call at 500 Hz, narrower than our 2300"
+
+
+def test_an_acknowledgement_that_asks_for_nothing_expects_no_reply():
+    a = SimpleNamespace(state="linked", ladder=LADDERS[500])
+    burst = lambda **kw: Burst(CONTROL, (Control(0, snr=9, **kw).pack(),), 0xc03c)
+    assert words.sent(a, burst(rung=0, count=0)).endswith(": got it, asks for nothing")
+    assert words.asks(a, burst(rung=0, count=0)) is None
+    assert words.asks(a, burst(rung=1, count=2)) == "request"
+    assert words.waveform("PSKC").startswith("1400 Hz ")
+
+
+def test_an_unanswered_call_says_so():
+    a, b = Station("N0CALL"), Station("W1AW")
+    a.modem.connect("N0CALL", "W1AW")
+    for _ in range(2):
+        a.runtime.step(round(a.runtime.state.when*CARD), np.zeros(96))
+    told = [args for name, *args in a.host.events if name == "modem_told"]
+    assert [text.split(",")[0] for _, text in told] == ["call W1AW", "no answer to our call", "call W1AW"]
+    for station in a, b:
         station.modem.stop()
 
 
@@ -157,7 +234,8 @@ def test_link_value_error_releases_station_and_worker_keeps_running(monkeypatch)
         assert runtime.failure is None and runtime._thread.is_alive()
         assert not runtime.active and runtime.contact.token is None
         assert runtime.contact.closings == [None] and runtime.state.listening
-        assert caller.host.events[-3:] == [("modem_warning", "invalid grant"),
+        assert caller.host.events[-4:] == [("modem_warning", "invalid grant"),
+                                          ("modem_told", "link", "ended without a close from W1AW"),
                                           ("modem_over", False, 6), ("modem_disconnected",)]
         peer.modem.abort()
         caller.modem.connect("N0CALL", "W1AW")

@@ -199,3 +199,33 @@ def test_a_beacon_waits_for_a_clear_channel_unless_forced(band, monkeypatch):
     called.modem.send_beacon('', force=True)
     band.lanes[1].runtime.step()
     assert called.told('ptt') == [(True,), (False,)]
+
+
+def test_each_transmission_and_the_close_have_their_line(band):
+    caller, called = attach(band)
+    caller.modem.connect('K1ABC', 'N0CALL-5')
+    band.run(lambda: caller.told('connected') and called.told('connected'))
+    text = bytes(range(256)) * 2
+    called.modem.transmit(text)
+    band.run(lambda: caller.data == text)
+    caller.modem.disconnect()
+    band.run(lambda: caller.told('disconnected') and called.told('disconnected'))
+    said, theirs = caller.told('told'), called.told('told')
+    assert said[0][0] == 'tx' and said[0][1].startswith('call N0CALL-5, ')
+    assert any(way == 'rx' and what.startswith('accepts the call, ') for way, what in said)
+    data = [what for way, what in said if way == 'rx' and what.startswith('data, ')]
+    assert sum(int(what.split(' byte')[0].rsplit(' ', 1)[1]) for what in data if ' byte' in what) == len(text)
+    assert any(way == 'rx' and 'parts arrived' in what for way, what in theirs)
+    assert said[-1] == ('link', 'closed by us') and theirs[-1] == ('link', 'closed by K1ABC')
+    assert len([way for way, _ in said if way == 'tx']) == len([on for on, in caller.told('ptt') if on])
+
+
+def test_an_unanswered_call_says_so(band):
+    caller, called = attach(band)
+    called.modem.set_listen(False)
+    caller.modem.connect('K1ABC', 'N0CALL-5')
+    band.run(lambda: caller.told('disconnected'), 150)
+    said = caller.told('told')
+    calls = [what for way, what in said if way == 'tx']
+    assert all(what.startswith('call N0CALL-5, ') for what in calls)
+    assert [what for way, what in said if way == 'rx'] == ['no answer to our call'] * len(calls)

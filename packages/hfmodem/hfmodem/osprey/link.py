@@ -185,11 +185,13 @@ class Session:
         self.size = 23 if not rung else 24
         self.seed = f.seed(self.session, nonce, self.size, self.source, self.target)
         self.tx, self.rx = Writer(self.seed, self.size), Reader(self.seed)
-        self.deaf = not self.lowest and (mode in (NARROW, WIDE) or snr < -7.5 or self.tones)
+        # A callee called on tones may not read the short control frames. A caller answered on them says nothing of the kind.
+        self.deaf = not self.lowest and (mode in (NARROW, WIDE) and not self.caller or snr < -7.5 or self.tones)
         self.peer_deaf, self.peer_tones = peer_deaf, peer_tones
         self.level, self.peer_level = snr, None
         self.grant = rung
         self.proven = self.last_data = self.repeated = None
+        self.confirmed, self.barren = None, 0
         self.failures = [0]*len(ladder)
         self.retry_at = [-inf]*len(ladder)
         self.floor_misses = 0
@@ -348,7 +350,8 @@ class Session:
     def control(self, count=0, kind=0):
         base, needs, gap = self.rx.state()
         waiting = sum(self.pending > n for n in (0, 90, 460))
-        rung = self.want if count or self.peer_more else self.lowest
+        # With no count the rung is a hint, and has to be one this station reads.
+        rung = self.want if count or self.peer_more or self.lowest else 0
         return f.Control(kind, bool(self.pending), self.number, self.deaf,
                          rung, self.request_count(count), self.level, self.loss,
                          base, needs, gap, highest=(self.tx.next-1) & 15,
@@ -388,22 +391,29 @@ class Session:
         return Burst(name, payloads, self.seed)
 
     def feedback(self, msg):
+        """Return whether the peer confirmed anything or named another rung."""
+        useful = False
         self.peer_deaf, self.peer_level, self.peer_more = msg.deaf, msg.snr, msg.more
         if msg.kind in (0, 3):
             report = msg.base, msg.needs
             if report != self.peer_report:
                 self.peer_report = report
                 self.progress = self.last
-            before = self.pending
+            before, needed = self.pending, self.tx.needed
             self.tx.confirm(msg)
             if self.pending != before:
                 self.events.append(("buffer", self.pending))
+            if self.last_round and (self.pending < before or self.tx.needed < needed):
+                self.confirmed, useful = self.last_round[1], True
+            if not msg.count and msg.hint and msg.rung not in (0, self.grant):
+                self.grant, self.count, useful = msg.rung, 1, True
         if msg.count and msg.kind != 1:
-            self.grant, self.count = msg.rung, msg.count
+            self.grant, self.count, useful = msg.rung, msg.count, True
         if msg.kind == 3:
             self.closing = True
         if msg.kind == 2 and not msg.more:
             self.events.append(("peer_idle",))
+        return useful
 
     def heard(self, name, reception, end, now=None):
         """End includes the 200 ms tail. Late frames contribute bytes but grant no reply."""
@@ -479,12 +489,20 @@ class Session:
         self.waiting_for = None
         self.opened = self.closes = -inf
         self.events.append(("snr", db))
-        if name in (CONTROL, FAST_CONTROL):
+        # To a deaf station the peer sends no short control frame, so any frame can end it.
+        if self.deaf or name in (CONTROL, FAST_CONTROL):
             self.deaf = not self.lowest and (db < (-6 if self.deaf else -7.5) or self.tones)
+        asked = self.questions
         self.retry, self.questions = None, 0
         delay = mode.delay
         if msg:
-            self.feedback(msg)
+            if self.feedback(msg):
+                self.barren = 0
+            elif asked:
+                self.barren += 1
+                # The peer reads the floor whatever rung it last asked for.
+                if self.barren >= 2 and self.can_send(self.ladder[0]):
+                    self.grant, self.count = 0, 1
             if not self.caller and msg.kind == 1:
                 if self.last_data != (msg.own_number, msg.rung) and msg.rung == self.want:
                     self.missed_round(msg.rung, now, question=True)
@@ -586,6 +604,7 @@ class Session:
         if not self.last_round:
             return
         self.retry, self.last, self.pattern_after = None, end, True
+        self.confirmed, self.barren = self.last_round[1], 0
         self.turn = not self.caller
         self.received.clear()
         if not self.caller:
@@ -617,6 +636,12 @@ class Session:
             self.received.clear()
             if self.retry:
                 old, rung, count = self.retry
+                if rung and self.confirmed not in (None, rung):
+                    # A peer that missed the round goes back to the rung before it.
+                    self.grant, self.count = self.confirmed, 1
+                    burst = self.round()
+                    if burst:
+                        return burst
                 self.questions += 1
                 ask = f.Control(1, number=self.number, deaf=self.deaf, rung=rung, count=count,
                                 snr=-24, needs=(0,)*8, gap=0, own_number=old, highest=0)

@@ -81,6 +81,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import functools
 import gc
 import logging
 import math
@@ -1102,6 +1103,10 @@ class StationAudio:
         self._negotiated = None
         self._stream_fault: AudioError | None = None
         self._closing = False
+        #: The card has left the computer and `attach` has not brought it back.
+        self.away = False
+        #: What the last block before that said its clock was ahead by.
+        self._left_at: float | None = None
         #: When the stream opened: what callbacks are aged from before the first.
         self._started_at = time.monotonic()
         self._watched: float | None = None
@@ -1227,16 +1232,10 @@ class StationAudio:
         self._own_cycles = 0
         self._current = None
         self._step_counted = (-10**12, 0)
-        options = dict(samplerate=CARD_RATE_HZ, blocksize=self.blocksize,
-                       dtype="float32", channels=self.channels)
-        duplex = self.output_device is not None
-        device = (self.input_device, self.output_device) if duplex else self.input_device
-        callback = self._callback if duplex else self._input_callback
+        options = {}
 
         def make(latency):
-            stream, self._native = audio_io.open_stream(
-                sd, self._io, callback, duplex=duplex, device=device, latency=latency, **options)
-            return stream
+            return self._make_stream(sd, latency, **options)
         try:
             settings = self.policy.settings(sd, self.input_device, self.output_device, CARD_RATE_HZ)
             self._wasapi = settings is not None
@@ -1328,6 +1327,61 @@ class StationAudio:
             raise self._failure()
         self.holdback = self.blocksize + round(in_lat * CARD_RATE_HZ)
 
+    def _make_stream(self, sd, latency, **options):
+        duplex = self.output_device is not None
+        stream, self._native = audio_io.open_stream(
+            sd, self._io, self._callback if duplex else self._input_callback, duplex=duplex,
+            device=(self.input_device, self.output_device) if duplex else self.input_device,
+            latency=latency, samplerate=CARD_RATE_HZ, dtype="float32", channels=self.channels,
+            **dict(options, blocksize=self.blocksize))
+        return stream
+
+    def detach(self, timeout: float = 2.0) -> bool:
+        """Let go of a card that has left the computer; False if the host still holds it.
+
+        The lanes, the sample index and the reader stay for `attach`.
+        """
+        self.away = True
+        self.cancel_burst()
+        stream, self._stream = self._stream, None
+        if stream is None:
+            return True
+        closer = threading.Thread(target=audio_io.abandon_stream, args=(stream, self._io, self._native),
+                                  name="station-audio-detach", daemon=True)
+        closer.start()
+        return join(closer, time.monotonic() + timeout)
+
+    @leased
+    def attach(self, find, timeout: float = 5.0) -> None:
+        """Go on with the card that came back, on the same index and lanes.
+
+        `find` names the input and output devices once PortAudio has listed them
+        afresh. The time away is booked as air lost at the first new block, as the
+        converter's own gaps are, and the ADC and DAC offset is measured again.
+        """
+        import sounddevice as sd
+        sd._terminate()
+        sd._initialize()
+        self.input_device, self.output_device = find()
+        with self._drain_lock:
+            self._drain()
+            if self._left_at is None:
+                self._left_at = self._ahead
+            self.failure = self.lat = self._dac = self._alsa_loss = self._stamp_shift = self._current = None
+            self._own_cycles, self._step_counted = 0, (-10**12, 0)
+            self._lat_samples, self._lat_restart, self._fit = [], 0, []
+        self._stream, _ = open_stream(functools.partial(self._make_stream, sd),
+                                      self.input_device, self.blocksize)
+        self._stream.start()
+        deadline = time.monotonic() + timeout
+        while self.lat is None and self.failure is None:
+            if time.monotonic() > deadline:
+                raise AudioError("the sound card came back but delivered nothing usable")
+            time.sleep(0.002)
+        if self.failure is not None:
+            raise self._failure()
+        self.away = False
+
     def _admit_wasapi(self, sd) -> None:
         duplex = self.output_device is not None
         self._negotiated = negotiated(self._stream, rate=CARD_RATE_HZ, channels=self.channels,
@@ -1380,6 +1434,7 @@ class StationAudio:
             gc.unfreeze()
         stream = self._stream
         if stream is None:
+            self._read_stop.set()
             return
         if getattr(self, "_closing_stream", None) is not stream:
             self._closing_stream = stream
@@ -1482,6 +1537,11 @@ class StationAudio:
         """When the card last entered its callback, or when the stream opened."""
         entered = self._io.entered
         return self._started_at if math.isnan(entered) else entered
+
+    @property
+    def silent_s(self) -> float:
+        """How long since the card last called."""
+        return time.monotonic() - self._callback_at
 
     # -- WASAPI stream supervision -------------------------------------------
 
@@ -1590,6 +1650,8 @@ class StationAudio:
             if self.fault() is not None:
                 raise self._failure()
             return
+        if self.away:
+            raise AudioError("the sound card's USB connection went away")
         if self.failure is not None:
             raise self._failure()
         if self._stream is not None and not self._stream.active:
@@ -1696,7 +1758,10 @@ class StationAudio:
 
         ahead = adc_time - n0 / CARD_RATE_HZ
         silence = self._gap
-        if self.host_api == "ALSA":
+        if self._left_at is not None:
+            lost, lost_at = max(0, round((ahead - self._left_at) * CARD_RATE_HZ)), n0
+            self._left_at, self._ahead = None, ahead
+        elif self.host_api == "ALSA":
             if self._alsa_loss is None:
                 self._alsa_loss = rates.AlsaLoss(self.blocksize, CARD_RATE_HZ)
             alsa = self._alsa_loss
@@ -1725,7 +1790,7 @@ class StationAudio:
             self.estimated_lost += lost
             lost = 0
         if lost:
-            if self._alsa_loss is not None:
+            if self.host_api == "ALSA":
                 self.air_at.append((lost_at, lost))
                 self.air_lost += lost
             self.lost_at.append((lost_at, lost, silence))

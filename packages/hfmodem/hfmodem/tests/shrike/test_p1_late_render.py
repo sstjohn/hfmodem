@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from hfmodem.shrike import onair, pactor1
-from hfmodem.tests.shrike.test_ackplace import _irs_grid
+from hfmodem.tests.shrike.test_ackplace import receiving_grid
 from hfmodem.tests.shrike.test_p3_breakin_timing import duplex
 
 
@@ -37,7 +37,7 @@ class Clock:
 
 def setup(tmp_path):
     tx = onair.RadioTx(transmit=False, outdir=tmp_path, settle=.040)
-    grid = _irs_grid()
+    grid = receiving_grid()
     tx.aim(grid, 28)
     return tx, grid
 
@@ -99,7 +99,7 @@ def _irs_control_cycle(tmp_path, slot=28):
     Duplex because `_clamp_forgives` forgives nothing on a stream with no
     transmitter to hand a later instant to.
     """
-    grid = _irs_grid()
+    grid = receiving_grid()
     tx = duplex(grid, tmp_path, seconds=60.0)
     tx.aim(grid, slot)
     return grid, tx

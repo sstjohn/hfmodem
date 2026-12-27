@@ -7008,6 +7008,222 @@
       ],
       "unresolved_decoded": 0,
       "live_log_available": null
+    },
+    "2026-12-26-164218-n5tw-ardop-burst": {
+      "added_after_baseline": true,
+      "before": [
+        0,
+        0,
+        0
+      ],
+      "after": [
+        31,
+        41,
+        0
+      ],
+      "events": 72,
+      "crc_pass": 59,
+      "keyed": 0,
+      "after_sha256": "48b10de30f50eede1b7e38f20e0556048c026b4d7dc95ae43f172418c3d97c0d",
+      "decode_fields_sha256": "25011fc4b06c8519a1aaf12a68215624c8e320cf6ac7ca84c430c501997e6b06",
+      "time_sums": [
+        15388.871633543005,
+        15777.24758695526
+      ],
+      "unresolved_decoded": 0,
+      "live_log_available": null
+    },
+    "2026-12-26-165215-n5tw-ardop-burst": {
+      "added_after_baseline": true,
+      "before": [
+        0,
+        0,
+        0
+      ],
+      "after": [
+        19,
+        27,
+        0
+      ],
+      "events": 46,
+      "crc_pass": 36,
+      "keyed": 0,
+      "after_sha256": "0fcb44e39e4b68efa5ee15d5a47743858910d7c0c8c8614013548ec6c85d6315",
+      "decode_fields_sha256": "bef9556e373d833f931aa160a0108a11b267f6664d429421b950b48f2b0f83b1",
+      "time_sums": [
+        5825.572385903346,
+        6068.392300849687
+      ],
+      "unresolved_decoded": 0,
+      "live_log_available": null
+    },
+    "2026-12-26-171909-ku0hn-10-data2g": {
+      "added_after_baseline": true,
+      "before": [
+        0,
+        0,
+        0
+      ],
+      "after": [
+        15,
+        13,
+        0
+      ],
+      "events": 28,
+      "crc_pass": 26,
+      "keyed": 0,
+      "after_sha256": "25cd96773a93480626e396513293c91736798caa7d8ea367ab514ef7ab01f332",
+      "decode_fields_sha256": "753aaf0aa6083671dba42a8824ce0eeac20056dcc11b9d65a8293b164e62cf83",
+      "time_sums": [
+        1606.928375,
+        1667.000375
+      ],
+      "unresolved_decoded": 0,
+      "live_log_available": null
+    },
+    "2026-12-26-172147-ku0hn-10-data2g": {
+      "added_after_baseline": true,
+      "before": [
+        0,
+        0,
+        0
+      ],
+      "after": [
+        21,
+        26,
+        0
+      ],
+      "events": 47,
+      "crc_pass": 46,
+      "keyed": 0,
+      "after_sha256": "27410e591dc9ff182893dbbb812840f5db0db36ed9d1685e95260007423871b3",
+      "decode_fields_sha256": "84972f21b7118e7a00916d2bd790c5027270dd53dd3866c11ab24f783826a05d",
+      "time_sums": [
+        8834.6885,
+        9095.9365
+      ],
+      "unresolved_decoded": 0,
+      "live_log_available": null
+    },
+    "2026-12-26-174414-ku0hn-10-mercury": {
+      "added_after_baseline": true,
+      "before": [
+        0,
+        0,
+        0
+      ],
+      "after": [
+        18,
+        24,
+        0
+      ],
+      "events": 42,
+      "crc_pass": 37,
+      "keyed": 0,
+      "after_sha256": "19b4c00e44f73c62bb5033b756e9b2028ea8543831da5377484a1ca86a7b687c",
+      "decode_fields_sha256": "e6563136ea702c25f68de3ee38b87735a7c7ab9d533fb58807d50ee6a32a71a4",
+      "time_sums": [
+        5066.314,
+        5236.326125
+      ],
+      "unresolved_decoded": 0,
+      "live_log_available": null
+    },
+    "2026-12-26-181346-ku0hn-10-data2g": {
+      "added_after_baseline": true,
+      "before": [
+        0,
+        0,
+        0
+      ],
+      "after": [
+        20,
+        25,
+        0
+      ],
+      "events": 45,
+      "crc_pass": 45,
+      "keyed": 0,
+      "after_sha256": "064c2b4260ec48b39522bb173fbbb3aff6030d858ad04246a08efd50a8ffdc2f",
+      "decode_fields_sha256": "2bff5e9221a803635ab342fd81d6d6278fa2a7caedcb35d32148d901834a3b38",
+      "time_sums": [
+        6976.603,
+        7221.611
+      ],
+      "unresolved_decoded": 0,
+      "live_log_available": null
+    },
+    "2026-12-26-191739-ku0hn-10-data2g": {
+      "added_after_baseline": true,
+      "before": [
+        0,
+        0,
+        0
+      ],
+      "after": [
+        9,
+        13,
+        0
+      ],
+      "events": 22,
+      "crc_pass": 22,
+      "keyed": 0,
+      "after_sha256": "bb65a9550279806943852a3ceec7d0f0bcc1600cec430a220bd7fadae852f9e6",
+      "decode_fields_sha256": "04a9aeef407d2e9e32a5a1ff064e255eedc725a6858a9b01bfa17ced74384b1d",
+      "time_sums": [
+        1781.00475,
+        1877.53275
+      ],
+      "unresolved_decoded": 0,
+      "live_log_available": null
+    },
+    "2026-12-26-192049-ku0hn-10-mercury": {
+      "added_after_baseline": true,
+      "before": [
+        0,
+        0,
+        0
+      ],
+      "after": [
+        19,
+        22,
+        0
+      ],
+      "events": 41,
+      "crc_pass": 34,
+      "keyed": 0,
+      "after_sha256": "2a7e4271f6a62cda75ddb9a43cd8c04ca9374773f07b3f5a75261bc45967c95b",
+      "decode_fields_sha256": "57fa843ac665bcb5f486d3c273de1af5343d78e0d750d1ddda57879231c5ec79",
+      "time_sums": [
+        9429.89875,
+        9705.524125
+      ],
+      "unresolved_decoded": 0,
+      "live_log_available": null
+    },
+    "2026-12-26-192749-ku0hn-10-data2g": {
+      "added_after_baseline": true,
+      "before": [
+        0,
+        0,
+        0
+      ],
+      "after": [
+        29,
+        40,
+        0
+      ],
+      "events": 69,
+      "crc_pass": 69,
+      "keyed": 0,
+      "after_sha256": "2d09895b91010f450a9614a1be775cc7c9f70f09ffa3c2323b84c808762da2e2",
+      "decode_fields_sha256": "723e61e31582e4219305a6c39d4fab0498496845b4127d21b42af1b088e1f465",
+      "time_sums": [
+        21997.845625,
+        22478.189625
+      ],
+      "unresolved_decoded": 0,
+      "live_log_available": null
     }
   },
   "continuation": {

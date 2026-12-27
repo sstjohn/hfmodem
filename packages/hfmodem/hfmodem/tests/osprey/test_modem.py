@@ -4,11 +4,11 @@ from hashlib import sha256
 
 import numpy as np
 import pytest
-from scipy.signal import hilbert, resample_poly
+from scipy.signal import hilbert, resample_poly, welch
 
 from hfmodem.osprey.frames import check
 from hfmodem.osprey.modem import WAVEFORMS, checked
-from hfmodem.osprey.profile import RATE
+from hfmodem.osprey.profile import MODES, RATE
 from hfmodem.osprey.sequences import bookend, labels, permutation, phase_plan, positions
 from .lab import WAVES, channel
 from .limiting import linear
@@ -314,3 +314,14 @@ def test_transmitted_ofdm_peaks_and_phases(name):
         assert reply and reply.seed == 42 and reply.payload == raw
         reply = wave.receive(channel(sent, 24, rng), 42)
         assert reply and reply.seed == 42 and reply.payload == raw
+
+
+@pytest.mark.parametrize("name", MODES)
+def test_the_stated_width_is_the_one_on_the_air(name):
+    wave, rng = WAVES[name], np.random.default_rng(1)
+    x = np.concatenate([wave.modulate(rng.bytes(wave.mode.payload), 7) for _ in range(6)])
+    hz, power = welch(x, RATE, nperseg=1024)
+    # The mean over the carriers, whose peaks stand well above their edges.
+    level = power[power > power.max()/4].mean()
+    inside = hz[power > level/4]
+    assert np.ptp(inside)+hz[1] == pytest.approx(wave.mode.width, abs=2*hz[1], rel=.03)

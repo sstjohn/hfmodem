@@ -37,8 +37,8 @@ class Replays:
                     return dict(job)
             if sum(j['state'] in ('queued', 'running') for j in self.jobs.values()) >= 8:
                 raise ValueError('Eight replays are already queued; wait for one to finish.')
-            if not entry or entry['protocol'] not in ('vara','pactor','ardop'):
-                raise ValueError('Choose a VARA, PACTOR or ARDOP QSO in this logbook.')
+            if not entry or entry['protocol'] not in ('vara','pactor','ardop','data2g','mercury'):
+                raise ValueError('Choose a VARA, PACTOR, ARDOP, Data2G or Mercury QSO in this logbook.')
             available = [r for r in entry.get('audio', []) if r.get('url')
                          and r['kind'] in ('rig rx', 'rig tap', 'sdr witness')]
             if not available:

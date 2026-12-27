@@ -67,8 +67,9 @@ occupies less than 2,795 Hz.
 
 ## Limits
 
-Experimental, tested on simulated paths.
-Interoperation with another implementation remains untested.
+Experimental. On the air it has sent mail to a Winlink gateway on 40 m
+([status](../../STATUS.md#mercury-data2g-aether-hf-and-js8)); the 2300 and 2750 Hz
+modes are tested on simulated paths.
 Encryption, file broadcast and repeater beacons are unsupported.
 While the called station has a long text to send, text typed at the calling station
 waits, and goes out when that queue runs empty.

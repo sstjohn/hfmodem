@@ -213,7 +213,7 @@ input = "fake-in"
 output = "fake-out"
 [protocols.{protocol}]
 enabled = true
-host = "{dict(pactor='ptc', data2g='vara').get(protocol, protocol)}"
+host = "{dict(pactor='ptc', data2g='vara', aether='vara').get(protocol, protocol)}"
 ''' + (f'pty = "{alias}"\n' if protocol == 'pactor' else
        f'cmd_port = {command}\ndata_port = {data}\nbandwidth = "500"\n'))
         # Validate the baseline before negative tests deliberately corrupt it.
@@ -343,7 +343,7 @@ def test_mail_runs_while_another_process_has_the_station_port(session):
 
 
 @pytest.mark.parametrize('protocol,method', [('pactor', 'pactor'), ('vara', 'varahf'), ('ardop', 'ardop'),
-                                             ('mercury', 'varahf'), ('data2g', 'varahf')])
+                                             ('mercury', 'varahf'), ('data2g', 'varahf'), ('aether', 'varahf')])
 def test_transport_config_secrecy_streaming_and_retirement(session, protocol, method, capfdbinary):
     s = session
     case = s.setup(protocol)

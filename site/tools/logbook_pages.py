@@ -107,20 +107,22 @@ def facet(name, title, rows):
         f'<label><input type="checkbox" name="{name}" value="{escape(v)}">{escape(v)}</label>' for v in options)+'</div></details>'
 
 
-GLYPHS = {'PACTOR-1':'○','PACTOR-3':'●','PACTOR-4':'◉','VARA':'■','ARDOP':'▲','ARDOP Burst':'△','Sabir':'◆','Voice':'×'}
-MODEMS = ('PACTOR', 'VARA', 'ARDOP', 'Sabir')
+GLYPHS = {'PACTOR-1':'○','PACTOR-3':'●','PACTOR-4':'◉','VARA':'■','ARDOP':'▲','ARDOP Burst':'△','Data2G':'▼','Mercury':'◇','Sabir':'◆','Voice':'×'}
+MODEMS = ('PACTOR', 'VARA', 'ARDOP', 'Data2G', 'Mercury', 'Sabir')
 SHAPES = {'PACTOR-1':'<circle class="point" r="3"/>',
           'PACTOR-3':'<circle class="point solid" r="3"/>',
           'PACTOR-4':'<circle class="point" r="3.5"/><circle class="point solid" r="1.5"/>',
           'VARA':'<rect class="point solid" x="-3" y="-3" width="6" height="6"/>',
           'ARDOP':'<path class="point solid" d="M0 -3 L3 3 H-3 Z"/>',
           'ARDOP Burst':'<path class="point" d="M0 -3 L3 3 H-3 Z"/>',
+          'Data2G':'<path class="point solid" d="M0 3 L3 -3 H-3 Z"/>',
+          'Mercury':'<path class="point" d="M0 -4 L4 0 L0 4 L-4 0 Z"/>',
           'Sabir':'<path class="point solid" d="M0 -4 L4 0 L0 4 L-4 0 Z"/>',
           'Voice':'<path class="point" d="M-3 -3 L3 3 M-3 3 L3 -3"/>'}
 
 
 def overview(rows):
-    """The overview figures show only the four modem families."""
+    """The overview figures show only the modem families."""
     return [row for row in rows if row['mode'].startswith(MODEMS)]
 
 

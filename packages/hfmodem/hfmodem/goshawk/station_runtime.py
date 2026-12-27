@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """One stream owner for the station's Data2G lane and host attachment."""
+from collections import deque
 from functools import cache
 import queue
 import threading
@@ -8,7 +9,9 @@ import threading
 import numpy as np
 from scipy.signal import firwin, fftconvolve
 
+from hfmodem.core.levels import Overload
 from hfmodem.core.resample import FirDecimator
+from . import words
 from .messages import announcement, pack
 from .modes import MODES, WIDTHS
 from .receive import SYNC_SAMPLES, acquire, demodulate, identify
@@ -69,6 +72,36 @@ def modulate(burst):
     # The nearest float32 to .85 is slightly above the station ceiling.
     peak = np.nextafter(np.float32(.85), np.float32(0))
     return (peak*wave/abs(wave).max()).astype('f')
+
+
+class Occupancy:
+    """Whether a strong signal is in the middle of the channel, where every burst is,
+    against the quiet between the bursts of this contact."""
+    BLOCK = 800
+    RISE_DB = 12.
+
+    def __init__(self):
+        self.quiet = deque(maxlen=600)
+        self.reset()
+
+    def reset(self):
+        self.recent = deque(maxlen=3)
+        self._rest = np.empty(0)
+
+    def push(self, audio, arriving):
+        x = np.concatenate((self._rest, audio))
+        n = len(x)//self.BLOCK
+        self._rest = x[n*self.BLOCK:]
+        for block in x[:n*self.BLOCK].reshape(n, self.BLOCK):
+            power = abs(np.fft.rfft(block*np.hanning(self.BLOCK))[128:178])**2
+            self.recent.append(10*np.log10(power.sum()+1e-12))
+            if not arriving:
+                self.quiet.append(self.recent[-1])
+
+    @property
+    def occupied(self):
+        return (len(self.quiet) >= 20 and len(self.recent) == 3
+                and max(self.recent) > np.percentile(self.quiet, 10)+self.RISE_DB)
 
 
 class Receiver:
@@ -151,11 +184,14 @@ class StationModem:
         self._epoch = air.contact.receive_boundary[0]
         self._until = self._floor = 0
         self._sending = False
+        self._overload = Overload()
+        self._occupancy = Occupancy()
         self._reset()
 
     def _reset(self):
         self._decimate = FirDecimator(48000)
         self._rx = Receiver()
+        self._occupancy.reset()
         self._next = None
 
     @property
@@ -221,7 +257,7 @@ class StationModem:
         return self.air.contact.admit(receive_epoch=self._epoch, **self.binding)
 
     def _release(self):
-        self.air.contact.release_if(lambda: not self.active)
+        self.air.contact.release_if(lambda: not self.active, peer_closed=self.session.peer_closed)
         if not self.active and self._end_report is not None:
             end, self._end_report = self._end_report, None
             self._publish('over', *end)
@@ -266,6 +302,7 @@ class StationModem:
             raise ValueError('Data2G has no digipeaters')
         with self._lock:
             self._epoch = self.air.contact.receive_boundary[0]
+            self._occupancy = Occupancy()
             self.session.connect(source, target, self.now)
 
     def send_cq(self, call, bandwidth=0, *, force=False):
@@ -339,7 +376,11 @@ class StationModem:
         start = max(0, floor-chunk.at, self._floor-chunk.at)
         if start >= len(chunk.samples):
             return
+        if (self.session.call or self.session.link) and self._overload.push(chunk.samples[start:]):
+            self._notify('told', 'warn', self._overload.ADVICE)
         audio = self._decimate.push(chunk.samples[start:])
+        if self.session.active:
+            self._occupancy.push(audio, self.arriving)
         for rx in self._rx.feed(audio):
             if epoch != self.air.contact.receive_boundary[0]:
                 return
@@ -355,6 +396,9 @@ class StationModem:
         if len(wave) > self.air.longest*8000:
             raise ValueError('Data2G burst exceeds station key limit')
         width = str(max(b.mode.width for b in bursts))
+        self._overload.turn()
+        for burst in bursts:
+            self._notify('told', 'tx', words.sent(burst))
         responding = not bursts[0].call and self.session.action != 'call'
         try:
             end = self.air.send(wave, width, responding=responding,
@@ -381,7 +425,8 @@ class StationModem:
                 with self._lock:
                     if chunk is not None:
                         self._hear(chunk)
-                    bursts = self.session.tick(self.now, arriving=self.arriving)
+                    bursts = self.session.tick(self.now, arriving=self.arriving,
+                                               occupied=self.session.active and self._occupancy.occupied)
                     self._sending = bool(bursts)
                 if bursts:
                     self._send(bursts)

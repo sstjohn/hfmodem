@@ -10,7 +10,7 @@ winlink.org's mode, hours, grid and town stand, and the later status report
 gives the age.
 
 Some gateways listed under VARA or ARDOP run another modem, and only the feed's
-service code says so. Mercury and Data2G have lists of their own, from their codes. The feed's codes therefore decide for every source, and for
+service code says so. Mercury, Data2G and Aether HF have lists of their own, from their codes. The feed's codes therefore decide for every source, and for
 the list already saved: such a channel is not listed, and a saved one is marked
 `inactive_since` with its `service_code`.
 
@@ -60,9 +60,9 @@ TIMEOUT_S = 60
 LARGEST = 32_000_000
 #: The mode names of the winlink.org page, which begin the mode of every row.
 NAMES = {'pactor': 'Pactor', 'vara': 'VARA', 'ardop': 'ARDOP', 'rpr': 'Robust Packet',
-         'mercury': 'Mercury', 'data2g': 'Data2G'}
+         'mercury': 'Mercury', 'data2g': 'Data2G', 'aether': 'Aether HF'}
 #: The service codes of the modes Winlink lists under another's name.
-CODES = {'mercury': 'MERCURY', 'data2g': 'DATA2G'}
+CODES = {'mercury': 'MERCURY', 'data2g': 'DATA2G', 'aether': 'AETHER'}
 LISTED = ('advertised_mode', 'bw_hz', 'hours', 'grid', 'qth')
 
 BANDS = {160: (1_800_000, 2_000_000), 80: (3_500_000, 4_000_000),

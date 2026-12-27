@@ -79,10 +79,12 @@ def test_one_request_only_asks(ask, terminal, unkey, capsys):
 
 
 def test_the_first_line_says_what_each_key_does():
-    assert goodbye.announcement(60) == ('Ctrl-G: QRT (clean close, 60 s max). Ctrl-C: the same. '
-                                        'A second press of either: unkey and stop at once')
+    assert goodbye.announcement(60) == (
+        'Ctrl-G or Ctrl-C: close the link cleanly (60 s max). Press again: unkey and stop now')
+    assert goodbye.announcement(60, ctrl_g=False) == (
+        'Ctrl-C: close the link cleanly (60 s max). Press again: unkey and stop now')
     assert goodbye.announcement(30, interrupt_closes=False) == (
-        'Ctrl-G: QRT (clean close, 30 s max). Ctrl-C: unkey and stop at once')
+        'Ctrl-G: close the link cleanly (30 s max). Ctrl-C: unkey and stop now')
 
 
 @pytest.mark.parametrize('first,second', [('key', 'key'), (signal.SIGINT, signal.SIGINT),

@@ -19,6 +19,7 @@ to `Pa_OpenStream`, on every host API, so nothing here links PortAudio.
 """
 from __future__ import annotations
 
+import contextlib
 import math
 import threading
 from collections import deque
@@ -291,6 +292,17 @@ def open_stream(sd, io, callback, *, duplex: bool, **options):
         raise
     audio_copy.offer(io, options.get("samplerate"))
     return stream, True
+
+
+def abandon_stream(stream, io, native: bool) -> None:
+    """Close the stream of a card that is gone, whatever its host says of it."""
+    audio_copy.withdraw(io)
+    with contextlib.suppress(Exception):
+        stream.abort()
+    with contextlib.suppress(Exception):
+        stream.close(ignore_errors=False)
+        if native:
+            io.release()
 
 
 def close_stream(stream, io, native: bool) -> None:

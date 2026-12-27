@@ -1,9 +1,9 @@
 {
   "kind": "argparse metadata snapshot",
-  "revision": "0.10.0",
+  "revision": "0.10.1",
   "sources": {
-    "tools/console.py": "46b72d599f6b16c788fa8f91f07f12c85832a2b0447487802ef3d8d9a5bb73f5",
-    "tools/consolelib/modes.py": "0a8c2e134e57d5a6d964caebdd8af0db1d9fda8760096daf99eb39d5bf836df4",
+    "tools/console.py": "83503edec36bce840fdeb123001dd16caf12b5a8234e4b532ed9509d25f33251",
+    "tools/consolelib/modes.py": "16ffa5a425a7c3b5c5b38696bb3817d36d5d1c72633cad3848f11df730453454",
     "tools/consolelib/pactor.py": "a0de132bb7a497cd7ff4de23ec4f7a969365410c107e06d69e0752f8b73db8a7",
     "tools/consolelib/vara.py": "75926ab0321a52c16b36d93d08a0979c0c736ed28dd97a3e3e3b78b7fcc308b0",
     "tools/consolelib/ardop.py": "216e90636338a39bbf9d76dbcdd2169ea8165ea2f6ba46800f8acf25fbd01ce9",
@@ -677,7 +677,7 @@
           "choices": null,
           "required": false,
           "metavar": "MODE",
-          "help": "pactor, vara, ardop, rpr, mercury, data2g; default all of them",
+          "help": "pactor, vara, ardop, rpr, mercury, data2g, aether; default all of them",
           "group": "positional arguments"
         },
         {
@@ -16226,6 +16226,620 @@
       ]
     },
     {
+      "id": "aether fly",
+      "section": "Send and receive mail",
+      "argv": [
+        "hfmodem",
+        "console",
+        "aether",
+        "fly"
+      ],
+      "description": "call one station; --dry-run prints the plan and stops",
+      "fields": [
+        {
+          "key": "peer",
+          "dest": "peer",
+          "flags": [],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": true,
+          "metavar": null,
+          "help": "a call, full ID from `console aether peers`, or last to repeat the last channel",
+          "group": "positional arguments"
+        },
+        {
+          "key": "bw",
+          "dest": "bw",
+          "flags": [
+            "--bw"
+          ],
+          "nargs": null,
+          "type": "int",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            500,
+            2300
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the width to call at, in Hz; default the station's listed width",
+          "group": "options"
+        },
+        {
+          "key": "mail_timeout",
+          "dest": "mail_timeout",
+          "flags": [
+            "--mail-timeout"
+          ],
+          "nargs": null,
+          "type": "seconds",
+          "action": "_StoreAction",
+          "default": 600,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "S",
+          "help": "end the call after this many seconds with nothing heard from the other station (default %(default)s). Every frame it sends restarts the count, a request to repeat included; a call it keeps answering may last 60 minutes, or 7 while no mail moves",
+          "group": "options"
+        },
+        {
+          "key": "mail_password_file",
+          "dest": "mail_password_file",
+          "flags": [
+            "--mail-password-file"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "PATH",
+          "help": "file holding the Winlink password; default WINLINK_PASSWORD, WINLINK_PASSWORD_FILE or ~/.winlink-pw, else asks",
+          "group": "options"
+        },
+        {
+          "key": "band",
+          "dest": "band",
+          "flags": [
+            "--band"
+          ],
+          "nargs": null,
+          "type": "int",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            160,
+            80,
+            60,
+            40,
+            30,
+            20,
+            17,
+            15,
+            12,
+            10
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the band to call on, in metres",
+          "group": "flight"
+        },
+        {
+          "key": "rf_gain",
+          "dest": "rf_gain",
+          "flags": [
+            "--rf-gain",
+            "--no-rf-gain"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "BooleanOptionalAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "adjust the rig's RF gain while receiving and put it back on exit",
+          "group": "flight"
+        },
+        {
+          "key": "level",
+          "dest": "level",
+          "flags": [
+            "--level"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": "current",
+          "const": null,
+          "choices": [
+            "current"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "transmit power and drive preset for this arm (default %(default)s)",
+          "group": "flight"
+        },
+        {
+          "key": "sense",
+          "dest": "sense",
+          "flags": [
+            "--sense"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "check occupancy once; refuse if busy",
+          "group": "flight"
+        },
+        {
+          "key": "pounce",
+          "dest": "pounce",
+          "flags": [
+            "--pounce"
+          ],
+          "nargs": null,
+          "type": "int",
+          "action": "_StoreAction",
+          "default": 0,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "SECONDS",
+          "help": "wait up to this long for three clear windows",
+          "group": "flight"
+        },
+        {
+          "key": "force",
+          "dest": "force",
+          "flags": [
+            "--force"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "bypass the measured busy status; every other guard stands",
+          "group": "flight"
+        },
+        {
+          "key": "execute",
+          "dest": "execute",
+          "flags": [
+            "--execute"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "key the rig",
+          "group": "flight"
+        },
+        {
+          "key": "dry_run",
+          "dest": "dry_run",
+          "flags": [
+            "--dry-run"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "print the command and stop",
+          "group": "flight"
+        },
+        {
+          "key": "prepare_radio",
+          "dest": "prepare_radio",
+          "flags": [
+            "--prepare-radio"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "apply and verify supported Yaesu data-audio settings and configured RF power before calling",
+          "group": "flight"
+        },
+        {
+          "key": "power",
+          "dest": "power",
+          "flags": [
+            "--power"
+          ],
+          "nargs": null,
+          "type": "watts",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "W",
+          "help": "RF power for this arm, set at its start in place of the preset's; held to [rig] power_clamp_w",
+          "group": "flight"
+        },
+        {
+          "key": "cwid_optional",
+          "dest": "cwid_optional",
+          "flags": [
+            "--cwid-optional"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "skip the closing CW ID only when digital and CW callsigns are equal",
+          "group": "flight"
+        },
+        {
+          "key": "idcall",
+          "dest": "idcall",
+          "flags": [
+            "--idcall"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "CW station callsign, independent of the digital caller; default: IDCALL, [station] idcall, then digital mycall",
+          "group": "flight"
+        },
+        {
+          "key": "send",
+          "dest": "send",
+          "flags": [
+            "--send"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE|delivery|long|noise[:SIZE]|outbox|again",
+          "help": "a message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
+          "group": "flight"
+        },
+        {
+          "key": "check",
+          "dest": "check",
+          "flags": [
+            "--check"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "list waiting CMS mail and defer every proposal",
+          "group": "flight"
+        },
+        {
+          "key": "fetch",
+          "dest": "fetch",
+          "flags": [
+            "--fetch"
+          ],
+          "nargs": "+",
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "MID",
+          "help": "pull only these MIDs or unique prefixes; defer the rest",
+          "group": "flight"
+        },
+        {
+          "key": "choose",
+          "dest": "choose",
+          "flags": [
+            "--choose"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "choose messages at each proposal batch; timeout defers all",
+          "group": "flight"
+        },
+        {
+          "key": "choose_timeout",
+          "dest": "choose_timeout",
+          "flags": [
+            "--choose-timeout"
+          ],
+          "nargs": null,
+          "type": "float",
+          "action": "_StoreAction",
+          "default": 60,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "SECONDS",
+          "help": "operator wait, 0 < seconds <= 60; shortened for smaller session budgets",
+          "group": "flight"
+        },
+        {
+          "key": "client_sid",
+          "dest": "client_sid",
+          "flags": [
+            "--mail-sid"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": "",
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "client name and version to announce; defaults to [station] client_sid",
+          "group": "flight"
+        },
+        {
+          "key": "recording",
+          "dest": "recording",
+          "flags": [
+            "--recording"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            "off",
+            "contacts",
+            "everything"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "what audio to keep: off, contacts or everything; default from the station file",
+          "group": "witness and recording"
+        },
+        {
+          "key": "record",
+          "dest": "record",
+          "flags": [
+            "--record"
+          ],
+          "nargs": null,
+          "type": "Path",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "select everything and its destination",
+          "group": "witness and recording"
+        },
+        {
+          "key": "no_record",
+          "dest": "no_record",
+          "flags": [
+            "--no-record"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "select off",
+          "group": "witness and recording"
+        },
+        {
+          "key": "witness",
+          "dest": "witness",
+          "flags": [
+            "--no-witness"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreFalseAction",
+          "default": true,
+          "const": false,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "do not place a remote receiver to record the session",
+          "group": "witness and recording"
+        },
+        {
+          "key": "witness_seconds",
+          "dest": "witness_seconds",
+          "flags": [
+            "--witness-seconds"
+          ],
+          "nargs": null,
+          "type": "int",
+          "action": "_StoreAction",
+          "default": 4800,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "how long the remote receiver records, in seconds (default %(default)s)",
+          "group": "witness and recording"
+        },
+        {
+          "key": "kiwi",
+          "dest": "kiwi",
+          "flags": [
+            "--kiwi"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "HOST",
+          "help": "place this receiver rather than the nearest free one",
+          "group": "witness and recording"
+        },
+        {
+          "key": "witness_near",
+          "dest": "witness_near",
+          "flags": [
+            "--witness-near"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": "us",
+          "const": null,
+          "choices": [
+            "us",
+            "peer"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "place the witness near us or the peer (default: %(default)s); --kiwi wins",
+          "group": "witness and recording"
+        },
+        {
+          "key": "retune",
+          "dest": "retune",
+          "flags": [
+            "--no-retune"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreFalseAction",
+          "default": true,
+          "const": false,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "leave the dial alone; set it yourself",
+          "group": "witness and recording"
+        },
+        {
+          "key": "tap_tail",
+          "dest": "tap_tail",
+          "flags": [
+            "--tap-tail"
+          ],
+          "nargs": null,
+          "type": "float",
+          "action": "_StoreAction",
+          "default": 30.0,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "S",
+          "help": "keep the tap recording this long after teardown (default %(default)s)",
+          "group": "witness and recording"
+        },
+        {
+          "key": "qualify",
+          "dest": "qualify",
+          "flags": [
+            "--qualify"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "MANIFEST",
+          "help": "fly the snapshot this frozen manifest describes; refuse the arm, before the rig is claimed, if the interpreter resolves anything else",
+          "group": "launcher"
+        },
+        {
+          "key": "modem_arg",
+          "dest": "modem_arg",
+          "flags": [
+            "--modem-arg"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_AppendAction",
+          "default": [],
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "WORDS",
+          "help": "hand this to the launcher unchanged, after every generated word, so a later word overrides (repeatable, unchecked). A flag and its value are one word (--modem-arg '--over-continue long'); a lone flag needs the equals form (--modem-arg=--no-mail-fetch)",
+          "group": "launcher"
+        }
+      ],
+      "exclusive": [
+        {
+          "required": true,
+          "fields": [
+            "sense",
+            "pounce",
+            "force"
+          ]
+        },
+        {
+          "required": false,
+          "fields": [
+            "check",
+            "fetch",
+            "choose"
+          ]
+        }
+      ]
+    },
+    {
       "id": "pactor campaign",
       "section": "Send and receive mail",
       "argv": [
@@ -22846,6 +23460,801 @@
       ]
     },
     {
+      "id": "aether campaign",
+      "section": "Send and receive mail",
+      "argv": [
+        "hfmodem",
+        "console",
+        "aether",
+        "campaign"
+      ],
+      "description": "call each station on a band until it answers",
+      "fields": [
+        {
+          "key": "bw",
+          "dest": "bw",
+          "flags": [
+            "--bw"
+          ],
+          "nargs": "+",
+          "type": "int",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            500,
+            2300
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the width(s) to call at, in Hz; default each station's listed width",
+          "group": "options"
+        },
+        {
+          "key": "mail_timeout",
+          "dest": "mail_timeout",
+          "flags": [
+            "--mail-timeout"
+          ],
+          "nargs": null,
+          "type": "seconds",
+          "action": "_StoreAction",
+          "default": 600,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "S",
+          "help": "end the call after this many seconds with nothing heard from the other station (default %(default)s). Every frame it sends restarts the count, a request to repeat included; a call it keeps answering may last 60 minutes, or 7 while no mail moves",
+          "group": "options"
+        },
+        {
+          "key": "mail_password_file",
+          "dest": "mail_password_file",
+          "flags": [
+            "--mail-password-file"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "PATH",
+          "help": "file holding the Winlink password; default WINLINK_PASSWORD, WINLINK_PASSWORD_FILE or ~/.winlink-pw, else asks",
+          "group": "options"
+        },
+        {
+          "key": "band",
+          "dest": "band",
+          "flags": [
+            "--band"
+          ],
+          "nargs": "+",
+          "type": "int",
+          "action": "_StoreAction",
+          "default": [],
+          "const": null,
+          "choices": [
+            160,
+            80,
+            60,
+            40,
+            30,
+            20,
+            17,
+            15,
+            12,
+            10
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the band(s) this campaign may call; never called by omission",
+          "group": "campaign selection"
+        },
+        {
+          "key": "skip",
+          "dest": "skip",
+          "flags": [
+            "--skip"
+          ],
+          "nargs": "*",
+          "type": "str",
+          "action": "_StoreAction",
+          "default": [],
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "CALL",
+          "help": "calls or IDs this campaign leaves alone",
+          "group": "campaign selection"
+        },
+        {
+          "key": "only",
+          "dest": "only",
+          "flags": [
+            "--only"
+          ],
+          "nargs": "+",
+          "type": "str",
+          "action": "_StoreAction",
+          "default": [],
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "CALL",
+          "help": "restrict this campaign to these calls or full peer IDs",
+          "group": "campaign selection"
+        },
+        {
+          "key": "limit",
+          "dest": "limit",
+          "flags": [
+            "--limit"
+          ],
+          "nargs": null,
+          "type": "int",
+          "action": "_StoreAction",
+          "default": 0,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "call at most this many channels",
+          "group": "campaign selection"
+        },
+        {
+          "key": "order",
+          "dest": "order",
+          "flags": [
+            "--order"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": "roster",
+          "const": null,
+          "choices": [
+            "roster",
+            "distance",
+            "activity",
+            "random"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the order channels are tried in (default %(default)s)",
+          "group": "campaign selection"
+        },
+        {
+          "key": "prefer",
+          "dest": "prefer",
+          "flags": [
+            "--prefer"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            "near",
+            "far",
+            "dx"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "try this distance group first: near <1000 km, far 1000\u20134000 km, dx >=4000 km; other stations remain eligible",
+          "group": "campaign selection"
+        },
+        {
+          "key": "from_grid",
+          "dest": "from_grid",
+          "flags": [
+            "--from-grid"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "GRID",
+          "help": "origin for distances; defaults to the configured station grid",
+          "group": "campaign selection"
+        },
+        {
+          "key": "min_distance_km",
+          "dest": "min_distance_km",
+          "flags": [
+            "--min-distance-km"
+          ],
+          "nargs": null,
+          "type": "float",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "KM",
+          "help": "exclude nearer stations and stations with unknown distance",
+          "group": "campaign selection"
+        },
+        {
+          "key": "max_distance_km",
+          "dest": "max_distance_km",
+          "flags": [
+            "--max-distance-km"
+          ],
+          "nargs": null,
+          "type": "float",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "KM",
+          "help": "exclude farther stations and stations with unknown distance",
+          "group": "campaign selection"
+        },
+        {
+          "key": "cycles",
+          "dest": "cycles",
+          "flags": [
+            "--cycles"
+          ],
+          "nargs": null,
+          "type": "int",
+          "action": "_StoreAction",
+          "default": 1,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "N",
+          "help": "go through the list N times; a station that answers is dropped and the remaining passes go where the answer is still unknown",
+          "group": "campaign selection"
+        },
+        {
+          "key": "dwell",
+          "dest": "dwell",
+          "flags": [
+            "--dwell"
+          ],
+          "nargs": null,
+          "type": "float",
+          "action": "_StoreAction",
+          "default": 8.0,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "S",
+          "help": "how long the scan asks the assessor to spend at each stop",
+          "group": "campaign selection"
+        },
+        {
+          "key": "assess",
+          "dest": "assess",
+          "flags": [
+            "--no-assess"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreFalseAction",
+          "default": true,
+          "const": false,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "do not ask the mode what is on a channel before keying at it",
+          "group": "campaign selection"
+        },
+        {
+          "key": "rf_gain",
+          "dest": "rf_gain",
+          "flags": [
+            "--rf-gain",
+            "--no-rf-gain"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "BooleanOptionalAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "adjust the rig's RF gain while receiving and put it back on exit",
+          "group": "flight"
+        },
+        {
+          "key": "level",
+          "dest": "level",
+          "flags": [
+            "--level"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": "current",
+          "const": null,
+          "choices": [
+            "current"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "transmit power and drive preset for this arm (default %(default)s)",
+          "group": "flight"
+        },
+        {
+          "key": "sense",
+          "dest": "sense",
+          "flags": [
+            "--sense"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "check occupancy once; refuse if busy",
+          "group": "flight"
+        },
+        {
+          "key": "pounce",
+          "dest": "pounce",
+          "flags": [
+            "--pounce"
+          ],
+          "nargs": null,
+          "type": "int",
+          "action": "_StoreAction",
+          "default": 0,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "SECONDS",
+          "help": "wait up to this long for three clear windows",
+          "group": "flight"
+        },
+        {
+          "key": "force",
+          "dest": "force",
+          "flags": [
+            "--force"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "bypass the measured busy status; every other guard stands",
+          "group": "flight"
+        },
+        {
+          "key": "execute",
+          "dest": "execute",
+          "flags": [
+            "--execute"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "key the rig",
+          "group": "flight"
+        },
+        {
+          "key": "dry_run",
+          "dest": "dry_run",
+          "flags": [
+            "--dry-run"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "print the command and stop",
+          "group": "flight"
+        },
+        {
+          "key": "prepare_radio",
+          "dest": "prepare_radio",
+          "flags": [
+            "--prepare-radio"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "apply and verify supported Yaesu data-audio settings and configured RF power before calling",
+          "group": "flight"
+        },
+        {
+          "key": "power",
+          "dest": "power",
+          "flags": [
+            "--power"
+          ],
+          "nargs": null,
+          "type": "watts",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "W",
+          "help": "RF power for this arm, set at its start in place of the preset's; held to [rig] power_clamp_w",
+          "group": "flight"
+        },
+        {
+          "key": "cwid_optional",
+          "dest": "cwid_optional",
+          "flags": [
+            "--cwid-optional"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "skip the closing CW ID only when digital and CW callsigns are equal",
+          "group": "flight"
+        },
+        {
+          "key": "idcall",
+          "dest": "idcall",
+          "flags": [
+            "--idcall"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "CW station callsign, independent of the digital caller; default: IDCALL, [station] idcall, then digital mycall",
+          "group": "flight"
+        },
+        {
+          "key": "send",
+          "dest": "send",
+          "flags": [
+            "--send"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE|delivery|long|noise[:SIZE]|outbox|again",
+          "help": "a message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
+          "group": "flight"
+        },
+        {
+          "key": "check",
+          "dest": "check",
+          "flags": [
+            "--check"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "list waiting CMS mail and defer every proposal",
+          "group": "flight"
+        },
+        {
+          "key": "fetch",
+          "dest": "fetch",
+          "flags": [
+            "--fetch"
+          ],
+          "nargs": "+",
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "MID",
+          "help": "pull only these MIDs or unique prefixes; defer the rest",
+          "group": "flight"
+        },
+        {
+          "key": "choose",
+          "dest": "choose",
+          "flags": [
+            "--choose"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "choose messages at each proposal batch; timeout defers all",
+          "group": "flight"
+        },
+        {
+          "key": "choose_timeout",
+          "dest": "choose_timeout",
+          "flags": [
+            "--choose-timeout"
+          ],
+          "nargs": null,
+          "type": "float",
+          "action": "_StoreAction",
+          "default": 60,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "SECONDS",
+          "help": "operator wait, 0 < seconds <= 60; shortened for smaller session budgets",
+          "group": "flight"
+        },
+        {
+          "key": "client_sid",
+          "dest": "client_sid",
+          "flags": [
+            "--mail-sid"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": "",
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "client name and version to announce; defaults to [station] client_sid",
+          "group": "flight"
+        },
+        {
+          "key": "recording",
+          "dest": "recording",
+          "flags": [
+            "--recording"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            "off",
+            "contacts",
+            "everything"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "what audio to keep: off, contacts or everything; default from the station file",
+          "group": "witness and recording"
+        },
+        {
+          "key": "record",
+          "dest": "record",
+          "flags": [
+            "--record"
+          ],
+          "nargs": null,
+          "type": "Path",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "select everything and its destination",
+          "group": "witness and recording"
+        },
+        {
+          "key": "no_record",
+          "dest": "no_record",
+          "flags": [
+            "--no-record"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "select off",
+          "group": "witness and recording"
+        },
+        {
+          "key": "witness",
+          "dest": "witness",
+          "flags": [
+            "--no-witness"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreFalseAction",
+          "default": true,
+          "const": false,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "do not place a remote receiver to record the session",
+          "group": "witness and recording"
+        },
+        {
+          "key": "witness_seconds",
+          "dest": "witness_seconds",
+          "flags": [
+            "--witness-seconds"
+          ],
+          "nargs": null,
+          "type": "int",
+          "action": "_StoreAction",
+          "default": 4800,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "how long the remote receiver records, in seconds (default %(default)s)",
+          "group": "witness and recording"
+        },
+        {
+          "key": "kiwi",
+          "dest": "kiwi",
+          "flags": [
+            "--kiwi"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "HOST",
+          "help": "place this receiver rather than the nearest free one",
+          "group": "witness and recording"
+        },
+        {
+          "key": "witness_near",
+          "dest": "witness_near",
+          "flags": [
+            "--witness-near"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": "us",
+          "const": null,
+          "choices": [
+            "us",
+            "peer"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "place the witness near us or the peer (default: %(default)s); --kiwi wins",
+          "group": "witness and recording"
+        },
+        {
+          "key": "retune",
+          "dest": "retune",
+          "flags": [
+            "--no-retune"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreFalseAction",
+          "default": true,
+          "const": false,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "leave the dial alone; set it yourself",
+          "group": "witness and recording"
+        },
+        {
+          "key": "tap_tail",
+          "dest": "tap_tail",
+          "flags": [
+            "--tap-tail"
+          ],
+          "nargs": null,
+          "type": "float",
+          "action": "_StoreAction",
+          "default": 30.0,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "S",
+          "help": "keep the tap recording this long after teardown (default %(default)s)",
+          "group": "witness and recording"
+        },
+        {
+          "key": "qualify",
+          "dest": "qualify",
+          "flags": [
+            "--qualify"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "MANIFEST",
+          "help": "fly the snapshot this frozen manifest describes; refuse the arm, before the rig is claimed, if the interpreter resolves anything else",
+          "group": "launcher"
+        },
+        {
+          "key": "modem_arg",
+          "dest": "modem_arg",
+          "flags": [
+            "--modem-arg"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_AppendAction",
+          "default": [],
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "WORDS",
+          "help": "hand this to the launcher unchanged, after every generated word, so a later word overrides (repeatable, unchecked). A flag and its value are one word (--modem-arg '--over-continue long'); a lone flag needs the equals form (--modem-arg=--no-mail-fetch)",
+          "group": "launcher"
+        }
+      ],
+      "exclusive": [
+        {
+          "required": true,
+          "fields": [
+            "sense",
+            "pounce",
+            "force"
+          ]
+        },
+        {
+          "required": false,
+          "fields": [
+            "check",
+            "fetch",
+            "choose"
+          ]
+        }
+      ]
+    },
+    {
       "id": "plan new",
       "section": "Send and receive mail",
       "argv": [
@@ -25423,6 +26832,156 @@
       "exclusive": []
     },
     {
+      "id": "aether peers",
+      "section": "Stations and past calls",
+      "argv": [
+        "hfmodem",
+        "console",
+        "aether",
+        "peers"
+      ],
+      "description": "the stations listed",
+      "fields": [
+        {
+          "key": "band",
+          "dest": "band",
+          "flags": [
+            "--band"
+          ],
+          "nargs": null,
+          "type": "int",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "N",
+          "help": "band in metres",
+          "group": "options"
+        },
+        {
+          "key": "level",
+          "dest": "level",
+          "flags": [
+            "--level"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "advertised P1\u2013P4 for PACTOR; bandwidth in Hz for other modes",
+          "group": "options"
+        },
+        {
+          "key": "open_now",
+          "dest": "open_now",
+          "flags": [
+            "--open-now"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "channels open at the current UTC hour",
+          "group": "options"
+        },
+        {
+          "key": "near",
+          "dest": "near",
+          "flags": [
+            "--near"
+          ],
+          "nargs": null,
+          "type": "float",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "MILES",
+          "help": "within this distance of the station grid",
+          "group": "options"
+        },
+        {
+          "key": "auto_ok",
+          "dest": "auto_ok",
+          "flags": [
+            "--auto-ok"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "whole mode emission, with drift, within a Part 97.221 automatic segment",
+          "group": "options"
+        },
+        {
+          "key": "all",
+          "dest": "all",
+          "flags": [
+            "--all"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "include the stations no source lists any more",
+          "group": "options"
+        },
+        {
+          "key": "refresh",
+          "dest": "refresh",
+          "flags": [
+            "--refresh"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "first bring this list up to date, as `console peers refresh MODE`",
+          "group": "options"
+        },
+        {
+          "key": "best",
+          "dest": "best",
+          "flags": [
+            "--best"
+          ],
+          "nargs": "?",
+          "type": "int",
+          "action": "_StoreAction",
+          "default": null,
+          "const": 5,
+          "choices": null,
+          "required": false,
+          "metavar": "N",
+          "help": "show only the top N channels (default 5)",
+          "group": "options"
+        }
+      ],
+      "exclusive": []
+    },
+    {
       "id": "data init",
       "section": "Stations and past calls",
       "argv": [
@@ -25462,6 +27021,7 @@
             "rpr",
             "mercury",
             "data2g",
+            "aether",
             "kiwi"
           ],
           "required": true,
@@ -25515,7 +27075,8 @@
             "ardop",
             "rpr",
             "mercury",
-            "data2g"
+            "data2g",
+            "aether"
           ],
           "required": true,
           "metavar": null,
@@ -25773,6 +27334,37 @@
       "exclusive": []
     },
     {
+      "id": "aether status",
+      "section": "Stations and past calls",
+      "argv": [
+        "hfmodem",
+        "console",
+        "aether",
+        "status"
+      ],
+      "description": "recent calls and how they ended",
+      "fields": [
+        {
+          "key": "limit",
+          "dest": "limit",
+          "flags": [
+            "--limit"
+          ],
+          "nargs": null,
+          "type": "int",
+          "action": "_StoreAction",
+          "default": 12,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "how many recent arms to show (default %(default)s)",
+          "group": "options"
+        }
+      ],
+      "exclusive": []
+    },
+    {
       "id": "log",
       "section": "Stations and past calls",
       "argv": [
@@ -25799,7 +27391,8 @@
             "ardop",
             "rpr",
             "mercury",
-            "data2g"
+            "data2g",
+            "aether"
           ],
           "required": false,
           "metavar": "NAME",
@@ -26685,6 +28278,88 @@
       "exclusive": []
     },
     {
+      "id": "aether rig",
+      "section": "Radio and station",
+      "argv": [
+        "hfmodem",
+        "console",
+        "aether",
+        "rig"
+      ],
+      "description": "read the rig's settings",
+      "fields": [
+        {
+          "key": "as_json",
+          "dest": "as_json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "the raw record",
+          "group": "options"
+        },
+        {
+          "key": "against",
+          "dest": "against",
+          "flags": [
+            "--against"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "ARM",
+          "help": "an arm name under arms/, or a path to a provenance.json",
+          "group": "options"
+        },
+        {
+          "key": "watch",
+          "dest": "watch",
+          "flags": [
+            "--watch"
+          ],
+          "nargs": null,
+          "type": "float",
+          "action": "_StoreAction",
+          "default": 0,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "S",
+          "help": "re-read every S seconds and print only what moved",
+          "group": "options"
+        },
+        {
+          "key": "band",
+          "dest": "band",
+          "flags": [
+            "--band"
+          ],
+          "nargs": null,
+          "type": "int",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "M",
+          "help": "name a band and the codec line reads exactly as an arm's does",
+          "group": "options"
+        }
+      ],
+      "exclusive": []
+    },
+    {
       "id": "pactor levels",
       "section": "Radio and station",
       "argv": [
@@ -26756,6 +28431,19 @@
         "hfmodem",
         "console",
         "data2g",
+        "levels"
+      ],
+      "description": "the power and audio drive presets",
+      "fields": [],
+      "exclusive": []
+    },
+    {
+      "id": "aether levels",
+      "section": "Radio and station",
+      "argv": [
+        "hfmodem",
+        "console",
+        "aether",
         "levels"
       ],
       "description": "the power and audio drive presets",
@@ -27094,6 +28782,71 @@
         "hfmodem",
         "console",
         "data2g",
+        "gain"
+      ],
+      "description": "suggest a receive level for what is on the band",
+      "fields": [
+        {
+          "key": "seconds",
+          "dest": "seconds",
+          "flags": [
+            "--seconds"
+          ],
+          "nargs": null,
+          "type": "float",
+          "action": "_StoreAction",
+          "default": 20.0,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "how long to listen",
+          "group": "options"
+        },
+        {
+          "key": "device",
+          "dest": "device",
+          "flags": [
+            "--device"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "default USB Audio Device; name the tap to do the tap",
+          "group": "options"
+        },
+        {
+          "key": "apply",
+          "dest": "apply",
+          "flags": [
+            "--set"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "write the scalar it recommends; without this it only says",
+          "group": "options"
+        }
+      ],
+      "exclusive": []
+    },
+    {
+      "id": "aether gain",
+      "section": "Radio and station",
+      "argv": [
+        "hfmodem",
+        "console",
+        "aether",
         "gain"
       ],
       "description": "suggest a receive level for what is on the band",

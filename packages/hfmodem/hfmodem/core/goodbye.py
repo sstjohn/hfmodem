@@ -39,17 +39,16 @@ NOT_LINKED = 'stopped calling; no link was up'
 AT_ONCE = 'stopped at once; the link was not closed'
 #: For a call that waits for its channel to clear.
 WAITING = 'Ctrl-C: stop at once; nothing is keyed until the call begins'
-INTERRUPT_STOPS = 'Ctrl-C: unkey and stop at once'
+INTERRUPT_STOPS = 'Ctrl-C: unkey and stop now'
 
 
 def announcement(seconds, *, interrupt_closes=True, ctrl_g=True):
     """What each key does in this call, for its first line."""
-    close = f'QRT (clean close, {seconds:g} s max)'
-    if os.name == 'nt' or not ctrl_g:
-        return f'Ctrl-C: {close}; again: stop at once' if interrupt_closes else INTERRUPT_STOPS
-    return f'Ctrl-G: {close}. ' + (
-        'Ctrl-C: the same. A second press of either: unkey and stop at once' if interrupt_closes
-        else INTERRUPT_STOPS)
+    close = f'close the link cleanly ({seconds:g} s max)'
+    ctrl_g = ctrl_g and os.name != 'nt'
+    if interrupt_closes:
+        return f'{"Ctrl-G or " if ctrl_g else ""}Ctrl-C: {close}. Press again: unkey and stop now'
+    return f'Ctrl-G: {close}. {INTERRUPT_STOPS}' if ctrl_g else INTERRUPT_STOPS
 
 
 def unconfirmed(seconds):

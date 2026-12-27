@@ -192,9 +192,20 @@ differentials. Containers and level 1 are covered by synthetic tests.
 
 These four modes are **experimental**. `console chat` and the answering station carry
 them beside VARA, PACTOR and ARDOP: calls both ways, chat and the BBS, and mail in all
-but JS8, which carries typed characters only. `console mercury fly` and `console data2g fly`
-call Winlink gateways. In software tests a caller in each mode
+but JS8, which carries typed characters only. `console mercury fly`,
+`console data2g fly` and `console aether fly` call Winlink gateways. In software tests a caller in each mode
 reaches the board and plays Zork over simulated audio.
+
+goshawk, the Data2G modem, sent five Winlink messages through KU0HN-10 on 40 m at 2300 Hz on
+December 26, 2026: [4,894 bytes](https://hfmodem.ssj.lol/examples/logbook/2026-12-26-171909-ku0hn-10-data2g/),
+[33,866 bytes](https://hfmodem.ssj.lol/examples/logbook/2026-12-26-172147-ku0hn-10-data2g/),
+[33,874 bytes](https://hfmodem.ssj.lol/examples/logbook/2026-12-26-181346-ku0hn-10-data2g/),
+[4,882 bytes](https://hfmodem.ssj.lol/examples/logbook/2026-12-26-191739-ku0hn-10-data2g/)
+and [42,141 bytes](https://hfmodem.ssj.lol/examples/logbook/2026-12-26-192749-ku0hn-10-data2g/), each confirmed
+by the gateway, at up to 1,891 bit/s. osprey, the Mercury modem, sent it
+[4,884 bytes](https://hfmodem.ssj.lol/examples/logbook/2026-12-26-174414-ku0hn-10-mercury/)
+and [4,893 bytes](https://hfmodem.ssj.lol/examples/logbook/2026-12-26-192049-ku0hn-10-mercury/) at 500 Hz the same day,
+at up to 291 bit/s.
 
 [Mercury](implementation/mercury/MODEM.md) ·
 [Data2G](implementation/data2g/MODEM.md) ·

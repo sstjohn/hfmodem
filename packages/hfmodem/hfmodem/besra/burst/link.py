@@ -202,6 +202,10 @@ class BurstLink:
     def in_flight(self) -> int:
         return self.stream.in_flight if self.stream is not None else 0
 
+    @property
+    def ahead(self) -> int:
+        return self.stream.ahead if self.stream is not None else 0
+
     def _now(self) -> float:
         return self.session._now
 

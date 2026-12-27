@@ -209,7 +209,7 @@ def test_a_stop_leaves_once_and_an_abort_is_no_confirmation(when, answers, monke
     assert 'mail: exchange complete' not in out
 
 
-@pytest.fixture(params=['mercury', 'data2g'])
+@pytest.fixture(params=['mercury', 'data2g', 'aether'])
 def exchange(request, monkeypatch):
     modem = Modem()
     mode = request.param
@@ -272,6 +272,34 @@ def test_slow_mail_can_finish_after_ten_minutes(exchange, capsys):
     assert [m.mid for m in peer.inbox] == [message.mid]
 
 
+def test_confirmed_mail_is_sent_though_the_close_is_not_confirmed(exchange, capsys):
+    message = compose('N0CALL', 'N1CALL', 'sent', b'text', mid='OWN000000001')
+    peer = B2FSession('N1CALL', role='answering', target='N0CALL')
+    reply = peer.start()
+
+    def step(modem):
+        nonlocal reply
+
+        def disconnect():
+            modem.call.modem_told('tx', 'data, 1 part')
+            modem.acknowledge()
+            modem.call.modem_over(False, 0)
+            modem.call.modem_disconnected()
+        modem.disconnect = disconnect
+        if reply:
+            modem.call.modem_data_received(reply)
+            reply = b''
+        else:
+            reply = peer.feed(bytes(modem.sent))
+            modem.sent.clear()
+            modem.acknowledge()
+
+    code, _ = exchange(step, outbox=[message])
+    out = capsys.readouterr().out
+    assert code == 0 and 'mail: exchange complete' in out and 'exchange failed' not in out
+    assert 'session ended: the message was sent and confirmed; N1CALL did not confirm the close' in out
+
+
 def test_our_transmissions_and_other_stations_do_not_break_silence(exchange, capsys):
     def step(modem):
         modem.call.modem_bitrate(1, 600, True)
@@ -297,6 +325,23 @@ def test_replies_without_mail_end_after_seven_minutes(exchange, capsys):
     assert 'mail: N1CALL answers, but no mail has moved for 7 minutes — closing the link (' in capsys.readouterr().out
 
 
+def test_pieces_of_an_unconfirmed_block_are_mail_that_moves(exchange, capsys):
+    left = [40000]
+
+    def answer(modem):
+        if modem.call.mode == 'data2g':
+            modem.session.last_rx = modem.session.peer_id_until = modem.now
+        modem.call.modem_snr(0)
+        if modem.now % 300 == 0 and modem.now <= 1500:
+            modem.call._given = 50000
+            left[0] -= 1000
+            modem.call.modem_arrived(left[0])
+
+    code, ended = exchange(answer)
+    assert code == 1 and ended > 1500
+    assert 'no mail has moved for 7 minutes' in capsys.readouterr().out
+
+
 def test_silence_counts_from_link_up(exchange):
     assert exchange(lambda modem: None, connect_at=540) == (1, 1140)
 
@@ -312,7 +357,36 @@ def test_a_short_acknowledgement_or_link_id_breaks_silence(exchange):
             if modem.call.mode == 'mercury':
                 modem.state.last = modem.now
             else:
-                modem.session.peer_id_until = modem.now + 3.5
+                if modem.call.mode == 'data2g':
+                    modem.session.peer_id_until = modem.now + 3.5
                 modem.call.modem_snr(0)
 
     assert exchange(step, timeout=90) == (1, 150)
+
+
+def test_a_modem_that_describes_its_bursts_replaces_our_summary(modem, capsys):
+    call = modem.call
+    call.modem_told('tx', 'poll, 1200 Hz QPSK 1/17, 1.4 s: asks what arrived')
+    call.modem_ptt(True)
+    call.modem_ptt(False)
+    call.modem_told('rx', 'answer, 500 Hz 16 tones 1/2, 5.2 s, 19 dB SNR')
+    call.modem_snr(19)
+    call.modem_snr(20)
+    assert call.frames_heard == 2
+    assert capsys.readouterr().out.splitlines() == [
+        '  mercury tx poll, 1200 Hz QPSK 1/17, 1.4 s: asks what arrived', 'PTT ON', 'PTT OFF',
+        '  mercury rx answer, 500 Hz 16 tones 1/2, 5.2 s, 19 dB SNR']
+
+
+def test_our_fq_is_shown_when_it_goes_out_and_when_it_is_confirmed(modem, capsys):
+    call = modem.call
+    call.client.session.our_fq = True
+    call.send(b'FQ\r')
+    call.modem_told('tx', 'answer, 190 Hz QPSK 1/3, 3.6 s')
+    assert 'FQ' not in capsys.readouterr().out
+    call.modem_told('tx', 'data, 560 Hz 16-point 1/3, 1 part, 2.4 s')
+    call.modem_told('tx', 'data, 560 Hz 16-point 1/3, 1 part, 2.4 s')
+    modem.acknowledge()
+    modem.acknowledge()
+    assert [line for line in capsys.readouterr().out.splitlines() if 'link' in line] == [
+        '  mercury link FQ sent: our side of the exchange is finished', '  mercury link FQ confirmed by N1CALL']

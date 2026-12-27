@@ -11,7 +11,8 @@ from hfmodem.goshawk.messages import Call, read_control
 from hfmodem.goshawk.modes import MODES
 from hfmodem.goshawk.receive import receive
 from hfmodem.goshawk.session import Session
-from hfmodem.goshawk.station_runtime import Receiver, StationModem, modulate
+from hfmodem.goshawk.station_runtime import Occupancy, Receiver, StationModem, modulate
+from hfmodem.goshawk.wave import Block, Burst
 from .test_receive import channel
 from .test_transfer import CALLER, PEER, INVITE, KEY
 
@@ -58,7 +59,7 @@ def test_interrupted_send_releases_contact_and_takes_next_call(final):
         down.set()
 
     contact = SimpleNamespace(receive_boundary=(0, 0), admit=lambda **kw: True,
-                              release_if=lambda idle: idle() and events.append('released'))
+                              release_if=lambda idle, peer_closed: idle() and events.append('released'))
     air = SimpleNamespace(position=0, longest=30, contact=contact, send=transmit)
     modem = StationModem(air)
     if final:
@@ -107,6 +108,8 @@ def test_compressed_contact():
     send(b, a)
     send(a, b)
     assert all(('over', True, 0) in log for log in events)
+    # Which one closed decides whose ID goes first.
+    assert a.peer_closed is True and b.peer_closed is False
 
 
 def test_two_stations():
@@ -445,6 +448,105 @@ def test_tone_fallback_and_wake():
     assert b.waiting == 0
 
 
+def after_mail():
+    """The caller has heard the peer's last answer, and the client has hung up."""
+    a, b, events = pair()
+    send(a, b)
+    send(b, a)
+    a.peer_closes = True
+    a.disconnect(a.last_rx)
+    return a, b, events
+
+
+def test_a_gateway_closes_by_itself_after_the_mail():
+    a, b, events = after_mail()
+    heard = a.last_rx
+    assert not a.tick(a.due) and a.due == heard+3
+    assert not a.tick(heard+2.9, arriving=True)
+    b.disconnect(heard+1)
+    b._schedule('send', heard+1)
+    send(b, a)
+    assert ('told', 'link', f'closed by {PEER}') in events[0]
+    answer = a.tick(a.due)[0]
+    assert b.hear(receive(answer.render()), a.last_tx)
+    assert not a.link and not b.link
+    assert [e[1] for log in events for e in log if e[0] == 'over'] == [True, True]
+
+
+def test_a_silent_peer_is_disconnected_after_the_wait():
+    a, b, _ = after_mail()
+    heard = a.last_rx
+    assert not a.tick(a.due)
+    assert a.tick(heard+3) and a.discs == 1
+
+
+def test_the_peers_last_data_is_answered_before_the_wait():
+    a, b, _ = pair()
+    send(a, b)
+    send(b, a)
+    b.write(b'FQ\r', b.last_rx)
+    send(a, b)
+    send(b, a)
+    a.peer_closes = True
+    a.disconnect(a.last_rx)
+    assert send(a, b).mode.frames and not a.discs
+    assert b.waiting == 0
+
+
+@pytest.mark.parametrize('closing', [False, True])
+def test_a_signal_whose_start_was_missed_holds_the_retry(closing):
+    a, b, _ = pair()
+    send(a, b)
+    send(b, a)
+    if closing:
+        a.disconnect(a.last_rx)
+    send(a, b, drop=True)
+    due = a.due
+    assert not a.tick(due, occupied=True) and not a.tick(due+4, occupied=True)
+    assert a.tick(due+4.1)
+    due = a.due
+    assert a.tick(due+6, occupied=True)
+
+
+def test_the_channel_is_occupied_by_a_strong_signal_only():
+    rng = np.random.default_rng(1)
+    quiet = lambda s: rng.normal(size=int(8000*s))
+    tone = lambda s, level: level*np.sin(2*np.pi*1500*np.arange(int(8000*s))/8000)
+    channel = Occupancy()
+    channel.push(tone(1, 9)+quiet(1), False)
+    assert not channel.occupied
+    channel = Occupancy()
+    channel.push(quiet(3), False)
+    assert not channel.occupied
+    channel.push(quiet(2)+tone(2, .1), False)
+    assert not channel.occupied
+    channel.push(quiet(4)+tone(4, 2), False)
+    assert channel.occupied
+    channel.push(quiet(.4), False)
+    assert not channel.occupied
+
+
+def test_echoes_in_the_body_hold_the_speed_the_preamble_would_raise():
+    a, b, _ = pair()
+    send(a, b)
+    send(b, a)
+    send(a, b, drop=True)
+    burst = Burst(MODES[22], (Block(b'other', 6543),)*2)
+    wave = modulate(burst)
+    for ms, gain in ((2, .7), (5, .5), (7, .3)):
+        wave[8*ms:] += gain*modulate(burst)[:-8*ms]
+    rx = receive(channel(wave, 24, 1, fade=False))
+    assert rx.header == burst.header and rx.snr > 14 and rx.body < 9
+    a.link.wanted = 22
+    assert not a.hear(rx, a.last_tx+1)
+    assert a.link.wanted == 20
+    a.body = np.inf
+    a._measure(receive(channel(modulate(burst), 24, 1, fade=False)).body)
+    a.level, a.margin = 24., 0.
+    a._recommend(24.)
+    assert a.link.wanted == 26
+
+
 def test_fixed_contact(monkeypatch):
     monkeypatch.setattr('hfmodem.goshawk.session.recommend', lambda *args: 11)
     a,b,events = pair()
@@ -600,6 +702,47 @@ def test_resume_at_answered_poll():
     send(a, b, drop=True)
     assert send(a, b, drop=True).mode.rec == 50
     assert send(a, b, drop=True).mode.rec == 3
+
+
+def test_an_unanswered_burst_is_not_followed_by_a_faster_one():
+    a, b, _ = pair()
+    send(a, b)
+    send(b, a)
+    data = bytes(range(256))*120
+    a.write(data, a.last_rx)
+    a.link.speed = 23
+    assert send(a, b, drop=True).mode.rec == 23
+
+    def polled(wanted):
+        assert send(a, b).blocks[0].payload[0] >> 6 == 2
+        b.link.wanted = wanted
+        send(b, a)
+
+    polled(25)
+    assert send(a, b, drop=True).mode.rec == 22
+    polled(27)
+    assert send(a, b).mode.rec == 21
+    assert b.link.expect
+    b.link.wanted = 23
+    send(b, a)
+    assert send(a, b).mode.rec == 23
+
+
+def test_a_poll_for_our_unanswered_data_slows_the_answering_station():
+    a, b, _ = pair()
+    send(a, b)
+    b.write(bytes(8000), b.last_tx)
+    send(b, a)
+    a.link.wanted = 22
+    send(a, b)
+    assert send(b, a, drop=True).mode.rec == 22
+    a.link.wanted = 25
+    for _ in range(2):
+        poll = send(a, b)
+        if poll.blocks[0].payload[0] >> 6 == 2:
+            break
+        send(b, a, drop=True)
+    assert send(b, a).mode.rec == 21
 
 
 def test_slow_answer_after_poll():

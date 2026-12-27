@@ -37,8 +37,6 @@ _LEAVE_S, _STUCK_S = 60., 20.
 _TOGETHER_S = .5
 #: How far behind a receiver may be and still be waited for.
 _BEHIND_S = 5.
-#: Before the last try of a call, so that two tries don't fall in one fade.
-_LAST_TRY_S = 15.
 
 
 class Transmission(NamedTuple):
@@ -350,9 +348,10 @@ class _Slot:
 class Session:
     IDLE, CALLING, ANSWERED, UP, LEAVING = 'idle', 'calling', 'answered', 'up', 'leaving'
 
-    def __init__(self, *, width=2300, lead_s=.35, longest_s=60., turnaround_s=0., identifier_s=0., tries=6,
+    def __init__(self, *, width=2300, lead_s=.35, longest_s=60., turnaround_s=0., identifier_s=0., tries=12,
                  compress=True, rng=None):
         self.calls, self.listening = (), False
+        #: Enough tries for a station that scans several channels to come round to this one more than once.
         self.width, self.tries, self.compress = width, tries, compress
         #: What the station takes from composing to its first sample, and its longest transmission.
         self.lead_s, self.longest_s = lead_s, longest_s
@@ -364,6 +363,10 @@ class Session:
         #: The gap level we need of the other station, and slots kept in a row.
         self.level, self._on_time = 0, 0
         self._heard_calls = {}
+        #: What the peer's present transmission said, by frame, and the bytes it brought.
+        self.read, self.size = [], 0
+        #: The last contact's other station, and whether we closed it.
+        self.ended = None
         #: A session left without the other station's word: (peer, base, bitmap, until).
         self._past = None
         self._spoke = float('-inf')
@@ -476,6 +479,8 @@ class Session:
         event = {self.CALLING: 'failed', self.ANSWERED: 'withdrawn'}.get(self.state, 'disconnected')
         self.lost = self.outbox.queued if self.outbox is not None else 0
         peer_closed = self._closing if why == 'disconnected' else None
+        if self.connected:
+            self.ended = self.peer.call, self._leaving or self.leads and not self._peer_leaves
         self._reset()
         self.peer_closed = peer_closed
         self.events.append((event, why, identify))
@@ -495,7 +500,7 @@ class Session:
         if said.kind == 'CONNECT_REQ':
             return self._called(said, tones, start, end, frame.snr_db, frame.follows)
         if said.kind == 'ACCEPT':
-            return self._accepted(said, end, frame.snr_db)
+            return self._accepted(said, frame, end)
         if said.kind in ('BEACON', 'IDENT', 'PROBE', 'PROBE_ACK'):
             return self._overheard(said, end, frame.snr_db)
         if said.kind not in ('HEADER', 'ANSWER', 'DISC', 'DISC_ACK', 'DATA', 'MEASURE'):
@@ -510,6 +515,7 @@ class Session:
             self._begin(end)
         self._reading = frame.snr_db if self._reading is None else .5 * self._reading + .5 * frame.snr_db
         self._alive = end
+        self.read.append((said, frame))
         self.events.append(('snr', frame.snr_db))
         # An older frame than our last transmission still tells what it says, but not when a slot is.
         timely = start >= self._spoke
@@ -550,6 +556,7 @@ class Session:
                 return self._over('its compressed data cannot be read', identify=end)
             if data:
                 self._delivered = True
+                self.size += len(data)
                 self.events.append(('data', data))
         if follows is not None:
             # Three may be more, which the header or a later frame tells.
@@ -648,8 +655,8 @@ class Session:
                               self.peer.turnaround_s)
         self._plan = Transmission((_framed(floor, width, payload),), at, at + SLACK_S)
 
-    def _accepted(self, said, end, snr_db):
-        fields, peer = said.fields, self.peer
+    def _accepted(self, said, frame, end):
+        fields, peer, snr_db = said.fields, self.peer, frame.snr_db
         if (self.state != self.CALLING or said.session != peer.session
                 or fields['caller_code'] != link.caller_code(peer.mine)):
             return
@@ -661,6 +668,7 @@ class Session:
         peer.compression = self.compress and fields['compression']
         self._heard_calls[peer.call] = snr_db
         self._begin(end)
+        self.read.append((said, frame))
         self._reading = snr_db
         self.events.append(('snr', snr_db))
         self._peer_level = fields['level']
@@ -726,8 +734,7 @@ class Session:
             slot.opens = self._slot_after(end, slot.level, self.turnaround_s)
             slot.closes = slot.opens + SLACK_S + slot.grant_s
             if self.state == self.CALLING:
-                pause = _LAST_TRY_S + self.rng.uniform(0, end - start) if len(self._forms) == 1 else 0.
-                self._next = slot.closes + DECODE_S + GUARD_S + pause
+                self._next = slot.closes + DECODE_S + GUARD_S
             else:
                 self._exchange_s = slot.closes - start
 

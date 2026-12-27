@@ -87,6 +87,14 @@ def query_hostapis(index=None):
     return [info] if index is None else info
 
 
+def _terminate():
+    _require_harness()
+
+
+def _initialize():
+    _require_harness()
+
+
 def check_input_settings(device=None, channels=None, dtype=None, samplerate=None, **kwargs):
     _require_harness()
     if channels is not None and channels not in (1, 2):

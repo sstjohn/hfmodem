@@ -805,7 +805,7 @@ def spacing_note(mode, call, now):
         said = (f'  {record["arm"]} ended {since:.0f}s ago and '
                 f'{"answered" if answered else "did not answer"}')
         if rule is None:
-            return counted(said + f'; this roster carries no spacing figure for {call}.')
+            return counted(said + '.')
         wait = rule['after_an_answered_arm_s'] if answered else rule['after_an_unanswered_arm_s']
         return counted(said + '; ' + (
             f'{wait - since:.0f}s short of the {wait}s that has worked at {call}.'

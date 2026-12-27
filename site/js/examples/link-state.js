@@ -12,6 +12,7 @@ const txEnd = e => e.burst_t1 ?? e.t1;
 const text = e => [e.kind,e.transmit_label].filter(Boolean).join(' ');
 export function radioMode(e, protocol, bw=null) {
   if (!e) return 'Not observed';
+  if(e.waveform)return `${e.protocol} · ${e.waveform}`;
   if(e.burst)return ['ARDOP Burst',e.modulation,e.carrier_count?`${e.carrier_count} carrier${e.carrier_count===1?'':'s'}`:'',e.burst.width_hz?`${e.burst.width_hz} Hz`:'',e.burst.speed_bps?`${e.burst.speed_bps} bit/s`:''].filter(Boolean).join(' · ');
   if(e.tx_waveform?.modulation)e={...e,...e.tx_waveform};
   const s=text(e);
@@ -58,7 +59,7 @@ export function stations(manifest={}) {
   return manifest.local_role==='called'?{local:called,peer:caller}:{local:caller,peer:called};
 }
 export function burstState(events,time,manifest={}) {
-  const heard=events.filter(e=>txStart(e)<=time&&(e.burst||good(e)&&/^(Con(Req|Ack)|(DISC|END)$)/.test(e.kind))).sort((a,b)=>txStart(a)-txStart(b));
+  const heard=events.filter(e=>txStart(e)<=time&&e.burst?.step!=='id'&&(e.burst||good(e)&&/^(Con(Req|Ack)|(DISC|END)$)/.test(e.kind))).sort((a,b)=>txStart(a)-txStart(b));
   const e=heard.at(-1);
   if(!e)return {phase:'Before the call',evidence:null};
   const evidence=heard.findLast(x=>evidenceAvailable(x,time))||null,on=time<txEnd(e),{local,peer}=stations(manifest);
@@ -69,6 +70,7 @@ export function burstState(events,time,manifest={}) {
   const phase={
     offer:on?`Offering Burst to ${to}`:`Burst offered · waiting for ${to}`,
     accept:'Burst accepted',
+    call:on?`${sender} calling ${to}`:waiting,answer:on?`${sender} answering`:'Call answered',refusal:`${sender} refused the call`,
     data:on?(ours?`Sending to ${to}`:`Receiving from ${sender}`):waiting,
     acknowledgement:on?`${sender} acknowledging`:`${to}’s turn`,
     poll:on?`Asking ${to} ${again?'again':'to answer'}`:waiting,

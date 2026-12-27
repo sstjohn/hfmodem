@@ -20,9 +20,9 @@ def mode_root(name):
     return data_root() / 'working' / name
 
 
-MODES = ('pactor', 'vara', 'ardop', 'rpr', 'mercury', 'data2g')
+MODES = ('pactor', 'vara', 'ardop', 'rpr', 'mercury', 'data2g', 'aether')
 WIDTHS = {'vara': (500, 2300, 2750), 'ardop': (200, 500, 1000, 2000), 'rpr': (500,),
-          'mercury': (500, 2300, 2750), 'data2g': (500, 1200, 2300)}
+          'mercury': (500, 2300, 2750), 'data2g': (500, 1200, 2300), 'aether': (500, 2300)}
 
 
 def read_roster(path):

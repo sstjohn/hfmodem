@@ -919,6 +919,7 @@ def test_no_other_code_opens_a_serial_port():
     assert imports == {
         **{site: {('serial', ())} for site in factories | {(PTT, 'RtsPtt.assert_')}},
         (SERIALLINE, 'require_role'): {('serial.tools', ('list_ports',))},
+        ('packages/hfmodem/hfmodem/core/usb.py', 'port'): {('serial.tools', ('list_ports',))},
         (SERIALLINE, 'read_outputs'): {('serial.win32', ('OVERLAPPED',))},
         (SERIALLINE, '_set_timeout'): {('serial.win32', ('COMMTIMEOUTS', 'SetCommTimeouts'))},
         ('tools/consolelib/onboarding.py', 'serial_choices'): {('serial.tools', ('list_ports',))},

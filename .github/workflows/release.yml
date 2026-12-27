@@ -322,10 +322,11 @@ jobs:
     timeout-minutes: 360
     strategy:
       fail-fast: false
-      max-parallel: 1
       matrix:
         python: ['3.13']
+        shard: ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8']
     env:
+      RELEASE_CHECK_SHARD: ${{ matrix.shard }}
       # Bound worker heaps on 16 GiB hosted runners; retain all selected tests.
       RELEASE_CHECK_WORKERS: '2'
       # glibc otherwise keeps the audio buffers the tests free, and a worker passes 10 GiB.

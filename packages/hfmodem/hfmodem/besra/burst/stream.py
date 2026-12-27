@@ -184,6 +184,11 @@ class Stream:
         #: Bytes in the data last built, where they begin in the stream, and the attempt it is.
         self.carried, self.position, self.attempt = 0, 0, 1
         self.repeated = self.new_from = 0
+        #: Of the parts repeated, those that the last transmission carried too.
+        self.again = 0
+        self._spans: list[tuple[int, int]] = []
+        #: Bytes the peer has behind a gap, which are confirmed once the gap is filled.
+        self.ahead = 0
         self.started = False
         self.finished = False
         self.cancelled = False
@@ -585,6 +590,7 @@ class Stream:
                 break
             done = max(done, segment.end)
         self._segments = [s for s in self._segments if s.end > done]
+        self.ahead = 0 if self.encrypted else sum(len(s.payload) for s in self._segments if s.arrived)
         if done > self.base:
             count = done - self.base
             self._tx_hash.update(self._outbound[:count])
@@ -873,6 +879,9 @@ class Stream:
             self.sent = segment.end
             self._segments.append(segment)
             words.append(segment)
+        self.again = sum(any(start < s.end and s.position < end for start, end in self._spans)
+                         for s in words[:self.repeated])
+        self._spans = [(s.position, s.end) for s in words]
         for segment in words:
             segment.sent = True
         last = self.sent == self.base + self.waiting

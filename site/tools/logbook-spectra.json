@@ -2059,6 +2059,96 @@
     "sha256": "6ad1fc77fceb7400c580571a6ba937ca4dfa54ee17aede39f7b32068d0842780",
     "width": 4310
   },
+  "2026-12-26-164218-n5tw-ardop-burst": {
+    "bytes": 631144,
+    "clock": {
+      "duration_s": 469.0,
+      "recording_sha256": "c0ffb14c0ed5dcef38b40728c37016360a45d5fe95979a0a550dca44e466a8cf"
+    },
+    "format": "webp",
+    "sha256": "e07abdbb26a731cdc19fce378ec19f8c3492d86ea53cdd5b70e0c74770fb39c3",
+    "width": 4690
+  },
+  "2026-12-26-165215-n5tw-ardop-burst": {
+    "bytes": 413218,
+    "clock": {
+      "duration_s": 289.0,
+      "recording_sha256": "4430894657ad5d7ec47b79efba043e9eccbe4a856d81b5cc80dd1aea12cf3de6"
+    },
+    "format": "webp",
+    "sha256": "e5844ede608634bfbf16ae78984add740f361bdbf0bf6226ffcd8a5eed1beb25",
+    "width": 2890
+  },
+  "2026-12-26-171909-ku0hn-10-data2g": {
+    "bytes": 200490,
+    "clock": {
+      "duration_s": 110.65066666666667,
+      "recording_sha256": "1d04067bd3199d80e181af0cd325f39f6bb0afc3442709df763e0faf38aecc03"
+    },
+    "format": "webp",
+    "sha256": "743c7601772d09032ed335c2293238fc12ad4835824d6b331aacaef0c0e4b079",
+    "width": 1440
+  },
+  "2026-12-26-172147-ku0hn-10-data2g": {
+    "bytes": 442428,
+    "clock": {
+      "duration_s": 363.70666666666665,
+      "recording_sha256": "b86b00505f7352369ac263b1da4f0276cbd90f3b98556c5fe0a68de5889febe5"
+    },
+    "format": "webp",
+    "sha256": "ed117e5b5350856843b3ffbdb5a396d7b8496507a496c89a6077a8d23465bfc0",
+    "width": 3640
+  },
+  "2026-12-26-174414-ku0hn-10-mercury": {
+    "bytes": 254572,
+    "clock": {
+      "duration_s": 248.90666666666667,
+      "recording_sha256": "5001e2111b101f86253d7384b0663573effbd82c29889b79ea5ebbf68078810d"
+    },
+    "format": "webp",
+    "sha256": "cff6c39df4630395d73d5d8eab1be7471f1ecb242288463a132bfe88e41cdedb",
+    "width": 2490
+  },
+  "2026-12-26-181346-ku0hn-10-data2g": {
+    "bytes": 424948,
+    "clock": {
+      "duration_s": 335.408,
+      "recording_sha256": "3ddc04aad5c15c4321d6d8a147a630a631c2828272e19e2f7d85b55ddf43a765"
+    },
+    "format": "webp",
+    "sha256": "c6fbce082737aad7eb508abe94234e8b93c2f1f0dafc18e0ed7808fb1ffc2b48",
+    "width": 3360
+  },
+  "2026-12-26-191739-ku0hn-10-data2g": {
+    "bytes": 167172,
+    "clock": {
+      "duration_s": 146.18666666666667,
+      "recording_sha256": "8d8d4ce93728b455a0954e03db5dd2314d2a5177658efed1cfd3cb59ebec1b04"
+    },
+    "format": "webp",
+    "sha256": "6ebafcbd202ef54123bfc641a082eb340705dfaa65c289b6eb167c2947775506",
+    "width": 1470
+  },
+  "2026-12-26-192049-ku0hn-10-mercury": {
+    "bytes": 361162,
+    "clock": {
+      "duration_s": 368.1546666666667,
+      "recording_sha256": "9de6d3c1bb5efce4b9a49c47374da14d2f6bdb4c1f45d28defbcc4b0f29b9422"
+    },
+    "format": "webp",
+    "sha256": "4b233d424cef32524d04066d49a55d864d8fb4f3777162b1a1a1399c9935fc86",
+    "width": 3690
+  },
+  "2026-12-26-192749-ku0hn-10-data2g": {
+    "bytes": 778332,
+    "clock": {
+      "duration_s": 631.84,
+      "recording_sha256": "0c43ae1b6fc0745d77a34ecca91be1e86f1fa847d5d5e27212e9b481b178353b"
+    },
+    "format": "webp",
+    "sha256": "aa74183ff217b0b7b95d430d4e13b7fb2ece0568b1757df3b00a92d291bc4572",
+    "width": 6320
+  },
   "ardop-receive": {
     "bytes": 600394,
     "clock": {

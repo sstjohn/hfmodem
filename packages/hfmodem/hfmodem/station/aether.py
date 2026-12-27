@@ -12,11 +12,12 @@ from collections import deque
 
 import numpy as np
 
-from hfmodem.kite import draft, link as frames, transmit
+from hfmodem.kite import draft, link as frames, transmit, words
 from hfmodem.kite.receiver import Receiver
 from hfmodem.kite.session import Session
 from hfmodem.core import busy
 from hfmodem.core.hostio import report_over
+from hfmodem.core.levels import Overload
 from hfmodem.core.occupied import OCCUPIED_HZ
 from hfmodem.core.rates import CARD_RATE_HZ
 from hfmodem.kestrel.host.modem_core import ModemCore
@@ -44,6 +45,10 @@ _BEACON_BAND = OCCUPIED_HZ['aether', '500']
 _IDENTIFIER_S = 2.
 
 
+def _log(line):
+    log.warning('Aether HF: %s', line)
+
+
 class Runtime:
     """The lane's thread, and the one session and attachment it serves."""
 
@@ -62,6 +67,9 @@ class Runtime:
         self._lock = threading.RLock()
         self._audio, self._muted = deque(), deque(maxlen=4)
         self._receiver, self._origin, self._next, self._airs = None, 0, None, ()
+        self._overload = Overload()
+        #: The parts in our last transmission, and what it asks an answer to.
+        self._parts, self._asked = 0, None
         self._skipped = False               # whether audio was left out before the next chunk
         self._release_at = None
         self._beacon, self._forced, self._look_at, self._beacon_until = None, False, 0., 0.
@@ -105,10 +113,13 @@ class Runtime:
         while not self._stop.is_set():
             try:
                 self.step()
-            except Exception:
+            except Exception as error:
                 log.exception('Aether HF: the session ended on an error')
                 with self._lock:
                     self.session.abort()
+                    modem = self.modem
+                if modem is not None:
+                    modem.fault(str(error) or type(error).__name__)
             self._wake.wait(.02)
             self._wake.clear()
         self.contact.close()
@@ -178,6 +189,8 @@ class Runtime:
             self._lately.popleft()
         for start, end in self._muted:
             samples[max(0, start - chunk.at):max(0, end - chunk.at)] = 0
+        if self.session.active and self._overload.push(samples):
+            self._say('warn', self._overload.ADVICE)
         for frame in self._receiver.feed(np.concatenate((np.zeros(hole), samples))):
             with self._lock:
                 self.session.heard(frame, self._origin / CARD_RATE_HZ + frame.start / draft.RATE)
@@ -194,12 +207,37 @@ class Runtime:
                 self.session.missed(self.now)
             return
         self._release_at = None
+        self._describe(turn.frames)
         end = self._emit(turn.frames, turn.at)
         with self._lock:
             if end is None:
                 self.session.missed(self.now)
             else:
                 self.session.sent(end - transmit.seconds(turn.frames), end)
+
+    def _say(self, way, text):
+        tell = getattr(self.modem and self.modem.observer, 'modem_told', None)
+        if tell is not None:
+            tell(way, text)
+
+    def _describe(self, turn=None):
+        """Say how the peer's turn went, then what we send."""
+        self._overload.turn()
+        with self._lock:
+            session = self.session
+            (read, session.read), (size, session.size) = (session.read, []), (session.size, 0)
+            leads = session.leads
+        if read:
+            self._say('rx', words.heard(read, size, self._parts))
+        elif self._asked and (leads or turn is None):
+            self._say('rx', f'no answer to our {self._asked}')
+        self._parts, self._asked = 0, None
+        if turn is not None:
+            line = words.sent(turn)
+            self._parts = words.parts(turn)
+            if leads and not line.endswith('nothing to send'):
+                self._asked = line.partition(',')[0].partition(' ')[0]
+            self._say('tx', line)
 
     def _emit(self, turn, at):
         """When the transmission ended, or None if the station did not send it."""
@@ -227,9 +265,9 @@ class Runtime:
         if self.modem is not None and self.modem.observer is not None:
             self.modem.observer.modem_ptt(on)
 
-    @staticmethod
-    def _warn(line):
-        log.warning('Aether HF: %s', line)
+    def _warn(self, line):
+        modem = self.modem
+        (_log if modem is None else modem.notice)(line)
 
     def _tell(self):
         """Pass the session's news to whoever is attached."""
@@ -241,6 +279,9 @@ class Runtime:
                 if self._release_at is None:            # the same station called again
                     self._release_at = self.now
                 log.info('Aether HF: %s', why)
+                self._describe()
+                if kind == 'disconnected':
+                    self._say('link', words.ended(why, *self.session.ended))
             elif kind == 'warning':
                 self._warn(what[0])
             elif kind == 'late':
@@ -281,6 +322,8 @@ class AetherModem(ModemCore):
     def __init__(self, runtime, authority=None, fence=None):
         self.runtime, self.authority, self.fence = runtime, authority, fence
         self.observer = None
+        #: Where the lane's warnings go, and why it failed.
+        self.notice, self.fault = _log, lambda why: None
 
     def start(self, observer):
         self.observer = observer

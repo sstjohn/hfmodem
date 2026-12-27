@@ -286,6 +286,9 @@ class ProtocolLink:
         if arb is None:
             self.refusals.append("no arbiter: this station cannot transmit")
             return None
+        reconnect = getattr(self.station, "reconnect", None)
+        if reconnect is not None and reconnect.away:
+            return self._ride_out(reconnect, fence)
         try:
             req = TxRequest(
                 priority=LIVE if responding or at is not None else ERRAND, seq=0, protocol=self.waveform.name,
@@ -297,12 +300,26 @@ class ProtocolLink:
                 settle_s=self.station.cfg.rig.ptt.settle_s, on_ptt=on_ptt, gain=gain, marks=marks,
                 authority=authority, control_fence=fence, owner_poll=owner_poll, about=about)
             end = arb.submit(req)
-        except (Refused, RigError) as exc:
+        except Exception as exc:
+            if reconnect is not None and reconnect.explains(exc):
+                return self._ride_out(reconnect, fence)
+            if not isinstance(exc, (Refused, RigError)):
+                raise
             self.refusals.append(str(exc))
             self.refused = isinstance(exc, Refused)
             return None
         self.sent += 1
         return end
+
+    def _ride_out(self, reconnect, fence):
+        """A burst the radio's absence took. In a contact it is one the peer never heard,
+        which the ARQ repeats, so it counts as sent once the radio is back."""
+        if (self.station.arbiter.contact_protocol == self.waveform.name
+                and reconnect.wait(lambda: fence is None or fence())):
+            return int(self.station.audio.samples)
+        self.refusals.append(self.station.rig.retired_why or "the radio is away")
+        self.refused = True
+        return None
 
 
 class BesraLink(ProtocolLink):
@@ -819,6 +836,16 @@ class AetherLink(ProtocolLink):
         from .aether import Runtime
         super().__init__(station, **kw)
         self.runtime = Runtime(self)
+
+    #: What the operator should know at the start.
+    advice = None
+
+    def revive(self):
+        """Whether the modem takes commands: it does as soon as the lane is made."""
+        return True
+
+    def modem_factory(self, **who):
+        return self.runtime.modem_factory(**who)
 
     @property
     def active(self):

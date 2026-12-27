@@ -27,8 +27,10 @@ def capture_directory(text, source_root):
         path = Path(value)
         if 'operator-data' in path.parts and not path.is_relative_to(source_root):
             path = source_root.joinpath(*path.parts[path.parts.index('operator-data'):])
-        if (path / 'recording.json').is_file():
-            return path
+        named = re.search(r'^station capture: (capture-\w+)$', text, re.M)
+        for candidate in (path, *([path / named[1]] if named else [])):
+            if (candidate / 'recording.json').is_file():
+                return candidate
     return None
 
 
@@ -37,7 +39,8 @@ def transmit_spans(directory, rec, *, exact=False):
     ref = rec['lanes']['submitted-tx']
     if ref.get('source_anchor') and ref['source_anchor'].get('sample') != ref['source_anchor'].get('position'):
         return None
-    if exact and all('spans' in row for row in ref['expected']):
+    # A lane on the sound card's own clock also holds the silence between transmissions.
+    if exact and ref.get('clock') != 'dac' and all('spans' in row for row in ref['expected']):
         return [(a / row['rate'], b / row['rate']) for row in ref['expected']
                 for a, b in (span['absolute'] for span in row['spans'])]
     spans = []

@@ -172,3 +172,18 @@ def test_constant_windows_are_silent_at_any_value():
         assert L.is_digital_silence(a)
         assert L.rx_verdict(a)[0] == "silent"
     assert not L.is_digital_silence(np.array([0.0, 1e-5, 0.0]))
+
+
+def test_a_loud_contact_is_told_once_per_spell():
+    import numpy as np
+    from hfmodem.core.levels import Overload
+
+    full, quiet = np.full(300, -1.), np.full(300, .5)
+    loud = Overload()
+    assert [loud.push(full), loud.push(full), loud.push(full)] == [False, True, False]
+    loud.turn()
+    assert not loud.push(full) and not loud.push(full)
+    loud.turn()
+    assert not loud.push(quiet)
+    loud.turn()
+    assert not loud.push(full) and loud.push(full)

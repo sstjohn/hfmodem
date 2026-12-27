@@ -16,7 +16,7 @@ from hfmodem.shrike.p1arq import SpeedExchange
 from hfmodem.shrike import onair, p1rx, pactor1, ptc, rxfront
 from hfmodem.shrike.arq import IRS, ISS, State
 from hfmodem.tests.shrike.recorded_pcm import recorded_pcm
-from hfmodem.tests.shrike.test_p1peer import ACCEPT_FCS, _fcs, peer_read
+from hfmodem.tests.shrike.test_p1peer import ACCEPT_FCS, peer_read, x25
 
 PAYLOAD = bytes(range(65, 165))
 SPEEDUP_PATH = Path(__file__).with_name("fixtures") / "p1-speedup.json"
@@ -259,7 +259,7 @@ def wire_packet(peer):
     assert len(audio) == 46080  # 960 ms at either baud, including changeover
     raw = peer_read(audio, shift=shift, baud=baud)["bytes"]
     nhead = (2 if baud == 100 else 3) if head == "BK" else 1
-    assert _fcs(raw[nhead:]) == ACCEPT_FCS
+    assert x25(raw[nhead:]) == ACCEPT_FCS
     assert raw[-3] & 3 == count
     if head != "BK":
         assert raw[0] == head

@@ -36,10 +36,10 @@ jobs:
           node-version: '22'
       # The page is rendered from the same script the suite tests, so what deploys
       # cannot drift from what was reviewed.
-      - name: Install recorded-audio decoder
+      - name: Install recorded-audio decoders
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends flac
+          sudo apt-get install -y --no-install-recommends flac ffmpeg
       - name: Install local packages and site test tools
         run: >-
           python -m pip install pytest pygments==2.20.0

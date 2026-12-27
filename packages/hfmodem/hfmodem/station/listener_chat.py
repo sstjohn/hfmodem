@@ -728,6 +728,7 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
                               clear=ardop.native.modem.purge_buffer,
                               confirmed=lambda: ardop.native.modem.core.confirmed,
                               in_flight=lambda: ardop.native.modem.core.in_flight,
+                              ahead=lambda: ardop.native.modem.core.ahead,
                               engaged=lambda modem=ardop.native.modem: modem.active)
 
         def report_js8(message):

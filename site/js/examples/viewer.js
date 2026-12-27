@@ -301,7 +301,7 @@ function showExchange(){
   replaceReading(host,rows.slice(-40).map(r=>{const e=r.event,mode=radioMode(e,manifest.protocol,manifest.bw_hz),b=document.createElement('button'),t=document.createElement('time'),flight=document.createElement('span'),note=document.createElement('small');
    b.dataset.id=e.id;b.className=[r.direction,r.active?'active':'',r.future?'future':''].join(' ');
    t.textContent=seconds(e.t0);flight.className='flight';flight.textContent=r.identified?eventLabel(e):r.label;flight.style.color=r.identified?color(e):'#cad7e5';
-   note.textContent=e.burst&&r.identified?[e.summary,r.result.startsWith('CRC pass')?r.result:'',e.snr_db!=null?`${e.snr_db.toFixed(1)} dB SNR`:''].filter(Boolean).join(' · '):[r.identified?e.summary:'',r.identified&&e.snr_db!=null?`${e.snr_db.toFixed(1)} dB SNR`:'',r.result,r.identified&&!(r.result&&mode==='Unconfirmed signal')?mode:'',e.direction==='rx'&&/assumed/.test(e.attribution||'')?'Sender assumed':'',r.repeat?`Same bytes as ${seconds(r.repeat.t0)}`:''].filter(Boolean).join(' · ');
+   note.textContent=e.burst&&r.identified?[e.waveform,e.summary,r.result.startsWith('CRC pass')?r.result:'',e.snr_db!=null?`${e.snr_db.toFixed(1)} dB SNR`:''].filter(Boolean).join(' · '):[r.identified?e.summary:'',r.identified&&e.snr_db!=null?`${e.snr_db.toFixed(1)} dB SNR`:'',r.result,r.identified&&!(r.result&&mode==='Unconfirmed signal')?mode:'',e.direction==='rx'&&/assumed/.test(e.attribution||'')?'Sender assumed':'',r.repeat?`Same bytes as ${seconds(r.repeat.t0)}`:''].filter(Boolean).join(' · ');
    b.append(t,flight,note);b.onclick=()=>select(e);return b;}));
   host.scrollTop=oldScroll;
   if(state.playing||!whole){const row=host.querySelector('.active')||host.lastElementChild;if(row)host.scrollTop=Math.max(0,row.offsetTop-host.offsetTop-host.clientHeight/2);}
@@ -338,7 +338,7 @@ if(document.body.dataset.contact){
  $('comparison').hidden=!show;
  $('comparison').textContent=show?`${count} data frame${count===1?'':'s'} received`:'';
  const moved=burstProgress(state.events,Infinity);
- if(moved.length){$('comparison').hidden=false;$('comparison').textContent=moved.map(row=>`${row.by} received ${row.received} bytes`).join(' · ')+' over Burst';}
+ if(moved.length){$('comparison').hidden=false;$('comparison').textContent=moved.map(row=>`${row.by} received ${row.received} bytes`).join(' · ')+(['Data2G','Mercury'].includes(manifest.protocol)?` over ${manifest.protocol}`:' over Burst');}
 }else{
  $('comparison').textContent=comparison?.logged_rx_overs!=null?`${comparison.logged_rx_overs} data overs received on the air · ${comparison.replayed_rx_frames} data frames decoded from the recording`:'';
 }

@@ -18,6 +18,7 @@ import re
 import time
 
 from ..core.identification import parse_id_label
+from ..core.spelling import count
 from . import air
 
 #: Copies of the same routine traffic that are shown again, with their count.
@@ -35,7 +36,7 @@ PACTOR_QUIET = re.compile(r'^\s*(?:HOLD \d+ RX \(quiet\)|RX \(nothing decoded\)|
 PACTOR_CLOSE = re.compile(r'burst\(s\) of control-signal length|not attributed')
 ARDOP = re.compile(r'(?:INFO )(TX|RX) (?!funnel)(\S+(?: (?!\w+=)[a-z]\S*)?)(.*)$')
 ARDOP_BYTES = re.compile(r'INFO payload (\d+) bytes at (\d+)'
-                         r'(?: repeated=(\d+) new=(\d+):(\d+) try=(\d+))?')
+                         r'(?: repeated=(\d+) new=(\d+):(\d+) try=(\d+)(?: again=(\d+))?)?')
 ARDOP_WIDTH = re.compile(r'(?:CONNECTED \S+ @ |SESSION BW = )(\d+) Hz', re.I)
 BURST_PARTS = re.compile(r'(?:^Burst\.|\+)(\d+)x(\d+)$')
 #: The formats that carry a heading and no data, and what this one says.
@@ -51,7 +52,7 @@ VARA_ANSWERS = (
 VARA_OURS = re.compile(r'^\s*rx (?:wideband over: .*|[\d.]+ s burst at BW500 carries) a body we keyed')
 VARA_RX = re.compile(r'^\s*rx (.+)$')
 RPR = re.compile(r'^\s*rpr (tx|rx) (\S+)(?: (.*))?$')
-STATION = re.compile(r'^\s*(?:mercury|data2g) (tx|rx) (.+)$')
+STATION = re.compile(r'^\s*(?:mercury|data2g|aether) (tx|rx|link|warn) (.+)$')
 STREAM = re.compile(r'^\s*mail stream: (in|out) (\d+)\+(\d+) (hex|message)=(.*)$')
 PROGRESS = re.compile(r'^\s*progress: (.*)$')
 RECEIVING = re.compile(r'mail: receiving \[(.*)\]$')
@@ -95,16 +96,26 @@ def quoted(data):
     return f'"{said if len(said) <= QUOTED else said[:QUOTED - 1] + "…"}"' if said else ''
 
 
+def whole(data, split=False):
+    """Text too long to quote, as lines of its own; with `split`, any text of several lines."""
+    if not is_text(data):
+        return []
+    lines = list(filter(None, map(readable, data.splitlines())))
+    if len(readable(data)) <= QUOTED and not (split and len(lines) > 1):
+        return []
+    return [f'{" " * 11}{line}\n' for line in lines]
+
+
 def burst_form(number, parts, width):
-    """A Burst data format: its number and parts, then modulation and code rate where the width is known."""
+    """A Burst data format: its parts, then modulation and code rate where the width is known."""
     from hfmodem.besra.burst.formats import format_at
-    said = f'{number}×{parts}'
+    said = count(int(parts), 'part')
     try:
         form = format_at(int(number), int(width or 0))
     except ValueError:
         return said
-    carrier = f'{form.tones}-tone' if form.tone else {2: 'QPSK'}.get(form.bits, f'{1 << form.bits}QAM')
-    return f'{said} {carrier} {form.k / (form.n * form.repeat):.2f}'
+    carrier = f'{form.tones} tones' if form.tone else {2: 'QPSK'}.get(form.bits, f'{1 << form.bits}QAM')
+    return f'{said}, {carrier} {form.k / (form.n * form.repeat):.2f}'
 
 
 def word(last, name):
@@ -140,7 +151,7 @@ class Mail:
         if not data.rstrip(b'\x1e'):
             return ''
         if is_text(data):
-            return quoted(data)
+            return f'"{readable(data)}"' if way == 'in' else quoted(data)
         title = self.titles[way] or (self.titles['out_first'] if way == 'out' else '')
         return f'part of "{title}"' if title else 'part of a message'
 
@@ -244,7 +255,8 @@ class Overs:
     def _got(self, data):
         (at, text, grade, separator), behind, self.got, self.behind = self.got, self.behind, None, []
         text += (f'{separator}{len(data)} bytes' if data and separator is not None else '') + (f', {grade}' if grade else '')
-        return self._line('←', f'{text} {self.mail.carried(data, "in") if data else ""}'.rstrip(), at) + behind
+        held, lines = self.mail.carried(data, 'in') if data else '', whole(data, split=separator is None)
+        return self._line('←', text if lines else f'{text} {held}'.rstrip(), at) + lines + behind
 
     def _heard_data(self, text, grade='', *, separator=' '):
         """Data that was read; its line waits for the bytes the modem delivers."""
@@ -281,9 +293,9 @@ class Overs:
                 return self.flush() + said if said else []
         if m := STATION.match(line):
             shown = self.flush()
-            if m[1] == 'rx' and 'bytes delivered' in m[2]:
+            if m[1] == 'rx' and re.search(r'\b\d+ bytes?(?: delivered)?(?=[,:]|$)', m[2]):
                 return shown + self._heard_data(m[2], separator=None)
-            return shown + self._line('→' if m[1] == 'tx' else '←', m[2])
+            return shown + self._line(dict(tx='→', rx='←', link='=', warn='!')[m[1]], m[2])
         for read in (self._pactor, self._ardop, self._vara, self._rpr):
             if (shown := read(line)) is not None:
                 return shown
@@ -434,13 +446,15 @@ class Overs:
                             f'data {len(data)} bytes' if data else '' if takes or status & 0x80 else 'idle',
                             'gives the turn' if gives else '', 'sent again' if again and data else '') if w]
         text = self.mail.carried(data, 'in') if data and not again else ''
-        return self._line('←', f'{form} {", ".join(what)} {text}'.rstrip(), at, routine=not data and not takes or again)
+        lines = whole(data) if text else []
+        return self._line('←', f'{form} {", ".join(what)} {"" if lines else text}'.rstrip(), at,
+                          routine=not data and not takes or again) + lines
 
     # -- ARDOP and ARDOP Burst ---------------------------------------------------------
 
     def _ardop(self, line):
         if m := ARDOP_BYTES.search(line):
-            self.bytes = tuple(map(int, m.groups("0")))
+            self.bytes = tuple(map(int, (*m.groups("0")[:6], m[7] or m[3] or 0)))
             return []
         m = ARDOP.search(line)
         if not m:
@@ -451,7 +465,8 @@ class Overs:
         if parts or width:
             hz = self.burst_width if parts else width[2]
             form = burst_form(*parts.groups(), hz) if parts else f'{width[1]} {width[3]} baud'
-            what = f'data {form}' + (f', {hz} Hz' if hz else '')
+            what = f'data, {form}' if parts else f'data {form}'
+            what += f', {hz} Hz' if hz else ''
         elif code.startswith('ID-'):
             what = 'station ID'
         else:
@@ -504,22 +519,23 @@ class Overs:
         return shown + self._line('←', what, routine=what != 'disconnect')
 
     def _ardop_sent(self, what, size):
-        count, position, repeated, first, end, attempt = size or (0, None, 0, 0, 0, 0)
+        carried, position, repeated, first, end, attempt, again = size or (0, None, 0, 0, 0, 0, 0)
         copy = attempt or (self.last.get('copy', 1) + 1 if size and self.last.get('ardop') == position else 1)
         self.last.update(ardop=position, copy=copy)
-        if count:
-            what += f', {count} bytes'
+        if carried:
+            what += f', {carried} bytes'
+        if copy > 1 and end == first:
+            return self.flush() + self._line('→', f'{what}, try {copy}')
+        if repeated:
+            fill, new = repeated - again, self.burst_parts - repeated
+            what += f', {count(again, "part")} again' if again else ''
+            what += (f', {fill if again else count(fill, "part")} {"fills" if fill == 1 else "fill"} a gap'
+                     if fill else '')
+            what += f', {new} new' if new else ''
         if end > first:
-            if repeated:
-                parts = 'part' if repeated == 1 else 'parts'
-                what += f', {repeated} {parts} again, {self.burst_parts - repeated} new'
             what += ' ' + self.mail.sending(end - first, first)
-        elif copy > 1:
-            what += f', try {copy}'
-        elif repeated:
-            what += f' from an earlier burst {self.mail.sending(count, position)}'
-        elif count:
-            what += ' ' + self.mail.sending(count, position)
+        elif carried:
+            what += ' ' + self.mail.sending(carried, position)
         return self.flush() + self._line('→', what.rstrip())
 
     def _burst_heading(self, kind, rest):

@@ -45,7 +45,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PORTED = frozenset({'check', 'power', 'listen', 'down', 'bench'})
 CAT_PTT_FLIGHTS = frozenset({'vara', 'vara-mail'})
 #: Mail flights a private station of ours runs: the lane, and the name on the line that announces one.
-STATION_MAIL = {'rpr-mail': ('rpr', 'RPR'), 'mercury-mail': ('mercury', 'Mercury'), 'data2g-mail': ('data2g', 'Data2G')}
+STATION_MAIL = {'rpr-mail': ('rpr', 'RPR'), 'mercury-mail': ('mercury', 'Mercury'), 'data2g-mail': ('data2g', 'Data2G'),
+                'aether-mail': ('aether', 'Aether HF')}
 MAIL_FLIGHTS = CAT_PTT_FLIGHTS | {'ardop', 'ardop-mail', *STATION_MAIL}
 LAST_FLIGHTS = frozenset({'sabir', 'vara-chat', 'pactor-chat', 'chat', 'vara-txcal', 'rtty', 'pounce'})
 #: The attended chats: the script each runs once the rig is on the dial, and its leading flag.
@@ -1351,7 +1352,7 @@ class Launcher:
               f'({time.monotonic() - self.started:.0f}s since launch)', flush=True)
         self.pending('tune')
         self.tune_channel(dial)
-        if force and modem in ('mercury', 'data2g'):
+        if force and modem in ('mercury', 'data2g', 'aether'):
             print('  --force: calling now, without listening first', flush=True)
             return arguments
         if modem == 'vara':

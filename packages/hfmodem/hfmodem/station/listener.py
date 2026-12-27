@@ -117,6 +117,7 @@ class Host:
     #: Payload counts for the screen. Neither reader may wait for the modem.
     confirmed: Callable[[], int | None] = lambda: None
     in_flight: Callable[[], int] = lambda: 0
+    ahead: Callable[[], int] = lambda: 0
     routed: Callable[[str], None] = lambda service: None
     #: Original bytes accepted less discards (including host queues), and peer-confirmed.
     payload_counts: Callable[[], tuple[int, int]] | None = None

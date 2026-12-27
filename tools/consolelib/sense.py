@@ -48,6 +48,10 @@ def _sense_channel(dial, modem, bandwidth, budget, device, root, opened, environ
     # The launcher's `claim_pending sense`, said each window while a launch
     # awaits admission, so a long pounce is progress rather than silence.
     pending = environ.get("CLAIM_PENDING_LINE")
+
+    def status(text=''):
+        """The row a waiting launcher keeps up to date; empty takes it away."""
+        print(f"  progress: {text}", flush=True)
     try:
         dev = find_device(device, "in", required=True)
     except SystemExit as exc:
@@ -151,6 +155,10 @@ def _sense_channel(dial, modem, bandwidth, budget, device, root, opened, environ
                 clear = 0 if busy else clear + 1
                 print(f"  {time.monotonic() - start:6.0f}s  {margin:+6.1f} dB  "
                       f"{'busy' if busy else 'CLEAR ' + str(clear)}  {what}", flush=True)
+                if busy:
+                    status(f"channel busy, waiting for a gap, {time.monotonic() - start:.0f} of {budget:g} s")
+            if budget:
+                status()
             if budget and clear < 2:
                 refuse(margin, what, s, a, f"  still busy after "
                        f"{time.monotonic() - start:.0f}s of the {budget:g}s budget", code=3)

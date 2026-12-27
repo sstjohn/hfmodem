@@ -154,15 +154,18 @@ case "$command" in
         selection='not slow and not realtime and not wall_clock and not corpus and not hardware and not ardopcf'
         failed=0
         nice -n 19 "$PYTHON" -m pytest -c pyproject.toml -q -n "${RELEASE_CHECK_WORKERS:-auto}" --dist worksteal --durations=50 \
+            ${RELEASE_CHECK_SHARD:+"--shard=$RELEASE_CHECK_SHARD"} \
             -m "$selection" --ignore packages/hfmodem/hfmodem/tests/coexist packages "$@" || {
             echo 'Release test step (a) failed (packages)' >&2
             failed=1
         }
-        nice -n 19 "$PYTHON" -m pytest -c pyproject.toml -q -n 0 --durations=50 \
-            -m "$selection" packages/hfmodem/hfmodem/tests/coexist "$@" || {
-            echo 'Release test step (b) failed (coexist)' >&2
-            failed=1
-        }
+        if [[ ${RELEASE_CHECK_SHARD:-1/1} == 1/* ]]; then
+            nice -n 19 "$PYTHON" -m pytest -c pyproject.toml -q -n 0 --durations=50 \
+                -m "$selection" packages/hfmodem/hfmodem/tests/coexist "$@" || {
+                echo 'Release test step (b) failed (coexist)' >&2
+                failed=1
+            }
+        fi
         exit "$failed"
         ;;
     tables)

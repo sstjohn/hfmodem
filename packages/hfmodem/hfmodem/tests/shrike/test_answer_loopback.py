@@ -12,7 +12,7 @@ free-running 1.25 s (or 1.4 s) grid, off our tone pair by `hz`, on a clock
 of the run of positions that read it; hf-pactor takes the first, which puts
 every later read of any responder ~4 ms early, at the edge of the cliff
 `test_ackplace` measures. From then on it reads twelve bits there with no
-search at all (`test_ackplace._receive_cs`), or our packet from there once the
+search at all (`test_p1peer.read_word`), or our packet from there once the
 link turns, and trims that instant by an eighth of what each read measures,
 as the reference caller does. Its link layer is a second `PtcHost`. It hears
 only what our transmitter emitted, in noise, and demodulates it at its own
@@ -35,7 +35,7 @@ from hfmodem.shrike import onair, p1rx, p3acquire, p4oracle, pactor1, ptc, rxfro
 from hfmodem.shrike.arq import ISS, State
 from hfmodem.tests.shrike import p4_stock_peer as stock, test_grid as bench
 from hfmodem.tests.shrike.onair_support import delivered
-from hfmodem.tests.shrike.test_ackplace import _receive_cs
+from hfmodem.tests.shrike.test_p1peer import read_word
 
 FS = onair.FS
 MYCALL, CALLER = "W9SSJ", "K7ABC"
@@ -57,7 +57,7 @@ def _words():
     for i in range(len(pactor1.CONTROL_SIGNALS)):
         for inv in (False, True):
             burst = pactor1.control_signal(i, invert=inv)
-            words[_receive_cs(np.pad(burst, (0, 600)), 0)] = (i, inv)
+            words[read_word(np.pad(burst, (0, 600)), 0)] = (i, inv)
     return words
 
 
@@ -66,7 +66,7 @@ WORDS = _words()
 
 def _read(seg: np.ndarray, at: int, errors: int = 1, only=None):
     """(index, inverted) of the codeword twelve bits from `at`, or None."""
-    got = _receive_cs(seg, at)
+    got = read_word(seg, at)
     for bits, word in WORDS.items():
         if bin(got ^ bits).count("1") <= errors and (only is None or word[0] in only):
             return word

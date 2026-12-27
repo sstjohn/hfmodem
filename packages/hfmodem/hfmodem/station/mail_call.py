@@ -44,6 +44,9 @@ class MailCall(ModemObserver):
         self._data2g = getattr(modem, 'session', None) if mode == 'data2g' else None
         self._mercury = getattr(modem, 'state', None) if mode == 'mercury' else None
         self._last_rx = None
+        self._told = False      # the modem says what each burst was, so no line of ours is due
+        self._fq = False        # our FQ has gone out, and no confirmation yet
+        self.concluded = False  # and the peer has it: nothing is left but the link
         self._lock, self._writing = threading.Lock(), False
         self.client = MailClient(session, self.send, self.clear)
 
@@ -111,6 +114,7 @@ class MailCall(ModemObserver):
         self.orderly = orderly
         if not self._cleared:
             self._confirmed = max(0, self._given - unacknowledged)
+            self._fq_confirmed()
 
     def modem_disconnected(self):
         if not self.down:
@@ -123,18 +127,41 @@ class MailCall(ModemObserver):
             if not self._cleared:
                 self._keyed = self._given
             self.heard()
-            console.defer(report, self.mode, 'tx', 0 if self._cleared else self.in_flight(), self._tx_rate)
+            if not self._told:
+                console.defer(report, self.mode, 'tx',
+                              0 if self._cleared else self.in_flight(), self._tx_rate)
             self._tx_rate = None
         print(f'PTT {"ON" if on else "OFF"}', flush=True)
 
     def modem_buffer(self, nbytes):
         if not self._cleared and not self.down and self.orderly is None:
-            self._confirmed = max(0, self._given - nbytes)
+            self.modem_arrived(nbytes)
         self.push()
+
+    def modem_arrived(self, left):
+        """The peer lacks `left` of the bytes given, by a report that may also count pieces of
+        a block it has not confirmed whole."""
+        if not self._cleared:
+            self._confirmed = max(self._confirmed, self._given - left)
+            self._fq_confirmed()
 
     def modem_data_received(self, blob):
         self.heard(len(blob))
         self.client.on_link_data(blob)
+
+    def modem_told(self, way, text):
+        """A burst sent (`tx`) or heard (`rx`), what became of the link, or a warning."""
+        self._told = True
+        console.defer('  {} {} {}\n'.format, self.mode, way, text)
+        if way == 'tx' and text.startswith('data') and self.client.session.our_fq and self.written \
+                and not self._cleared and self._confirmed < self._given and not self._fq:
+            self._fq = True
+            self.modem_told('link', 'FQ sent: our side of the exchange is finished')
+
+    def _fq_confirmed(self):
+        if self._fq and self._confirmed == self._given:
+            self._fq, self.concluded = False, True
+            self.modem_told('link', f'FQ confirmed by {self.client.session.target or "the other station"}')
 
     def modem_warning(self, message):
         print(f'  {message}', flush=True)
@@ -168,7 +195,8 @@ class MailCall(ModemObserver):
     def heard(self, count=0):
         """A reception can report speed and SNR before it delivers any bytes."""
         if count or self._snr is not None or self._rx_rate is not None:
-            console.defer(report, self.mode, 'rx', count, self._rx_rate, self._snr)
+            if not self._told:
+                console.defer(report, self.mode, 'rx', count, self._rx_rate, self._snr)
             self._snr = self._rx_rate = None
 
 
@@ -250,6 +278,9 @@ def run_exchange(lane, session, gateway, bandwidth, *, timeout=MAIL_LIMIT_S, sto
                     ok = False
                     ended = ('the run was stopped and the link was closed' if outcome == goodbye.CLOSED
                              else 'the run was stopped')
+                elif ok and call.concluded and not call.failure and call.orderly is False:
+                    ended = (f'{"the message was" if outbound == 1 else f"{outbound} messages were"} sent and confirmed; '
+                             if outbound else 'the exchange finished; ')+f'{gateway.upper()} did not confirm the close'
                 elif call.failure or not call.down or call.orderly is False:
                     ok = False
                     ended = f'the modem stopped: {call.failure}' if call.failure else 'link close was not confirmed'
@@ -294,6 +325,8 @@ def close(lane, call, stopped, burst_limit):
             call.push()
         if not hung_up and (call.written or not call.connected):
             hung_up = True
+            if call._data2g:
+                call._data2g.peer_closes = call.client.session.done
             modem.disconnect()
         time.sleep(TICK_S)
     until = time.monotonic() + burst_limit + RETIRE_MARGIN_S

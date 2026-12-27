@@ -9,8 +9,17 @@ from .codec import code
 from .dictionary import load
 from .messages import CALL_MASK, Call, announcement, message, pack, read_control, unpack
 from .modes import MODES, WIDTHS, points
+from . import words
 from .transfer import Transfer, burst_target, recommend, supported
 from .framing import address
+
+#: Echoes longer than the guard spoil the body of a wide burst and leave its preamble
+#: clean. The speed table asks this much more of the preamble than the body needs.
+BODY_MARGIN = 5.
+#: A gateway starts its own disconnect about a second after the last burst of the exchange.
+PEER_CLOSES_S = 3.
+#: The longest answer of a peer, 5.2 s, and its turnaround.
+HOLD_S = 6.
 
 
 class Session:
@@ -23,6 +32,7 @@ class Session:
                 code(mode)
         self.longest = longest
         self.notify, self.admit = notify, admit
+        self.garbled = self.resting = False
         self.random = SystemRandom()
         self.calls = []
         self.limit = 0
@@ -31,6 +41,10 @@ class Session:
         self.automatic_id = True
         self.link = self.call = self.closed = None
         self.closing = False
+        #: The peer is about to close by itself, as a gateway does after a mail exchange.
+        self.peer_closes = False
+        #: Whether the peer closed the last contact; None where neither station did in order.
+        self.peer_closed = None
         self.action, self.due = '', inf
         self.turn = 10
         self.silence = self.wakes = 0
@@ -49,8 +63,16 @@ class Session:
     def _schedule(self, action='', at=inf):
         self.action, self.due = action, at
 
-    def _end(self, orderly=False):
+    @property
+    def peer(self):
+        return self.call.caller if self.link and self.link.direction else self.call.called
+
+    def _tell(self, way, text):
+        self.notify('told', way, text)
+
+    def _end(self, orderly=False, peer_closed=None):
         if self.call or self.link:
+            self.peer_closed = peer_closed
             self.notify('over', orderly, self.waiting)
             self.notify('disconnected')
         self._schedule()
@@ -73,8 +95,13 @@ class Session:
         if not self.admit():
             raise ValueError('Station is busy')
         self.call = call
+        self.peer_closes = False
         self.tries = 0
         self._schedule('call', now)
+
+    def _measure(self, body):
+        if body is not None:
+            self.body = body if self.body == inf else (self.body+body)/2
 
     def _recommend(self, snr, *, failure=False, success=False):
         link = self.link
@@ -84,7 +111,7 @@ class Session:
             self.margin = max(0., self.margin-1.)
         self.level += .5*(snr-self.level)
         effective = self.level-self.margin
-        link.wanted = recommend(effective, link.limit, self.longest)
+        link.wanted = recommend(min(effective, self.body+BODY_MARGIN), link.limit, self.longest)
         if self.tones_only:
             link.wanted = 7 if link.limit == 2 and effective > -3 else 3
         link.want_double = link.wanted in (9, 10) and effective < -4
@@ -95,7 +122,8 @@ class Session:
         link.chat, link.compress = self.chat, self.compress
         self.poll_answer = self.polling = self.answered_poll = None
         self.tones_only = demands & 1
-        self.level, self.margin = rx.snr, 0.
+        self.level, self.margin, self.body = rx.snr, 0., inf
+        self._measure(rx.body)
         self._recommend(rx.snr)
         rec = rx.header.mode.rec
         if not rx.header.mode.frames:
@@ -116,6 +144,7 @@ class Session:
         self.closing = False
         self.silence = self.wakes = self.discs = 0
         self.expiry = inf
+        self.garbled = self.resting = self.owed = False
         self._schedule()
         self.notify('connected', call.caller, call.called, str(WIDTHS[limit]))
 
@@ -131,6 +160,7 @@ class Session:
             raise ValueError('No writable Data2G connection')
         self.link.write(data)
         self.activity = now
+        self.resting = False
         self._wake(now)
         self.notify('buffer', self.waiting)
 
@@ -198,6 +228,7 @@ class Session:
                 self.notify('cqframe', call, str(WIDTHS[data[8]]), rx.snr)
             elif self.link and not self.pending and data[8:] == self.link.key.to_bytes(2, 'big'):
                 # The peer can send its turn in the same keying as the ID.
+                self._tell('rx', words.heard(rx, ctl, 0))
                 self.peer_id_until = now+3.5
                 self.due = max(self.due, self.peer_id_until)
             return True
@@ -211,6 +242,7 @@ class Session:
             if value[7] & ~1:
                 self._end()
             else:
+                self._tell('rx', words.heard(rx, ctl, 0))
                 self._open(self.call, 0, value[3], value[4], now, rx, value[7])
                 self._schedule('send', now+.2)
         else:
@@ -229,6 +261,8 @@ class Session:
                 if ctl.kind == 1:
                     value = ctl.ext.get(10)
                     if value == b'\x04':
+                        self._tell('rx', words.heard(rx, ctl, first))
+                        self._tell('link', f'closed by {self.peer}')
                         ack = message(m, 10, b'\x05', link.key, link.direction)
                         self.closed = (link.key, link.direction, now+30)
                         self._respond(now, ack)
@@ -236,8 +270,10 @@ class Session:
                             self.pending += (self._id(),)
                         self.action = 'final'
                     elif value == b'\x05' and self.discs:
+                        self._tell('rx', words.heard(rx, ctl, first))
+                        self._tell('link', 'closed by us')
                         identification = self._id() if self.automatic_id else None
-                        self._end(True)
+                        self._end(True, peer_closed=False)
                         if identification is not None:
                             self.pending = (identification,)
                             self._schedule('id', now+2.5)
@@ -257,7 +293,9 @@ class Session:
                 if self.polling is not None and link.acted == link.sent:
                     self.answered_poll = self.polling
                 self.polling = None
+                self._tell('rx', words.heard(rx, ctl, first, link, data))
                 if data:
+                    self.resting = False
                     self.notify('data_received', data)
                 if old != self.waiting:
                     self.notify('buffer', self.waiting)
@@ -266,6 +304,8 @@ class Session:
                 # A change of mode discards the evidence for outstanding words.
                 # Give low-rate parity a second version before backing off.
                 has_data = len(rx.soft) > first
+                self.owed = has_data or 18 in ctl.ext
+                self._measure(rx.body)
                 if not link.soft or link.retry_failed or (has_data and m.rec not in (9, 10)):
                     self._recommend(rx.snr, failure=bool(link.soft), success=has_data)
                 self.poll_answer = m.rec if ctl.kind == 2 and not m.frames else None
@@ -273,6 +313,9 @@ class Session:
                         and 18 not in ctl.ext and ctl.kind == 0 and not link.repeat and not link.held
                         and not ctl.lost and 2 not in ctl.ext and self.action != 'idle'):
                     self._schedule('idle', now+self.random.uniform(15, 30))
+                    if not self.resting:
+                        self.resting = True
+                        self._tell('link', f'nothing to send; waiting for {self.peer}')
                     self.notify('peer_idle')
                 else:
                     self._schedule('send', now+(.25 if 17 in ctl.ext else .12))
@@ -286,8 +329,14 @@ class Session:
         got = read_control(rx, 0, 0)
         if got and got[0].kind == 1:
             return self._public(got[0], now, rx)
-        if link and not got and m.rec == link.wanted and (link.direction or self.action == 'timeout'):
-            self._recommend(self.level, failure=True)
+        if link and not got and self.action == 'timeout':
+            self.garbled = True
+            self._tell('rx', words.unread(rx))
+        if link and not got and (link.direction or self.action == 'timeout'):
+            if rx.body is not None:
+                self.body = min(self.body, rx.body)
+            if m.rec == link.wanted:
+                self._recommend(self.level, failure=True)
         return False
 
     def _poll(self, available):
@@ -310,14 +359,18 @@ class Session:
         slow = max(mode.samples(target, double=link.want_double), MODES[link.answer].samples(0))/8000
         return max(2.5, slow+.5)
 
-    def tick(self, now, *, arriving=False):
-        """Return all bursts in one keying. Timers use the end of that keying."""
+    def tick(self, now, *, arriving=False, occupied=False):
+        """Return all bursts in one keying. Timers use the end of that keying.
+
+        `occupied` is a strong signal in the channel whose start was missed."""
         if arriving:
             if self.action == 'timeout':
                 self.due = max(self.due, self.last_tx+self.peer_turn+self._reply_wait())
             return ()
         link = self.link
         if link and (now-self.last_rx >= 90 or now >= self.expiry):
+            self._tell('link', f'{self.peer} did not confirm the close' if self.discs else
+                       f'lost: nothing read from {self.peer} for 90 s')
             self._end()
             return ()
         if link and now-self.activity >= 300 and not self.waiting and not self.closing:
@@ -325,17 +378,26 @@ class Session:
         if self.pending and (self.action not in ('response', 'final', 'id') or now >= self.due):
             result, self.pending = self.pending, ()
             if self.action == 'final':
-                self._end(True)
+                self._end(True, peer_closed=True)
             elif self.action in ('response','id'):
                 self._schedule()
             self.last_tx = now+sum(b.header.samples for b in result)/8000
             return result
         if now < self.due or not self.action:
             return ()
+        yielding = self.peer_closes and not link.direction and not self.discs if link else False
+        hanging_up = link and self.closing and not self.waiting and not (yielding and self.owed)
+        if occupied and (hanging_up or self.action == 'timeout') and now < self.due+HOLD_S:
+            return ()
+        if hanging_up and yielding and now < self.last_rx+PEER_CLOSES_S:
+            self.due = self.last_rx+PEER_CLOSES_S
+            return ()
         if self.action == 'call':
             attempts = [9 if self.limit else 31, 3, 3, 3, 1, 1]
             while self.tries < len(attempts):
                 m = MODES[attempts[self.tries]]
+                if self.tries:
+                    self._tell('rx', 'no answer')
                 self.tries += 1
                 if m.samples(0) <= self.longest*8000:
                     burst = self.call.burst(m)
@@ -350,8 +412,11 @@ class Session:
         available = self.longest
         if identification is not None:
             available -= identification.header.samples/8000
-        if self.closing and not self.waiting:
+        if hanging_up:
+            if self.discs:
+                self._tell('rx', 'no answer')
             if self.discs >= 3:
+                self._tell('link', f'{self.peer} did not confirm the close')
                 self._end()
                 return ()
             if not self.discs:
@@ -362,6 +427,10 @@ class Session:
             action = 'disc'
         elif self.action == 'timeout':
             self.silence += 1
+            link.unanswered = bool(link.pending)
+            if not self.garbled:
+                self._tell('rx', 'no answer to our ' + ('poll' if self.polling is not None else
+                                                        'data' if link.pending else 'answer'))
             if self.silence == 1 and link.last.header.samples <= 24000:
                 burst = link.last
             else:
@@ -380,6 +449,7 @@ class Session:
             burst = link.burst(longest=available)
             link.quiet = quiet
             action = 'timeout' if not link.direction else 'wake' if self.action == 'wake' else ''
+        self.garbled = self.owed = False
         result = (burst,)
         samples = burst.header.samples
         if identification is not None and samples+identification.header.samples <= self.longest*8000:

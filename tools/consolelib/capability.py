@@ -37,7 +37,8 @@ def flight(path, args):
     if not getattr(args, 'dry_run', False):
         if getattr(args, 'sense', False) or getattr(args, 'pounce', 0):
             check(path, 'sense')
-        verb = {'campaign': 'pounce', 'rpr': 'rpr-mail', 'mercury': 'mercury-mail', 'data2g': 'data2g-mail'}.get(path.split()[0], path.split()[0])
+        verb = path.split()[0]
+        verb = {'campaign': 'pounce', **{mode: f'{mode}-mail' for mode in ('rpr', 'mercury', 'data2g', 'aether')}}.get(verb, verb)
         if path in {'vara chat', 'vara txcal', 'pactor chat'}:
             verb = path.replace(' ', '-')
         check(path, verb)

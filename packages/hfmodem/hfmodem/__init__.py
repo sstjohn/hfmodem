@@ -9,7 +9,7 @@ radio rather than the waveform, and `host` for the dialects an application
 speaks to a modem.
 """
 
-__version__ = "0.10.0"
+__version__ = "0.10.1"
 
 from .core import software as _software
 

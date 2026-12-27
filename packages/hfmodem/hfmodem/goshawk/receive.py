@@ -24,6 +24,7 @@ class Reception:
     offset: float
     snr: float
     soft: list
+    body: float | None = None   # what the pilots inside a wide burst give, on the scale of `snr`
 
     def read(self, position, version=0, previous=None, *, payload_bytes=None):
         m = self.header.mode
@@ -348,7 +349,27 @@ def _wide_channel(estimates, known, times):
     smooth = gaussian_filter1d(gains/phase[:, None], sigma, axis=0, mode='constant')
     smooth /= gaussian_filter1d(mass, sigma, mode='constant')[:, None]
     channel = (smooth @ basis[paths])*phase[:, None]
+    channel, noise = _carrier_gains(estimates, known != 0, channel, noise)
     return channel, max(level*.0001, noise)
+
+
+def _carrier_gains(estimates, used, channel, noise):
+    """Correct each carrier by the steady gain that a few paths leave unexplained."""
+    sigma = 15.
+    def smooth(x, width=sigma):
+        return gaussian_filter1d(x, width, axis=0, mode='constant')
+    miss = np.where(used, estimates-channel, 0)
+    weight = np.where(used, abs(channel)**2, 0)
+    mass = np.maximum(smooth(weight), 1e-16)
+    gain = smooth(miss*channel.conj())/mass
+    # The power `gain` would have if the misses were noise, independent at every pilot.
+    chance = (np.mean(abs(miss[used])**2)*smooth(weight, sigma/np.sqrt(2))
+              / (2*np.sqrt(np.pi)*sigma)/mass**2)
+    excess = np.mean(abs(gain)**2)/max(np.mean(chance), 1e-16)
+    if excess < 3:
+        return channel, noise
+    channel = channel*(1+(1-1/excess)*gain)
+    return channel, 1.1*np.mean(abs(estimates-channel)[used]**2)
 
 
 def _parallel(x, start):
@@ -384,7 +405,11 @@ def _parallel(x, start):
     estimates = raw*np.conj(known)
     if wide:
         channel, noise = _wide_channel(estimates, known, times)
+        used = known != 0
+        error = np.mean(abs(raw-channel*known)[used]**2)
+        body = 10*np.log10(max(1e-16, mode.carriers/60*np.mean(abs(channel[used])**2))/max(1e-16, error))
     else:
+        body = None
         head = _fft(x, [time-192], start.offset, h.band)[0]/PILOT[h.band]
         if band == 200:
             head = head[3:7]*np.sqrt(10/4)
@@ -413,7 +438,7 @@ def _parallel(x, start):
     soft = np.vstack([demap(slice(i, i+2048)) for i in range(0, len(y), 2048)])
     soft = rotate(soft, h.count, mode.carriers, True).reshape(-1, h.count, mode.q)
     snr = _ofdm_snr(x, start, raw, known)
-    return Reception(h, start.offset, snr, [s.ravel() for s in soft.transpose(1, 0, 2)])
+    return Reception(h, start.offset, snr, [s.ravel() for s in soft.transpose(1, 0, 2)], body)
 
 
 def demodulate(x, start):

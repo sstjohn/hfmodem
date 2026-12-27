@@ -279,6 +279,7 @@ class Station:
         self.lanes: dict[str, object] = {}
         self.hosts: dict = {}
         self._stop = threading.Event()
+        self.reconnect = None
         self._fatal_reason = None
         self._fatal_entered = False
         self._fatal_confirmed = None
@@ -743,8 +744,9 @@ class Station:
                     self.preflight_measure(reference)
                 self._check_own_cancelled()
                 self.build_arbiter()
-                from hfmodem.station import receiver
+                from hfmodem.station import receiver, reconnect
                 self._receiver = receiver.attach(self)
+                self.reconnect = reconnect.attach(self)
                 if self._stop.is_set():
                     raise RigError("shutdown requested")
                 self.build_lanes()
@@ -908,6 +910,9 @@ class Station:
         # Rollback must not panic an already-cancelled ownership a second time.
         self._owning = False
         close("STOP", self.stop_transmit)
+        if self.reconnect is not None:
+            close("USB watch", self.reconnect.stop)
+            self.reconnect = None
         self.sessions.suspend(persist=False)
         self._poll_stop.set()
         from hfmodem.station import hosts
@@ -1247,7 +1252,8 @@ class Station:
         During a contact the station leaves the gaps between bursts to the peer.
         """
         arb = self.arbiter
-        if self._stop.is_set() or arb is None or arb.identity is None:
+        if (self._stop.is_set() or arb is None or arb.identity is None
+                or getattr(getattr(self, 'reconnect', None), 'away', False)):
             return
         if not arb.identity.due:
             # A release can fall in the gap between two retries.
@@ -1302,6 +1308,14 @@ class Station:
             self._ident_sent()
 
     def _closing_id(self):
+        hold = self.arbiter.closing_hold() if self.arbiter is not None else None
+        until = time.monotonic() + identification.IDENT_WAIT_S + self.cfg.rig.max_key_s
+        while hold is not None and self.closing_cwid and self.audio.samples < hold.place()[0]:
+            if time.monotonic() > until:
+                break
+            time.sleep(.05)
+        if not self.closing_cwid:
+            return
         try:
             self.identify()
         except (Refused, RigError, BurstInvalidated):

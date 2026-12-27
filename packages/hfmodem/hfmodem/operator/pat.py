@@ -26,6 +26,9 @@ from hfmodem.core.hostio import one_listener
 
 PTC_MODULE = 'github.com/harenber/ptc-go/v2'
 PATCHED_BUILD_TAG = 'hfmodem_pat_patched'
+#: The modes Pat reaches as VARA HF, and the widths each calls at.
+WIDTHS = {'vara': ('500', '2300', '2750'), 'mercury': ('500', '2300', '2750'),
+          'data2g': ('500', '1200', '2300'), 'aether': ('500', '2300')}
 # What signalling a group says once all in it have ended; the second on macOS, until they are reaped.
 _ENDED = ProcessLookupError, PermissionError
 
@@ -110,7 +113,7 @@ def scoped_config(station_file, protocol, *, environ=None):
     p = cfg.protocols.get(protocol)
     if p is None or not p.enabled:
         raise PatError(f'{protocol} must already be enabled in the station file')
-    expected = {'pactor': 'ptc', 'data2g': 'vara'}.get(protocol, protocol)
+    expected = {'pactor': 'ptc', 'data2g': 'vara', 'aether': 'vara'}.get(protocol, protocol)
     if p.host != expected:
         raise PatError(f'{protocol} needs host = "{expected}"')
     if not cfg.station.mycall:
@@ -138,10 +141,9 @@ def _bandwidth(cfg, protocol):
     value = cfg.protocols[protocol].bandwidth
     if protocol == 'pactor':
         return None
-    if protocol in ('vara', 'mercury', 'data2g'):
-        widths = ('500', '1200', '2300') if protocol == 'data2g' else ('500', '2300', '2750')
+    if widths := WIDTHS.get(protocol):
         if value not in ('', *widths):
-            raise PatError(f'{protocol}: bandwidth must be {widths[0]}, {widths[1]} or {widths[2]}')
+            raise PatError(f'{protocol}: bandwidth must be {", ".join(widths[:-1])} or {widths[-1]}')
         return int(value or '2300')
     match = re.fullmatch(r'(200|500|1000|2000)(MAX|FORCED)?', (value or '500').upper())
     if match is None:
@@ -160,7 +162,7 @@ def pat_config(cfg, protocol, ready, password):
         ports = ready['host_ports']
         _check_ports(protocol, ports)
         address = f'127.0.0.1:{ports[0]}'
-        if protocol in ('vara', 'mercury', 'data2g'):
+        if protocol in WIDTHS:
             out['varahf'] = dict(addr=address, bandwidth=_bandwidth(cfg, protocol), rig='', ptt_ctrl=False)
         else:
             out['ardop'] = dict(addr=address, arq_bandwidth=_bandwidth(cfg, protocol),
@@ -169,7 +171,7 @@ def pat_config(cfg, protocol, ready, password):
 
 
 def pat_command(binary, config_file, root, mbox, protocol, gateway):
-    method = 'varahf' if protocol in ('vara', 'mercury', 'data2g') else protocol
+    method = 'varahf' if protocol in WIDTHS else protocol
     return [str(binary), '--config', str(config_file), '--mbox', str(mbox),
             '--forms', str(root / 'forms'), '--prehooks', str(root / 'prehooks'),
             '--log', os.devnull, '--event-log', os.devnull,

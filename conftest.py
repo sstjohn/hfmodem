@@ -4,6 +4,7 @@ import faulthandler
 import os
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 import pytest
@@ -99,6 +100,29 @@ class _HangGuard:
 def guard_hangs(config):
     if not config.pluginmanager.has_plugin("hang-guard"):
         config.pluginmanager.register(_HangGuard(), "hang-guard")
+
+
+def _shard(text):
+    index, count = (int(part) for part in text.split("/"))
+    if not 1 <= index <= count:
+        raise ValueError(text)
+    return index, count
+
+
+def pytest_addoption(parser):
+    parser.addoption("--shard", type=_shard, metavar="K/N",
+                     help="collect only the test files that fall in part K of N")
+
+
+def pytest_ignore_collect(collection_path, config):
+    """Whole files, so the tests that share a module's fixtures stay together, and by
+    path alone, so adding a file moves no other."""
+    shard = config.getoption("shard")
+    if shard is None or not collection_path.is_file():
+        return None
+    index, count = shard
+    name = collection_path.relative_to(ROOT).as_posix()
+    return True if zlib.crc32(name.encode()) % count != index - 1 else None
 
 
 def pytest_configure(config):

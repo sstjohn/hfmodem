@@ -70,7 +70,7 @@ MILESTONES = {
         ('mail', re.compile(r'\bmail: exchange complete')),
     ),
 }
-MILESTONES['mercury'] = MILESTONES['data2g'] = (
+MILESTONES['mercury'] = MILESTONES['data2g'] = MILESTONES['aether'] = (
     ('cleared', CLEARED),
     ('keyed', re.compile(r'^PTT ON', re.M)),
     ('connect', re.compile(r'^\s*CONNECTED [A-Z0-9/-]+ @ \d+ Hz', re.M)),

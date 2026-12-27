@@ -37,19 +37,54 @@ def _card(device):
     return matches[0] if len(matches) == 1 else None
 
 
-def alsa_db(device):
+def _pcm(device):
+    """What `amixer` says of the card's playback control, or nothing."""
     try:
         card = _card(device)
         if not card:
-            return None
+            return ''
         result = subprocess.run(['amixer', '-c', card, 'sget', 'PCM'], capture_output=True,
                                 text=True, timeout=2, env=dict(os.environ, LC_ALL='C'))
     except (OSError, subprocess.SubprocessError, UnicodeError):
+        return ''
+    return '' if result.returncode else result.stdout
+
+
+def level(device):
+    """The playback control as the card itself counts it, for `restore`; None where it cannot be read."""
+    from .coexist import test_run
+    if not device or test_run():
         return None
-    if result.returncode:
-        return None
+    if sys.platform == 'darwin':
+        from . import coreaudio
+        return coreaudio.output_level(device)
+    found = re.findall(r'\bPlayback\s+(\d+)\s+\[\d+%\](?:.*\[(on|off)\])?', _pcm(device))
+    return tuple((int(raw), switch) for raw, switch in found) or None
+
+
+def restore(device, wanted):
+    """Put back what `level` read; whether the card now reads so."""
+    if level(device) == wanted:
+        return True
+    if wanted is None:
+        return False
+    if sys.platform == 'darwin':
+        from . import coreaudio
+        coreaudio.set_output_level(device, wanted)
+    else:
+        switch = {'on': ['unmute'], 'off': ['mute']}.get(wanted[0][1], [])
+        try:
+            subprocess.run(['amixer', '-c', _card(device), 'sset', 'PCM',
+                            ','.join(str(raw) for raw, _ in wanted), *switch],
+                           capture_output=True, timeout=2)
+        except (OSError, subprocess.SubprocessError, TypeError):
+            return False
+    return level(device) == wanted
+
+
+def alsa_db(device):
     readings = set()
-    for line in result.stdout.splitlines():
+    for line in _pcm(device).splitlines():
         if not re.search(r'\bPlayback\s+\d+', line) or 'Limits:' in line:
             continue
         match = re.search(r'\[([-+]?\d+(?:\.\d+)?)dB\]', line)
@@ -57,6 +92,23 @@ def alsa_db(device):
             return None
         readings.add(float(match[1]))
     return readings.pop() if len(readings) == 1 else None
+
+
+def muted(device):
+    from .coexist import test_run
+    if not device or test_run():
+        return False
+    if sys.platform.startswith('linux'):
+        return '[off]' in _pcm(device)
+    if sys.platform == 'darwin':
+        from . import coreaudio
+        return coreaudio.muted(device)
+    return False
+
+
+def unread(device):
+    """Why `output_db` has no figure for the device."""
+    return 'Output is muted' if muted(device) else 'Output volume unreadable'
 
 
 def output_db(device):

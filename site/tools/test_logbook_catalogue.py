@@ -204,6 +204,45 @@ class CatalogueTests(unittest.TestCase):
                 for forbidden in ('/'+'Users/', 'operator-data'):
                     self.assertNotIn(forbidden, json.dumps(entry))
 
+    def test_december_26_contacts_keep_what_each_record_shows(self):
+        import logbook_pages as pages
+        for entry_id, mode, band, dial, width, sent, last, listen, speed in (
+            ('2026-12-26-164218-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, None, 'AYFN71DI4ZSU', 22512000, False, '863 bit/s'),
+            ('2026-12-26-165215-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, 500, 'X2W37KKWZ8TD', 13872000, False, '419 bit/s'),
+            ('2026-12-26-171909-ku0hn-10-data2g', 'Data2G', '40 m', 7101300, 2300, 'I0ZJNNCUPUI1', 5311232, True, '1,891 bit/s'),
+            ('2026-12-26-172147-ku0hn-10-data2g', 'Data2G', '40 m', 7101300, 2300, 'WOT4THN5O40B', 17457920, True, '1,074 bit/s'),
+            ('2026-12-26-174414-ku0hn-10-mercury', 'Mercury', '40 m', 7101300, 500, '1TQET61K30U5', 11947520, True, '281 bit/s'),
+            ('2026-12-26-181346-ku0hn-10-data2g', 'Data2G', '40 m', 7101300, 2300, '1UQYIDDQ0JQI', 16099584, True, '1,253 bit/s'),
+            ('2026-12-26-191739-ku0hn-10-data2g', 'Data2G', '40 m', 7101300, 2300, '4QGKG6TDBGWG', 7016960, True, '1,294 bit/s'),
+            ('2026-12-26-192049-ku0hn-10-mercury', 'Mercury', '40 m', 7101300, 500, 'LHFHMA2OVULV', 17671424, True, '291 bit/s'),
+            ('2026-12-26-192749-ku0hn-10-data2g', 'Data2G', '40 m', 7101300, 2300, 'E1CLCRI5TEX5', 30328320, True, '605 bit/s'),
+        ):
+            with self.subTest(entry=entry_id):
+                closed = '181346' not in entry_id
+                entry = next(e for e in self.data['entries'] if e['id'] == entry_id)
+                self.assertTrue(catalogue.admissible(entry))
+                self.assertEqual((entry['mode'], entry['band'], entry['dial_hz'], entry.get('bandwidth_hz')), (mode, band, dial, width))
+                self.assertEqual(entry['transcript_facts'], dict(sent=[sent], received=[], close=closed))
+                self.assertEqual((entry['audio_selection']['last_sample'], entry['audio_selection']['gaps']), (last, []))
+                self.assertEqual(bool(entry['assets']), listen)
+                page = pages.shell(entry, pages.manifest_for(entry))
+                for expected in (sent, speed, 'Mail: 1 sent'+' · link closed'*closed):
+                    self.assertIn(expected, page)
+                for forbidden in ('/'+'Users/', 'operator-data'):
+                    self.assertNotIn(forbidden, json.dumps(entry))
+
+    def test_data2g_and_mercury_are_modes_with_their_own_filter_and_mark(self):
+        import logbook_pages as pages
+        self.assertEqual(catalogue.protocol_name('ARDOP Burst'), 'ARDOP')
+        for mode in ('Data2G', 'Mercury'):
+            with self.subTest(mode=mode):
+                self.assertEqual((catalogue.link_protocol(mode), catalogue.protocol_name(mode)), (mode, mode))
+                rows = [dict(mode=mode)]
+                self.assertIn(f'value="{mode}"', pages.facet('mode', 'Mode', rows))
+                self.assertEqual(pages.overview(rows), rows)
+                self.assertEqual(sum(mark == pages.GLYPHS[mode] for mark in pages.GLYPHS.values()), 1)
+                self.assertIn(f"'{mode}':'{pages.GLYPHS[mode]}'", (catalogue.ROOT/'site/js/logbook/home.mjs').read_text())
+
     def test_burst_contacts_are_a_mode_with_its_own_filter_and_mark(self):
         import logbook_pages as pages
         self.assertEqual([catalogue.link_protocol(m) for m in ('ARDOP Burst', 'PACTOR-4', 'VARA', 'Voice')],
@@ -1326,7 +1365,7 @@ class CatalogueTests(unittest.TestCase):
     def test_every_mode_uses_template_without_public_gap_disclosures(self):
         import logbook_pages
         import recorded_exchange as exchange
-        for mode in ('PACTOR-1','PACTOR-3','PACTOR-4','VARA','ARDOP','ARDOP Burst','Voice'):
+        for mode in ('PACTOR-1','PACTOR-3','PACTOR-4','VARA','ARDOP','ARDOP Burst','Data2G','Mercury','Voice'):
             entry=(self.voice_fixture() if mode=='Voice' else
                    next(e for e in self.data['entries'] if e['mode']==mode and catalogue.admissible(e)))
             manifest=logbook_pages.manifest_for(entry)
@@ -1398,7 +1437,7 @@ class CatalogueTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             catalogue.validate(dict(entries=[dict(self.data['entries'][0],band='20 m',dial_hz=21_100_000)]),verify_assets=False)
 
-    def test_overview_figures_put_21_mhz_in_15_m_and_show_only_the_four_modems(self):
+    def test_overview_figures_put_21_mhz_in_15_m_and_show_only_the_modems(self):
         import re
         import logbook_pages
         rows=logbook_pages.public_rows()
@@ -1416,7 +1455,7 @@ class CatalogueTests(unittest.TestCase):
         self.assertEqual(logbook_pages.hour_dial(rows).count('<g transform'),len(logbook_pages.overview(rows)))
         shown={r['mode'] for r in logbook_pages.overview(rows)}
         self.assertNotIn('Voice',shown)
-        self.assertTrue(all(m.startswith(('PACTOR','VARA','ARDOP','Sabir')) for m in shown))
+        self.assertTrue(all(m.startswith(('PACTOR','VARA','ARDOP','Data2G','Mercury','Sabir')) for m in shown))
         extra=[dict(rows[0],id=f'x-{m}',mode=m) for m in ('PACTOR-2','PACTOR-4','Sabir','ALE','RTTY')]
         self.assertEqual({r['mode'] for r in logbook_pages.overview(extra)},{'PACTOR-2','PACTOR-4','Sabir'})
 

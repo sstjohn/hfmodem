@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""One Winlink exchange on a private station: Robust Packet, Mercury or Data2G."""
+"""One Winlink exchange on a private station: Robust Packet, Mercury, Data2G or Aether HF."""
 import argparse
 from contextlib import nullcontext
 from dataclasses import replace
@@ -67,7 +67,7 @@ def free_port():
 
 
 #: Each mode and its host dialect; only Robust Packet's mail host is started.
-MODES = {'rpr': 'mail', 'mercury': 'mercury', 'data2g': 'vara'}
+MODES = {'rpr': 'mail', 'mercury': 'mercury', 'data2g': 'vara', 'aether': 'vara'}
 
 
 def derive_station(source, centre, directory, *, port=None, mode='rpr'):

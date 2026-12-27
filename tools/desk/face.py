@@ -310,7 +310,7 @@ def qso_adif(e: dict, station: dict) -> str:
         'BAND': f"{e['band_m']}m", 'FREQ': f"{(e['centre_hz'] or e['dial_hz']) / 1e6:.6f}",
         # ADIF 3.1.7 carries ARDOP as its own MODE with no listed submodes.
         'MODE': {'pactor': 'PAC', 'vara': 'DYNAMIC', 'ardop': 'ARDOP', 'rpr': 'PKT', 'mercury': 'DYNAMIC',
-                 'data2g': 'DYNAMIC'}[e['protocol']], 'SUBMODE': e['submode'],
+                 'data2g': 'DYNAMIC', 'aether': 'DYNAMIC'}[e['protocol']], 'SUBMODE': e['submode'],
         'GRIDSQUARE': e['grid'],
         'STATION_CALLSIGN': station['call'], 'MY_GRIDSQUARE': e['my_grid'],
     }

@@ -11,6 +11,9 @@ import time
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
+
+from hfmodem.core import audio_copy
 
 from . import corpora
 
@@ -23,6 +26,7 @@ class _Hal:
         self.context = threading.Lock()
         self.unit = threading.Lock()
         self.stopping = threading.Event()
+        self.released = threading.Event()
 
     def io_thread(self, holding: threading.Event):
         with self.context:
@@ -47,8 +51,10 @@ class _Out:
     def stop(self):
         with self.hal.unit:
             self.hal.stopping.set()
-            with self.hal.context:
-                pass
+            while not self.hal.released.is_set():
+                if self.hal.context.acquire(timeout=.01):
+                    self.hal.context.release()
+                    return
 
     def close(self):
         pass
@@ -67,14 +73,25 @@ class _Rig:
         return True
 
 
-def test_a_stop_that_never_returns_ends_the_arm_with_ptt_down(monkeypatch):
+@pytest.fixture
+def hal():
+    hal = _Hal()
+    yield hal
+    # Left wedged, the transmission mutes the receive audio of every later test in this process.
+    hal.released.set()
+    until = time.monotonic() + 5
+    while audio_copy._playing and time.monotonic() < until:
+        time.sleep(.01)
+    assert not audio_copy._playing
+
+
+def test_a_stop_that_never_returns_ends_the_arm_with_ptt_down(monkeypatch, hal):
     kc = corpora.harness("kestrel_connect")
     budget = 0.2
     monkeypatch.setattr(kc, "STOP_BUDGET_S", budget, raising=False)
     monkeypatch.setattr(kc, "_wedged", None, raising=False)
     unregistered = []
     monkeypatch.setattr(atexit, "unregister", unregistered.append)
-    hal = _Hal()
     fake = SimpleNamespace(
         query_devices=lambda _dev, _kind=None: {"max_output_channels": 2},
         InputStream=lambda **kw: SimpleNamespace(stop=lambda: None, close=lambda: None),

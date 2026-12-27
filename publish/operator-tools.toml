@@ -57,6 +57,7 @@ paths = [
   "tools/consolelib/modes.py",
   "tools/consolelib/mercury.py",
   "tools/consolelib/data2g.py",
+  "tools/consolelib/aether.py",
   "tools/consolelib/monitor.py",
   "tools/consolelib/monitor_modes.py",
   "tools/consolelib/multimode.py",

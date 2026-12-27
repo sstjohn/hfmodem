@@ -280,7 +280,8 @@ def _share(spans, at, end):
             return f'mail message, its first {end - a} bytes' if at <= a else f'mail message, bytes {at - a + 1}–{end - a}'
         if b and at < b and end > a:
             lo, hi = (round(100 * (max(a, min(b, x)) - a) / (b - a)) for x in (at, end))
-            return 'the whole mail message' if (lo, hi) == (0, 100) else f'mail message, {lo} to {hi} %'
+            return ('the whole mail message' if (lo, hi) == (0, 100) else
+                    f'mail message, {lo} to {hi} %' if lo < hi else f'mail message, at {lo} %')
     return ''
 
 

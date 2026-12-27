@@ -287,7 +287,7 @@ class Bench:
         metres = next((m for lo, hi, m in band.AMATEUR_HF_BANDS if lo * 1e6 <= dial <= hi * 1e6), None)
         db = volume.output_db(self.cfg.audio.output)
         if db is None:
-            raise RigError('Output volume unreadable. Drive unchanged.')
+            raise RigError(f'{volume.unread(self.cfg.audio.output)}. Drive unchanged.')
         if not metres:
             raise RigError('Check the HF band on the radio.')
         return watts, dial, metres, db

@@ -26,6 +26,16 @@ test('the state of a Burst link follows each frame',()=>{
    'Sending to K7ABC','Waiting for K7ABC to answer','Asking K7ABC again','Waiting for K7ABC to answer','K7ABC acknowledging','Receiving from K7ABC',
    'W9SSJ acknowledging','K7ABC’s turn','Receiving from K7ABC','Closing the link','Closing · waiting for K7ABC','Link closed']);
 });
+test('a Data2G link follows its bursts and names their signal',()=>{
+ const data2g=(...args)=>({...frame(...args),protocol:'Data2G',waveform:'2300 Hz · 16-point · rate 2/3 · 16 data parts in 10.6 s'});
+ const list=[data2g(0,2,'tx','call'),data2g(3,5,'rx','answer'),data2g(6,8,'tx','data',{received:0,total:9},{frame_type:'data'}),
+  data2g(10,12,'rx','acknowledgement',{received:50,total:50}),data2g(13,15,'tx','closing'),data2g(16,18,'rx','closed'),data2g(19,21,'tx','id')];
+ const at=t=>linkState(list,t,'Data2G',null,2300,manifest);
+ assert.deepEqual([1,2.5,4,5.5,7,9,11,14,17,20].map(t=>at(t).phase),['W9SSJ calling K7ABC','Waiting for K7ABC to answer','K7ABC answering','Call answered',
+  'Sending to K7ABC','Waiting for K7ABC to answer','K7ABC acknowledging','Closing the link','Link closed','Link closed']);
+ assert.equal(at(7).mode,'Data2G · 2300 Hz · 16-point · rate 2/3 · 16 data parts in 10.6 s');
+ assert.deepEqual(burstProgress(list,12),[{by:'W9SSJ',received:0,total:9},{by:'K7ABC',received:50,total:50}]);
+});
 test('only a completed peer frame after the last unanswered offer restores ordinary ARDOP',()=>{
  const ack={kind:'DATAACK',direction:'rx',status:'header-only control',t0:7,t1:8};
  const idle={kind:'IDLE',direction:'tx',evidence_type:'ptt',t0:12,t1:13};

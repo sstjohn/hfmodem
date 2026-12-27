@@ -320,7 +320,7 @@ def recorded_codec_output(selection):
 
 def codec_warning(env, *, selection=None):
     """Compare the selected output with its calibration in decibels."""
-    from hfmodem.core.volume import codec_db
+    from hfmodem.core.volume import codec_db, unread
     selection = selection or default_selection()
     if env.get('drive_compensated'):
         return None
@@ -332,7 +332,7 @@ def codec_warning(env, *, selection=None):
         return None
     output = env.get('output_db', codec_db((env.get('codec_levels') or {}).get('output')))
     if output is None:
-        return '  *** Output volume unreadable. Check the drive against ALC. ***'
+        return f'  *** {unread(selection.AUDIO_OUT)}. Check the drive against ALC. ***'
     moved = output - recorded
     if abs(moved) < .5:
         return None

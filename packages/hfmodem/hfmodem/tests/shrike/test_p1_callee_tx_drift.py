@@ -12,7 +12,8 @@ import numpy as np
 import pytest
 
 from hfmodem.shrike import onair, p1rx, pactor1, rxfront, spec
-from hfmodem.tests.shrike.test_ackplace import _air, _receive_cs
+from hfmodem.tests.shrike.test_ackplace import noisy_answer
+from hfmodem.tests.shrike.test_p1peer import read_word
 
 FS = onair.FS
 CYCLES = 480                         # ten minutes at 1.25 seconds per cycle
@@ -133,8 +134,8 @@ def test_tracks_drift_through_decoded_noisy_audio(baud, ppm):
         assert abs(grid.anchor - before) <= _step(grid)
     assert max(map(abs, errors)) <= _bound(grid, ppm) + 4
     for error in (min(errors), max(errors)):
-        reply, read_at = _air(error / FS * 1000, rng, noise=.003)
-        assert _receive_cs(reply, read_at) == pactor1.CONTROL_SIGNALS[pactor1.CS_ACK_A]
+        reply, read_at = noisy_answer(error / FS * 1000, rng, noise=.003)
+        assert read_word(reply, read_at) == pactor1.CONTROL_SIGNALS[pactor1.CS_ACK_A]
 
 
 @pytest.mark.parametrize("jitter", ["periodic", "one_two_sample_late"])

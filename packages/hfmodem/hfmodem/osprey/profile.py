@@ -54,6 +54,14 @@ class Mode:
         return (self.carriers+11)*80+1
 
     @property
+    def width(self):
+        """Hz between the points 6 dB down, to the nearest ten."""
+        if self.blocks:
+            return round(self.carriers*6.25)*10
+        # Three carriers 600 Hz apart, each 200 Hz wide with its raised-cosine pulse.
+        return round(3.2*RATE/self.carriers)*10 if self.w == 5 else 1400
+
+    @property
     def gap(self):
         return .2 if self.w in (5, 6) or self.name == "QAM16C2" else .1
 

@@ -46,6 +46,10 @@ class Refused(Exception):
     """
 
 
+class RadioAway(Refused):
+    """The radio's USB connection went away under this transmission."""
+
+
 class _IdentificationDue(Refused):
     pass
 
@@ -412,6 +416,8 @@ class TxArbiter:
         self._contact_authority = None
         self._contact_fence = None
         self.id_channel = None
+        #: The last contact, if the peer ended it, and when it was released.
+        self._closed_by_peer = None
         self._receive_boundary = (0, int(getattr(audio, "samples", 0)))
         #: (epoch, contact) for each recent boundary; contact names a contact's own held retune.
         self._boundary_causes = deque(maxlen=8)
@@ -561,6 +567,7 @@ class TxArbiter:
             identity = self.identity
             if identity is None:
                 return
+            self._closed_by_peer = (protocol, self.audio.samples) if peer_closed else None
             # ARDOP's closing ID can follow the release. PACTOR places its own.
             if protocol != 'pactor' and (identity.contact_owes or
                     identity.unnamed and not identity.carried and (peer_closed is not None or ardop_pending)):
@@ -825,6 +832,23 @@ class TxArbiter:
             if flight is not None:
                 with self._admit:
                     self._retire_receive((protocol, token))
+                self._release(flight)
+
+    @contextmanager
+    def standby(self, timeout):
+        """Keep every transmission and retune off, in a contact or not, once the one in hand has drained."""
+        flight, deadline = None, time.monotonic() + timeout
+        with self._admit:
+            while self._owner is not None and not self._closed and time.monotonic() < deadline:
+                self._admit.wait(0.02)
+            if self._owner is None and not self._closed:
+                self._owner = TxRequest(ERRAND, -1, protocol="hold", authority=("station", 0))
+                self._flight = flight = _Flight(self._owner)
+                flight.runtime_hold = True
+        try:
+            yield flight is not None
+        finally:
+            if flight is not None:
                 self._release(flight)
 
     def transmit_history(self):
@@ -1395,8 +1419,10 @@ class TxArbiter:
         if fenced and flight.key_started is not None:
             self.rig.advisories.append("*** PTT OFF NOT CONFIRMED — the keying line was not "
                                        "confirmed low; transmission refused ***")
-        if not returned.is_set() or (not asynchronous and flight.key_started is not None and not fenced and
-                                               (not confirmed or pending_key)):
+        if getattr(self.rig, "adrift", False) and returned.is_set() and not pending_key:
+            flight.error = RadioAway(self.rig.retired_why)
+        elif not returned.is_set() or (not asynchronous and flight.key_started is not None and not fenced and
+                                                 (not confirmed or pending_key)):
             try:
                 self.rig.panic_unkey(flight.reason or "unkey unconfirmed or blocked")
                 flight.error = errors[0] if errors else BurstInvalidated(
@@ -1457,6 +1483,13 @@ class TxArbiter:
         if flight.error is not None:
             raise flight.error
         return flight.end
+
+    def closing_hold(self):
+        """Where the last ID before shutdown may key: the station that ended a contact goes first."""
+        if self._closed_by_peer is None or self.id_channel is None:
+            return None
+        protocol, released = self._closed_by_peer
+        return _ChannelHold(self.id_channel, protocol, max(released, *self.last_sent.values()), True)
 
     def lease(self, *, protocol, emission, settle_s=0.0, idle="fault",
               authority=None, capacity=CARD_RATE_HZ):

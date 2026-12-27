@@ -557,7 +557,7 @@ D_MIN_S = 0.040
 # Historical response target, retained as the slow-rig admission ceiling.
 # Actual default placement uses _p1_answer_delay; a host's explicit CSDelay
 # remains authoritative. The caller learns that phase and the callee follows
-# the received packet clock throughout the link (pactor.c:1745).
+# the received packet clock throughout the link.
 ANSWER_D_S = 0.090
 
 
@@ -4513,20 +4513,18 @@ class RadioTx:
         `_MasterGrid` is the CALLER'S grid: its anchor is placed from our own
         first call and free-runs from there, and every instant it offers is
         right only because the station reading them is the one we called. A
-        PACTOR-1 ISS reads its control signal twelve bit periods from one
-        latched instant and never searches, and which instant that is depends
-        on which end of the call it sits at -- its own packet end plus `d` as
-        the caller, plus `slot - data - cs - d` as the called station
-        (`tests.shrike.test_ackplace._reference`, off pactor.c:745, :1745,
-        :1122). On a link we answered the peer is the caller, so it reads
-        `2d - (slot - data - cs)` from where this grid keys: 70 ms, seven bit
-        periods, at a 50 ms turnaround, and the reference decoder refuses that
-        at any signal level.
+        PACTOR-1 sender reads its control signal at one instant and never
+        searches, and where that instant falls depends on its end of the call:
+        a caller waits one propagation delay `d` after its own packet, a called
+        station `slot - data - cs - d`. On a link we answered the peer is the
+        caller, so it reads `2d - (slot - data - cs)` from where this grid
+        keys: 70 ms, seven bit periods, at a 50 ms turnaround, which no signal
+        level makes up for.
 
         The placement a called station needs is not a second `boundary` -- the
-        asymmetry is entirely in where the anchor goes. The reference latches
-        the responder's transmit clock to the caller's connect, at `10 ms + our own
-        txdelay` past its end (:1744/:1745), and free-runs it by whole cycles
+        asymmetry is entirely in where the anchor goes. A called station sets
+        its transmit clock once, from the end of the caller's connect packet
+        plus its own turnaround, and free-runs it by whole cycles
         from there like any other. `run --answer` places exactly that grid
         (`_called_grid`); a call answered on any other grid -- a caller's run
         that falls back to LISTENING -- still keys nothing.

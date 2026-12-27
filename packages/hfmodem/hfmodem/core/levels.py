@@ -232,6 +232,32 @@ def usable(audio: np.ndarray) -> tuple[bool, str]:
     return True, f"peak {p:.1f} dBFS, nothing railed"
 
 
+class Overload:
+    """Whether a contact's received signal sits at full scale, said once per spell.
+
+    On one contact replies holding 950 and 1,720 full-scale samples at 48 kHz were lost,
+    and those with fewer than 300 were read. A spell ends with a turn below the limit.
+    """
+    LIMIT = 500
+    ADVICE = "Receive is too loud: turn RF GAIN down"
+
+    def __init__(self):
+        self.count, self.told = 0, False
+
+    def push(self, audio) -> bool:
+        import numpy as np
+        self.count += int(np.count_nonzero(np.abs(audio) >= .99))
+        if self.told or self.count < self.LIMIT:
+            return False
+        self.told = True
+        return True
+
+    def turn(self):
+        """We transmit: what is heard next is another reply."""
+        self.told &= self.count >= self.LIMIT
+        self.count = 0
+
+
 def is_digital_silence(audio) -> bool:
     """A codec delivering nothing: no samples, all zeros, or one constant value.
 

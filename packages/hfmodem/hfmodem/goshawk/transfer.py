@@ -30,6 +30,17 @@ def recommend(snr, limit, longest):
     return next((r for db,r in speeds if snr >= db and supported(r, limit, longest)), 50)
 
 
+def pace(rec):
+    m = MODES[rec]
+    return m.k/(m.samples(2)-m.samples(1))
+
+
+def slower(rec, limit, longest):
+    """The next slower mode of the same band, or `rec` when it is the slowest."""
+    return max((r for r, m in MODES.items() if m.band == MODES[rec].band and pace(r) < pace(rec)
+                and supported(r, limit, longest)), key=pace, default=rec)
+
+
 def burst_target(mode, size):
     budget = (1, 3, 6, 12)[size]
     if mode.frames:
@@ -74,6 +85,10 @@ class Transfer:
         self.restart = self.answer_sent = None
         self.stalls = self.restarts = self.waiting = 0
         normal = 11 if limit == 2 else 9 if limit else 31
+        self.unanswered, self.ceiling = False, None
+        # What the last burst heard said of ours, and what it could not be read of.
+        self.arrived = self.asked = None
+        self.unread = 0
         self.wanted = self.speed = normal if supported(normal, limit, longest) else 52
         self.answer = self.quiet = 31 if MODES[31].samples(0) <= longest*8000 else 50
         self.size, self.duration = 3, 1
@@ -142,11 +157,13 @@ class Transfer:
                 self._accept(seq, flag, payload)
                 return
         self.soft[seq] = (m, evidence)
+        self.unread += 1
         self.retry_failed |= prior is not None
 
     def receive(self, rx, ctl, first):
         m, ext = rx.header.mode, ctl.ext
         self.retry_failed = self.progress = False
+        self.unread, outstanding = 0, len(self.pending)
         self.repeat = self.peer >= 0 and self.peer % 8 == ctl.number
         if not self.repeat:
             self.new_base = self.expect
@@ -156,6 +173,14 @@ class Transfer:
         if not self.repeat or (first == len(rx.soft) and ack != self.peer_ack):
             self.peer_view = self._ack(ctl)
             self.peer_ack = ack
+        still = sum(s not in self.delivered for s in self.pending)
+        self.arrived = (outstanding-still, outstanding) if outstanding and not self.repeat else None
+        if self.progress:
+            self.ceiling = None
+        elif self.pending and not self.repeat and (self.unanswered or ctl.kind == 2):
+            # A peer that heard none of the burst recommends a speed from the poll alone.
+            self.ceiling = slower(self.previous_mode, self.limit, self.longest)
+        self.unanswered = False
         start, held = self.peer_view
         if 2 in ext:
             a, epoch = ext[2]
@@ -166,12 +191,15 @@ class Transfer:
                 self.held.clear()
                 self.soft.clear()
         wanted = ctl.wanted if ctl.wanted != 63 else int.from_bytes(ext.get(22, b'\xff'), 'big')
+        self.asked = wanted
         if supported(wanted, self.limit, self.longest):
             self.speed = wanted
         if 11 in ext:
             r = ext[11][0] if ext[11] else self.speed
             if supported(r, self.limit, self.longest):
                 self.quiet = r
+        if self.ceiling is not None and pace(self.speed) > pace(self.ceiling):
+            self.speed = self.ceiling
         self.duration = ctl.size
         self.peer_chat = 12 in ext
         self.double = self.double or 14 in ext

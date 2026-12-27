@@ -61,7 +61,7 @@ TAP_TAIL_S = 30.0
 INTERRUPT_GRACE_S = 45.0
 DOWN_TIMEOUT_S = 120.0
 #: The calls a Ctrl-C closes the link of.
-CLOSED_BY_INTERRUPT = ('ardop', 'rpr', 'vara', 'mercury', 'data2g')
+CLOSED_BY_INTERRUPT = ('ardop', 'rpr', 'vara', 'mercury', 'data2g', 'aether')
 
 
 class AdmissionTimeout(TimeoutError):

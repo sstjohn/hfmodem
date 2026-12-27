@@ -256,7 +256,7 @@ def empty_manifest(entry):
     audio = next((config.audio_url(a['path']) for a in entry['assets']
                   if a.get('store')=='audio' and a['path'].endswith('.mp3')), None)
     return dict(schema=1, arm=entry['id'], call=entry['peer'], caller=entry['local'], called=entry['peer'],
-                protocol=catalogue.link_protocol(entry['mode']).upper(),
+                protocol=catalogue.protocol_name(entry['mode']),
                 started_utc=entry['started_utc'], duration_s=entry.get('duration_s', 0), bw_hz=0,
                 clock='Seconds from the recording first sample, separate from the session start.',
                 timing='No frame clock has been measured.',
@@ -321,7 +321,7 @@ def render(entry, manifest, *, replay_base, supplement='', banner=''):
         cells = [f"{event['t0']:.3f}", f"{event['t1']:.3f}" if event.get('t1') is not None else 'Open',
                  event.get('direction','unknown'), event.get('observation_label', event.get('kind','')),
                  ('no CRC' if event.get('status','').startswith('control pattern matched') else event.get('status',''))
-                 + (' · ' + event['summary'] if event.get('summary') else ''),
+                 + ''.join(' · ' + event[k] for k in ('waveform', 'summary') if event.get(k)),
                  event.get('identity_provenance',event.get('origin','')) + (': '+event['not_identified_reason'] if event.get('not_identified_reason') else ''),
                  ' '.join(p.get('hex','') for p in event.get('payloads',[]))]
         table += '<tr role="row">'+''.join(('<th role="rowheader" scope="row">'+esc(v)+'</th>') if i==3 else f'<td role="cell" data-label="{columns[i]}">'+esc(v)+'</td>' for i,v in enumerate(cells))+'</tr>'
@@ -467,7 +467,7 @@ def apply_contact_senders(events, manifest, entry, text='', log_sha256=None):
             if manifest.get(role) == entry['local'] and manifest.get(other) == entry['peer']:
                 manifest['local_role'] = role
                 break
-    if protocol not in ('PACTOR', 'VARA', 'ARDOP') or manifest.get('local_role') not in ('caller', 'called'):
+    if protocol not in ('PACTOR', 'VARA', 'ARDOP', 'Data2G', 'Mercury') or manifest.get('local_role') not in ('caller', 'called'):
         return None
     # Without an aligned schedule, retain only joins actually supported by the
     # pinned original log. Missing keying is never evidence of peer silence.
@@ -520,7 +520,7 @@ def apply_contact_senders(events, manifest, entry, text='', log_sha256=None):
 
 def apply_capture_senders(events, manifest, entry, source_root):
     """Attribute rig-receive frames from the capture's submitted-transmit lane."""
-    if (entry['mode'] not in ('ARDOP', 'ARDOP Burst', 'PACTOR-1', 'PACTOR-3', 'PACTOR-4') or manifest.get('sender_attribution')
+    if (entry['mode'] not in ('ARDOP', 'ARDOP Burst', 'Data2G', 'Mercury', 'PACTOR-1', 'PACTOR-3', 'PACTOR-4') or manifest.get('sender_attribution')
             or manifest.get('recording', {}).get('kind') != 'rig rx'
             or not any(e.get('direction') == 'observed' for e in events)):
         return None
@@ -541,7 +541,7 @@ def apply_capture_senders(events, manifest, entry, source_root):
     if not summary or not summary['aligned']:
         return summary
     manifest['sender_attribution'] = summary
-    if manifest['protocol'] == 'ARDOP':
+    if manifest['protocol'] in ('ARDOP', 'Data2G', 'Mercury'):
         manifest['comparison']['replayed_rx_frames'] = sum(
             e.get('frame_type') == 'data' and e.get('status', '').startswith('CRC pass') and e['direction'] == 'rx'
             for e in events)
@@ -861,7 +861,7 @@ def build_one(entry, source_root, output):
         return
     item = dict(id=entry['id'], protocol=protocol, call=entry['peer'], started_utc=entry['started_utc'],
                 local_role=entry.get('local_role', 'caller'), audio=[dict(kind=kind, url='/file/'+str(decode_path))], transcript='/file/'+str(transcript) if transcript else None,
-                bw_hz=bw if protocol=='vara' else 2400 if protocol=='pactor' else entry.get('bandwidth_hz', 2000),
+                bw_hz=bw if protocol=='vara' else 2400 if protocol=='pactor' else entry.get('bandwidth_hz', 2300 if protocol in ('data2g','mercury') else 2000),
                 dial_hz=entry.get('dial_hz'), centre_hz=entry.get('centre_hz'), band_m=int(entry['band'].split()[0]),
                 reached=['connect'], mail=entry['outcome'], summary=entry['label'])
     if protocol=='vara' and entry.get('replay'):
@@ -898,7 +898,7 @@ def main():
     parser.add_argument('--catalogue', type=Path, help='Read-only curation snapshot; never updates the catalogue')
     parser.add_argument('--output', type=Path, default=cache_root())
     parser.add_argument('--entry', action='append')
-    parser.add_argument('--mode', choices=('VARA','PACTOR-1','PACTOR-3','PACTOR-4','ARDOP','ARDOP Burst','Voice'))
+    parser.add_argument('--mode', choices=('VARA','PACTOR-1','PACTOR-3','PACTOR-4','ARDOP','ARDOP Burst','Data2G','Mercury','Voice'))
     parser.add_argument('--site-output', type=Path, help='Refresh the preview after representatives and each ten entries')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--overwrite', action='store_true')

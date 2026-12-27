@@ -406,7 +406,8 @@ def _run_mail(args, modem) -> int:
                          client_sid=config.client_sid(args.mail_sid),
                          **session_options(args))
     client = MailClient(session, modem.transmit, modem.purge_buffer)
-    screen = MailScreen(client, lambda: modem.confirmed, lambda: modem.in_flight).start()
+    screen = MailScreen(client, lambda: modem.confirmed, lambda: modem.in_flight,
+                        ahead=lambda: modem.ahead).start()
     burst_only = getattr(args, 'burst_only', False)
     known = getattr(modem, 'burst_known', None)
     obs = _mail_observer(burst_only=burst_only, known=known is not None and args.call in known)(client)

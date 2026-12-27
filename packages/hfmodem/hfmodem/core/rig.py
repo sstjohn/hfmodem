@@ -52,6 +52,10 @@ PANIC_ATTEMPTS = 4
 #: `PANIC_BUDGET_S` so the CAT leg still has room under the signal path's deadman.
 RELEASE_BUDGET_S = 0.5
 
+#: How long a rig waits to be regained after its USB connection went away.
+ADRIFT_S = 30.0
+UNPLUGGED = "the radio's USB connection went away"
+
 #: Slack a burst gets beyond its own length before the watchdog fires.
 _WATCHDOG_SLACK_S = 2.0
 _WATCHDOG_FRACTION = 0.25
@@ -301,6 +305,12 @@ class Rig:
         self._retired_why = ""
         self._panicked = False
         self._panic_confirmed: bool | None = None
+        #: Whether the radio's own ports have left the computer, asked when its
+        #: line fails; None where nobody waits for them to come back.
+        self.unplugged: Callable[[], bool] | None = None
+        #: Retired only until `regain` proves the radio is back and receiving.
+        self.adrift = False
+        self._adrift_lock = threading.Lock()
         #: The signal path is under way: a later signal is asked again, not a first.
         self._panic_exiting = False
         self._seq = 0
@@ -367,6 +377,48 @@ class Rig:
     def _retire(self, why: str) -> None:
         if not self._retired_why:
             self._retired_why = why
+
+    # -- a radio whose USB connection went away ------------------------------
+
+    def cast_off(self) -> bool:
+        """Stop using a radio whose ports have left the computer; True if they have.
+
+        No path is left to unkey by, so the rig is retired as after an unconfirmed
+        unkey, and `panic_unkey` follows by itself where nothing regains it in time.
+        """
+        # Its own lock: `unkey` asks while it holds the key lock.
+        with self._adrift_lock:
+            if self.adrift:
+                return True
+            if self.asynchronous or self.retired or self.unplugged is None or not self.unplugged():
+                return False
+            self.adrift = True
+            self._retire(UNPLUGGED)
+            self.line_state = "unconfirmed"
+            self._clear_key()
+            self._arm_watchdog(ADRIFT_S, UNPLUGGED)
+            return True
+
+    def receiving(self) -> bool:
+        """The radio's own word that it receives; the keying line only answers for its adapter."""
+        state = self.cat.ptt_state()
+        # Hamlib has no PTT to report where this station keys the line. Its models
+        # 1001 to 1999 are Yaesu's, whose `TX;` asks; another maker's may key.
+        if state is None and self.cat.profile.get("model", 0) // 1000 == 1:
+            state = {"0": False}.get(self.cat.read("TX;", "TX"))
+        return state is False
+
+    def regain(self) -> None:
+        """Undo `cast_off`: only a line that reads low and a radio that says it receives do."""
+        if self.ptt.sense() is not False or not self.receiving():
+            raise RigError("the radio is not confirmed to be receiving")
+        with self._lock, self._panic_lock:
+            if self._panicked or not self.adrift:
+                raise RigError(f"this rig is retired: {self._retired_why}")
+            self._clear_key()
+            self._return_key()
+            self.line_state = "low"
+            self.adrift, self._retired_why = False, ""
 
     # -- arming ------------------------------------------------------------
 
@@ -841,7 +893,8 @@ class Rig:
             try:
                 self.ptt.assert_(True)
             except PttError as exc:
-                self.panic_unkey(f"the keying line refused to assert: {exc}")
+                if not self.cast_off():
+                    self.panic_unkey(f"the keying line refused to assert: {exc}")
                 raise RigError(f"cannot key: {exc}") from None
             finally:
                 with self._lock:
@@ -1147,7 +1200,10 @@ class Rig:
                 self.ptt.assert_(False)
                 state = self.ptt.sense()
             except PttError as exc:
-                self.panic_unkey(f"the keying line refused to deassert: {exc}")
+                if not self.cast_off():
+                    self.panic_unkey(f"the keying line refused to deassert: {exc}")
+                return
+            if state is None and self.cast_off():
                 return
             if state is True:
                 self.panic_unkey("the keying line reads high after deassert")
@@ -1182,6 +1238,7 @@ class Rig:
             self.fatal(f"panic overlapped an admitted operation: {why}")
         with self._panic_lock:
             first, self._panicked = not self._panicked, True
+            self.adrift = False
         if not first:
             # Nothing left to DO: the line is released and the rig is retired.
             # Re-entry is ordinary rather than catastrophic — a watchdog armed
@@ -1354,7 +1411,7 @@ class Rig:
 
     def _watchdog_fired(self, why: str, deadline_s: float) -> None:
         try:
-            self.panic_unkey(f"keyed past {deadline_s:.2f} s ({why})")
+            self.panic_unkey(why if self.adrift else f"keyed past {deadline_s:.2f} s ({why})")
         except StuckTransmitter:
             pass      # already reported on fd 2; excepthook would swallow it here
 

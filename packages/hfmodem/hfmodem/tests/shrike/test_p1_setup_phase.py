@@ -25,7 +25,7 @@ from hfmodem.shrike import onair, p1rx, pactor1, ptc, rxfront, spec
 from hfmodem.shrike.arq import IRS, ISS, State
 from hfmodem.shrike.p4probe import EntryProbe
 from hfmodem.tests.shrike.test_armdefaults import _armed, _parsed
-from hfmodem.tests.shrike.test_p1peer import grid, peer_read
+from hfmodem.tests.shrike.test_p1peer import caller_grid, peer_read
 
 KB3PCY = Path(__file__).parent / "fixtures" / "kb3pcy-1208"
 
@@ -43,7 +43,7 @@ def setup(tmp_path, phase="call", *, p1_only=True, p4=False):
     if p4:
         # `--after-connect p1-robust`, the console's --p4-mail arm.
         host.p1_grant_only = host.p4_after_first_ack = True
-    raster = grid()
+    raster = caller_grid()
     tx.aim(raster, 14)
     host.arq.on_host_connect("W9SSJ", "KI0BK")
     rx = onair._SessionRx(host)

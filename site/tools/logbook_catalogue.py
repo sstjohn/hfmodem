@@ -165,6 +165,12 @@ def link_protocol(mode):
     return mode.split('-')[0].split()[0]
 
 
+def protocol_name(mode):
+    """That family as a contact page writes it."""
+    family = link_protocol(mode)
+    return family if family in ('Data2G', 'Mercury') else family.upper()
+
+
 def public_outcome(entry):
     """Publish only established outcomes; the curation record keeps uncertainties."""
     outcome = entry.get('outcome', {})

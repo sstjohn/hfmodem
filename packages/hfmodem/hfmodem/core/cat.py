@@ -113,6 +113,11 @@ class _Driver:
         with self._condition:
             self._intervals.pop(token, None)
 
+    def revive(self, timeout):
+        """Open again on a port that went away and returned."""
+        self.close()
+        self.open()
+
     @contextmanager
     def hold(self, deadline_index=None):
         owner = threading.get_ident()
@@ -945,6 +950,18 @@ class RigctldCat(_Driver):
         self._buf = b''
         if sock:
             sock.close()
+
+    def revive(self, timeout):
+        """Open again on a port that went away and returned.
+
+        rigctld reopens it before it answers, which takes about 3 s, and works
+        first through every question somebody gave up on, so this asks only once.
+        """
+        self.close()
+        deadline = time.monotonic() + timeout
+        with self._connect(deadline) as sock:
+            self._wire(sock, 'f', deadline)
+        self.open()
 
     def close(self):
         with self._condition:

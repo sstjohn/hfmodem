@@ -701,7 +701,7 @@ class PublicEvidence(unittest.TestCase):
                 if direction == 'rx':
                     self.assertIn(proposal, stream)
 
-    def test_december_25_evidence_shows_each_exchange(self):
+    def test_december_25_and_26_evidence_shows_each_exchange(self):
         import logbook_spectra
         for entry_id, count, verified, summary, samples, theirs, ours, proposal in (
             ('2026-12-25-212308-n5tw-ardop-burst', 69, 54, '1 sent · 1 received · link closed', 17961600, 1438, 33967, b'FC EM ZF2VJSL2M0WG 33507 33535 0\r'),
@@ -709,6 +709,15 @@ class PublicEvidence(unittest.TestCase):
             ('2026-12-25-221108-n5tw-ardop-burst', 65, 53, '1 received', 10948800, 42600, 68, b'FC EM WUCPJMBQQRQI 42099 41945 0\r'),
             ('2026-12-25-223610-n5tw-ardop-burst', 78, 56, '1 received · link closed', 27091200, 42603, 71, b'FC EM WUCPJMBQQRQI 42099 41945 0\r'),
             ('2026-12-25-225958-ns0a-ardop-burst', 65, 53, '1 sent · link closed', 20644800, 201, 42233, b'FC EM 00R2ZJPVDK16 41712 41742 0\r'),
+            ('2026-12-26-164218-n5tw-ardop-burst', 72, 59, '1 sent · link closed', 22512000, 235, 42233, b'FC EM AYFN71DI4ZSU 41699 41742 0\r'),
+            ('2026-12-26-165215-n5tw-ardop-burst', 46, 36, '1 sent · link closed', 13872000, 293, 11220, b'FC EM X2W37KKWZ8TD 10980 10975 0\r'),
+            ('2026-12-26-171909-ku0hn-10-data2g', 28, 26, '1 sent · link closed', 5311232, 86, 4998, b'FC EM I0ZJNNCUPUI1 4842 4794 0\r'),
+            ('2026-12-26-172147-ku0hn-10-data2g', 47, 46, '1 sent · link closed', 17457920, 86, 33972, b'FC EM WOT4THN5O40B 33519 33536 0\r'),
+            ('2026-12-26-174414-ku0hn-10-mercury', 42, 37, '1 sent · link closed', 11947520, 86, 4988, b'FC EM 1TQET61K30U5 4845 4783 0\r'),
+            ('2026-12-26-181346-ku0hn-10-data2g', 45, 45, '1 sent', 16099584, 86, 33980, b'FC EM 1UQYIDDQ0JQI 33524 33544 0\r'),
+            ('2026-12-26-191739-ku0hn-10-data2g', 22, 22, '1 sent · link closed', 7016960, 86, 4986, b'FC EM 4QGKG6TDBGWG 4842 4782 0\r'),
+            ('2026-12-26-192049-ku0hn-10-mercury', 41, 34, '1 sent · link closed', 17671424, 86, 4997, b'FC EM LHFHMA2OVULV 4845 4792 0\r'),
+            ('2026-12-26-192749-ku0hn-10-data2g', 69, 69, '1 sent · link closed', 30328320, 86, 42247, b'FC EM E1CLCRI5TEX5 41711 41747 0\r'),
         ):
             with self.subTest(entry=entry_id):
                 with zipfile.ZipFile(evidence.ROOT/(entry_id+'.zip')) as archive:
@@ -720,14 +729,37 @@ class PublicEvidence(unittest.TestCase):
                 exchange = b''
                 for direction, total in (('rx', theirs), ('tx', ours)):
                     stream = b''
-                    words = {p['position']: bytes.fromhex(p['hex']) for e in events if e['direction'] == direction and e.get('burst')
+                    words = {(p['position'], bytes.fromhex(p['hex'])) for e in events if e['direction'] == direction and e.get('burst')
                              for p in e.get('payloads') or []}
-                    for position in sorted(words):
+                    for position, raw in sorted(words):
                         self.assertLessEqual(position, len(stream))
-                        stream = stream[:position]+words[position]+stream[position+len(words[position]):]
+                        stream = stream[:position]+raw+stream[position+len(raw):]
                     self.assertEqual(len(stream), total)
                     exchange += stream
                 self.assertIn(proposal, exchange)
+
+    def test_data2g_bursts_name_their_sender_signal_and_result(self):
+        with zipfile.ZipFile(evidence.ROOT/'2026-12-26-171909-ku0hn-10-data2g.zip') as archive:
+            events, manifest = (json.loads(archive.read(n)) for n in ('events.json', 'manifest.json'))
+        self.assertEqual((manifest['protocol'], manifest['bw_hz']), ('Data2G', 2300))
+        self.assertEqual({e['direction'] for e in events}, {'tx', 'rx'})
+        self.assertTrue(all(e['waveform'].startswith(f"{e['burst']['width_hz']} Hz · ") for e in events))
+        self.assertEqual({e['burst'].get('sender') for e in events if e['direction'] == 'tx'}, {'W9SSJ'})
+        mail, = (e for e in events if e['summary'].startswith('bytes 102–4995 of 4998 · the whole mail message'))
+        self.assertEqual((mail['kind'], mail['direction'], mail['waveform']),
+                         ('Data · 4894 bytes', 'tx', '2300 Hz · 16-point · rate 2/3 · 16 data parts in 10.6 s'))
+        unread = [e for e in events if e['burst']['step'] == 'control']
+        self.assertEqual([(e['direction'], e['status']) for e in unread], [('rx', 'session heading read; content CRC failed')]*2)
+
+    def test_mercury_transmissions_name_their_sender_signal_and_result(self):
+        with zipfile.ZipFile(evidence.ROOT/'2026-12-26-174414-ku0hn-10-mercury.zip') as archive:
+            events, manifest = (json.loads(archive.read(n)) for n in ('events.json', 'manifest.json'))
+        self.assertEqual((manifest['protocol'], manifest['bw_hz']), ('Mercury', 500))
+        self.assertEqual({(e['direction'], e['burst'].get('sender')) for e in events}, {('tx', 'W9SSJ'), ('rx', 'KU0HN-10')})
+        self.assertFalse([e for e in events if e['burst']['step'] == 'control' or 'failed' in e['status']])
+        rounds = [e['kind'] for e in events if e['waveform'] == '560 Hz · 16-point · rate 2/3 · 9 frames in 21.0 s']
+        self.assertEqual(rounds, ['Data · 1896 bytes', 'Data · 1944 bytes'])
+        self.assertEqual([e['summary'] for e in events[-2:]], ['agrees; the link is closed', 'W9SSJ identifies in CW'])
 
     def test_burst_frames_are_named_and_carry_the_whole_exchange(self):
         with zipfile.ZipFile(evidence.ROOT/'2026-12-23-213421-w7owo-ardop-burst.zip') as archive:
@@ -1189,8 +1221,8 @@ class PublicEvidence(unittest.TestCase):
         for entry in entries:
             self.assertEqual(frozen[entry['id']]['binding'],evidence.binding(entry))
         self.assertEqual({archive.stem for archive in evidence.ROOT.glob('*.zip')}, set(frozen))
-        self.assertEqual(sum(e['events'] for e in frozen.values()),39141)
-        self.assertEqual(sum(e['verified'] for e in frozen.values()),12718)
+        self.assertEqual(sum(e['events'] for e in frozen.values()),39553)
+        self.assertEqual(sum(e['verified'] for e in frozen.values()),13092)
         sizes=[p.stat().st_size for p in evidence.ROOT.iterdir() if p.is_file()]
         self.assertLessEqual(sum(sizes),40_000_000)
         self.assertLessEqual(max(sizes),5_000_000)

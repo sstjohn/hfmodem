@@ -318,7 +318,7 @@ class Roam:
                 session.parking.store.close()
                 session.parking.store = store
         takes = [name for protocol, name in (('vara', 'VARA'), ('pactor', 'PACTOR'), ('ardop', 'ARDOP'),
-                                               ('mercury', 'Mercury'), ('data2g', 'Data2G'))
+                                               ('mercury', 'Mercury'), ('data2g', 'Data2G'), ('aether', 'Aether HF'))
                  if protocol in self.stacks and self.stacks[protocol].session.link.profile.takes_mail]
         if 0 < len(takes) < len(self.stacks):
             self.operator.vmail_on = ' and '.join(filter(None, (', '.join(takes[:-1]), takes[-1])))

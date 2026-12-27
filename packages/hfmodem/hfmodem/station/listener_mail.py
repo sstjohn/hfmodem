@@ -100,7 +100,8 @@ class MailAnswer:
             # the session counts lines that did not go out.
             offset = link.written - client.traffic.queued_total
             return MailScreen(client, confirmed if link.confirmed_at_start is not None else None,
-                              lambda: reading(link.host.in_flight), clock=link.clock, stream=False, offset=offset)
+                              lambda: reading(link.host.in_flight), ahead=lambda: reading(link.host.ahead),
+                              clock=link.clock, stream=False, offset=offset)
 
     def _say(self, link, text):
         with suppress(Exception):

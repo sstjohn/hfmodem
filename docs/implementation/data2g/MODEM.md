@@ -70,6 +70,7 @@ It starts an orderly close after 300 seconds without data activity
 if no local data is waiting. Each newly received or confirmed block
 restarts that timer, even when earlier blocks are missing.
 
-Reception has been tested on simulated paths only. Tests cover every
+On the air it has sent mail to a Winlink gateway on 40 m
+([status](../../STATUS.md#mercury-data2g-aether-hf-and-js8)). Simulated paths cover every
 speed from −7 to +7 Hz of tuning error in 0.25 Hz steps, with separate
 tests near ±100 Hz.

@@ -159,6 +159,23 @@ def test_high_rate_two_path_fading():
         assert rx.read(i)[:2] == (block.payload, block.mask)
 
 
+def test_carriers_with_gains_of_their_own_are_read():
+    mode = MODES[22]
+    tx = Burst(mode, tuple(Block(bytes([i])*mode.size, 1234+i) for i in range(3)))
+    rng = np.random.default_rng(3)
+    wave = np.pad(modulate(tx), (800, 800))
+    # A response that changes from carrier to carrier, as no five paths describe.
+    spectrum = np.fft.rfft(wave)
+    hz = np.fft.rfftfreq(len(wave), 1/8000)
+    at = np.arange(0, 4050, 50)
+    ripple = 1+.45*(rng.normal(size=len(at))+1j*rng.normal(size=len(at)))/np.sqrt(2)
+    wave = np.fft.irfft(spectrum*(np.interp(hz, at, ripple.real)+1j*np.interp(hz, at, ripple.imag)), len(wave))
+    wave += rng.normal(0, wave.std()*10**(-22/20)*np.sqrt(4/3), len(wave))
+    rx = receive(wave)
+    assert rx.header == tx.header and rx.body > 9
+    assert [rx.read(i)[:2] for i in range(3)] == [(b.payload, b.mask) for b in tx.blocks]
+
+
 def test_weak_versions_combine_across_positions():
     mode = MODES[10]
     payload = bytes(range(mode.size))

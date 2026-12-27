@@ -785,6 +785,93 @@ def test_unproven_start_and_lost_round_question():
     assert 0 < answer.rung < 6 and answer.count == 1 and answer.loss == 15
 
 
+def bare(peer, asked, loss=8, **fields):
+    base, needs, gap = peer.rx.state()
+    status = f.Control(number=asked.number, snr=21, loss=loss, base=base, needs=needs, gap=gap,
+                       hint=True, **fields)
+    return peer.short(CONTROL, status.pack(), peer.seed)
+
+
+def test_new_rung_never_read():
+    a, b = contact(500, 21, 5)
+    body = np.random.default_rng(6).bytes(4880)
+    a.tx.queue.extend(body)
+    sent = []
+    while a.pending:
+        assert a.when < 400, sent
+        assert b.due(a.when) is None  # The round's time is up for the peer too.
+        burst = transfer(a, b, a.when, 21, drop=lambda burst: range(15) if burst.name == "QAM16N2" else ())
+        asked = read_poll(a, burst) if burst.name == CONTROL else None
+        sent.append((burst.name, asked and asked.kind, len(burst.payloads)))
+        if asked and asked.kind == 1:
+            b.answer = bare(b, asked)
+        if b.when < a.when:
+            transfer(b, a, b.when, 21)
+    assert b"".join(e[1] for e in b.events if e[0] == "data_received") == body
+    missed = [i for i, burst in enumerate(sent) if burst[0] == "QAM16N2"]
+    assert missed
+    for i in missed:
+        assert sent[i+1] == ("QAM16N1", None, 1)
+
+
+def test_question_answered_without_a_rung():
+    a, b = contact(500, 21, 5)
+    a.tx.queue.extend(bytes(3000))
+    transfer(a, b, a.when, 21)
+    transfer(b, a, b.when, 21)
+    names = []
+    for _ in range(3):
+        while True:
+            burst = transfer(a, b, a.when, 21, drop=lambda burst: range(15) if burst.name != CONTROL else ())
+            names.append(burst.name)
+            if burst.name == CONTROL:
+                break
+        question = read_poll(a, burst)
+        assert question.kind == 1
+        b.answer = bare(b, question)
+        transfer(b, a, b.when, 21)
+    assert names == ["QAM16N2", "QAM16N1", CONTROL, "QAM16N1", CONTROL, NARROW, CONTROL]
+
+
+@pytest.mark.parametrize("limit,name", [(30, NARROW), (20, "QAM16N1")])
+def test_first_rung_never_read(limit, name):
+    a, b = contact(500, 21, 5)
+    a.limit = limit
+    a.tx.queue.extend(b"waiting")
+    for _ in range(2):
+        assert transfer(a, b, a.when, 21, drop=(0,)).name == "QAM16N1"
+        question = read_poll(a, transfer(a, b, a.when, 21))
+        b.answer = bare(b, question)
+        transfer(b, a, b.when, 21)
+    assert a.due(a.when).name == name
+
+
+def test_hint_names_the_next_rung():
+    a, b = contact(500, 21, 5)
+    a.tx.queue.extend(bytes(3000))
+    for rung, expected in ((4, 4), (0, 4)):
+        burst = transfer(a, b, a.when, 21)
+        b.answer = bare(b, f.Data.read(burst.payloads[0], a.size, a.ladder, a.grant), rung=rung)
+        transfer(b, a, b.when, 21)
+        assert (a.grant, a.count) == (expected, 1)
+
+
+def test_peer_keeps_the_new_rung_after_a_lost_answer():
+    a, b = contact(500, 21, 5)
+    body = bytes(range(250))*12
+    a.tx.queue.extend(body)
+    lost = 0
+    while a.pending:
+        assert a.when < 200
+        burst = transfer(a, b, a.when, 21)
+        if b.when < a.when:
+            drop = burst.name == "QAM16N2" and not lost
+            lost += drop
+            transfer(b, a, b.when, 21, drop=(0,) if drop else ())
+    assert lost
+    assert b"".join(e[1] for e in b.events if e[0] == "data_received") == body
+
+
 def test_question_after_lost_ack_does_not_penalize_data():
     a, b = contact(500, 15, 6)
     a.tx.queue.extend(bytes(900))
@@ -871,3 +958,30 @@ def test_short_round_reserves_datac16_status():
     a, b = contact(2300, 20, 6)
     poll = transfer(a, b, a.when)
     assert a.when == pytest.approx(1+poll.duration+.9+1+.61+3.74+.7)
+
+
+def test_a_caller_answered_on_tones_takes_short_answers():
+    a, b = pair(500)
+    b.heard(NARROW, Reception(a.short(NARROW, a.request).payloads[0], 0, 0, 0, 13, 0), 27)
+    assert b.deaf
+    a.heard(NARROW, Reception(b.answer.payloads[0], 0, 0, 0, 13, 0), 55)
+    assert a.state == "linked" and a.peer_deaf and not a.deaf
+
+
+@pytest.mark.parametrize("db,deaf", [(13, False), (-9, True)])
+def test_a_clear_frame_on_tones_ends_a_deaf_spell(db, deaf):
+    a, b = contact(500, -9, 0)
+    a.deaf, a.number, b.number = True, 0, 0
+    status = b.short(NARROW, b.control().pack(), a.seed).payloads[0]
+    a.heard(NARROW, Reception(status, 0, 0, 0, db, a.seed), 100)
+    assert a.last == 100 and a.deaf == deaf
+
+
+def test_the_part_of_a_block_that_arrived_counts():
+    a, b = contact(500, 10, 4)
+    a.tx.queue.extend(b"The "*1500)
+    a.count = 1
+    assert a.tx.left == 6000
+    transfer(a, b, 1)
+    transfer(b, a, b.when)
+    assert a.pending == 6000 and 0 < 6000-a.tx.left < 300

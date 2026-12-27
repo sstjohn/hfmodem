@@ -654,7 +654,8 @@ class StationConfig:
             from .volume import output_db
             volume_db = output_db(self.audio.output)
         if volume_db is None or not math.isfinite(volume_db):
-            warn("Output volume unreadable. Keeping the playback drive. Check ALC.")
+            from .volume import unread
+            warn(f"{unread(self.audio.output)}. Keeping the playback drive. Check ALC.")
             return levels.TX_DRIVE if value is None else value
         target = level.target(self.declared_power_w if power_w is None else power_w)
         drive = levels.drive_for_target(target, volume_db)

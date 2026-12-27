@@ -66,7 +66,7 @@ def test_ctrl_g_cbreak_keeps_isig_and_restores_terminal(ending, capsys, monkeypa
             time.sleep(.005)
         assert not any(t.name == 'operator-qrt-input' for t in threading.enumerate())
         out = capsys.readouterr().out
-        assert out.count('Ctrl-G: QRT (clean close, 30 s max)') == 1
+        assert out.count('Ctrl-G: close the link cleanly (30 s max)') == 1
         assert out.count('QRT already in progress') == 1
     finally:
         os.close(master)
@@ -236,7 +236,7 @@ with flight_interrupt(tx, 'W9SSJ'):
     process = subprocess.Popen([sys.executable, str(script), mode], stdin=slave,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
-        assert process.stdout.readline().strip() == 'Ctrl-G: QRT (clean close, 0.5 s max). Ctrl-C: unkey and stop at once'
+        assert process.stdout.readline().strip() == 'Ctrl-G: close the link cleanly (0.5 s max). Ctrl-C: unkey and stop now'
         assert process.stdout.readline().strip() == 'READY'
         start = time.monotonic()
         if mode == 'key':

@@ -123,6 +123,15 @@ class SiteBuild(unittest.TestCase):
                 ('2026-12-25-221108-n5tw-ardop-burst', ['Mail: 1 received', 'WUCPJMBQQRQI']),
                 ('2026-12-25-223610-n5tw-ardop-burst', ['Mail: 1 received · link closed', 'WUCPJMBQQRQI']),
                 ('2026-12-25-225958-ns0a-ardop-burst', ['Mail: 1 sent · link closed', '00R2ZJPVDK16']),
+                ('2026-12-26-164218-n5tw-ardop-burst', ['Mail: 1 sent · link closed', 'AYFN71DI4ZSU']),
+                ('2026-12-26-165215-n5tw-ardop-burst', ['Mail: 1 sent · link closed', 'X2W37KKWZ8TD']),
+                ('2026-12-26-171909-ku0hn-10-data2g', ['Mail: 1 sent · link closed', 'I0ZJNNCUPUI1', '2300 Hz · 16-point · rate 2/3 · 16 data parts in 10.6 s']),
+                ('2026-12-26-172147-ku0hn-10-data2g', ['Mail: 1 sent · link closed', 'WOT4THN5O40B', '2300 Hz · 64-point · rate 2/3 · 40 data parts in 12.6 s']),
+                ('2026-12-26-174414-ku0hn-10-mercury', ['Mail: 1 sent · link closed', '1TQET61K30U5', '560 Hz · 16-point · rate 2/3 · 9 frames in 21.0 s']),
+                ('2026-12-26-181346-ku0hn-10-data2g', ['Mail: 1 sent', '1UQYIDDQ0JQI', '2300 Hz · 64-point · rate 1/2 · 40 data parts in 12.6 s']),
+                ('2026-12-26-191739-ku0hn-10-data2g', ['Mail: 1 sent · link closed', '4QGKG6TDBGWG', '2300 Hz · 64-point · rate 1/2 · 28 data parts in 9.2 s']),
+                ('2026-12-26-192049-ku0hn-10-mercury', ['Mail: 1 sent · link closed', 'LHFHMA2OVULV', '500 Hz · 32 tones · rate 1/2 in 26.2 s']),
+                ('2026-12-26-192749-ku0hn-10-data2g', ['Mail: 1 sent · link closed', 'E1CLCRI5TEX5', '2300 Hz · 16-point · rate 2/3 · 19 data parts in 12.3 s']),
             ):
                 self.assertIn('/examples/logbook/'+night_id+'/', home)
                 night = (root/'examples/logbook'/night_id/'index.html').read_text()

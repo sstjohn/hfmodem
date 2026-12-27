@@ -14,14 +14,14 @@ import pytest
 
 from hfmodem.shrike import onair
 from hfmodem.tests.shrike import test_call_cadence as cadence
-from hfmodem.tests.shrike.test_ackplace import CS_N, DATA_N, FS, SLOT_N
+from hfmodem.tests.shrike.test_p1peer import CYCLE_N, FS, PACKET_N, WORD_N
 
 LOST = 532
 
 
 def test_a_capture_loss_moves_every_boundary_back_by_its_size():
-    g = onair._MasterGrid(anchor=0, slot_n=SLOT_N, offset_n=round(0.185 * FS),
-                          packet_n=DATA_N, cs_n=CS_N, d_max_n=round(0.13 * FS))
+    g = onair._MasterGrid(anchor=0, slot_n=CYCLE_N, offset_n=round(0.185 * FS),
+                          packet_n=PACKET_N, cs_n=WORD_N, d_max_n=round(0.13 * FS))
     g.d_n = 0.0875 * FS
     b = g.boundary(7)
     g.note_capture_loss(LOST)
@@ -71,7 +71,7 @@ def test_pkt1_stays_on_the_connect_raster_across_a_capture_loss(
     calls = [at for what, at in keys if what.startswith('connect->')]
     packets = [at for what, at in keys if what.startswith('P1 pkt#')]
     assert packets, 'no data packet keyed'
-    phase = [((at - calls[0] + SLOT_N // 2) % SLOT_N - SLOT_N // 2) / FS * 1e3
+    phase = [((at - calls[0] + CYCLE_N // 2) % CYCLE_N - CYCLE_N // 2) / FS * 1e3
              for at in packets]
     assert np.all(np.abs(phase) < 1.0), phase
     assert 'SESSION INVALID' not in out

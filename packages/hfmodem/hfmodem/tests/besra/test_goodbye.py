@@ -119,7 +119,7 @@ def test_a_ctrl_c_closes_the_link_and_still_identifies(monkeypatch, tmp_path, ca
     assert events.index('disconnect') < events.index('stop')
     assert events[events.index('stop') + 1:] == [('play', _id_samples())]
     out = capsys.readouterr().out
-    assert 'Ctrl-G: QRT (clean close, 60 s max)' in out and 'closed cleanly' in out
+    assert 'Ctrl-G or Ctrl-C: close the link cleanly (60 s max)' in out and 'closed cleanly' in out
     assert 'IDENTIFICATION NOT CONFIRMED' not in out
 
 

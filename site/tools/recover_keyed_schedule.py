@@ -176,9 +176,10 @@ def recover(entry, manifest, events, text, log_sha256, root):
                      if (r := read_line(line)) and r.get('event') == 'completed' and r.get('protocol') == protocol}
             if not station and names != {rec['source']}:
                 return
-        elif protocol == 'ARDOP':
+        elif protocol in ('ARDOP', 'Data2G', 'Mercury'):
             # The capture index explicitly lists each submitted waveform span.
             # No thresholding of PCM or wall-clock TX-time guessing is used.
+            from capture_senders import transmit_spans
             choices = list(source.parents[0:2])
             for directory in choices:
                 index = directory / 'recording.json'
@@ -190,10 +191,14 @@ def recover(entry, manifest, events, text, log_sha256, root):
                 if len(rows) != 1 or 'submitted-tx' not in lanes:
                     continue
                 zero = rows[0]['actual'][0] / rx['rate']
-                keys = [dict(id=f'submitted-{i}-{j}', kind='ARDOP transmission',
-                             direction='tx', evidence_type='ptt', t0=a / lane['rate'], t1=b / lane['rate'])
-                        for lane in [lanes['submitted-tx']] for i, row in enumerate(lane['expected'])
-                        for j, (a, b) in enumerate(s['absolute'] for s in row['spans'])]
+                lane = lanes['submitted-tx']
+                spans = ([(f'submitted-{i}-{j}', a / lane['rate'], b / lane['rate'])
+                          for i, row in enumerate(lane['expected'])
+                          for j, (a, b) in enumerate(s['absolute'] for s in row['spans'])]
+                         if protocol == 'ARDOP' else
+                         [(f'submitted-{i}', a, b) for i, (a, b) in enumerate(transmit_spans(directory, dict(lanes=lanes)))])
+                keys = [dict(id=name, kind=f'{protocol} transmission', direction='tx', evidence_type='ptt', t0=a, t1=b)
+                        for name, a, b in spans]
                 shift = -zero
                 proof = dict(basis='Original capture index submitted-transmit waveform spans.',
                              metadata_sha256=digest(index))

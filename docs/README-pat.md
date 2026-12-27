@@ -3,16 +3,16 @@
 # Pat mail
 
 ```
-hfmodem pat <pactor|vara|ardop|mercury|data2g> GATEWAY --mbox DIR [--station FILE] [--pat-bin PATH]
+hfmodem pat <pactor|vara|ardop|mercury|data2g|aether> GATEWAY --mbox DIR [--station FILE] [--pat-bin PATH]
 ```
 
-`hfmodem console mercury peers` and `hfmodem console data2g peers` list the gateways of
-those two. Winlink itself lists them under VARA. Set the dial before you start.
-`hfmodem console mercury fly` and `data2g fly` carry mail with the built-in client.
+`hfmodem console mercury peers`, `data2g peers` and `aether peers` list the gateways of
+those three. Winlink itself lists them under VARA and ARDOP. Set the dial before you start.
+`hfmodem console mercury fly`, `data2g fly` and `aether fly` carry mail with the built-in client.
 
 The station file defaults to `HFMODEM_STATION`, then `station.toml`. Enable the
 selected protocol with its native `ptc`, `vara`, `ardop` or `mercury` host beforehand;
-Data2G's is `vara`. VARA, ARDOP, Mercury and Data2G need explicit adjacent command/data ports; ARDOP's command port
+Data2G's and Aether HF's is `vara`. VARA, ARDOP, Mercury, Data2G and Aether HF need explicit adjacent command/data ports; ARDOP's command port
 must not end in 9. Pat owns login and the persistent mailbox at `--mbox`.
 
 Set `WINLINK_PASSWORD_FILE` to a UTF-8 file containing one password line.

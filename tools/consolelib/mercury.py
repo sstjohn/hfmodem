@@ -2,10 +2,11 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """The Mercury profile: one Winlink exchange on the station's own Mercury modem.
 
-`consolelib.data2g` is the same profile over Data2G. The launcher starts a private
-station with the one mode in it, which owns the radio and the mail session together.
-A call goes out as wide as the station's entry says; both modems then use the
-narrower of the two ends' widths.
+`consolelib.data2g` and `consolelib.aether` are the same profile over Data2G and
+Aether HF. The launcher starts a private station with the one mode in it, which owns
+the radio and the mail session together. A call goes out as wide as the station's
+entry says. Mercury and Data2G then use the narrower of the two ends' widths; an
+Aether HF link is as wide as the call.
 """
 from pathlib import Path
 

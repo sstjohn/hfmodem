@@ -31,6 +31,27 @@ def test_alsa_needs_an_unambiguous_audible_level(monkeypatch, text):
     assert volume.alsa_db('hw:2,0') is None
 
 
+def test_a_muted_output_is_called_muted(monkeypatch):
+    from hfmodem.core import coexist, coreaudio, volume
+    monkeypatch.setattr(coexist, 'test_run', lambda: False)
+    monkeypatch.setattr(volume.sys, 'platform', 'linux')
+    text = 'Playback 0 [-64dB] [off]'
+    monkeypatch.setattr(volume.subprocess, 'run', lambda *a, **kw: SimpleNamespace(stdout=text, returncode=0))
+    assert volume.unread('hw:2,0') == 'Output is muted'
+    text = 'Playback 21 [33%]'
+    assert volume.unread('hw:2,0') == 'Output volume unreadable'
+
+    def read(device, address, size, value):
+        value._obj.value = 1
+        return 0, size
+    monkeypatch.setattr(volume.sys, 'platform', 'darwin')
+    monkeypatch.setattr(coreaudio, 'devices', lambda: [(2, 'Fixture DAC')])
+    monkeypatch.setattr(coreaudio, 'streams', lambda device, scope: True)
+    monkeypatch.setattr(coreaudio, '_get', read)
+    assert coreaudio.output_db('Fixture DAC') is None
+    assert volume.unread('Fixture DAC') == 'Output is muted'
+
+
 @pytest.mark.parametrize('name, raw, db', [('USB AUDIO  CODEC', .178, -37), ('Fixture DAC', -12., -12)])
 def test_coreaudio_reads_selected_device_without_writing(monkeypatch, name, raw, db):
     from hfmodem.core import coreaudio

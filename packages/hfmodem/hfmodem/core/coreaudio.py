@@ -206,20 +206,62 @@ def capability(device: str, scope_name="input", requested=None) -> dict:
         return result
 
 
+def _output(device):
+    matches = [(did, name) for did, name in devices()
+               if device.casefold() in name.casefold() and streams(did, SCOPE_OUTPUT)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _mute(did, elem):
+    value = ctypes.c_uint32()
+    err, _ = _get(did, _Addr(_fourcc("mute"), SCOPE_OUTPUT, elem), 4, ctypes.byref(value))
+    return not err and bool(value.value)
+
+
+def output_level(device):
+    """Each volume element of the output and its scalar, to the precision a card keeps."""
+    try:
+        found = _output(device)
+        if found is None:
+            return None
+        level = []
+        for elem in (0, 1, 2):
+            value = ctypes.c_float()
+            err, _ = _get(found[0], _Addr(PROP_VOLUME, SCOPE_OUTPUT, elem), 4, ctypes.byref(value))
+            if not err:
+                level.append((elem, round(value.value, 3)))
+        return tuple(level) or None
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def set_output_level(device, level):
+    found = _output(device)
+    for elem, value in level if found is not None else ():
+        _ca.AudioObjectSetPropertyData(
+            ctypes.c_uint32(found[0]), ctypes.byref(_Addr(PROP_VOLUME, SCOPE_OUTPUT, elem)), 0, None,
+            4, ctypes.byref(ctypes.c_float(value)))
+
+
+def muted(device):
+    try:
+        found = _output(device)
+        return found is not None and any(_mute(found[0], elem) for elem in (0, 1, 2))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def output_db(device):
     from .volume import codec_db, is_usb_codec
     try:
-        matches = [(did, name) for did, name in devices()
-                   if device.casefold() in name.casefold() and streams(did, SCOPE_OUTPUT)]
-        if len(matches) != 1:
+        found = _output(device)
+        if found is None:
             return None
-        did, name = matches[0]
+        did, name = found
         codec = is_usb_codec(name)
         readings = set()
         for elem in (0, 1, 2):
-            mute = ctypes.c_uint32()
-            err, _ = _get(did, _Addr(_fourcc("mute"), SCOPE_OUTPUT, elem), 4, ctypes.byref(mute))
-            if not err and mute.value:
+            if _mute(did, elem):
                 return None
             value = ctypes.c_float()
             prop = PROP_VOLUME if codec else _fourcc("vold")

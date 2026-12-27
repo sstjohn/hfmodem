@@ -54,14 +54,16 @@ class State(NamedTuple):
 
 class MailScreen:
     """`confirmed()` and `in_flight()` give the link's payload bytes the peer has
-    acknowledged and those keyed and not yet acknowledged. Neither may lock.
+    acknowledged and those keyed and not yet acknowledged; `ahead()` gives the bytes
+    that arrived behind a gap in the acknowledged ones. None of them may lock.
     With `stream=False`, the owner calls `changes` and the client has no display
     callbacks. `offset` is the difference between link and session positions."""
 
-    def __init__(self, client, confirmed, in_flight=lambda: 0, *, clock=time.monotonic, stream=True, offset=0):
+    def __init__(self, client, confirmed, in_flight=lambda: 0, *, ahead=lambda: 0, clock=time.monotonic,
+                 stream=True, offset=0):
         self.client, self._confirmed, self._reached = client, confirmed, 0
         self.meter = MailMeter(client, self._reach)
-        self.in_flight, self.clock = in_flight, clock
+        self.in_flight, self.ahead, self.clock = in_flight, ahead, clock
         self.keyed = self.sent = self.came = 0
         self._given = self._rate_of = None
         self._rates = deque(maxlen=round(RATE_S / POLL_S))
@@ -164,7 +166,9 @@ class MailScreen:
                     ahead = first - p.confirmed
                     text = f'Waiting to send {which(ours, m.mid)}: {m.size} bytes, none keyed yet'
                     return State('queued', text + (f', {ahead} bytes ahead of it' if ahead > 0 else ''), m.mid)
-                return self._moving('Sending', m.mid, which(ours, m.mid), m.confirmed, m.size, 'confirmed', now)
+                ahead = min(self.ahead(), m.size - m.confirmed)
+                note = f'confirmed in order, {ahead} arrived after a gap' if ahead else 'confirmed'
+                return self._moving('Sending', m.mid, which(ours, m.mid), m.confirmed, m.size, note, now)
         for m in p.incoming:
             if not m.state and m.received < m.size:
                 if not m.received:

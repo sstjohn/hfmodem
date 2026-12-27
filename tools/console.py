@@ -3,7 +3,7 @@
 """usage: hfmodem console COMMAND [options]   (tools/console in a source checkout)
 
 COMMAND --help lists every option.
-MODE is pactor, vara, ardop, rpr, mercury or data2g.
+MODE is pactor, vara, ardop, rpr, mercury, data2g or aether.
 With --dry-run a command prints its plan and sends nothing; put --execute in its
 place to send. Chat takes --dry-run too, and sends without --execute.
 
@@ -274,7 +274,7 @@ def fly_arguments(parser, mode, own, flight):
                              'held to [rig] power_clamp_w')
     flight.add_argument('--cwid-optional', action='store_true',
                         help='skip the closing CW ID only when digital and CW callsigns are equal')
-    if mode.name in ('pactor', 'vara', 'ardop', 'rpr', 'mercury', 'data2g'):
+    if mode.name in modes.KNOWN:
         flight.add_argument('--idcall', help='CW station callsign, independent of the digital caller; '
                             'default: IDCALL, [station] idcall, then digital mycall')
     flight.add_argument('--send', metavar='FILE|delivery|long|noise[:SIZE]|outbox|again',

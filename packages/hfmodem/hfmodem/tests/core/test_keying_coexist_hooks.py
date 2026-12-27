@@ -73,9 +73,12 @@ termios = posix.module("termios")
 #: once OFF is confirmed. POSIX takes no such lease and drives the line as before.
 #: Then rig.py checking the Windows port roles at arm instead of at each key.
 #: A VOX rig has no port for it to check.
+#: Then rig.py holding a rig retired, without the panic, while its USB ports are gone
+#: from the computer: it panics by itself after 30 s, and is used again only once
+#: the line reads low and the radio says it receives.
 REVIEWED = {
     'ptt': 'a2eab3cf4544590c2da811119ae9fdb2f293c27071c2aef392bf0da9c605929d',
-    'rig': 'da3e7cf7f5193c164ba5bd7dc61c950840c7b3c78b2d783298f3177b17d58d20',
+    'rig': '3e87d4d3f2f02fa5285f46f973ecc7c6675a139e9e73698c1c8adc17f17f8472',
 }
 GUARD = '''
 if os.environ.get("HFMODEM_COEXIST_HARNESS") == "1" and os.environ.get("HFMODEM_COEXIST_INSTRUMENT") == "1":

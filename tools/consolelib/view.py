@@ -74,7 +74,7 @@ LOG_ONLY = re.compile(STAMP + r"(?:" + r"|".join((
     r"P4 identification: closing (?:CW|unproto) ID present", r"captures written", r"session recording everything", r"-- session summary --",
     r"keyed \d+ of \d+ cycles", r"PTT lead:", r"connect candidates:", r"control signals decoded", r"[\d.]+  \S+(?:  \(PACTOR.*)?$",
     r"packet counters sent:", r"transmit cadence:",
-    r"Announcement:", r"RETRY BUDGETS:", r"--no-p3-fallback:", r"QRM GUARD(?! OFF)", r"EXPERIMENTAL P4",
+    r"input overflow", r"Announcement:", r"RETRY BUDGETS:", r"--no-p3-fallback:", r"QRM GUARD(?! OFF)", r"EXPERIMENTAL P4",
     r"\[(?:machine|p4 decode budget|robust \w+)\]", r"clocks:", r"caller grid:", r"rpr: mail in process", r"cycle \d+: state",
     # measurement
     r"\[(?:p\d(?: \w+)?|ack|grid|predict|clear|entry|timing|status|speed|traffic|host|capture loss detail)\]",
@@ -754,7 +754,7 @@ class View:
         if os.environ.get("ONAIR_VIEW") == "full":
             return (line,)
         if progress := PROGRESS.match(line):
-            return (Status(f"  {progress[1]}\n"),)
+            return (Status(f"  {progress[1]}\n" if progress[1] else ''),)
         if line.startswith('  result: '):
             clear = (*map(OnScreen, self.overs.flush()), Status())
             if self.results is None:
@@ -878,7 +878,7 @@ class Terminal:
         if not self._live:
             if not state:
                 return
-            step, percent = re.sub(r'\d+/.*', '', state), int((re.search(r'(\d+)%', state) or [0, 0])[1])
+            step, percent = re.sub(r'\d+(?:/| of \d+ s\b).*', '', state), int((re.search(r'(\d+)%', state) or [0, 0])[1])
             before, had, at = self._last
             now = time.monotonic()
             if step == before and abs(percent - had) < STATUS_PERCENT and now - at < STATUS_S:

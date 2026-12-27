@@ -311,7 +311,10 @@ def source_fingerprint():
     # happened to import before a lazy decoder branch ran.
     files = list((TREE / 'packages/hfmodem/hfmodem/kestrel').rglob('*.py'))
     files += list((TREE / 'packages/hfmodem/hfmodem/besra').rglob('*.py'))
-    files += [HERE / 'ardop_view.py', HERE / 'burst_view.py', HERE / 'capture_senders.py',
+    files += list((TREE / 'packages/hfmodem/hfmodem/goshawk').rglob('*.py'))
+    files += list((TREE / 'packages/hfmodem/hfmodem/osprey').rglob('*.py'))
+    files += [HERE / 'ardop_view.py', HERE / 'burst_view.py', HERE / 'goshawk_view.py', HERE / 'osprey_view.py',
+              HERE / 'link_view.py', HERE / 'capture_senders.py', TREE / 'packages/hfmodem/hfmodem/monitor/cw.py',
               TREE / 'tools/rehear/besra.py', TREE / 'packages/hfmodem/hfmodem/station/sessionlog.py']
     files += list((TREE / 'packages/hfmodem/hfmodem/core').glob('*.py'))
     files += list((TREE / 'packages/hfmodem/hfmodem/shrike').glob('*.py'))
@@ -344,8 +347,8 @@ def publish(out, final, manifest):
 
 def build(book, entry, out_root, recording=None, bw=None):
     protocol=entry['protocol']
-    if protocol not in ('vara','pactor','ardop'):
-        raise ValueError('The viewer supports VARA, PACTOR and ARDOP QSOs.')
+    if protocol not in ('vara','pactor','ardop','data2g','mercury'):
+        raise ValueError('The viewer supports VARA, PACTOR, ARDOP, Data2G and Mercury QSOs.')
     replay_fn=replay
     timing_fn=vara_timing.intervals
     if protocol=='pactor':
@@ -383,7 +386,7 @@ def build(book, entry, out_root, recording=None, bw=None):
     ref = next((r for r in (rec or {}).get('lanes', {}).values()
                 if (root / r['source']).with_suffix('.wav') == path.with_suffix('.wav')), {})
     selected_bounds = selection.bounds if selection else None
-    bandwidth = bw or (selection.state.get('bandwidth_hz') if selection else None) or entry.get('bw_hz') or (2400 if protocol=='pactor' else 2000 if protocol=='ardop' else None)
+    bandwidth = bw or (selection.state.get('bandwidth_hz') if selection else None) or entry.get('bw_hz') or (2400 if protocol=='pactor' else 2000 if protocol=='ardop' else 2300 if protocol in ('data2g','mercury') else None)
     if protocol=='vara' and bandwidth not in (500, 2300, 2750):
         raise ValueError('Recording bandwidth is unknown; supply --bw 500, 2300 or 2750.')
     digest, files = source_fingerprint()
@@ -416,6 +419,14 @@ def build(book, entry, out_root, recording=None, bw=None):
         log=selection.log if selection else ardop_view.sessionlog.read(transcript) if transcript else None
         replay_fn=partial(ardop_view.replay,log=log)
         timing_fn=partial(ardop_view.intervals,log=log)
+    if protocol=='data2g':
+        import goshawk_view
+        replay_fn=goshawk_view.replay
+        timing_fn=goshawk_view.intervals
+    if protocol=='mercury':
+        import osprey_view
+        replay_fn=osprey_view.replay
+        timing_fn=osprey_view.intervals
     if protocol=='pactor':
         replay_fn=partial(replay_fn,transcript=transcript_text)
     if protocol=='vara' and entry.get('timing_clock_binding') and not rec:
@@ -460,7 +471,7 @@ def build(book, entry, out_root, recording=None, bw=None):
         options['unavailable'] = [s.get('url') for s in unavailable_sources]
     primary = replay_fn
     index = path.parent.parent / 'recording.json'
-    if protocol == 'ardop' and selected['kind'] == 'rig rx' and index.is_file():
+    if protocol in ('ardop', 'data2g', 'mercury') and selected['kind'] == 'rig rx' and index.is_file():
         from capture_senders import submitted_audio
         from hfhost.recordings import stored
         capture = json.loads(index.read_text())
@@ -720,7 +731,7 @@ def build(book, entry, out_root, recording=None, bw=None):
     except FileNotFoundError:
         head = None
     commit = head.stdout.strip() if head and head.returncode == 0 else None
-    manifest = {'schema': SCHEMA, 'arm': arm, 'call': entry['call'], 'protocol': protocol.upper(),
+    manifest = {'schema': SCHEMA, 'arm': arm, 'call': entry['call'], 'protocol': {'data2g': 'Data2G', 'mercury': 'Mercury'}.get(protocol, protocol.upper()),
                 'started_utc': entry['started_utc'], 'created_utc': datetime.now(timezone.utc).isoformat(),
                 'recording': {'segments': selected.get('segments'), 'url': selected['url'], 'kind': selected['kind'], 'sha256': source_hash,
                               'source_rate': source_rate, 'channel': 0,
@@ -742,7 +753,7 @@ def build(book, entry, out_root, recording=None, bw=None):
                     'note': 'Original-session overs and replayed CRC-valid data frames are different counts; replay may be incomplete.'},
                 'decoder': {'commit': commit, 'source_sha256': digest, 'files': files, 'loaded': loaded},
                 'byte_schema': 1, 'events': 'events.json', 'waterfall': wf, 'sources': sources,
-                'limits': [('ARDOP: measured PSK/QAM symbols; FSK tone maps. Header candidates and bodyless controls are not CRC-verified data. Combining is labelled; symbols describe this transmission.' if protocol=='ardop' else 'Constellations: tone QPSK and OFDM; base index/MFSK/control packets have measured tone maps, spectra and envelopes.' if protocol=='vara' else 'PACTOR: P1 tone/control views and P3 phase constellations; P2 single-copy CRC decodes have differential PSK constellations. P4 spread control-word and robust-field constellations and normal-short BPSK bodies are decoded from audio; other P4 families retain measured signal views. P4 normal-short body geometry does not resolve SL5 versus SL6. P3 combining is explicitly labelled; plotted points describe only one transmission.'),
+                'limits': [('ARDOP: measured PSK/QAM symbols; FSK tone maps. Header candidates and bodyless controls are not CRC-verified data. Combining is labelled; symbols describe this transmission.' if protocol=='ardop' else 'Data2G: a burst counts as read when its content passes its CRC; one with only its heading read says so. Combining is labelled.' if protocol=='data2g' else 'Mercury: every frame counts as read when it passes its CRC. Tone patterns answer without a CRC and are matched to the link.' if protocol=='mercury' else 'Constellations: tone QPSK and OFDM; base index/MFSK/control packets have measured tone maps, spectra and envelopes.' if protocol=='vara' else 'PACTOR: P1 tone/control views and P3 phase constellations; P2 single-copy CRC decodes have differential PSK constellations. P4 spread control-word and robust-field constellations and normal-short BPSK bodies are decoded from audio; other P4 families retain measured signal views. P4 normal-short body geometry does not resolve SL5 versus SL6. P3 combining is explicitly labelled; plotted points describe only one transmission.'),
                            timing_note,
                            'A connected QSO has two participants. Its recovered local transmit schedule identifies local and peer frames; recording prelude and unaligned observations remain outside that assignment.',
                            'PTT, scanner and classifier evidence is grouped under physical packets; individual decoded frames within an over remain selectable.',

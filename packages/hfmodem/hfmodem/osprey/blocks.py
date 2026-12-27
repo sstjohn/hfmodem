@@ -129,6 +129,7 @@ class Outgoing:
     length: int
     index: int = 0
     need: int = 127
+    got: int = 0
     gap: int = 255
 
 
@@ -142,6 +143,15 @@ class Writer:
     @property
     def pending(self):
         return len(self.queue)+sum(b.length for b in self.window.values())
+
+    @property
+    def needed(self):
+        return sum(min(b.need, len(b.source)) for b in self.window.values())
+
+    @property
+    def left(self):
+        """Bytes the peer still lacks by its last report, which also counts the pieces of an open block."""
+        return self.pending-sum(min(b.length-1, b.got*self.size) for b in self.window.values())
 
     def open(self):
         count = min(96*self.size-4, len(self.queue))
@@ -163,6 +173,7 @@ class Writer:
                 del self.window[i]
             else:
                 block.need = control.needs[i-base]
+                block.got = max(0, len(block.source)-block.need)
                 block.gap = control.gap if i == base else 255
 
     def repair(self, mode, number):

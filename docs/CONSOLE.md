@@ -97,7 +97,7 @@ opening radio hardware or requiring Hamlib. Normal calls retain the final start 
 mode's disconnect is sent and the station identifies. A message the gateway has not
 taken whole stays in the outbox. The call prints how long this may take when it
 starts. Pressed while still calling, it stops the calls. On ARDOP, VARA, Robust
-Packet, Mercury and Data2G the first `Ctrl-C` does the same. A second press of either key releases
+Packet, Mercury, Data2G and Aether HF the first `Ctrl-C` does the same. A second press of either key releases
 PTT at once. A modem that does not answer is ended by its launcher, within 8 seconds of
 the second press. `Ctrl-C` on PACTOR and in the other modes releases PTT at once. While a
 pounce waits for its channel, the first `Ctrl-C` ends it.
@@ -163,13 +163,13 @@ email between stations, over VARA, ARDOP or Aether HF, and answers PACTOR caller
 
 ### How long a mail call may take
 
-A VARA, ARDOP, RPR, Mercury or Data2G mail call goes on for as long as the other station answers, up to 60 minutes.
+A VARA, ARDOP, RPR, Mercury, Data2G or Aether HF mail call goes on for as long as the other station answers, up to 60 minutes.
 Every frame it sends counts, a request to repeat included, so a slow link has the time it needs.
 A station that answers for 7 minutes while no byte moves either way and the exchange stays at one
 stage has its call ended.
 The modem ends a link whose other station is gone, and a call that hears nothing for 600 seconds
-ends in any case. `--mail-timeout S` changes the 600 seconds. For ARDOP, RPR, Mercury and Data2G
-the same timeout applies while connecting and starts again when the link comes up.
+ends in any case. `--mail-timeout S` changes the 600 seconds. For ARDOP, RPR, Mercury, Data2G and
+Aether HF the same timeout applies while connecting and starts again when the link comes up.
 VARA has its own connect timeout.
 
 When the limit or the VARA link itself ends a call, the screen shows why, what was moving, how much was left, and which
@@ -718,10 +718,10 @@ Textual sessions Ctrl-C immediately invokes the launcher's emergency panic/unkey
 handler; Ctrl-Q waits for ordered teardown.
 After a hard exit (second panic or deadman), the terminal may need `reset`.
 
-## Mercury and Data2G Winlink
+## Mercury, Data2G and Aether HF Winlink
 
-`fly` carries Winlink mail over Mercury and Data2G as it does over VARA, ARDOP and
-PACTOR, with the same mail client, password, inbox and outbox. Once:
+`fly` carries Winlink mail over Mercury, Data2G and Aether HF as it does over VARA, ARDOP
+and PACTOR, with the same mail client, password, inbox and outbox. Once:
 
 ```sh
 hfmodem console peers refresh     # the gateways
@@ -731,17 +731,20 @@ hfmodem console peers refresh     # the gateways
 all 53 speeds. [Mercury](implementation/mercury/MODEM.md)
 includes all waveforms at 500, 2300 and 2750 Hz. If the 27-second MFSK500 waveform
 exceeds the rig’s keying limit, the console reports the required `max_key_s` setting.
+[Aether HF](console-radiopost.md#aether-hf) calls at 500 or 2300 Hz.
 
-Either command sends a queued message and collects incoming mail.
+Each command sends a queued message and collects incoming mail.
 
 ```sh
 hfmodem console mercury fly GATEWAY --band 80 --sense --send outbox --execute
 hfmodem console data2g fly GATEWAY --band 40 --sense --send outbox --execute
+hfmodem console aether fly GATEWAY --band 40 --sense --send outbox --execute
 ```
 
 `--dry-run` in place of `--execute` shows the call without making it. The call goes
-out at the width in the station's entry, and `--bw` names another; the link then uses
-the narrower of the two ends' widths. `--force` calls at once, without listening first.
+out at the width in the station's entry, and `--bw` names another. A Mercury or Data2G
+link then uses the narrower of the two ends' widths; an Aether HF link is as wide as the
+call, and a station that answers only 500 Hz has to be called at 500. `--force` calls at once, without listening first.
 `--mail-timeout S` sets how long to wait without hearing the other station (default 600 seconds).
 The count starts again when the link comes up and on each reply, including acknowledgements
 and idle bursts. The [mail call limits](#how-long-a-mail-call-may-take) also allow up to
@@ -750,8 +753,8 @@ and idle bursts. The [mail call limits](#how-long-a-mail-call-may-take) also all
 Press `Ctrl-G` or `Ctrl-C` once to close the link and send the closing identification.
 Press either key again to stop at once. With `--choose`, use `Ctrl-C` so the terminal
 can read your selection. The records are kept under the operator data
-directory's `mercury/arms/` and `data2g/arms/`. With `program` set in the station file,
-`fly` runs [the original program](ORIGINAL-MODEMS.md).
+directory's `mercury/arms/`, `data2g/arms/` and `aether/arms/`. With `program` set in the
+station file, `fly` runs [the original Mercury or Data2G](ORIGINAL-MODEMS.md).
 
 `hfmodem console chat` runs VARA, PACTOR, ARDOP, Mercury, Data2G, Aether HF, JS8, Robust
 Packet and SITOR-A chat in one session, on one channel at a time, in the line console. `/channel ID` and `/band N [vara|pactor|js8]`
@@ -1301,20 +1304,23 @@ the form of each data transmission:
 
 - ARDOP: modulation, symbol rate and width, as in
   `data 4PSK 100 baud, 500 Hz, 114 bytes`.
-- Burst: format number and parts, modulation, code rate and width, as in
-  `data 4×12 16QAM 0.40, 500 Hz, 114 bytes`.
+- Burst: parts, modulation, code rate and width, as in
+  `data, 12 parts, 16QAM 0.40, 500 Hz, 114 bytes`.
 - VARA: the record number, unless it is the one the link starts with, as in
   `over #7 record 5 data 173 bytes`.
 
 In Burst, `← 11 of 12 received` means the other station has 11 parts of our last
 transmission. `11 of 12 parts read` at the end of a data line means we read 11
 parts of theirs.
-`1 part again, 21 new` means we repeat one missing part and send 21 more.
-`try 2` means all the parts are repeats. The count after the subject includes
-parts the other station already has and the bytes in this transmission.
-The progress line counts only bytes confirmed in order.
+`1 part again, 21 new` means one part was lost in our last transmission and goes
+again with 21 more. `10 fill a gap` counts parts with bytes lost before that, which
+the last transmission did not repeat. `try 2` means the same parts go again. The
+count after the subject includes parts the other station already has and the bytes in
+this transmission. The progress line reads `28385/42131 bytes confirmed in order,
+1052 arrived after a gap` while an earlier part is still missing.
 
-The screen quotes text and identifies parts of a compressed message by its name.
+The screen quotes short text, gives a longer one such as a gateway's greeting whole on
+lines of its own, and identifies parts of a compressed message by its name.
 `heard something, not read` means the modem could not decode a signal. `==` marks
 a change of the link, `!!` a problem, and `×25` a signal that has come 25 times.
 
