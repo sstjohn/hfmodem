@@ -31,6 +31,10 @@ _APART_HZ = 2.
 # As many stations are tried in pairs for the names of a link.
 _STATIONS = 100
 _TAIL = 1 << 16
+_KINDS = {wire.ANSWERING: 'ack', wire.POLL: 'poll', wire.CLOSING: 'closing',
+          wire.CLOSED: 'closed', wire.ABORT: 'abort'}
+# Frames sent in one go follow each other within this.
+_JOINED_S = .25
 _MODULATION = {2: 'QPSK', 4: '16QAM', 6: '64QAM', 8: '256QAM'}
 
 
@@ -73,6 +77,32 @@ class Told:
     hz: float = 0.
     session: int = 0
     link: Link = Link()
+
+
+@dataclass(frozen=True)
+class Heard:
+    """One transmission, from its first preamble to the end of its last word.
+
+    ``kind`` is offer, accept, ack, poll, closing, closed, abort or data, and control where a
+    control word could not be read. ``whole`` says that every word passed its check.
+    """
+    start: int
+    end: int | None
+    kind: str
+    format: int | None
+    whole: bool
+    hz: float
+    snr: float
+    caller: str = ''
+    called: str = ''
+    sender: str = ''
+    #: callsign, answer, frequency, byte counts or turn.
+    sender_from: str = ''
+    session: int | None = None
+    words: tuple[wire.DataWord, ...] = ()
+    #: How many words it held; None while no word of it told.
+    count: int | None = None
+    encryption: int = 0
 
 
 @dataclass
@@ -150,11 +180,15 @@ class BurstMonitor:
 
     A link is followed from its call on, or from any later frame. The call holds the names of
     its stations and nothing after it does, so ``stations`` lists some to try them with.
-    ``links`` are those of another monitor, by session value.
+    ``links`` are those of another monitor, by session value. ``on_heard`` is given every
+    transmission ``Heard``, repeats and bare acknowledgements too.
     """
 
-    def __init__(self, widths=tuple(CARRIERS), stations=(), links=()) -> None:
+    def __init__(self, widths=tuple(CARRIERS), stations=(), links=(), on_heard=None) -> None:
         self._at = 0
+        self._on_heard = on_heard
+        self._keyed: list[Frame] = []
+        self._opening: tuple[int, str] = -SAMPLE_RATE, ''
         self._calls: dict[int, tuple[str, str]] = {}
         self._requests: list[int] = []
         self._stations = OrderedDict.fromkeys([*stations][-_STATIONS:])
@@ -165,6 +199,7 @@ class BurstMonitor:
         self._midway = Midway(widths)
         self._expected: dict[int, tuple[str, str]] = {}
         self._sighted: OrderedDict[int, float] = OrderedDict()
+        self._headings: dict[int, Frame] = {}
         self._offer: _Offer | None = None
         self._hunted = 0
         self._pair = '', ''
@@ -227,6 +262,39 @@ class BurstMonitor:
         while self._requests and self._requests[0] <= self._at:
             self._shorten(heappop(self._requests))
 
+    def close(self) -> None:
+        """The end of the audio: report a transmission still waiting for what may follow it."""
+        self._keyed_out()
+
+    def _heard_opening(self, kind: str, event, *, end: float | None = None, **facts) -> None:
+        """An offer or its answer, which more than one of the receivers may read."""
+        start = int(event.start)
+        before, self._opening = self._opening, (start, kind)
+        if self._on_heard is None or before[1] == kind and abs(start - before[0]) < SYMBOL:
+            return
+        found = isinstance(event, Discovery)
+        self._on_heard(Heard(start, event.start + samples(event.mode) if found else int(end or event.end),
+                             kind, None if found else event.fmt.id, True, event.hz, event.snr,
+                             count=1, **facts))
+
+    def _keyed_out(self, sender: str = '', sender_from: str = '') -> None:
+        frames, self._keyed = self._keyed, []
+        if self._on_heard is None or not frames:
+            return
+        controls = [f for f in frames if f.fmt.control]
+        data = [f for f in frames if not f.fmt.control]
+        control = next((wire.Control.unpack(w.body[:18]) for f in controls for w in f.words
+                        if w.body is not None), None)
+        words = tuple(word for f in data for w in f.words if w.body is not None
+                      and (word := wire.unpack_data(f.fmt, w.body)) is not None)
+        count = None if any(f.count is None for f in frames) else sum(f.count for f in data or frames)
+        kind = 'data' if data else _KINDS.get(control.kind, 'control') if control else 'control'
+        told = (data or frames)[0]
+        self._on_heard(Heard(
+            int(frames[0].start), int(frames[-1].end), kind, told.fmt.id,
+            all(f.good == len(f.words) == f.count for f in frames), told.hz, told.snr,
+            *self._pair, sender, sender_from, self._value, words, count, self._mode() or 0))
+
     def _hunt(self) -> None:
         # A good frame accounts for its own audio. Keep the gap before the next
         # one so that even the first offer in a pause is heard from its start.
@@ -265,6 +333,12 @@ class BurstMonitor:
             calls, at = self._calls.get(event.session), event.start
             offer = wire.Capsule.unpack(event.capsule)
             width = 2000 if offer is None or offer.limited else 2400
+            if offer is not None and offer.step in (wire.OFFER, wire.ANSWER):
+                side = offer.step == wire.ANSWER
+                self._heard_opening('accept' if side else 'offer', event, session=event.session,
+                                    **(dict(caller=calls[0], called=calls[1], sender=calls[side],
+                                            sender_from='answer' if side else 'session')
+                                       if calls else {}))
         else:
             what, frame, words = event
             if what != 'words':
@@ -277,6 +351,8 @@ class BurstMonitor:
             if call is None:
                 return
             calls, offer, at, width = call[:2], call[2], frame.start, ear.width
+            self._heard_opening('offer', frame, caller=calls[0], called=calls[1], sender=calls[0],
+                                sender_from='callsign')
         pending = self._offer
         if offer is not None and offer.step == wire.ANSWER and isinstance(event, Discovery):
             if (self._stream is None and (pending is None or event.session != pending.session
@@ -320,6 +396,9 @@ class BurstMonitor:
         if (answer is None or answer.step != wire.ANSWER or answer.caller != offer.caller
                 or not wire.marked(answer.answerer)):
             return
+        self._heard_opening('accept', event if isinstance(event, Discovery) else frame, end=end,
+                            caller=offer.pair[0], called=offer.pair[1], sender=offer.pair[1],
+                            sender_from='answer')
         if self._stream is not None:
             self._finish()
         self._offer = None
@@ -392,19 +471,27 @@ class BurstMonitor:
         if body is None:
             before = self._sighted.get(value)
             self._sighted[value] = frame.start if before != -1. else before
+            if before == -1.:
+                self._heard_heading(value, frame, pair)
+            elif before is None:
+                self._headings[value] = frame
             # Two headings with the same 16 bits are no accident.
             if before is not None and 0 <= before < frame.start - SYMBOL:
                 self._sighted[value], self._value = -1., value
                 self._pair, self._hz = pair, frame.hz
                 self._say('unread', f'Burst, {describe(frame)}: heard, not read', frame.start,
                           detail=describe(frame))
+                for one in (self._headings.pop(value), frame):
+                    self._heard_heading(value, one, pair)
             while len(self._sighted) > 16:
-                self._sighted.popitem(last=False)
+                self._headings.pop(self._sighted.popitem(last=False)[0], None)
             return
         if frame.fmt.control and wire.marked(body[2:10]):
             if (answer := wire.Capsule.unpack(body[:18])) and answer.step == wire.ANSWER:
+                self._heard_opening('accept', frame)
                 self._expect(answer, seen.width, reply=value)
             return
+        self._keyed_out()
         self._pair, self._width, self._hz = pair, seen.width, frame.hz
         self._begin(value, frame.start, midway=True)
         if value in self._links:
@@ -418,7 +505,17 @@ class BurstMonitor:
                              'stations'), frame.start, detail=describe(frame))
         self._catch_up(frame.start - SYMBOL)
 
+    def _heard_heading(self, value: int, frame: Frame, pair: tuple[str, str]) -> None:
+        if self._on_heard is not None:
+            self._on_heard(Heard(int(frame.start), None, 'control' if frame.fmt.control else 'data',
+                                 frame.fmt.id, False, frame.hz, frame.snr, *pair, session=value))
+
     def _follow(self, what: str, frame: Frame, words: list[Word]) -> None:
+        if what == 'begin' and self._keyed and (
+                frame.start - self._keyed[-1].end > _JOINED_S * SAMPLE_RATE):
+            self._keyed_out()
+        if what == 'end' and frame.words:
+            self._keyed.append(frame)
         if what == 'begin' and self._control is None and not self._data:
             self._began = frame.start
         data = not (frame.fmt.control or frame.fmt.long_word)
@@ -455,6 +552,7 @@ class BurstMonitor:
         if control is None and not data:
             self._unsure |= self._lost
             self._lost = False
+            self._keyed_out()
             return
         likely, sure = self._likely(control, bool(data))
         sure &= not self._unsure
@@ -494,6 +592,10 @@ class BurstMonitor:
         if self._named:
             side.hz = self._hz
         self._remember()
+        sure = self._sure(sender) if self._pair[0] else ''
+        how = ('frequency' if tuned is not None else
+               'byte counts' if fits_better and data and control is not None else 'turn')
+        self._keyed_out(sure, how if sure else '')
         if control is not None:
             if control.kind != wire.ABORT:
                 side.mode = control.encryption
@@ -586,6 +688,7 @@ class BurstMonitor:
 
     def _finish(self) -> None:
         """Tell what still waits for bytes before it, once none can come."""
+        self._keyed_out()
         self._release()
         for sender, side in enumerate(self._sides):
             while side.later:

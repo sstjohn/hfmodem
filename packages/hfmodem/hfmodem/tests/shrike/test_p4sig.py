@@ -161,3 +161,17 @@ def test_the_pactor3_grid_is_rejected_by_the_family():
         assert not _screens_in(x[int(a * FS):int(b * FS)]), f"P3 at {a}s"
     z, d = p4sig.comb_screen(x[int(9.02 * FS):int(9.25 * FS)])
     assert z >= p4sig.COMB_KNEE and not p4sig.comb_family(d)
+
+
+@pytest.mark.parametrize('count', [2500, 7200, 9001])
+@pytest.mark.parametrize('cfo', [-56., 13.])
+def test_a_scan_is_the_direct_correlation(count, cfo):
+    rng = np.random.default_rng(count)
+    z = (rng.normal(size=count) + 1j * rng.normal(size=count)).astype(np.complex64)
+    template = p4sig._spread_template()
+    turned = template * np.exp(2j * np.pi * cfo * np.arange(len(template)) / p4sig._BB_FS)
+    heard = np.abs(np.correlate(z, turned, 'valid'))
+    energy = np.sqrt(np.convolve(np.abs(z) ** 2, np.ones(len(template)), 'valid'))
+    score, key, at = p4sig._scan(z, {'spread': template}, np.array([cfo]))
+    assert (key, at) == ('spread', cfo)
+    assert score == pytest.approx((heard / energy).max(), rel=1e-5)

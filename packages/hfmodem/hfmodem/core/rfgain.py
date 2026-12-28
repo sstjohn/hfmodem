@@ -166,6 +166,8 @@ def _validate(data):
             number(row['floor'], -350, 0)
         if 'floor_gain' in row:
             number(row['floor_gain'], 0, 1)
+        if 'unmoved' in row:
+            number(row['unmoved'], -350, 0)
         if 'probe' in row:
             if not isinstance(row['probe'], list):
                 raise ValueError('invalid gain comparison')
@@ -195,15 +197,18 @@ def retry(read):
 
 
 def _reset_steps(row):
-    for key in ('probe', 'blocked_up', 'blocked_down', 'direction', 'reversed'):
+    for key in ('probe', 'unmoved', 'blocked_up', 'blocked_down', 'direction', 'reversed'):
         row.pop(key, None)
 
 
 class Gain:
-    """One owner at a time. A launcher and its parent share a run ID and journal."""
+    """One owner at a time. A launcher and its parent share a run ID and journal.
 
-    def __init__(self, path, *, run=None, say=print):
-        self.path, self.say = path, say
+    The gain is held once `patience` steps in a row leave the level where it was.
+    """
+
+    def __init__(self, path, *, run=None, say=print, patience=1):
+        self.path, self.say, self.patience = path, say, patience
         self.input_warned = False
         self.run = run or uuid.uuid4().hex
         self.reload()
@@ -432,7 +437,7 @@ class Gain:
                 if row.get('direction') == -direction:
                     row['reversed'] = True
                 row['direction'] = direction
-                row['probe'] = [direction, reading.db, reading.clipped, agc]
+                row['probe'] = [direction, row.get('unmoved', reading.db), reading.clipped, agc]
                 if again is None or time.monotonic() + 1.2 >= deadline:
                     break
                 reading = again()
@@ -462,6 +467,10 @@ class Gain:
         direction, before, clipped, agc = probe
         if reading.move == direction and (direction * (reading.db - before) < 1
                                           or clipped and reading.clipped):
+            if self.patience > 1 and 'unmoved' not in row:
+                row['unmoved'] = before
+                return False
+            row.pop('unmoved', None)
             advice = QUIET if direction > 0 else CLIP if reading.clipped else 'Check the receiver level.'
             from .busy import DEAF_DBFS
             prefix = f'AGC {agc} may mask the change. ' if agc else ''
@@ -472,6 +481,7 @@ class Gain:
             else:
                 self._block(row, direction, prefix + advice)
             return True
+        row.pop('unmoved', None)
         return False
 
     def warn_input(self, reason):

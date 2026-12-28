@@ -7,7 +7,7 @@ from random import SystemRandom
 
 from .codec import code
 from .dictionary import load
-from .messages import CALL_MASK, Call, announcement, message, pack, read_control, unpack
+from .messages import CALL_MASK, NO_FRONT, Call, announcement, message, pack, read_control, unpack
 from .modes import MODES, WIDTHS, points
 from . import words
 from .transfer import Transfer, burst_target, recommend, supported
@@ -36,6 +36,7 @@ class Session:
         self.random = SystemRandom()
         self.calls = []
         self.limit = 0
+        self.abilities = 0
         self.listen = self.chat = self.compress = False
         self.attended = False
         self.automatic_id = True
@@ -89,7 +90,7 @@ class Session:
         if self.active:
             raise ValueError('Data2G is busy')
         call = Call(caller.upper(), called.upper(), self.random.randrange(65536) if nonce is None else nonce,
-                    self.limit, self.turn)
+                    self.limit, self.turn, self.abilities)
         pack(call.caller)
         pack(call.called)
         if not self.admit():
@@ -118,10 +119,11 @@ class Session:
             link.wanted = 7 if link.limit == 2 and effective > -3 else 3
         link.want_double = link.wanted in (9, 10) and effective < -4
 
-    def _open(self, call, direction, limit, turn, now, rx, demands):
+    def _open(self, call, direction, limit, turn, now, rx, abilities, demands):
         self.call = call
         self.link = link = Transfer(call.key, direction, limit, self.longest)
         link.chat, link.compress = self.chat, self.compress
+        link.front = not abilities & NO_FRONT
         self.poll_answer = self.polling = self.answered_poll = None
         self.tones_only = demands & 1
         self.level, self.margin, self.body = rx.snr, 0., inf
@@ -195,18 +197,18 @@ class Session:
             return False
         if call.called not in self.calls or h.call != address(call.called, 3 if not m.frames else 5 if m.band == 500 else 6):
             return False
+        if not self.listen and not self.call:
+            return False
         reason = detail = 0
-        if call.version != 1:
+        if self.call and (self.call.caller != call.caller or not self.link or not self.link.direction):
+            reason = 3
+        elif call.version != 1:
             reason, detail = 1, 17
         elif call.demands & ~1:
             reason, detail = 5, call.demands & ~1
-        elif self.call and (self.call.caller != call.caller or not self.link or not self.link.direction):
-            reason = 3
-        elif not self.listen and not self.link:
-            return False
         if not self.admit():
             return False
-        reply = call.answer(m, self.limit, self.turn, reason, detail)
+        reply = call.answer(m, self.limit, self.turn, reason, detail, abilities=self.abilities)
         if reason:
             self.pending = (reply,)
             return True
@@ -215,7 +217,8 @@ class Session:
                 self._end()
             self.notify('pending')
             self.opening = call.burst(m)
-            self._open(call, 1, min(self.limit, call.limit), call.turn, now, rx, call.demands)
+            self._open(call, 1, min(self.limit, call.limit), call.turn, now, rx,
+                       call.abilities, call.demands)
         self._respond(now, reply)
         return True
 
@@ -229,7 +232,7 @@ class Session:
                 return False
             if 13 in ext and data[8] < 3:
                 self.notify('cqframe', call, str(WIDTHS[data[8]]), rx.snr)
-            elif self.link and not self.pending and data[8:] == self.link.key.to_bytes(2, 'big'):
+            elif self.link and not self.pending and data[8:10] == self.link.key.to_bytes(2, 'big'):
                 # The peer can send its turn in the same keying as the ID.
                 self._tell('rx', words.heard(rx, ctl, 0))
                 self.peer_id_until = now+3.5
@@ -243,17 +246,21 @@ class Session:
             self._end()
         elif len(value) == 8 and value[0] == 2 and value[3] <= self.call.limit and value[4] <= 63:
             if value[7] & ~1:
+                self.notify('warning', f'{self.call.called} needs a newer Data2G')
                 self._end()
             else:
                 self._tell('rx', words.heard(rx, ctl, 0))
                 self.opening = message(rx.header.mode, 10, value)
-                self._open(self.call, 0, value[3], value[4], now, rx, value[7])
+                self._open(self.call, 0, value[3], value[4], now, rx,
+                           int.from_bytes(value[5:7], 'big'), value[7])
                 self._schedule('send', now+.2)
         else:
             return False
         return True
 
     def hear(self, rx, now):
+        if not rx.header.front and (not self.link or rx.header.call is not None):
+            return False
         if rx.header.call is not None:
             return self._incoming(rx, now)
         m = rx.header.mode
@@ -263,6 +270,8 @@ class Session:
             if got:
                 ctl, first = got
                 if ctl.kind == 1:
+                    if not rx.header.front:
+                        return False
                     value = ctl.ext.get(10)
                     if value == b'\x04':
                         self._tell('rx', words.heard(rx, ctl, first))
@@ -330,7 +339,7 @@ class Session:
             if got and got[0].kind == 1 and got[0].ext.get(10) == b'\x04' and self.admit():
                 self._respond(now, message(m, 10, b'\x05', key, direction))
                 return True
-        got = read_control(rx, 0, 0)
+        got = read_control(rx, 0, 0) if rx.header.front else None
         if got and got[0].kind == 1:
             return self._public(got[0], now, rx)
         if link and not got and self.action == 'timeout':
@@ -385,7 +394,7 @@ class Session:
                 self._end(True, peer_closed=True)
             elif self.action in ('response','id'):
                 self._schedule()
-            self.last_tx = now+sum(b.header.samples for b in result)/8000
+            self.last_tx = now+sum(b.samples for b in result)/8000
             return result
         if now < self.due or not self.action:
             return ()
@@ -402,7 +411,7 @@ class Session:
                     self._tell('rx', 'no answer')
                 burst = self.call.burst(self.attempts[self.tries % len(self.attempts)])
                 self.tries += 1
-                air = burst.header.samples/8000
+                air = burst.samples/8000
                 self.last_tx = now+air
                 # Vary the phase against a scanning receiver and leave room for a like reply.
                 self.due = max(now+self.random.uniform(11, 14), self.last_tx+self.turn/10+air)
@@ -414,7 +423,7 @@ class Session:
         identification = self._id() if self.automatic_id and not self.attended and now >= self.next_id else None
         available = self.longest
         if identification is not None:
-            available -= identification.header.samples/8000
+            available -= identification.samples/8000
         if hanging_up:
             if self.discs:
                 self._tell('rx', 'no answer')
@@ -434,7 +443,7 @@ class Session:
             if not self.garbled:
                 self._tell('rx', 'no answer to our ' + ('poll' if self.polling is not None else
                                                         'data' if link.pending else 'answer'))
-            if self.silence == 1 and link.last.header.samples <= 24000:
+            if self.silence == 1 and link.last.samples <= 24000:
                 burst = link.last
             else:
                 burst = link.burst(self._poll(available), available)
@@ -454,10 +463,10 @@ class Session:
             action = 'timeout' if not link.direction else 'wake' if self.action == 'wake' else ''
         self.garbled = self.owed = False
         result = (burst,)
-        samples = burst.header.samples
-        if identification is not None and samples+identification.header.samples <= self.longest*8000:
+        samples = burst.samples
+        if identification is not None and samples+identification.samples <= self.longest*8000:
             result = (identification, burst)
-            samples += identification.header.samples
+            samples += identification.samples
             self.next_id = now+510
         self.last_tx = now+samples/8000
         if action == 'wake':

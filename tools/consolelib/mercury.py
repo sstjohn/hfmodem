@@ -36,8 +36,6 @@ def profile(name):
     def arguments(air):
         air.add_argument('--bw', type=int, choices=WIDTHS[name],
                          help="the width to call at, in Hz; default the station's listed width")
-        air.add_argument('--radiopost', action='store_true',
-                         help='the station is a RadioPost gateway: exchange the mail `console rp mail list` shows')
         timed(air)
 
     def campaign_arguments(many):
@@ -50,7 +48,7 @@ def profile(name):
         timeout = max(args.mail_timeout, scan)
         words = ['--mail-fetch', '--mail-timeout', str(timeout), '--mail-sid', args.client_sid,
                  '--mail-out', str(mode_root(name) / 'mail')]
-        if getattr(args, 'radiopost', False):
+        if getattr(args, 'mail_system', 'wl') == 'rp':
             words = ['--mail-radiopost', '--mail-timeout', str(timeout)]
             if getattr(args, 'post_receive', None):
                 words += ['--mail-receive', json.dumps(args.post_receive)]
@@ -79,7 +77,7 @@ def profile(name):
                 campaign_arguments=campaign_arguments, milestones=link.MILESTONES[name], head=ardop.head, ready=ready,
                 channel_rank=ardop.channel_rank, channel_arms=ardop.channel_arms, verdict=ardop.verdict,
                 disposition=vara.disposition, assess=ardop.assess, dwell_floor_s=vara.WINDOW_S,
-                outcome=vara.outcome, readout=ardop.readout)
+                outcome=vara.outcome, readout=ardop.readout, mail=('wl', 'rp'))
 
 
 PROFILE = profile('mercury')

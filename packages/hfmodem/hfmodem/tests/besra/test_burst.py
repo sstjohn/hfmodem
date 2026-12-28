@@ -385,6 +385,21 @@ def test_every_burst_frame_is_keyed_at_one_peak():
     assert len(set(peaks[4:])) == 1
 
 
+@pytest.mark.parametrize('challenges', ['0e628792e1aedd33', 'c3c3b7090aac44c6', '5af3c44906abb2fc'])
+def test_a_clean_path_loses_nothing_whatever_the_streams_name(monkeypatch, challenges):
+    fresh = iter([bytes.fromhex(challenges[:8]), bytes.fromhex(challenges[8:])])
+    monkeypatch.setattr(wire.secrets, 'token_bytes', lambda _: next(fresh))
+    air, a, b, ao, bo = pair(500)
+    keyed = []
+    monkeypatch.setattr(a, '_emit_samples', lambda samples, *, label, _emit=a._emit_samples, **about: (
+        keyed.append((label, about.get('attempt'))), _emit(samples, label=label, **about))[1])
+    a.burst_connect('K7ABC')
+    assert run_until(air, lambda: on_burst(ao) and on_burst(bo), 3)
+    for line in (b'Good morning\r', b'Fine here\r'):
+        exchange(air, a, b, ao, bo, line, b'', 3)
+    assert [k for k in keyed if k[1]] == [('Burst.11x1', 1)] * 2
+
+
 def test_the_same_offer_gets_the_same_answer():
     air, a, b, _, _ = pair(1000, Path(lose=range(1, 9)))
     a.burst_connect('K7ABC', 5)

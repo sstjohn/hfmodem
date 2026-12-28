@@ -2,13 +2,14 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Bounded reachable link waveforms, prepared while the link waits for input.
 
-Source inspection never lends or commits bytes. A key the waits left
-unrendered is rendered alone when a decision asks for it.
+Source inspection never lends or commits bytes. The announced long takes
+priority while waiting for its word.
 """
 from . import p4breakintx, p4chirp, p4longrates, p4longtx, p4shorttx, p4robustlongtx, p4robusttx, spec
 from .p4host import packet_form, prefix
 from .p4observation import Kind
-from .p4turn import LONG_BYTES, SHORT_BYTES, STEP_DOWN, announcing, recut_status, short_counter
+from .p4turn import (LONG_BYTES, SHORT_BYTES, STEP_DOWN, State, announced, announcing,
+                     recut_status, short_counter)
 
 
 class Waveforms(dict):
@@ -229,12 +230,28 @@ def reachable_keys(machine):
 _ORDER = {Kind.WORD: 0, Kind.SHORT: 0, Kind.NORMAL: 1, Kind.BODY: 1, Kind.CHIRP: 2, Kind.LONG: 2}
 
 
-def unprepared(cache, machine):
+def announced_key(machine):
+    last = machine.last
+    if (machine.state != State.ISS_LADDER or machine._opening or last is None
+            or last.kind != Kind.SHORT or announced(last.value) is None
+            or machine.index != len(machine.ladder)-1):
+        return None
+    # Preview the actual cut, including any requeued prefix, without lending it.
+    from .p4slot import SlotDecision
+    view, _ = SlotDecision.fork(machine)
+    view._take_rung(view._own_slot(), 'U27')
+    p = view._next
+    if p is not None and p.kind in (Kind.CHIRP, Kind.LONG):
+        return cache_key(p.kind, p.word, p.value, p.header, p.payload, p.status,
+                         p.repeat, p.chirp_slot, p.level)
+
+
+def unprepared(cache, machine, *, keep=None):
     """Prune what the machine can no longer reach; the reachable keys still
     to render, cheapest first."""
     keys = reachable_keys(machine)
     for key in list(cache):
-        if key[4] and key not in keys:
+        if key[4] and key != keep and key not in keys:
             del cache[key]
     return sorted((key for key in keys if key not in cache),
                   key=lambda key: (_ORDER[key[0]], repr(key)))

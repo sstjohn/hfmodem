@@ -144,6 +144,7 @@ def test_the_same_hold_costs_a_python_callback_whole_cycles(monkeypatch):
 
 
 def test_a_stuck_reader_is_a_dead_card_to_whoever_transmits(monkeypatch):
+    monkeypatch.setattr(audio, "READER_LOST_S", 0.3)
     gate = threading.Event()
 
     class Stuck(_Heard):
@@ -166,13 +167,14 @@ def test_a_stuck_reader_is_a_dead_card_to_whoever_transmits(monkeypatch):
             assert time.monotonic() < deadline
             time.sleep(0.01)
         assert sa.callback_age() > audio.READER_STALL_S
-        with pytest.raises(audio.AudioError, match="reader is .* behind"):
+        with pytest.raises(audio.AudioError, match="the computer fell .* behind the sound card"):
             sa.check_callbacks()
         began = time.monotonic()
         with pytest.raises(audio.BurstInvalidated, match="reader stopped keeping the books"):
             sa.finish_burst()
         assert time.monotonic() - began < 2 * audio.READER_STALL_S + 0.5
-        assert "behind the card" in str(sa.failure)
+        with pytest.raises(audio.AudioError, match="behind the sound card"):
+            sa.alive()
     finally:
         gate.set()
         sa.close()

@@ -82,7 +82,7 @@ calls for at least that long. Use `--host 127.0.0.1` to stay on the running
 modem's current frequency. To choose a channel by ID:
 
 ```sh
-tools/console aether fly N0CALL-1-40m-7102500-2300 --radiopost --sense --dry-run
+tools/console aether fly N0CALL-1-40m-7102500-2300 --mail rp --sense --dry-run
 ```
 
 When a link breaks, messages already receipted are done. The next call sends the
@@ -111,7 +111,7 @@ hfmodem follows the draft of 2026-12-22 (revision 74ede348c, link protocol 13).
 `console chat` and the answering station receive it beside the other
 modes; `/call CALL aether` calls with it, and
 [`console aether fly`](CONSOLE.md#mercury-data2g-aether-hf-and-ion-hf-winlink) exchanges mail with
-a Winlink gateway. With `--radiopost`,
+a Winlink gateway. With `--mail rp`,
 `console aether fly`, `console data2g fly`, `console mercury fly` and `console ion fly` call a RadioPost
 gateway instead and exchange the queued mail. For other programs, enable
 [`[protocols.aether]`](../examples/station.toml), which takes VARA's host commands.

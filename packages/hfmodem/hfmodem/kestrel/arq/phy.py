@@ -878,12 +878,7 @@ _SECOND_TERMS = 36
 
 def _row_samples(row, frames: int = 1) -> int:
     if isinstance(row, _tone.ToneRecord):
-        if (row.bw, row.level) == (2300, 7):
-            single = 187152
-        else:
-            # Unmeasured edges need at least the L7 excess over pulse support.
-            single = (_tone.H * (row.nsym - 1) + len(row.taps)
-                      + max(row.stagger) + 15)
+        single = _tone.H * (row.nsym - 1) + len(row.taps) + max(row.stagger)
         return single + (frames - 1) * (row.nsym - _tone.C0) * _tone.H
     return row.nsym(frames) * _ofdm.SYM
 
@@ -891,8 +886,7 @@ def _row_samples(row, frames: int = 1) -> int:
 def burst_samples(bw, host: int, frames: int = 1) -> int:
     """Nominal DATA extent: one shared lead and ``frames`` independent bodies.
 
-    Tone BW2300 L7 uses its measured extent; other tone rows reserve
-    pulse support, band stagger and the observed 15-sample edge excess.
+    A tone row spans its symbols, the pulse's support and the band stagger.
     """
     if host <= 4:
         if _wideband(bw):

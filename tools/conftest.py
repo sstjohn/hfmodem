@@ -2,9 +2,13 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 import imaplib
 import ipaddress
+import os
 import socket
 
 import pytest
+
+if os.name == 'nt':
+    from hfmodem.tests.conftest import no_key_outlives_its_test as no_key_outlives_its_test
 
 
 def _loopback(address) -> bool:

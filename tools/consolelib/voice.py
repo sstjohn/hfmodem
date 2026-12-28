@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Supervised voice or CW contacts, with a computer-only automatic test loop."""
+"""Supervised voice, FreeDV or CW contacts, with a computer-only automatic test loop."""
 import argparse
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, replace
@@ -23,7 +23,7 @@ def parser():
     p = argparse.ArgumentParser(prog='console voice', description=__doc__)
     verbs = p.add_subparsers(dest='action', required=True)
     for name in ('fly', 'test', 'monitor', 'levels', 'channel'):
-        sub = verbs.add_parser(name, help={'fly': 'supervised RTS-keyed voice or CW',
+        sub = verbs.add_parser(name, help={'fly': 'supervised RTS-keyed voice, FreeDV or CW',
             'test': 'speakers and microphone, no CAT/PTT', 'monitor': 'receive only',
             'levels': 'render CQ through the TX filter to a WAV',
             'channel': 'offline loaded-word packet experiment, no devices or rig'}[name])
@@ -50,8 +50,8 @@ def parser():
         sub.add_argument('--phonetics', choices=('nato', 'alternate', 'varied'),
                          help='callsign pronunciation: NATO, niner/sugar, or a random mix')
         sub.add_argument('--voice', help='stock Kokoro voice name (default am_michael)')
-        sub.add_argument('--waveform', choices=('voice', 'cw'), default='voice',
-                         help='speech or keyed CW audio using the same contact loop')
+        sub.add_argument('--waveform', choices=('voice', 'freedv', 'cw'), default='voice',
+                         help='speech on SSB, speech over FreeDV, or CW, with the same contact loop')
         sub.add_argument('--cw-wpm', type=float, default=20., help='CW speed in words a minute (default %(default)g)')
         sub.add_argument('--cw-tone', type=float, default=700., metavar='HZ', help='CW audio tone (default %(default)g)')
         sub.add_argument('--log', help='session directory (contains WAVs, scripts and provenance)')
@@ -133,14 +133,14 @@ def settings(args):
             raise ValueError('--compression applies to synthesized voice only')
         overrides['compression'] = args.compression
     if args.phonetics is not None:
-        if args.waveform != 'voice':
+        if args.waveform == 'cw':
             raise ValueError('--phonetics applies to synthesized voice only')
         overrides['phonetics'] = args.phonetics
     if args.models:
         data = json.loads(Path(args.models).read_text())
         if cfg.voice.language_backend == 'local':
             overrides['language_model'] = data['language']['path']
-        if args.waveform == 'voice':
+        if args.waveform != 'cw':
             overrides.update(synthesis_model=data['synthesis']['path'],
                              recognition_model=data['recognition']['path'])
             synth = data['synthesis']
@@ -209,8 +209,8 @@ def radio(session, dial):
     from hfmodem.core import keying
     from hfmodem.core.ftdx10 import filter_commands
     from hfmodem.core.regulatory import Control
-    from hfmodem.contact.radio import FTDX10_AGC, FTDX10_ROUTE, verify, voice_mode, write_raw
-    cfg = session.cfg
+    from hfmodem.contact.radio import FTDX10_AGC, FTDX10_ROUTE, sideband, verify, voice_mode, write_raw
+    cfg, side = session.cfg, sideband(session, dial)
     cat_keying = cfg.rig.ptt.backend == 'cat'
     if cfg.rig.ptt.backend not in ('cat', 'vox') and not cfg.rig.ptt.port:
         raise ValueError('[rig.ptt] port is unset; select the configured rig or set its RTS port.')
@@ -253,7 +253,7 @@ def radio(session, dial):
     # radio's saved settings. Rig.tune takes a centre; this CLI takes the dial.
     session.rig.tune(dial + 1500)
     if cfg.selected_rig == 'ftdx10':
-        write_raw(cat, 'MD08;' if dial < 10_000_000 else 'MD0C;')
+        write_raw(cat, 'MD08;' if side == 'LSB' else 'MD0C;')
         width, roof = filter_commands(dict(rx_width_hz=3000, roofing_hz=3000))
         write_raw(cat, width)
         write_raw(cat, roof)
@@ -263,7 +263,7 @@ def radio(session, dial):
         write_raw(cat, 'RT0;')
         write_raw(cat, 'XT0;')
     else:
-        cat.set_mode('PKTUSB' if cat_keying and cfg.selected_rig != 'generic' else voice_mode(cfg, dial), 3000)
+        cat.set_mode('PKTUSB' if cat_keying and cfg.selected_rig != 'generic' else voice_mode(cfg, dial, side), 3000)
     hold_station_dial(session.rig, dial)     # The mode change can have moved it.
     ask(f'L AGC {cfg.voice.voice_agc}')
     watts = session_power(cat, cfg)
@@ -375,7 +375,7 @@ def run(argv):
         from hfmodem.contact.simulation import TestOptions
         simulation = TestOptions(report=args.report, partner=checked(args.partner) if args.partner else '',
             max_turns=args.max_turns, reply_timeout_s=args.reply_timeout, cq_interval_s=args.cq_interval)
-        if args.waveform == 'voice' and len(args.report) == 3:
+        if args.waveform != 'cw' and len(args.report) == 3:
             raise ValueError('Voice uses a two-digit report; three-digit RST reports are for --waveform cw.')
     live = args.action == 'fly'
     replay = getattr(args, 'wav', None)
@@ -385,6 +385,10 @@ def run(argv):
         raise ValueError('[station] transmit = false; voice fly cannot key')
     if live and not args.dry_run and not sys.stdin.isatty():
         raise ValueError('voice fly needs an interactive terminal; Enter approves each over')
+    nets = None
+    if args.waveform == 'freedv':
+        from hfmodem.caracara import weights
+        nets = weights.found(weights.place(cfg.voice.freedv_nets))
     if live and dial is None:
         from . import rigsource
         with monitor.every_lock(env={'HFMODEM_STATION': args.station} if args.station else None) as descriptor:
@@ -397,8 +401,8 @@ def run(argv):
     plan = dict(arm=f'{args.waveform}-{stamp}', directory=str(directory), call=own_call,
         band_m=next((m for lo, hi, m in AMATEUR_HF_BANDS
                      if dial and lo * 1e6 <= dial <= hi * 1e6), None),
-        centre_hz=(dial + (1500 if dial >= 10_000_000 else -1500)) if dial else None,
-        dial_hz=dial, mode=args.waveform, waveform=args.waveform,
+        centre_hz=(dial + (1500 if waveform.sideband(dial) == 'USB' else -1500)) if dial else None,
+        dial_hz=dial, sideband=waveform.sideband(dial) if dial else None, mode=args.waveform, waveform=args.waveform,
         cw_wpm=args.cw_wpm if args.waveform == 'cw' else None,
         cw_tone_hz=args.cw_tone if args.waveform == 'cw' else None,
         level=dict(name=args.waveform, drive=cfg.voice.drive,
@@ -413,10 +417,12 @@ def run(argv):
         input=args.input if test or replay else args.input or cfg.audio.input,
         output=args.output if test else args.output or cfg.audio.output,
         cq=script.cq(own_call))
+    if nets:
+        plan['nets'] = str(nets)
     if live and args.dry_run:
         print(json.dumps(plan, indent=2))
         return 0
-    if not cfg.voice.language_model or (args.waveform == 'voice' and (not cfg.voice.recognition_model or not cfg.voice.synthesis_model)):
+    if not cfg.voice.language_model or (args.waveform != 'cw' and (not cfg.voice.recognition_model or not cfg.voice.synthesis_model)):
         raise ValueError('Contact models are unset. Configure [voice] language_model and, for voice, '
                          'local speech models via --models MANIFEST or [voice] paths.')
     if not replay and args.action != 'levels':

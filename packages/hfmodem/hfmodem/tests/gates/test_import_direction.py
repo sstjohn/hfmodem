@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Static import boundaries for all three distributions."""
+"""Static import boundaries for every distribution."""
 from __future__ import annotations
 
 import ast
@@ -16,7 +16,7 @@ PACKAGES = REPO / "packages"
 
 LAYERS = {
     0: {"core", "ax25", "evidence_locations"},
-    1: {"brubru", "shrike", "kestrel", "besra", "sabir", "lanner", "bateleur",
+    1: {"brubru", "caracara", "shrike", "kestrel", "besra", "sabir", "lanner", "bateleur",
         "macagua", "melierax", "merlin", "osprey", "goshawk", "kite", "kahu", "harrier", "peregrine"},
     2: {"station", "monitor"},
     3: {"contact", "winlink", "radiopost"},
@@ -57,7 +57,6 @@ hfmodem.merlin.modem -> hfmodem.contact.frame
 hfmodem.merlin.modem -> hfmodem.monitor.cw
 hfmodem.merlin.script -> hfmodem.contact.calls
 hfmodem.merlin.script -> hfmodem.contact.facts
-hfmodem.operator.bootstrap -> consolelib.onboarding
 hfmodem.sabir.sim.m4 -> hfmodem.sabir.host
 hfmodem.sabir.sim.m4 -> hfmodem.sabir.host.hostlink
 hfmodem.sabir.sim.m4 -> hfmodem.sabir.host.messages
@@ -150,8 +149,10 @@ def _violation(source, target):
     src, dst = source.split("."), target.split(".")
     if dst[0] in PRIVATE_ROOTS or "tests" in dst:
         return True
-    if src[0] == "hfhost":
-        return dst[0] != "hfhost" and dst[0] not in sys.stdlib_module_names
+    if src[:2] == ["hfcaracara", "train"] and dst[0] in {"hfmodem", "numpy", "scipy", "torch", "soundfile"}:
+        return False
+    if src[0] in {"hfhost", "hfcaracara"}:
+        return dst[0] != src[0] and dst[0] not in sys.stdlib_module_names
     if src[0] == "creance":
         return dst[0] == "hfmodem" and not source.startswith("creance.monitor.runners.")
     if dst[0] == "creance":
@@ -169,7 +170,7 @@ def _violation(source, target):
 
 
 def test_import_layers():
-    roots = [PACKAGES / name / name for name in ("hfmodem", "hfhost", "creance")]
+    roots = [PACKAGES / name / name for name in ("hfmodem", "hfhost", "creance", "hfcaracara")]
     for root in roots:
         if root.name == "hfmodem":
             for path in _sources(root):
@@ -202,13 +203,16 @@ def test_import_layers():
     ("hfmodem.bbs.example", "import consolelib", "consolelib"),
     ("hfhost.example", "from hfmodem.core import config", "hfmodem.core.config"),
     ("creance.example", "from hfmodem.core import config", "hfmodem.core.config"),
+    ("hfcaracara.example", "from hfmodem.core import config", "hfmodem.core.config"),
+    ("hfcaracara.example", "import torch", "torch"),
+    ("hfcaracara.train.example", "import matplotlib", "matplotlib"),
     ("creance.monitor.runners.example", "import tools.private", "tools.private"),
 ])
 def test_new_import_violation_is_rejected(module, source, target, tmp_path, monkeypatch):
     from hfmodem.tests.gates import test_import_direction as gate
 
     for name, content in ((module, source), (target, "")):
-        if name.split(".")[0] not in {"hfmodem", "hfhost", "creance"}:
+        if name.split(".")[0] not in {"hfmodem", "hfhost", "creance", "hfcaracara"}:
             continue
         path = tmp_path / name.split(".")[0] / (name.replace(".", "/") + ".py")
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -311,7 +315,7 @@ def test_bootstrap_resource_allowance_is_exact(value, accepted, tmp_path, monkey
             test_shipping_code_never_reaches_outside_its_distribution('hfmodem')
 
 
-@pytest.mark.parametrize("dist", ["hfmodem", "hfhost", "creance"])
+@pytest.mark.parametrize("dist", ["hfmodem", "hfhost", "creance", "hfcaracara"])
 def test_shipping_code_never_reaches_outside_its_distribution(dist):
     """Private archive paths must never be runtime dependencies. The installed
     operator bootstrap resolves its reviewed tools bundle, checked byte-for-byte
@@ -365,7 +369,7 @@ def test_nothing_shipping_points_at_the_repositories_this_was_merged_from():
     `data/evidence/dd5ace9e018dbd62336cbe039916ad7c817d0e9bc9934f70d67f3ff75544da88/` is exempt: it *is* the record of those trees, and rewriting its
     references would falsify it.
     """
-    roots = [PACKAGES / d / d for d in ("hfmodem", "hfhost", "creance")]
+    roots = [PACKAGES / d / d for d in ("hfmodem", "hfhost", "creance", "hfcaracara")]
     roots += [REPO / "tools", REPO / "perf", REPO / "publish",
               REPO / "examples", REPO / "docs"]
     offences = []

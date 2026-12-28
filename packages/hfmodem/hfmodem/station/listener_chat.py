@@ -866,12 +866,9 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
                                confirmed=bridge.confirmed, in_flight=bridge.in_flight,
                                ahead=lambda: modem.ahead, engaged=engaged(bridge.native))
 
-        def revive(lane):
-            if not lane.revive():
-                raise NotYet('it is starting')
-
         def start_mercury(mercury, own):
-            revive(station.lanes['mercury'])
+            if not station.lanes['mercury'].revive():
+                raise NotYet('it is starting')
             owner = station.lanes['mercury'].runtime
             attachment = owner.attach(authority=record.authority, fence=fence)
             mercury.native = PrivateSession(
@@ -893,7 +890,6 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
 
         def start_data2g(bridge, own):
             lane = station.lanes['data2g']
-            revive(lane)
             modem = lane.modem_factory(authority=record.authority, fence=fence)
             bridge.native = PrivateSession(
                 _Sink(lambda data: bridge.emit('line', data.decode('ascii').rstrip('\r'))),
@@ -901,9 +897,6 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
             bridge.native.modem_peer_idle = lambda: bridge.emit('idle', None)
             bridge.native.modem_warning = say
             own.callback(bridge.native.close)
-            if lane.runtime:
-                modem.notice = lambda text: say(f'Data2G: {text}')
-                modem.fault = lambda text: bridge.emit('fault', text)
             modem.start(bridge.native)
             bridge.host = Host(bridge.native._dispatch, bridge.receive, retuned=bridge.retuned,
                                routed=attendance(modem), write=modem.transmit,
@@ -997,9 +990,6 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
                 starting.remove(mode)
             if not bridges:
                 time.sleep(.05)
-        for mode in (*bridges, *starting):
-            if using := getattr(station.lanes[mode], 'using', None):
-                say(f'{NAMES[mode]}: {using}' + (', which joins as soon as it has started' if mode in starting else ''))
         if not bridges:
             raise HostError('no chat protocol started')
         bridges = {mode: bridges[mode] for mode in MODES if mode in bridges}

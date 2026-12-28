@@ -38,10 +38,14 @@ def modulate(text, *, phasing_pairs=16, fs=FS, variant="us") -> np.ndarray:
     return _tx(words(text, phasing_pairs=phasing_pairs, variant=variant), fs=fs)
 
 
+_VALID_WORDS = [w for w in range(128) if ccir476.valid(w)]
+_WORD_SIGNS = np.array([np.where(ccir476.units(w), 1.0, -1.0) for w in _VALID_WORDS])
+
 # Word-grid changes require a 0.3 gain in the valid-word fraction. Soft
-# combining requires the best candidate's summed score to exceed the runner-up by 0.3.
+# combining requires the best word's score to exceed the runner-up by 0.25,
+# where two noiseless copies would leave 4.
 _SYNC_MARGIN = 0.3
-_SOFT_MARGIN = 0.3
+_SOFT_MARGIN = 0.25
 _SYNC_EVERY = 20        # slots between word-sync checks
 _LOCK_WINDOW = 40       # slots the loss-of-lock fraction covers
 
@@ -386,34 +390,36 @@ def _wordint(hard: np.ndarray, off: int, j: int) -> int:
 
 
 def _combine(decisions, off, j, dx, rx, decoder, *, resume=None) -> str:
-    def unresolved():
+    if dx == rx == _IDLE_BETA:
+        return ""
+    valid = {w for w in (dx, rx) if ccir476.valid(w)}
+    if any(ccir476.to_ita2(w) is None for w in valid):
+        code = None                     # phasing pairs carry two different words
+    elif valid and dx == rx:
+        code = ccir476.to_ita2(dx)
+    else:
+        code = _soft_code(*(decisions[k:k + 7] for k in (off + 7 * j, off + 7 * (j + 5))))
+    if code is None:
         if resume is not None:
             resume.shift_known = False
         return "_"
+    if resume is not None and code in (0b11111, 0b11011):
+        resume.shift_known = True
+    return decoder.feed(code)
 
-    def recovered(code):
-        if resume is not None and code in (0b11111, 0b11011):
-            resume.shift_known = True
-        return decoder.feed(code)
 
-    if ccir476.valid(dx) and ccir476.valid(rx) and dx != rx:
-        return unresolved()
-    if dx == rx == _IDLE_BETA:
-        return ""
-    codes = sorted({ccir476.to_ita2(w) for w in (dx, rx)
-                    if ccir476.valid(w) and ccir476.to_ita2(w) is not None})
-    if len(codes) == 1:
-        return recovered(codes[0])
-    if ccir476.valid(dx) or ccir476.valid(rx):
-        return unresolved()
-    v = (decisions[off + 7 * j:off + 7 * j + 7]
-         + decisions[off + 7 * (j + 5):off + 7 * (j + 5) + 7])
-    words_ = ccir476.TRAFFIC_WORDS
-    scores = sorted((float(v @ np.where(np.array(ccir476.units(w), dtype=bool), 1.0, -1.0)),
-                    ccir476.to_ita2(w)) for w in words_)
-    if scores[-1][0] - scores[-2][0] >= _SOFT_MARGIN:
-        return recovered(scores[-1][1])
-    return unresolved()
+def _soft_code(dx: np.ndarray, rx: np.ndarray) -> int | None:
+    """The ITA2 code both copies together favour, or None without a clear one.
+
+    Decisions carry no signal level, but noise pulls them off +/-1, so each
+    copy is weighted by its mean magnitude.
+    """
+    a, b = np.abs(dx).mean(), np.abs(rx).mean()
+    scores = _WORD_SIGNS @ (a * dx + b * rx)
+    second, best = np.argsort(scores)[-2:]
+    if scores[best] - scores[second] <= _SOFT_MARGIN * (a + b):
+        return None
+    return ccir476.to_ita2(_VALID_WORDS[best])
 
 
 def _realign(hard: np.ndarray, off: int, j: int) -> int:

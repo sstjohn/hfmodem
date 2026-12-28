@@ -10,7 +10,7 @@ backend-path = ["native"]
 
 [project]
 name = "hfmodem"
-version = "0.10.2"
+version = "0.10.3"
 maintainers = [{ email = "hfmodem@ssj.lol" }]
 description = "Experimental HF modems, receive monitors and shared radio station tools."
 # Inline, not a file path: this package directory carries no README.md, and
@@ -50,7 +50,7 @@ classifiers = [
 # hfhost supplies the config primitives and the client the station probes itself
 # through. The dependency runs one way only and tests/gates/test_import_direction.py
 # enforces it: hfhost must stay able to drive a modem it knows nothing about.
-dependencies = ["hfhost>=0.10.2", "creance>=0.10.2", "numpy>=1.24", "scipy>=1.10", "sounddevice>=0.4", "pyserial>=3.5",
+dependencies = ["hfhost>=0.10.3", "creance>=0.10.3", "numpy>=1.24", "scipy>=1.10", "sounddevice>=0.4", "pyserial>=3.5",
                 # Windows ships no IANA zone database and no curses.
                 "tzdata; sys_platform == 'win32'", "windows-curses; sys_platform == 'win32'"]
 
@@ -65,6 +65,8 @@ radio = []
 # Optional signing: logbook certificates and RadioPost.
 operator = ["cryptography>=42"]
 tui = ["textual>=8.2.8,<9"]
+# The trained nets of FreeDV voice.
+caracara = ["hfcaracara>=1.0,<2"]
 # Distribution contract tests inspect setup.py in the test interpreter; isolated
 # build requirements are installed only in the backend's temporary environment.
 dev = ["cryptography>=42", "pytest>=8.2", "pytest-xdist", "ruff>=0.5", "setuptools>=77", "setuptools-rust>=1.9"]
@@ -82,6 +84,7 @@ exclude = ["hfmodem.tests*"]
 
 [tool.setuptools.package-data]
 "hfmodem.kahu" = ["pexit.c"]
+"hfmodem.caracara" = ["assets/*.flac"]
 "hfmodem.osprey" = ["T2.txt"]
 "hfmodem.goshawk" = ["format.json", "dictionary.png"]
 "hfmodem.shrike" = ["assets/c2-*.swaps.z"]

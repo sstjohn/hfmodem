@@ -42,7 +42,7 @@ for(const theme of ['light','dark']){
 for(const route of routes){
  await ready(route);await expandEvidence();
  const small=await page.evaluate(()=>[...document.querySelectorAll('a[href],button,select,input,summary')].flatMap(el=>{
-  if(el.closest('[hidden]')||!el.getClientRects().length||el.matches('.skip,[disabled],.overview-intro .firsts a'))return [];
+  if(el.closest('[hidden]')||!el.getClientRects().length||el.matches('.skip,[disabled]'))return [];
   const target=el.matches('input[type=checkbox],input[type=radio]')?el.closest('label')||el:el;
   const r=target.getBoundingClientRect();if(!r.width||!r.height)return [];
   return r.width<43.5||r.height<43.5?[{name:el.textContent.trim().slice(0,60)||el.getAttribute('aria-label')||el.id,width:r.width,height:r.height}]:[];

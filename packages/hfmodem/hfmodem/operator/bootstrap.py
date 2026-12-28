@@ -68,12 +68,12 @@ def environment(root, installed):
     os.environ['PYTHONPATH'] = os.pathsep.join([tools, *filter(None, [os.environ.get('PYTHONPATH')])])
 
 
-def _relaunch(verb, argv):
+def _relaunch(argv):
     if sys.platform != 'win32' or 'HFMODEM_CONSOLE_DIRECT' in os.environ:
         return None
     from ..core.winproc import python_command
     command, environment = python_command(
-        ['-m', 'hfmodem', verb, *(sys.argv[1:] if argv is None else argv)])
+        ['-m', 'hfmodem', 'console', *(sys.argv[1:] if argv is None else argv)])
     environment['HFMODEM_CONSOLE_DIRECT'] = '1'
     previous = {}
     try:
@@ -88,7 +88,7 @@ def _relaunch(verb, argv):
 
 
 def console(argv=None):
-    status = _relaunch('console', argv)
+    status = _relaunch(argv)
     if status is not None:
         return status
     root, installed = tools_root()
@@ -98,23 +98,6 @@ def console(argv=None):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module.main(argv)
-    except (ValueError, OSError, RuntimeError) as exc:
-        print(str(exc), file=sys.stderr)
-        return 2
-
-
-def winlink(argv=None):
-    status = _relaunch('winlink', argv)
-    if status is not None:
-        return status
-    root, installed = tools_root()
-    environment(root, installed)
-    from consolelib.onboarding import winlink as guided
-    try:
-        return guided(argv)
-    except KeyboardInterrupt:
-        print('Stopped.', file=sys.stderr)
-        return 130
     except (ValueError, OSError, RuntimeError) as exc:
         print(str(exc), file=sys.stderr)
         return 2

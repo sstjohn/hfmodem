@@ -287,18 +287,53 @@ def test_short_recordings_at_every_symbol_sample_offset():
     assert sitor.demodulate(clipped, fs=6000) == "TEST"
 
 
-@pytest.mark.parametrize("replacement", [ccir476.from_ita2(25),
-    ccir476.word([c == "B" for c in ccir476.SERVICE_SIGNALS["idle_beta"]])])
-def test_conflicting_valid_copies_are_mutilated_even_with_unequal_strengths(replacement):
-    a = ccir476.from_ita2(3)
-    for dx, rx in ((a, replacement), (replacement, a)):
-        decisions = np.zeros(42)
-        decisions[:7] = np.where(ccir476.units(dx), 0.9, -0.9)
-        decisions[35:42] = np.where(ccir476.units(rx), 0.3, -0.3)
-        assert sitor._combine(decisions, 0, 0, dx, rx, ita2.Decoder()) == "_"
+def _pair(dx, rx, dx_level, rx_level):
+    decisions = np.zeros(42)
+    decisions[:7] = np.where(ccir476.units(dx), dx_level, -dx_level)
+    decisions[35:] = np.where(ccir476.units(rx), rx_level, -rx_level)
+    return decisions
+
+
+IDLE_BETA = ccir476.word([c == "B" for c in ccir476.SERVICE_SIGNALS["idle_beta"]])
+
+
+def test_conflicting_words_follow_the_clearly_stronger_copy():
+    a, b = (ccir476.from_ita2(ita2.encode(c)[-1]) for c in "AB")
+    for dx, rx, dx_level, rx_level in ((a, b, 0.9, 0.3), (b, a, 0.3, 0.9)):
+        decisions = _pair(dx, rx, dx_level, rx_level)
+        assert sitor._combine(decisions, 0, 0, dx, rx, ita2.Decoder()) == "A"
+
+
+@pytest.mark.parametrize("replacement", [ccir476.from_ita2(25), IDLE_BETA])
+def test_conflicting_copies_of_equal_strength_are_mutilated(replacement):
     words = sitor.words("AB")
     words[2 * 17 + 5] = replacement
     assert sitor.demodulate(_tx(words)) == "_B"
+
+
+@pytest.mark.parametrize("service", [IDLE_BETA, PH1, PH2])
+def test_service_word_against_traffic_is_mutilated_at_any_strength(service):
+    a = ccir476.from_ita2(3)
+    for dx, rx, dx_level, rx_level in ((a, service, 0.9, 0.3), (service, a, 0.3, 0.9)):
+        decisions = _pair(dx, rx, dx_level, rx_level)
+        assert sitor._combine(decisions, 0, 0, dx, rx, ita2.Decoder()) == "_"
+
+
+def test_weak_valid_copy_does_not_outvote_a_strong_damaged_one():
+    sent, other = ccir476.from_ita2(3), ccir476.from_ita2(25)
+    decisions = _pair(sent, other, 0.9, 0.3)
+    decisions[0] *= -0.1
+    assert sitor._combine(decisions, 0, 0, sent ^ 1, other, ita2.Decoder()) == ita2.Decoder().feed(3)
+
+
+def test_noise_alone_is_mostly_mutilated():
+    rng = np.random.default_rng(17)
+    printed = 0
+    for pair in rng.uniform(-1, 1, (4000, 2, 7)):
+        decisions = np.concatenate((pair[0], np.zeros(28), pair[1]))
+        dx, rx = (ccir476.word(copy > 0) for copy in pair)
+        printed += sitor._combine(decisions, 0, 0, dx, rx, ita2.Decoder()) not in ("_", "")
+    assert printed / 4000 < 0.45
 
 
 @pytest.mark.parametrize("copies", [(True, True), (True, False), (False, True)])

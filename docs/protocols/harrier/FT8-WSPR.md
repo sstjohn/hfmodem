@@ -41,7 +41,7 @@ to give its locator, sent in turn, so use `--times 2` or more.
 
 `--times N` makes a series, which ends by itself after N transmissions. FT8 uses every
 second slot of it and WSPR one in five, or as `--every` says. The stations heard
-in the slots between are listed. Ctrl-C stops at once, also in the middle of a transmission.
+in the slots between are listed. `--times 0` sends WSPR until Ctrl-C. Ctrl-C stops at once, also in the middle of a transmission.
 
 The station file needs `[station] transmit = true`, `mycall` and `grid`. WSPR holds the
 transmitter on for 111 seconds, so the radio's own time-out timer has to allow two minutes.
@@ -117,6 +117,30 @@ readings. Every reading is kept in a file that the console names. The output vol
 if it cannot be read, as on Windows. A radio with finer settings, such as a QRP one, uses
 those first.
 
+### Power ramps
+
+```sh
+hfmodem console wspr send --band 20 --power 0.1 10 --execute
+```
+
+Several powers after `--power` are the turning points of a ramp, with spaces or commas between them:
+
+| | |
+|---|---|
+| `--power 0.1 10` | up: 0.1, 0.2, 0.5, 1, 2, 5 and 10 W |
+| `--power 10 0.1` | down |
+| `--power 0.1 10 0.1` | up and down |
+
+The steps are the powers a message can state. Each transmission goes one step on and states its own power. After the last step
+the ramp begins again, until Ctrl-C or for `--times N` transmissions. With `--hop` it goes on by a step with
+each transmission, whichever band that is on.
+
+A ramp needs a radio whose power is set and read by CAT. Before anything is sent, a ramp that goes above `beacon_clamp_w` or
+`power_clamp_w` is refused, and so is one with steps that the radio cannot send on the band, which are named. With `--hop`, `--tx all`
+only listens on such a band.
+
+If you type the message yourself, leave the power out of it.
+
 ## FT8 contacts
 
 ```sh
@@ -179,6 +203,34 @@ end how many were sent.
 Messages marked `?` are left out, and so is everything heard while a `CLOCK` line says the
 clock looks off. A callsign sent as a hash is reported once its full form has been heard in the
 same run.
+
+## Who heard you
+
+```sh
+hfmodem console wspr heard
+hfmodem console wspr heard --days 7 --band 40
+hfmodem console wspr heard K1ABC
+```
+
+This lists who reported your WSPR in the last 24 hours, newest first:
+
+```text
+wspr.live: 3 reports of K1ABC in the last 24 hours
+               UTC  band        MHz  SNR  power  listener  locator  miles
+  2026-12-27 16:48  40 m   7.040150  -21    5 W  G4AAA     IO91wm   3,250
+  2026-12-27 16:48  40 m   7.040152   -4    5 W  W9XYZ     EN61bw     840
+  2026-12-27 16:40  20 m  14.097110  -27    5 W  VK2AAA    QF56od   9,930
+
+  band  reports  listeners  farthest             best SNR
+  40 m        2          2  G4AAA, 3,250 miles   -4 dB, W9XYZ
+  20 m        1          1  VK2AAA, 9,930 miles  -27 dB, VK2AAA
+```
+
+`--hours N` or `--days N` sets how far back to look. The newest 40 reports are listed, or as many as
+`--rows` says. The second table counts all of them, up to 5000.
+
+The reports are WSPRnet's, from the public database at [wspr.live](https://wspr.live). It is asked
+once each time you run the command, and is sent the callsign, the time span and the bands. No radio is needed.
 
 ## Messages to WAV files and back
 

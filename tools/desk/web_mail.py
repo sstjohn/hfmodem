@@ -3,7 +3,7 @@
 """Winlink mail on the station page: the same inbox, drafts, outbox and calls as the terminal's.
 
 Everything here is read from and written to the station's own files by the terminal's own
-functions. A page keeps nothing. A call is the console command `hfmodem winlink` would run,
+functions. A page keeps nothing. A call is the console command `hfmodem wl mail` would run,
 started by the station's one page command (`web_run`), and only by a POST that names a gateway.
 """
 from __future__ import annotations
@@ -17,7 +17,7 @@ import subprocess
 import threading
 from urllib.parse import parse_qs, quote, urlsplit
 
-from consolelib import drafts, mail, odds, onboarding, outcomes, planner, roster
+from consolelib import drafts, mail, odds, onboarding, outcomes, planner, roster, station
 from consolelib.modes import resolve
 from hfmodem.core import claim, config
 from hfmodem.winlink.lzhuf import MAX_MESSAGE, compress
@@ -211,7 +211,9 @@ class WebMail:
             if path is None:
                 raise Refusal('That message is not waiting any more.')
             send = path
-        return mode, peer, onboarding.call_words(mode, peer, send), onboarding.call_plan(cfg, mode, peer, send)
+        slow = station.vox_warning(mode, cfg)
+        return (mode, peer, onboarding.call_words(mode, peer, send),
+                [*([slow] if slow else []), *onboarding.call_plan(cfg, mode, peer, send)])
 
     def plan(self, sent):
         """What the terminal shows before this call. Nothing is opened and nothing is sent."""

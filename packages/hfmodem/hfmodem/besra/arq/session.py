@@ -22,17 +22,10 @@ v1 simplifications (where other ARDOP stations differ):
     rather than asserted — a receiver that always claims 100 talks its peer up
     into modes it cannot read.
   * No memory-ARQ sample averaging (that lives in the demodulator, not here).
-  * A NAK retransmits immediately rather than waiting for the repeat timer. The
-    outcome is NOT identical: to an ARDOP sender a
-    NAK means SHIFT DOWN, not "send that again". The sender grades the NAK, and
-    sends at once only if that grade moved it to another mode; a NAK that shifts
-    nothing changes nothing, and what puts the frame back on the air is the
-    repeat timer the ISS was already running from its own frame end (2.0 s
-    against the gateways this station has worked), which only an ACK stops. This
-    end still retransmits on the NAK, which keeps a synchronous relay
-    deterministic without an interleaved tick; what it must not do is read a
-    peer's NAK as a repeat request, or read a peer's repeat as evidence its NAK
-    was heard.
+  * A NAK means SHIFT DOWN, not "send that again". The sender grades the NAK and
+    sends at once only if that moved it to another mode; otherwise the repeat
+    timer it has run since its own frame end, which only an ACK stops, puts the
+    frame back on the air.
 """
 
 from __future__ import annotations
@@ -960,10 +953,16 @@ class ArqSession:
             return None
         return CONACK[granted]
 
+    def _grants(self, conack_type: int) -> bool:
+        """Whether a ConAck can answer our ConReq: one wider than was asked for answers another
+        caller, whose callsign can give the same 8-bit session id as ours."""
+        asked, granted = _CONREQ_BW[self._conreq_type], _CONACK_BW[conack_type]
+        return granted == asked or granted < asked and self._conreq_type in CONREQ_MAX.values()
+
     # ISS: caller through the handshake, then data.
     def _rx_iss(self, ft: int, payload: bytes, ok: bool) -> None:
         if self._sub == _Sub.ISS_CONREQ:
-            if ok and _is_conack(ft):
+            if ok and _is_conack(ft) and self._grants(ft):
                 # Grant received — echo a confirming ConAck, await first ACK.
                 self._session_bw = _CONACK_BW[ft]
                 self._sub = _Sub.ISS_CONACK

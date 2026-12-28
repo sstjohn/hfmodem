@@ -395,7 +395,9 @@ def test_a_program_that_ended_without_a_word_is_passed_over(station, card):
         port = gone.getsockname()[1]
     left = audio_copy.announcement('00' * 8)
     left.write_text(json.dumps(dict(port=port, token='x', tag='00' * 8)))
-    assert len(audio_copy.announced()) == 2
+    # Two files written within a tick of the file system's clock get the same time.
+    os.utime(left, (time.time() + 1,) * 2)
+    assert audio_copy.announced()[0]['tag'] == '00' * 8
     browser = Browser(station, sound=True)
     browser.next('sound')
     assert not left.exists()

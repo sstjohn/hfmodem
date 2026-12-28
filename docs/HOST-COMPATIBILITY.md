@@ -18,7 +18,7 @@ Host support:
 | Maritime DSC | Text TCP | [Calls and distress alerts](protocols/bateleur/DSC.md) on a held channel; alerts and urgency calls off by default |
 
 VARA, ARDOP, PACTOR, Mercury, Data2G, Aether HF and Ion HF also offer the experimental
-[Winlink Modem Host Interface](WMHI.md) on ports of its own.
+[Winlink Modem Host Interface](WMHI.md), each on ports of its own or all of them on one pair.
 
 The station supplies the modem and radio ownership. Standalone development
 hosts may use loopback. Check the startup report before attaching an application.

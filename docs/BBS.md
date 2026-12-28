@@ -3,7 +3,9 @@
 # Classic bulletin board (BBS)
 
 The station includes optional classic bulletin-board functionality: boards,
-messages and a few text games, reachable over the radio entrances.
+messages and a few text games, reachable over the radio entrances. The games
+Zork and LORD need a station on macOS or Linux; the rest of the board runs on
+Windows too.
 The radio entrance accepts callers in every connected mode: VARA, PACTOR, ARDOP,
 Mercury, Data2G, Aether HF, Ion HF, JS8, Robust Packet and SITOR-A.
 

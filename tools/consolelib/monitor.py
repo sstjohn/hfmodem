@@ -701,6 +701,9 @@ def report(args):
         print('Aliases: ' + ', '.join(f'{a}={n}' for a, n in monitor_modes.ALIASES.items()))
         return 0
     chosen = getattr(args, 'monitor_mode', None)
+    if getattr(args, 'json', None):
+        from . import monitor_json
+        return monitor_json.report(args)
     if chosen:
         monitor_modes.peer_frequency(args)
     from hfmodem.core.recording import resolve_recording

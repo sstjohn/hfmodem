@@ -191,14 +191,30 @@ word different from the last one heard, and U27 takes every rung that announces
 a long. A changed U27 also takes a chirp or long whose status has neither more
 bytes nor an offer of the turn; a repeated U27 does not.
 
+The sender prepares the first chirp or long while it waits for U27. That word
+starts the 3.75-second cycle even if the sender misses its first slot. The
+sender listens for the repeated word and retries one long cycle later.
+
 After the initial body c0, LONG counters continue at c1. `--p4-spug queued`
 sets S=11 while more bytes remain (`off` is the alternative); the final LONG uses
 S=10 and its accepted answer hands the turn to the peer. Later host output waits
 for another turn. LONG retries retain the field, status, counter and level and use
-the shared RQ header. A repeated word, or none, keys the same LONG again, for
-up to 30 copies; a Z27 to a repeat steps its bytes down to the next form, as far as
-the chirp. `--p4-iss-u27 repeat|ack` defaults to repeat. Body and chirp retain
-their existing status and handback policies.
+the shared RQ header. A repeated word or silence calls for the same LONG again,
+up to 30 copies. A Z27 to a repeat steps its bytes down to the next form, as far
+as the chirp. `--p4-iss-u27 repeat|ack` defaults to repeat.
+
+The last keyed long sets the timing for retries. If U27 was the last word
+heard and three copies of a nonfinal long or chirp draw silence, the stock
+link listens for one long cycle. A repeated U27 sets the timing for the
+next copy without acknowledging any bytes. An offer or fill repeats every
+3.75 seconds. A receiver that cannot read the next chirp repeats its
+previous word in the answer slot.
+
+After an unanswered long or chirp, the sender checks for a short reply to
+the close body. If U27 opened the long cycle and no short reply arrives,
+the sender waits for U27 in the long answer slot. The close repeats every
+3.75 seconds while U27 continues there. Otherwise it repeats every 1.25
+seconds. If X27 accepts the close, v37 follows the body by 1.25 seconds.
 
 `--p4-hold-cycles` defaults to 6 (16 with the console's `--p4-mail`);
 `--p4-link-timeout` is unset, so only loss of the peer ends the link.

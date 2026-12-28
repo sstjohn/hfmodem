@@ -36,13 +36,12 @@ from .observation import CaptureContext, LocatedFrame
 from .symbols import SymbolFrame
 from ..coding import turbo
 from ..coding.crc import crc16_genibus
-from ..tx.bw500_pulse import PULSE as _P500
-from ..tx.tone_pulse import P8, P9
+from ..tx.tone_pulse import P8, P9, P500
 
 FS = 48000
 H = 512
 C0 = 8                        # the reference symbol; 0..7 are the lead
-PULSES = {"P500": np.asarray(_P500), "P8": np.asarray(P8), "P9": np.asarray(P9)}
+PULSES = {"P500": P500, "P8": P8, "P9": P9}
 GRAY = np.array([0, 1, 3, 2])
 #: Increment per on-air bit pair, MSB first: constellation column 1, the QPSK Gray column.
 POINTS = tablegen.constellation(1)
@@ -367,7 +366,7 @@ class _Read:
 
 
 #: Band 0 locks at whichever of these offsets reads best: within 6 Hz of the
-#: carrier a 2049-tap pulse loses under 0.1 dB, where 20 Hz off costs it 0.45 dB
+#: carrier the 2081-tap pulse loses under 0.1 dB, where 20 Hz off costs it 0.45 dB
 #: and the neighbours' leakage, enough to lose the lock at the code's edge.
 _TRIALS = (-12.0, 0.0, 12.0)
 
@@ -401,7 +400,7 @@ def _read(x: Audio, rec: ToneRecord, df: float | None = None, *,
 
 def _tuned(r: _Read) -> _Read:
     """``r`` with its carrier offset taken out: mixed down again when the offset
-    would cost the matched filter (a 2049-tap pulse turns 0.27 rad end to end at
+    would cost the matched filter (a 2081-tap pulse turns 0.27 rad end to end at
     1 Hz), then with what turn is left taken off each symbol."""
     rec = r.rec
     df = turn(r.cells, rec) * FS / (2 * np.pi * H)

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
+from dataclasses import replace
 from random import Random
 import threading
 from types import SimpleNamespace
@@ -7,7 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from hfmodem.goshawk.messages import Call, read_control
+from hfmodem.goshawk.messages import NO_FRONT, Call, read_control
 from hfmodem.goshawk.modes import MODES
 from hfmodem.goshawk.receive import receive
 from hfmodem.goshawk.session import Session
@@ -656,6 +657,153 @@ def test_refuse_unrecognised_calls(version, demand, reason, detail):
     assert not b.link
 
 
+def test_busy_station_says_so_to_a_caller_it_would_not_understand():
+    a, b, _ = pair()
+    send(a, b)
+    call = Call('W9XYZ', PEER, 0x1234, version=2, demands=4)
+    assert b.hear(receive(call.burst(MODES[9]).render()), b.last_rx)
+    nak = next(tx for tx in b.tick(b.last_rx+.5) if tx.mode.frames)
+    assert read_control(receive(nak.render()), 0, 1)[0].ext[10] == bytes([3, 0x12, 0x34, 3, 0])
+
+
+@pytest.mark.parametrize('rec', [9, 3])
+def test_call_with_abilities_and_bytes_of_a_later_release(rec):
+    _, b, _ = pair()
+    call = Call(CALLER, PEER, 0x1234, abilities=0xfffd)
+    tx = call.burst(MODES[rec])
+    block = tx.blocks[0]
+    later = replace(tx, blocks=(replace(block, payload=block.payload+(b'' if rec == 3 else b'\x17\x02\x40\0')),))
+    assert b.hear(receive(later.render()), 2)
+    answer, = b.tick(2.5)
+    value = read_control(receive(answer.render()), 0, 1)[0].ext[10]
+    assert value[0] == 2 and value[5:] == bytes(3)
+    assert b.link.front and b.call.abilities == 0xfffd
+
+
+def test_an_answer_with_an_unknown_demand_ends_the_call_with_a_reason():
+    a, _, (events, _) = pair()
+    a.tick(a.due)
+    answer = a.call.answer(MODES[9], 2, demands=2)
+    assert a.hear(receive(answer.render()), a.last_tx+2)
+    assert not a.active
+    assert ('warning', f'{PEER} needs a newer Data2G') in events
+
+
+def test_only_callee_can_receive_without_tones():
+    a, b, _ = pair()
+    b.abilities = NO_FRONT
+    assert send(a, b).front and send(b, a).front
+    assert not a.link.front and b.link.front
+    a.disconnect(a.last_rx)
+    disc, = a.tick(a.due)
+    assert disc.front
+    invalid = replace(disc, front=False)
+    rx, = Receiver().feed(invalid.render(), connected=True)
+    assert not b.hear(rx, a.last_tx)
+    assert not b.pending and b.link
+    assert b.hear(receive(disc.render()), a.last_tx)
+    assert all(tx.front for tx in b.tick(b.due))
+
+
+@pytest.mark.parametrize('limit', [0, 1, 2])
+def test_connected_search_after_losses(limit):
+    logs = [[], []]
+    air = SimpleNamespace(longest=30, contact=SimpleNamespace(receive_boundary=(0, 0)))
+    a, b = [StationModem(air).session for _ in logs]
+    for station, log in zip((a, b), logs):
+        station.notify = lambda *event, log=log: log.append(event)
+        station.admit = lambda: True
+        station.limit = limit
+        station.random = Random(17)
+    b.calls, b.listen = [PEER], True
+    a.connect(CALLER, PEER, 0., INVITE.nonce)
+
+    def turn(sender, drop=False, keep_front=False):
+        peer = b if sender is a else a
+        now = sender.due
+        bursts = sender.tick(now)
+        assert bursts
+        receiver = Receiver()
+        for tx in bursts:
+            now += tx.samples/8000
+            if drop:
+                continue
+            if keep_front:
+                tx = replace(tx, front=True)
+            samples = channel(modulate(tx), 26, int(now*100), hz=100 if sender is a else -100)
+            rx, = [r for i in range(0, len(samples), 160)
+                   for r in receiver.feed(samples[i:i+160], connected=peer.link is not None)]
+            assert rx.header == tx.header
+            assert peer.hear(rx, now)
+        return bursts[-1]
+
+    assert turn(a).front and b.call.abilities == NO_FRONT
+    assert turn(b, drop=True).front
+    assert turn(a).front and turn(b).front
+    assert not a.link.front and not b.link.front
+    data = [bytes(range(256))*5, bytes(range(251))*4]
+    for station, text in zip((a, b), data):
+        station.write(text, a.due)
+    a.link.speed = (31, 9, 11)[limit]
+    a.link.double = True
+    first = turn(a, drop=True)
+    assert not first.front and first.blocks[0].payload[0] >> 6 == 3
+    for _ in range(5):
+        retry = turn(a, drop=True)
+        assert retry.front == (not retry.mode.frames)
+        if retry.front:
+            break
+    assert retry.front and retry.blocks[0].payload[0] >> 6 == 2
+    assert turn(a).front
+    turn(b, drop=True)
+    ignored = False
+    for _ in range(60):
+        sender = min((a, b), key=lambda s: s.due)
+        tx = turn(sender, keep_front=not ignored)
+        ignored |= not tx.front
+        if not a.waiting and not b.waiting:
+            break
+    assert ignored and not a.waiting and not b.waiting
+    assert list(map(texts, logs)) == data[::-1]
+    a.disconnect(a.last_rx)
+    assert turn(a).front and turn(b).front
+    assert all(('over', True, 0) in log for log in logs)
+
+
+@pytest.mark.parametrize('limit', [0, 2])
+def test_opening_tones_are_left_out_for_a_peer_that_does_without(limit, monkeypatch):
+    a, b, events = pair(limit)
+    offer = Call.burst
+    monkeypatch.setattr(Call, 'burst', lambda call, mode: offer(replace(call, abilities=3), mode))
+    assert send(a, b).front
+    assert send(b, a).front
+    text = bytes(range(256))*6
+    b.write(text, a.due)
+
+    def keyed(tx):
+        whole = replace(tx, front=True)
+        wave = modulate(tx)
+        assert len(wave) == tx.samples == whole.samples-(0 if tx.front else 2560)
+        np.testing.assert_allclose(np.pad(wave, (whole.samples-tx.samples, 0))[4000:], modulate(whole)[4000:],
+                                   atol=.02*abs(wave).max())
+        return whole
+
+    for i in range(24):
+        sender, peer = (b, a) if i % 2 else (a, b)
+        now = sender.due
+        bursts = sender.tick(now)
+        for tx in bursts:
+            assert tx.front == (sender is a or not tx.mode.frames or tx is not bursts[-1])
+            now += tx.samples/8000
+            peer.hear(receive(channel(keyed(tx).render(), 24, i, hz=60)), now)
+        assert sender.last_tx == pytest.approx(now)
+        if not b.waiting:
+            break
+    assert texts(events[0]) == text
+    b.disconnect(b.last_rx)
+    assert b.tick(b.due)[-1].front
+
+
 def test_key_budget_and_gap_reset():
     a,b,_ = pair(0)
     a.longest = b.longest = 6
@@ -742,7 +890,13 @@ def test_a_poll_for_our_unanswered_data_slows_the_answering_station():
         if poll.blocks[0].payload[0] >> 6 == 2:
             break
         send(b, a, drop=True)
-    assert send(b, a).mode.rec == 21
+    # The poll may have crossed the unanswered data, so the new cut waits for an answer to this.
+    ctl, first = read_control(receive(send(b, a).render()), KEY, 1)
+    assert ctl.lost and not ctl.resends and 2 not in ctl.ext
+    send(a, b)
+    slower = send(b, a)
+    assert slower.mode.rec == 21
+    assert 2 in read_control(receive(slower.render()), KEY, 1)[0].ext
 
 
 def test_slow_answer_after_poll():

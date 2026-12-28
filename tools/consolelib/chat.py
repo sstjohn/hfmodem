@@ -588,6 +588,10 @@ def run(argv, *, protocol='vara', talk=None):
                      flow=[line for line in built['flow'] if line.startswith('quiet')] or built['flow'])
     if protocol == 'pactor' and built['protocol'] != 'pactor':
         raise ValueError(f'{args.channel} is not a PACTOR channel')
+    if not args.quiet and (cfg := station.resolve_selection()._STATION_CONFIG):
+        for mode in args.modes if args.agnostic else [built['protocol']]:
+            if slow := station.vox_warning(mode, cfg):
+                print(slow, flush=True)
     if args.dry_run:
         print(json.dumps(built, indent=2))
         print(arm.spelled(built))

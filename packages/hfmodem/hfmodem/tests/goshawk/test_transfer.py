@@ -175,6 +175,82 @@ def test_lost_restart_announcement(direction):
     assert not sender.waiting
 
 
+def test_mode_change_waits_for_an_answer_to_the_last_data():
+    a, b = [Transfer(KEY, d, 2) for d in (0, 1)]
+    text = np.random.default_rng(5).bytes(900)
+    b.write(text)
+    b.size = 1
+
+    def hear(station, tx):
+        rx = receive(tx.render())
+        return station.receive(rx, *read_control(rx, KEY, 1-station.direction))
+
+    out = hear(a, b.burst())
+    hear(b, a.burst())
+    # The next answer and a poll cross: the poll was written before the data arrived.
+    crossing = b.burst()
+    a.wanted = 9
+    poll = a.burst(poll=48)
+    out += hear(a, crossing)
+    hear(b, poll)
+    held = b.burst()
+    ctl = Control.parse(held.blocks[0].payload)
+    assert ctl.lost and not ctl.resends and len(held.blocks) == 1 and 2 not in ctl.ext
+    out += hear(a, held)
+    for _ in range(12):
+        hear(b, a.burst())
+        if not b.waiting:
+            break
+        out += hear(a, b.burst())
+    assert out == text
+
+
+def test_cannot_accept_the_old_cut_after_a_new_start():
+    a = Transfer(KEY, 0, 2)
+    a.write(bytes(200))
+    a.burst()
+    a.burst(poll=48)
+    a._recut()
+    a.burst()
+    rx = receive(message(MODES[11], 10, b'\4').render())
+    with pytest.raises(ValueError, match='before the new start'):
+        a.receive(rx, Control(number=0, acts=0, expect=1), 1)
+
+
+def test_repeated_compressed_data_without_its_flag():
+    a, b = [Transfer(KEY, d, 2) for d in (0, 1)]
+    a.size, a.compress = 1, True
+    text = b'Good morning from W1AW. ' * 3
+    a.write(text)
+    a.burst()
+    for i in range(1, 5):
+        rx = receive(a.burst().render())
+        ctl, first = read_control(rx, KEY, 0)
+        assert ctl.ext.pop(15)
+        ctl.acts, ctl.resends = 7, 1
+        if i < 4:
+            rx.soft[first:] = [np.zeros_like(x) for x in rx.soft[first:]]
+        out = b.receive(rx, ctl, first)
+    assert out == text
+
+
+def test_received_data_is_progress():
+    a, b = [Transfer(KEY, d, 2) for d in (0, 1)]
+    a.write(b'one')
+    a.burst()
+    a.stalls, a.restarts = 7, 3
+    b.write(b'two')
+    b.sent = -1
+    rx = receive(b.burst().render())
+    assert a.receive(rx, *read_control(rx, KEY, 1)) == b'two'
+    assert a.stalls == a.restarts == 0
+
+
+def test_longer_and_unknown_fields_of_a_later_release():
+    ctl = Control.parse(bytes.fromhex('00000000 0203050607 0b020312 1a0199 2e'))
+    assert ctl.ext == {2: b'\5\6\7', 11: b'\3\x12', 26: b'\x99'}
+
+
 def test_restart_requires_expected_sequence():
     peer = Transfer(KEY, 1, 2)
     rx = receive(Transfer(KEY, 0, 2).burst().render())

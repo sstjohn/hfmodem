@@ -21,7 +21,7 @@ import tomllib
 from urllib.parse import parse_qs, urlsplit
 import uuid
 
-from hfmodem.core import claim
+from hfmodem.core import claim, hostio
 from hfmodem.core.operations import LeaseTimeout
 from hfhost.waits import Timer, join
 from . import wire
@@ -32,6 +32,16 @@ from .sessions import Refused
 
 def utc():
     return datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
+
+
+class OneServer(ThreadingHTTPServer):
+    """An HTTP server no second program can share the port of."""
+
+    allow_reuse_address = False
+
+    def server_bind(self):
+        hostio.one_listener(self.socket)
+        super().server_bind()
 
 
 class ReadBusy(ValueError):
@@ -280,7 +290,7 @@ class Service:
                     service._sse_slots.release()
 
         try:
-            self._http = ThreadingHTTPServer(('127.0.0.1', self.port), Handler)
+            self._http = OneServer(('127.0.0.1', self.port), Handler)
         except OSError as exc:
             if exc.errno != errno.EADDRINUSE:
                 raise
@@ -346,7 +356,7 @@ class Service:
 
     def open_lan(self, address):
         """Serve a home-network address too; every request there needs the browser chat's key."""
-        server = type('LanServer', (Lobby, ThreadingHTTPServer), {})
+        server = type('LanServer', (Lobby, OneServer), {})
         self._lan_http = server((address, self.port), type('Lan', (self._handler,), {'lan': address}), self.web.admits)
         self.lan = address
         threading.Thread(target=self._lan_http.serve_forever, kwargs={'poll_interval': .05},

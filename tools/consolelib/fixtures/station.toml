@@ -11,6 +11,7 @@ regulatory = "unregulated"
 because    = "offline console test fixture"
 transmit   = true
 client_sid = "Pat-1.0.0"
+mail_system = "wl"
 
 [rig]
 model = "ft891"

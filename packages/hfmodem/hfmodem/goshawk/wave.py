@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .codec import encode
+from .framing import FRONT_SAMPLES as FRONT_SAMPLES
 from .framing import Header, address, gray, ofdm, pilots, rotate
 from .modes import CONTROL, Mode, labels, points
 from .tables import load
@@ -80,15 +81,20 @@ class Burst:
     double: bool = False
     id_call: str = ''
     acceptance: bool = False
+    front: bool = True
 
     @property
     def header(self):
         mode = self.mode
         width = 3 if not mode.frames else 5 if mode.width == 500 else 6
         return Header(mode, len(self.blocks)-int(not mode.frames), self.double and not mode.frames,
-                      address(self.call, width) if self.call else None)
+                      address(self.call, width) if self.call else None, self.front)
 
-    def render(self, front=True):
+    @property
+    def samples(self):
+        return self.header.samples
+
+    def render(self):
         h = self.header
         words = [encode(CONTROL if not self.mode.frames and i == 0 else self.mode,
                         b.payload, b.mask, h.wire_position(i), b.version) for i, b in enumerate(self.blocks)]
@@ -96,7 +102,7 @@ class Burst:
             control = self.blocks[0]
             words.insert(1, encode(CONTROL, control.payload, control.mask, position=1, version=1))
         wave = parallel_wave(h, words) if self.mode.frames else tone_wave(h, words)
-        if front and h.band in FRONT:
+        if self.front and h.band in FRONT:
             level = np.sqrt(h.band//50) if self.mode.frames else 1.
             wave = np.r_[level*tones([(FRONT[h.band], 1300, 50, 160)]), wave]
         return wave

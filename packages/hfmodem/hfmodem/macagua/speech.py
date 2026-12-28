@@ -70,6 +70,21 @@ class Speech:
         self.log.close()
 
 
+def recognizer_spectrum(rows):
+    """A modem's log10 mel power, at the level and range that Whisper's own spectrogram has for clear speech."""
+    import numpy as np
+    rows = np.asarray(rows, np.float32)
+    rows = rows - np.log10(np.mean(10 ** rows)) - 1.03      # speech of the level that sound is raised to
+    rows = np.concatenate([rows, np.full((3000, rows.shape[1]), -10, np.float32)])      # half a minute of silence
+    return (np.maximum(rows, rows.max() - 8) + 4) / 4
+
+
+def accept_spectrograms(module):
+    """Let Whisper's transcribe take a finished spectrogram where it takes sound."""
+    of_sound = module.log_mel_spectrogram
+    module.log_mel_spectrogram = lambda audio, **options: audio if audio.ndim == 2 else of_sound(audio, **options)
+
+
 def host(settings):
     # Imports and every model allocation stay out of the audio/terminal process.
     os.environ['HF_HUB_OFFLINE'] = '1'
@@ -108,6 +123,7 @@ def host(settings):
         # Load Whisper once, then share the cached model across every over.
         mlx_whisper.transcribe(np.zeros(16000, np.float32), path_or_hf_repo=str(recognition),
             language='en', condition_on_previous_text=False, verbose=None)
+    spectrograms = False
     send(dict(ready=True, rss_gb=psutil.Process().memory_info().rss / 1e9))
     for line in sys.stdin:
         try:
@@ -153,19 +169,29 @@ def host(settings):
                         sf.write(request['path'], audio, rate, subtype='FLOAT')
                         result['path'] = request['path']
                 elif op == 'transcribe':
-                    if 'audio' in request:
-                        audio, rate = np.asarray(request['audio'], np.float32), request['rate']
+                    if 'spectrum' in request:
+                        import mlx.core as mx
+                        rows = np.asarray(request['spectrum'], np.float32)
+                        if rows.ndim != 2 or not 0 < len(rows) <= 24100 or not np.isfinite(rows).all():
+                            raise ValueError('Invalid speech spectrum')
+                        if not spectrograms:
+                            accept_spectrograms(sys.modules['mlx_whisper.transcribe'])
+                            spectrograms = True
+                        audio = mx.array(recognizer_spectrum(rows))
                     else:
-                        audio, rate = sf.read(request['path'], dtype='float32')
-                    if (not 0 < rate <= 192000 or audio.ndim not in (1, 2) or not audio.size
-                            or len(audio) > 240 * rate or not np.isfinite(audio).all()):
-                        raise ValueError('Invalid speech PCM/rate')
-                    if audio.ndim > 1:
-                        audio = audio.mean(axis=1)
-                    audio = resample(audio, rate, 16000)
-                    # Light gain bounded at 6 dB, never raising a noise floor without VAD.
-                    rms = float(np.sqrt(np.mean(audio * audio)))
-                    audio = np.clip(audio * min(2., .1 / max(rms, 1e-6)), -1, 1)
+                        if 'audio' in request:
+                            audio, rate = np.asarray(request['audio'], np.float32), request['rate']
+                        else:
+                            audio, rate = sf.read(request['path'], dtype='float32')
+                        if (not 0 < rate <= 192000 or audio.ndim not in (1, 2) or not audio.size
+                                or len(audio) > 240 * rate or not np.isfinite(audio).all()):
+                            raise ValueError('Invalid speech PCM/rate')
+                        if audio.ndim > 1:
+                            audio = audio.mean(axis=1)
+                        audio = resample(audio, rate, 16000)
+                        # Light gain bounded at 6 dB, never raising a noise floor without VAD.
+                        rms = float(np.sqrt(np.mean(audio * audio)))
+                        audio = np.clip(audio * min(2., .1 / max(rms, 1e-6)), -1, 1)
                     hint = ' '.join([request.get('own_call', ''), request.get('partner', '')]).strip()
                     raw = mlx_whisper.transcribe(audio, path_or_hf_repo=str(recognition), language='en',
                         initial_prompt=f'Amateur radio. {hint}', condition_on_previous_text=False,

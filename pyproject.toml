@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-# Root configuration for the monorepo. Not a distribution — the three wheels are
-# built from packages/{hfmodem,hfhost,creance}.
+# Root configuration for the monorepo. Not a distribution — the wheels are
+# built from packages/{hfmodem,hfhost,creance,hfcaracara}.
 #
 # testpaths is load-bearing: without it a bare `pytest` at the root walks
 # working/, which holds third-party clones with their own suites, and collects

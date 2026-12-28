@@ -21,6 +21,7 @@ from hfmodem.osprey.modem import WAVEFORMS, Waveform
 from hfmodem.osprey.profile import CONTROL, LADDERS
 from hfmodem.osprey.sequences import patterns
 from hfmodem.osprey.station_runtime import MercuryRuntime
+from hfmodem.station.link import OspreyLink
 
 
 class Contact:
@@ -245,6 +246,30 @@ def test_link_value_error_releases_station_and_worker_keeps_running(monkeypatch)
         assert caller.host.events.count(("modem_disconnected",)) == 1
     finally:
         runtime.stop()
+
+
+def test_a_link_the_sound_card_ended_stops_with_its_reason():
+    from hfmodem.core.audio import AudioError
+
+    caller, peer = Station("N0CALL"), Station("W1AW")
+    caller.modem.connect("N0CALL", "W1AW")
+    caller.send_to(peer)
+    peer.send_to(caller)
+    runtime, told, ended = caller.runtime, [], Event()
+    caller.modem.fault = lambda reason: (told.append(reason), ended.set())
+
+    def emit(*args, **kw):
+        raise AudioError("the computer fell 3.0 s behind the sound card")
+
+    runtime.emit = emit
+    runtime.start()
+    runtime.feed(round(runtime.state.when*CARD), np.zeros(96))
+    assert ended.wait(5)
+    caller.modem.stop()
+    runtime.stop()
+    peer.modem.stop()
+    assert told == ["the computer fell 3.0 s behind the sound card"]
+    assert not runtime.active and runtime.contact.token is None and runtime.attached is None
 
 
 def test_mfsk_preparation_does_not_block_start(monkeypatch):
@@ -509,7 +534,6 @@ def test_owner():
 def test_mail_with_builtin_waveforms(monkeypatch, capsys):
     from hfmodem.osprey.profile import MODES, NARROW
     from hfmodem.station import mail_call
-    from hfmodem.station.link import OspreyLink
     from hfmodem.winlink import B2FSession, compose
 
     rig = SimpleNamespace(max_key_s=25, ptt=SimpleNamespace(settle_s=.02))
@@ -577,3 +601,19 @@ def test_a_finished_cq_gives_the_contact_back():
     station.runtime.step(0, np.zeros(48))
     assert len(station.sent) == 1 and not station.runtime.active
     assert contact.closings == [None] and contact.token is None
+
+
+def test_a_built_in_modem_is_offered_only_once_it_is_ready():
+    lane = SimpleNamespace(runtime=SimpleNamespace(failure=None, ready=Event()))
+    assert not OspreyLink.revive(lane)
+    lane.runtime.ready.set()
+    assert OspreyLink.revive(lane)
+
+
+def test_a_built_in_modem_that_stops_while_it_starts_is_reported_then_started_again():
+    runtime = SimpleNamespace(failure='its process ended', ready=Event(), told=False)
+    restarts = []
+    lane = SimpleNamespace(runtime=runtime, restart=lambda: restarts.append(1))
+    with pytest.raises(ConnectionAbortedError, match='the built-in modem stopped: its process ended'):
+        OspreyLink.revive(lane)
+    assert not restarts and not OspreyLink.revive(lane) and restarts

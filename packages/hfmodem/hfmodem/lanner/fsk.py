@@ -98,6 +98,10 @@ def tone_pairs(x, fs, *, shift, near=0.0, span=400.0, tol=5.0,
             mid = origin + (i + j) / 2
             if abs(mid - near) <= span:
                 candidates.append((min(power[i], power[j]), i, j, mid))
+    if keyed:
+        candidates = [one for one in candidates if one[0] / floor >= 10]
+    if not candidates:
+        return []
     validation_audio = np.asarray(x[start:start + cap])
     validation_fs = fs
     validation_offset = 0.0
@@ -105,16 +109,15 @@ def tone_pairs(x, fs, *, shift, near=0.0, span=400.0, tol=5.0,
         validation_offset = (low + high) / 2
         validation_audio, validation_fs, _, _ = _pair_baseband(
             validation_audio, fs, high, low)
+    rates = tuple(dict.fromkeys((1000 / 15, baud)))
+    tones = _Tones(validation_audio, validation_fs, rates)
     pairs = []
     for score, i, j, mid in sorted(candidates, reverse=True):
-        if keyed and (score / floor < 10):
-            continue
         if any(abs(mid - centre) < max(60, 2 * tol) for centre, _ in pairs):
             continue
-        if not keyed or any(keyed_pair(validation_audio, validation_fs,
-                                       f_hi=origin + j - validation_offset,
-                                       f_lo=origin + i - validation_offset, baud=rate)
-                            for rate in dict.fromkeys((1000 / 15, baud))):
+        if not keyed or any(tones.alternate(origin + j - validation_offset,
+                                             origin + i - validation_offset, rate)
+                            for rate in rates):
             ratio = 10 * np.log10(max(float(power[i] + power[j]), np.finfo(float).tiny) / floor)
             pairs.append((float(mid), float(ratio)))
             if len(pairs) >= limit:
@@ -174,35 +177,54 @@ def keyed_pair(audio, fs, *, f_hi, f_lo, baud=1000 / 15) -> bool:
     if len(audio) < max(1, round(fs * 0.005)):
         return False
     audio, fs, f_hi, f_lo = _pair_baseband(audio, fs, f_hi, f_lo)
-    window = max(1, round(fs / baud))
-    if len(audio) <= 2 * window:
-        return False
-    t = np.arange(len(audio)) / fs
-    mixed = [audio * np.exp(-2j * np.pi * f * t) for f in (f_hi, f_lo)]
-    short = [np.abs(moving_average(v, window)) ** 2 for v in mixed]
-    # A keyed sideband can alternate like the carrier, but loses coherence
-    # when integrated for two units. Require sustained energy at each tone.
-    if any(np.mean(np.abs(moving_average(v, 2 * window)) ** 2)
-           < .5 * np.mean(energy) for v, energy in zip(mixed, short)):
-        return False
-    energies = [energy[window:-window:window] for energy in short]
-    if not len(energies[0]):
-        return False
-    total = energies[0] + energies[1]
-    on = total > total.max() * 0.15
-    a, b = (energy[on] for energy in energies)
-    if len(a) < 8 or min(a.mean(), b.mean()) <= 0:
-        return False
-    if min(a.std() / a.mean(), b.std() / b.mean()) < 0.15:
-        return False
-    correlation = float(np.corrcoef(a, b)[0, 1])
-    if correlation < -0.8:
-        return True
-    # Neighbours can weaken alternation without destroying framing. Retain
-    # the coherence/variation gates and require protocol evidence on this pair.
-    if correlation >= -.5:
-        return False
-    return framed_pair(audio, fs, f_hi=f_hi, f_lo=f_lo)
+    return _Tones(audio, fs, (baud,)).alternate(f_hi, f_lo, baud)
+
+
+class _Tones:
+    """`keyed_pair` over many pairs in one stretch of audio, with each tone's envelopes worked out once."""
+
+    def __init__(self, audio, fs, bauds):
+        self.audio, self.fs = audio, fs
+        self.windows = {baud: max(1, round(fs / baud)) for baud in bauds}
+        self._energies = {}
+
+    def energies(self, hz, baud):
+        """One tone's energy, unit by unit, or None if it is not held for two units at a time."""
+        if hz not in self._energies:
+            turned = self.audio * np.exp(-2j * np.pi * hz * (np.arange(len(self.audio)) / self.fs))
+            run = _running_sum(turned)
+            self._energies[hz] = kept = {}
+            for rate, window in self.windows.items():
+                if len(turned) <= 2 * window:
+                    kept[rate] = None
+                    continue
+                short, long = (mean.real ** 2 + mean.imag ** 2
+                               for mean in (_window_mean(run, w) for w in (window, 2 * window)))
+                # A keyed sideband can alternate like the carrier, but loses coherence
+                # when integrated for two units.
+                kept[rate] = None if np.mean(long) < .5 * np.mean(short) else short[window:-window:window]
+        return self._energies[hz][baud]
+
+    def alternate(self, f_hi, f_lo, baud):
+        a = self.energies(f_hi, baud)
+        b = None if a is None else self.energies(f_lo, baud)
+        if b is None or not len(a):
+            return False
+        total = a + b
+        on = total > total.max() * 0.15
+        a, b = a[on], b[on]
+        if len(a) < 8 or min(a.mean(), b.mean()) <= 0:
+            return False
+        if min(a.std() / a.mean(), b.std() / b.mean()) < 0.15:
+            return False
+        correlation = float(np.corrcoef(a, b)[0, 1])
+        if correlation < -0.8:
+            return True
+        # Neighbours can weaken alternation without destroying framing. Retain
+        # the coherence/variation gates and require protocol evidence on this pair.
+        if correlation >= -.5:
+            return False
+        return framed_pair(self.audio, self.fs, f_hi=f_hi, f_lo=f_lo)
 
 
 def _pair_baseband(audio, fs, f_hi, f_lo):
@@ -431,10 +453,17 @@ def moving_average(x, w):
     ``x`` is a one-dimensional real or complex array and ``1 <= w <= x.size``.
     Even windows use the earlier centre; edges repeat the nearest full mean.
     """
-    c = np.concatenate(([0], np.cumsum(x)))
+    return _window_mean(_running_sum(x), w)
+
+
+def _running_sum(x):
+    return np.concatenate(([0], np.cumsum(x)))
+
+
+def _window_mean(c, w):
     y = (c[w:] - c[:-w]) / w
     h = (w - 1) // 2
-    out = np.empty(x.size, dtype=y.dtype)
+    out = np.empty(c.size - 1, dtype=y.dtype)
     out[h:h + y.size] = y
     out[:h] = y[0]
     out[h + y.size:] = y[-1]

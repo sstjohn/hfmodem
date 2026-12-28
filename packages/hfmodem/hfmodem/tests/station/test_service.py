@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 import signal
+import socket
 import threading
 
 import pytest
@@ -167,6 +168,27 @@ def test_attach_4_and_server_3_4(station, tmp_path):
         assert error.value.exit_code == 4
 
 
+@pytest.mark.skipif(not hasattr(socket, 'SO_REUSEPORT'), reason='needs a port two sockets can share')
+def test_a_port_is_not_shared_where_reuse_would_let_it(station, monkeypatch):
+    """Windows: SO_REUSEADDR lets a second program listen on the port, SO_EXCLUSIVEADDRUSE forbids it."""
+    exclusive = 0x7ffffffb
+    set_option = socket.socket.setsockopt
+
+    def setsockopt(sock, level, option, value):
+        if option == exclusive:
+            return
+        set_option(sock, level, option, value)
+        if option == socket.SO_REUSEADDR:
+            set_option(sock, level, socket.SO_REUSEPORT, value)
+
+    monkeypatch.setattr(socket, 'SO_EXCLUSIVEADDRUSE', exclusive, raising=False)
+    monkeypatch.setattr(socket.socket, 'setsockopt', setsockopt, raising=False)
+    with running(station) as service:
+        with pytest.raises(BindConflict, match='already running') as error:
+            Service(station.station_file, port=service.port).bind()
+        assert error.value.exit_code == 3
+
+
 def test_attach_6_when_real_service_stays_starting(station, monkeypatch):
     with running(station) as service:
         service.station = None
@@ -273,7 +295,7 @@ def socketpair_http(monkeypatch):
             self.threads.append(thread)
             thread.start()
 
-    monkeypatch.setattr(module, 'ThreadingHTTPServer', SocketpairServer)
+    monkeypatch.setattr(module, 'OneServer', SocketpairServer)
     monkeypatch.setattr(http.client.HTTPConnection, 'connect', lambda connection: servers[0].connect(connection))
 
 

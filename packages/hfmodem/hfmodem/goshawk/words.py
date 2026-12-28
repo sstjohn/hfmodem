@@ -19,8 +19,8 @@ def waveform(header):
     return f'{min(m.band, 2300) if m.frames else m.width} Hz {speed(m)}'
 
 
-def seconds(header):
-    return f'{header.samples/8000:.1f} s'
+def seconds(burst):
+    return f'{burst.samples/8000:.1f} s'
 
 
 def management(ext):
@@ -30,7 +30,7 @@ def management(ext):
 
 
 def sent(burst):
-    how, air = waveform(burst.header), seconds(burst.header)
+    how, air = waveform(burst.header), seconds(burst)
     if burst.call:
         return f'call {burst.call}, {how}, {air}'
     first = burst.blocks[0].payload

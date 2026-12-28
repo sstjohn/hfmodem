@@ -35,7 +35,8 @@ class End:
         port = free_port()
         self.served = hosts._build(mode, SimpleNamespace(host='vara', cmd_port=0, data_port=0, high_speed=True,
                                                          wmhi_port=port), self.station)
-        self.link.start()
+        if hasattr(self.link, 'start'):
+            self.link.start()
         self.served.start()
         self.stop = threading.Event()
         self.pump = threading.Thread(target=self._pump, daemon=True)

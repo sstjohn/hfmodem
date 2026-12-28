@@ -9,9 +9,9 @@ ARDOP.
 
 ## Turning it off
 
-Burst is experimental. It has carried Winlink mail on the air, in a [500 Hz contact with
+Burst is alpha. It has carried Winlink mail on the air, in a [500 Hz contact with
 W7OWO](https://hfmodem.ssj.lol/examples/logbook/2026-12-23-213421-w7owo-ardop-burst/)
-on 20 m on 2026-12-23 and at 2000 Hz through three gateways since. It is on by default.
+on 20 m on 2026-12-23 and at 1000 and 2000 Hz through three gateways since. It is on by default.
 Turned off, besra is the legacy ARDOP modem and neither offers nor answers Burst.
 
 | Where | How |

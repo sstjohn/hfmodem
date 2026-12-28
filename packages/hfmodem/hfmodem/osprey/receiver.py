@@ -158,17 +158,19 @@ def phase(wave, samples):
         yield metrics(scores, 2), start, start+m.samples+drift, freq, snr
 
 
-def spectra(x, starts, length, offset):
+def spectra(x, starts, length, offset, shifts=(0,)):
+    """Tone powers with `offset` taken out, in rows of `starts` by `shifts` further whole bins."""
     at = starts[:, None]+np.arange(length)
     y = x[at.clip(0, len(x)-1)]*mix(offset, length)
     bins = round(1500*length/RATE)+16-np.arange(32)
-    return abs(fft.fft(y, axis=1)[:, bins])**2
+    return abs(fft.fft(y, axis=1)[:, bins+np.asarray(shifts)[:, None]])**2
 
 
 def frequency_shift(x, length):
     # All tones acquire the same phase over one useful interval.
-    z = signal.hilbert(x)
-    cross = np.vdot(z[:-length], z[length:])
+    n = fft.next_fast_len(len(x)+length, real=True)
+    power = abs(fft.rfft(x, n))**2
+    cross = np.vdot(mix(RATE*length/n, len(power)), power)
     return np.angle(cross)*RATE/(2*np.pi*length)
 
 
@@ -181,17 +183,16 @@ def fsk(wave, samples):
     starts = np.arange(0, max(1, len(samples)-m.samples+symbol//2), length//16)
     known = np.r_[OPEN, CLOSE]
     rows = np.r_[0:4, 324:328]
-    best = []
-    for shift in range(-int(60/bins+.5), int(60/bins+.5)+1):
-        offset = fractional+shift*bins
-        times = starts[:, None]+rows*symbol+length//8
-        power = spectra(samples, times.ravel(), length, offset).reshape(-1, 8, 32)
-        scores = power[:, np.arange(8), known].sum(axis=1)
-        j = scores.argmax()
-        best.append((scores[j], starts[j], offset))
+    reach = int(60/bins+.5)
+    shifts = np.arange(-reach, reach+1)
+    times = starts[:, None]+rows*symbol+length//8
+    power = spectra(samples, times.ravel(), length, fractional, shifts).reshape(-1, 8, len(shifts), 32)
+    scores = power[:, np.arange(8), :, known].sum(axis=0)
+    best = [(column.max(), starts[column.argmax()], fractional+shift*bins)
+            for shift, column in zip(shifts, scores.T)]
     for _, start, offset in sorted(best, reverse=True)[:2]:
         at = start+np.arange(328)*symbol+length//8
-        bank = spectra(samples, at, length, offset)
+        bank = spectra(samples, at, length, offset)[:, 0]
         noise = max(1e-12, np.median(bank)/np.log(2))
         snr = quality((bank.max(axis=1).mean()/noise-1), bins)
         index = (np.argsort(gray(32))+13*np.arange(320)[:, None]) % 32
@@ -207,7 +208,8 @@ def receive(wave, samples, seed=0):
     for soft, start, end, hz, db in demod(wave, np.asarray(samples)):
         if not m.blocks:
             soft = soft[np.argsort(permutation(m.n))]
-        decoded = wave.graph.decode(soft)
+        # Noise alone gives FSK words to decode, all day long.
+        decoded = wave.graph.decode(soft, hopeless=.35 if m.w == 5 else 1.)
         payload = decoded[:-2]
         actual = check(payload) ^ int.from_bytes(decoded[-2:])
         if actual == seed or actual == 0:

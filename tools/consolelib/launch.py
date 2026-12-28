@@ -848,7 +848,7 @@ class Launcher:
                 raise Failure(str(exc) + '\nset PTT_PORT or [rig.profiles.<rig>] ptt_port to the line that keys this rig, and run again') from exc
             os.environ['PTT_PORT'] = self.ptt_port
         refuse_device_in_test(self.cat_port, self.ptt_port)
-        if os.name == 'nt':
+        if os.name == 'nt' and not self.cat_keying:
             from hfmodem.core import serialline
             try:
                 serialline.require_roles(self.cat_port, self.ptt_port)
@@ -1282,9 +1282,6 @@ class Launcher:
         self.pending('cat-free')
         if self.generic_cat_keying or not self.cat_port or hamlib.networked(self.cat_port):
             return
-        if self.cat_keying and os.name == 'nt':
-            from hfmodem.core.x6100_pc import WINDOWS_HELPER_LIMITATION
-            raise Failure(WINDOWS_HELPER_LIMITATION)
         if os.name == 'nt':
             import serial
             from hfmodem.core import serialline
@@ -1386,7 +1383,7 @@ class Launcher:
                 print('  IPO verified' if readings[0] == '0' else f'  !! PREAMP reads {readings[0]} (not IPO)', flush=True)
 
     def gate_channel(self, dial, bandwidth, words, *, modem='pactor'):
-        from . import sense
+        from . import rfgain, sense
         self.pending('gate')
         arguments, force = key_arguments(words)
         wait = 0 if force else int(os.environ.get('POUNCE_WAIT') or '0')
@@ -1396,6 +1393,8 @@ class Launcher:
         self.pending('tune')
         self.tune_channel(dial)
         if force and modem in ('mercury', 'data2g', 'aether', 'ion'):
+            if rfgain.requested():
+                self.gate_rx_level(force)
             print('  --force: calling now, without listening first', flush=True)
             return arguments
         if modem == 'vara':
@@ -1403,9 +1402,10 @@ class Launcher:
             print(f'  occupancy check delegated to ready VARA caller (wait budget {wait}s)', flush=True)
             return [*(['--force'] if force else []), *arguments,
                     '--pounce-wait', str(wait), '--listen-first', '8']
+        waiting = dict(gain=rfgain.Waiting(self.descriptor)) if wait and rfgain.requested() else {}
         with self.capture() as opened:
             rc = sense.sense_channel(dial, modem, bandwidth, wait, device=self.audio_in, opened=opened,
-                environ=dict(os.environ, CLAIM_PENDING_LINE=self.pending_line('sense')))
+                environ=dict(os.environ, CLAIM_PENDING_LINE=self.pending_line('sense')), **waiting)
         if rc == 2:
             raise Failure(f"no '{self.audio_in}' input — this station cannot hear the channel, so it may not call on it")
         if rc == 3:
@@ -1419,14 +1419,16 @@ class Launcher:
                 raise Failure(f'channel in use, and the {wait}s wait budget is spent — listen first, '
                               'or pass --force to override', 4)
             print('  --force: calling anyway over an occupant', flush=True)
-        self.gate_rx_level(force)
+        # The gap a pounce waited for does not last while the gain is stepped.
+        self.gate_rx_level(force, adjust=not wait)
         return arguments
 
-    def gate_rx_level(self, force):
+    def gate_rx_level(self, force, *, adjust=True):
         from . import sense
         self.pending('rx-level')
         with self.capture() as opened:
             rc = sense.rx_level(device=self.audio_in, opened=opened,
+                                **({} if adjust else {'adjust': False}),
                                 **({'descriptor': self.descriptor} if os.environ.get('HFMODEM_RF_GAIN', 'off') != 'off'
                                    or os.environ.get('HFMODEM_ARQ_WIDTH') else {}))
         if rc == 3:
@@ -1455,18 +1457,11 @@ class Launcher:
                 if admission.active:
                     print('CLAIM NOT ADMITTED capture open failed', flush=True)
 
-    def require_keyer(self, verb):
-        """CAT keying needs its helper, which runs on macOS and Linux."""
-        if self.cat_keying and os.name == 'nt' and (verb.startswith('vara') or self.generic_cat_keying):
-            from hfmodem.core.x6100_pc import WINDOWS_HELPER_LIMITATION
-            raise Failure(WINDOWS_HELPER_LIMITATION)
-
     def key_worker(self, verb, **kwargs):
         """The flight, and after a generic rig keyed by CAT a last OFF where the flight did not confirm its own."""
         return (self.cat_worker if self.generic_cat_keying else self.worker)(verb, **kwargs)
 
     def mail_flight(self, words, witness=False):
-        self.require_keyer(words[0])
         from .launch_capture import LegacyEvidence
         self.started = time.monotonic()
         evidence = LegacyEvidence()
@@ -1647,7 +1642,6 @@ class Launcher:
 
     def bench(self, words):
         self.started = time.monotonic()
-        self.require_keyer('bench')
         self.require_hardware(transmit=True)
         with self.possession('bench'):
             self.codecs()
@@ -1664,7 +1658,6 @@ class Launcher:
         self.started = time.monotonic()
         verb = words[0]
         if verb == 'preflight':
-            self.require_keyer(verb)
             self.require_hardware(transmit=True)
             with self.possession(verb):
                 self.codecs()
@@ -1744,7 +1737,6 @@ class Launcher:
                 return rc
 
     def sabir(self, words, witness=False):
-        self.require_keyer('sabir')
         from hfmodem.core import config
         from .launch_capture import LegacyEvidence
         if len(words) < 2 or not words[1]:
@@ -1801,7 +1793,6 @@ class Launcher:
 
     def terminal_flight(self, words):
         verb = words[0]
-        self.require_keyer(verb)
         if len(words) < 2 or not words[1]:
             raise Failure('the calling frequency in Hz' if verb in CHATS
                           else 'a dial in Hz, or - to leave the rig where it is')
@@ -1899,8 +1890,6 @@ class Launcher:
     def pounce(self, words, evidence=None, witness=False):
         if len(words) < 4:
             raise Failure(('vara-mail|ardop-mail|pactor', 'gateway callsign', 'channel centre Hz')[max(0, len(words) - 1)])
-        if words[1] in MAIL_FLIGHTS:
-            self.require_keyer(words[1])
         cat_keyed = words[1] in {'vara', 'vara-mail'} and self.cat_keying
         centre = int(words[3])
         self.attempted = False
@@ -2155,56 +2144,66 @@ def run_main(argv, *, evidence=None, recording=None, destination=None):
         return 1
     with transcript(log), goodbye.terminal_kept(), copies_ignored():
         launcher = None
-        try:
-            if argv[:1] == ['down']:
-                return down.run(None, client)
-            groups = list(mail_words(words))
-            witness = any(group[0] == '--witness' for group in groups)
-            words = [word for group in groups if group[0] != '--witness' for word in group]
-            if not words or words[0] not in AVAILABLE:
-                raise Failure(f"{words[0] if words else 'launcher'} is not a Python launcher command", 2)
-            if recording:
-                print(recording.pop(), flush=True)
-            tree_line()
-            if witness and words[0] not in {'pactor', 'sabir', 'pounce', *MAIL_FLIGHTS}:
-                raise Failure('--witness records a third-party receiver alongside a transmission, '
-                              f"and '{words[0]}' does not key")
-            wait = os.environ.get('POUNCE_WAIT', '0')
-            if wait and not re.fullmatch(r'[0-9]+', wait):
-                raise Failure(f"POUNCE_WAIT is whole seconds, and '{wait}' is not")
-            if words[0] == 'down':
-                # There is no down case in bash's later verb dispatch: it
-                # prints usage successfully, without acquiring the hardware.
-                print('Usage: tools/onair.py VERB [ARGS] [--log NAME]\n'
-                      '  down                       # stop everything, prove PTT is low')
-                return 0
-            launcher = Launcher()
-            launcher.destination = Path(destination) if destination else None
-            if words[0] == 'sabir':
-                return launcher.sabir(words, witness)
-            if words[0] == 'pounce':
-                return launcher.pounce(words, evidence, witness)
-            if words[0] in {'rtty', *CHATS, 'vara-txcal'}:
-                return launcher.terminal_flight(words)
-            if words[0] in MAIL_FLIGHTS:
-                return launcher.mail_flight(words, witness)
-            if words[0] == 'bench':
-                return launcher.bench(words)
-            if words[0] in {'pactor', 'pactor-answer', 'preflight'}:
-                return launcher.flight(words, evidence, witness)
-            return launcher.run(words)
-        except Interrupted as exc:
-            return exc.code
-        except KeyboardInterrupt:
-            return 130
-        except (Failure, hardware.ClaimError, OSError, ValueError, subprocess.SubprocessError) as exc:
-            if str(exc):
-                print(f'\n!! {exc}', file=sys.stderr, flush=True)
-            return exc.code if isinstance(exc, Failure) else 1
-        finally:
+
+        def run():
+            nonlocal launcher, words
+            try:
+                if argv[:1] == ['down']:
+                    return down.run(None, client)
+                groups = list(mail_words(words))
+                witness = any(group[0] == '--witness' for group in groups)
+                words = [word for group in groups if group[0] != '--witness' for word in group]
+                if not words or words[0] not in AVAILABLE:
+                    raise Failure(f"{words[0] if words else 'launcher'} is not a Python launcher command", 2)
+                if recording:
+                    print(recording.pop(), flush=True)
+                tree_line()
+                if witness and words[0] not in {'pactor', 'sabir', 'pounce', *MAIL_FLIGHTS}:
+                    raise Failure('--witness records a third-party receiver alongside a transmission, '
+                                  f"and '{words[0]}' does not key")
+                wait = os.environ.get('POUNCE_WAIT', '0')
+                if wait and not re.fullmatch(r'[0-9]+', wait):
+                    raise Failure(f"POUNCE_WAIT is whole seconds, and '{wait}' is not")
+                if words[0] == 'down':
+                    # There is no down case in bash's later verb dispatch: it
+                    # prints usage successfully, without acquiring the hardware.
+                    print('Usage: tools/onair.py VERB [ARGS] [--log NAME]\n'
+                          '  down                       # stop everything, prove PTT is low')
+                    return 0
+                launcher = Launcher()
+                launcher.destination = Path(destination) if destination else None
+                if words[0] == 'sabir':
+                    return launcher.sabir(words, witness)
+                if words[0] == 'pounce':
+                    return launcher.pounce(words, evidence, witness)
+                if words[0] in {'rtty', *CHATS, 'vara-txcal'}:
+                    return launcher.terminal_flight(words)
+                if words[0] in MAIL_FLIGHTS:
+                    return launcher.mail_flight(words, witness)
+                if words[0] == 'bench':
+                    return launcher.bench(words)
+                if words[0] in {'pactor', 'pactor-answer', 'preflight'}:
+                    return launcher.flight(words, evidence, witness)
+                return launcher.run(words)
+            except Interrupted as exc:
+                return exc.code
+            except KeyboardInterrupt:
+                return 130
+            except (Failure, hardware.ClaimError, OSError, ValueError, subprocess.SubprocessError) as exc:
+                if str(exc):
+                    print(f'\n!! {exc}', file=sys.stderr, flush=True)
+                return exc.code if isinstance(exc, Failure) else 1
+
+        def unconfirmed():
             # A parent pounce must retain the block even if launcher cleanup fails.
-            if getattr(launcher, 'cat_unkey_unconfirmed', False):
-                return CAT_UNKEY_UNCONFIRMED
+            return getattr(launcher, 'cat_unkey_unconfirmed', False)
+
+        try:
+            code = run()
+        except BaseException:
+            if not unconfirmed():
+                raise
+        return CAT_UNKEY_UNCONFIRMED if unconfirmed() else code
 
 
 if __name__ == '__main__':

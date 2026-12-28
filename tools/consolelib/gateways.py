@@ -41,6 +41,7 @@ import urllib.request
 from xml.etree import ElementTree
 
 from hfmodem import __version__
+from hfmodem.core import config
 from hfmodem.core.band import DIAL_OFFSET_HZ
 
 from . import modes, operator
@@ -65,7 +66,7 @@ LARGEST = 32_000_000
 NAMES = {'pactor': 'Pactor', 'vara': 'VARA', 'ardop': 'ARDOP', 'rpr': 'Robust Packet',
          'mercury': 'Mercury', 'data2g': 'Data2G', 'aether': 'Aether HF', 'ion': 'Ion HF'}
 #: The service codes of the modes Winlink lists under another's name.
-CODES = {'mercury': 'MERCURY', 'data2g': 'DATA2G', 'aether': 'AETHER', 'ion': 'ION'}
+CODES = {'mercury': 'MERCURY', 'data2g': 'DATA2G', 'aether': 'AETHER', 'ion': 'IONHF'}
 LISTED = ('advertised_mode', 'bw_hz', 'hours', 'grid', 'qth')
 
 BANDS = {160: (1_800_000, 2_000_000), 80: (3_500_000, 4_000_000),
@@ -176,11 +177,18 @@ def from_radiopost(text):
     return rows
 
 
+def systems(peer):
+    """The mail systems this channel is listed for, as `config.MAIL_SYSTEMS` names them.
+
+    A list from before the RadioPost directory has no `sources`, and one the operator wrote is in neither.
+    """
+    sources = set(peer.get('sources', ()))
+    return (*(['wl'] if from_listing(peer) and sources != {RADIOPOST} else []),
+            *(['rp'] if RADIOPOST in sources else []))
+
+
 def service(peer):
-    sources = peer.get('sources', ())
-    if RADIOPOST in sources:
-        return 'Winlink + RadioPost' if len(sources) > 1 else 'RadioPost'
-    return 'Winlink' if from_listing(peer) else ''
+    return ' + '.join(config.MAIL_SYSTEMS[system] for system in systems(peer))
 
 
 def services(peers):
@@ -513,7 +521,6 @@ def reason(error):
 
 def refresh(names=modes.KNOWN, *, winlink=False, spots=False, csv_path=None):
     """Bring the named modes' lists up to date and say what moved, one line a mode."""
-    from hfmodem.core import config
     station = config.load(operator.station_file()).station if operator.station_file().is_file() else None
     now = datetime.now(timezone.utc)
     if csv_path:

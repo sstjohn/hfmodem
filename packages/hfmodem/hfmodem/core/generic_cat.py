@@ -118,22 +118,23 @@ class GenericCat(X6100PcCat):
         if kind in ('RTS', 'DTR'):
             return (f'Hamlib keys this radio by {kind}: set [rig.ptt] backend = "rts", line = "{kind.lower()}" '
                     f'and port = "{self.endpoint}".')
-        return ('Hamlib has no CAT key command for this radio: set [rig.ptt] line = "rts" or "dtr" and its port, '
-                'or backend = "vox".')
+        return 'Hamlib has no CAT key command for this radio: set [rig.ptt] line = "rts" or "dtr" and its port.'
 
     def _recover(self, deadline):
         # The parent reaches this only after its helper has exited.
         if not self.external_daemon:
             return recover(self._daemon, self.endpoint, self.baud, deadline=deadline, last_off=self._last_off)
-        cat = RigctldCat(self.host, self.port)
-        try:
-            with cat._connect(deadline) as sock:
-                cat._wire(sock, 'T 0', min(deadline, time.monotonic() + OFF_S))
-        except (OSError, UnicodeError, RigError) as exc:
-            if not self._reachable or _listening(self.host, self.port):
-                raise RigError(f'OFF unavailable: {exc}') from exc
-            return recover(None, self.cat_port, self.baud, deadline=deadline, last_off=self._last_off)
-        return 'daemon accepted recovery OFF; RF unknown'
+        # Windows takes two seconds to refuse a connection, so a daemon that is gone gets the short look alone.
+        if not self._reachable or _listening(self.host, self.port):
+            cat = RigctldCat(self.host, self.port)
+            try:
+                with cat._connect(deadline) as sock:
+                    cat._wire(sock, 'T 0', min(deadline, time.monotonic() + OFF_S))
+                return 'daemon accepted recovery OFF; RF unknown'
+            except (OSError, UnicodeError, RigError) as exc:
+                if not self._reachable or _listening(self.host, self.port):
+                    raise RigError(f'OFF unavailable: {exc}') from exc
+        return recover(None, self.cat_port, self.baud, deadline=deadline, last_off=self._last_off)
 
     def _off_argv(self):
         program = None if self.line else executables.executable_path('rigctl')
@@ -169,10 +170,10 @@ def last_off(endpoint, line, argv, *, claim_fd, log):
     return 'rigctl sent recovery OFF; RF unknown'
 
 
-def orphaned_off(config, address):
+def orphaned_off(config, address, *, claim_fd):
     """The helper's own last OFF, where the process it served and the daemon are both gone."""
     last = config['last_off']
     if config.get('external') and _listening(*address):
         return
     print(recover(None, last['endpoint'], last['baud'], last_off=lambda endpoint, baud: last_off(
-        endpoint, last['line'], last['argv'], claim_fd=9, log=lambda line: None)), file=sys.stderr)
+        endpoint, last['line'], last['argv'], claim_fd=claim_fd, log=lambda line: None)), file=sys.stderr)

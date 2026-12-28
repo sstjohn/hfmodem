@@ -85,7 +85,7 @@ counter4096/65536 L8), while different positions differ. So it is session-determ
 preamble. It is not `Int(Rnd*4)` from the 4107106 preamble stream at any offset up to 40000, in either
 band-major or time-major order. A receiver never reads it.
 
-**Pulse.** L5/L6: BW500's measured 513-tap pulse (tx/bw500_pulse.py) at the table's centres and
+**Pulse.** L5/L6: BW500's measured 513-tap pulse (tx/tone_pulse.py, P500) at the table's centres and
 staggers, with no free parameter. A clean over's full-band model residual is **−64.6 dB**. L7-9 need a
 longer pulse, fitted here by alternating least squares, with the cells held to plaintext on the bands whose
 rows are known. Both sides show a half-amplitude at ±211, a first zero at ±385 and a minimum of −0.07 at

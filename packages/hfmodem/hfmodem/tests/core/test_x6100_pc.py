@@ -17,8 +17,9 @@ from hfmodem.tests.fake_x6100 import Relay
 
 @pytest.fixture(autouse=True)
 def receipts_only(monkeypatch):
-    """Receipt accounting on any platform; test_windows_key_window owns the Windows refusal."""
-    monkeypatch.setattr(pc, 'posix', NS(refuse_ungated_key=lambda what: None))
+    """Receipt accounting on any platform; test_windows_key_window owns the Windows key window."""
+    monkeypatch.setattr(pc, 'posix', NS(
+        require_key_window=lambda: None, submit_native_key=lambda submit, *args: submit(*args)))
 
 
 class Clock:
@@ -484,10 +485,11 @@ def test_survivor_recovery_daemon_or_exact_raw_off_after_verified_exit(monkeypat
     if accepted:
         assert calls == ['connect', 'T 0', 'close socket', 'stop daemon']
     else:
-        assert calls[-4:] == ['check port', ('serial', False, False), pc.RAW_OFF, 'close serial']
+        checked = ['check port'] if os.name == 'posix' else []
+        assert calls[-3 - len(checked):] == [*checked, ('serial', False, False), pc.RAW_OFF, 'close serial']
         assert calls.count(pc.RAW_OFF) == 1
         if alive:
-            assert calls.index('stop daemon') < calls.index('check port')
+            assert calls.index('stop daemon') < calls.index(('serial', False, False))
     assert pc.RAW_OFF == b'\xfe\xfe\xa4\xe0\x1c\x00\x00\xfd'
 
 
@@ -502,6 +504,7 @@ def test_recovery_never_reopens_beside_live_owner(monkeypatch):
         pc.recover(daemon, '/fake/cat3', 19200, connect=broken)
 
 
+@pytest.mark.posix_only('lsof finds other holders of the port; Windows opens a port for one holder')
 def test_recovery_rejects_unrelated_serial_holder(monkeypatch):
     monkeypatch.setattr(claim, 'settled_openers', lambda *a, **kw: [NS(pid=123)])
     monkeypatch.setattr(pc.serialline, 'open_port', lambda *a, **kw: pytest.fail('competitive open'))
@@ -540,6 +543,7 @@ def slow_lsof(monkeypatch, tmp_path):
     return test
 
 
+@pytest.mark.posix_only('lsof finds other holders of the port; Windows opens a port for one holder')
 def test_recovery_discovery_spends_the_budget_not_a_half_second_cap(slow_lsof):
     slow_lsof.delay = .75
     assert slow_lsof.recover(4.0) == 'one raw recovery OFF written; acceptance and RF unknown'
@@ -548,6 +552,7 @@ def test_recovery_discovery_spends_the_budget_not_a_half_second_cap(slow_lsof):
                                'close serial']
 
 
+@pytest.mark.posix_only('lsof finds other holders of the port; Windows opens a port for one holder')
 def test_recovery_discovery_never_spends_the_off_write_reserve(slow_lsof):
     slow_lsof.delay = 5.
     with pytest.raises(RigError, match='ownership unresolved.*serial reopen forbidden') as refused:
@@ -564,6 +569,7 @@ def test_recovery_off_write_keeps_its_window_after_a_late_open(slow_lsof):
                                'close serial']
 
 
+@pytest.mark.posix_only('lsof finds other holders of the port; Windows opens a port for one holder')
 def test_recovery_after_a_hung_daemon_still_leaves_discovery_and_the_off(monkeypatch, slow_lsof):
     clock, steps = slow_lsof.clock, []
     def hung(self, sock, line, deadline):
@@ -642,6 +648,24 @@ def test_wedged_helper_must_exit_before_recovery(monkeypatch):
     assert calls == ['helper stop']
 
 
+def test_a_second_caller_waits_for_the_recovery_off(monkeypatch):
+    cat, sending, sent = driver(), threading.Event(), threading.Event()
+    monkeypatch.setattr(pc, '_stop_child', lambda *a, **kw: True)
+    def recover(deadline):
+        with pytest.raises(RigError, match='already in progress'):
+            cat.fatal_cleanup()
+        sending.set()
+        assert sent.wait(5)
+        return 'daemon accepted recovery OFF; RF unknown'
+    monkeypatch.setattr(cat, '_recover', recover)
+    first = threading.Thread(target=cat.fatal_cleanup)
+    first.start()
+    assert sending.wait(5)
+    threading.Timer(.2, sent.set).start()
+    assert cat.fatal_cleanup() == 'daemon accepted recovery OFF; RF unknown'
+    first.join(5)
+
+
 @pytest.mark.parametrize('name,tail', [('x6100', 'No hardware cap'),
     ('x6100_stock', 'No hardware cap'), ('x6100_relay', 'Hardware cutoff at 60 s')])
 def test_profile_warning_includes_alias_and_all_provisional_evidence(name, tail):
@@ -662,6 +686,7 @@ def test_external_daemon_warning_says_the_rig_timing_is_unverified():
     assert 'serial close does not unkey' in text
 
 
+@pytest.mark.posix_only('the console is known by its device name')
 def test_console_and_real_device_are_refused_before_launch(monkeypatch, tmp_path):
     monkeypatch.setattr(native, 'spawn_control_helper', lambda *a, **kw: pytest.fail('spawn'))
     with pytest.raises(RigError, match='console'):
@@ -675,6 +700,7 @@ def test_console_and_real_device_are_refused_before_launch(monkeypatch, tmp_path
         pc.X6100PcCat(target).open()
 
 
+@pytest.mark.posix_only('the console is known by its device name')
 def test_real_device_endpoint_classifier_refuses_without_an_opener(monkeypatch):
     monkeypatch.setenv('HFMODEM_COEXIST_HARNESS', '1')
     with pytest.raises(SystemExit, match='resolved the device'):
@@ -955,12 +981,12 @@ def test_recovery_attempts_daemon_off_after_identity_probe_error(monkeypatch, er
 def test_normal_close_allows_point_eight_second_helper_exit_without_recovery(monkeypatch):
     cat = driver()
     waits = []
-    cat._helper = NS(stdin=None, stdout=None, stderr=None, _process=NS(returncode=0),
+    cat._helper = NS(stdin=None, stdout=None, stderr=None, exit_code=0,
                      wait_gone=lambda timeout: waits.append(timeout) or timeout >= .8)
     cat._reader = NS(join=lambda timeout: None, is_alive=lambda: False)
     monkeypatch.setattr(cat, 'fatal_cleanup', lambda: pytest.fail('normal close attempted recovery OFF'))
     cat.close()
-    assert waits == [1.25] and cat._helper is None and cat.failure is None
+    assert waits == [pc.CLOSE_S] and cat._helper is None and cat.failure is None
 
 
 def test_line_keeps_terminal_off_until_its_callbacks_finish_accounting():

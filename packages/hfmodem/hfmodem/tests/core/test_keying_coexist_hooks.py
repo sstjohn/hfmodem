@@ -80,9 +80,11 @@ termios = posix.module("termios")
 #: length, for the watchdog and the Windows deadman alike, never for an open or attended
 #: key; telling a pinned dial from a key in progress for receive filter changes; and
 #: leaving a generic radio's identity unverified behind another rigctld (reviewed 2026-12-27).
+#: Then rig.py leaving out the Windows port check for a radio keyed by CAT, which
+#: answers Hamlib on its port before it is armed (reviewed 2026-12-28).
 REVIEWED = {
     'ptt': 'a2eab3cf4544590c2da811119ae9fdb2f293c27071c2aef392bf0da9c605929d',
-    'rig': 'e1c01961dd6e709f4e57a1b5d7f5ad61bcf757cbe134afee2129139b74d0343b',
+    'rig': '050bb5cb62148d0d4cead44c1e8b51ed0a1528c3d65eecd2d973da6c8b18cfca',
 }
 GUARD = '''
 if os.environ.get("HFMODEM_COEXIST_HARNESS") == "1" and os.environ.get("HFMODEM_COEXIST_INSTRUMENT") == "1":

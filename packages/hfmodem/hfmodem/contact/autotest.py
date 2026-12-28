@@ -97,7 +97,7 @@ class AutoTest:
             return
         now = time.monotonic() if now is None else now
         if session.draft is not None and self.ready_at is not None and now >= self.ready_at:
-            session.play()
+            session.send()
             self.ready_at = None
         elif session.pending is None and session.draft is None:
             if self.next_cq_at is not None and now >= self.next_cq_at:

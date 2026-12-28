@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Acquisition, pilot tracking and soft demodulation of one burst."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 
 import numpy as np
@@ -11,11 +11,13 @@ from scipy.special import logsumexp
 
 from .codec import code, decode, scramble
 from .modes import CONTROL, bits, labels, points
-from .framing import Header, bins, candidates, gray, ofdm, pilots, rotate
+from .framing import FRONT_SAMPLES, Header, bins, candidates, gray, ofdm, pilots, rotate
 from .wave import FRONT, SYNC, PILOT, grid
 
 RAD = 2j*np.pi/8000
 SYNC_SAMPLES = len(SYNC)*320
+# Lead-in, preamble, longest header and one period of timing ambiguity.
+OFDM_LOOKAHEAD = 160+1344+12*192+160
 
 
 @dataclass
@@ -61,9 +63,14 @@ class Start:
     header: Header | None = None
 
     @property
+    def preamble(self):
+        return self.at+160+(FRONT_SAMPLES if not self.header or self.header.front else 0)
+
+    @property
     def head_end(self):
-        return self.at + (12800 if self.band == 'tone' else 4608 if self.band == 'T32'
-                          else 4064+192*(12 if self.band == 500 else 5))
+        if self.band in ('tone', 'T32'):
+            return self.at+(12800 if self.band == 'tone' else 4608)
+        return self.preamble+1344+192*(12 if self.band == 500 else 5)
 
     @property
     def end(self):
@@ -125,7 +132,7 @@ def _preamble(band):
 
 def _align(x, start):
     band = start.band
-    time = start.at+2720
+    time = start.preamble
     ref = _preamble(band)
     left, right = max(0, time-115), min(time+116, len(x)-1344)
     carrier = np.exp(-RAD*start.offset*np.arange(right-left+1344))
@@ -144,11 +151,15 @@ def _align(x, start):
     preamble = segment[peak+64:peak+1344]
     if power[peak] <= .12*np.linalg.norm(ref)*np.linalg.norm(preamble):
         return False
+    start.offset += offsets[best]+_residual(preamble, ref)
+    start.at += left+peak-time
+    return True
+
+
+def _residual(preamble, ref):
     chunks = (preamble*ref.conj()).reshape(8, 160).sum(axis=1)
     slope = np.polyfit(np.arange(8), np.unwrap(np.angle(chunks)), 1)[0]
-    start.offset += offsets[best]+slope*50/(2*np.pi)
-    start.at = left+peak-2720
-    return True
+    return slope*50/(2*np.pi)
 
 
 def _fft(x, starts, offset, band):
@@ -157,13 +168,11 @@ def _fft(x, starts, offset, band):
     return np.fft.fft(wave, axis=1)[:, bins(band)]/80
 
 
-def _head(x, start):
-    band = start.band
-    time = start.at+2720
-    repeats = _fft(x, time+64+np.arange(8)*160, start.offset, band)
+def _head(x, time, offset, band):
+    repeats = _fft(x, time+64+np.arange(8)*160, offset, band)
     initial = repeats.mean(axis=0)
     count = 12 if band == 500 else 5
-    head = _fft(x, time+1344+32+192*np.arange(count), start.offset, band)
+    head = _fft(x, time+1344+32+192*np.arange(count), offset, band)
     prev = initial/PILOT[band]
     noise = repeats.var(axis=0).mean()
     weak = noise > np.mean(abs(initial)**2)*.5
@@ -180,9 +189,51 @@ def _head(x, start):
     soft = np.ravel(matched)
     scores = (templates.conj() @ soft).real
     best = scores.argmax()
-    if scores[best] <= .36*np.sqrt(len(soft))*np.linalg.norm(soft):
+    scale = np.sqrt(len(soft))*np.linalg.norm(soft)
+    return (scores[best]/scale if scale else 0.), headers[best]
+
+
+def acquire_ofdm(x, advance):
+    """Search all three pilot combs for a burst starting in the next advance."""
+    # Eight periods, padded to twice their length: carriers are 16 bins
+    # apart. Each shift of the comb tests another 3.125 Hz of tuning error.
+    frames = np.lib.stride_tricks.sliding_window_view(x[192:], 1280)[:advance+321:160]
+    spectrum = np.fft.rfft(frames, 2560)
+    energy = np.cumsum(abs(spectrum)**2, axis=1)
+    shifts = np.arange(-40, 41)
+    best = 1.
+    hit = None
+    for band in (500, 1200, 2400):
+        indices = 16*bins(band)+shifts[:, None]
+        carriers = spectrum[:, indices]*PILOT[band].conj()
+        # Search cyclic delay. Require the coherent sum to beat the total
+        # band power, which no one steady carrier can do.
+        power = energy[:, indices[:, -1]+8]-energy[:, indices[:, 0]-8]
+        size = 2*len(PILOT[band])
+        peak = abs(np.fft.ifft(carriers, size)).max(axis=2)*size
+        score = peak**2/np.maximum(power, 1e-16+.01*energy[:, -1:])
+        i, j = np.unravel_index(score.argmax(), score.shape)
+        if score[i, j] > best:
+            best = score[i, j]
+            delay = int(abs(np.fft.ifft(carriers[i, j], 160)).argmax())
+            hit = band, 160*int(i)+delay-32, shifts[j]*3.125
+    if not hit:
         return None
-    return headers[best]
+    band, phase, offset = hit
+    # Only the header distinguishes placements a whole period apart.
+    lock = None
+    best = .36
+    ref = _preamble(band)
+    for at in range(phase-320, phase+321, 160):
+        if at < -64 or at >= advance+160:
+            continue
+        signal = x[at+224:at+1504]*np.exp(-RAD*offset*np.arange(1280))
+        fine = offset+_residual(signal, ref)
+        score, header = _head(x, at+160, fine, band)
+        if score > best and header.call is None:
+            best = score
+            lock = Start(at, band, fine, 0., replace(header, front=False))
+    return lock
 
 
 def _energies(x, at, count, params, offset, drift=0.):
@@ -215,7 +266,9 @@ def identify(x, start):
                 return None
         start.header = headers[best]
     elif _align(x, start) and start.head_end <= len(x):
-        start.header = _head(x, start)
+        score, header = _head(x, start.preamble, start.offset, start.band)
+        if score > .36:
+            start.header = header
     return start.header
 
 
@@ -261,9 +314,9 @@ def _ofdm_snr(x, start, raw, known):
     # Centre the eight windows in the preamble, clear of the filter transients.
     # Even a small image leaking into the FFT bins can dominate the noise
     # on a strong off-tune burst. Keep the Hilbert edges outside all windows.
-    at = start.at+2720+32-384
+    at = max(0, start.preamble+32-384)
     analytic = hilbert(x[at:at+2048])*.5
-    times = 384+160*np.arange(8)
+    times = start.preamble+32-at+160*np.arange(8)
     repeats = _fft(analytic, times, start.offset, start.band)
     # A small residual frequency error looks like a phase ramp across repeats.
     t = np.arange(len(repeats)) - (len(repeats)-1)/2
@@ -272,9 +325,11 @@ def _ofdm_snr(x, start, raw, known):
     noise = max(1e-16, residual.var(axis=0, ddof=2).mean())
     # Opening tones, preamble and body can have different powers. Sum
     # occupied bins (one per tone) and weight by duration, including silence.
-    front = _fft(x, max(0, start.at)+160*np.arange(16), start.offset, 500)
-    tones = front[np.arange(16), FRONT[start.band]]
-    opening = np.mean(abs(tones)**2)-noise
+    opening = 0.
+    if start.header.front:
+        front = _fft(x, max(0, start.at)+160*np.arange(16), start.offset, 500)
+        tones = front[np.arange(16), FRONT[start.band]]
+        opening = FRONT_SAMPLES*(np.mean(abs(tones)**2)-noise)
     pilot = np.sum(abs(repeats.mean(axis=0))**2-noise/len(repeats))
     # Below 0 dB per carrier, subtracting a full band of noise is
     # unstable. Average simultaneous pilot gains before removing noise.
@@ -286,7 +341,7 @@ def _ofdm_snr(x, start, raw, known):
     else:
         body = np.mean(np.sum(abs(raw)**2-noise, axis=1))
     length = start.header.samples
-    signal = (2560*opening+1344*pilot+(length-4224)*body)/length
+    signal = (opening+1344*pilot+(length-1664-FRONT_SAMPLES*start.header.front)*body)/length
     return 10*np.log10(max(1e-16, signal)/(60*noise))
 
 

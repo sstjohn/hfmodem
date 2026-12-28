@@ -45,7 +45,10 @@ doesn't answer, and writes what worked. An interface that takes its power from R
 |---|---|
 | CAT command | the radio has CAT; the first choice, with no wiring or menu |
 | RTS or DTR | a menu on the radio, or an interface, keys from a serial line. The port can be the CAT port or another |
-| VOX | nothing else is there |
+| VOX | nothing else is there. It suits the slower modes and not PACTOR, whose cycle is too quick for it |
+
+Some radios show two serial ports on one USB cable, and setup lists them as such. The Elecraft K4 takes CAT on
+the first and can be keyed by RTS on the second, with its menu at Serial USB-PC2: RTS = PTT.
 
 FlexRadio and SDR programs often give a pair of serial ports: choose the end that the
 program does not hold. For a radio on the network, start Hamlib with its address, and give setup
@@ -59,7 +62,7 @@ hfmodem console setup --radio 'FlexRadio 6xxx' --rigctld 127.0.0.1:4540
 A radio with no CAT control can make mail calls. Each call asks you to set the frequency first:
 
 ```sh
-hfmodem console setup --no-cat --ptt vox
+hfmodem console setup --no-cat --ptt rts
 ```
 
 ## Time it on a dummy load
@@ -123,4 +126,3 @@ It has no callsign, port or serial number. `load` uses it for a radio of the sam
   sound to that sound card.
 - The bench hears your radio through its receiver. Where that does not mute, or is too
   quiet, use a second receiver.
-- CAT keying runs on macOS and Linux. On Windows, use RTS or DTR.

@@ -53,6 +53,10 @@ client_sid = "HFM-0.2"
 # Relative paths are based at this file; omitted/empty uses ~/radio/outbox.
 # mail_dir = "~/radio/outbox"
 
+# The mail system `fly` uses, in a mode that carries both, for a station listed for both
+# Winlink ("wl") and RadioPost ("rp"), or for neither. --mail on the command line wins.
+# mail_system = "wl"
+
 [listener]
 # modes = ["vara", "ardop", "pactor"]   # what `console chat` answers in; all of them when absent
 # [listener.services]           # SSID = service; the plain call works it out
@@ -171,7 +175,6 @@ data_port = 8321
 
 [protocols.mercury]
 enabled   = false               # Mercury 1.9.28, behind a VARA-style host
-# program = "~/modems/mercury"  # the original program instead of the built-in modem
 host      = "mercury"
 cmd_port  = 8400
 data_port = 8401
@@ -179,7 +182,6 @@ bandwidth = "2300"
 
 [protocols.data2g]
 enabled   = false               # Data2G 1.0, behind a VARA-style host
-# program = "~/modems/data2g-host"  # the original program instead of the built-in modem
 host      = "vara"
 cmd_port  = 8410
 data_port = 8411

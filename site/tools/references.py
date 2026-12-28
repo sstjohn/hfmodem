@@ -19,21 +19,19 @@ def slug(text):
 
 
 def inline(text, resolve):
-    parts = re.split(r'(`+[^`\n]*`+|!?\[[^]]+\]\([^)]+\)|\*\*[^*]+\*\*)', text)
+    parts = re.split(r'(`+[^`\n]*`+|!?\[(?:`[^`]+`|[^]]+)\]\([^)]+\)|\*\*[^*]+\*\*)', text)
     out = []
     for part in parts:
         if part.startswith('`'):
             out.append('<code>'+html.escape(part.strip('`'))+'</code>')
         elif part.startswith('**') and part.endswith('**'):
             out.append('<strong>'+html.escape(part[2:-2])+'</strong>')
-        elif m := re.fullmatch(r'(!?)\[([^]]+)\]\(([^)]+)\)', part):
-            target = resolve(m[3]);label = html.escape(m[2])
-            if target is None:
-                out.append(label+' <span class="caption">(not included in this release)</span>')
-            elif m[1]:
-                out.append(f'<a href="{html.escape(target, quote=True)}">{label or "Image"}</a>')
-            else:
-                out.append(f'<a href="{html.escape(target, quote=True)}">{label}</a>')
+        elif m := re.fullmatch(r'(!?)\[(`[^`]+`|[^]]+)\]\(([^)]+)\)', part):
+            target = resolve(m[3])
+            label = html.escape(m[2])
+            if re.fullmatch(r'`[^`]+`', label):
+                label = '<code>' + label[1:-1] + '</code>'
+            out.append(f'<a href="{html.escape(target, quote=True)}">{label}</a>')
         else:
             out.append(emphasis(part))
     return ''.join(out)
@@ -86,13 +84,16 @@ def markdown(text, resolve):
             out.extend('<tr>'+''.join('<td>'+inline(c,resolve)+'</td>' for c in row)+'</tr>' for row in rows)
             out.append('</tbody></table></div>');continue
         if re.match(r'^\s*(?:[-*+] |\d+[.)] )',line):
-            ordered=bool(re.match(r'^\s*\d+[.)] ',line));tag='ol' if ordered else 'ul';items=[]
+            number = re.match(r'^\s*(\d+)[.)] ', line)
+            tag = 'ol' if number else 'ul'
+            start = f' start="{number[1]}"' if number and number[1] != '1' else ''
+            items = []
             while i<len(lines) and re.match(r'^\s*(?:[-*+] |\d+[.)] )',lines[i]):
                 item=re.sub(r'^\s*(?:[-*+] |\d+[.)] )','',lines[i]);i+=1
                 while i<len(lines) and lines[i].startswith('  ') and lines[i].strip() and not re.match(r'^\s*(?:[-*+] |\d+[.)] )',lines[i]):
                     item+=' '+lines[i].strip();i+=1
                 items.append(item)
-            out.append('<'+tag+'>'+''.join('<li>'+inline(x,resolve)+'</li>' for x in items)+'</'+tag+'>');continue
+            out.append('<'+tag+start+'>'+''.join('<li>'+inline(x,resolve)+'</li>' for x in items)+'</'+tag+'>');continue
         if re.match(r'^\s*(?:---+|\*\*\*+)\s*$',line):out.append('<hr>');i+=1;continue
         if line.startswith('    '):
             code=[]

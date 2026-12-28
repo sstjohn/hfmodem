@@ -153,6 +153,8 @@ class TxRequest:
     identifies: bool = field(compare=False, default=False)
     #: The longest key-down of a slow beacon mode, in place of the rig's `max_key_s`.
     key_limit_s: float | None = field(compare=False, default=None)
+    #: How long it may wait for received audio the computer is late in reading.
+    wait_s: float = field(compare=False, default=math.inf)
     #: Whether a short gap in the audio leaves this transmission good.
     gaps_ok: bool = field(compare=False, default=False)
 
@@ -948,7 +950,22 @@ class TxArbiter:
         if owners:
             raise Refused(f"{req.protocol}: station link active on {', '.join(sorted(owners))}")
 
+    def _catch_up(self, req, flight):
+        """Key nothing on received audio that is out of date, and nothing late for having waited."""
+        catch_up = getattr(self.audio, "catch_up", None)
+        if catch_up is None:
+            return
+        wait = req.wait_s
+        if req.at is not None:
+            wait = min(wait, (req.at - self.audio.sample_now()) / CARD_RATE_HZ - max(req.settle_s, req.lead_s or 0))
+        began = time.monotonic()
+        if not catch_up(wait, lambda: self._cancelled(flight)):
+            self.dropped_late += 1
+            raise MissedIndex(f"{req.protocol}: the computer was late reading the sound card",
+                              round((time.monotonic() - began) * CARD_RATE_HZ))
+
     def _send(self, req, flight):
+        self._catch_up(req, flight)
         self._policy(req)
         now = self.audio.sample_now()
         if req.at is not None and req.at < now:
@@ -1291,8 +1308,7 @@ class TxArbiter:
                                              name="tx-takeover", daemon=True).start()
                 if why:
                     with self._admit:
-                        if not (getattr(owner, 'shares_authority', False) and why in HOLDER_FAULTS):
-                            self._revoke(owner.authority[0])
+                        self._revoke(owner.authority[0])
                         self._halt_locked(flight, why)
                 if (flight.stop.is_set() or flight.finish.is_set()) and flight.worker is None:
                     try:
@@ -1602,10 +1618,6 @@ class QuietArbiter(TxArbiter):
         return False
 
 
-#: Faults of whoever holds a lease; every other one is the station's own.
-HOLDER_FAULTS = 'ceiling', 'holder heartbeat expired', 'stream starved'
-
-
 class TxLease:
     def __init__(self, arbiter, protocol, emission, settle_s, idle, authority, capacity):
         if idle not in ("fault", "silence") or capacity <= 0 or settle_s < 0:
@@ -1618,10 +1630,6 @@ class TxLease:
         self.expires = None
         self.responding = False
         self.state_name = "acquiring"
-        #: A limit on the key below the arbiter's own.
-        self.longest_s = math.inf
-        #: Whether ending it leaves its authority standing, for the others who transmit under that.
-        self.shares_authority = False
         self.ceiling_s = None
         self.heartbeat_s = 1.0
         self.key_index = None
@@ -1664,7 +1672,6 @@ class TxLease:
             self.key_kind = "tune" if self.protocol == "tune" else "voice"
             self.ceiling_s = (arb.tune_max_key_s if self.key_kind == "tune"
                               else arb.voice_max_key_s) if attended else arb.rig.max_key_s
-            self.ceiling_s = min(self.ceiling_s, self.longest_s)
             # The 5 s attended client acknowledgement belongs to the control
             # session; every lease holder/pump must still touch within 1 s.
             self.heartbeat_s = 1.0
@@ -1796,8 +1803,7 @@ class TxLease:
         with arb._admit:
             if (self._flight is not None and not self._flight.stop.is_set()
                     and not self._flight.done.is_set()):
-                if not self.shares_authority:
-                    arb._revoke(self.authority[0])
+                arb._revoke(self.authority[0])
                 arb._halt_locked(self._flight, why)
 
     def _drain_takeover(self):

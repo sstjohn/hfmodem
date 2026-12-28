@@ -210,7 +210,7 @@ def gateway_call(peer, args):
     import console
     from . import claim, modes
     mode = modes.resolve(peer['mode'])
-    words = ['fly', peer['id'], '--radiopost', '--sense', '--execute' if args.execute else '--dry-run']
+    words = ['fly', peer['id'], '--mail', 'rp', '--sense', '--execute' if args.execute else '--dry-run']
     if args.bw:
         words += ['--bw', str(args.bw)]
     flight = console.parser_for(mode).parse_args(words)
@@ -367,7 +367,7 @@ def issue_credential(held, args):
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(prog='console rp', description=__doc__)
+    parser = argparse.ArgumentParser(prog='hfmodem rp', description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
     sub.add_parser('peers', help='list saved RadioPost gateways')
     sub.add_parser('key', help="this station's public key, for a post office to sign")
@@ -393,7 +393,8 @@ def build_parser():
     office.add_argument('operator', metavar='CALL', help='the callsign it is for')
     office.add_argument('key', metavar='KEYHEX', help="what that station's `console rp key` prints")
     office.add_argument('--days', type=int, default=365, help='days the credential is good for (default %(default)s)')
-    box = sub.add_parser('mail', help='write, read and exchange mail').add_subparsers(dest='mail', required=True)
+    box = sub.add_parser('mail', help='write, read and exchange mail').add_subparsers(
+        dest='mail', help='what to do; without one, show the inbox and the queue')
     new = box.add_parser('new', help='edit a plain To/Cc/Subject/body template in EDITOR')
     for name, text in (('--to', 'who gets it'), ('--cc', 'who gets a copy')):
         new.add_argument(name, nargs='+', action='extend', default=[], metavar='ADDR', help=text)
@@ -466,6 +467,9 @@ def _run(held, args):
         print(f'{held.distrust(args.domain)} key(s) of {args.domain} dropped')
     elif args.action == 'issue':
         issue_credential(held, args)
+    elif not args.mail:
+        list_inbox(held)
+        return list_queue(held)
     elif args.mail == 'new':
         return write(held, mail.template(args.to, args.cc, args.subject), files=args.file,
                      priority=PRIORITIES[args.priority])

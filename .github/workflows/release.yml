@@ -56,27 +56,10 @@ jobs:
       - name: Check package versions and release tag
         run: |
           python - <<'EOF'
-          import ast, os, sys, tomllib
-          from pathlib import Path
-          versions = {}
-          for name in ("hfhost", "hfmodem", "creance"):
-              with open(f"packages/{name}/pyproject.toml", "rb") as f:
-                  versions[name] = tomllib.load(f)["project"]["version"]
-              module = ast.parse(Path(f"packages/{name}/{name}/__init__.py").read_text())
-              runtime = [ast.literal_eval(node.value) for node in module.body
-                         if isinstance(node, ast.Assign) and any(
-                             isinstance(target, ast.Name) and target.id == "__version__"
-                             for target in node.targets)]
-              if runtime != [versions[name]]:
-                  sys.exit(f"{name}: module version {runtime} disagrees with metadata {versions[name]}")
-          if len(set(versions.values())) != 1:
-              sys.exit(f"package versions disagree: {versions}")
-          if os.environ["GITHUB_REF_TYPE"] == "tag":
-              tag = os.environ["GITHUB_REF_NAME"]
-              if not tag.startswith("v"):
-                  sys.exit(f"release tag must start with v: {tag!r}")
-              if next(iter(versions.values())) != tag[1:]:
-                  sys.exit(f"tag {tag} disagrees with {versions}")
+          import os
+          from publish.wheel_matrix import release_metadata
+          tag = os.environ["GITHUB_REF_NAME"] if os.environ["GITHUB_REF_TYPE"] == "tag" else None
+          release_metadata(tag=tag)
           EOF
       - uses: actions/download-artifact@v4
         with:
@@ -424,4 +407,9 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/hfmodem/
+          skip-existing: true
+      - name: Publish hfcaracara
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/hfcaracara/
           skip-existing: true

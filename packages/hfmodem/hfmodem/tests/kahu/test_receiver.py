@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from scipy.signal import butter, firwin, hilbert, sosfilt
 
-from hfmodem.kahu import draft, link
+from hfmodem.kahu import draft, link, receiver
 from hfmodem.kahu.receiver import Receiver
 from hfmodem.kahu.transmit import Burst, wave
 
@@ -113,6 +113,7 @@ def test_slice_centres(centre_hz):
     assert complete[0].freq_hz == pytest.approx(centre_hz, abs=3)
 
 
+@pytest.mark.wall_clock
 @pytest.mark.parametrize('level', range(17))
 def test_all_levels_stay_within_feed_budget(level):
     random = np.random.default_rng(0x1700 + level)
@@ -175,3 +176,18 @@ def test_a_burst_soon_after_silence_is_read_through_a_band_filter(level, lead_s,
     audio = np.r_[np.zeros(round(lead_s * draft.RATE)), .1 * wave(sent), np.zeros(24000)]
     audio = np.convolve(audio, firwin(taps, (200, 2900), pass_zero=False, fs=draft.RATE))
     assert [one.frames for one in _feed_chunks(audio)] == [frames]
+
+
+def test_overlapping_searches_measure_the_preambles_as_one_does():
+    audio = _in_band_noise(np.random.default_rng(8), 3 * draft.RATE)
+    call = wave(Burst(9, 9, None, (_frame(180),)))
+    audio[60000:60000 + len(call)] += call
+    whole = receiver._Strengths()(receiver._baseband(audio), 0)
+    stream = receiver._Strengths()
+    for first in range(0, len(audio) - 62400, 14400):
+        part = stream(receiver._baseband(audio[first:first + 62400], first), first)
+        for numerology, strength in part.items():
+            at = first // 6 + np.arange(len(strength))
+            # The low-pass filter wants 10 samples more at either end.
+            inner = slice(11, -11)
+            np.testing.assert_allclose(strength[inner], whole[numerology][at][inner], atol=1e-9)

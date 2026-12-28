@@ -472,7 +472,7 @@ def test_failed_bind_does_not_reconstruct_another_stations_records(station, monk
     from hfmodem.station import service as module
     def refuse(*args):
         raise OSError(errno.EPERM, 'fake bind failure')
-    monkeypatch.setattr(module, 'ThreadingHTTPServer', refuse)
+    monkeypatch.setattr(module, 'OneServer', refuse)
     monkeypatch.setattr(station.sessions, 'recover', lambda: pytest.fail('recovered before bind'))
     with pytest.raises(OSError):
         Service(station.station_file, station=station).bind()

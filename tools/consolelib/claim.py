@@ -366,7 +366,9 @@ class WindowsTree:
                     entry.close()
         if missing:
             raise hardware.ClaimError(f'cannot identify recorded children: {sorted(missing)}')
-        return [self.entries[identity] for identity in selected if identity in self.entries]
+        # Oldest first: a rigctld ended ahead of the helper that keys through it takes the radio's OFF with it.
+        return sorted((self.entries[identity] for identity in selected if identity in self.entries),
+                      key=lambda entry: entry.creation)
 
     def close(self):
         for entry in self.entries.values():

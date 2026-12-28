@@ -123,6 +123,9 @@ class CwWaveform:
     name = 'cw'
     designator = '150HJ2A'
     codec = script
+    spoken = False
+    notice = ''
+    pause_s = None
 
     def __init__(self, wpm=20., tone=700.):
         if not math.isfinite(wpm) or not 8 <= wpm <= 20:
@@ -174,9 +177,15 @@ class CwWaveform:
                     review=('uncertain CW copy',) if result['probability'] < .65 else ())
         return over.record(), over
 
+    def logged(self, dial):
+        return dict(mode='CW', submode=None)
+
+    def sideband(self, dial):
+        return 'LSB' if dial < 10_000_000 else 'USB'
+
     def silence_s(self, default):
         return max(default, 9 * 1.2 / self.wpm)
 
     def emission_edges(self, dial):
         lo, hi = self.tone - cwid.BANDWIDTH_HZ / 2, self.tone + cwid.BANDWIDTH_HZ / 2
-        return (-hi, -lo) if dial < 10_000_000 else (lo, hi)
+        return (-hi, -lo) if self.sideband(dial) == 'LSB' else (lo, hi)

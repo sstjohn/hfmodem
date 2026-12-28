@@ -79,14 +79,14 @@ def heard(text, *, slot=1.8e9, **changes):
 
 
 def test_a_listener_is_listed_with_its_band_dial_and_our_name_and_version(site):
-    bench = Bench(ohfd_org.Station('W9SSJ', 'EN61ab', antenna='EFHW', rig='FTDX10'))
+    bench = Bench(ohfd_org.Station('W9SSJ', 'EN61ab', antenna='EFHW', rig='FTDX10', url='https://example.org/'))
     bench.listen(20)
     assert not site.posted
     bench.listen(30)
     [(path, body, headers)] = site.posted
     assert path == '/api/v1/heartbeat' and headers['Content-Type'] == 'application/json'
     assert body == dict(callsign='W9SSJ', grid='EN61ab', bands=['20m'], dials_hz=[14085000],
-                        software=f'hfmodem {__version__}', rig='FTDX10', antenna='EFHW')
+                        software=f'hfmodem {__version__}', rig='FTDX10', antenna='EFHW', web_url='https://example.org/')
     assert headers['User-Agent'] == f'hfmodem {__version__}'
 
 
@@ -282,6 +282,14 @@ def test_the_start_says_what_is_published_and_only_what_the_station_file_says():
     assert 'ohfd.org' in said and 'as W9SSJ in EN61ab (My shack, FTDX10, EFHW)' in said
     ours, [said] = made(station(ohfd_org=dict(report=True)))
     assert (ours.software, ours.rig, ours.antenna) == (f'hfmodem {__version__}', '', '')
+
+
+def test_the_listing_links_to_the_page_the_station_file_names():
+    ours, [said] = made(station(ohfd_org=dict(report=True, url='https://example.org/shack')))
+    assert ours.url == 'https://example.org/shack' and ours.url in said
+    for url in ('http://example.org/', 'example.org', 'https://localhost', 'https://example.org/a b', 7):
+        with pytest.raises(config.ConfigError, match='ohfd_org'):
+            station(ohfd_org=dict(url=url))
 
 
 def test_a_station_that_hears_a_recording_is_never_listed():

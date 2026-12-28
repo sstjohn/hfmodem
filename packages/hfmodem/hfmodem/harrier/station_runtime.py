@@ -11,7 +11,9 @@ import random
 import re
 import threading
 import time
+from collections.abc import Callable, Sequence
 from dataclasses import replace
+from itertools import count
 
 import numpy as np
 
@@ -29,6 +31,7 @@ from hfmodem.harrier import ohfd_message
 from hfmodem.harrier.ohfd_message import POWERS_DBM
 from hfmodem.harrier.ohfd_message import series as counted
 from hfmodem.harrier.ohfd_message import unpack as ohfd_unpack
+from hfmodem.harrier.ramp import nearest_dbm
 from hfmodem.harrier.slot import FT8, MODES, READY_S, WSPR, Anytime, Heard, Listener, Mode, clock_remark, pack, render
 from hfmodem.harrier.turns import Turns
 from hfmodem.harrier.wspr_message import POWERS
@@ -87,20 +90,34 @@ def cq(call: str, grid: str) -> str:
 def beacons(call: str, grid: str, watts: float) -> list[str]:
     """The WSPR messages that name a station, to be sent in turn: one, or two for a call
     with a prefix or suffix, whose locator needs a message of its own."""
-    dbm = min(POWERS, key=lambda p: abs(p - 10 * math.log10(watts * 1000)))
+    dbm = nearest_dbm(watts, POWERS)
     if standard(call):
         return [f"{call} {grid[:4].upper()} {dbm}"]
     return [f"{call} {dbm}"] + ([f"<{call}> {grid[:6].upper()} {dbm}"] if len(grid) >= 6 else [])
 
 
-def introductions(mode: Mode, call: str, grid: str, watts: float | None) -> list[str]:
-    """The messages that name a station in a mode, to be sent in turn."""
+def introductions(mode: Mode, call: str, grid: str, watts: float | None,
+                  payloads: Sequence[str] = ()) -> list[str]:
+    """The messages that name a station in a mode, to be sent in turn. OHFD's carry `payloads`, one each."""
     if mode is FT8:
         return [cq(call, grid)]
     if mode is WSPR:
         return beacons(call, grid, watts)
-    dbm = min(POWERS_DBM, key=lambda p: abs(p - 10 * math.log10(watts * 1000))) if watts else None
-    return counted(" ".join(filter(None, (call, grid[:6], "" if dbm is None else f"{dbm}dBm"))))
+    dbm = nearest_dbm(watts, POWERS_DBM) if watts else None
+    text = " ".join(filter(None, (call, grid[:6], "" if dbm is None else f"{dbm}dBm")))
+    return ohfd_message.carrying(text, payloads) if payloads else counted(text)
+
+
+def stating(mode: Mode, text: str, watts: float) -> list[str]:
+    """Words of the user's own for a beacon mode, with the power they are sent at added."""
+    if mode is WSPR:
+        try:
+            pack(mode, text)
+        except ValueError:
+            return [f"{text} {nearest_dbm(watts, POWERS)}"]
+    elif ohfd_unpack(ohfd_message.pack(text)).power_dbm is None:
+        return counted(ohfd_message.with_power(text, nearest_dbm(watts, POWERS_DBM)))
+    raise ValueError("the text states a power of its own, and on a ramp each message states another: leave it out")
 
 
 def names(mode: Mode, bits: int, call: str) -> bool:
@@ -174,6 +191,29 @@ def too_low(cfg, watts: float | None, dial_hz: int | None) -> str | None:
     except RigError as exc:
         return str(exc)
     return None
+
+
+def over_limit(cfg, ramp: Sequence[float]) -> str | None:
+    """Why a ramp goes higher than the slow beacon modes may, with the settings to change, or None."""
+    top = max(ramp)
+    low = [(name, limit) for name in ("beacon_clamp_w", "power_clamp_w")
+           if (limit := getattr(cfg.rig, name)) is not None and top > limit]
+    if not low:
+        return None
+    return (f"the ramp goes to {spell_power(top)}, above the limit of {spell_power(min(limit for _, limit in low))}. "
+            f"To allow it, set {' and '.join(f'[rig] {name}' for name, _ in low)} to {top:g} in the station file")
+
+
+def unreachable(cfg, ramp: Sequence[float], dial_hz: int | None) -> str | None:
+    """Which steps of a ramp this station cannot send on a dial, and why, or None."""
+    if cfg.rig.cat == "none":
+        return "a power ramp needs CAT to set the radio with"
+    if (top := max(ramp)) > cfg.full_scale_w * 1.01:
+        return f"the ramp goes to {spell_power(top)}, and this radio to {spell_power(cfg.full_scale_w)}"
+    whys = {spell_power(watts): why for watts in sorted(set(ramp)) if (why := too_low(cfg, watts, dial_hz))}
+    if not whys:
+        return None
+    return f"out of reach on this ramp: {', '.join(whys)}. {next(iter(whys.values()))}"
 
 
 def band_of(dial_hz: int | None) -> int | None:
@@ -272,7 +312,12 @@ class OnAir:
         #: The only bands to send on, or None for any.
         self.may_send_on: tuple[int, ...] | None = None
         #: Sets the radio to the power sent with, for a radio that keeps one for each band.
-        self.set_power = lambda: None
+        #: On a ramp it is given the step.
+        self.set_power: Callable[..., None] = lambda *step: None
+        #: The powers to send at in turn, or none for always the same.
+        self.ramp: Sequence[float] = ()
+        #: The time each whole transmission ended, its frequency on the air and its text.
+        self.went: list[tuple[float, float, str]] = []
         #: The dial last tuned to and read back.
         self._tuned: int | None = None
         #: Set by `halt` and cleared by whoever acts on it. Nothing is sent meanwhile.
@@ -382,6 +427,18 @@ class OnAir:
                 return
             self.wait(min(left, 0.25))
 
+    def next_text(self, texts, n: int) -> str:
+        """What to send as transmission `n`, with the radio set to the power that it states.
+
+        `texts` are taken in turn. On a ramp it is a function, which gives them for a power in watts."""
+        if not self.ramp:
+            return texts[n % len(texts)]
+        rounds, step = divmod(n, len(self.ramp))
+        self.set_power(self.ramp[step])
+        texts = texts(self.watts)
+        # Where two WSPR messages take turns, each power gets both of them.
+        return texts[(rounds + step if self.mode.clocked else n) % len(texts)]
+
     def send(self, text: str, slot: int, hz: float, *, given_up=lambda: False, keyed=lambda: None) -> bool:
         """Key one message in its slot. False if the slot was too far gone to use; a mode
         without slots begins late instead.
@@ -424,6 +481,7 @@ class OnAir:
             except Refused as exc:
                 raise RigError(str(exc)) from exc
         self.sent += 1
+        self.went.append((self.clock(), request.emission.dial_hz + hz, text))
         self._lost = card.air_lost
         if card.tx_lost_s is not None:
             self.say(f"the computer was busy: {card.tx_lost_s * 1e3:.0f} ms of audio lost while sending")
@@ -452,16 +510,17 @@ def _from(audio: np.ndarray, late: float) -> np.ndarray:
     return audio
 
 
-def series(air: OnAir, texts: list[str], hz: float, *, times: int, every: int, heard) -> int:
-    """Send `times` messages, taking `texts` in turn, one in every `every` slots, and listen
-    in the others and for one slot after the last."""
+def series(air: OnAir, texts, hz: float, *, times: int | None, every: int, heard) -> int:
+    """Send `times` messages, or with None until stopped, one in every `every` slots, and listen
+    in the others and for one slot after the last. `texts` are as for `OnAir.next_text`."""
     slot = air.next_slot()
-    for n in range(times):
+    for n in count() if times is None else range(times):
         air.until(air.begins(slot) + air.mode.start_s - 2 * READY_S, heard)
         if air.stopped:
             break
-        text = texts[n % len(texts)]
-        air.say(f"sending {n + 1} of {times}: {text}")
+        text = air.next_text(texts, n)
+        air.say(f"sending {n + 1}" + (f" of {times}" if times else "")
+                + (f" at {spell_power(air.watts)}" if air.ramp else "") + f": {text}")
         air.send(text, slot, hz)
         slot = max(slot + every, air.next_slot())
     if not air.stopped and every > 1:
@@ -595,11 +654,14 @@ def hear(cfg, path, mode: Mode, session, *, clock=time.time, say=print, hand_on=
 
 
 def fly(cfg, path, mode: Mode, session, *, dial_hz: int | None, watts: float | None = None,
-        clock=time.time, say=print, hand_on=None) -> int:
+        ramp: Sequence[float] = (), clock=time.time, say=print, hand_on=None) -> int:
     """Take the station, put it on the dial and run `session(air)`; hand it back after.
 
+    `ramp`, for a slow beacon mode, is the powers to send at in turn, in place of `watts`.
     With `hand_on` the radio is borrowed: see `Station.borrow`."""
-    asked = watts
+    if ramp and (why := over_limit(cfg, ramp)):
+        raise RigError(why)
+    asked = max(ramp) if ramp else watts
     watts, warning = power_for(cfg, mode, asked)
     if warning:
         say(warning)
@@ -621,7 +683,7 @@ def fly(cfg, path, mode: Mode, session, *, dial_hz: int | None, watts: float | N
                         guard_ms / 1000 if guard_ms else cfg.resolved_profile.get("key_ceiling_s"))
         if dial_hz is not None:
             retune(station, dial_hz, protocol=mode.name)
-        if low and (why := too_low(cfg, watts, rig.dial())):
+        if why := unreachable(cfg, ramp, rig.dial()) if ramp else too_low(cfg, watts, rig.dial()):
             raise RigError(why)
         if sets and station.found is None:
             was = power.found(rig, cfg)
@@ -629,22 +691,34 @@ def fly(cfg, path, mode: Mode, session, *, dial_hz: int | None, watts: float | N
                 say("warning: the radio's power did not read, so nothing will put it back afterwards")
             station.borrow(found=borrowed.Found(power_w=was))
 
-        def set_power() -> float | None:
-            if low:
-                return power.lower(rig, cfg, say=say)
-            reads = power.hold(rig, cfg, watts if sets else None, say=say)
-            if sets and mode is not FT8 and reads is not None and reads > watts and not power.near(reads, watts):
-                raise RigError(f"{mode.name.upper()} is sent at {spell_power(watts)} here; set the radio to that. "
+        on = OnAir(station, mode, watts=watts, clock=clock, say=say)
+        on.ramp, drive = ramp, station.arbiter.drive
+
+        def set_power(step: float | None = watts) -> None:
+            nonlocal drive
+            if power.is_low(cfg, step):
+                station.level_held = True
+                if not on.low:
+                    drive = station.arbiter.drive
+                on.low, on.watts = True, step
+                power.lower(rig, cfg, say=say)
+                return
+            reads = power.hold(rig, cfg, step if sets else None, say=say)
+            if ramp and reads is None:
+                raise RigError(f"the radio did not say that it is on {spell_power(step)}. Nothing sent")
+            if sets and mode is not FT8 and reads is not None and reads > step and not power.near(reads, step):
+                raise RigError(f"{mode.name.upper()} is sent at {spell_power(step)} here; set the radio to that. "
                                "Nothing sent")
-            return reads
-        stated, reads = watts, set_power()
-        if low:
-            station.level_held = True
-            say(f"the radio is at {spell_power(reads)}, and the audio is lowered for an expected {spell_power(watts)}")
-        elif sets and reads is not None:
-            stated = reads
-        on = OnAir(station, mode, watts=stated, low=low, clock=clock, say=say)
+            if on.low:
+                station.arbiter.set_idle_drive(drive)
+                if station.arbiter.drive != drive:
+                    raise RigError("the transmit level could not be set; nothing sent")
+                on.low = station.level_held = False
+            on.watts = reads if sets and reads is not None else step
         on.set_power = set_power
+        set_power(*ramp[:1])
+        if on.low and not ramp:
+            say(f"the radio is at {spell_power(cfg.lowest_power_w)}, and the audio is lowered for an expected {spell_power(watts)}")
         session(on)
 
     return errand.run(unhurried(cfg, mode), path, work, hand_on=hand_on)

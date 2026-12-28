@@ -259,9 +259,9 @@ def test_rounds(module, compression, hold):
     assert any(not taken for end in ends for rows in end.rounds
                for mode, (taken, _) in rows.items() if end.catalog[mode] == 'data')
     if module is goshawk and not hold:
-        # The first data keying was lost. Its bytes are still outstanding at the change.
-        first, second, *_ = ends[0].data_modes()
-        assert first != second
+        # The first data keying was lost. The same data goes again, and an answer to it permits the change.
+        first, second, third, *_ = ends[0].data_modes()
+        assert first == second != third
 
 
 @pytest.mark.parametrize('module,hold,rounds', [
@@ -331,6 +331,7 @@ def test_smaller_recut():
 
     first = cut(29)
     assert first == end.admitted-end.flow()[0] > 0
+    link._ack(Control(acts=link.sent % 8, expect=link.base % 128))
     assert cut(40) == 0
     assert end.admitted-end.flow()[0] < first
     link._ack(Control(acts=link.sent))

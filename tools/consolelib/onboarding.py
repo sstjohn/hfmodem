@@ -3,6 +3,7 @@
 """One guided path from a connected radio to a Winlink mail session."""
 from __future__ import annotations
 import argparse
+from collections import Counter
 from datetime import datetime, timezone
 import getpass
 import json
@@ -108,7 +109,7 @@ def dependencies(install=False):
                 # package has no newer version. HRESULT may be signed or unsigned.
                 # https://github.com/microsoft/winget-cli/blob/master/doc/windows/package-manager/winget/returnCodes.md
                 if not windows or (exc.returncode & 0xFFFFFFFF) != 0x8A15002B:
-                    raise ValueError('The system installer did not finish. Complete the command above, then run hfmodem winlink again.') from exc
+                    raise ValueError('The system installer did not finish. Complete the command above, then run hfmodem wl mail again.') from exc
         if windows:
             if any(name in missing for name in ('rigctl', 'rigctld')):
                 print(f'Downloading and installing Hamlib {windows_hamlib.HAMLIB_VERSION} '
@@ -123,14 +124,38 @@ def dependencies(install=False):
             return
     action = '). Setup can install: ' if windows else '). Run: '
     raise ValueError('Radio tools are missing (' + ', '.join(missing) + action + instruction +
-                     '\nThen run hfmodem winlink again, or use hfmodem console setup --install-system-deps.')
+                     '\nThen run hfmodem wl mail again, or use hfmodem console setup --install-system-deps.')
+
+
+#: FTDI chips with several ports, whose Windows driver ends each port's serial number in its letter.
+FTDI_MULTIPLE = {(0x0403, 0x6010), (0x0403, 0x6011)}
 
 
 def serial_choices():
     from serial.tools import list_ports
     ports = list(list_ports.comports())
     ports.sort(key=lambda p: ('standard' in (getattr(p, 'interface', '') or '').lower(), p.device))
-    return [(f'{p.description} ({p.device})', p.device) for p in ports]
+    cables = Counter(map(usb_cable, ports))
+    return [(f'{p.description} ({p.device})' + (f', one of {n} ports on the same USB cable'
+                                                if (n := cables[usb_cable(p)]) > 1 and usb_cable(p) else ''), p.device)
+            for p in ports]
+
+
+def usb_cable(port):
+    """What the ports of one USB device have in common, or None where the system doesn't say."""
+    serial, place = port.serial_number or '', (port.location or '').partition(':')[0]
+    if (port.vid, port.pid) in FTDI_MULTIPLE and serial[-1:] in tuple('ABCD') and not place:
+        serial = serial[:-1]
+    same = place or serial
+    return (port.vid, port.pid, same) if port.vid and same else None
+
+
+def beside(cat):
+    """The other serial ports on the CAT port's USB cable."""
+    from serial.tools import list_ports
+    ports = list(list_ports.comports())
+    cable = next((usb_cable(p) for p in ports if same_port(p.device, cat)), None)
+    return [p.device for p in ports if cable and usb_cable(p) == cable and not same_port(p.device, cat)]
 
 
 def audio_choices(kind, devices=None):
@@ -288,21 +313,25 @@ def serial_speed(model, port, speeds, rts_keys=False, line_keys=False):
 
 
 def keying_port(line, cat=None):
+    """The port the operator picks. A radio with two on its cable takes CAT on one and is usually
+    keyed from the other, so that one is offered first."""
+    near = beside(cat) if cat else []
     return choose(f'Serial port whose {line.upper()} line keys the radio',
                   [(f'{label}, the CAT port itself' if cat and same_port(port, cat) else label, port)
-                   for label, port in serial_choices()])
+                   for label, port in sorted(serial_choices(), key=lambda choice: choice[1] not in near)])
 
 
 LINES = [('RTS line of a serial port', 'rts'), ('DTR line of a serial port', 'dtr')]
+VOX = ("The radio's VOX: suits the slower modes, not PACTOR", 'vox')
 
 
 def uncontrolled_radio(args):
     """`generic_radio`'s answer for a radio with no CAT."""
     if args.ptt == 'cat':
-        raise ValueError('A radio with no CAT is keyed by its VOX, or by the RTS or DTR line of a serial port.')
+        raise ValueError('A radio with no CAT is keyed by the RTS or DTR line of a serial port, or by its VOX.')
     print('Without CAT you set the frequency, mode and power on the radio, and each mail call asks you to. '
           'Chat and the other modes that change frequency need CAT.')
-    keying = args.ptt or choose('What keys the radio', [("The radio's VOX", 'vox'), *LINES])
+    keying = args.ptt or choose('What keys the radio', [*LINES, VOX])
     ptt = '' if keying == 'vox' else args.ptt_port or keying_port(keying)
     return 'generic', dict(cat='none', mode='USB'), '', keying, ptt
 
@@ -326,7 +355,7 @@ def generic_radio(args):
         known['max_watts'] = facts.watts
     for hint in radios.MENUS.get(picked.model, ()):
         print('On the radio: ' + hint)
-    ways = ([('CAT command', 'cat')] if facts.cat_ptt else []) + [*LINES, ("The radio's VOX", 'vox')]
+    ways = ([('CAT command', 'cat')] if facts.cat_ptt else []) + [*LINES, VOX]
     interactive = args.hamlib_model is None and args.radio is None
     keying = args.ptt or (choose('What keys the radio', ways) if interactive else ways[0][1])
     ptt = args.ptt_port if keying in ('rts', 'dtr') else ''
@@ -473,7 +502,7 @@ def compose_mail(recipient, subject, body):
 
 def resend_command(mode, args, peer):
     channel = args.peer if args.peer and args.band else peer['id']
-    words = ['hfmodem', 'winlink', mode, channel,
+    words = ['hfmodem', 'wl', 'mail', mode, channel,
              *(['--band', str(args.band)] if args.band else []),
              *([f'--sid={args.sid}'] if args.sid else []), '--send', 'again']
     return subprocess.list2cmdline(words) if sys.platform == 'win32' else shlex.join(words)
@@ -513,8 +542,9 @@ MAIL_MODEMS = [('PACTOR: steady when signals are weak or fading', 'pactor'),
                ('Ion HF', 'ion')]
 
 
-def winlink_parser():
-    parser = argparse.ArgumentParser(prog='hfmodem winlink', description='Set up, choose a gateway and exchange Winlink mail. Ctrl-C stops the session.')
+def winlink_parser(verbs=()):
+    parser = argparse.ArgumentParser(prog='hfmodem wl mail', description='Set up, choose a gateway and exchange Winlink mail. Ctrl-C stops the session.',
+                                     epilog=f'Mail commands: {", ".join(verbs)}. Each has its own --help.' if verbs else None)
     from hfmodem.core import rxwidth
     rxwidth.add_choice(parser)
     parser.add_argument('mode', nargs='?', choices=[mode for _, mode in MAIL_MODEMS], help='mail modem')
@@ -540,7 +570,7 @@ RECEIVE_ONLY = 'Station is receive-only. Run hfmodem console setup --replace --t
 
 def call_words(mode, peer, send=None, client_sid=None, rx_width=None):
     """The console command for one mail call. Without a send it only receives."""
-    words = [mode, 'fly', peer['id'], '--sense', '--no-witness', '--prepare-radio']
+    words = [mode, 'fly', peer['id'], '--mail', 'wl', '--sense', '--no-witness', '--prepare-radio']
     if rx_width:
         words += ['--rx-width', rx_width]
     if client_sid is not None:
@@ -606,10 +636,13 @@ def needs_password():
     return True
 
 
-def winlink(argv=None):
+def winlink(argv, verbs=()):
     from hfmodem.core import config
-    from . import drafts, logbook, mail
-    parser = winlink_parser()
+    from . import drafts, logbook, mail, station
+    parser = winlink_parser(verbs)
+    if argv and not argv[0].startswith('-') and argv[0] not in dict(map(reversed, MAIL_MODEMS)):
+        parser.error(f'{argv[0]!r} is neither a mail modem ({", ".join(mode for _, mode in MAIL_MODEMS)}) '
+                     f'nor a command ({", ".join(verbs)})')
     args = parser.parse_args(argv)
     if args.inbox:
         return inbox()
@@ -627,6 +660,8 @@ def winlink(argv=None):
         setup(['--install-system-deps'] if args.install_system_deps else [])
     cfg = config.load(operator.station_file())
     mode = args.mode or choose('Mail modem', MAIL_MODEMS)
+    if slow := station.vox_warning(mode, cfg):
+        print(slow)
     from . import roster, modes
     profile = modes.resolve(mode)
     incoming = retry and retry['p2p'] and retry['mode'] == mode and retry['peer'].get('incoming')
@@ -691,7 +726,7 @@ def winlink(argv=None):
     finally:
         if message and queued is None:
             draft = drafts.save(dict(to=recipient, cc='', subject=subject, body=body), [])
-            print(f'Your message is kept as a draft: hfmodem console wl mail new --draft {draft["id"]}')
+            print(f'Your message is kept as a draft: hfmodem wl mail new --draft {draft["id"]}')
     if message:
         send = queued
         print(f'Message saved in the outbox: {message.subject} → {recipient}')
@@ -702,7 +737,7 @@ def winlink(argv=None):
     try:
         from hfmodem.operator.bootstrap import console
         result = console(call_words(mode, peer, send, client_sid, args.rx_width) + ['--execute'])
-        print('Read saved mail with: hfmodem winlink --inbox')
+        print('Read saved mail with: hfmodem wl mail --inbox')
         return result
     finally:
         mail.GUIDED.reset(guided)
@@ -712,4 +747,5 @@ def winlink(argv=None):
         if send:
             records = logbook.records(profile, call=peer['call'])
             if records and logbook.started(records[0]) >= since and mail.pending(records[0]):
-                print(mail.UNCONFIRMED.format('This command') + f':\n  {resend_command(mode, args, peer)}')
+                said = mail.UNCONFIRMED if mail.may_have_arrived(records[0]) else mail.UNSENT
+                print(said.format('This command') + f':\n  {resend_command(mode, args, peer)}')

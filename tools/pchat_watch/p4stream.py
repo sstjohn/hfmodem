@@ -130,20 +130,26 @@ class Bank:
         impulses = np.zeros((len(codes), TRANSFORM), complex)
         impulses[:, :self.length:2] = np.asarray(codes)
         self.codes = np.conj(fft(impulses, axis=1)).astype(np.complex64)
-        gate = np.zeros(TRANSFORM)
-        gate[:self.length:2] = 1
-        self.gate = np.conj(fft(gate)).astype(np.complex64)
         pulse = np.zeros(TRANSFORM)
         pulse[np.arange(-GUARD, GUARD + 1)] = PULSE
         self.pulse = np.conj(fft(pulse)).astype(np.complex64)
         self.energy = np.vdot(codes[0], codes[0]).real
+
+    def power(self, chips, size):
+        """The energy under a code's chips, every second sample, from each of `size` samples on."""
+        taps, out = self.length // 2, np.empty((len(chips), size))
+        for odd in (0, 1):
+            run = np.zeros((len(chips), ceil(size / 2) + taps + 1))
+            np.cumsum(chips[:, GUARD + odd:GUARD + odd + 2*run.shape[1] - 2:2], axis=1, out=run[:, 1:])
+            out[:, odd::2] = (run[:, taps:] - run[:, :-taps])[:, :(size - odd + 1) // 2]
+        return out
 
     def shares(self, spectrum, size):
         """(codes, carriers, `size` samples) from a transform whose first
         `GUARD` samples lead the first of them."""
         rolled = np.stack([np.roll(spectrum, -shift) for shift in self.shifts]) * self.pulse
         chips = np.abs(ifft(rolled, axis=1))**2
-        power = ifft(fft(chips, axis=1) * self.gate, axis=1).real[:, GUARD:GUARD + size]
+        power = self.power(chips, size)
         floor = max(float(power.max()) * 1e-7, 1e-20)
         out = np.empty((len(self.codes), len(self.shifts), size), np.float32)
         for row, code in zip(out, self.codes):

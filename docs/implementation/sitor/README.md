@@ -29,6 +29,13 @@ and end marker. Broadcast assigned frequencies and USB dial frequencies differ:
 the SITOR default audio centre is 1700 Hz, so a 518 kHz assigned frequency
 corresponds to a 516.3 kHz USB dial.
 
+## Combining the two copies
+
+When the two SITOR-B copies of a character are not the same valid word, the receiver adds their soft
+decisions, weighting each copy by how clean it is, and prints the best-matching word if it leads by a
+margin and `_` otherwise. M.625 §4.3 instead takes the valid copy, and counts two different valid
+copies as mutilated.
+
 ## Scope and evidence
 
 The library includes waveform generation for RTTY and SITOR.

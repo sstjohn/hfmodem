@@ -9,8 +9,11 @@ place to send. Chat takes --dry-run too, and sends without --execute.
 
 Start here
   setup                    set up the radio, audio and callsign; sends nothing
-  winlink                  pick a gateway and exchange mail, step by step
+  wl mail                  pick a gateway for Winlink mail, step by step
+  rp mail                  show the RadioPost inbox and queue
   peers refresh            fetch the stations on the air now
+  computer                 which modes this computer is probably fast enough
+                           for; needs no radio and sends nothing
 
 Listen
   monitor                  decode every mode on the rig's dial; never sends
@@ -24,6 +27,8 @@ Listen
   beacon monitor --hop     the same on 20, 17, 15, 12 and 10 m in turn
   wspr monitor --hop       another band every two minutes, by the schedule
                            other WSPR stations use
+  wspr heard               who has heard this station's WSPR in the last day;
+                           --days N looks further back
   monitor --list-modes     the other modes: rtty, cw, ale, navtex, wwv and more
   pactor collect --preview
                            rank the busiest PACTOR channels
@@ -87,7 +92,8 @@ Send and receive mail
                            look at a held message, or say what becomes of it
   MODE fly CALL --band 40 --sense --dry-run
                            call one gateway; vara also needs --bw 2300,
-                           pactor is PACTOR-3 unless you add --p4-mail
+                           pactor is PACTOR-3 unless you add --p4-mail;
+                           --mail SYSTEM is wl or rp
   MODE fly CALL --sense --send outbox --dry-run
                            the same, and send the queue
   MODE campaign --band 80 --cycles 3 --sense --dry-run
@@ -163,8 +169,9 @@ import signal
 import sys
 import textwrap
 
-from consolelib import (arm, campaign, capability, claim, fingerprints, logbook, modes, multimode,
-                        power, roster, station)
+from consolelib import (arm, campaign, capability, claim, fingerprints, logbook, mailsystem, modes,
+                        multimode, power, roster, station)
+from hfmodem.core import ending
 
 INTERRUPTED = 130
 
@@ -298,6 +305,7 @@ def fly_arguments(parser, mode, own, flight):
     if mode.name in modes.KNOWN:
         flight.add_argument('--idcall', help='CW station callsign, independent of the digital caller; '
                             'default: IDCALL, [station] idcall, then digital mycall')
+    mailsystem.add_choice(flight)
     flight.add_argument('--send', metavar='FILE|delivery|long|noise[:SIZE]|outbox|again',
                         help='a message to send; `delivery` sends a test message addressed out of Winlink, '
                              'its subject naming this gateway and mode; `long` sends lorem text '
@@ -494,6 +502,10 @@ def monitor_parser(mode=None):
                              'flight wrote, as fast as it decodes')
     source.add_argument('--arm', metavar='NAME', help="decode the recording of one of our calls: its folder "
                                                   "name in the mode's arms/")
+    if mode:
+        parser.add_argument('--json', metavar='FILE',
+                            help='with --wav: write a JSON line for each transmission to FILE, or - for '
+                                 'the screen, and nothing else; docs/monitor-json.md')
     parser.add_argument('--freq', type=float, metavar='KHZ',
                         help="the rig's dial, set once before listening; a Kiwi's dial")
     parser.add_argument('--span', type=int, nargs='+', metavar='HZ',
@@ -682,6 +694,10 @@ def dispatch(mode, args):
         with claim.lease(mode):
             return station.rig_report(mode, args.as_json, args.against, args.watch, args.band)
     now = datetime.now(timezone.utc)
+    from consolelib import mail
+    if not mail.GUIDED.get() and (cfg := station.resolve_selection()._STATION_CONFIG):
+        if slow := station.vox_warning(mode.name, cfg):
+            print(slow, flush=True)
     if args.action == 'campaign':
         return campaign.run(mode, args, now)
     plan = arm.plan(mode, args, now)
@@ -690,6 +706,7 @@ def dispatch(mode, args):
         arm.said_first(mode, plan)
         print(arm.spelled(plan))
         arm.warn_after_robust_p3(mode, plan)
+        mailsystem.warn(mode, plan.get('mail_system'))
         if args.qualify:
             print(f'A flight would put the snapshot {args.qualify} names on this arm\'s '
                   'PYTHONPATH and refuse, before the lock, anything the interpreter '
@@ -699,7 +716,7 @@ def dispatch(mode, args):
 
 
 def run(argv):
-    argv = list(sys.argv[1:] if argv is None else argv)
+    argv = ending.respelled(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ('-h', '--help', 'help'):
         print(help_text().strip())
         return 0 if argv else 2
@@ -740,13 +757,13 @@ def run(argv):
         if argv[0] == 'setup':
             from consolelib import onboarding
             return onboarding.setup(argv[1:])
+        if argv[0] == 'computer':
+            from consolelib import computer
+            return computer.main(argv[1:])
         if argv[0] == 'rig':
             capability.check('rig', 'cat')
             from consolelib import rigprofile
             return rigprofile.run(argv[1:])
-        if argv[0] == 'winlink':
-            from consolelib import onboarding
-            return onboarding.winlink(argv[1:])
         if argv[0] == 'voice':
             capability.check('voice', 'voice')
             from consolelib import voice
@@ -770,7 +787,8 @@ def run(argv):
             return monitor.report(args)
         if argv[0] in ('ft8', 'wspr', 'ohfd'):
             from consolelib import harrier
-            capability.flight(argv[0], harrier.parser(argv[0]).parse_args(argv[1:]))
+            if (args := harrier.parser(argv[0]).parse_args(argv[1:])).action != 'heard':
+                capability.flight(argv[0], args)
             return harrier.run(argv[0], argv[1:])
         if argv[0] == 'packet':
             from consolelib import packet
@@ -892,7 +910,7 @@ def main(argv=None):
         signal.signal(signal.SIGINT, signal.default_int_handler)
     argv = list(sys.argv[1:] if argv is None else argv)
     # RadioPost reserves hardware only after it finds a gateway to tune.
-    if argv[:1] not in (['wl'], ['rp']) or argv[1:3] == ['mail', 'listen']:
+    if argv[:1] not in (['wl'], ['rp'], ['computer']) or argv[1:3] == ['mail', 'listen']:
         claim.hardware.reserve()
     try:
         return run(argv)

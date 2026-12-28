@@ -178,12 +178,20 @@ def table_build(setup_config, tmp_path, monkeypatch):
     return SimpleNamespace(run=run, here=here, warned=warned, assets=tmp_path / 'lib/hfmodem/shrike/assets')
 
 
-def test_mfsk_table_build(setup_config, tmp_path):
+@pytest.fixture
+def isolated_build(setup_config, monkeypatch):
+    build = setup_config['cmdclass']['build_py']
+    absent = "import sys; sys.modules.update(dict.fromkeys(('hfhost', 'creance', 'scipy', 'serial', 'sounddevice')))\n"
+    monkeypatch.setitem(build.run.__globals__, 'RUN', absent + build.run.__globals__['RUN'])
+    return build
+
+
+def test_mfsk_table_build(isolated_build, tmp_path):
     import json
     from setuptools import Distribution
     from hfmodem.osprey.t1 import verified
 
-    build = setup_config['cmdclass']['build_py'](Distribution())
+    build = isolated_build(Distribution())
     build.build_lib = str(tmp_path)
     target = tmp_path / 'hfmodem/osprey/T1.json'
     target.parent.mkdir(parents=True)
@@ -508,13 +516,13 @@ def test_nonlimited_pyo3_requires_interpreter_specific_tag(support, monkeypatch,
         support.validate_wheel(wheel(tmp_path), 'win_amd64')
 
 
-def test_aether_wheel_patterns_and_mercury_graphs(setup_config, tmp_path, monkeypatch):
+def test_aether_wheel_patterns_and_mercury_graphs(isolated_build, tmp_path, monkeypatch):
     from hashlib import sha256
     from setuptools import Distribution
     from setuptools.command.build_py import build_py
     from hfmodem.osprey import coding
 
-    build = setup_config['cmdclass']['build_py'](Distribution())
+    build = isolated_build(Distribution())
     build.build_lib = str(tmp_path)
     target = tmp_path / 'hfmodem/kite/patterns.bin'
     graphs = tmp_path / 'hfmodem/osprey/graphs.dat'

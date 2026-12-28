@@ -43,7 +43,7 @@ from hfmodem.core.contact_end import REPORT_HINT, ended_badly
 from hfmodem.core.launcher_args import MAIL_VALUES, mail_words
 from hfmodem.winlink import MAIL_CAP_S
 
-from . import rfgain, operator, claim, cleanup, logbook, mail, modes, residency, roster, station, view
+from . import rfgain, operator, claim, cleanup, logbook, mail, mailsystem, modes, residency, roster, station, view
 
 PACKAGE = station.ROOT / 'packages/hfmodem'
 STAGING = Path(os.environ['HFMODEM_SOURCE_BASELINE']) if os.environ.get('HFMODEM_SOURCE_BASELINE') else None
@@ -230,6 +230,8 @@ def plan(mode, args, now):
             if retry and retry['p2p'] and args.peer.upper() != retry['p2p']:
                 raise ValueError(f'This message is for {retry["p2p"]}.') from None
             raise
+    chosen = mailsystem.choose(mode, peer, args)
+    args.mail_system = chosen and chosen['system']
     generation = None
     if mode.name == 'pactor':
         from . import pactor
@@ -412,6 +414,7 @@ def plan(mode, args, now):
     return dict(arm=name, directory=str(directory), mode=fly_mode, pounce_s=args.pounce,
                 **({'rf_gain_run': run} if run else {}),
                 call=peer['call'], band_m=peer['band_m'], centre_hz=peer['centre_hz'],
+                **({'mail_system': chosen} if chosen else {}),
                 dial_hz=peer['dial_hz'], peer=peer, level=level, delivery=delivery, outbox=outbox,
                 **(dict(named_mail=named_mail) if named_mail or send and not delivery and not outbox else {}),
                 **(dict(again=mail.retry_notes(retry, mail.send_paths(send)), p2p=retry['p2p']) if retry else {}),
@@ -452,12 +455,6 @@ def warn_after_robust_p3(mode, plan):
 
 def said_first(mode, plan, indent=''):
     """What this call is, above the command that makes it."""
-    from .gateways import CODES, RADIOPOST, service
-    peer = plan.get('peer', {})
-    if mode.name in CODES and RADIOPOST in peer.get('sources', ()) and '--mail-radiopost' not in plan['command']:
-        note = ('warning: RadioPost only, calling with Winlink' if service(peer) == 'RadioPost'
-                else 'takes both Winlink and RadioPost')
-        print(f'{indent}{peer["call"]} {note}. For RadioPost add --radiopost.', flush=True)
     for note in plan.get('again', ()):
         print(indent + note, flush=True)
     if mode.name == 'pactor':
@@ -465,6 +462,9 @@ def said_first(mode, plan, indent=''):
         print(indent + pactor.choice(plan), flush=True)
         if said := pactor.suggest_longpath(plan):
             print(indent + said, flush=True)
+    if chosen := plan.get('mail_system'):
+        for line in mailsystem.spelled(plan['peer'], chosen).splitlines():
+            print(indent + line, flush=True)
 
 
 def spelled(plan):
@@ -475,12 +475,18 @@ def spelled(plan):
     if plan['adjustments'].get('p4_mail'):
         adjustment = plan['adjustments']
         timing = plan['tx_timing_plan']
-        line += (f"\n  P4 arm: {adjustment['p4_arm']}; {adjustment['p4_arm_purpose']}"
-                 f"\n  Overrides: {adjustment['p4_arm_overrides']}"
-                 f"\n  Timing: answer offset {adjustment['p4_answer_offset']:.3f} s; "
+        line += f"\n  P4 arm: {adjustment['p4_arm']}; {adjustment['p4_arm_purpose']}"
+        if overrides := adjustment['p4_arm_overrides']:
+            line += '\n  Overrides: ' + shlex.join(word for pair in overrides.items() for word in pair if word is not None)
+        evidence = timing['p4_answer_residual_evidence']
+        if adjustment['p4_default_residual']:
+            evidence = 'built-in default'
+        elif '--p4-answer-residual-ms' in overrides:
+            evidence = evidence.removesuffix('; station: ')
+        line += (f"\n  Timing: answer offset {adjustment['p4_answer_offset']:.3f} s; "
                  f"tx latency {timing['tx_latency_ms']:g} ms ({timing['latency_source']}); "
                  f"P4 residual {timing['p4_answer_residual_ms']:g} ms "
-                 f"({timing['p4_answer_residual_evidence'] or 'uncalibrated'}); {timing['chain']}")
+                 f"({evidence or 'station setting'}); {timing['chain']}")
     generation = plan.get('generation')
     if generation:
         choice = (f'P{generation["level"]} mail' if generation['level'] is not None else
@@ -927,6 +933,7 @@ def fly(mode, plan, qualify=None):
                 record = logbook.read_metadata(Path(plan['directory']) / 'provenance.json')
                 if record and record.get('ended_utc') and mail.pending(record):
                     print('  send again: ' + mail.resend_command(mode.name, record), flush=True)
+            mailsystem.warn(mode, plan.get('mail_system'))
         if capture is not None and trouble is not None and not primary:
             raise trouble
 
@@ -1029,6 +1036,7 @@ def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenanc
             plan['mail_owner'] = dict(pid=os.getpid(), started=claim.hardware.process_started(os.getpid()))
         try:
             said_first(mode, plan)
+            mailsystem.warn(mode, plan.get('mail_system'))
             note = claim.spacing_note(mode, plan['call'], now)
             if note:
                 print(note, flush=True)
@@ -1121,9 +1129,10 @@ def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenanc
                 plan['cleanup'] = inherited if inherited['complete'] else bring_down(directory, descriptor, env=plan['env'])
                 line = f"  {plan['cleanup']['line'] or 'NO PTT LINE evidence'}\n"
                 sink.write(line)
-                put([line] if interrupted else screen.feed(line), sink, line)
-                if not plan['cleanup']['complete']:
-                    print('  cleanup NOT CONFIRMED', flush=True)
+                if launcher is not None or plan['cleanup']['line']:
+                    put([line] if interrupted and plan['cleanup']['line'] == 'PTT LINE low' else screen.feed(line), sink, line)
+                if launcher is not None and not plan['cleanup']['complete']:
+                    print('  cleanup NOT CONFIRMED: look at the radio, and if it is transmitting, stop it there', flush=True)
                     if code == 0:
                         code = 1
                 try:

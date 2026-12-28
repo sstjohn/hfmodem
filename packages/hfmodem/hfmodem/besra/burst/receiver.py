@@ -35,6 +35,7 @@ _TONES_IN_WORD, _FADED = 3., .3
 # and shorter looks lose words weakened by a fade.
 _TIMING_S, _TIMING_ERRORS = 10, 5.
 _SILENT_ROWS = 210
+_EASED_LLR = 8.
 
 
 @dataclass
@@ -65,7 +66,12 @@ class Frame:
 
 
 def decode_word(fmt: Format, llr: np.ndarray, session: int) -> bytes | None:
-    bits = stream_code(fmt.k, fmt.n).decode(llr)
+    code = stream_code(fmt.k, fmt.n)
+    bits = code.decode(llr)
+    if bits is None:
+        # Peak limiting in the transmitter leaves a few bits wrong and as sure as the right
+        # ones, however strong the signal. The checks turn them once all are less sure.
+        bits = code.decode(np.clip(llr, -_EASED_LLR, _EASED_LLR))
     if bits is None:
         return None
     body = np.packbits(bits ^ SCRAMBLE[:fmt.k]).tobytes()

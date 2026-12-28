@@ -13,9 +13,9 @@ Project contact: [hfmodem@ssj.lol](mailto:hfmodem@ssj.lol).
 |---|---|---|---|
 | PACTOR | Beta (1, 3 and 4); experimental (2) | shrike | [PACTOR guide](viz/pactor-explained.html), [PACTOR-4 protocol and PRNG](viz/pactor4-explained.html), [PACTOR-4 status](STATUS.md#pactor-4) |
 | VARA | Beta | kestrel | [VARA](viz/vara-explained.html) |
-| ARDOP | Beta; experimental (Burst) | besra | [ARDOP](viz/ardop-explained.html), [Burst](protocols/ardop/22-BURST.md) |
-| Mercury | Experimental | osprey | [Station setup and waveforms](implementation/mercury/MODEM.md) |
-| Data2G | Experimental | goshawk | [Station use and mode coverage](implementation/data2g/MODEM.md) |
+| ARDOP | Beta; alpha (Burst) | besra | [ARDOP](viz/ardop-explained.html), [Burst](protocols/ardop/22-BURST.md) |
+| Mercury | Alpha | osprey | [Station setup and waveforms](implementation/mercury/MODEM.md) |
+| Data2G | Beta | goshawk | [Station use and mode coverage](implementation/data2g/MODEM.md) |
 | Robust Packet | Experimental | brubru | [Illustrated guide](viz/robust-packet-explained.html), [waveform](protocols/robust-packet/waveform.md), [framing](protocols/robust-packet/framing.md), [link boundary](implementation/robust-packet/link.md), [station](implementation/robust-packet/station.md) |
 | HF packet | Experimental | brubru | [HF packet](hf-packet.md) |
 | RTTY, SITOR and NAVTEX | Alpha; experimental (SITOR-A) | lanner | [Illustrated text-mode guide](viz/rtty-explained.html), [implementation](implementation/sitor/README.md), [SITOR-A contacts](protocols/sitor/SITOR-A.md) |
@@ -23,14 +23,16 @@ Project contact: [hfmodem@ssj.lol](mailto:hfmodem@ssj.lol).
 | Maritime DSC | Experimental | bateleur | [Calls and distress alerts](protocols/bateleur/DSC.md) |
 | WWV and WWVH time signals | Experimental | melierax | [Time signals](clock.md) |
 | NCDXF beacons | Experimental; receive only | melierax | [Beacons](beacons.md) |
-| Aether HF | Experimental; follows a published draft | kite | [Aether HF](console-radiopost.md#aether-hf) |
+| Aether HF | Beta | kite | [Aether HF](console-radiopost.md#aether-hf) |
 | Ion HF | Experimental; not yet used on the air | kahu | [Ion HF](CONSOLE.md#ion-hf) |
 | HFDL, as an aircraft or a ground station, and aviation SELCAL | Experimental | peregrine | [HF data link](protocols/hfdl/HFDL.md), [aviation SELCAL](protocols/selcal/SELCAL.md) |
 | JS8 | Experimental | harrier | [JS8](protocols/harrier/JS8.md) |
-| FT8 and WSPR | Experimental | harrier | [FT8 and WSPR](protocols/harrier/FT8-WSPR.md) |
-| OHFD | Experimental | harrier | [OHFD](protocols/harrier/OHFD.md) |
+| FT8 | Alpha | harrier | [FT8 and WSPR](protocols/harrier/FT8-WSPR.md) |
+| WSPR | Beta | harrier | [FT8 and WSPR](protocols/harrier/FT8-WSPR.md) |
+| OHFD | Beta | harrier | [OHFD](protocols/harrier/OHFD.md) |
 | sabir | Experimental | sabir | [Experimental mode](viz/sabir-explained.html) |
 | Voice and CW | Alpha | macagua, merlin | [Supervised contacts](CONSOLE.md#voice-and-cw) |
+| Voice over FreeDV | Experimental | caracara | [Contacts over FreeDV](CONSOLE.md#voice-over-freedv) |
 
 [Compare the modes](viz/flock-compared.html) to choose one for a contact, by reach, width,
 speed, modulation, coding and repeats. [Recorded evidence](../evidence/README.md) and [implementation evidence](STATUS.md) record completed
@@ -57,6 +59,7 @@ on macOS or Linux. To set up your radio, see
 | VARA transmit calibration | [Calibration](CONSOLE.md#vara-transmit-calibration) |
 | A contact went wrong: send it to the developers | [Contact reports](REPORT.md) |
 | Single-mode receive monitoring | [Console monitor](console-monitor.md) |
+| What a monitor hears in a recording, as JSON | [Monitor JSON](monitor-json.md) |
 | Mode announcements, sent and read | [RSID](rsid.md) |
 | Setting the clock from WWV, and sending a time signal | [Time signals](clock.md) |
 | Hearing FT8 and WSPR | [FT8 and WSPR](protocols/harrier/FT8-WSPR.md) |
@@ -64,7 +67,6 @@ on macOS or Linux. To set up your radio, see
 | Automatic ALE, calls and native text; selcall and paging | [HFLINK console](console-hflink.md) |
 | Application and modem hosts | [Host compatibility](HOST-COMPATIBILITY.md), [Winlink Modem Host Interface](WMHI.md) |
 | Station files | [Configuration](CONFIG.md) |
-| The original Mercury and Data2G programs | [Use them with a station](ORIGINAL-MODEMS.md) |
 | Shared components and mode implementations | [Architecture](../ARCHITECTURE.md) |
 
 ## Technical references
@@ -82,4 +84,3 @@ on macOS or Linux. To set up your radio, see
 The comparison, PACTOR, VARA and ARDOP figures are checked against their source
 data by `docs/viz/tools/build.py --check`. Sabir illustrations and recorded simulation
 results are maintained separately. Robust Packet, STANAG and text-mode guides use implementation-derived schematic data checked by the site tests. The PACTOR-4 guide includes offline waveform renders and permutation construction recipes. All nine illustrated guides can be opened offline.
-

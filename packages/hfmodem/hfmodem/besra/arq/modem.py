@@ -130,6 +130,9 @@ class BesraModem(ModemCore):
     _PAD_LEAD = 2400
     _PAD_TAIL = 4800
     _BURST_LEAD, _BURST_TAIL = 1200, 7200
+    #: Burst reads a stream: which of two headings it follows depends on what has come so far,
+    #: so it gets the audio in pieces of a radio's size.
+    _BURST_STEP = 1200
 
     def __init__(self, *, bandwidth: int = 500, timeout_s: int = 90,
                  leader_ms: int = modulator.DEFAULT_LEADER_MS,
@@ -987,11 +990,13 @@ class BesraModem(ModemCore):
             return
         with self._lock:
             if self._burst is not None and self._session is not None:
-                heard = self._burst.feed(np.concatenate([
+                audio = np.concatenate([
                     np.zeros(self._BURST_LEAD, dtype=np.float32),
                     np.asarray(samples, dtype=np.float32),
-                    np.zeros(self._BURST_TAIL, dtype=np.float32)]))
-                if heard or self._burst.owns:
+                    np.zeros(self._BURST_TAIL, dtype=np.float32)])
+                heard = [self._burst.feed(audio[at:at + self._BURST_STEP])
+                         for at in range(0, len(audio), self._BURST_STEP)]
+                if any(heard) or self._burst.owns:
                     return
         padded = np.concatenate([
             np.zeros(self._PAD_LEAD, dtype="<i2"), samples,

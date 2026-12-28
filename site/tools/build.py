@@ -83,7 +83,22 @@ DOCUMENTS = [('STATUS.md', 'status', 'Status'),
              ('README.md', 'docs', 'Documentation'),
              ('CONSOLE.md', 'console', 'Console and operator tools'),
              ('console-monitor.md', 'monitor', 'Passive monitoring'),
-             ('console-hflink.md', 'hflink', 'ALE and selcall console')]
+             ('console-hflink.md', 'hflink', 'ALE and selcall console'),
+             ('YOUR-RADIO.md', 'your-radio', 'Use your own radio'),
+             ('WMHI.md', 'wmhi', 'Winlink Modem Host Interface'),
+             ('console-mail.md', 'mail', 'Winlink mail'),
+             ('CHAT-CHESS.md', 'chess', 'Chess in hfmodem chat'),
+             ('CHAT-BATTLESHIP.md', 'battleship', 'Battleship in hfmodem chat'),
+             ('BBS.md', 'bbs', 'Classic bulletin board'),
+             ('VCHAT-BBS.md', 'bbs-files', 'Chat BBS files'),
+             ('REPORT.md', 'report', 'Contact reports'),
+             ('protocols/pactor/pactor-payload-cipher.md', 'pactor-cipher', 'PACTOR payload cipher interface'),
+             ('protocols/sabir/UPGRADE.md', 'sabir-upgrade', 'Station recognition and modem changes'),
+             ('protocols/sabir/STREAMING.md', 'sabir-streaming', 'Sabir PCM transport'),
+             ('protocols/sabir/SOUNDING.md', 'sabir-sounding', 'Sabir channel probes'),
+             ('protocols/sitor/README.md', 'sitor', 'RTTY, SITOR and NAVTEX references'),
+             ('implementation/vara/31-backlog-overs.md', 'vara-backlog', 'VARA backlogged host writes'),
+             ('implementation/vara/32-post-grant-ask-u1.md', 'vara-poll', 'VARA poll window after a turn grant')]
 
 GOATCOUNTER = ('<script data-goatcounter="https://hfmodem.goatcounter.com/count" '
                'async src="//gc.zgo.at/count.js"></script>')
@@ -99,7 +114,7 @@ def reference_inventory(paths):
         path = Path(source)
         if (path.is_absolute() or '..' in path.parts or path.as_posix() != source
                 or not (source.startswith(('docs/', 'packages/', 'tools/', 'evidence/'))
-                        or source in {'README.md', 'ARCHITECTURE.md', 'SECURITY.md', 'RELATED-WORK.md'})
+                        or source in {'examples/station.toml', 'README.md', 'ARCHITECTURE.md', 'SECURITY.md', 'RELATED-WORK.md'})
                 or not (ROOT / path).resolve().is_relative_to(ROOT)
                 or not (ROOT / path).is_file()):
             raise ValueError(f'Invalid public reference: {source}')
@@ -119,7 +134,9 @@ MOVED = {f'docs/protocols/{name}': f'docs/implementation/{name}' for name in (
     'vara/22-turnaround-capture.md', 'vara/24-lower-record-recovery.md',
     'vara/25-recovery-diagnostics.md', 'vara/27-nak-scan-deadline.md',
     'vara/28-short-final-nak-retry.md', 'vara/29-low-level-data-nacks.md')}
+MOVED['docs/ORIGINAL-MODEMS.md'] = 'docs/implementation/data2g/MODEM.md'
 MOVED['packages/hfmodem/hfmodem/shrike/safecomlink.py'] = 'packages/hfmodem/hfmodem/shrike/pchat_unproto.py'
+MOVED['packages/hfmodem/hfmodem/kestrel/tx/bw500_pulse.py'] = 'packages/hfmodem/hfmodem/kestrel/tx/tone_pulse.py'
 
 
 # Search titles and descriptions for the site's own pages, by output route.
@@ -129,8 +146,8 @@ METADATA = {
         'Recorded contacts from W9SSJ. Listen to an exchange and inspect what crossed the air.'
         ),
     'about/index.html': (
-        'hfmodem: multimode software modem featuring PACTOR-3',
-        'Open-source multimode HF modem: the first PACTOR-3 beyond its original hardware, the first open-source PACTOR-4 monitor, VARA mail since September 2026.'),
+        'hfmodem: multimode software modem featuring PACTOR-4',
+        'Open-source software modem for HF radio, featuring PACTOR-4: Winlink and RadioPost mail, chat and bulletin boards, with a computer connected to your radio.'),
     'pactor/index.html': (
         'PACTOR 1–4 in hfmodem: waveform, coding and ARQ',
         'How hfmodem’s shrike implements PACTOR-1, -2, -3 and -4: FSK and multicarrier '
@@ -215,6 +232,51 @@ METADATA = {
         '2G ALE and HF selcall with the hfmodem console',
         'Run a 2G ALE station that scans, answers, links and exchanges text, or a '
         'held-channel HF selcall station, from the hfmodem console.'),
+    'your-radio/index.html': (
+        'Use your own radio · hfmodem',
+        'Set up radio control and sound, choose a profile and set the transmit drive in hfmodem.'),
+    'wmhi/index.html': (
+        'Winlink Modem Host Interface · hfmodem',
+        'Enable the experimental WMHI interface between a Winlink mail program and hfmodem.'),
+    'mail/index.html': (
+        'Winlink mail · hfmodem',
+        'Listen for peer mail, check the inbox and resume interrupted Winlink transfers from the console.'),
+    'chess/index.html': (
+        'Chess in hfmodem chat · hfmodem',
+        'Invite a station running hfmodem or VarAC and play chess on the board or in a terminal.'),
+    'battleship/index.html': (
+        'Battleship in hfmodem chat · hfmodem',
+        'Place ships and play Battleship with a station running hfmodem or VarAC.'),
+    'bbs/index.html': (
+        'Classic bulletin board · hfmodem',
+        'Connect to a station bulletin board, read messages and play text games over the radio.'),
+    'bbs-files/index.html': (
+        'Chat BBS files · hfmodem',
+        'Download files or serve a directory over VARA, PACTOR or ARDOP chat.'),
+    'report/index.html': (
+        'Contact reports · hfmodem',
+        'Save a contact recording, log and settings in one file with hfmodem report.'),
+    'pactor-cipher/index.html': (
+        'PACTOR payload cipher interface · hfmodem',
+        'Register a Python plug-in that supplies a PACTOR payload cipher for both stations.'),
+    'sabir-upgrade/index.html': (
+        'Station recognition and modem changes · hfmodem',
+        'How two hfmodem stations recognize each other and choose a modem using channel probes.'),
+    'sabir-streaming/index.html': (
+        'Sabir PCM transport · hfmodem',
+        'Exchange 48 kHz samples with the Sabir modem and collect received application bytes.'),
+    'sabir-sounding/index.html': (
+        'Sabir channel probes · hfmodem',
+        'Measure a radio path and find out which modems the other station runs before calling.'),
+    'sitor/index.html': (
+        'RTTY, SITOR and NAVTEX references · hfmodem',
+        'Find the SITOR-A protocol, character code tables and receiver limits for radiotelex and NAVTEX.'),
+    'vara-backlog/index.html': (
+        'VARA backlogged host writes · hfmodem',
+        'How VARA queues host writes and combines data into full overs after rate selection.'),
+    'vara-poll/index.html': (
+        'VARA poll window after a turn grant · hfmodem',
+        'How long a VARA responder waits for the caller’s poll before requesting the turn.'),
     'docs/index.html': (
         'hfmodem documentation: operator guides and protocol references',
         'Index of hfmodem operator guides, protocol references and recorded results, with '
@@ -324,6 +386,9 @@ MISSING = '''<!doctype html>
 <footer class="wrap">{colophon}</footer></body></html>'''
 
 
+DOWNLOADS = ('.z', '.png')
+
+
 def reference_route(source):
     source = Path(source)
     for filename, route, _ in DOCUMENTS:
@@ -331,9 +396,14 @@ def reference_route(source):
             return Path(route) / 'index.html'
     if source.parent == Path('docs/viz') and source.name in ROUTES:
         return Path(ROUTES[source.name]) / 'index.html'
+    return archive_route(source)
+
+
+def archive_route(source):
+    source = Path(source)
     if source.name == 'README.md':
         return Path('reference') / source.parent / 'index.html'
-    if source.suffix == '.z':
+    if source.suffix in DOWNLOADS:
         return Path('reference') / source
     return Path('reference') / source.with_suffix(source.suffix + '.html' if source.suffix != '.md' else '.html')
 
@@ -437,7 +507,20 @@ def markdown(text):
     return '\n'.join(out)
 
 
+def resolve(target, source, page, fragments):
+    href = link(target, source, page)
+    if href is None:
+        raise ValueError(f'Unresolved link in {source} ({page}): {target}')
+    url = urlsplit(href)
+    if url.fragment and not (url.scheme or url.netloc):
+        dest = Path(page).parent / url.path if url.path else Path(page)
+        fragments.append((source, target, dest, unquote(url.fragment)))
+    return href
+
+
+
 def build(output):
+    fragments = []
     output.mkdir(parents=True, exist_ok=True)
     for name in ('style.css', 'navigation.css', 'release-notice.css', 'favicon.svg', 'CNAME', 'accessibility.css'):
         shutil.copyfile(ROOT / 'site' / name, output / name)
@@ -511,16 +594,10 @@ def build(output):
         text = text.replace('href="/"', 'href="../"')
         text = text.replace('href="../README.md">Documentation', 'href="../docs/">Documentation')
         text = text.replace('href="../STATUS.md', 'href="../status/')
-        text = re.sub(r'href="(../protocols/[^"]+)"',
-                      lambda m: 'href="'+html.escape(link(m[1], 'docs/viz/'+filename, route+'/index.html') or '../docs/', quote=True)+'"', text)
-        # New protocol guides point directly to reviewed implementation files.
-        # A missing clearance is a build failure, not a silent docs-index detour.
         def guide_reference(match):
-            target = link(match[1], 'docs/viz/'+filename, route+'/index.html')
-            if target is None:
-                raise ValueError(f'Unreviewed guide reference in {filename}: {match[1]}')
+            target = resolve(match[1], 'docs/viz/'+filename, route+'/index.html', fragments)
             return 'href="'+html.escape(target, quote=True)+'"'
-        text = re.sub(r'href="((?:\.\./)+[^" ]+\.(?:py|md|json)(?:#[^" ]*)?)"', guide_reference, text)
+        text = re.sub(r'href="((?:\.\./protocols/[^"]+|(?:\.\./)+[^" ]+\.(?:py|md|json)(?:#[^" ]*)?))"', guide_reference, text)
         # Inside the page's own footer, and inside its wrapper where it has one,
         # so the colophon inherits that page's fine print and gutters.
         close = '</div></footer>' if '</div></footer>' in text else '</footer>'
@@ -529,7 +606,7 @@ def build(output):
         write_page(output / route / 'index.html', text, '../')
     for filename, route, title in DOCUMENTS:
         body = references.markdown(public_markdown((ROOT / 'docs' / filename).read_text()),
-                                   lambda target: link(target, 'docs/'+filename, route+'/index.html'))
+                                   lambda target: resolve(target, 'docs/'+filename, route+'/index.html', fragments))
         text = f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -549,14 +626,14 @@ def build(output):
     primary = {('docs/'+name) for name, _, _ in DOCUMENTS} | {('docs/viz/'+name) for name in ROUTES}
     for source in sorted(REFERENCE_FILES - primary):
         page = reference_route(source)
-        if Path(source).suffix == '.z':
+        if Path(source).suffix in DOWNLOADS:
             (output / page).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / source, output / page)
             continue
         title = Path(source).name
         raw = (ROOT / source).read_text()
         if source.endswith('.md'):
-            body = references.markdown(public_markdown(raw), lambda target: link(target, source, page.as_posix()))
+            body = references.markdown(public_markdown(raw), lambda target: resolve(target, source, page.as_posix(), fragments))
         else:
             body = '<h1>'+html.escape(title)+'</h1>'+references.listing(title, raw)
         # Every reference source ships unchanged in the public repository, so
@@ -566,7 +643,7 @@ def build(output):
                         +' as published in the hfmodem source tree.">'
                         '<meta name="robots" content="noindex">')
     for old, new in MOVED.items():
-        page = reference_route(old)
+        page = archive_route(old)
         target = html.escape(posixpath.relpath(reference_route(new).as_posix(), page.parent.as_posix())
                              .removesuffix('index.html'), quote=True)
         write_reference(output, page, new,
@@ -587,7 +664,15 @@ def build(output):
                         '<p>This entry was retired. <a href="/">Station logbook</a>.</p>',
                         '<meta http-equiv="refresh" content="0; url=/">'
                         '<script>location.replace("/")</script>')
+    for source, target, dest, fragment in fragments:
+        path = output / dest
+        if path.is_dir():
+            path /= 'index.html'
+        if not path.is_file() or f'id="{html.escape(fragment)}"' not in path.read_text():
+            raise ValueError(f'Unresolved fragment in {source}: {target}')
     published_paths.check(output, published_paths.baseline())
+    (output / 'llms.txt').write_text('# hfmodem documentation\n\n' + ''.join(
+        f'- [{title}]({SITE}{route}/)\n' for _, route, title in DOCUMENTS))
     write_sitemap(output)
     (output / f'{INDEXNOW_KEY}.txt').write_text(INDEXNOW_KEY)
     logbook_pages.inventory(output)

@@ -21,6 +21,8 @@ FS = 48000
 
 
 def record(t, protocol, kind, *, text=None, detail='', grade='tentative', **kw):
+    """One line for the monitor. ``sent`` marks a whole transmission, and holds what is
+    known of it by the names of ``hfmodem.monitor.transmissions``."""
     return dict(t=float(t), modem=protocol.lower(), protocol=protocol,
                 kind=kind, grade=grade, detail=detail,
                 **({'text': text} if text is not None else {}), **kw)
@@ -135,6 +137,14 @@ class Packet:
         one = heard.read(raw)
         return one, dict(raw=raw.hex(), repeat=self.repeats(raw, at), **one.facts(), **more)
 
+    def at(self, sample):
+        return round(sample * FS / self.rate)
+
+    @staticmethod
+    def sent(one, raw, **more):
+        return dict(target=one.to, check=True, payload_hex=one.frame.info.hex(),
+                    detail=dict(frame_hex=raw.hex()), **more)
+
     def records(self, rows):
         for r in rows:
             if self.protocol == 'rpr':
@@ -142,12 +152,14 @@ class Packet:
                     one, more = self.frame(r.ref / self.rate, raw)
                     yield record(r.ref / self.rate, 'RPR', 'FRAME', text=readable(one.frame.info),
                                  detail=f'for {one.to}; {len(raw)} B; hex {raw.hex()}', grade='confirmed',
-                                 station=one.sender, role='sender', centre_hz=r.centre, monitor=more)
+                                 station=one.sender, role='sender', centre_hz=r.centre, monitor=more,
+                                 sent=self.sent(one, raw))
             elif self.protocol == 'packet':
                 for raw in r.frames:
                     one, more = self.frame(r.ref / self.rate, raw, form=r.form, repaired=r.repaired)
                     yield record(r.ref / self.rate, 'PACKET', 'FRAME', text=one.words(), grade='confirmed',
-                                 station=one.sender, role='sender', centre_hz=r.centre, monitor=more)
+                                 station=one.sender, role='sender', centre_hz=r.centre, monitor=more,
+                                 sent=self.sent(one, raw, start_is='first_symbol'))
             elif self.protocol == 'selcall':
                 c = r.call
                 if c:
@@ -155,25 +167,33 @@ class Packet:
                                  station=c.frm, role='sender',
                                  detail=f'for {c.to}; {c.text or c.number}',
                                  grade='tentative' if c.erasures or not c.parity_ok else 'confirmed',
-                                 offset_hz=r.freq_hz)
+                                 offset_hz=r.freq_hz, sent=dict(
+                                     end_sample=self.at(r.end), start_is='first_symbol', target=c.to or None,
+                                     check=bool(c.parity_ok and not c.erasures)))
             elif self.protocol == 'dsc':
                 from hfmodem.bateleur.dsc.host import describe
                 c = r.call
                 yield record(r.start / self.rate, 'DSC', c.kind.upper(), station=c.frm,
                              role='sender', detail=describe(c),
-                             grade='confirmed' if c.check_ok else 'tentative', offset_hz=r.freq_hz)
+                             grade='confirmed' if c.check_ok else 'tentative', offset_hz=r.freq_hz,
+                             sent=dict(end_sample=self.at(r.end), start_is='first_symbol', check=bool(c.check_ok),
+                                        target=c.to if isinstance(c.to, str) and c.to else None))
             elif self.protocol == 'hfdl':
                 from hfmodem.peregrine import host, pdu
                 try:
                     burst = pdu.parse(r.data)
                 except pdu.Bad:
                     continue
-                for line in host.describe(burst):
+                for n, line in enumerate(host.describe(burst)):
                     yield record(r.start / self.rate, 'HFDL', type(burst).__name__.upper(), detail=line,
-                                 grade='confirmed', offset_hz=r.freq_hz)
+                                 grade='confirmed', offset_hz=r.freq_hz, **({} if n else dict(sent=dict(
+                                     start_is='leader', check=bool(r.good), payload_hex=r.data.hex(),
+                                     snr_db=r.snr_db))))
             elif self.protocol in ('air-selcal', 'selcal'):
                 yield record(r.start / self.rate, self.protocol.upper(), 'CALL', detail=' or '.join((r.code, *r.others)),
-                             grade='tentative' if r.others else 'confirmed', offset_hz=r.offset_hz)
+                             grade='tentative' if r.others else 'confirmed', offset_hz=r.offset_hz,
+                             sent=dict(start_is='first_symbol', text=r.code,
+                                        detail=dict(or_code=list(r.others)) if r.others else None))
             else:
                 from hfmodem.bateleur.ale.fsk import Received
                 if isinstance(r, Received):
@@ -181,7 +201,10 @@ class Packet:
                     yield record(r.start / self.rate, 'ALE', 'FRAME', station=f.caller,
                                  role='sender', detail=f'for {",".join(f.to)}; ' +
                                  '; '.join(f.amd) + f'; {f.words} words, SINAD {r.sinad_db:.1f} dB',
-                                 grade='confirmed' if f.complete else 'tentative', offset_hz=r.freq_hz)
+                                 grade='confirmed' if f.complete else 'tentative', offset_hz=r.freq_hz,
+                                 sent=dict(end_sample=self.at(r.end), start_is='first_symbol',
+                                            check=f.crc_ok, target=','.join(f.to) or None,
+                                            text='\n'.join(f.amd) or None, snr_db=r.sinad_db))
                 else:
                     yield record(r.end / self.rate, 'ALE', 'WORD', detail=str(r))
 
@@ -194,6 +217,14 @@ class Packet:
         out = self.push(np.zeros(3 * FS))
         finish = getattr(self.rx, 'finish', None) or getattr(self.rx, 'flush', None)
         return out + (list(self.records(finish())) if finish else [])
+
+
+def called(kind, station, detail):
+    """The two stations of a call whose detail starts with whom it is for."""
+    if kind != 'CONNECT':
+        return {}
+    word, _, to = detail.partition(' ')
+    return dict(caller=station, target=to.split(',')[0] if word == 'for' and not to.startswith('address ') else None)
 
 
 class Data2G:
@@ -252,7 +283,8 @@ class Data2G:
                 start = self.samples - self.rx.length + self.rx.start.at
                 out.append(record(start / self.RATE, 'DATA2G', kind, station=station,
                                   role='sender' if station else '', offset_hz=r.offset,
-                                  grade='confirmed', detail=f'{detail} {r.snr:+.1f} dB'.strip()))
+                                  grade='confirmed', detail=f'{detail} {r.snr:+.1f} dB'.strip(),
+                                  sent=dict(check=True, snr_db=r.snr, **called(kind, station, detail))))
         return out
 
     def flush(self):
@@ -307,7 +339,10 @@ class Mercury:
                 self.buf = window[r.end:]
                 return [record(start / self.rate, 'MERCURY', kind, station=station,
                                role='sender' if station else '', offset_hz=r.frequency,
-                               grade='confirmed', detail=f'{detail}, {wave.mode.name} {r.snr:+.1f} dB')]
+                               grade='confirmed', detail=f'{detail}, {wave.mode.name} {r.snr:+.1f} dB',
+                               sent=dict(check=True, snr_db=r.snr, end_sample=round(
+                                   (self.samples - len(window) + r.end) * FS / self.rate),
+                                   **called(kind, station, detail)))]
         return []
 
     def push(self, x):
@@ -328,9 +363,13 @@ class Aether:
     def records(self, frames):
         from hfmodem.kite import draft, link
         for f in frames:
-            station = ''
+            station, sent = '', {}
             try:
                 c = link.read(f)
+                sent = dict(caller=c.fields.get('caller'), target=c.fields.get('called'),
+                            session=c.session or None)
+                if c.kind in ('DATA', 'DATAGRAM'):
+                    sent['payload_hex'] = c.body.hex()
                 for field in ('call', 'caller', 'source'):
                     if field in c.fields:
                         station = c.fields.pop(field)
@@ -342,7 +381,9 @@ class Aether:
                 kind, detail = 'FRAME', f'{len(f.payload)} bytes, hex {f.payload.hex()}'
             yield record(max(0, f.start) / draft.RATE, 'AETHER', kind, station=station,
                          role='sender' if station else '', grade='confirmed', offset_hz=f.offset_hz,
-                         detail=f'{f.kind} {f.snr_db:+.1f} dB {detail}'.rstrip())
+                         detail=f'{f.kind} {f.snr_db:+.1f} dB {detail}'.rstrip(),
+                         sent=dict(end_sample=round(f.end * FS / draft.RATE), start_is='leader',
+                                    check=True, snr_db=f.snr_db, **sent))
 
     def push(self, x):
         return list(self.records(self.rx.feed(x)))
@@ -382,6 +423,16 @@ class Ion:
         count = len(burst.frames)
         return 'DATA', '', f'{len(frames)} of {count} frame{"s" if count != 1 else ""}, {size} bytes'
 
+    @staticmethod
+    def sent(burst, kind, station, detail):
+        from hfmodem.kahu import link
+        known = dict(end_sample=round(burst.end_s * FS), snr_db=burst.snr_db, **called(kind, station, detail))
+        if burst.frames:
+            known['check'] = None not in burst.frames
+        if kind == 'DATA' and known['check']:
+            known['payload_hex'] = b''.join(link.read(raw).payload for raw in burst.frames).hex()
+        return known
+
     def push(self, x):
         from hfmodem.kahu import draft
         rows = []
@@ -398,7 +449,8 @@ class Ion:
                 rows.append(record(max(0, burst.start_s), 'ION', kind, station=station,
                                    role='sender' if station else '', grade='confirmed',
                                    offset_hz=burst.freq_hz - draft.CENTRE_HZ,
-                                   detail=f'{detail}, {signal}' if detail else signal))
+                                   detail=f'{detail}, {signal}' if detail else signal,
+                                   sent=self.sent(burst, kind, station, detail)))
         return rows
 
     def flush(self):
@@ -553,16 +605,27 @@ class Slots(SlotClock):
                          Anytime(self.RATE, **({'centre_hz': centre} if centre else {})))
         self.told = None
 
+    @staticmethod
+    def sent(h, start):
+        from hfmodem.harrier.slot import MODES
+        mode = MODES[h.mode]
+        known = dict(target=h.to or None, snr_db=h.snr_db, check=None if h.mode == 'wspr' else True)
+        if mode.clocked:
+            return dict(start_is='slot', detail=dict(late_s=h.dt_s), **known)
+        return dict(kind=h.mode.upper(), start_is='first_symbol',
+                    end_sample=round((start + mode.duration_s) * FS), **known)
+
     def records(self, heard, begun):
         for h in heard:
             late = '' if h.dt_s is None else f', {h.dt_s:+.1f} s'
             drift = f', drift {h.drift_hz:+.1f} Hz' if h.drift_hz else ''
-            yield record(max(h.slot - begun, 0), h.mode.upper(), 'MESSAGE', text=h.message,
+            start = max(h.slot - begun, 0)
+            yield record(start, h.mode.upper(), 'MESSAGE', text=h.message,
                          station=h.call, role='sender' if h.call else '',
                          detail=f'{h.snr_db:+.0f} dB{late}{drift}',
                          grade='confirmed' if h.sure else 'tentative', centre_hz=h.offset_hz,
                          monitor=dict(slot=h.slot, grid=h.grid, snr_db=h.snr_db, dt_s=h.dt_s, drift_hz=h.drift_hz,
-                                      power_dbm=h.power_dbm, timed=h.timed))
+                                      power_dbm=h.power_dbm, timed=h.timed), sent=self.sent(h, start))
 
     def listen(self, audio, begun, now):
         heard = self.listener.push(audio, now)

@@ -36,7 +36,7 @@ The same rule explains why the table scripts saw only the burst's last symbol de
 its FFT window.
 
 **Tone family (BW2300 L5-L9).** The sub-band model renders to **−64.6 dB at L5** (BW500's 513-tap
-pulse, `tx/bw500_pulse.PULSE`) and **−73.4 dB at L9** (the 2049-tap L9 pulse fitted in
+pulse, `tx/tone_pulse.P500`) and **−73.4 dB at L9** (the 2049-tap L9 pulse fitted in
 `table_bw2300_subband`), but only once each band carries its own small carrier offset. At the nominal
 centres the same render is −50.7 / −52.1 dB. The offsets are ±0.01 to ±0.7 mHz (relative 1e-8 to
 5e-7, sign varying by band, not proportional to frequency). They reproduce to ±0.01 mHz across five

@@ -158,6 +158,20 @@ def _callsign(station: str) -> bool:
     return len(station) >= 3 and CALLSIGN.fullmatch(station) is not None
 
 
+def sent(ev) -> dict:
+    """What is known of the transmission an event read, or nothing where it names a sighting."""
+    if ev.kind == "packet" and ev.packet:
+        level, status, payload, ok = ev.packet
+        return {"sent": {"kind": "PACKET", "check": bool(ok), "payload_hex": payload.hex() if ok else None,
+                         "detail": {"level": level, "status": status}}}
+    if ev.kind == "connect" and ev.connect:
+        named = _callsign(ev.connect.callsign)
+        return {"sent": {"target": ev.connect.callsign if named else None}}
+    if ev.kind == "cs":
+        return {"sent": {} if ev.cs is None else {"kind": f"CS{ev.cs + 1}"}}
+    return {"sent": {}} if ev.kind == "unassigned" else {}
+
+
 def fsk_offset(audio) -> float | None:
     """Where a PACTOR-1 pair sits against 1400/1600 Hz, fitted on both tones, not
     the centroid, which unequal mark/space duty biases. A coarse +/-400 Hz search
@@ -320,7 +334,7 @@ def event_record(ev, text, shift=lambda hz: hz):
         sl, status, payload, ok = ev.packet
         obj['packet'] = [sl, status, payload.hex(), ok]
         obj['text_lines'] = lines
-    return obj
+    return obj | sent(ev)
 
 
 class UnprotoDelivery:
@@ -420,6 +434,8 @@ def build_parser():
     ap.add_argument("--centre", type=float)
     ap.add_argument("--bw", type=float, default=BW_HZ)
     ap.add_argument("--shape", choices=sorted(SHAPES))
+    ap.add_argument("--recording", action="store_true",
+                    help="read every PACTOR-2 slot to its end, whatever time it takes")
     ap.add_argument("--exhaustive", action="store_true",
                     help="for a recording: half the header hop, twice the lookback, the "
                          "PACTOR-3 header search either side, and no PACTOR-2 slot deadline")
@@ -442,7 +458,7 @@ def main(argv: list[str] | None = None) -> int:
     prune = dict(SHAPES.get(args.shape, {}), p3_envelope=False) if chan else {}
     hop_s, lookback_s = (HOP_S / 2, LOOKBACK_S * 2) if args.exhaustive else (HOP_S, LOOKBACK_S)
     p3 = P3Controls() if not args.unproto_only and prune.get("p3_headers", True) else None
-    p2 = p2stream.P2Stream(channel=str(args.centre or 'band'), budget=not args.exhaustive)
+    p2 = p2stream.P2Stream(channel=str(args.centre or 'band'), budget=not (args.recording or args.exhaustive))
     passive = (UnprotoDelivery(str(args.centre or 'band'), shift)
                if (args.unproto or args.unproto_only) and args.shape != 'wide' else None)
     text = monitor._Text()
@@ -519,7 +535,7 @@ def main(argv: list[str] | None = None) -> int:
             if ev.packet:
                 sl, status, payload, ok = ev.packet
                 obj.update(packet=[sl, status, payload.hex(), ok], text_lines=said_text.lines(ev))
-            _emit(obj)
+            _emit(obj | sent(ev))
         if session:
             _emit(session)
         _emit({"heard": round(min((base + hi) / FS - lookback_s,

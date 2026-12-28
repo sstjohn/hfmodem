@@ -313,6 +313,65 @@ def test_lower_sideband_startup_keeps_exact_requested_phone_dial(live, monkeypat
     assert verify(session)['mode'] == 'DATA-L' and cat.hz == 7208000
 
 
+@pytest.fixture
+def freedv(live, monkeypatch, tools):
+    """A FreeDV session on 40 m, its radio set up by the console, with an over ready to send."""
+    from consolelib import voice
+    from hfmodem.contact.freedv import FreedvWaveform
+    from hfmodem.core import rig as core_rig, ptt as core_ptt
+    session, cat, line, audio = live
+    session.rig.close()
+    session.rig, line.high, session.dial_hz = None, None, 7177000
+    session.waveform = FreedvWaveform()
+    monkeypatch.setattr(core_rig, 'Cat', lambda *args: cat)
+    monkeypatch.setattr(core_ptt, 'RtsPtt', lambda *args, **kw: line)
+    voice.radio(session, 7177000)
+    return live
+
+
+def test_freedv_is_sent_on_the_upper_sideband_below_10_mhz(freedv):
+    session, cat, line, audio = freedv
+    assert verify(session)['mode'] == 'DATA-U' and cat.hz == 7177000 and True not in line.calls
+    session.send()
+    assert line.high and not session.waiting
+    audio.streams[-1].frame()
+    Terminal(session).step()
+    assert not line.high and session.contact.state == 'LISTEN'
+
+
+def test_a_waiting_freedv_over_keys_nothing_once_cancelled_or_the_radio_changed(freedv):
+    session, cat, line, audio = freedv
+    terminal = Terminal(session)
+    session.receiving = True
+    terminal.key('\n')
+    assert session.waiting and True not in line.calls
+    terminal.key('\x1b')
+    session.receiving = False
+    terminal.step()
+    assert not session.waiting and session.draft is None and True not in line.calls
+    session.draft = dict(kind='cq', text='CQ', audio=np.ones(1536, np.float32)*.1, duration_s=.032, wav='fake.wav')
+    cat.values['MD0'] = '8'
+    with pytest.raises(ValueError, match='mode changed'):
+        session.send()
+    assert not session.waiting and True not in line.calls
+
+
+@pytest.mark.parametrize('stop', ['escape', 'audio'])
+def test_a_freedv_over_stopped_midway_lets_the_key_go(freedv, stop):
+    session, cat, line, audio = freedv
+    session.draft['audio'] = np.ones(48000, np.float32) * .1
+    session.send()
+    audio.streams[-1].frame()
+    assert line.high
+    terminal = Terminal(session)
+    if stop == 'escape':
+        terminal.key('\x1b')
+    else:
+        audio.streams[-1].settings['finished_callback']()
+        terminal.step()
+    assert not line.high and session.playing is None and session.contact.state == 'CQ'
+
+
 def test_missing_daemon_ptt_type_refuses_startup_before_line_open(live, monkeypatch, tools):
     from consolelib import voice
     from hfmodem.core import rig as core_rig, ptt as core_ptt

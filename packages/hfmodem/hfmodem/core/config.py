@@ -76,6 +76,10 @@ PASSWORD_FILE = Path("~/.winlink-pw").expanduser()
 GAIN_RANGE = (0.005, 0.10)
 
 
+#: What a command line and a station file call each mail system, and its name.
+MAIL_SYSTEMS = {"wl": "Winlink", "rp": "RadioPost"}
+
+
 @dataclass(frozen=True, slots=True)
 class Station:
     port: int = 8737
@@ -121,6 +125,8 @@ class Station:
     #: Outgoing Winlink mail; relative paths are based at station.toml.
     #: Empty uses ~/radio/outbox.
     mail_dir: str = ""
+    #: The mail system of a call to a station listed for several, or for none: a key of `MAIL_SYSTEMS`.
+    mail_system: str = ""
 
     @property
     def exact(self) -> tuple[float, float] | None:
@@ -291,6 +297,17 @@ WMHI_PROTOCOLS = ("vara", "ardop", "mercury", "data2g", "aether", "ion", "pactor
 
 
 @dataclass(frozen=True, slots=True)
+class Wmhi:
+    """One Winlink Modem Host Interface over several modes, which answer on one frequency."""
+    #: The control port; the data port is the next one. 0 leaves it closed.
+    port: int = 0
+    #: Which of the enabled modes answer there; empty is all that have WMHI.
+    modes: tuple = ()
+    #: The mode a host's CONNECT uses until it names another; empty is the first of `modes`.
+    calls_in: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class ProtocolConfig:
     enabled: bool = False
     host: str = ""
@@ -301,9 +318,6 @@ class ProtocolConfig:
     # vara, ardop, mercury, data2g, aether and ion only: the control port of the Winlink Modem
     # Host Interface; its data port is the next one. 0 leaves it closed.
     wmhi_port: int = 0
-    # mercury and data2g only: the original program of that mode, installed by the operator,
-    # in place of the built-in modem: its path, or a list of the path and its arguments.
-    program: str | tuple = ""
     # vara only: whether the link-setup marks this station high speed capable.
     high_speed: bool = True
     # vara, pactor and ardop only: the encrypted links this station answers: "none", "all",
@@ -389,6 +403,7 @@ class Voice:
     synthesis_backend: str = "kokoro"
     synthesis_voice: str = "am_michael"
     synthesis_speaker: int = 5
+    freedv_nets: str = ""           # empty: the nets hfcaracara installs
     language_model: str = ""
     language_backend: str = "local"
     language_base_url: str = "https://api.openai.com/v1"
@@ -498,10 +513,14 @@ class WSPRnet:
 class OhfdOrg:
     """Telling ohfd.org that this station listens for OHFD, and what it hears. Off unless `report` is set."""
     report: bool = False
+    #: A page about the station, for the directory to link to.
+    url: str = ''
 
     def __post_init__(self):
         if type(self.report) is not bool:
             raise ConfigError('[ohfd_org] report must be true or false')
+        if self.url and not (type(self.url) is str and len(self.url) <= 200 and re.fullmatch(r'https://[^\s/]+\.[^\s]+', self.url)):
+            raise ConfigError('[ohfd_org] url must be an https:// address of at most 200 characters')
 
 
 @dataclass(frozen=True, slots=True)
@@ -734,6 +753,7 @@ class StationConfig:
     ohfd_org: OhfdOrg = field(default_factory=OhfdOrg)
     rbn: RBN = field(default_factory=RBN)
     aprs: Aprs = field(default_factory=Aprs)
+    wmhi: Wmhi = field(default_factory=Wmhi)
     measured_tx_level: TxLevel | None = None
     low_power: tuple[LowPower, ...] = ()
 
@@ -885,8 +905,11 @@ _PROTOCOL_HOSTS = {
 
 def load(path: str | Path, *, rig_name=None, environ=None) -> StationConfig:
     """Read and validate a station file. Every error names its key."""
-    raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
-    return parse(raw, rig_name=rig_name, environ=environ)
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise FileNotFoundError(f"There is no station file at {path}. Run hfmodem console setup to make one.") from None
+    return parse(tomllib.loads(text), rig_name=rig_name, environ=environ)
 
 
 def add_recognition(parser, *, upgrade=True) -> None:
@@ -1276,6 +1299,11 @@ def warn_config(message):
 
 
 @cache
+def _warn_program(tables):
+    warn_config(f"{tables} program is no longer used. The built-in modem runs.")
+
+
+@cache
 def warn_unlimited(because):
     """Said where the profile is applied, once: a console reads its station file several times."""
     warn_config(f"{because}; no emission limits applied")
@@ -1390,7 +1418,7 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
     if raw.get("schema") != SCHEMA:
         raise ConfigError(f"schema must be {SCHEMA} (got {raw.get('schema')!r})")
     body = {k: v for k, v in raw.items() if k != "schema"}
-    unknown = sorted(set(body) - {"station", "rig", "audio", "protocols", "logging", "voice", "models", "desk", "bbs", "recording", "beacon", "listener", "held_mail", "pskreporter", "wsprnet", "ohfd_org", "rbn", "aprs"})
+    unknown = sorted(set(body) - {"station", "rig", "audio", "protocols", "logging", "voice", "models", "desk", "bbs", "recording", "beacon", "listener", "held_mail", "pskreporter", "wsprnet", "ohfd_org", "rbn", "aprs", "wmhi"})
     if unknown:
         raise ConfigError(f"unknown top-level table(s) {', '.join(unknown)}")
 
@@ -1530,12 +1558,16 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
 
     protocols = {}
     selected_name = name
+    dropped = []
     for name, table in body.get("protocols", {}).items():
         if name not in _PROTOCOL_HOSTS:
             raise ConfigError(
                 f"[protocols.{name}]: unknown protocol. "
                 f"Known: {', '.join(sorted(_PROTOCOL_HOSTS))}")
-        p = build_section(ProtocolConfig, dict(table), f"[protocols.{name}]")
+        table = dict(table)
+        if name in ("mercury", "data2g") and table.pop("program", None):
+            dropped.append(f"[protocols.{name}]")
+        p = build_section(ProtocolConfig, table, f"[protocols.{name}]")
         if isinstance(p.pty, str) and p.pty:
             p = replace(p, pty=os.path.expanduser(p.pty))
         if not isinstance(p.bbs_directory, str) or '\x00' in p.bbs_directory:
@@ -1548,8 +1580,6 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
             raise ConfigError(f'[protocols.{name}]: table_bank is only supported for vara')
         if p.table_banks and name != 'vara':
             raise ConfigError(f'[protocols.{name}]: table_banks is only supported for vara')
-        if p.program and name not in ('mercury', 'data2g'):
-            raise ConfigError(f'[protocols.{name}]: program is only supported for mercury and data2g')
         if not isinstance(p.table_banks, dict):
             raise ConfigError(f'[protocols.{name}.table_banks]: expected a table of callsigns')
         if len({call.upper() for call in p.table_banks}) != len(p.table_banks):
@@ -1597,6 +1627,8 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
         if name in PROTOCOL_VALIDATORS:
             PROTOCOL_VALIDATORS[name](p, f"[protocols.{name}]", frozenset(table))
         protocols[name] = p
+    if dropped:
+        _warn_program(" and ".join(dropped))
 
     voice_raw = dict(body.get("voice", {}))
     if "exchange" in voice_raw:
@@ -1615,7 +1647,8 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
                         build_section(WSPRnet, dict(body.get("wsprnet", {})), "[wsprnet]"),
                         build_section(OhfdOrg, dict(body.get("ohfd_org", {})), "[ohfd_org]"),
                         build_section(RBN, dict(body.get("rbn", {})), "[rbn]"),
-                        build_section(Aprs, dict(body.get("aprs", {})), "[aprs]"), tx_level,
+                        build_section(Aprs, dict(body.get("aprs", {})), "[aprs]"),
+                        _wmhi(body.get("wmhi", {})), tx_level,
                         tuple(build_section(LowPower, row, "low_power") for row in low_power))
     _validate(cfg)
     cfg = clamp_key_limits(cfg)
@@ -1625,6 +1658,13 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
                     f"{cfg.selected_rig.upper()}'s {floor:g} W minimum; clamping at {floor:g} W")
         cfg = replace(cfg, rig=replace(cfg.rig, power_clamp_w=float(floor)))
     return cfg
+
+
+def _wmhi(table):
+    table = dict(table)
+    if isinstance(table.get("modes"), list):
+        table["modes"] = tuple(table["modes"])
+    return build_section(Wmhi, table, "[wmhi]")
 
 
 def clamp_key_limits(cfg, *, ceiling_s=None, source=None):
@@ -1650,6 +1690,8 @@ def _validate(cfg: StationConfig) -> None:
         raise ConfigError("[station]: latitude and longitude go together")
     if not isinstance(st.mail_dir, str) or "\x00" in st.mail_dir:
         raise ConfigError("[station]: mail_dir must be a path string without NUL characters")
+    if st.mail_system != "":
+        choice(st.mail_system, tuple(MAIL_SYSTEMS), "[station]", "mail_system")
     if not isinstance(cfg.desk.adif_dir, str) or "\x00" in cfg.desk.adif_dir:
         raise ConfigError("[desk]: adif_dir must be a path string without NUL characters")
     if cfg.desk.lan_address != "":
@@ -1737,6 +1779,22 @@ def _validate(cfg: StationConfig) -> None:
             "[audio]: output is required when any protocol is enabled. An unset "
             "device means the system default, which is the built-in speakers.")
 
+    if cfg.wmhi.port:
+        if type(cfg.wmhi.port) is not int or not 1 <= cfg.wmhi.port <= 65534:
+            raise ConfigError("[wmhi]: port must be 1 to 65534, or 0 for none")
+        if not isinstance(cfg.wmhi.modes, tuple) or not set(cfg.wmhi.modes) <= set(WMHI_PROTOCOLS):
+            raise ConfigError("[wmhi]: modes must be a list of " + ", ".join(WMHI_PROTOCOLS))
+        modes = [name for name in cfg.wmhi.modes or WMHI_PROTOCOLS if name in enabled]
+        if missing := set(cfg.wmhi.modes) - set(modes):
+            raise ConfigError(f"[wmhi]: {', '.join(sorted(missing))} is not enabled under [protocols]")
+        if not modes:
+            raise ConfigError("[wmhi]: no mode that has WMHI is enabled")
+        if cfg.wmhi.calls_in not in ("", *modes):
+            raise ConfigError("[wmhi]: calls_in must be one of its modes")
+        for name in modes:
+            if not enabled[name].host or enabled[name].host.endswith("-managed"):
+                raise ConfigError(f"[wmhi]: [protocols.{name}] needs a host that is not managed")
+
     seen: dict[int, str] = {st.port: "station"}
     for name, p in enabled.items():
         for port in (p.cmd_port, p.data_port, p.kiss_port, p.port,
@@ -1748,6 +1806,10 @@ def _validate(cfg: StationConfig) -> None:
                     f"[protocols.{name}]: port {port} is already used by "
                     + ("[station]" if seen[port] == "station" else f"[protocols.{seen[port]}]"))
             seen[port] = name
+    for port in (cfg.wmhi.port, cfg.wmhi.port + 1) if cfg.wmhi.port else ():
+        if port in seen:
+            raise ConfigError(f"[wmhi]: port {port} is already used by "
+                              + ("[station]" if seen[port] == "station" else f"[protocols.{seen[port]}]"))
 
     # There was a guard here comparing the PTT port against the CAT port. It could
     # never fire: the daemon holds the CAT device and does not tell us which one,

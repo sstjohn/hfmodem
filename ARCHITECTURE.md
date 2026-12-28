@@ -5,12 +5,13 @@
 Multiple modes, one station. This file records the decisions that are easy to
 mistake for accidents, so they do not get undone.
 
-## Three distributions
+## Four distributions
 
-    packages/hfmodem    the station and its protocol implementations, in Python
-                        with Rust kernels under native/
-    packages/hfhost     host-protocol clients — stdlib only, forever
-    packages/creance    the conformance bench
+    packages/hfmodem     the station and its protocol implementations, in Python
+                         with Rust kernels under native/
+    packages/hfhost      host-protocol clients — stdlib only, forever
+    packages/creance     the conformance bench
+    packages/hfcaracara  the trained nets of FreeDV voice
 
 `hfhost` has to run beside a commercial modem on a machine with no numpy, and its
 independence from these implementations is what makes creance's grading mean
@@ -26,11 +27,11 @@ indistinguishable from a rule nobody enforces.
 ## Import layers
 
 `tests/gates/test_import_direction.py` builds the AST import graph for every
-Python module in all three distributions, including relative and function-local
+Python module in every distribution, including relative and function-local
 imports. Within hfmodem, dependencies point down these layers:
 
 1. `core`, `ax25`
-2. Modem families: `bateleur`, `besra`, `brubru`, `goshawk`, `harrier`, `kestrel`, `kite`, `lanner`,
+2. Modem families: `bateleur`, `besra`, `brubru`, `caracara`, `goshawk`, `harrier`, `kestrel`, `kite`, `lanner`,
    `macagua`, `melierax`, `merlin`, `osprey`, `peregrine`, `sabir`, `shrike`. Families do not import each other.
 3. Family `host/` packages and `station_io`/`station_runtime` adapters, `station`,
    `monitor`

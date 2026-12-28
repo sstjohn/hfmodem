@@ -20,7 +20,7 @@ Open Terminal and paste this block:
 python3.13 -m venv ~/hfmodem-env
 . ~/hfmodem-env/bin/activate
 python3 -m pip install hfmodem
-hfmodem winlink
+hfmodem wl mail
 ```
 
 A virtual environment also works on Linux distributions that protect their system
@@ -32,7 +32,7 @@ tools through Homebrew or apt, with your consent. Homebrew supplies `hamlib` and
 `libportaudio2`, `flac` and `netcat-openbsd`. If Linux audio discovery reports missing
 PortAudio, install `libportaudio2` and rerun.
 
-When no station is saved, `hfmodem winlink` starts guided setup. Choose the
+When no station is saved, `hfmodem wl mail` starts guided setup. Choose the
 FTDX10, the FT-891 or another radio by its maker and model, enter
 your callsign, select your regulatory profile and US licence class where applicable,
 and check the CAT/PTT and audio devices. Grid is optional; press Enter to skip it. A
@@ -64,7 +64,7 @@ After confirmation and the password prompt, the guided call sets the frequency, 
 mode and the saved RF power, initially 20 W, and reads each back. On an FTDX10 or FT-891 it also
 sets the data audio route. It names any setting that your radio does not take by CAT, for you to set
 by hand, and goes on. It keys the radio as your station file says: by CAT, by an RTS or DTR line, or by
-VOX. The startup summary shows what will be set.
+VOX, which is too slow for PACTOR. The startup summary shows what will be set.
 
 A radio with no CAT control can make mail calls too. Choose **A radio with no CAT control** in setup,
 or give `--no-cat`. Each call shows the frequency, mode and power, and waits until you have set them.
@@ -94,18 +94,17 @@ Then choose a call or preview:
 
 ```sh
 . ~/hfmodem-env/bin/activate
-hfmodem winlink pactor
-hfmodem winlink vara
-hfmodem winlink ardop
-hfmodem winlink rpr
-hfmodem winlink data2g
-hfmodem winlink mercury
-hfmodem winlink aether
-hfmodem winlink ion
-hfmodem winlink ion
-hfmodem winlink vara NS0A --band 40
-hfmodem winlink pactor --refresh
-hfmodem winlink vara --dry-run
+hfmodem wl mail pactor
+hfmodem wl mail vara
+hfmodem wl mail ardop
+hfmodem wl mail rpr
+hfmodem wl mail data2g
+hfmodem wl mail mercury
+hfmodem wl mail aether
+hfmodem wl mail ion
+hfmodem wl mail vara NS0A --band 40
+hfmodem wl mail pactor --refresh
+hfmodem wl mail vara --dry-run
 ```
 
 The example selects 40 m. Choose the band and profile limits for your station. A
@@ -160,8 +159,8 @@ The guided mail task menu can send ordinary text; no B2F file is needed.
 You can also supply the message directly:
 
 ```sh
-hfmodem winlink vara --to CALL --subject 'Hello' --body 'Message'
-hfmodem winlink --inbox
+hfmodem wl mail vara --to CALL --subject 'Hello' --body 'Message'
+hfmodem wl mail --inbox
 ```
 
 Replace `CALL` with the recipient's callsign or email address. The send command
@@ -172,14 +171,28 @@ that resends the same message, so it can't arrive twice.
 
 VARA chat VMail is a separate mail system; read it with `/vmail` in the chat console.
 
-`hfmodem console wl mail new` writes a message in your editor and queues it. `wl mail
+`hfmodem wl mail new` writes a message in your editor and queues it. `wl mail
 list` shows the queue; `inbox`, `read`, `reply` and `forward` handle received mail;
 `listen` answers P2P mail beside chat. A flight sends the queue with `--send outbox`.
 `--check` lists waiting mail, `--fetch MID` takes only the named messages and
 `--choose` asks at each batch.
 
-`hfmodem console rp` does the same for [RadioPost](console-radiopost.md), ordinary
-email between stations, over VARA, ARDOP or Aether HF, and answers PACTOR callers too.
+`hfmodem rp mail` shows the inbox and queue of [RadioPost](console-radiopost.md), ordinary
+email between stations, and takes the same commands. It works over VARA, ARDOP, Mercury,
+Data2G, Aether HF and Ion HF, and answers PACTOR callers too.
+
+### Which mail system a call uses
+
+PACTOR, VARA, ARDOP and Robust Packet carry Winlink with `fly` and `campaign`. Mercury, Data2G,
+Aether HF and Ion HF carry both systems: add `--mail wl` for Winlink or `--mail rp` for RadioPost.
+Without it, a station listed for one system is called with that one. For a station listed for
+both, or one you listed yourself, put your choice under `[station]` in the station file:
+
+```toml
+mail_system = "rp"
+```
+
+The plan names the system and why it was chosen.
 
 ### How long a mail call may take
 
@@ -222,6 +235,38 @@ It also fetches the JS8 word list at a fixed revision and checks its hash.
 If the download fails, the command reports it and continues. Run it again to
 get the list. Data2G compression works offline.
 
+## Which modes your computer can run
+
+```sh
+hfmodem console computer
+```
+
+It needs no radio, sound card or station file, and sends nothing. In a minute or two
+it encodes and decodes signals of its own in every mode, at each width, and compares the
+time taken with the time that the mode has to answer in:
+
+```text
+VARA 500 Hz          maybe      0.9 to 1.2 times the speed it needs
+VARA 2300 Hz         no         0.7 times the speed it needs
+ARDOP 500 Hz         yes        3.2 to 3.4 times the speed it needs
+ARDOP Burst 2000 Hz  probably   1.3 times the speed it needs
+```
+
+| Answer | Meaning |
+|---|---|
+| yes | every run had at least twice the speed needed |
+| probably | every run was in time |
+| maybe | some runs were in time, or the mode takes over half the memory |
+| no | no run was in time |
+
+The speed counts both the answers in a contact and the listening between them. The last
+lines say whether the computer can listen in every mode at once, as chat does, and which
+modes to leave out if not: [Multimode chat](#multimode-chat) shows how.
+
+The answer is for the computer as it is now. Other programs slow it down, so close them
+first, and run it on the power supply that you'll operate from. It changes no settings,
+and every mode stays available whatever it says.
+
 ## Stations to call
 
 ```sh
@@ -241,8 +286,7 @@ Winlink lists under other service codes, are left out.
 Refresh also reads the [RadioPost directory](https://radiopost.org/data/directory.json).
 If it is unavailable, saved RadioPost listings stay. Mercury, Data2G, Aether HF
 and Ion HF channels show Winlink, RadioPost or both on one row. `console bbs`
-and `console rp peers` show RadioPost gateways. A Winlink `fly` warns before
-calling a RadioPost-only channel. Add `--radiopost` to exchange RadioPost mail.
+and `console rp peers` show RadioPost gateways.
 
 `offset_hz`, `last_result`, notes and any other field you add stay, and so do your
 channel IDs and their order. A station that no source lists is kept as inactive:
@@ -696,8 +740,9 @@ On an empty channel, aim for at least −34.9 dBFS in band and peaks at or
 below −12 dBFS. Two seconds suffice to confirm a good level before a call
 or to guide a monitor's first step on a band. If a change is needed before
 a call, allow up to seven more seconds for up to four steps of 10% of the
-range, with a fresh reading before each step. Forced calls and pounces skip
-this check.
+range, with a fresh reading before each step. A forced call does this too. A
+pounce takes one step at a time while it waits for a gap, and calls as soon as
+the gap comes. The gain is held if two steps in a row change nothing.
 
 Chat and station can accept a good level after two seconds. A step needs
 three clear seconds, even when the noise is very faint. If a steady carrier
@@ -819,8 +864,7 @@ and idle bursts. The [mail call limits](#how-long-a-mail-call-may-take) also all
 Press `Ctrl-G` or `Ctrl-C` once to close the link and send the closing identification.
 Press either key again to stop at once. With `--choose`, use `Ctrl-C` so the terminal
 can read your selection. The records are kept under the operator data
-directory's `mercury/arms/`, `data2g/arms/`, `aether/arms/` and `ion/arms/`. With `program` set in the
-station file, `fly` runs [the original Mercury or Data2G](ORIGINAL-MODEMS.md).
+directory's `mercury/arms/`, `data2g/arms/`, `aether/arms/` and `ion/arms/`.
 
 ### Ion HF
 
@@ -829,7 +873,7 @@ used on the air. Every link is 2450 Hz wide, and follows the signal through 17 s
 slow tones to 64-point OFDM.
 
 ```sh
-hfmodem winlink ion                   # choose a gateway and exchange mail
+hfmodem wl mail ion                   # choose a gateway and exchange mail
 hfmodem console ion chat --band 40    # call and answer Ion HF stations
 hfmodem console ion monitor           # listen; add --wav FILE for a recording
 ```
@@ -860,7 +904,8 @@ Listening and answering in vara, ardop; off: pactor, mercury, data2g, aether, io
 
 A mode that is off is not heard, answered, beaconed or advertised, and takes no computing.
 A mode in a contact turns off when the contact ends. Turn some off when the console says
-that the computer can't keep up.
+that the computer can't keep up. [`hfmodem console computer`](#which-modes-your-computer-can-run)
+names the ones to choose.
 
 On a channel with room for it, `hfmodem console chat --bw 2400` lets ARDOP call
 and answer at up to 2400 Hz. `--bw 2000` restores the usual ceiling. Both leave
@@ -1331,6 +1376,44 @@ llama.cpp process. Macagua still uses local speech recognition and synthesis;
 ID. Merlin (`--waveform cw`) needs no speech-model manifest. Operator approval
 and station-fact checks still apply. Experimental transmission marks,
 watermarks and the `channel` experiment require the local backend.
+
+### Voice over FreeDV
+
+caracara carries the same voice contact over FreeDV's RADE V2. It needs the speech and
+language settings above, and its trained nets, which come in a package of their own:
+
+1. Install the nets: `python3 -m pip install 'hfmodem[caracara]'`. In a source checkout:
+   `python3 -m pip install -e packages/hfcaracara`. `[voice] freedv_nets` names another
+   file to use in their place.
+2. Check the plan: `hfmodem console voice fly --waveform freedv --dial 14.236 --dry-run`
+3. Listen first: `hfmodem console voice monitor --waveform freedv --dial 14.236`
+4. Call CQ or answer one with `--execute` in place of `--dry-run`. A person approves every over.
+
+Give `monitor` a recording with `--wav FILE` to read it without a radio. FreeDV is on the upper
+sideband on every band.
+
+Received speech is shown as words. While an over arrives, the screen shows `RECEIVING` and its
+SNR; once it ends, the recognized words, the SNR and the call sign sent as text beside the voice:
+
+```text
+FREEDV | RADIO | K5TMH | CONFIRM
+HEARD
+CQ CQ CQ. This is Whiskey 9 Sierra Sierra Juliet. Calling CQ and standing by. Over.
+FreeDV: SNR +13 dB | text: W9SSJ
+Call: W9SSJ | report received: ? | name: ? | QTH: ?
+```
+
+The contact goes like this:
+
+1. **Answer:** press `v` to confirm the call sign, then Enter to accept the signal report, which
+   is filled in from the SNR.
+2. **Send:** press Enter on the draft. If the other station is still sending, the over
+   waits for it to finish, and one second more. After 10 seconds of waiting it needs Enter again.
+3. **Ask for a repeat:** `f` asks for whatever is still missing. When the other station asks,
+   your last over is drafted again.
+4. **Close:** `b` says 73. The contact is logged as `DIGITALVOICE`, `FREEDV`.
+
+An over whose end is lost in a fade is read about three seconds after its signal goes.
 
 ## VARA transmit calibration
 

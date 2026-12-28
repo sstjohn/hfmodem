@@ -8,6 +8,7 @@ import re
 from hfmodem.core.band import QSY_TOLERANCE_HZ
 from hfmodem.core.ftdx10 import read_filters
 from hfmodem.core.rig import Cat, RigError
+from .waveforms import VoiceWaveform
 
 # Hamlib AGC enum -> Yaesu GT value. SUPERFAST/USER are not FTDX10 settings.
 FTDX10_AGC = {2: '1', 3: '3', 5: '2'}
@@ -35,11 +36,16 @@ def raw(cat, command, prefix):
     return matches[0]
 
 
-def voice_mode(cfg, dial):
-    """The mode a voice over uses: the radio's data input, on the sideband of the band."""
-    sideband = 'LSB' if dial < 10_000_000 else 'USB'
+def sideband(session, dial):
+    """The waveform's own sideband, or the one of the band for speech."""
+    waveform = getattr(session, 'waveform', None) or VoiceWaveform()
+    return waveform.sideband(dial)
+
+
+def voice_mode(cfg, dial, side=None):
+    """The mode a voice over uses: the radio's data input, on the sideband of the band unless given."""
     data = cfg.selected_rig != 'generic' or cfg.resolved_profile['mode'].startswith('PKT')
-    return ('PKT' if data else '') + sideband
+    return ('PKT' if data else '') + (side or VoiceWaveform().sideband(dial))
 
 
 def verify(session):
@@ -60,7 +66,8 @@ def verify(session):
     vfo, split = read('v', 'VFO'), read('s', 'Split')
     if generic and split == '1' or not generic and (vfo not in ('VFOA', 'Main') or split != '0'):
         raise ValueError(f'Voice needs VFO A with split off; read VFO={vfo!r}, split={split!r}')
-    expected = '8' if session.dial_hz < 10_000_000 else 'C'
+    side = sideband(session, session.dial_hz)
+    expected = '8' if side == 'LSB' else 'C'
     result = dict(dial_hz=dial, vfo=vfo, split=None if split is None else False)
     if cfg.selected_rig == 'ftdx10':
         if raw(cat, 'VS;', 'VS') != '0' or raw(cat, 'MD0;', 'MD0') != expected:
@@ -91,7 +98,7 @@ def verify(session):
         result.update(mode='DATA-L' if expected == '8' else 'DATA-U', route=route,
                       agc_raw=agc, width_hz=width, roofing_hz=roof, power_w=power)
     else:
-        wanted = voice_mode(cfg, session.dial_hz)
+        wanted = voice_mode(cfg, dial, side)
         mode, width = read('m', 'Mode'), read('m', 'Passband')
         known = bool(width) and width.isdecimal()
         if mode != wanted or not known or int(width) < 2700:

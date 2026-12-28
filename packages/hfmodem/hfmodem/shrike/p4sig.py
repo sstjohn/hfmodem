@@ -29,6 +29,7 @@ from __future__ import annotations
 from math import gcd
 
 import numpy as np
+from scipy.fft import fft, ifft
 from scipy.ndimage import median_filter
 from scipy.signal import get_window, hilbert, resample_poly
 
@@ -102,17 +103,20 @@ def _scan(z: np.ndarray, templates: dict, cfos: np.ndarray):
     csum = np.concatenate(([0.0], np.cumsum(np.abs(z.astype(np.complex128)) ** 2)))
     power = np.maximum(csum[length:] - csum[:-length], 0.)
     supported = power > max(float(power.max()) * 1e-10, 1e-24)
-    energy = np.sqrt(power)
-    spectra = {key: np.fft.fft(np.conj(tp[::-1]), 2 * n)
-               for key, tp in templates.items()}
+    weight = np.zeros(n - length + 1)
+    np.divide(1.0, np.sqrt(power), out=weight, where=supported)
+    # Only lags at which the whole template lies in `z` are read, so nothing that
+    # wraps round is, and a transform this long has a bin at every 4 Hz of offset.
+    size = 3600 * -(-n // 3600)
+    whole = fft(z.astype(np.complex128), size)
+    spectra = {key: fft(tp.astype(np.complex128), size).conj() for key, tp in templates.items()}
     best = (0.0, None, 0.0)
     for cfo in cfos:
-        zz = np.fft.fft(z * np.exp(-2j * np.pi * cfo * tt), 2 * n)
+        bins = cfo * size / _BB_FS
+        zz = (np.roll(whole, -int(bins)) if bins == int(bins)
+              else fft(z * np.exp(-2j * np.pi * cfo * tt), size))
         for key, tf in spectra.items():
-            c = np.abs(np.fft.ifft(zz * tf))[length - 1:n]
-            normalized = np.zeros_like(c)
-            np.divide(c, energy[:c.size], out=normalized, where=supported[:c.size])
-            r = float(normalized.max())
+            r = float((np.abs(ifft(zz * tf, overwrite_x=True)[:weight.size]) * weight).max())
             if r > best[0]:
                 best = (r, key, float(cfo))
     return best

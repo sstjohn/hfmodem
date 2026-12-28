@@ -39,6 +39,8 @@ class WmhiClient:
         self.address, self.timeout = (host, port), timeout
         self.name = self.version = ''
         self.widths, self.features = (), frozenset()
+        #: The mode of the latest call or link, on a port over several once `modes` was asked.
+        self.mode = None
         #: Bytes not yet acknowledged, and whether the channel is in use.
         self.buffer, self.busy = 0, False
         self._replies, self._moved = deque(), threading.Condition()
@@ -96,12 +98,14 @@ class WmhiClient:
 
     def _heard(self, line):
         verb, *words = line.split() or ['']
-        if verb in ('OK', 'WRONG', 'CAPABILITIES'):
+        if verb in ('OK', 'WRONG', 'CAPABILITIES', 'MODES'):
             self._replies.append(line)
             if self._goodbye == 'asked':
                 self._goodbye = 'taken'
         elif verb == 'DATAREADY':
             self._armed = True
+        elif verb == 'MODE':
+            self.mode = words[0]
         elif verb == 'BUFFER':
             self.buffer = int(words[0])
         elif verb == 'BUSY':
@@ -157,6 +161,14 @@ class WmhiClient:
         self.command('MYCALL ' + ' '.join(calls))
         self.command(f'BW{width}')
         self._calls = calls
+
+    def modes(self):
+        """The modes of a port over several. Asking has the modem name the mode of each contact."""
+        return tuple(self.command('MODES').split()[1:]) if 'MODES' in self.features else ()
+
+    def call_in(self, mode):
+        """The mode `connect` uses from here on."""
+        self.command(f'MODE {mode}')
 
     def _arm(self):
         """The data connection the next session uses."""

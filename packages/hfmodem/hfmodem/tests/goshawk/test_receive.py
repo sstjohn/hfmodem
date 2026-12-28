@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Simulated 3 kHz SNR relative to average transmitted signal power."""
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from scipy.signal import hilbert, resample
 
+from hfmodem.goshawk.framing import FRONT_SAMPLES
 from hfmodem.goshawk.modes import MODES, CONTROL
 from hfmodem.goshawk.receive import Start, acquire, demodulate, receive
 from hfmodem.goshawk.station_runtime import Receiver, modulate
@@ -39,6 +42,73 @@ def matches(tx, samples):
 def streamed(samples):
     receiver = Receiver()
     return [rx for i in range(0, len(samples), 80) for rx in receiver.feed(samples[i:i+80])]
+
+
+@pytest.mark.parametrize('rec', [40, 30, 9, 11, 49, 29])
+@pytest.mark.parametrize('hz', [-100, -23.5, 100])
+def test_connected_preamble(rec, hz):
+    tx = replace(trial(MODES[rec]), front=False)
+    samples = channel(modulate(tx), 28, rec, hz=hz, ppm=0, fade=False)
+    assert not streamed(samples)
+    receiver = Receiver()
+    rx, = [r for i in range(0, len(samples), 137)
+           for r in receiver.feed(samples[i:i+137], connected=True)]
+    assert rx.header == tx.header and rx.header.samples == tx.samples
+    assert rx.offset == pytest.approx(hz, abs=.2)
+    assert rx.snr == pytest.approx(28, abs=2)
+    assert [rx.read(i)[:2] for i in range(2)] == [(b.payload, b.mask) for b in tx.blocks]
+
+
+@pytest.mark.parametrize('rec, db', [(30, -6), (9, -6), (11, -2)])
+@pytest.mark.parametrize('hz', [-100, 100])
+def test_faded_preamble_matches_front(rec, db, hz):
+    tx = trial(MODES[rec])
+    wave = modulate(tx)
+    samples = channel(wave, db, rec, hz, ppm=0)
+    at = len(samples)-320-len(wave)
+    # At the decoding threshold one of the two words can be lost even
+    # with the opening tones. Both placements must recover the same words.
+    expected = {(9, -100): [False, True], (11, -100): [True, False]}
+    for full in (True, False):
+        signal = samples if full else np.r_[samples[:at], samples[at+FRONT_SAMPLES:]]
+        receiver = Receiver()
+        rx, = [r for i in range(0, len(signal), 160)
+               for r in receiver.feed(signal[i:i+160], connected=True)]
+        assert rx.header == replace(tx.header, front=full)
+        decoded = [rx.read(i)[:2] == (b.payload, b.mask) for i, b in enumerate(tx.blocks)]
+        assert decoded == expected.get((rec, hz), [True, True])
+
+
+def test_shortest_answer_and_following_front():
+    tx = Burst(MODES[49], (Block(b'test', 1234),), front=False)
+    receiver = Receiver()
+    first, = receiver.feed(tx.render(), connected=True)
+    assert first.header == tx.header
+    assert first.read(0)[:2] == (b'test', 1234)
+    full = replace(tx, front=True)
+    second, = receiver.feed(full.render(), connected=True)
+    assert second.header == full.header
+    assert second.read(0)[:2] == (b'test', 1234)
+
+
+def test_end_of_contact_releases_preamble_lock():
+    wave = replace(trial(MODES[9]), front=False).render()
+    receiver = Receiver()
+    assert not list(receiver.feed(wave[:5000], connected=True))
+    assert receiver.start and not receiver.start.header.front
+    assert not list(receiver.feed(wave[5000:]))
+    assert receiver.start is None
+
+
+def test_connected_noise_and_carrier():
+    rng = np.random.default_rng(300)
+    receiver = Receiver()
+    for level in (0, 1, 10):
+        t = np.arange(8*8000)
+        samples = rng.normal(size=len(t))+level*np.cos(2*np.pi*1525*t/8000)
+        for chunk in np.split(samples, 400):
+            assert not list(receiver.feed(chunk, connected=True))
+            assert receiver.start is None or receiver.start.header is None
 
 
 @pytest.mark.parametrize('rec', [3, 5, 1, 7, 40, 31, 9, 49, 11])

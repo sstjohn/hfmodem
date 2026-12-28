@@ -549,7 +549,9 @@ def spawn(argv, *, request_stop=None, env=None, ownership=None, prepare=None,
         ownership.child = child
         worker.children.add(child)
         limits = _Extended()
-        limits.basic.flags = 0x2000
+        # KILL_ON_JOB_CLOSE, and BREAKAWAY_OK for the one child that must outlive
+        # its launcher: the helper that unkeys a CAT-keyed radio.
+        limits.basic.flags = 0x2000 | 0x0800
         checked(api().SetInformationJobObject(job, 9, C.byref(limits), C.sizeof(limits)),
                 'SetInformationJobObject')
         # CREATE_SUSPENDED: no user code or descendant can run before Job

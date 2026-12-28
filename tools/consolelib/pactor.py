@@ -101,6 +101,29 @@ P4_ARMS = {
 }
 
 
+def _arm_overrides(args, name, defaults):
+    overrides = dict(P4_ARMS[name][1])
+    if name == 'chain-b' or getattr(args, 'p4_answer_residual_ms', None) is not None:
+        overrides['--p4-answer-residual-ms'] = defaults['--p4-answer-residual-ms']
+    given = {field: (flag, getattr(args, field)) for field, flag in getattr(args, 'pactor_given', {}).items()
+             if field.startswith('p4_')}
+    words = iter(group[0] for group in mail_words(_said(args)))
+    for word in words:
+        flag, equals, value = word.partition('=')
+        if flag.startswith(('--p4-', '--no-p4-')):
+            field = flag.removeprefix('--').removeprefix('no-').replace('-', '_')
+            if hasattr(args, field):
+                if isinstance(getattr(args, field), bool):
+                    value = True
+                elif not equals:
+                    value = next(words, '')
+                given[field] = flag, value
+    for field, (flag, value) in given.items():
+        if field not in ('p4_mail', 'p4_arm', 'p4_link'):
+            overrides[flag] = None if isinstance(value, bool) else str(value)
+    return overrides
+
+
 def _arguments(air):
     mail = air.add_argument_group('mail and presets')
     mail.add_argument('--mail-password-file', help='Winlink password file; default WINLINK_PASSWORD, WINLINK_PASSWORD_FILE or ~/.winlink-pw, else asks')
@@ -596,6 +619,11 @@ def robust_call(args):
     return args.robust
 
 
+def mails(args):
+    return not (getattr(args, 'no_mail', False) or getattr(args, 'timing_trial', None)
+                or getattr(args, 'entry_timing_trial', None) or getattr(args, 'after_connect', 'arq') == 'listen')
+
+
 def flags(peer, level, args, directory, send):
     """The launcher words between the shared head and the shared witness/force tail."""
     robust_call(args)
@@ -627,13 +655,15 @@ def flags(peer, level, args, directory, send):
     if getattr(args, 'p4_arm', None) and not p4_mail_preset:
         raise ValueError('--p4-arm requires --p4-mail')
     arm_name = getattr(args, 'p4_arm', None) or 'replica'
-    arm_overrides = dict(P4_ARMS[arm_name][1]) if p4_mail_preset else {}
+    arm_defaults = dict(P4_ARMS[arm_name][1]) if p4_mail_preset else {}
     residual = getattr(args, 'p4_answer_residual_ms', None)
     calibrated = getattr(getattr(args, 'selected_audio', None), 'p4_answer_residual_ms', 0)
     if p4_mail_preset and (residual is not None or arm_name == 'chain-b' or not calibrated):
         if residual is None:
             residual = (calibrated or P4_ANSWER_RESIDUAL_MS) + 20. * (arm_name == 'chain-b')
-        arm_overrides['--p4-answer-residual-ms'] = str(float(residual))
+        arm_defaults['--p4-answer-residual-ms'] = str(float(residual))
+    if p4_mail_preset:
+        overrides = _arm_overrides(args, arm_name, arm_defaults)
 
     if getattr(args, 'long_cycle', None) is None:
         args.long_cycle = p4_mail_preset or bool(getattr(args, 'p3_mail', False))
@@ -774,7 +804,7 @@ def flags(peer, level, args, directory, send):
                 raise ValueError('--p4-mail requires --after-connect p1-robust')
             args.after_connect = 'p1-robust'
         if getattr(args, 'p4_data', None) is None:
-            p4_data = args.p4_data = arm_overrides.get('--p4-data', 'long')
+            p4_data = args.p4_data = arm_defaults.get('--p4-data', 'long')
         if getattr(args, 'qrm_guard', None) is None:
             args.qrm_guard = False
     if p4_link:
@@ -826,12 +856,12 @@ def flags(peer, level, args, directory, send):
             for flag in ('--p4-y27-first-body', '--p4-turn-entry'):
                 if getattr(args, flag[2:].replace('-', '_'), None):
                     long_defaults[flag] = getattr(args, flag[2:].replace('-', '_'))
-            for flag, value in (long_defaults | arm_overrides).items():
+            for flag, value in (long_defaults | arm_defaults).items():
                 if flag not in ('--p4-answer-offset', '--p4-data', '--p4-ladder-values'):
                     words += [flag, str(getattr(args, flag[2:].replace('-', '_'), None) or value)]
         ladder_values = getattr(args, 'p4_ladder_values', None)
         if ladder_values is None:
-            ladder_values = arm_overrides.get('--p4-ladder-values')
+            ladder_values = arm_defaults.get('--p4-ladder-values')
         if ladder_values is not None:
             words += ['--p4-ladder-values', ladder_values]
         if p4_mail_preset:
@@ -970,9 +1000,7 @@ def flags(peer, level, args, directory, send):
     # empty SL1 packets at a gateway that acknowledged nine of them while the
     # banner it was holding had nowhere to go. Forward the explicit override
     # so the P3 mail preset cannot restore its default greeting wait.
-    mail_eligible = ((after_connect == 'arq' and not p4_entry)
-                     or p4_link)
-    if not timing_trial and not entry_trial and mail_eligible and not no_mail:
+    if mails(args):
         words += ['--mail-fetch', '--no-mail-wait-greeting' if args.no_wait_greeting
                   else '--mail-wait-greeting']
         words += ['--mail-sid', args.client_sid,
@@ -1050,7 +1078,8 @@ def flags(peer, level, args, directory, send):
                                p4_link_timeout=p4_link_timeout, p4_hold_cycles=p4_hold_cycles,
                                p4_answer_offset=p4_answer_offset, p4_breakin=p4_breakin)
         if p4_mail_preset:
-            adjustments.update(p4_mail=True, p4_arm=arm_name, p4_arm_overrides=arm_overrides,
+            adjustments.update(p4_mail=True, p4_arm=arm_name, p4_arm_overrides=overrides,
+                               p4_default_residual=not calibrated and '--p4-answer-residual-ms' not in overrides,
                                p4_arm_purpose=P4_ARMS[arm_name][0])
     elif not qrm_guard:
         adjustments['qrm_guard'] = False
@@ -1285,6 +1314,9 @@ def assess(mode, peer, dwell_s=WINDOW_S):
         return Assessment(occupied=None, instrument=INSTRUMENT,
                           detail=f'the sense did not run ({type(trouble).__name__}); '
                                  'the launcher gate still decides at key-down')
+    refusal = heard.stderr.partition('!! ')[2].strip()
+    if refusal:
+        return Assessment(occupied=None, instrument=INSTRUMENT, detail=f'the channel was not read: {refusal}')
     said = [line.strip() for line in heard.stdout.splitlines() if line.strip()]
     detail = said[-1] if said else heard.stderr.strip()
     if heard.returncode == 5 and HOST_FREE.is_file():
@@ -1524,4 +1556,5 @@ PROFILE = Mode(
     dwell_floor_s=WINDOW_S,
     outcome=outcome,
     readout=readout,
+    mails=mails,
 )

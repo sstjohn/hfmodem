@@ -415,17 +415,17 @@ def test_slow_poll_catches_up_to_last_complete_block(playback):
         assert 0 <= due - station.audio.samples < station.audio.blocksize
 
 
-@pytest.mark.parametrize('kind', ['decoder', 'program'])
+@pytest.mark.parametrize('kind', ['decoder', 'mercury'])
 def test_pending_lane_holds_playback_until_failure(playback, kind):
     from types import SimpleNamespace
-    from hfmodem.station.link import BesraLink, ProgramLane
+    from hfmodem.station.link import BesraLink, OspreyLink
 
     station, _, _ = playback
     decoder = kind == 'decoder'
     worker = SimpleNamespace(ready=False if decoder else threading.Event(), failure=None)
 
     class Lane:
-        ready = BesraLink.ready if decoder else ProgramLane.ready
+        ready = BesraLink.ready if decoder else OspreyLink.ready
         _decoder = runtime = worker
 
     station.lanes['second'] = Lane()

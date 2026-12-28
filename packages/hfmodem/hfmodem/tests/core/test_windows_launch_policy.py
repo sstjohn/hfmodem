@@ -47,8 +47,7 @@ def test_suspended_interpreter_adds_only_the_suspend_flag(monkeypatch):
                           close_fds=True, creationflags=0x204, stdin=-3))]
 
 
-@pytest.mark.parametrize('verb', ['console', 'winlink'])
-def test_console_relaunch_is_once_on_same_console_and_returns_status(monkeypatch, verb):
+def test_console_relaunch_is_once_on_same_console_and_returns_status(monkeypatch):
     monkeypatch.setattr(sys, 'platform', 'win32')
     monkeypatch.setattr(signal, 'SIGBREAK', 21, raising=False)
     monkeypatch.delenv('HFMODEM_CONSOLE_DIRECT', raising=False)
@@ -70,15 +69,15 @@ def test_console_relaunch_is_once_on_same_console_and_returns_status(monkeypatch
     monkeypatch.setattr(signal, 'signal', set_handler)
     monkeypatch.setattr(bootstrap.subprocess, 'Popen', popen)
     monkeypatch.setattr(bootstrap, 'tools_root', lambda: pytest.fail('parent loaded operator'))
-    assert getattr(bootstrap, verb)(['--help', 'non-ASCII é']) == 37
+    assert bootstrap.console(['--help', 'non-ASCII é']) == 37
     command, options = calls.pop()
-    assert command == [sys._base_executable, '-m', 'hfmodem', verb, '--help', 'non-ASCII é']
+    assert command == [sys._base_executable, '-m', 'hfmodem', 'console', '--help', 'non-ASCII é']
     assert options == dict(close_fds=True, creationflags=0, stdin=0, stdout=1, stderr=2,
                           env=dict(os.environ, HFMODEM_CONSOLE_DIRECT='1',
                                    __PYVENV_LAUNCHER__=sys.executable))
     assert handlers == {signal.SIGINT: 'int', signal.SIGBREAK: 'break'}
     monkeypatch.setenv('HFMODEM_CONSOLE_DIRECT', '1')
-    assert bootstrap._relaunch(verb, []) is None
+    assert bootstrap._relaunch([]) is None
     assert not calls
 
 
@@ -109,14 +108,14 @@ def test_relaunch_restores_handlers_after_failure(monkeypatch, failure):
     monkeypatch.setattr(signal, 'signal', set_handler)
     monkeypatch.setattr(bootstrap.subprocess, 'Popen', popen)
     with pytest.raises(OSError, match=failure):
-        bootstrap._relaunch('console', [])
+        bootstrap._relaunch([])
     assert handlers == originals
 
 
 def test_posix_console_does_not_relaunch(monkeypatch):
     monkeypatch.setattr(sys, 'platform', 'darwin')
     monkeypatch.setattr(bootstrap.subprocess, 'Popen', lambda *a, **kw: pytest.fail('relaunch'))
-    assert bootstrap._relaunch('console', []) is None
+    assert bootstrap._relaunch([]) is None
 
 
 @pytest.mark.parametrize('retirement_started,retired,same_claim,blocked', [

@@ -62,7 +62,7 @@ import time
 
 from hfmodem.winlink import MAIL_CAP_S
 
-from . import arm, claim, mail, modes, report, roster, station
+from . import arm, claim, mail, mailsystem, modes, report, roster, station
 
 RETUNE_S = 2.0          # what a within-band hop costs before the dwell starts
 DWELL_S = 8.0           # a stop's default read; pactor's instrument reads this
@@ -304,6 +304,8 @@ def execute(calls, campaign, records, now):
         for call in retries:
             mail.retry_paths(batch, call.peer['call'])
             call.args.retry = batch
+    for call in calls:
+        mailsystem.choose(call.mode, call.peer, call.args)      # refused before the pass opens the radio
     records.mkdir(parents=True, exist_ok=True)
     path = records / f'{now:%Y%m%dT%H%M%SZ}.json'
     cycles_asked = campaign['cycles_asked']
@@ -413,7 +415,7 @@ def preview(calls, heading, notes, now):
         print(line)
     for note in notes:
         print(f'  NOTE: {note}')
-    width = max(len(call.peer['id']) for call in calls)
+    width, undecided = max(len(call.peer['id']) for call in calls), None
     for number, call in enumerate(calls, 1):
         peer = call.peer
         plan = arm.plan(call.mode, step_args(call.args, peer), now)
@@ -427,6 +429,8 @@ def preview(calls, heading, notes, now):
         arm.said_first(call.mode, plan, '      ')
         print(f'      {arm.spelled(plan)}')
         arm.warn_after_robust_p3(call.mode, plan)
+        if 'ends' in plan.get('mail_system', ()):
+            undecided = call.mode, plan['mail_system']
     bands = list(dict.fromkeys(call.peer['band_m'] for call in calls))
     keys = list(dict.fromkeys(call.key for call in calls))
     cycles = calls[0].args.cycles
@@ -457,6 +461,8 @@ def preview(calls, heading, notes, now):
               'the first one the interpreter does not resolve out of that snapshot ends the '
               'campaign. Nothing is imported in a preview.')
     print('Preview only: nothing opened a port, a radio or an audio device.')
+    if undecided:
+        mailsystem.warn(*undecided)
     return 0
 
 

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import array
+from contextlib import suppress
 import ctypes
 from dataclasses import dataclass, field, replace
 import errno
@@ -287,7 +288,9 @@ def _end(child, grace=None, *, kill_wait=None):
 
 
 def owner_alive(child, *, deadline):
-    """Check a pinned POSIX owner without an unbounded inventory call."""
+    """Check a pinned owner without an unbounded inventory call."""
+    if os.name == "nt":
+        return child.alive()
     if child._process is not None:
         return child._process.poll() is None
     try:
@@ -307,7 +310,19 @@ def owner_alive(child, *, deadline):
 
 
 def end_bounded(child, timeout):
-    """Terminate a pinned POSIX owner, including bounded non-child discovery."""
+    """Terminate a pinned owner, including bounded non-child discovery."""
+    if os.name == "nt":
+        from . import winproc
+        try:
+            # Also true of a child whose Job is retired and whose handles are closed.
+            if child.wait_gone(0):
+                return True
+            entry = child._win_entry
+            if winproc.notify("stop", entry) and entry.wait(timeout / 2):
+                return True
+            return bool(child.kill())
+        except (OSError, RuntimeError):
+            return False
     deadline = time.monotonic() + timeout
     def alive():
         return owner_alive(child, deadline=deadline)
@@ -610,8 +625,20 @@ def spawn_owned_rigctld(argv, *, claim_fd, device, published):
     The caller retains parenting and teardown; the usual detached native
     supervisor cannot reap a daemon on this owner's control-channel EOF.
     """
-    if os.name != 'posix' or _owned_listener(argv, device) is None:
-        raise claim.ClaimError('expected the dedicated POSIX CAT daemon argv')
+    if _owned_listener(argv, device) is None:
+        raise claim.ClaimError('expected the dedicated CAT daemon argv')
+    if os.name == 'nt':
+        child = _start_windows(argv, claim_fd, (subprocess.DEVNULL,) * 3, role='native', device=device, own_session=True)
+        try:
+            published(child)
+            _observe_windows(child, dict(argv=argv, nodes=(), audio=False,
+                                         listener=_owned_listener(argv, device)), lambda: False)
+            from . import winproc
+            winproc.advance_launch(child._win_entry, 'acknowledged')
+            return child
+        except BaseException:
+            child.kill()
+            raise
     admission = claim.inherited(claim_fd, launch=True, deadline=time.monotonic() + X6100_OPEN_S)
     child = None
     try:
@@ -632,12 +659,87 @@ def spawn_owned_rigctld(argv, *, claim_fd, device, published):
 
 
 def spawn_control_helper(argv, *, claim_fd):
-    """Claimed direct helper with private stdio pipes and bounded exec/reap."""
+    """Claimed direct helper with a private control channel and bounded exec/reap.
+
+    `stdin` and `stdout` are the channel's two ends: pipes, or on Windows one socket."""
+    if os.name == 'nt':
+        from hfhost._lifecycle_worker import worker
+        return worker.call(_spawn_control_helper_windows, argv, claim_fd)
     admission = claim.inherited(claim_fd, launch=True, deadline=time.monotonic() + X6100_OPEN_S)
     try:
         return _start(argv, claim._fd(claim_fd), admission.fd, False,
                       (subprocess.PIPE,) * 3, True,
                       open_timeout=X6100_OPEN_S, reap_grace=.25, kill_wait=.25)
+    finally:
+        admission.failed()
+
+
+def control_channel():
+    """The helper's claim, and the ends it reads and writes its parent on."""
+    if os.name != 'nt':
+        held = claim.inherited(9)
+        for stream in (sys.stdin, sys.stdout):
+            os.set_inheritable(stream.fileno(), False)
+        return held, sys.stdin, sys.stdout
+    from . import winproc
+    winproc.declare_grace(REAP_GRACE_S)
+    admission = claim.received(launch=True)
+    if winproc.dies_with_launcher():
+        raise SystemExit(CAT_KEYING_CONTAINED)
+    admission.opened()
+    # The parent sends its end of the socket down stdin, then closes it.
+    link = socket.fromshare(sys.stdin.buffer.read())
+    link.set_inheritable(False)
+    link.send(b'\n')
+    return admission.claim, link, link
+
+
+CAT_KEYING_CONTAINED = (
+    'the program that started hfmodem ends everything hfmodem starts, so nothing could unkey the radio after it. '
+    'Start hfmodem from a Command Prompt or PowerShell window')
+
+
+def _spawn_control_helper_windows(argv, claim_fd):
+    """The helper runs outside every Job of ours, because its work begins when we are killed."""
+    from . import winclaim, winproc
+    admission = claim.inherited(claim_fd, launch=True)
+    process = here = None
+    try:
+        def start(flags):
+            return winproc.python_suspended(
+                argv[1:], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, bufsize=0,
+                creationflags=flags | winproc.owned_creation_flags(winproc.creation_flags('supervisor')))
+        try:
+            process = start(winproc.BREAKAWAY)
+        except PermissionError:
+            # A Job around us allows no such request. The helper itself says whether it matters.
+            process = start(0)
+        started, _ = winclaim.process_info(process.pid, handle=int(process._handle))
+        child = NativeChild(process.pid, started, None, None, process.stderr, process)
+        coexist.event('native_spawn', child_pid=child.pid, child_started=started, argv=argv)
+        _record_launch(child._win_entry, claim_fd, role='python')
+        winproc.resume(child._win_entry)
+        here, there = socket.socketpair()
+        # Ours stays open until the helper has its own copy, and only its death then ends the channel.
+        with there:
+            with suppress(OSError), process.stdin:
+                process.stdin.write(there.share(process.pid))
+            deadline = time.monotonic() + X6100_OPEN_S
+            while not select.select([here], [], [], POLL_S)[0]:
+                if process.poll() is not None:
+                    raise claim.ClaimError(process.stderr.read().decode(errors='replace').strip())
+                if time.monotonic() >= deadline:
+                    raise claim.ClaimError('the CAT keying helper did not start')
+            here.recv(1)
+        child.stdin = child.stdout = here
+        return child
+    except BaseException:
+        if process is not None:
+            process.kill()
+            process.wait(KILL_WAIT_S)
+        if here is not None:
+            here.close()
+        raise
     finally:
         admission.failed()
 
@@ -1078,6 +1180,19 @@ def _start_windows(argv, claim_fd, streams, *, role, device=None, own_session=Fa
                        device=device, own_session=own_session)
 
 
+def _record_launch(entry, claim_fd, *, role, device=None):
+    """Record a suspended child and give it the claim; it may be resumed after this."""
+    from . import winclaim, winproc
+    checkpoint = winproc._inspect_checkpoint
+    winproc.create_launch(entry, role=role, device=device, grace=REAP_GRACE_S)
+    checkpoint("native_after_record")
+    pushed = {"claim": winproc.push_handle(entry, winclaim.handle(claim._fd(claim_fd)))}
+    winproc.advance_launch(entry, "created", handles=pushed)
+    checkpoint("native_after_push_claim")
+    winproc.advance_launch(entry, "resuming")
+    checkpoint("native_after_resuming")
+
+
 def _start_windows_owned(argv, claim_fd, streams, *, role, device=None, own_session=False):
     from . import winclaim, winproc, winownership
     from .winconsole import child_streams
@@ -1100,13 +1215,7 @@ def _start_windows_owned(argv, claim_fd, streams, *, role, device=None, own_sess
         entry._lifecycle_process = process
         coexist.event("native_spawn", child_pid=child.pid, child_started=started, argv=argv)
         checkpoint("native_after_creation")
-        winproc.create_launch(entry, role=role, device=device, grace=REAP_GRACE_S)
-        checkpoint("native_after_record")
-        pushed = {"claim": winproc.push_handle(entry, winclaim.handle(claim._fd(claim_fd)))}
-        winproc.advance_launch(entry, "created", handles=pushed)
-        checkpoint("native_after_push_claim")
-        winproc.advance_launch(entry, "resuming")
-        checkpoint("native_after_resuming")
+        _record_launch(entry, claim_fd, role=role, device=device)
     def request(process):
         if winproc.notify("stop", child._win_entry):
             return True

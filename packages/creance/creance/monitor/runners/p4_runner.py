@@ -99,7 +99,8 @@ def packet(t: float, kind: str, form: str, level: str | None, status: int, data:
                     + ("; repeat" if repeat else "") + (f"; {note}" if note else ""),
                     offset_hz, grade=CONFIRMED)
     det.update(packet=[level, status, data.hex(), True],
-               text_lines=[pchat_unproto.safe_text(line) for line in text.splitlines() if line])
+               text_lines=[pchat_unproto.safe_text(line) for line in text.splitlines() if line],
+               sent=dict(check=True, payload_hex=data.hex(), detail=dict(level=level, status=status)))
     return det
 
 
@@ -155,6 +156,8 @@ def bursts(audio, t0: float, after: float, upto: float, read) -> tuple[list[dict
             f"{cls}  {row['duration_ms']:.0f} ms, spread {row['spread_score']:.2f}"
             + (f", {note}" if note else ""),
             grade=CONFIRMED if kind == "P4-WORD" and row["word"] else None))
+        if kind == "P4-WORD" and row["word"]:
+            named[-1]["sent"] = {"detail": {"word": str(row["word"])}}
     return named, other
 
 
@@ -262,7 +265,8 @@ def main(argv: list[str] | None = None) -> int:
                        repeat=p.repeat) for p in read] + [
             normalize(f.at / FS, UNREAD[f.form.name],
                       f"{f.form.name.partition('/')[0].replace('-', ' ')} found, not read; "
-                      f"match {f.strength:.2f}", shift(f.cfo_hz)) for f in unread]
+                      f"match {f.strength:.2f}", shift(f.cfo_hz)) | {"sent": {"check": False}}
+            for f in unread]
 
     def words(audio, t0: float, upto: float, said: list[float]) -> list[dict]:
         def read(start: float, end: float) -> bool:

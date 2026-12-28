@@ -91,6 +91,32 @@ def _shapes(long: tuple[int, ...]):
     return shapes
 
 
+class _Columns:
+    """A matrix that gains columns at its end and loses them at its start, seldom copied."""
+
+    def __init__(self, rows: int, dtype) -> None:
+        self._held = np.empty((rows, 0), dtype=dtype)
+        self._first = self._last = 0
+
+    @property
+    def now(self) -> np.ndarray:
+        return self._held[:, self._first:self._last]
+
+    def drop(self, count: int) -> None:
+        self._first += count
+
+    def put(self, columns: np.ndarray, at: int) -> None:
+        """``columns`` from column ``at`` on, in place of any there."""
+        start, end = self._first + at, self._first + at + columns.shape[1]
+        if end > self._held.shape[1]:
+            kept = self._held[:, self._first:start]
+            self._held = np.empty((len(kept), 2 * (at + columns.shape[1])), dtype=kept.dtype)
+            self._held[:, :at] = kept
+            self._first, start, end = 0, at, at + columns.shape[1]
+        self._held[:, start:end] = columns
+        self._last = end
+
+
 class HeadingFinder:
     NEAR = 24
     KEEP = 50 * SYMBOL
@@ -113,21 +139,24 @@ class HeadingFinder:
         self.shapes = _shapes(self.long)
         if self.heads and max(self.heads) < 8:
             self.shapes.pop(('H', 8))
-        self._c = np.empty((len(self.correlator.shifts), 0), dtype=np.complex64)
-        self._power = self._mean = self._c.real
+        self._clear()
         self._base = 0
         self._done = {name: 0 for name in self.shapes}
         self.candidates: list[tuple[float, float, int, str]] = []
 
+    def _clear(self) -> None:
+        rows = len(self.correlator.shifts)
+        self._c, self._power, self._mean = (_Columns(rows, t) for t in (np.complex64, np.float32, np.float32))
+
     def reset(self, at: int) -> None:
-        self._c, self._power, self._mean = self._c[:, :0], self._power[:, :0], self._mean[:, :0]
+        self._clear()
         self._base = at
         self._done = dict.fromkeys(self._done, at)
         self.candidates.clear()
 
     @property
     def next_start(self) -> int:
-        return self._base + self._c.shape[1]
+        return self._base + self._c.now.shape[1]
 
     def feed(self, audio: np.ndarray, base: int) -> None:
         if self.next_start < base:
@@ -135,21 +164,22 @@ class HeadingFinder:
         new = self.correlator.run(audio[self.next_start - base:], self.next_start)
         if not new.shape[1]:
             return
-        self._c = np.concatenate((self._c, new), axis=1)
-        self._power = np.concatenate((self._power, new.real ** 2 + new.imag ** 2), axis=1)
-        settled = max(self._mean.shape[1] - SYMBOL, 0)
+        had = self._c.now.shape[1]
+        self._c.put(new, had)
+        self._power.put(new.real ** 2 + new.imag ** 2, had)
+        settled = max(had - SYMBOL, 0)
         lead = min(settled, SYMBOL)
-        mean = running_mean(self._power[:, settled - lead:], SYMBOL)[:, lead:]
-        self._mean = np.concatenate((self._mean[:, :settled], mean.astype(np.float32)), axis=1)
+        self._mean.put(running_mean(self._power.now[:, settled - lead:], SYMBOL)[:, lead:], settled)
         self._scan()
-        drop = self._c.shape[1] - self.KEEP - 2 * SYMBOL
+        drop = self._c.now.shape[1] - self.KEEP - 2 * SYMBOL
         if drop > 0:
-            self._c, self._power = self._c[:, drop:], self._power[:, drop:]
-            self._mean = self._mean[:, drop:]
+            for held in (self._c, self._power, self._mean):
+                held.drop(drop)
             self._base += drop
 
     def _scan(self) -> None:
-        power, mean, n = self._power, self._mean, self._c.shape[1]
+        c, power, mean = self._c.now, self._power.now, self._mean.now
+        n = c.shape[1]
         floor = mean.mean() * 1e-3 + 1e-30
         phase = np.exp(-2j * np.pi * self.correlator.offsets * SYMBOL / SAMPLE_RATE)
         phase = phase.astype(np.complex64)[:, None]
@@ -166,8 +196,8 @@ class HeadingFinder:
                 a, b = 2 * j * SYMBOL, (2 * j + 1) * SYMBOL
                 first, second = slice(lo + a, hi + a, stride), slice(lo + b, hi + b, stride)
                 scale = np.maximum(mean[:, first], floor) + np.maximum(mean[:, second], floor)
-                joint = (self._c[:, first]
-                         + self._c[:, second] * (int(signs[2 * j] * signs[2 * j + 1]) * phase))
+                joint = (c[:, first]
+                         + c[:, second] * (int(signs[2 * j] * signs[2 * j + 1]) * phase))
                 terms.append((joint.real ** 2 + joint.imag ** 2) / scale)
                 sides.append((first, second, scale))
             total = sum(terms)
@@ -206,22 +236,22 @@ class HeadingFinder:
 
     def resolve(self, audio: np.ndarray, base: int) -> Heading | None:
         end = base + len(audio)
-        found, strength, keep, rival = None, 0., [], False
+        found, strength, keep, rival = None, 0., [], 0.
         self.candidates = [c for c in self.candidates if c[0] >= base]
         for cand in sorted(self.candidates):
             start, row, score, name = cand
-            if found is not None and start > found.start + SYMBOL:
+            if found is not None and start > found.start + SYMBOL + self.NEAR:
                 if start > found.start + found.fmt.head_symbols * SYMBOL - self.NEAR:
                     keep.append(cand)
                 continue
             if self.next_start < start + self.NEAR:
-                rival |= score > .6 * strength > 0
+                rival = max(rival, score) if found else rival
                 keep.append(cand)
                 continue
             if name[0] == 'L':
                 reach = 24 * SYMBOL
                 if self.next_start < start + 2 * reach:
-                    rival |= score > .6 * strength > 0
+                    rival = max(rival, score) if found else rival
                     keep.append(cand)
                     continue
                 if any(c[3][0] == 'L' and c[2] > score and abs(c[0] - start) < reach
@@ -234,9 +264,9 @@ class HeadingFinder:
                 if found is None or result.quality > found.quality:
                     found, strength = result, score
             elif wait:
-                rival |= score > .6 * strength > 0
+                rival = max(rival, score) if found else rival
                 keep.append(cand)
-        if rival:
+        if rival > .6 * strength:
             return None
         self.candidates = keep
         return found

@@ -348,16 +348,19 @@ class Code:
         padded[self.k:] = np.bitwise_xor.accumulate(sums)
         return np.r_[info, padded[self.k:]]
 
-    def decode(self, llr, iterations=32):
-        """Positive log odds favour zero. Shortened variables are known ones."""
+    def decode(self, llr, iterations=32, hopeless=1.):
+        """Positive log odds favour zero. Shortened variables are known ones.
+
+        A word with more than `hopeless` of its checks unmet after 12 rounds is given up."""
         length = len(llr) - (self.n-self.k)
         prior = np.insert(np.asarray(llr, float).clip(-24, 24), length, [-100.]*(self.k-length))
         edges, rows, offsets = self.edges, self.index, self.offset
         posterior = prior
         old = 0.
-        for _ in range(iterations):
+        for step in range(iterations):
             hard = posterior < 0
-            if not np.bitwise_xor.reduceat(hard[edges], offsets).any():
+            unmet = np.bitwise_xor.reduceat(hard[edges], offsets)
+            if not unmet.any() or step == 12 and unmet.mean() > hopeless:
                 break
             incoming = posterior[edges] - old
             signs = incoming < 0

@@ -11,7 +11,9 @@ Only the callsign is needed. A field that is missing or not known is left out.
 """
 from __future__ import annotations
 
+import math
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from string import ascii_uppercase, digits
 
@@ -24,6 +26,8 @@ TEXT = ascii_uppercase.join((" " + digits, "/-+.?!:#@*=_()[]<>,;^$%&'\"~"))
 #: The powers a message can state: 1 uW to 1 kW in steps ending in 0, 3 and 7.
 POWERS_DBM = tuple(sorted(-n for n in range(1, 31) if n % 10 in (0, 3, 7))) + tuple(
     n for n in range(61) if n % 10 in (0, 3, 7))
+#: The characters of a text that go in one message.
+PIECE = 6
 CAPS = ("QRP", "POTA", "SOTA", "IGATE", "BBS", "WINLINK", "WIDE", "SPOTTER")
 
 _NO_GRID, _NO_POWER = (1 << 25) - 1, 31
@@ -224,3 +228,19 @@ def series(text: str) -> list[str]:
     if re.search(r"\s#[0-7]\b", _LAST.sub("", text.upper())):
         return [unpack(bits).text]
     return [unpack(bits | n << 41).text for n in range(8)]
+
+
+def with_power(text: str, dbm: int) -> str:
+    """The message with this power in place of any it states."""
+    return unpack(pack(text) & ~(_NO_POWER << 44) | POWERS_DBM.index(dbm) << 44).text
+
+
+def pieces(texts: list[str]) -> list[str]:
+    """Texts cut into what one message each can carry, in order."""
+    return [part for text in texts for n in range(0, len(text), PIECE) if (part := text[n:n + PIECE].strip().upper())]
+
+
+def carrying(text: str, payloads: Sequence[str]) -> list[str]:
+    """The message with each payload in turn, counted from #0 to #7, for as long as it takes to come round."""
+    return [unpack(pack(f"{text} #{n % 8} {payloads[n % len(payloads)]}")).text
+            for n in range(math.lcm(8, len(payloads)))]

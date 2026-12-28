@@ -16,7 +16,7 @@ The station checks each transmission against the bandwidth profile and the rig's
 keying limit. If the 27-second MFSK500 waveform would run too long, the station
 skips it and reports the `max_key_s` setting it needs.
 
-Enable the station lane with its own pair of local ports. Leave `program` unset.
+Enable the station lane with its own pair of local ports.
 
 ```toml
 [protocols.mercury]
@@ -67,7 +67,7 @@ occupies less than 2,795 Hz.
 
 ## Limits
 
-Experimental. On the air it has sent mail to a Winlink gateway on 40 m
+Alpha. On the air it has sent mail to a Winlink gateway on 40 m
 ([status](../../STATUS.md#mercury-data2g-aether-hf-and-js8)); the 2300 and 2750 Hz
 modes are tested on simulated paths.
 Encryption, file broadcast and repeater beacons are unsupported.

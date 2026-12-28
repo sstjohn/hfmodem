@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Recover the MFSK accumulator code from complete, unseeded frames."""
-from hashlib import md5, sha256
+from hashlib import sha256
 import json
 from pathlib import Path
 import sys
-from tempfile import NamedTemporaryFile
 
 import numpy as np
+
+from hfmodem.core.recordings import flac, kept
 
 from .coding import cyclic
 from .frames import check
@@ -19,31 +20,10 @@ BUILT = Path(__file__).with_name("T1.json")
 DIGEST = "961fed48c08b26512745755757b42d4f08dc1666f0bfe5ab9e491abfe7136d43"
 
 
-def block_crc(block):
-    crc = 0
-    for byte in block:
-        crc ^= byte << 8
-        for _ in range(8):
-            crc = (crc << 1) ^ (0x18005 if crc & 0x8000 else 0)
-    return crc
-
-
 def samples(data):
-    # STREAMINFO only, 4 kHz mono, 16 verbatim blocks of 3280 signed bytes.
-    header = bytes.fromhex("664c6143 80000022 0cd00cd0 0004db0004db 00fa00700000cd00")
-    if len(data) != 19930 or not data.startswith(header):
-        raise ValueError("expected a 4 kHz MFSK FLAC recording")
-    blocks = np.frombuffer(data, np.uint8, offset=42).reshape(16, 1243)
-    for i, block in enumerate(blocks):
-        raw = block.tobytes()
-        if (raw[:8] != bytes.fromhex(f"fff87c02 {i:02x} 0ccf04") or raw[9] != 3
-                or raw[10] >> 3 != 1 or block_crc(raw)):
-            raise ValueError("damaged MFSK FLAC block")
-    # Five wasted low bits per sample, three pad bits per block.
-    bits = np.unpackbits(blocks[:, 10:-2], axis=1)[:, 5:-3].reshape(-1, 3)
-    pcm = (bits @ np.array([128, 64, 32], np.uint8)).view(np.int8)
-    if md5(pcm, usedforsecurity=False).digest() != data[26:42]:
-        raise ValueError("damaged MFSK FLAC samples")
+    rate, pcm = flac(data)
+    if rate != 4000 or len(pcm) != 328*160:
+        raise ValueError("expected a 4 kHz MFSK recording")
     return pcm.reshape(328, 160)
 
 
@@ -136,23 +116,7 @@ def load():
     if BUILT.is_file():
         return verified(json.loads(BUILT.read_bytes()))
 
-    from hfmodem.core.paths import cache_dir
-
-    target = cache_dir() / "osprey/T1.json"
-    try:
-        return verified(json.loads(target.read_bytes()))
-    except (OSError, ValueError, TypeError):
-        pass
-    rows = recover(RECORDINGS)
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile("w", dir=target.parent, delete_on_close=False) as f:
-            json.dump(rows, f)
-            f.close()
-            Path(f.name).replace(target)
-    except OSError:
-        pass
-    return rows
+    return kept("osprey/T1.json", verified, lambda: recover(RECORDINGS))
 
 
 if __name__ == "__main__":

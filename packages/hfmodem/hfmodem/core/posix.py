@@ -77,9 +77,10 @@ def key_socket(sock, raw):
     return _windows_deadman.key_socket(sock, raw)
 
 
-def refuse_ungated_key(what) -> None:
-    """A Windows key-up with no native gate of its own never happens."""
-    raise OSError(f'Windows {what} key-up has no native deadman gate; transmit refused')
+def require_key_window() -> None:
+    """A key-up that another process performs still needs this one's deadline live."""
+    require_native_deadman()
+    _windows_deadman.require_key_window()
 
 
 def open_guard(seconds, *, safe=None):

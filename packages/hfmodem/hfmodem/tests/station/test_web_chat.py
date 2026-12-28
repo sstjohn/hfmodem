@@ -229,13 +229,13 @@ def test_the_loopback_page_is_given_the_key_and_keeps_it_across_a_restart(consol
 def lan(console):
     """The home-network listener, on a second loopback name so the test opens no real network."""
     from hfmodem.station import service
-    made = service.ThreadingHTTPServer
+    made = service.OneServer
 
     class Local(made):
         def __init__(self, address, handler):
             super().__init__(('127.0.0.1', 0), handler)
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(service, 'ThreadingHTTPServer', Local)
+        patch.setattr(service, 'OneServer', Local)
         console.open_lan('192.168.77.7')
     console.lan_port = console._lan_http.server_port
     return console

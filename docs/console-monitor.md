@@ -225,3 +225,5 @@ its own `events.jsonl`, each detection that run did not write is marked
 ```sh
 hfmodem console pactor monitor --wav CAPTURE-DIR --exhaustive
 ```
+
+To read a recording from a program, use [`--json`](monitor-json.md).

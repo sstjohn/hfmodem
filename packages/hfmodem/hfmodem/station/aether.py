@@ -17,6 +17,7 @@ from hfmodem.kite.receiver import Receiver
 from hfmodem.kite.session import Session
 from hfmodem.core.progress import Transfer
 from hfmodem.core import busy, mark
+from hfmodem.core.audio import AudioError
 from hfmodem.core.hostio import report_over
 from hfmodem.core.levels import Overload
 from hfmodem.core.occupied import OCCUPIED_HZ
@@ -125,7 +126,8 @@ class Runtime:
             try:
                 self.step()
             except Exception as error:
-                log.exception('%s: the session ended on an error', self.name)
+                log.error('%s: the session ended: %s', self.name, error,
+                          exc_info=not isinstance(error, AudioError))
                 with self._lock:
                     self.session.abort()
                     modem = self.modem

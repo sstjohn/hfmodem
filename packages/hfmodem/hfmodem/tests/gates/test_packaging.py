@@ -52,17 +52,18 @@ pytestmark = [
                        reason="not a source tree (installed-wheel run)"),
 ]
 
-# The three distributions this monorepo builds, and the one top-level package
+# The distributions this monorepo builds, and the one top-level package
 # each is allowed to contain.
 DISTS = {
     "hfmodem": "hfmodem",
     "hfhost": "hfhost",
     "creance": "creance",
+    "hfcaracara": "hfcaracara",
 }
 
 # Every subpackage of hfmodem, by equality. Adding one is a deliberate act and has
 # to be recorded here; `host` joins this set when the dialects are extracted.
-TOP = {"kahu", "kite", "ax25", "bbs", "postoffice", "brubru", "core", "station", "besra", "kestrel", "lanner", "monitor", "sabir", "shrike",
+TOP = {"kahu", "kite", "ax25", "bbs", "postoffice", "brubru", "caracara", "core", "station", "besra", "kestrel", "lanner", "monitor", "sabir", "shrike",
        "bateleur", "winlink", "operator", "_operator", "contact", "harrier", "goshawk", "macagua", "melierax", "merlin", "osprey", "peregrine", "radiopost",
        "ui"}
 
@@ -92,6 +93,8 @@ WHEEL_DATA = {
     "hfmodem/goshawk/format.json",
     "hfmodem/osprey/T1.json",
     "hfmodem/osprey/graphs.dat",
+    *(f"hfmodem/caracara/assets/{name}.flac" for name in
+      ("beetles", "cactus", "gerald", "marmots", "pelican", "walking")),
     "hfmodem/osprey/T2.txt",
     "hfmodem/goshawk/tables.json",
     "hfmodem/goshawk/dictionary.png",
@@ -105,6 +108,11 @@ WHEEL_DATA |= C2_TABLES
 # The build writes the Aether sync patterns beside their generator.
 KITE_PATTERNS = "hfmodem/kite/patterns.bin"
 WHEEL_DATA.add(KITE_PATTERNS)
+
+CARACARA_NETS = "hfcaracara/caracara.npz"
+CARACARA_DATA = {CARACARA_NETS, "hfcaracara/train/librivox.tsv"}
+#: Only the nets are under it, and only their package carries it.
+NETS_LICENCE = "LICENSES/CC-BY-SA-4.0.txt"
 
 
 # Operator bundle is reviewed by exact path; compare its bytes as well below.
@@ -161,7 +169,7 @@ def test_a_package_copy_leaves_untracked_files_behind(tmp_path):
 @pytest.fixture(scope="session")
 def wheels(tmp_path_factory):
     """Every distribution, built once. Each test then asks for the ones it is
-    about, rather than being parameterised over all three and skipping two —
+    about, rather than being parameterised over all of them and skipping the rest —
     a permanent skip reads exactly like a gate that stopped running."""
     def build(dist: str) -> zipfile.ZipFile:
         if dist not in _built:
@@ -242,6 +250,32 @@ def test_the_hfmodem_wheel_carries_only_reviewed_data(wheels):
         "rebuild.")
 
 
+def test_the_nets_are_in_their_own_wheel(wheels):
+    source = REPO / "packages/hfcaracara" / CARACARA_NETS
+    assert wheels("hfcaracara").read(CARACARA_NETS) == source.read_bytes()
+    assert not any(name.endswith(".npz") for name in wheels("hfmodem").namelist())
+
+
+def test_caracara_wheels_require_the_nets_for_voice_and_torch_only_for_training(wheels):
+    from email.parser import BytesParser
+    from packaging.requirements import Requirement
+
+    def requirements(dist, extra):
+        wheel = wheels(dist)
+        metadata, = (name for name in wheel.namelist() if name.endswith(".dist-info/METADATA"))
+        fields = BytesParser().parsebytes(wheel.read(metadata))
+        return {req.name: req for req in map(Requirement, fields.get_all("Requires-Dist", []))
+                if req.marker is None or req.marker.evaluate({"extra": extra})}
+
+    assert not requirements("hfcaracara", "")
+    assert "torch" in requirements("hfcaracara", "train")
+    assert "hfcaracara" not in requirements("hfmodem", "")
+    voice = requirements("hfmodem", "caracara")
+    assert "torch" not in voice
+    version = tomllib.loads((REPO / "packages/hfcaracara/pyproject.toml").read_text())["project"]["version"]
+    assert version in voice["hfcaracara"].specifier
+
+
 def test_osprey_tables(wheels):
     from hfmodem.osprey.t1 import verified
 
@@ -265,7 +299,7 @@ def test_wheel_ships_only_package_code_and_declared_data(dist, wheels):
     wheel = wheels(dist)
     undeclared = [n for n in wheel.namelist()
                   if not n.endswith((".py", "/")) and ".dist-info/" not in n
-                  and n not in WHEEL_DATA]
+                  and n not in WHEEL_DATA | CARACARA_DATA]
     assert not undeclared, f"undeclared files in the {dist} wheel: {undeclared}"
 
 
@@ -274,6 +308,9 @@ def test_wheel_ships_only_package_code_and_declared_data(dist, wheels):
                                   *(f"LICENSES/{p.name}" for p in sorted((REPO / "LICENSES").glob("*.txt")))])
 def test_wheel_carries_the_licence(dist, name, wheels):
     """Every package and wheel carries byte-identical root licence texts and NOTICE."""
+    if name == NETS_LICENCE and dist != "hfcaracara":
+        assert not (REPO / "packages" / dist / name).exists()
+        return
     canonical = (REPO / name).read_bytes()
     assert (REPO / "packages" / dist / name).read_bytes() == canonical
     wheel = wheels(dist)

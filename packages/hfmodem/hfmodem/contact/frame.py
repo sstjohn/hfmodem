@@ -14,7 +14,7 @@ def literal_fields(text):
     found = {}
     number = r'(?:[0-9]+|one|two|three|four|five|six|seven|eight|nine|niner)'
     report = re.search(r"\b(?:you are|you're|your report is|signal report(?: is)?)\s+(" + number +
-                       r')(?:[\s,-]+(' + number + r'))?', text, re.I)
+                       r')(?:[\s,.\'’-]+(' + number + r'))?', text, re.I)
     if report:
         parts = [_DIGITS.get(p.lower(), p) for p in report.groups() if p]
         value = ''.join(parts)
@@ -24,7 +24,7 @@ def literal_fields(text):
                         ('qth', r'(?:my location is|my qth is|the qth is|located in)')):
         match = re.search(r'\b' + phrase + r'\s+([^.!?;]+)', text, re.I)
         if match:
-            found[key] = re.split(r',|\b(?:and|over)\b', match.group(1), maxsplit=1, flags=re.I)[0].strip()
+            found[key] = re.split(r',|\b(?:and|over|this is)\b', match.group(1), maxsplit=1, flags=re.I)[0].strip()
     return found
 
 
@@ -49,7 +49,8 @@ def reconcile(extracted, candidates, own_call, word_probability=1.0, text=''):
 
     Even agreement is a candidate until the operator confirms the first copy.
     """
-    candidates = list(dict.fromkeys(c for c in candidates if c != own_call))
+    from hfmodem.macagua.phonetics import locator
+    candidates = list(dict.fromkeys(c for c in candidates if c not in own_call))
     review = []
     model_call = str(extracted.get('de', '')).upper().strip()
     de = model_call if model_call in candidates else candidates[0] if len(candidates) == 1 else ''
@@ -62,6 +63,8 @@ def reconcile(extracted, candidates, own_call, word_probability=1.0, text=''):
     fields = {key: str(extracted.get(key, '') or '').strip()[:500]
               for key in ('report', 'name', 'qth', 'free')}
     literals = literal_fields(text)
+    if 'qth' not in literals and (grid := locator(text)):
+        literals['qth'] = fields['qth'] = grid
     for key, literal in literals.items():
         if fields[key].casefold() != literal.casefold():
             review.append(f'{key} disagreement: transcript {literal!r}, model {fields[key]!r}')

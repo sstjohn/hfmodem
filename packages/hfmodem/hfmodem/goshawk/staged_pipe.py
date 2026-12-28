@@ -73,6 +73,7 @@ class PipeOwner(SessionPipe):
         if self.hold_mode:
             session.held = int(self.hold_mode.removeprefix('rec-'))
         session.random = Random(0)
+        session.abilities = Receiver.abilities
         session.calls = [self.call]
         session.limit = WIDTHS.index(width)
         session.compress = compression != 'OFF'
@@ -163,7 +164,7 @@ class PipeOwner(SessionPipe):
         self.receiver = Receiver()
 
     def hear(self, samples, end):
-        for rx in self.receiver.feed(self.decimator.push(samples)):
+        for rx in self.receiver.feed(self.decimator.push(samples), connected=self.session.link is not None):
             if self.session.hear(rx, end/RATE):
                 self.notify('snr', rx.snr)
         if self.receiver.start:

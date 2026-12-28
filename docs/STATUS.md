@@ -33,10 +33,10 @@ Mail and chat:
 | PACTOR-4 | shrike | Beta | On the air: mail both ways |
 | VARA | kestrel | Beta | On the air: mail and chat both ways |
 | ARDOP | besra | Beta | On the air: mail both ways |
-| ARDOP Burst | besra | Experimental | On the air: mail both ways |
-| Data2G | goshawk | Experimental | On the air: mail sent |
-| Mercury | osprey | Experimental | On the air: mail sent |
-| Aether HF | kite | Experimental | On the air: RadioPost mail both ways |
+| ARDOP Burst | besra | Alpha | On the air: mail both ways |
+| Data2G | goshawk | Beta | On the air: mail sent |
+| Mercury | osprey | Alpha | On the air: mail sent |
+| Aether HF | kite | Beta | On the air: RadioPost mail both ways |
 | Ion HF | kahu | Experimental | Simulation, with another program |
 | Robust Packet | brubru | Experimental | Recordings |
 | HF packet | brubru | Experimental | Simulation, with another program |
@@ -46,9 +46,10 @@ Other digital modes, voice and CW:
 
 | Mode | Modem | Status | Tested |
 |---|---|---|---|
-| FT8 and WSPR | harrier | Experimental | Recordings |
+| WSPR | harrier | Beta | On the air: beacons sent |
+| FT8 | harrier | Alpha | Recordings |
 | JS8 | harrier | Experimental | Simulation |
-| OHFD | harrier | Experimental | On the air: beacons both ways |
+| OHFD | harrier | Beta | On the air: beacons both ways |
 | RTTY, SITOR-B and NAVTEX | lanner | Alpha | Simulation |
 | SITOR-A | lanner | Experimental | Simulation, with another program |
 | MIL-STD-188-110 | bateleur | Alpha | Recordings |
@@ -60,6 +61,7 @@ Other digital modes, voice and CW:
 | WWV and WWVH time signals | melierax | Experimental | Recordings |
 | NCDXF beacons | melierax | Experimental | Recordings |
 | Voice | macagua | Alpha | Simulation |
+| Voice over FreeDV | caracara | Experimental | Simulation, with another program |
 | CW | merlin | Alpha | Simulation |
 
 ## PACTOR
@@ -115,8 +117,8 @@ mail, chat and the BBS. It has saved a gateway's bulletin on the air.
 ## ARDOP
 
 besra runs ARDOP for mail, chat and the BBS. All 59 frame types decode both ways against
-ardopcf. Burst, the OFDM mode of ARDOP 2, is on by default; it has carried mail at 500 and
-2000 Hz.
+ardopcf. Burst, the OFDM mode of ARDOP 2, is on by default; it has carried mail at 500, 1000
+and 2000 Hz.
 
 [Mode guide](viz/ardop-explained.html) · [Burst](protocols/ardop/22-BURST.md).
 
@@ -259,8 +261,8 @@ simulated sensitivity and false alarm rates are on the page about it.
 
 ## Voice and CW
 
-macagua recognizes and synthesizes speech; merlin sends and reads CW. Both draft replies in a
-contact terminal, and the operator approves each over.
+macagua recognizes and synthesizes speech, on SSB or carried over FreeDV by caracara; merlin
+sends and reads CW. All draft replies in a contact terminal, and the operator approves each over.
 
 [Operator guide](CONSOLE.md#voice-and-cw).
 
@@ -300,7 +302,7 @@ runs the portable part of the suite, without the slow, timed, corpus and hardwar
   unverified.
 - **VARA:** the contacts do not cover every speed level. Serving BBS files is tested in
   software.
-- **ARDOP Burst:** 1000 and 2400 Hz are tested in simulation.
+- **ARDOP Burst:** 2400 Hz is tested in simulation.
 - **Sabir:** a carrier group masked during a session stays masked to its end, and the station
   service does not serve Sabir.
 - **bateleur:** Annex E framing, DTM, DBM, linking protection and STANAG 5066 are checked

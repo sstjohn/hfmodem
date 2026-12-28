@@ -29,7 +29,9 @@ MENUS = {
     2043: ('CONFIG:TX DLY = NOR 008, the shortest.',),
     2045: (NO_CODEC,),
     2047: ('TX DLY, PTT In to KEY Out = 0 ms.',
-           'A 100 Hz low cut in SSB transmit adds about 20 ms; choose a higher one.'),
+           'A 100 Hz low cut in SSB transmit adds about 20 ms; choose a higher one.',
+           'Its USB cable gives two serial ports: CAT on the first, and to key by RTS, '
+           'Serial USB-PC2: RTS = PTT and the RTS line of the second.'),
 }
 
 #: Radios with a profile of their own.

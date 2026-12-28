@@ -48,7 +48,6 @@ body[data-contact] #ladder button,body[data-contact] #events button:hover{backgr
 body[data-contact] #ladder :is(time,small){font-size:.875rem}
 .ledger a:not([tabindex="-1"]),footer a,.overview-intro a,.overview-intro~section a:not(.guide-feature){display:inline-flex;align-items:center;min-height:44px;min-width:44px}
 /* A link inside a sentence keeps the line; inline text links are exempt from target size. */
-.overview-intro .firsts a{display:inline;min-height:0;min-width:0}
 body[data-contact] pre{font-size:.875rem}
 body[data-contact] .bytespanel pre{background:var(--bg);color:var(--ink);border-color:var(--line)}
 .legacy-jumps a{display:inline-flex;align-items:center;min-height:44px;min-width:44px}

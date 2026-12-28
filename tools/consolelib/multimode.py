@@ -65,7 +65,7 @@ RECORDS = data_root() / 'campaigns'
 #: `--cycles 3` and another `--cycles 1` is two campaigns wearing one name.
 SHARED = ('band', 'cycles', 'order', 'skip', 'limit', 'dwell', 'assess', 'sense', 'pounce',
           'force', 'execute', 'dry_run', 'witness', 'witness_seconds', 'kiwi', 'retune',
-          'tap_tail', 'send', 'only', 'prefer', 'from_grid',
+          'tap_tail', 'mail', 'send', 'only', 'prefer', 'from_grid',
           'min_distance_km', 'max_distance_km')
 
 MODE_SWITCH = (

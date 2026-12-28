@@ -135,3 +135,22 @@ def test_a_group_that_has_ended_unreaped_is_no_error(monkeypatch):
     monkeypatch.setattr(childproc.os, 'killpg', killpg)
     childproc.end_program(keeper)
     assert len(waits) == 2
+
+
+def test_a_station_loads_its_blas_single_threaded_and_leaves_the_environment_alone():
+    out = subprocess.run([sys.executable, '-c', """
+import os, sys
+os.environ['OMP_NUM_THREADS'] = '3'
+before = dict(os.environ)
+from hfmodem.core import childproc
+assert 'numpy' not in sys.modules
+childproc.load_single_threaded()
+assert dict(os.environ) == before
+import numpy as np
+many = np.ones((600, 600))
+many @ many
+if os.path.isdir('/proc/self/task'):
+    assert len(os.listdir('/proc/self/task')) == 1
+print('ok')
+"""], capture_output=True, text=True)
+    assert out.stdout == 'ok\n', out.stderr

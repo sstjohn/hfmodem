@@ -117,10 +117,10 @@ class Side(Transfer):
                 return True, earlier is not None
         return False, False
 
-    def _read(self, rx, i, seq, version, compressed):
+    def _read(self, rx, i, seq, version, compressed, again=False):
         new = seq >= self.expect and seq not in self.held
         prior = seq in self.soft
-        super()._read(rx, i, seq, version, compressed)
+        super()._read(rx, i, seq, version, compressed, again)
         read, combined = (seq in self.held, prior) if new else self._again(rx, i, seq, version)
         self.parts.append(Part(seq, read, new, read and combined))
         mode, earlier = self.copies.get(seq, (None, None))
@@ -131,7 +131,7 @@ class Side(Transfer):
 
         The recording can hold more of the earlier cut than that station read.
         """
-        start, epoch = control.ext.get(2, (0, self.peer_epoch))
+        start, epoch = control.ext.get(2, (0, self.peer_epoch))[:2]
         back = (self.expect - start) % 128
         if epoch != self.peer_epoch:
             self.copies = {}

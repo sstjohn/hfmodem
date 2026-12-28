@@ -438,6 +438,7 @@ class CloseContext:
     held_word_yield: HeldWordYield | None = None
     expired_at: int | None = None
     head_at: int | None = None
+    long_cycle: bool = False
 
 
 class P4Turn:
@@ -650,6 +651,7 @@ class P4Turn:
         self._close_resumed_in_peer_turn = False
         self.identification_closing = False
         self._refused_due = None
+        self._resume_at = None
         self._close_refusals = 0
         self._peer_word = None
         self._peer_word_at = -1
@@ -3743,7 +3745,7 @@ class P4Turn:
             # the long, V27 covered every copy of the request.
             first = self.answer_at(phase.onset, Kind.BODY)
         else:
-            first = self.last.stream_sample + cycle
+            first = self._resume_at or self.last.stream_sample + cycle
         return self._slot_from(first, cycle, floor)
 
     @staticmethod
@@ -3753,7 +3755,7 @@ class P4Turn:
     def _own_slot(self, floor=0):
         """First usable key on the last emission's raster, including repeats."""
         cycle = round(self.timing.period(self.last.kind) * self.fs)
-        return self._slot_from(self.last.stream_sample + cycle, cycle,
+        return self._slot_from(self._resume_at or self.last.stream_sample + cycle, cycle,
                                max(floor, self._refused_due or 0))
 
     def counter_slot(self):
@@ -8881,6 +8883,7 @@ class P4Turn:
         if proposal.state in (State.ISS_CLOSE, State.IRS_CLOSE):
             self._close_receive_epoch('keyed close')
             if proposal.state == State.ISS_CLOSE and self.close_context is not None:
+                self.close_context.long_cycle = self._long_close_cycle()
                 self.close_context.emission = proposal.stream_sample
                 self.close_context.generation = self._peer_generation
                 self.close_context.first_request = None
@@ -9044,7 +9047,7 @@ class P4Turn:
                     self._handback_attempted = False
         self._blocked_redue = False
         self._rollback_until = None
-        self._refused_due = None
+        self._refused_due = self._resume_at = None
         if proposal.kind in DATA_KINDS and (proposal.payload or proposal.purpose == 'fill'):
             if (not proposal.repeat or self._data_episode is None
                     or not self._data_episode.matches(proposal)):
@@ -9130,7 +9133,84 @@ class P4Turn:
         self._next = moved
         return moved
 
-    def missed_slot(self, at, floor):
+    def _long_close_cycle(self):
+        if self.last is None or self._heard != 'U27':
+            return False
+        if self.last.state != State.ISS_CLOSE:
+            return (self.last.kind in (Kind.LONG, Kind.CHIRP)
+                    and self._taken_at != self.last.stream_sample)
+        if self.close_context.long_cycle and self.last.kind == Kind.BODY:
+            for reg in reversed(self.events):
+                obs = reg.observation
+                if obs.stream_sample <= self.last.stream_sample:
+                    break
+                if (obs.kind == Kind.WORD and not obs.provisional and not obs.weak
+                        and not obs.unexpected and reg.outcome != Registered.EXPIRED):
+                    return obs.word == 'U27' and self._in_answer_slot(
+                        obs.stream_sample, replace(self.last, kind=Kind.LONG))
+        return False
+
+    def wait_for_long_close(self, packet):
+        # The body can draw X27 at +.925 and v37 follows at +1.250.
+        # Until taken, K4MSU 08:11Z kept the preceding long's U27.
+        if (self.close_context is None or not self.close_context.long_cycle
+                or self.last is None or self.last.state != State.ISS_CLOSE
+                or self.last.kind != Kind.BODY or packet is None
+                or packet.state != State.ISS_CLOSE or packet.kind != Kind.BODY
+                or self.decision_view._close_taken or self.close_context.head_at is not None
+                or self.decision_view._peer_word_at > self.last.stream_sample):
+            return False
+        due = self.last.stream_sample + round(self.timing.period(Kind.LONG)*self.fs)
+        if packet.stream_sample >= due:
+            return False
+        self.cancel_slot()
+        self._next = None
+        self._resume_at = due
+        return True
+
+    def listen_for_repeat(self, packet):
+        # Three copies leave time to hear the fourth U27 before K4MSU's
+        # fifth missed answer. A listen spends neither a copy nor a loan.
+        if (self.breakin != 'stock' or not self.owns_data_slot() or self.last is None
+                or self.last.kind not in (Kind.LONG, Kind.CHIRP)
+                or self._heard != 'U27' or self.last.final or not self.last.payload
+                or self.data_repeats < 2 or self._data_ahead is not None
+                or packet is None or not packet.repeat or packet.kind != self.last.kind
+                or self._waiting_ack is not None or self.peer_watch is not None):
+            return False
+        self.cancel_slot()
+        self._next = None
+        self._resume_at = packet.stream_sample + round(self.timing.period(packet.kind)*self.fs)
+        return True
+
+    def follow_repeat(self, obs):
+        # Timing alone. A word in the listening interval answers no key.
+        if (obs is None or obs.provisional or obs.weak or obs.unexpected
+                or obs.word != self._heard or obs.word not in p4words.STEPS
+                or not self._bare_word(obs) or not self._on_peer_carrier(obs)):
+            return None
+        repeat = obs.stream_sample + round(self.timing.period(Kind.LONG)*self.fs)
+        self._resume_at = repeat + round(self.timing.after_their_word(Kind.LONG)*self.fs)
+        return repeat
+
+    def _retry_floor(self, packet, floor):
+        # K4MSU 08:11Z held U27 for the announced long even though no
+        # carrier followed it. An unkeyed short cannot end a long cycle.
+        if packet is not None and (packet.state in ISS_TURN or packet.state == State.ISS_CLOSE):
+            if self.last is not None and self.last.kind in (Kind.CHIRP, Kind.LONG):
+                return self._own_slot(max(floor, packet.stream_sample + 1))
+            if (packet.kind in (Kind.CHIRP, Kind.LONG)
+                    or packet.state == State.ISS_CLOSE and (self._long_peer_open()
+                        or self.close_context is not None and self.close_context.long_cycle
+                        and not self._close_taken)):
+                cycle = round(self.timing.period(Kind.LONG)*self.fs)
+                return self._slot_from(packet.stream_sample+cycle, cycle, floor)
+        return floor
+
+    def missed_slot(self, at, floor, *, proposal=None):
+        if proposal is None and self._next is not None and self._next.stream_sample == at:
+            proposal = self._next
+        floor = self._retry_floor(proposal, floor)
         # A canceled publication may leave a different live proposal behind.
         # Neither it nor a fallback rebuilt from last may reuse this slot.
         self._refused_due = max(self._refused_due or 0, at + 1, floor)
@@ -9165,6 +9245,7 @@ class P4Turn:
         if self._next is None:
             return
         at = self._next.stream_sample
+        packet = self._next
         floor = (now or 0) + self.lead
         if self._next.purpose == 'peer-grant':
             # Rows 22/26: refusal leaves this request's grant owed.
@@ -9172,11 +9253,11 @@ class P4Turn:
         if self._data_ahead is not None:
             # The unacknowledged packet takes the next slot in its place.
             self._data_ahead = self._next = None
-            self.missed_slot(at, floor)
+            self.missed_slot(at, floor, proposal=packet)
             return
         if self._ladder_exit is not None:
             self._restore_ladder()
-            self.missed_slot(at, floor)
+            self.missed_slot(at, floor, proposal=packet)
             return
         if (self._train_active and self._train_fallback
                 and self._next.stream_sample == self._train_root + round(8*self.timing.cycle_s*self.fs)):

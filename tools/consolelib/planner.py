@@ -151,7 +151,11 @@ def mode_args(plan, name):
     words = ['campaign', '--band', *bands, *plan['words'][name]]
     if plan['limits']['power_w']:
         words += ['--power', f'{plan["limits"]["power_w"]:g}']
-    return mode, console.parser_for(mode).parse_args(words + ['--execute'])
+    args = console.parser_for(mode).parse_args(words + ['--execute'])
+    if args.mail not in (None, 'wl'):
+        raise ValueError('A plan sends and receives Winlink mail only. Use --mail wl.')
+    args.mail = 'wl'
+    return mode, args
 
 
 def default_words(name, goal, given):

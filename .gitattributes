@@ -8,6 +8,7 @@
 *.mjs text eol=lf
 *.js text eol=lf
 console text eol=lf
+packages/hfcaracara/hfcaracara/train/librivox.tsv text eol=lf
 *.npz binary
 *.npy binary
 *.i32 binary

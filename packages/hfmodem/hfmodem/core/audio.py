@@ -145,6 +145,10 @@ def arm_notice(blocksize: int) -> int:
     return blocksize * (3 if blocksize <= 512 else 2)
 
 
+def _behind(lag: float) -> str:
+    return f"the computer fell {lag:.1f} s behind the sound card"
+
+
 def _latch_reason(latched: int) -> str:
     return next((name for bit, name in _LATCH_REASONS if latched & bit),
                 f"the output latched silent ({latched:#x})")
@@ -164,9 +168,12 @@ def settling_s(blocksize: int) -> float:
 CALLBACKS_STOPPED_S = 0.25
 
 #: The card's frames the reader may leave unread. A thread holding the
-#: interpreter delays it by tens of milliseconds; past this it is stuck, and
-#: the books the transmitter reads have stopped.
+#: interpreter delays it by tens of milliseconds; past this it is late, and
+#: nothing is keyed until it has caught up [see `catch_up`].
 READER_STALL_S = 0.25
+#: A reader this far behind is stuck. The card's rings hold `_IO_DEPTH_S`, so
+#: until then nothing received is lost.
+READER_LOST_S = 3.0
 
 #: The final hop onto a sample boundary, in short sleeps. A long `time.sleep`
 #: lands up to 9 ms late, which was two thirds of the observed PTT jitter.
@@ -1537,6 +1544,22 @@ class StationAudio:
             time.sleep(_HOP_S)
         return True
 
+    def catch_up(self, timeout: float = math.inf, cancelled=lambda: False) -> bool:
+        """Wait for a late reader to read what the card has delivered. False if that
+        takes longer than `timeout`; raises once the card or the reader has stopped."""
+        began = time.monotonic()
+        while (lag := self._reader_lag()) > READER_STALL_S:
+            waited = time.monotonic() - began
+            if waited >= timeout:
+                return False
+            if waited >= READER_LOST_S:
+                raise AudioError(_behind(lag))
+            if cancelled():
+                raise BurstInvalidated("cancelled")
+            self.check_callbacks()
+            self._caught_up(min(0.05, timeout - waited))
+        return True
+
     def _drain(self) -> None:
         """Account for every block the card has filled, oldest first."""
         with self._drain_lock:
@@ -1615,8 +1638,8 @@ class StationAudio:
             elif not self._closing:
                 if time.monotonic() - self._callback_at > CALLBACKS_STOPPED_S:
                     self._fault("the audio callbacks stopped")
-                elif (lag := self._reader_lag()) > READER_STALL_S:
-                    self._fault(f"the audio reader is {lag:.2f} s behind the card")
+                elif (lag := self._reader_lag()) > READER_LOST_S:
+                    self._fault(_behind(lag))
         return self._stream_fault
 
     def _watch(self, n0, flags, frames, t, entered, duplex) -> bool:
@@ -1680,8 +1703,8 @@ class StationAudio:
             raise self._failure()
         if self._stream is not None and not self._stream.active:
             raise AudioError("the audio stream is no longer active")
-        if (lag := self._reader_lag()) > READER_STALL_S:
-            raise AudioError(f"the audio reader is {lag:.2f} s behind the card")
+        if (lag := self._reader_lag()) > READER_LOST_S:
+            raise AudioError(_behind(lag))
 
     def _callback_stamp_shift(self, current: float, entered: float) -> float:
         # PortAudio's ALSA host stamps on each PCM's own clock: monotonic for
@@ -2191,11 +2214,8 @@ class StationAudio:
         per-session flush with one mechanism.
         """
         # What the card has played is on the books before they are read, or
-        # the reader that keeps them is stuck and this transmission says so.
+        # the reader that keeps them is late and this transmission says so.
         stuck = not self._caught_up(READER_STALL_S)
-        if stuck:
-            self._failed(AudioError(f"the audio reader is {self._reader_lag():.2f} s "
-                                    "behind the card"))
         with self._lock:
             self._io.cancel(self._generation)
             burst, self._burst = self._burst, None

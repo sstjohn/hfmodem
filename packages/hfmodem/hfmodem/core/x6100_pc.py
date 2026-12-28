@@ -23,7 +23,7 @@ import time
 from hfhost import executables
 from hfhost.waits import sleep_until
 
-from . import claim, native, posix, quiet, serialline
+from . import claim, native, pipeio, posix, quiet, serialline
 from .cat import RigctldCat, RigError, _Refused
 from .operations import leased
 from .ptt import PttError
@@ -49,15 +49,12 @@ DAEMON_STOP_S = .5
 RECOVERY_S = 4.0
 HELPER_STOP_S = .75
 FATAL_CLEANUP_S = HELPER_STOP_S + RECOVERY_S
+# From the stop to the helper's exit, OFF being accepted by then. On Windows that
+# includes ending the Job rigctld runs in.
+CLOSE_S = 1.25 if os.name == 'posix' else 5.
 STDERR_TAIL = 2048
 TERMINAL = frozenset(('accepted', 'negative', 'transport_error', 'expired', 'unknown'))
 LOG = logging.getLogger(__name__)
-
-
-WINDOWS_HELPER_LIMITATION = (
-    'The X6100/generic CAT helper polls POSIX pipes with select() and has no '
-    'Windows native key gate. Use a line-PTT rig profile, or run this CAT helper '
-    'on macOS/Linux.')
 
 
 @dataclass
@@ -464,10 +461,29 @@ class Scheduler:
 
 
 def _endpoint(port):
-    if not port or '\0' in port or os.path.basename(os.path.realpath(port)).endswith('1'):
+    # Windows numbers its ports in the order they were first seen, which names neither.
+    if not port or '\0' in port or os.name == 'posix' and os.path.basename(os.path.realpath(port)).endswith('1'):
         raise RigError('X6100 CAT requires its suffix-3 endpoint; never the suffix-1 console')
     refuse_device_in_test(port)
     return port
+
+
+def _recv(end):
+    """What has arrived on one end of the control channel; empty once the other side is gone."""
+    if not isinstance(end, socket.socket):
+        return os.read(end.fileno(), 65536)
+    try:
+        return end.recv(65536)
+    except ConnectionError:
+        return b''
+
+
+def _send(end, data):
+    return end.send(data) if isinstance(end, socket.socket) else os.write(end.fileno(), data)
+
+
+def _unblock(end):
+    end.setblocking(False) if isinstance(end, socket.socket) else os.set_blocking(end.fileno(), False)
 
 
 def _stop_child(child, budget=.5):
@@ -523,7 +539,8 @@ def recover(daemon, endpoint, baud, *, connect=socket.create_connection,
     if last_off is None:
         _endpoint(endpoint)
     try:
-        owned = claim.settled_openers(claim.serial_nodes(endpoint), deadline=discovery_deadline)
+        # Windows opens a serial port for one holder at a time, so the open below proves this.
+        owned = os.name == 'posix' and claim.settled_openers(claim.serial_nodes(endpoint), deadline=discovery_deadline)
     except claim.ClaimError as exc:
         raise RigError(f'OFF unavailable: CAT endpoint ownership unresolved ({exc}); '
                        'serial reopen forbidden') from exc
@@ -552,12 +569,9 @@ def helper(config):
     label = config.get('label', 'X6100')
     endpoint = config['endpoint'] if external or 'label' in config else _endpoint(config['endpoint'])
     address = (config.get('host', '127.0.0.1'), config['port'])
-    claim.inherited(9)
-    control = sys.stdin.fileno()
-    os.set_inheritable(control, False)
-    os.set_inheritable(sys.stdout.fileno(), False)
-    os.set_blocking(control, False)
-    os.set_blocking(sys.stdout.fileno(), False)
+    held, control, parent = native.control_channel()
+    _unblock(control)
+    _unblock(parent)
     # Diagnostics must not suspend OFF if the parent stops draining.
     os.set_blocking(2, False)
     output, input_buf = bytearray(), bytearray()
@@ -572,7 +586,7 @@ def helper(config):
     engine = Scheduler(emit, maximum=config['maximum'], label=label)
     child = sock = None
     stopped = []
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    for sig in (signal.SIGTERM, signal.SIGINT, posix.SIGHUP):
         signal.signal(sig, lambda *args: stopped.append(True))
     def published(daemon):
         nonlocal child
@@ -580,13 +594,13 @@ def helper(config):
         # Publish identity before readiness so a startup crash is recoverable.
         message = dict(op='daemon', pid=daemon.pid, started=daemon.started, port=config['port'])
         data = (json.dumps(message) + '\n').encode()
-        if os.write(sys.stdout.fileno(), data) != len(data):
+        if _send(parent, data) != len(data):
             raise OSError('cannot publish daemon identity')
     last_main = time.monotonic()
     next_beat = last_main
     try:
         if not external:
-            child = native.spawn_owned_rigctld(config['argv'], claim_fd=9, device=endpoint, published=published)
+            child = native.spawn_owned_rigctld(config['argv'], claim_fd=held, device=endpoint, published=published)
         sock = socket.create_connection(address, native.X6100_OPEN_S)
         cache_free = False
         try:
@@ -617,7 +631,9 @@ def helper(config):
                     sock.setblocking(False)
                 except OSError as exc:
                     sock = None
-                    if (external and config.get('recoverable') and isinstance(exc, ConnectionRefusedError)
+                    # Windows keeps trying a port nobody listens on, past the half second.
+                    gone = ConnectionRefusedError if os.name == 'posix' else (ConnectionRefusedError, TimeoutError)
+                    if (external and config.get('recoverable') and isinstance(exc, gone)
                             and any(not off['on'] and off['state'] != 'accepted' for off in engine.known.values())):
                         # The daemon is gone with the radio perhaps keyed; the parent can reach it another way.
                         raise RigError('rigctld went away before it accepted OFF') from exc
@@ -630,10 +646,14 @@ def helper(config):
             readers = ([] if detached or engine.closing else [control]) + ([sock] if sock else [])
             writers = ([sock] if sock and tx and tx.offset < len(tx.payload) else [])
             if output and not detached:
-                writers.append(sys.stdout.fileno())
-            readable, writable, _ = select.select(readers, writers, [], .01)
+                writers.append(parent)
+            if readers or writers:
+                readable, writable, _ = select.select(readers, writers, [], .01)
+            else:       # which Windows refuses to wait on
+                readable = writable = ()
+                time.sleep(.01)
             if control in readable:
-                chunk = os.read(control, 65536)
+                chunk = _recv(control)
                 if not chunk:
                     detached = True
                     output.clear()
@@ -666,41 +686,43 @@ def helper(config):
                     engine.feed(chunk)
                 except (OSError, UnicodeError) as exc:
                     engine.transport_error(exc)
-            if sys.stdout.fileno() in writable:
+            if parent in writable:
                 try:
-                    del output[:os.write(sys.stdout.fileno(), output)]
+                    del output[:_send(parent, output)]
                 except BlockingIOError:
                     time.sleep(.002)
-                except BrokenPipeError:
+                except ConnectionError:
                     detached = True
                     output.clear()
                     engine.survive()
-        return 0
+        status = 0
     except BaseException as exc:
         with suppress(OSError):
             os.write(2, f'{label} helper failure: {exc}\n'.encode())
-        return 70
+        status = 70
     finally:
         if sock:
             sock.close()
         if not _stop_child(child):
             os.write(2, f'{label} daemon termination unresolved\n'.encode())
-            return 70
-        if external and not engine.finished:
-            with suppress(Exception):
-                RigctldCat(*address).emergency_unkey()
-        if (config.get('last_off') and engine.known and not engine.finished
-                and (detached or time.monotonic() - last_main > LIVENESS_S)):
-            from .generic_cat import orphaned_off
-            try:
-                orphaned_off(config, address)
-            except Exception as exc:  # noqa: BLE001 - the last word on a radio nobody is left to unkey
+            status = 70
+        else:
+            if external and not engine.finished:
+                with suppress(Exception):
+                    RigctldCat(*address).emergency_unkey()
+            if (config.get('last_off') and engine.known and not engine.finished
+                    and (detached or time.monotonic() - last_main > LIVENESS_S)):
+                from .generic_cat import orphaned_off
+                try:
+                    orphaned_off(config, address, claim_fd=held)
+                except Exception as exc:  # noqa: BLE001 - the last word on a radio nobody is left to unkey
+                    with suppress(OSError):
+                        os.write(2, f'{label} last OFF failed: {exc}\n'.encode())
+            # Final receipts precede EOF when the parent is still draining them.
+            if output and not detached:
                 with suppress(OSError):
-                    os.write(2, f'{label} last OFF failed: {exc}\n'.encode())
-        # Final receipts precede EOF when the parent is still draining them.
-        if output and not detached:
-            with suppress(OSError):
-                os.write(sys.stdout.fileno(), output)
+                    _send(parent, output)
+    return status
 
 
 class CatKeyingLine:
@@ -710,8 +732,9 @@ class CatKeyingLine:
     ONs return that receipt; failed OFFs advance through at most three attempts.
     OFF cancels unwritten ON.
     `assert_` allocates an internal generation on each ON, submits only, and
-    raises PttError only for an already lost helper or, on Windows, for any ON:
-    nothing there can gate a key-up the helper performs. `sense` is cached daemon
+    raises PttError only for an already lost helper or, on Windows, for an ON
+    outside a key window: the helper performs the key-up, and this process keeps
+    a live deadline over it all the same. `sense` is cached daemon
     attribution (possibly None), never RF or a status poll. `release` posts OFF
     if a key exists and drains each remaining 3 s OFF accounting envelope.
     """
@@ -765,8 +788,7 @@ class CatKeyingLine:
         if on:
             quiet.check(PttError)
         if on and os.name == 'nt':
-            # A posted ON takes effect in the helper, past any gate this process holds.
-            posix.refuse_ungated_key('CAT')
+            posix.require_key_window()
         failure = None
         exhausted = False
         with self._lock:
@@ -829,7 +851,10 @@ class CatKeyingLine:
             else:
                 generation = self._current if self._current is not None else self._generation
             try:
-                self.submit(bool(on), generation)
+                if on and os.name == 'nt':
+                    posix.submit_native_key(self.submit, True, generation)
+                else:
+                    self.submit(bool(on), generation)
             except OSError as exc:
                 raise PttError(str(exc)) from None
 
@@ -901,6 +926,8 @@ class X6100PcCat(RigctldCat):
         self._closing = False
         self._recovery_lock = threading.RLock()
         self._recovery_attempted = False
+        self._recovery_thread = None
+        self._recovered = ReentrantEvent()
         self._recovery_result = None
         self._recovery_error = None
         self._recovery_active = False
@@ -983,8 +1010,6 @@ class X6100PcCat(RigctldCat):
         if self._helper is not None:
             return
         self._check_endpoint()
-        if os.name != 'posix':
-            raise RigError(WINDOWS_HELPER_LIMITATION)
         claim.inherited(self.claim_fd)
         config = self._helper_config()
         self._closed.clear()
@@ -997,9 +1022,9 @@ class X6100PcCat(RigctldCat):
         self._last_helper = time.monotonic()
         self._helper = native.spawn_control_helper([sys.executable, '-m', 'hfmodem.core.x6100_pc', json.dumps(config)],
                                                    claim_fd=self.claim_fd)
-        os.set_blocking(self._helper.stdin.fileno(), False)
-        os.set_blocking(self._helper.stdout.fileno(), False)
-        os.set_blocking(self._helper.stderr.fileno(), False)
+        for stream in (self._helper.stdin, self._helper.stdout, self._helper.stderr):
+            if isinstance(stream, socket.socket) or os.name == 'posix':
+                _unblock(stream)
         self._dispatcher = threading.Thread(target=self._dispatch_messages, args=(self._messages,),
                                             name='x6100-dispatch', daemon=True)
         self._dispatcher.start()
@@ -1143,6 +1168,10 @@ class X6100PcCat(RigctldCat):
         next_beat = 0
         stderr = self._helper.stderr
         tail = b''
+        # Windows waits on sockets and not on pipes, so there a thread reads this one.
+        said = None
+        if isinstance(self._helper.stdout, socket.socket):
+            said, stderr = pipeio.Reader(stderr), None
         try:
             while not self._closed.is_set():
                 now = time.monotonic()
@@ -1165,7 +1194,7 @@ class X6100PcCat(RigctldCat):
                 if writable:
                     # A full pipe can still select as writable on macOS.
                     try:
-                        count = os.write(self._helper.stdin.fileno(), sending)
+                        count = _send(self._helper.stdin, sending)
                     except BlockingIOError:
                         count = 0
                         time.sleep(.002)
@@ -1173,7 +1202,7 @@ class X6100PcCat(RigctldCat):
                 if readable:
                     while True:
                         try:
-                            chunk = os.read(self._helper.stdout.fileno(), 65536)
+                            chunk = _recv(self._helper.stdout)
                         except BlockingIOError:
                             break
                         if not chunk:
@@ -1200,8 +1229,11 @@ class X6100PcCat(RigctldCat):
                     if not data:
                         break
                     tail = (tail + data)[-STDERR_TAIL:]
-                said = tail.decode(errors='replace').strip().splitlines()[-3:]
-                reason = f'{exc}; helper stderr: {" / ".join(said)}' if said else str(exc)
+                if said is not None:
+                    said.done.wait(.25)
+                    tail = b''.join(said.queue.queue)[-STDERR_TAIL:]
+                lines = tail.decode(errors='replace').strip().splitlines()[-3:]
+                reason = f'{exc}; helper stderr: {" / ".join(lines)}' if lines else str(exc)
                 with self._outbox_lock:
                     self.failure = reason
                     self._helper_gone.set()
@@ -1212,6 +1244,8 @@ class X6100PcCat(RigctldCat):
                 self._messages.put(dict(op='lost', detail=f'helper lost: {reason}'))
                 self.lost(f'{self.label} helper lost: {reason}')
         finally:
+            if said is not None:
+                said.close()
             self._helper_gone.set()
             self._messages.put(None)
 
@@ -1276,11 +1310,16 @@ class X6100PcCat(RigctldCat):
     def fatal_cleanup(self):
         """Stop/reap a wedged helper before taking its one recovery OFF path."""
         with self._recovery_lock:
-            if self._recovery_attempted:
-                if self._recovery_result is not None:
-                    return self._recovery_result
-                raise RigError(self._recovery_error or 'OFF recovery already in progress')
-            self._recovery_attempted = True
+            attempted = self._recovery_attempted
+            if not attempted:
+                self._recovery_attempted, self._recovery_thread = True, threading.get_ident()
+        if attempted:
+            # A caller that went on to exit would end the process under the one OFF still being sent.
+            if self._recovery_thread != threading.get_ident():
+                self._recovered.wait(self.fatal_cleanup_budget_s)
+            if self._recovery_result is not None:
+                return self._recovery_result
+            raise RigError(self._recovery_error or 'OFF recovery already in progress')
         deadline = time.monotonic() + FATAL_CLEANUP_S
         self._closing = True
         self._closed.set()
@@ -1298,6 +1337,7 @@ class X6100PcCat(RigctldCat):
             raise
         finally:
             self._recovery_active = False
+            self._recovered.set()
 
     def _recover(self, deadline):
         return recover(self._daemon, self.endpoint, self.baud, deadline=deadline)
@@ -1308,10 +1348,10 @@ class X6100PcCat(RigctldCat):
         self._line.release()
         self._closing = True
         self._post(dict(op='stop'))
-        if not self._helper.wait_gone(1.25):
+        if not self._helper.wait_gone(CLOSE_S):
             result = self.fatal_cleanup()
             raise RigError(f'{self.label} helper failed to close; {result}')
-        elif self._helper._process.returncode:
+        elif self._helper.exit_code:
             result = self.fatal_cleanup()
             raise RigError(f'{self.label} helper exited abnormally; {result}')
         self._closed.set()

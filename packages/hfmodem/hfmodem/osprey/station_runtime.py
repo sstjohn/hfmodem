@@ -22,8 +22,7 @@ from .sequences import patterns
 
 
 class MercuryRuntime:
-    name = "Mercury"
-    version = failure = attached = None
+    failure = attached = None
     told = transmitting = False
 
     def __init__(self, emit, *, contact, limit=KEYDOWN, advice=None, waves=WAVEFORMS, marked=False):
@@ -334,8 +333,9 @@ class Attachment:
     def stop(self):
         with self.runtime._lock:
             if self.runtime.attached is self:
-                self.set_listen(False)
-                self.abort()
+                if self.runtime.failure is None:
+                    self.set_listen(False)
+                    self.abort()
                 self.runtime.attached = self.observer = None
 
     @property

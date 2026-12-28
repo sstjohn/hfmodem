@@ -48,17 +48,17 @@ hfmodem console rig drive</code></pre><ol><li>Connect a dummy load, set the lowe
 </section>
 <span id="run"></span><span id="winlink"></span><section id="mail" class="wrap section">
 <div class="section-head"><p class="eyebrow">Step 4</p><h2>Exchange mail</h2><p>hfmodem carries Winlink and RadioPost mail.</p></div>
-<div class="workbench"><div><h3>Winlink</h3><div class="code-head"><span>Terminal</span></div><pre><code>hfmodem winlink
-hfmodem winlink --inbox</code></pre><p>Have your Winlink password ready. Run the first command and choose a modem, a band your antenna is ready for, a gateway, and whether to send. The second shows the mail you have received.</p>
+<div class="workbench"><div><h3>Winlink</h3><div class="code-head"><span>Terminal</span></div><pre><code>hfmodem wl mail
+hfmodem wl mail --inbox</code></pre><p>Have your Winlink password ready. Run the first command and choose a modem, a band your antenna is ready for, a gateway, and whether to send. The second shows the mail you have received.</p>
 <p>The call sets the frequency, mode and power that your radio takes by CAT, and names what is left for you to set by hand.</p>
 <p>The modems are PACTOR, VARA, ARDOP, Robust Packet, Data2G, Mercury and Aether HF. Start with PACTOR, VARA or ARDOP, which have the most gateways.</p>
 <p>Press Ctrl-G to end a call early and close its link; on Windows, press Ctrl-C. Mail the gateway has not taken stays in your outbox.</p>
 <h3>RadioPost</h3><p>Apply for an address once, with your own callsign, name and email:</p><div class="code-head"><span>Terminal / once</span></div><pre><code>python3 -m pip install 'hfmodem[operator]'
-hfmodem console rp apply n0call@radiopost.org --name 'Name On Licence' --contact EMAIL --execute</code></pre><p>The post office checks your licence. Run <code>hfmodem console rp apply</code> to see whether it has approved you. Then write a message, list the gateways and call one:</p><div class="code-head"><span>Terminal / each call</span></div><pre><code>hfmodem console rp mail new
+hfmodem rp apply n0call@radiopost.org --name 'Name On Licence' --contact EMAIL --execute</code></pre><p>The post office checks your licence. Run <code>hfmodem rp apply</code> to see whether it has approved you. Then write a message, list the gateways and call one:</p><div class="code-head"><span>Terminal / each call</span></div><pre><code>hfmodem rp mail new
 hfmodem console peers refresh
-hfmodem console rp peers
-hfmodem console rp mail call CALL --execute
-hfmodem console rp mail inbox</code></pre><p>The call sends your messages and fetches your mail. Leave off <code>--execute</code> to see the plan first.</p></div><aside><h3>Guides</h3><a href="/console/#send-a-message-and-read-received-mail">Winlink mail ↗</a><a href="https://github.com/sstjohn/hfmodem/blob/main/docs/console-radiopost.md">RadioPost mail ↗</a></aside></div>
+hfmodem rp peers
+hfmodem rp mail call CALL --execute
+hfmodem rp mail inbox</code></pre><p>The call sends your messages and fetches your mail. Leave off <code>--execute</code> to see the plan first.</p></div><aside><h3>Guides</h3><a href="/console/#send-a-message-and-read-received-mail">Winlink mail ↗</a><a href="https://github.com/sstjohn/hfmodem/blob/main/docs/console-radiopost.md">RadioPost mail ↗</a></aside></div>
 </section>
 <section id="chat" class="wrap section">
 <div class="section-head"><p class="eyebrow">Step 5</p><h2>Chat</h2><p>Chat runs in every mode at once, and answers stations that call you.</p></div>

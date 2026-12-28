@@ -35,6 +35,7 @@ Other digital modes, voice and CW:
 - **peregrine**: HFDL and aviation SELCAL
 - **melierax**: WWV and WWVH time signals, and the NCDXF beacons
 - **macagua**: voice
+- **caracara**: voice over FreeDV (RADE V2)
 - **merlin**: CW
 
 The [documentation index](docs/README.md) has a guide and the status of each mode.
@@ -55,6 +56,8 @@ Setup asks for your radio, sound card, callsign and licence, and saves them. It 
 transmit. On Windows, create the environment with `py -3.13 -m venv` and activate it with
 `Scripts\activate`.
 
+`hfmodem console computer` says which modes your computer is probably fast enough for.
+
 Then:
 
 | To | Run |
@@ -63,8 +66,8 @@ Then:
 | Find a station and talk with it | `hfmodem console talk` |
 | Chat in every mode at once | `hfmodem console chat --band 40` |
 | Call a bulletin board | `hfmodem console bbs` |
-| Send and receive Winlink mail | `hfmodem winlink` |
-| Send and receive RadioPost mail | `hfmodem console rp mail` |
+| Send and receive Winlink mail | `hfmodem wl mail` |
+| Send and receive RadioPost mail | `hfmodem rp mail` |
 | Make FT8 contacts | `hfmodem console ft8 qso --band 40` |
 
 Add `--dry-run` to a command that transmits to see its plan first. The
@@ -99,6 +102,7 @@ Rust installed and `HFMODEM_NATIVE=1` set; live operation needs them.
     packages/hfmodem     modems, the shared core, and the station
     packages/hfhost      host-protocol clients, standard library only
     packages/creance     the conformance bench
+    packages/hfcaracara  the trained nets of FreeDV voice
     docs/                operator guides, protocols and implementation notes
     examples/            station files for a radio and for a recording
 
@@ -108,7 +112,8 @@ Rust installed and `HFMODEM_NATIVE=1` set; live operation needs them.
 
 The code and its documentation are AGPL-3.0-only; see `LICENSE`. The protocol
 descriptions and the site are CC BY 4.0; see `LICENSE-CC-BY-4.0`, and
-`docs/protocols/LICENSE.md` for what that does and does not reach.
+`docs/protocols/LICENSE.md` for what that does and does not reach. The trained networks in
+`packages/hfcaracara` are CC BY-SA 4.0.
 
 [Related work](RELATED-WORK.md) credits the protocols' authors and the open projects,
 standards and papers this work draws on.

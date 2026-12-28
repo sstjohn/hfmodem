@@ -8,7 +8,7 @@ import signal
 import sys
 
 import numpy as np
-from scipy.fft import fft, ifft, next_fast_len
+from scipy.fft import fft, ifft
 from scipy.signal import fftconvolve, resample_poly, stft
 
 from creance.monitor.runners.shrike_runner import fsk_offset
@@ -59,8 +59,9 @@ def chirp_events(audio, max_offset, centre=0.):
         return []
     n = len(lanes[0])
     # Only the valid part of each correlation is used. Reuse the lane
-    # transforms and turn the 150 ms templates through the carrier offsets.
-    size = next_fast_len(n)
+    # transforms and turn the 150 ms templates through the carrier offsets,
+    # each a whole number of bins from the last.
+    size = 300 * -(-n // 300)
     spectra = [fft(lane, size) for lane in lanes]
     tt = np.arange(180)/1200
     energy = [np.convolve(abs(lane)**2, np.ones(180), mode='valid') for lane in lanes]
@@ -75,13 +76,11 @@ def chirp_events(audio, max_offset, centre=0.):
             denom = np.sqrt(power * np.sum(abs(template)**2))
             scales.append(np.divide(1., denom, out=np.zeros_like(denom),
                                     where=denom > max(float(denom.max())*1e-5, 1e-15)))
-        for cfo in np.arange(-max_offset, max_offset + .1, 4.):
-            scores = []
-            turn = np.exp(2j*np.pi*cfo*tt)
-            for spectrum, template, scale in zip(spectra, templates, scales):
-                kernel = fft(template * turn, size).conj()
-                scores.append(abs(ifft(spectrum * kernel)[:len(scale)]) * scale)
-            score = np.minimum(*scores)
+        kernels = [fft(template * np.exp(-2j*np.pi*max_offset*tt), size).conj() for template in templates]
+        for step, cfo in enumerate(np.arange(-max_offset, max_offset + .1, 4.)):
+            score = np.minimum(*(
+                abs(ifft(spectrum * np.roll(kernel, step * size // 300), overwrite_x=True)[:len(scale)]) * scale
+                for spectrum, kernel, scale in zip(spectra, kernels, scales)))
             # Keep separated maxima, so a strong repeated caller cannot hide
             # a different chirp in the same block. At most two CRC attempts.
             for _ in range(2):

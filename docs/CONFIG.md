@@ -2,7 +2,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # The station file
 
-To set up a radio, run `hfmodem winlink`; it starts the guided setup when no
+To set up a radio, run `hfmodem wl mail`; it starts the guided setup when no
 station is saved, and finds your radio by maker and model. Use `hfmodem console setup --replace` to change
 the saved settings. The [operator quickstart](CONSOLE.md#install-and-receive-winlink-mail)
 covers installation and the first call. This page describes manual configuration.
@@ -35,7 +35,7 @@ Set the rig's own PTT menu to match `[rig.ptt] line`: `"rts"` (default) or `"dtr
 | CAT command | `backend = "cat"` (default) |
 | RTS or DTR on its own port | `line = "rts"` or `"dtr"`, `port = ` that port |
 | RTS or DTR on the CAT port | the same, with `port` equal to `cat_port` |
-| The radio's VOX | `backend = "vox"` |
+| The radio's VOX, for the slower modes and not PACTOR | `backend = "vox"` |
 
     [rig]
     model = "generic"
@@ -166,7 +166,7 @@ off at the radio. The G90 and X6100 use neither line.
 Opening the CAT port, which rigctld does again after a command fails, can raise RTS or DTR
 briefly: have the radio key from neither line, or set `[rig] cat = "none"`, to avoid it.
 
-With `cat = "none"` a generic radio keyed by VOX or by a line can make mail calls: the console
+With `cat = "none"` a generic radio keyed by a line or by VOX can make mail calls: the console
 asks you to set the dial for each one.
 
 ## Transmit power
@@ -273,7 +273,9 @@ localhost ports cannot identify racing applications.
 
 The optional VARA `kiss_port` enables its KISS beacon and UI broadcast interface.
 `wmhi_port` opens the [Winlink Modem Host Interface](WMHI.md) for VARA, ARDOP, PACTOR,
-Mercury, Data2G, Aether HF or Ion HF on that port and the next. It is off by default.
+Mercury, Data2G, Aether HF or Ion HF on that port and the next. It is off by default. A `[wmhi]` table with
+`port`, and optionally `modes` and `calls_in`, opens
+[one such port for every mode](WMHI.md#one-port-for-every-mode).
 `high_speed` (default `true`) marks the link-setup high speed capable, so the
 link may climb the bandwidth's full speed ladder; `false` keys the speed limited
 link-setup and holds levels 1 to 4. The `--low-speed-only` option of the VARA
@@ -292,9 +294,6 @@ An installed payload cipher whose settings cannot be read refuses the call or en
 with the reason, and no text goes out in the clear; so does one that requires encryption
 where `"none"` rules it out. VARA still answers an unencrypted caller in the clear, and warns
 if its cipher could not be loaded.
-`[protocols.mercury]` and `[protocols.data2g]` start the built-in modem. With
-`program` set to the path of the [original program](ORIGINAL-MODEMS.md), they start
-that instead. The station names the one it is running when it starts.
 The VARA host defaults to TEXT compression; legacy `COMPRESSION ON`
 selects TEXT. OFF and FILES remain available.
 
@@ -372,6 +371,7 @@ measure antenna gain.
 | `[station] upgrade` | false | Change to a better modem with a station known to run hfmodem, by itself or when that station asks; `--upgrade` and `--no-upgrade` win |
 | `[station] mark` | `["ardop"]` | With `recognize` on, the built-in modems that send and look for the mark on connect bursts. Choose from `"ardop"`, `"vara"`, `"mercury"`, `"data2g"`, `"aether"` and `"ion"`. An empty list marks none. |
 | `[station] mail_dir` | `~/radio/outbox` | Outgoing Winlink mail |
+| `[station] mail_system` | none | `"wl"` or `"rp"`: the mail system `fly` uses in a mode that carries both, for a station listed for both Winlink and RadioPost, or for neither. `--mail` wins. |
 | `[station] id_in_mail` | false | Send `; TARGET DE CALL` with the next PACTOR or VARA mail offer after `id_interval_s` |
 | `[station] name`, `qth` | empty | VARA chat profile |
 | `[rig] cat` | the rig profile's | `yaesu`, `civ`, `rigctld`, `none`, `x6100_pc` or `x6100_base` |
@@ -396,6 +396,7 @@ measure antenna gain.
 | `[pskreporter] software` | `hfmodem` and its version | The program name in the reports, shown publicly |
 | `[wsprnet] report` | false | [Publish the WSPR stations heard](#wsprnet) |
 | `[ohfd_org] report` | false | [Join the directory of OHFD listeners](#ohfdorg) |
+| `[ohfd_org] url` | none | A page the directory links to |
 | `[rbn] node` | `dxc.nc7j.com:7373` | [Where skimmer spots are read](#reverse-beacon-network) |
 | `[protocols.vara] table_bank` | built in | Table bank directory; `[protocols.vara.table_banks]` sets one per peer |
 
@@ -480,6 +481,7 @@ plan. This setting and `[pskreporter] report` don't affect each other.
 ```toml
 [ohfd_org]
 report = true
+url = "https://example.org/my-station"
 ```
 
 [ohfd.org](https://ohfd.org) is a public directory of the stations that listen for
@@ -490,6 +492,7 @@ report = true
 - the band and the dial, on a usual OHFD frequency;
 - hfmodem and its version, or `[pskreporter] software` if you set it;
 - `[rig] model` and `[pskreporter] antenna`, if you set them;
+- a link to `url`, if you set it;
 - each OHFD message heard, with its frequency, time and signal-to-noise ratio.
 
 It is separate from PSKReporter: either can be on without the other. `--no-ohfd-org` turns it off for one

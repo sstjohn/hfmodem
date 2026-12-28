@@ -66,7 +66,7 @@ LOG_ONLY = re.compile(STAMP + r"(?:" + r"|".join((
     r"resolved args:", r"power set to", r"tuned ", r"TX drive ", r"besra on ", r"recording (?:everything|receive audio)",
     r"recorded \d+s of", r"captures:", r"session stream:", r"witness: ", r"pid \d+ -- SIG", r"occupancy (?:check|decision)",
     r"caller ready;", r"PTT is the keying line", r"PTT not keyed at arm", r"PTT line ownership verified",
-    r"keying line (?:reads LOW|reads low|handed back . reads LOW)", r"PTT (?:ON|OFF)(?: -> |$)", r"PTT off\.$", r"PTT LINE low",
+    r"keying line (?:reads LOW|reads low|handed back . reads LOW)", r"PTT (?:ON|OFF)(?: -> |$)", r"PTT off\.$", r"PTT LINE (?:low|none|vox)$",
     r"force unkey \(", r"CLEANUP COMPLETE", r"confirmed down", r"receiver rms .* -> LIVE", r"receiver readback:",
     r"Winlink password: from", r"\S+ ended \d+s ago", r"NO TAP:", r"channel is free -- one more", r"\d+s +[-+][\d.]+ dB ",
     r"burst [\d.]+/[\d.]+, shape ", r"the window this rests on", r"native: ", r"cycle budget:", r"P1 control signals sent",

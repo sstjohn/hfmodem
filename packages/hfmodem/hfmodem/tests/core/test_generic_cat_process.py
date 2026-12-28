@@ -150,7 +150,7 @@ def test_a_missing_setting_is_named(fake_daemon, monkeypatch, profile, says):
     (True, 'DTR', 'RIG', 'Start it with --set-conf=ptt_type=DTR'),
     (False, 'DTR', 'RIG', 'backend = "cat"'),
     (False, None, 'RTS', 'backend = "rts", line = "rts"'),
-    (False, None, 'NONE', 'or backend = "vox"')])
+    (False, None, 'NONE', 'line = "rts" or "dtr" and its port')])
 def test_a_wrong_ptt_type_says_what_to_change(external, line, kind, says):
     cat = generic_cat.GenericCat('localhost', 1, profile=dict(
         generic_cat.GenericCat('localhost', 1).profile, **({'ptt_type': line} if line else {})))

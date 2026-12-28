@@ -76,8 +76,8 @@ def test_lengths(rec, lengths):
 
 
 def test_200_carrier_power():
-    tx = Burst(MODES[40], (Block(bytes(22)),))
-    wave = tx.render(front=False)
+    tx = Burst(MODES[40], (Block(bytes(22)),), front=False)
+    wave = tx.render()
     symbols = wave[160+1344:-160].reshape(-1, 192)[:, 32:]
     cells = np.fft.rfft(symbols, axis=1)/80
     np.testing.assert_allclose(abs(cells[:12, 26:36]), 1., atol=1e-12)
@@ -112,9 +112,9 @@ def test_doubled_tone_words(rec, length, data_digest, monkeypatch):
 
 def test_connect():
     block = Block(CALL, 0xc0c0c0)
-    b = Burst(MODES[9], (block,), 'N0CALL-1')
+    b = Burst(MODES[9], (block,), 'N0CALL-1', front=False)
     assert b.header.value == 0xf0a1
-    wave = b.render(False)
+    wave = b.render()
     assert len(wave) == 13184
     np.testing.assert_allclose(wave[[160,200,1000,1600,2000,3000,7000,12000]],
                                [-2.4389,2.4237,2.4237,1.8343,-2.8284,.4409,-.8635,-1.3280], atol=.00006)

@@ -1,0 +1,180 @@
+hfmodem
+Copyright (C) 2026 Saul St John (W9SSJ)
+
+The code is free software: you can redistribute it and/or modify it under the
+terms of the GNU Affero General Public License as published by the Free Software
+Foundation, version 3. See LICENSE for the full text. The documentation of the
+software -- installing, configuring and operating it, its architecture, and the
+implementation notes in docs/implementation/ -- is under the same licence, except
+three operator guides: docs/REPORT.md, docs/CHAT-CHESS.md
+and docs/CHAT-BATTLESHIP.md.
+
+Those three, the protocol descriptions and the project site are under the Creative
+Commons Attribution 4.0 International licence instead: the waveforms, wire formats and
+link behaviour set out in docs/protocols/, the illustrated guides in docs/viz/,
+the notes in evidence/, and the pages under site/ (its build code stays AGPL).
+Each file names its licence in its first lines, or in REUSE.toml when it cannot
+carry one. See LICENSE-CC-BY-4.0 for the full text and
+https://creativecommons.org/licenses/by/4.0/ for the deed, whose chief condition
+is attribution. LICENSES/ holds the text of every licence a file names.
+
+See docs/protocols/LICENSE.md for the protocol documentation's licence.
+
+The trained networks of the hfcaracara package, in the file hfcaracara/caracara.npz,
+are under the Creative Commons Attribution-ShareAlike 4.0 International licence,
+which covers that file and nothing else.
+
+Recordings of on-air transmissions, this station's and other stations', and
+data decoded from them, are listed in REUSE.toml as NOASSERTION. The project
+claims no copyright in and assigns no licence to these files.
+
+
+ATTRIBUTION
+
+ARDOP is Rick Muething KN6KB's protocol; besra implements it.
+
+goshawk implements the Data2G protocol (https://github.com/arodland/Data2G).
+The mode definitions in goshawk/format.json are this project's own. The modem
+uses goshawk/dictionary.png to send and receive compressed text.
+
+The build measures the 500, 1200 and 2400 Hz pilots and five point sets
+from eight Data2G transmitter recordings in goshawk/assets/.
+The author of these recordings claims no copyright over them.
+
+See docs/implementation/data2g/MODEM.md for the current mode coverage.
+
+Aether HF and Data2G use the LDPC base graphs of 3GPP TS 38.212,
+tables 5.3.2-2 and 5.3.2-3 (core/base_graphs.py).
+
+The Reed-Solomon identifier is Patrick Lindecker F6CTE's; core/rsid.py sends it and
+core/rsid_reader.py reads it. The code assignments in core/rsid.py are his, with the
+extended list and codes 263 and 275 as David Freese W1HKJ's fldigi assigns them. No fldigi code
+is used.
+
+JS8 is JS8Call's protocol; harrier implements it. The signal's constants, the frame
+layouts, the command, group and letter tables and the wording of replies are from that
+program, which is under the GNU General Public License version 3. The parity checks are
+measured from JS8 transmissions. The word list is fetched and never shipped.
+docs/protocols/harrier/JS8.md lists the source of each part.
+
+OHFD is Jason Milldrum NT7S's; harrier implements the published specification. The parity
+checks are measured from OHFD transmissions, as JS8's are.
+docs/protocols/harrier/OHFD.md lists the source of each part.
+
+HFDL's frame and message formats were learned from dumphfdl and libacars
+(https://github.com/szpajder) and from fd-datalink
+(https://github.com/jmceara/fd-datalink); no code of theirs is used.
+docs/protocols/hfdl/HFDL.md lists the source of each part. The lanner SITOR-A
+station was tested against hf (https://hfterm.sourceforge.net/); no code of its
+is used.
+
+The logbook page draws its map with Leaflet 1.9.4
+(tools/logbook_view/leaflet.js and leaflet.css), from https://leafletjs.com. It
+carries:
+
+    BSD 2-Clause License
+
+    Copyright (c) 2010-2023, Volodymyr Agafonkin
+    Copyright (c) 2010-2011, CloudMade
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions are met:
+
+    1. Redistributions of source code must retain the above copyright notice, this
+       list of conditions and the following disclaimer.
+
+    2. Redistributions in binary form must reproduce the above copyright notice,
+       this list of conditions and the following disclaimer in the documentation
+       and/or other materials provided with the distribution.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+    AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+    IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+    DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+    FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+    DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+    SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+    CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+    OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+The outline map on the station page (tools/logbook_view/world.json) is made by
+make_world.py beside it from Natural Earth's 1:110m land, country boundaries and state
+lines, version 5.1.2, https://www.naturalearthdata.com. Natural Earth is in the public
+domain.
+
+Mercury is the protocol of the Mercury project, copyright 2022-2024 Fadi
+Jerji and 2026 Rhizomatica, under the GNU General Public License version 3
+or later, at https://github.com/Rhizomatica/mercury.
+See docs/implementation/mercury/MODEM.md for the osprey modem.
+
+Codec 2, by David Rowe and the Codec 2 contributors, publishes H_256_512_4,
+H_256_768_22 and H_4096_8192_3d at https://github.com/drowe67/codec2.
+ARDOP Burst's discovery frame uses H_256_512_4 (besra/burst/code.py).
+
+The bulletin board's games are separate programs, and hfmodem holds none of their
+code. The installers fetch Frotz (GNU General Public License version 2 or later) with
+Zork I (MIT), and LORD.ts (GNU General Public License version 3), from their own
+projects; the board runs them unchanged and talks to them over their input and output.
+
+The native wheels contain compiled Rust libraries. native/THIRD-PARTY-RUST.txt, which
+those wheels carry, names each library and gives its licence notice.
+
+contrib/pat/*.patch change ptc-go, Torsten Harenberg DL1THM's PACTOR library for Pat,
+at https://github.com/harenber/ptc-go, and quote passages of it. It carries the MIT
+licence text given above for wl2k-go, under this notice:
+
+    The MIT License (MIT)
+
+    Copyright (c) 2019-2020 Torsten Harenberg (DL1THM)
+
+tests/shrike/fixtures/p4-robust-taunus/ holds symbol decisions read from a
+recording published at https://signals.taunus.de.
+
+
+
+NON-AFFILIATION
+
+hfmodem is an independent open project. It is not affiliated with, endorsed by,
+or sponsored by any of the products or organisations named in this file.
+Where this project takes code from another, the attribution section above names it.
+
+
+NAMES OF OTHER PRODUCTS
+
+Other HF data products are referred to in this project's code and documentation.
+The names identify protocols, products and interoperability targets.
+
+  VARA        A commercial HF modem developed by others. Named to describe
+              interoperability: which waveforms and which host dialect a given
+              modem here can speak, and which it cannot.
+
+  PACTOR      A family of HF modes developed by others. PACTOR-III's waveform is
+              published in ITU-R Recommendation M.1798.
+
+  ARDOP       The Amateur Radio Digital Open Protocol: an open, published
+              protocol, named to identify what besra implements.
+
+  Aether HF   An HF data mode developed by others. The modem here follows its
+              published draft and test vectors, and contains none of its code.
+
+  Winlink,    Named as applications that can drive a modem here through one of
+  Pat, VarAC  the host dialects it offers. Naming them is a statement of what
+              works with what, not a claim of association or endorsement.
+
+  SCS         The developer of the PACTOR controllers whose host command set is
+              named descriptively where a modem here emulates it.
+
+  KiwiSDR     A networked HF receiver. hfhost opens one as an audio source,
+              speaking its stream protocol through code written here.
+
+The tests and the documents also name the software they were measured against or
+run beside -- ardopcf, M0LTE.Ardop, Hamlib, Winlink Express, RMS Trimode --
+in order to say what was compared with what. None of it is redistributed here.
+
+Please report inaccurate product references through the project issue tracker.
+
+The project repository is at:
+
+    https://github.com/sstjohn/hfmodem

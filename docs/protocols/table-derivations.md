@@ -376,6 +376,12 @@ modem startup.
 | `c2-12420.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled constructor, never checked in; recipe identity and canonical hash validated on every load |
 | `c2-16560.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled constructor, never checked in; recipe identity and canonical hash validated on every load |
 | `c2-20700.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled constructor, never checked in; recipe identity and canonical hash validated on every load |
+| `beetles.flac` | Measured | FreeDV recording used to derive the text channel’s parity checks |
+| `cactus.flac` | Measured | FreeDV recording used to derive the text channel’s parity checks |
+| `gerald.flac` | Measured | FreeDV recording used to derive the text channel’s parity checks |
+| `marmots.flac` | Measured | FreeDV recording used to derive the text channel’s parity checks |
+| `pelican.flac` | Measured | FreeDV recording used to derive the text channel’s parity checks |
+| `walking.flac` | Measured | FreeDV recording used to derive the text channel’s parity checks |
 | `pilot-1200.flac` | Measured | Data2G transmitter recording from which the build measures 1200 Hz pilots |
 | `set-a.flac` | Measured | Data2G transmitter recording from which the build measures 2400 Hz pilots and a point set |
 | `set-b.flac` | Measured | Data2G transmitter recording from which the build measures 2400 Hz pilots and a point set |

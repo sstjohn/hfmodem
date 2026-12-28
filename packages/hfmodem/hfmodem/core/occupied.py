@@ -78,11 +78,6 @@ OCCUPIED_HZ = {
     ("mercury", "500"): (1065.0, 1940.0),
     ("mercury", "2300"): (265.0, 2670.0),
     ("mercury", "2750"): (70.0, 2865.0),
-    # The original program, the same way: its filters are wider, and at 500 it
-    # also sends its 1.9 kHz control frame.
-    ("mercury-program", "500"): (535.0, 2485.0),
-    ("mercury-program", "2300"): (55.0, 2830.0),
-    ("mercury-program", "2750"): (50.0, 2940.0),
     ("ardop", "200"): (1375.0, 1625.0),      # 4FSK 1425-1575 at 50 Bd
     ("ardop", "500"): (1250.0, 1750.0),
     ("ardop", "1000"): (1000.0, 2000.0),
@@ -127,6 +122,8 @@ OCCUPIED_HZ = {
     ("hfdl", ""): (280.0, 2600.0),
     # Aviation SELCAL: its lowest and highest tones, the same way.
     ("air-selcal", ""): (275.0, 1595.0),
+    # FreeDV RADE V2, from this station's sender: speech measures 1000..1953 Hz.
+    ("freedv", ""): (995.0, 1960.0),
     # SITOR-A, 1615/1785 Hz FSK at 100 Bd: its shortest burst, a single 70 ms
     # signal, measures 1397.5..2001.0 Hz at -26 dB over all 35 signals.
     ("sitor", ""): (1395.0, 2005.0),

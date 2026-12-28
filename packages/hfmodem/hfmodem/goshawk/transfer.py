@@ -104,6 +104,8 @@ class Transfer:
         self.chat = self.double = self.repeat = self.compress = False
         self.ack_due = False
         self.last = None
+        self.front = True
+        self.data_sent = -1
 
     @property
     def request_size(self):
@@ -130,6 +132,8 @@ class Transfer:
         count = (ctl.expect-self.base) % 128
         if number < self.acted or count > len(self.pending):
             raise ValueError('Peer acknowledged unsent traffic')
+        if count and self.restart and number < self.restart[0]:
+            raise ValueError('Peer accepted data from before the new start')
         self.acted = number
         if self.restart and number >= self.restart[0]:
             self.restart = None
@@ -152,7 +156,7 @@ class Transfer:
                 self.held[seq] = (payload, compressed)
             self.soft.pop(seq, None)
 
-    def _read(self, rx, i, seq, version, compressed):
+    def _read(self, rx, i, seq, version, compressed, again=False):
         m = rx.header.mode
         if seq in self.held or not 0 <= seq-self.expect < 63:
             return
@@ -160,7 +164,7 @@ class Transfer:
         if mode != m:
             return
         payload, check, evidence = rx.read(i, version, prior)
-        for flag in ((compressed, not compressed) if version else (compressed,)):
+        for flag in ((compressed, not compressed) if again else (compressed,)):
             if not (check ^ mask(self.key, 1-self.direction, seq, self.peer_epoch, flag)) % (1 << m.check):
                 self._accept(seq, flag, payload)
                 return
@@ -191,7 +195,7 @@ class Transfer:
         self.unanswered = False
         start, held = self.peer_view
         if 2 in ext:
-            a, epoch = ext[2]
+            a, epoch = ext[2][:2]
             if epoch != self.peer_epoch:
                 if a != self.expect % 128:
                     raise ValueError('Invalid new start')
@@ -217,7 +221,7 @@ class Transfer:
         new = self.new_base + (ext[1][0]-self.new_base) % 128 if 1 in ext else None
         for j, i in enumerate(range(first, len(rx.soft))):
             if j < ctl.resends:
-                self._read(rx, i, missing[j], int(rv[j]), bool(flags[j]))
+                self._read(rx, i, missing[j], int(rv[j]), bool(flags[j]), again=True)
             elif new is not None:
                 self._read(rx, i, new+j-ctl.resends, 0, bool(flags[j]))
         if 18 in ext:
@@ -232,6 +236,8 @@ class Transfer:
         while self.expect in self.held:
             out.extend(self.reader.feed(*self.held.pop(self.expect)))
             self.expect += 1
+        if out:
+            self.stalls = self.restarts = 0
         self.ack_due |= not self.repeat or self.progress
         return bytes(out)
 
@@ -296,12 +302,20 @@ class Transfer:
         limit = min(self.longest, longest if longest is not None else self.longest)*8000
         if not sending:
             rec = self.quiet if poll is None else poll
-        elif self.pending and (self.repeat or self.restart):
+        elif self.pending and self.repeat:
             rec = self.previous_mode
         else:
             rec = self._data_mode(ctl, limit)
             if self.pending and (rec != self.previous_mode or self.stalls >= 8):
-                self._recut()
+                if self.acted >= self.data_sent:
+                    self._recut()
+                elif self.stalls < 8 and pace(rec) > pace(self.previous_mode):
+                    rec = self.previous_mode
+                else:
+                    # The peer may have received our last data after it wrote this
+                    # answer. Have it answer again before cutting the data anew.
+                    sending = pair = False
+                    ctl.kind, ctl.lost, rec = 0, True, self.quiet
         if self.restart:
             ext[2] = self.restart[1]
         m = MODES[rec]
@@ -352,6 +366,7 @@ class Transfer:
                                   piece.version))
         if payloads:
             self.previous_mode = rec
+            self.data_sent = self.sent
             self.double = False
         if not self.queue and 1 in ext and len(ctl.payload(1))+2 <= capacity:
             ext[17] = b''
@@ -368,6 +383,6 @@ class Transfer:
         self.history[self.sent] = self.expect, set(self.held) if 4 in ext else set()
         self.history.pop(self.sent-8, None)
         blocks = ctl.blocks(m, self.key, self.direction)+tuple(payloads)
-        self.last = Burst(m, blocks, double=pair and not m.frames)
+        self.last = Burst(m, blocks, double=pair and not m.frames, front=self.front or not m.frames)
         self.ack_due = False
         return self.last

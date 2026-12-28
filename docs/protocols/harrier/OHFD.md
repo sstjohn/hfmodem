@@ -40,20 +40,56 @@ the callsign, the signal-to-noise ratio in 2500 Hz and the drift in hertz from b
 
 ```sh
 hfmodem console ohfd send --band 20 --speed 60 --times 6 --execute
-hfmodem console ohfd send --band 30 --speed 120 "K1ABC FN42AB 23dBm tag=HELLO" --execute
+hfmodem console ohfd send --band 30 --speed 120 --tag HELLO --execute
+hfmodem console ohfd send --band 20 --speed 30 --power 0.1 10 --ohfd-org --execute
 ```
 
 `send` takes the station, tunes to the usual dial on the band and begins at the next second.
-Without words of your own it sends your callsign, locator and power. `--speed` is 30, 60
+It sends your callsign, locator and power, or a whole [message](#messages) if you type one. `--speed` is 30, 60
 (the default) or 120. `--dry-run` in place of `--execute` prints the plan and opens nothing. The
 audio frequency is a random one in the band, or `--offset`.
 
 `--times N` makes a series, which ends by itself. It sends for one part in five of the time, or
 as `--every` says, lists the stations heard in between, and counts its messages from `#0` to `#7`
-over and over. Ctrl-C stops at once.
+over and over. `--times 0` goes on until Ctrl-C, which stops at once.
 
 The station file needs `[station] transmit = true`, `mycall` and `grid`. The power, and what the
-radio's own time-out has to allow, are as for [WSPR](FT8-WSPR.md#power). Your callsign goes out in every message, so no Morse identification follows.
+radio's own time-out has to allow, are as for [WSPR](FT8-WSPR.md#power), and so are [ramps](FT8-WSPR.md#power-ramps)
+through several powers. Your callsign goes out in every message, so no Morse identification follows.
+
+### Band hopping
+
+```sh
+hfmodem console ohfd send --hop 80 40 20 --speed 60 --power 5 --execute
+hfmodem console ohfd send --hop 80 40 20 --tx 40 20 --dry-run
+```
+
+`--hop` goes round the bands you name, longest wavelength first, until Ctrl-C or for `--times N` transmissions
+in all. On each band it sends once and then listens. At the end it puts the radio back on the frequency, mode and
+power it was found on. `--dry-run` shows every band with its frequency.
+
+`--every` sets how long it stays: five transmissions' time unless you say otherwise, and 10 seconds more to read the
+last message heard. That is 2.5 minutes at `--speed 30`, 4.8 at 60 and 9.4 at 120.
+
+`--tx` names the bands to send on, and the others are only listened to. `--hop all` takes all ten bands, and then needs
+`--tx`, which can also be `all`. The antenna has to suit every band you send on. If the radio refuses a transmission
+or cuts it short, that band is only listened to from then on.
+
+Each band gets every piece of a `--text`, and every step of a [power ramp](FT8-WSPR.md#power-ramps), which goes on by one step
+each time round.
+
+### Text
+
+```sh
+hfmodem console ohfd send --band 20 --text "HELLO FROM MAINE" --execute
+```
+
+`--text` adds words of your own to your callsign, locator and power, 6 characters in each transmission. A longer text
+is cut into pieces, and several texts can be given. They go out in turn, each once unless `--times` says
+otherwise, and the plan shows the pieces. On a power ramp they go on in turn until Ctrl-C.
+
+`--tag` adds up to 5 characters instead. A message holds one or the other. Both take letters, digits,
+spaces and ``/-+.?!:#@*=_()[]<>,;^$%&'"~``.
 
 ## Messages
 
@@ -116,6 +152,21 @@ The site has no way to sign off. When you stop, it shows your station as online 
 then as stale and later as offline, and takes it off the list after a week.
 
 Nothing is sent to APRS-IS or SondeHub.
+
+### Who heard you
+
+When a `send` that joined the directory ends, it puts the radio back and then prints who reported it to the site:
+
+```
+ohfd.org: who reported 6 transmissions. At each power, the average SNR in dB and how many were reported
+  receiver          miles   100 mW      1 W     10 W  best mi/W
+  G4AAA     IO91wm  3,250      0/2  -26 1/2  -20 2/2      3,250
+  W9XYZ     EN61bw    840  -24 1/2  -19 2/2   -9 2/2      8,401
+```
+
+`best mi/W` is the distance divided by the lowest power that was reported. A transmission that was cut short
+is not counted. The site gives its last 500 reports on a band, so the beginning of a long run can be missing, and
+the table then says how many transmissions it leaves out. The site is asked for everybody's reports, without your callsign.
 
 ## Measured in simulation
 

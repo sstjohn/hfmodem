@@ -92,6 +92,17 @@ def test_processing_cannot_make_an_expired_decision_authorize_tx(ready):
     assert clock.now == 10.5
 
 
+def test_rf_gain_is_adjusted_between_windows_and_never_after_the_last(ready):
+    kc, clock, Io = ready
+    io = Io([True, False, False, False])
+    io.heard_last = lambda seconds: seconds
+    io.rf_gain = SimpleNamespace(heard=lambda audio, busy: io.events.append((clock.now, "gain", audio, busy)))
+    assert kc.wait_clear_channel(io, "2300", 8, False, 60)
+    assert [e for e in io.events if e[1] == "gain"] == [
+        (3, "gain", 3.0, True), (6, "gain", 3.0, False), (9, "gain", 3.0, False)]
+    assert io.events[-1] == (12, "consume")
+
+
 def test_normal_arm_uses_one_eight_second_window(ready):
     kc, clock, Io = ready
     io = Io([False])

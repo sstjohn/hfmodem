@@ -19,10 +19,12 @@ from hfmodem.core.recording import RecordingSession, record_window, resolve_reco
 from hfmodem.shrike.rxfront import call_b_frames
 
 ROOT = Path(__file__).resolve().parents[2]
+#: Samples the receiver may take to settle after an RF gain step.
+SETTLE = 9600
 
 
 def sense_channel(dial, modem, bandwidth='', budget=0, *, device=None, root=ROOT,
-                  opened=lambda: None, environ=None):
+                  opened=lambda: None, environ=None, gain=None):
     environ = os.environ if environ is None else environ
     device = device or environ.get('AUDIO_IN', '')
     (Path(root) / 'logs/sense/host-free').unlink(missing_ok=True)
@@ -30,14 +32,14 @@ def sense_channel(dial, modem, bandwidth='', budget=0, *, device=None, root=ROOT
     recording = RecordingSession(resolved.policy, Path(root) / 'logs/sense' / str(time.time_ns()),
                                  source=resolved.source, attached_children=False)
     try:
-        _sense_channel(int(dial), modem, bandwidth, budget, device, root, opened, environ, recording)
+        _sense_channel(int(dial), modem, bandwidth, budget, device, root, opened, environ, recording, gain)
     except SystemExit as exc:
         return exc.code
     finally:
         recording.close()
 
 
-def _sense_channel(dial, modem, bandwidth, budget, device, root, opened, environ, recording):
+def _sense_channel(dial, modem, bandwidth, budget, device, root, opened, environ, recording, gain):
     import sounddevice as sd
     FS = 48000
     sense_lane = recording.stream('sense', rate=FS, clock='card')
@@ -157,6 +159,8 @@ def _sense_channel(dial, modem, bandwidth, budget, device, root, opened, environ
                       f"{'busy' if busy else 'CLEAR ' + str(clear)}  {what}", flush=True)
                 if busy:
                     status(f"channel busy, waiting for a gap, {time.monotonic() - start:.0f} of {budget:g} s")
+                if gain is not None and clear < 2 and gain.heard(a, busy):
+                    stream.read(stream.read_available + SETTLE)
             if budget:
                 status()
             if budget and clear < 2:
@@ -180,7 +184,7 @@ def _sense_channel(dial, modem, bandwidth, budget, device, root, opened, environ
             clear = 0
 
 
-def rx_level(*, device=None, opened=lambda: None, descriptor=None):
+def rx_level(*, device=None, opened=lambda: None, descriptor=None, adjust=True):
     import sounddevice as sd
     try:
         dev = find_device(device or os.environ.get('AUDIO_IN', ''), 'in', required=True)
@@ -190,7 +194,7 @@ def rx_level(*, device=None, opened=lambda: None, descriptor=None):
     with sd.InputStream(samplerate=48000, channels=1, device=dev) as stream:
         opened()
         audio, overflow = stream.read(int(2.0 * 48000))
-        if descriptor is not None and not overflow and os.environ.get('HFMODEM_RF_GAIN', 'off') != 'off':
+        if descriptor is not None and adjust and not overflow and os.environ.get('HFMODEM_RF_GAIN', 'off') != 'off':
             from .rfgain import before_call
             audio = before_call(audio, stream, descriptor)
     if descriptor is not None and (bandwidth := os.environ.get('HFMODEM_ARQ_WIDTH')):

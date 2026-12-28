@@ -100,6 +100,25 @@ def normalize(t: float, kind: str, info: str = "", quality: str = "",
             "offset_hz": None if offset_hz is None else round(offset_hz, 1)}
 
 
+#: Overs heard and not decoded.
+_UNREAD = {"wideband", "long burst", "high-SL over"}
+
+
+def sent(r) -> dict:
+    """What is known of the transmission, where the burst is one of VARA's."""
+    if r.kind in _UNNAMED:
+        return {}
+    known = {"check": True if r.quality.startswith("CRC ok") else
+             False if r.kind in _UNREAD else None}
+    if r.caller:
+        known.update(caller=r.caller, sender=r.caller, sender_from="callsign")
+    elif r.gateway and r.kind in _ROLE:
+        known["target"] = r.gateway
+        if r.kind != "CR":
+            known.update(sender=r.gateway, sender_from="callsign")
+    return {"sent": known}
+
+
 def _emit(obj: dict) -> None:
     sys.stdout.write(json.dumps(obj) + "\n")
     sys.stdout.flush()
@@ -208,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
                 for _, _, scanner in tiles:
                     scanner.calls.append(r.caller)
             _emit(normalize(start / FS, r.kind, r.info, r.quality,
-                            r.gateway, r.caller, shift(r.offset_hz)))
+                            r.gateway, r.caller, shift(r.offset_hz)) | sent(r))
 
     def _scan(x, own, flush: bool = False) -> list:
         """Every tile's handshakes, each once, the nearest tile's reading kept.

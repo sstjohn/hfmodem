@@ -132,7 +132,7 @@ class Host(ModemObserver):
 
     def __init__(self, conn, address, modem, profile):
         self.conn, self.address, self.modem, self.profile = conn, address, modem, profile
-        self.discovered = False
+        self.discovered = self._tells_mode = False
         self._events = queue.SimpleQueue()
         self._reader = threading.Thread(target=self._read, name='wmhi-control', daemon=True)
         self._closed = False
@@ -317,6 +317,19 @@ class Host(ModemObserver):
             return False
         if able:
             self.modem.set_cwid(words[1] == 'ON')
+        self._say('OK')
+
+    def _do_modes(self, words):
+        modes = getattr(self.modem, 'modems', None)
+        if len(words) != 1 or not modes:
+            return False
+        self._tells_mode = True
+        self._say('MODES ' + ' '.join(modes).upper())
+
+    def _do_mode(self, words):
+        if len(words) != 2 or self.state != IDLE or not hasattr(self.modem, 'call_in'):
+            return False
+        self.modem.call_in(words[1].lower())
         self._say('OK')
 
     def _do_connect(self, words):
@@ -514,6 +527,10 @@ class Host(ModemObserver):
     def modem_pending(self, cancel=False):
         self._post('_pending', cancel)
 
+    def modem_mode(self, mode):
+        """Which of several modems the next report of a call or a link is from."""
+        self._post('_in_mode', mode)
+
     def modem_busy(self, on):
         self._post('_heard', on)
 
@@ -538,6 +555,10 @@ class Host(ModemObserver):
 
     def _say_busy(self):
         self._say(f'BUSY {"ON" if self._busy else "OFF"}')
+
+    def _in_mode(self, mode):
+        if self._tells_mode:
+            self._say(f'MODE {mode.upper()}')
 
     def _pending(self, cancel):
         if cancel and self.state == PENDING:

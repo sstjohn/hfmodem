@@ -32,6 +32,11 @@ class AccumulatorCode:
         parity = np.bincount(self._info_check, bits[self._info_var], self.m).astype(np.int64) & 1
         return np.r_[bits, np.bitwise_xor.accumulate(parity).astype(np.uint8)]
 
+    def agreement(self, llrs) -> np.ndarray:
+        """How well each row of LLRs meets the checks: -1 to 1, about 0 for a wrong alignment."""
+        soft = np.tanh(np.clip(np.asarray(llrs, np.float32), -30, 30) / 2)
+        return np.multiply.reduceat(soft[:, self._var], self._start, axis=1).mean(1)
+
     def decode(self, llr, iterations: int = 60) -> np.ndarray | None:
         """Sum-product decoding: the information bits, or None if any check stays unmet."""
         channel = np.clip(np.nan_to_num(np.asarray(llr, np.float32)), -30, 30)

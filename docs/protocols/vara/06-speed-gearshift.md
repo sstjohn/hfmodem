@@ -314,7 +314,7 @@ same (0, 6, 4, 5 and the NAK). At every bandwidth a sender pairs after six
 held singles at any level from 1 through 4. A short close can fill the second
 frame. The count restarts on a resend, a level change, a compressed frame or
 a hint that the rest fits one frame. The BW500 rule matches all 1,401 recorded
-overs in [tests/kestrel/fixtures/peer-pairing](../../../packages/hfmodem/hfmodem/tests/kestrel/fixtures/peer-pairing/),
+overs in `tests/kestrel/fixtures/peer-pairing`,
 including 256 pairs across levels 1–4. A separate close can drop a record
 ([`05 §5.4`](05-arq-session-state-machine.md)). Recovery from NAKs at levels 1–4 is
 [`29`](../../implementation/vara/29-low-level-data-nacks.md); the link-setup's level negotiation is

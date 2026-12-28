@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import threading
+from contextlib import contextmanager
 
 # A BLAS or OpenMP pool sizes itself when its library loads, which in a spawn child
 # is while the target is unpickled, before it runs: the cap has to be in the
@@ -20,17 +21,29 @@ SINGLE_THREADED = dict.fromkeys(('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL
                                  'RAYON_NUM_THREADS'), '1')
 
 
-def start_single_threaded(process):
+@contextmanager
+def _single_threaded():
     saved = {name: os.environ.get(name) for name in SINGLE_THREADED}
     os.environ.update(SINGLE_THREADED)
     try:
-        process.start()
+        yield
     finally:
         for name, value in saved.items():
             if value is None:
                 del os.environ[name]
             else:
                 os.environ[name] = value
+
+
+def start_single_threaded(process):
+    with _single_threaded():
+        process.start()
+
+
+def load_single_threaded():
+    """Load this process's own BLAS so; the programs it starts choose for themselves."""
+    with _single_threaded():
+        import scipy.linalg  # noqa: F401 -- numpy and scipy each bring a BLAS
 
 
 def end_with_owner():

@@ -47,6 +47,7 @@ _FILE_DISPOSITION_INFO_EX = 21
 _FILE_DISPOSITION_FLAG_DELETE = 0x1
 _FILE_DISPOSITION_FLAG_POSIX_SEMANTICS = 0x2
 THREAD_PRIORITY_BELOW_NORMAL = -1
+BREAKAWAY = 0x01000000  # CREATE_BREAKAWAY_FROM_JOB
 
 
 class ProcessAccessError(ClaimError):
@@ -147,6 +148,8 @@ def _api():
             ('kernel32', 'SetInformationJobObject', W.BOOL, [H, C.c_int, P, D]),
             ('kernel32', 'AssignProcessToJobObject', W.BOOL, [H, H]),
             ('kernel32', 'TerminateJobObject', W.BOOL, [H, W.UINT]),
+            ('kernel32', 'IsProcessInJob', W.BOOL, [H, H, C.POINTER(W.BOOL)]),
+            ('kernel32', 'QueryInformationJobObject', W.BOOL, [H, C.c_int, P, D, PD]),
             ('kernel32', 'CreateEventW', H, [P, W.BOOL, W.BOOL, W.LPCWSTR]),
             ('kernel32', 'OpenEventW', H, [D, W.BOOL, W.LPCWSTR]),
             ('kernel32', 'SetEvent', W.BOOL, [H]),
@@ -211,6 +214,19 @@ class Job:
         if self.handle is not None:
             winclaim.close_handle(self.handle)
             self.handle = None
+
+
+def dies_with_launcher():
+    """Whether a Job that ends its processes when its owner goes contains this one."""
+    api, inside = _api(), W.BOOL()
+    if not api.IsProcessInJob(api.GetCurrentProcess(), None, C.byref(inside)):
+        raise winclaim._error('IsProcessInJob')
+    if not inside.value:
+        return False
+    limits = _JOB_EXTENDED_LIMITS()
+    if not api.QueryInformationJobObject(None, 9, C.byref(limits), C.sizeof(limits), None):
+        raise winclaim._error('QueryInformationJobObject')
+    return bool(limits.basic.flags & 0x2000)
 
 
 def _milliseconds(seconds):

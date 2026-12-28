@@ -24,6 +24,8 @@ class Segment:
     started: float
     ended: float
     speech_probability: float
+    spectrum: np.ndarray | None = None      # what a speech recognizer takes, where a modem gives it instead of sound
+    signal: dict | None = None              # what the modem says of the over
 
 
 class Segmenter:

@@ -9,6 +9,7 @@ from scipy.signal import hilbert, resample_poly, welch
 from hfmodem.osprey.frames import check
 from hfmodem.osprey.modem import WAVEFORMS, checked
 from hfmodem.osprey.profile import MODES, RATE
+from hfmodem.osprey.receiver import spectra
 from hfmodem.osprey.sequences import bookend, labels, permutation, phase_plan, positions
 from .lab import WAVES, channel
 from .limiting import linear
@@ -325,3 +326,41 @@ def test_the_stated_width_is_the_one_on_the_air(name):
     level = power[power > power.max()/4].mean()
     inside = hz[power > level/4]
     assert np.ptp(inside)+hz[1] == pytest.approx(wave.mode.width, abs=2*hz[1], rel=.03)
+
+
+@pytest.mark.parametrize("length", [128, 256, 512])
+def test_a_shift_of_whole_tones_is_read_from_the_one_transform(length):
+    rng = np.random.default_rng(length)
+    samples, starts = rng.normal(size=4000), np.array([0, 77, 3900])
+    shifts = np.arange(-4, 5)
+    together = spectra(samples, starts, length, 3.7, shifts)
+    for i, shift in enumerate(shifts):
+        alone = spectra(samples, starts, length, 3.7+shift*RATE/length)[:, 0]
+        assert np.allclose(together[:, i], alone)
+
+
+@pytest.mark.parametrize("hz", [-50, -13.2, 0, 21, 50])
+@pytest.mark.parametrize("name", ["MFSK", "MFSK_N32", "MFSK2K"])
+def test_fsk_is_read_at_any_tuning_error(name, hz):
+    wave = WAVES[name]
+    raw = payload(wave)
+    x = channel(wave.modulate(raw, 0), {"MFSK_N32": -11}.get(name, -7), np.random.default_rng(8), hz, 0)
+    assert wave.receive(x).payload == raw
+
+
+def test_only_a_word_with_no_hope_is_given_up_early(monkeypatch):
+    graph = WAVES["MFSK"].graph
+    rng = np.random.default_rng(5)
+    word = 1-2.*graph.encode(rng.integers(0, 2, graph.k))
+    rounds = []
+    count = np.bincount
+    monkeypatch.setattr(np, "bincount", lambda *args, **kw: rounds.append(1) or count(*args, **kw))
+    for noise in np.repeat([1.02, 1.05], 20):
+        soft = 2*(word+noise*rng.normal(size=graph.n))/noise**2
+        rounds.clear()
+        patient = graph.decode(soft)
+        if len(rounds) < 32:
+            assert graph.decode(soft, hopeless=.35) == patient
+    rounds.clear()
+    graph.decode(rng.normal(size=graph.n), hopeless=.35)
+    assert len(rounds) == 12

@@ -927,7 +927,7 @@ def test_incomplete_double_verdict_uses_level_then_envelope(level, retry, envelo
 
 @pytest.mark.parametrize('level,single,double', [
     (2, 239616, 473088), (3, 241664, 475136),
-    (4, 209408, 411648), (7, 187152, 368400), (10, 176256, 347904),
+    (4, 209408, 411648), (7, 187169, 368417), (10, 176256, 347904),
 ])
 def test_envelope_row_extents_match_step1(level, single, double):
     assert phy.envelope_lengths('2300', level) == (single, double)

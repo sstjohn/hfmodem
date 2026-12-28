@@ -5,8 +5,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>hfmodem: multimode software modem featuring PACTOR-3</title>
-<meta name="description" content="Open-source multimode HF modem: the first PACTOR-3 beyond its original hardware, the first open-source PACTOR-4 monitor, VARA mail since September 2026.">
+<title>hfmodem: multimode software modem featuring PACTOR-4</title>
+<meta name="description" content="Open-source software modem for HF radio, featuring PACTOR-4: Winlink and RadioPost mail, chat and bulletin boards, with a computer connected to your radio.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
@@ -19,11 +19,8 @@
 <main id="main">
 <section class="wrap overview-intro">
 <p>hfmodem is a software HF data modem.</p>
-<h1>Multimode software modem featuring <span>PACTOR-3</span></h1>
+<h1>Multimode software modem featuring <span>PACTOR-4</span></h1>
 <p>It runs on a computer connected to your radio. It carries Winlink and RadioPost mail, chat and bulletin boards, and listens to many other HF modes.</p>
-<p class="firsts">The first PACTOR-3 to run beyond its original hardware.<br>
-The first open-source PACTOR-4 monitor.<br>
-VARA mail on the air since <a href="/examples/logbook/2026-09-03-064823-ve3kpg-vara/">3 September 2026</a>.</p>
 </section>
 <section id="modes" class="wrap section">
 <div class="section-head"><p class="eyebrow">Modes</p><h2>Supported modes</h2><p>Each is beta, alpha or experimental. <a href="/status/">Status</a> says what each has been tested with, and its limits.</p></div>
@@ -35,10 +32,10 @@ VARA mail on the air since <a href="/examples/logbook/2026-09-03-064823-ve3kpg-v
 <li><a href="/pactor-4/">PACTOR-4</a> — chirps, PSK and QAM on one carrier; beta.</li>
 <li><a href="/vara/">VARA</a> — OFDM at 500, 2300 and 2750 Hz; beta.</li>
 <li><a href="/ardop/">ARDOP</a> — FSK, PSK and QAM from 200 to 2000 Hz; beta.</li>
-<li><a href="/reference/docs/protocols/ardop/22-BURST.html">ARDOP Burst</a> — OFDM from 500 to 2400 Hz; experimental.</li>
-<li><a href="/reference/docs/implementation/data2g/MODEM.html">Data2G</a> — OFDM at 500, 1200 and 2300 Hz; experimental.</li>
-<li><a href="/reference/docs/implementation/mercury/MODEM.html">Mercury</a> — OFDM at 500, 2300 and 2750 Hz; experimental.</li>
-<li><a href="/reference/docs/console-radiopost.html#aether-hf">Aether HF</a> — OFDM at 500 and 2300 Hz; experimental.</li>
+<li><a href="/reference/docs/protocols/ardop/22-BURST.html">ARDOP Burst</a> — OFDM from 500 to 2400 Hz; alpha.</li>
+<li><a href="/reference/docs/implementation/data2g/MODEM.html">Data2G</a> — OFDM at 500, 1200 and 2300 Hz; beta.</li>
+<li><a href="/reference/docs/implementation/mercury/MODEM.html">Mercury</a> — OFDM at 500, 2300 and 2750 Hz; alpha.</li>
+<li><a href="/reference/docs/console-radiopost.html#aether-hf">Aether HF</a> — OFDM at 500 and 2300 Hz; beta.</li>
 <li><a href="/console/#ion-hf">Ion HF</a> — OFDM and tones in 2450 Hz; experimental.</li>
 <li><a href="/robust-packet/">Robust Packet</a> — AX.25 packet, PSK on eight carriers; experimental.</li>
 <li><a href="/reference/docs/hf-packet.html">HF packet</a> — AX.25 packet and APRS, FSK at 300 baud; experimental.</li>
@@ -46,8 +43,9 @@ VARA mail on the air since <a href="/examples/logbook/2026-09-03-064823-ve3kpg-v
 </ul>
 <h3>Other digital modes, voice and CW</h3>
 <ul class="mode-list">
-<li><a href="/reference/docs/protocols/harrier/FT8-WSPR.html">FT8 and WSPR</a> — weak-signal contacts and beacons; experimental.</li>
-<li><a href="/reference/docs/protocols/harrier/OHFD.html">OHFD</a> — slow beacons that need no clock; experimental.</li>
+<li><a href="/reference/docs/protocols/harrier/FT8-WSPR.html">FT8</a> — short timed contacts with weak signals; alpha.</li>
+<li><a href="/reference/docs/protocols/harrier/FT8-WSPR.html">WSPR</a> — two-minute beacons; beta.</li>
+<li><a href="/reference/docs/protocols/harrier/OHFD.html">OHFD</a> — slow beacons that need no clock; beta.</li>
 <li><a href="/reference/docs/protocols/harrier/JS8.html">JS8</a> — typed messages on an FT8-like signal; experimental.</li>
 <li><a href="/rtty/">RTTY</a> — typed contacts; alpha.</li>
 <li><a href="/reference/docs/protocols/sitor/SITOR-A.html">SITOR-A</a> — two-way radiotelex; experimental.</li>

@@ -399,6 +399,9 @@ def sense(emission, peer, dwell_s):
         return Assessment(occupied=None, instrument=instrument,
                           detail=f'the sense did not run ({type(trouble).__name__}); '
                                  'the launcher gate still decides at key-down')
+    refusal = heard.stderr.partition('!! ')[2].strip()
+    if refusal:
+        return Assessment(occupied=None, instrument=instrument, detail=f'the channel was not read: {refusal}')
     said = [line.strip() for line in heard.stdout.splitlines() if line.strip()]
     detail = said[-1] if said else heard.stderr.strip()
     # A Free Signal is PACTOR's, so the ident it names is never the gateway we are

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import atexit
 import bisect
+import errno
 from collections import deque
 from contextlib import contextmanager, suppress
 from copy import deepcopy
@@ -866,6 +867,11 @@ class ChildControlSender:
                                     data = data[os.write(fd, data):]
                                 except BlockingIOError:
                                     time.sleep(.01)
+                                except OSError as exc:
+                                    # What Windows says of a pipe whose reader has gone.
+                                    if os.name == 'nt' and exc.errno == errno.EINVAL:
+                                        raise BrokenPipeError from exc
+                                    raise
                     except BrokenPipeError:
                         # The recorder exited: a witness that never placed a receiver
                         # does, and says so itself. Only an open contact loses marks.

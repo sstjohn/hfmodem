@@ -65,6 +65,23 @@ def cat_ptt(profile):
     return profile.get('ptt_backend') == 'cat'
 
 
+#: How soon after its own transmission a station must hear the answer, in seconds. A radio's VOX
+#: commonly holds on for 200 ms or more; PACTOR also needs it to key promptly, which none does.
+VOX_TOO_SLOW = {'pactor': ('PACTOR', 0), 'vara': ('VARA', .085)}
+
+
+def vox_warning(mode, cfg):
+    """What to say before a call in a mode that a radio keyed by VOX is too slow for, or None."""
+    name, limit = VOX_TOO_SLOW.get(mode, (None, 0))
+    if not name or cfg.rig.ptt.backend != 'vox':
+        return None
+    profile = cfg.resolved_profile
+    if (profile.get('calibration_status') == 'MEASURED' and profile.get('tr_switch_s') or 1) <= limit:
+        return None
+    ways = 'by an RTS or DTR line' if cfg.rig.cat == 'none' else 'by CAT, or by an RTS or DTR line'
+    return f'VOX is too slow for {name}: key the radio {ways}, which you choose with hfmodem console setup --replace.'
+
+
 def generic(profile):
     """A rig with no profile of its own, whose flights onair.py runs."""
     return profile.get('audio_chain') == 'generic'
@@ -201,7 +218,8 @@ def cat(*words, joined=False, selection=None, descriptor=None):
         result = native_command([*selection.RIGCTL, *words], timeout=4, descriptor=descriptor)
     except (subprocess.SubprocessError, OSError):
         return None                      # a busy port is not worth an arm
-    if result.returncode != 0 or not result.stdout.strip():
+    # Given a command on its command line, rigctl exits 0 even where the radio refused it.
+    if result.returncode != 0 or not result.stdout.strip() or result.stdout.startswith('error ='):
         return None
     lines = result.stdout.strip().splitlines()
     return ' '.join(lines) if joined else lines[0]
@@ -700,7 +718,7 @@ def prepare_radio(plan, *, descriptor=None):
     selection = selection_for_plan(plan)
     cfg = selection._STATION_CONFIG
     if cfg is None:
-        raise ValueError('Guided radio preparation requires a saved station.')
+        raise ValueError('No saved station was found. Run hfmodem console setup, then call again. Nothing was keyed.')
     if selection.RIG_NAME not in _MAIL_DATA_SETTINGS:
         return prepare_any(plan, selection, descriptor=descriptor)
     settings = _MAIL_DATA_SETTINGS[selection.RIG_NAME]
@@ -870,6 +888,8 @@ def write_rig(words, selection, *, descriptor=None):
               descriptor=descriptor), '') if cat_ptt(selection.RIG_PROFILE) else
               native_command([*selection.RIGCTL, *words], timeout=4, descriptor=descriptor))
     said = result.stdout + result.stderr
+    if said.startswith('error ='):
+        return said.strip().splitlines()[-1]
     if result.returncode or re.search(r'RPRT -\d+', said):
         return said.strip() or f'exit {result.returncode}'
     return None

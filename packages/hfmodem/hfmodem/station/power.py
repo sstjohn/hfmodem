@@ -4,7 +4,9 @@
 """The rig's RF power setting, in watts, over the station's own CAT, and power below its lowest setting."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import math
+import time
 
 from hfmodem.core import volume
 from hfmodem.core.config import LowPower, clamp_power, spell_power
@@ -14,6 +16,10 @@ from hfmodem.core.rigs import CAT_BACKENDS
 #: The lowest peak of a tone in dBFS that 16 bits carry well: with dither, its noise is
 #: then 24 dB down in the radio's passband.
 LEAST_PEAK_DBFS = -76.0
+
+
+#: How long to wait for the CAT while something else reads the radio.
+CAT_S = 1.0
 
 
 def near(watts: float, wanted: float) -> bool:
@@ -37,11 +43,24 @@ def read(rig, cfg) -> float | None:
         return None
 
 
+@contextmanager
+def _cat(rig):
+    """The CAT, once whatever else is using it is done. False if that takes too long."""
+    ends = time.monotonic() + CAT_S
+    with rig.operations.lease():
+        while True:
+            with rig.hold(rig.cat.clock() + 48000) as held:
+                if held or time.monotonic() >= ends:
+                    yield held
+                    return
+            time.sleep(.02)
+
+
 def found(rig, cfg) -> float | None:
     """What the rig is set to now, for `Station.borrow` to put back."""
     if rig.cat is None:
         return None
-    with rig.operations.lease(), rig.hold(rig.cat.clock() + 48000) as held:
+    with _cat(rig) as held:
         return read(rig, cfg) if held else None
 
 
@@ -69,7 +88,7 @@ def hold(rig, cfg, watts: float | None = None, *, say=print) -> float | None:
         if watts is not None:
             say(f'warning: there is no CAT to set the power with; set the radio to {spell_power(watts)} yourself')
         return None
-    with rig.operations.lease(), rig.hold(rig.cat.clock() + 48000) as held:
+    with _cat(rig) as held:
         if not held:
             say('warning: the CAT is busy, so the power setting is not known')
             return None
@@ -122,7 +141,7 @@ def measured(cfg, watts: float, band_m: int | None) -> LowPower:
 def lower(rig, cfg, *, say=print) -> float:
     """Set the radio to its lowest setting, which low power starts from; what it reads."""
     now = None
-    with rig.operations.lease(), rig.hold(rig.cat.clock() + 48000) as held:
+    with _cat(rig) as held:
         if held:
             now = _write(rig, cfg, cfg.lowest_power_w, say)
     if now is None or not near(now, cfg.lowest_power_w):

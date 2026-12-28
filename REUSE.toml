@@ -26,7 +26,7 @@ SPDX-License-Identifier = "CC-BY-4.0"
 # Text licensed apart from its location: the works-cited list, which sits at the
 # root beside README.md, and some of the operator guides.
 [[annotations]]
-path = ["RELATED-WORK.md", "docs/CHAT-BATTLESHIP.md", "docs/CHAT-CHESS.md", "docs/ORIGINAL-MODEMS.md",
+path = ["RELATED-WORK.md", "docs/CHAT-BATTLESHIP.md", "docs/CHAT-CHESS.md",
         "docs/implementation/mercury/MODEM.md", "docs/implementation/data2g/MODEM.md",
         "docs/REPORT.md", "docs/WMHI.md", "docs/YOUR-RADIO.md"]
 SPDX-FileCopyrightText = "2026 Saul St John (W9SSJ)"
@@ -115,6 +115,21 @@ SPDX-License-Identifier = "NOASSERTION"
 path = "contrib/pat/*.patch"
 SPDX-FileCopyrightText = ["2026 Saul St John (W9SSJ)", "2019-2020 Torsten Harenberg (DL1THM)"]
 SPDX-License-Identifier = "AGPL-3.0-only AND MIT"
+
+[[annotations]]
+path = "packages/hfmodem/hfmodem/caracara/assets/*.flac"
+SPDX-FileCopyrightText = "2026 Saul St John (W9SSJ)"
+SPDX-License-Identifier = "AGPL-3.0-only"
+
+[[annotations]]
+path = "packages/hfcaracara/hfcaracara/caracara.npz"
+SPDX-FileCopyrightText = "2026 Saul St John (W9SSJ)"
+SPDX-License-Identifier = "CC-BY-SA-4.0"
+
+[[annotations]]
+path = "packages/hfcaracara/hfcaracara/train/librivox.tsv"
+SPDX-FileCopyrightText = "2026 Saul St John (W9SSJ)"
+SPDX-License-Identifier = "AGPL-3.0-only"
 
 [[annotations]]
 path = "packages/hfmodem/hfmodem/osprey/T2.txt"

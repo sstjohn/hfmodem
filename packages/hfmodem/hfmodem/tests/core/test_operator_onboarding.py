@@ -104,16 +104,16 @@ def test_ardop_gateways_by_licence_band_and_distance(onboarding, tmp_path, monke
     assert menu.index('1. PACTOR:') < menu.index('2. VARA HF') < menu.index('3. ARDOP')
 
 
-@pytest.mark.parametrize('mode', ['data2g', 'mercury', 'aether', 'ion'])
-def test_winlink_service_code_gateways(onboarding, monkeypatch, capsys, mode):
+@pytest.mark.parametrize('mode,service', [('data2g', 'DATA2G'), ('mercury', 'MERCURY'), ('aether', 'AETHER'), ('ion', 'IONHF')])
+def test_winlink_service_code_gateways(onboarding, monkeypatch, capsys, mode, service):
     import json
     import console
     from consolelib import arm, gateways
     station(onboarding)
     feed = [dict(callsign=call, channels=[dict(service_code=code, raw_mode='VARA 500',
                                                center_frequency_hz=hz)])
-            for call, code, hz in [('W1RP', 'RADIOPOST', 7103500), ('W1TEN', mode.upper(), 28151500),
-                                   ('W1AAA', mode.upper(), 7101500)]]
+            for call, code, hz in [('W1RP', 'RADIOPOST', 7103500), ('W1TEN', service, 28151500),
+                                   ('W1AAA', service, 7101500)]]
     monkeypatch.setattr(gateways, 'get_radar', lambda: json.dumps(feed))
     width = 2450 if mode == 'ion' else 500
     other_band = dict(modem=mode, bandwidth_hz=width, dial_hz=28_200_000)
@@ -420,10 +420,10 @@ def test_an_unconfirmed_send_shows_the_command_that_resends_it(onboarding, tmp_p
                         '--to', 'operator@example.net', '--subject', 'Radio test', '--body', 'Hello'])
     said = capsys.readouterr().out
     assert "can't arrive twice" in said
-    line = next(line for line in said.splitlines() if line.startswith('  hfmodem winlink'))
+    line = next(line for line in said.splitlines() if line.startswith('  hfmodem wl mail'))
     words = shlex.split(line)
-    assert words[:7] == ['hfmodem', 'winlink', mode, 'W1AAA', '--band', '40', '--send'] and len(words) == 8
+    assert words[:8] == ['hfmodem', 'wl', 'mail', mode, 'W1AAA', '--band', '40', '--send'] and len(words) == 9
 
-    onboarding.winlink([*words[2:], '--execute'])
+    onboarding.winlink([*words[3:], '--execute'])
     assert offered[0] == offered[1]
     assert 'resends' not in capsys.readouterr().out

@@ -1,11 +1,11 @@
 {
   "kind": "argparse metadata snapshot",
-  "revision": "0.10.2",
+  "revision": "0.10.3",
   "sources": {
-    "tools/console.py": "52c0d1237746a969add95e23d768ea8679e2bb5b7f6d9c241d9d78570420af2b",
-    "tools/consolelib/modes.py": "cbf9e75c7d0154d61060c4f78f2004dcaf66c95e38cb55254b16c18504fad7e9",
-    "tools/consolelib/pactor.py": "a0de132bb7a497cd7ff4de23ec4f7a969365410c107e06d69e0752f8b73db8a7",
-    "tools/consolelib/vara.py": "75926ab0321a52c16b36d93d08a0979c0c736ed28dd97a3e3e3b78b7fcc308b0",
+    "tools/console.py": "50c74d50b137c12b71ebeac7a09b4abaef398564dfe89c7023e9f6dc5ccef6ce",
+    "tools/consolelib/modes.py": "510c3ced1265c0ac9425917c042b8875773bc6b3d37c5e25945994b0b7bbd90c",
+    "tools/consolelib/pactor.py": "dbc68162b9c7d3c634792dccd1096bd0a627087e19f66e27a13cc61a9ac62295",
+    "tools/consolelib/vara.py": "002c7b5ed9eea1d09ad27606c81832cc2ac18ef4fc6e940c15d4d95c3062429b",
     "tools/consolelib/ardop.py": "5d5068da56c0c9c371bed251d1ab4c14ebfd8245d5f65837623fc0135455b2b6",
     "tools/consolelib/monitor_modes.py": "f67b95796ef00671864956e04619ec2f149dfd558d7fdbc5da6a4cf66cc225b6",
     "tools/consolelib/hflink.py": "72d0818d13233cdd07343a9c93600ff38463f7eede6db6c764bd3078a6f1d1da",
@@ -420,12 +420,13 @@
       "exclusive": []
     },
     {
-      "id": "winlink",
+      "id": "wl mail",
       "section": "Start here",
       "argv": [
         "hfmodem",
         "console",
-        "winlink"
+        "wl",
+        "mail"
       ],
       "description": "Set up, choose a gateway and exchange Winlink mail. Ctrl-C stops the session.",
       "fields": [
@@ -696,6 +697,45 @@
       "exclusive": []
     },
     {
+      "id": "rp mail",
+      "section": "Start here",
+      "argv": [
+        "hfmodem",
+        "console",
+        "rp",
+        "mail"
+      ],
+      "description": "write, read and exchange mail",
+      "fields": [
+        {
+          "key": "mail",
+          "dest": "mail",
+          "flags": [],
+          "nargs": "A...",
+          "type": "str",
+          "action": "_SubParsersAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            "new",
+            "list",
+            "inbox",
+            "read",
+            "reply",
+            "forward",
+            "withdraw",
+            "call",
+            "listen"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "what to do; without one, show the inbox and the queue",
+          "group": "positional arguments"
+        }
+      ],
+      "exclusive": []
+    },
+    {
       "id": "peers refresh",
       "section": "Start here",
       "argv": [
@@ -782,6 +822,18 @@
           ]
         }
       ]
+    },
+    {
+      "id": "computer",
+      "section": "Start here",
+      "argv": [
+        "hfmodem",
+        "console",
+        "computer"
+      ],
+      "description": "Say which modes this computer is probably fast enough for. Needs no radio or sound card, and sends nothing.",
+      "fields": [],
+      "exclusive": []
     },
     {
       "id": "monitor",
@@ -1199,6 +1251,23 @@
           "required": false,
           "metavar": "NAME",
           "help": "decode the recording of one of our calls: its folder name in the mode's arms/",
+          "group": "options"
+        },
+        {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
           "group": "options"
         },
         {
@@ -1646,6 +1715,23 @@
           "group": "options"
         },
         {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
+          "group": "options"
+        },
+        {
           "key": "freq",
           "dest": "freq",
           "flags": [
@@ -2087,6 +2173,23 @@
           "required": false,
           "metavar": "NAME",
           "help": "decode the recording of one of our calls: its folder name in the mode's arms/",
+          "group": "options"
+        },
+        {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
           "group": "options"
         },
         {
@@ -2534,6 +2637,23 @@
           "group": "options"
         },
         {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
+          "group": "options"
+        },
+        {
           "key": "freq",
           "dest": "freq",
           "flags": [
@@ -2975,6 +3095,23 @@
           "required": false,
           "metavar": "NAME",
           "help": "decode the recording of one of our calls: its folder name in the mode's arms/",
+          "group": "options"
+        },
+        {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
           "group": "options"
         },
         {
@@ -3422,6 +3559,23 @@
           "group": "options"
         },
         {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
+          "group": "options"
+        },
+        {
           "key": "freq",
           "dest": "freq",
           "flags": [
@@ -3866,6 +4020,23 @@
           "group": "options"
         },
         {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
+          "group": "options"
+        },
+        {
           "key": "freq",
           "dest": "freq",
           "flags": [
@@ -4307,6 +4478,23 @@
           "required": false,
           "metavar": "NAME",
           "help": "decode the recording of one of our calls: its folder name in the mode's arms/",
+          "group": "options"
+        },
+        {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
           "group": "options"
         },
         {
@@ -4918,6 +5106,23 @@
           "group": "options"
         },
         {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
+          "group": "options"
+        },
+        {
           "key": "freq",
           "dest": "freq",
           "flags": [
@@ -5336,6 +5541,123 @@
           "fields": [
             "dispatch",
             "dispatch_2"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wspr heard",
+      "section": "Listen",
+      "argv": [
+        "hfmodem",
+        "console",
+        "wspr",
+        "heard"
+      ],
+      "description": "who has heard this station, or another, from the reports at wspr.live",
+      "fields": [
+        {
+          "key": "call",
+          "dest": "call",
+          "flags": [],
+          "nargs": "?",
+          "type": "upper",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "CALL",
+          "help": "whose transmissions (default: mycall in the station file)",
+          "group": "positional arguments"
+        },
+        {
+          "key": "hours",
+          "dest": "hours",
+          "flags": [
+            "--hours"
+          ],
+          "nargs": null,
+          "type": "positive",
+          "action": "_StoreAction",
+          "default": 24,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "N",
+          "help": "how far back (default %(default)s)",
+          "group": "options"
+        },
+        {
+          "key": "days",
+          "dest": "days",
+          "flags": [
+            "--days"
+          ],
+          "nargs": null,
+          "type": "positive",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "N",
+          "help": "how far back, in days",
+          "group": "options"
+        },
+        {
+          "key": "band",
+          "dest": "band",
+          "flags": [
+            "--band"
+          ],
+          "nargs": null,
+          "type": "int",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            160,
+            80,
+            60,
+            40,
+            30,
+            20,
+            17,
+            15,
+            12,
+            10,
+            6
+          ],
+          "required": false,
+          "metavar": "M",
+          "help": "this band only",
+          "group": "options"
+        },
+        {
+          "key": "rows",
+          "dest": "rows",
+          "flags": [
+            "--rows"
+          ],
+          "nargs": null,
+          "type": "positive",
+          "action": "_StoreAction",
+          "default": 40,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "N",
+          "help": "list this many of the newest reports (default %(default)s)",
+          "group": "options"
+        }
+      ],
+      "exclusive": [
+        {
+          "required": false,
+          "fields": [
+            "hours",
+            "days"
           ]
         }
       ]
@@ -8249,7 +8571,7 @@
           "const": null,
           "choices": null,
           "required": false,
-          "metavar": null,
+          "metavar": "N",
           "help": "how many to send (default: 1)",
           "group": "options"
         },
@@ -8458,14 +8780,14 @@
             "--times"
           ],
           "nargs": null,
-          "type": "positive",
+          "type": "or_endless",
           "action": "_StoreAction",
           "default": null,
           "const": null,
           "choices": null,
           "required": false,
-          "metavar": null,
-          "help": "how many to send (default: 1, or with --hop until Ctrl-C)",
+          "metavar": "N",
+          "help": "how many to send, or 0 to go on until Ctrl-C (default: 1, or with --hop or a ramp 0)",
           "group": "options"
         },
         {
@@ -8543,14 +8865,14 @@
             "--power"
           ],
           "nargs": null,
-          "type": "watts",
-          "action": "_StoreAction",
+          "type": "str",
+          "action": "Power",
           "default": null,
           "const": null,
           "choices": null,
           "required": false,
           "metavar": "W",
-          "help": "send at this power, such as 5 or 0.1, and put the setting back afterwards (default: [rig] power_w, at most beacon_clamp_w)",
+          "help": "send at this power, such as 5 or 0.1, and put the setting back afterwards (default: [rig] power_w, at most beacon_clamp_w). Several are the turning points of a ramp, sent one step at a time and over and over: 0.1 10 climbs through 0.1, 0.2, 0.5, 1, 2, 5 and 10 W, and 0.1 10 0.1 comes down again",
           "group": "options"
         },
         {
@@ -9425,14 +9747,14 @@
             "--times"
           ],
           "nargs": null,
-          "type": "positive",
+          "type": "or_endless",
           "action": "_StoreAction",
           "default": null,
           "const": null,
           "choices": null,
           "required": false,
-          "metavar": null,
-          "help": "how many to send (default: 1)",
+          "metavar": "N",
+          "help": "how many to send, or 0 to go on until Ctrl-C (default: 1, or every piece of --text once, or with --hop or a ramp 0)",
           "group": "options"
         },
         {
@@ -9531,14 +9853,14 @@
             "--power"
           ],
           "nargs": null,
-          "type": "watts",
-          "action": "_StoreAction",
+          "type": "str",
+          "action": "Power",
           "default": null,
           "const": null,
           "choices": null,
           "required": false,
           "metavar": "W",
-          "help": "send at this power, such as 5 or 0.1, and put the setting back afterwards (default: [rig] power_w, at most beacon_clamp_w)",
+          "help": "send at this power, such as 5 or 0.1, and put the setting back afterwards (default: [rig] power_w, at most beacon_clamp_w). Several are the turning points of a ramp, sent one step at a time and over and over: 0.1 10 climbs through 0.1, 0.2, 0.5, 1, 2, 5 and 10 W, and 0.1 10 0.1 comes down again",
           "group": "options"
         },
         {
@@ -9557,6 +9879,74 @@
           "required": false,
           "metavar": null,
           "help": "publish who is heard on PSKReporter, under your callsign and locator, or not, for this run (default: [pskreporter] report in the station file)",
+          "group": "options"
+        },
+        {
+          "key": "hop",
+          "dest": "hop",
+          "flags": [
+            "--hop"
+          ],
+          "nargs": "+",
+          "type": "str",
+          "action": "BandList",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "BAND",
+          "help": "these bands in turn, or `all`: send once on each and listen there as --every says; until Ctrl-C, or --times",
+          "group": "options"
+        },
+        {
+          "key": "tx",
+          "dest": "tx",
+          "flags": [
+            "--tx"
+          ],
+          "nargs": "+",
+          "type": "str",
+          "action": "BandList",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "BAND",
+          "help": "with --hop: send on these bands only, or on `all` of them (default: those --hop names)",
+          "group": "options"
+        },
+        {
+          "key": "words",
+          "dest": "words",
+          "flags": [
+            "--text"
+          ],
+          "nargs": "+",
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "WORDS",
+          "help": "add this to your callsign, locator and power, 6 characters in each transmission; longer texts and several ones are sent in turn",
+          "group": "options"
+        },
+        {
+          "key": "tag",
+          "dest": "tag",
+          "flags": [
+            "--tag"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "WORD",
+          "help": "add a tag of up to 5 characters to them",
           "group": "options"
         },
         {
@@ -9617,7 +10007,8 @@
           "required": false,
           "fields": [
             "band",
-            "freq"
+            "freq",
+            "hop"
           ]
         },
         {
@@ -9638,7 +10029,7 @@
         "voice",
         "fly"
       ],
-      "description": "supervised RTS-keyed voice or CW",
+      "description": "supervised RTS-keyed voice, FreeDV or CW",
       "fields": [
         {
           "key": "station",
@@ -9931,11 +10322,12 @@
           "const": null,
           "choices": [
             "voice",
+            "freedv",
             "cw"
           ],
           "required": false,
           "metavar": null,
-          "help": "speech or keyed CW audio using the same contact loop",
+          "help": "speech on SSB, speech over FreeDV, or CW, with the same contact loop",
           "group": "options"
         },
         {
@@ -10318,11 +10710,12 @@
           "const": null,
           "choices": [
             "voice",
+            "freedv",
             "cw"
           ],
           "required": false,
           "metavar": null,
-          "help": "speech or keyed CW audio using the same contact loop",
+          "help": "speech on SSB, speech over FreeDV, or CW, with the same contact loop",
           "group": "options"
         },
         {
@@ -10893,11 +11286,12 @@
           "const": null,
           "choices": [
             "voice",
+            "freedv",
             "cw"
           ],
           "required": false,
           "metavar": null,
-          "help": "speech or keyed CW audio using the same contact loop",
+          "help": "speech on SSB, speech over FreeDV, or CW, with the same contact loop",
           "group": "options"
         },
         {
@@ -11217,11 +11611,12 @@
           "const": null,
           "choices": [
             "voice",
+            "freedv",
             "cw"
           ],
           "required": false,
           "metavar": null,
-          "help": "speech or keyed CW audio using the same contact loop",
+          "help": "speech on SSB, speech over FreeDV, or CW, with the same contact loop",
           "group": "options"
         },
         {
@@ -11600,11 +11995,12 @@
           "const": null,
           "choices": [
             "voice",
+            "freedv",
             "cw"
           ],
           "required": false,
           "metavar": null,
-          "help": "speech or keyed CW audio using the same contact loop",
+          "help": "speech on SSB, speech over FreeDV, or CW, with the same contact loop",
           "group": "options"
         },
         {
@@ -13295,7 +13691,7 @@
         "mail",
         "new"
       ],
-      "description": "edit a plain To/Cc/Subject/body template in EDITOR",
+      "description": "write a message and queue it",
       "fields": [
         {
           "key": "to",
@@ -13392,7 +13788,7 @@
         "mail",
         "list"
       ],
-      "description": "show queued messages, oldest first",
+      "description": "show the queue",
       "fields": [],
       "exclusive": []
     },
@@ -13406,7 +13802,7 @@
         "mail",
         "inbox"
       ],
-      "description": "received messages across all flights",
+      "description": "show received mail; --pending shows what waits",
       "fields": [
         {
           "key": "pending",
@@ -13438,7 +13834,7 @@
         "mail",
         "read"
       ],
-      "description": "read a message through PAGER, less, or plain output",
+      "description": "read a message; --save DIR keeps its attachments",
       "fields": [
         {
           "key": "mid",
@@ -13485,7 +13881,7 @@
         "mail",
         "reply"
       ],
-      "description": "edit and queue a quoted reply",
+      "description": "answer or pass on a message",
       "fields": [
         {
           "key": "mid",
@@ -13515,7 +13911,7 @@
         "mail",
         "forward"
       ],
-      "description": "edit and queue a quoted forward",
+      "description": "answer or pass on a message",
       "fields": [
         {
           "key": "mid",
@@ -13562,7 +13958,7 @@
         "mail",
         "listen"
       ],
-      "description": "answer P2P mail beside chat on one multimode listener",
+      "description": "answer stations that call with mail, beside chat",
       "fields": [
         {
           "key": "rf_gain",
@@ -14662,6 +15058,26 @@
           "required": false,
           "metavar": null,
           "help": "CW station callsign, independent of the digital caller; default: IDCALL, [station] idcall, then digital mycall",
+          "group": "flight"
+        },
+        {
+          "key": "mail",
+          "dest": "mail",
+          "flags": [
+            "--mail"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            "wl",
+            "rp"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
           "group": "flight"
         },
         {
@@ -17042,6 +17458,26 @@
           "group": "flight"
         },
         {
+          "key": "mail",
+          "dest": "mail",
+          "flags": [
+            "--mail"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            "wl",
+            "rp"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "group": "flight"
+        },
+        {
           "key": "send",
           "dest": "send",
           "flags": [
@@ -17923,6 +18359,26 @@
           "group": "flight"
         },
         {
+          "key": "mail",
+          "dest": "mail",
+          "flags": [
+            "--mail"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            "wl",
+            "rp"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "group": "flight"
+        },
+        {
           "key": "send",
           "dest": "send",
           "flags": [
@@ -18537,6 +18993,26 @@
           "group": "flight"
         },
         {
+          "key": "mail",
+          "dest": "mail",
+          "flags": [
+            "--mail"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            "wl",
+            "rp"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "group": "flight"
+        },
+        {
           "key": "send",
           "dest": "send",
           "flags": [
@@ -18900,23 +19376,6 @@
           "group": "options"
         },
         {
-          "key": "radiopost",
-          "dest": "radiopost",
-          "flags": [
-            "--radiopost"
-          ],
-          "nargs": 0,
-          "type": "str",
-          "action": "_StoreTrueAction",
-          "default": false,
-          "const": true,
-          "choices": null,
-          "required": false,
-          "metavar": null,
-          "help": "the station is a RadioPost gateway: exchange the mail `console rp mail list` shows",
-          "group": "options"
-        },
-        {
           "key": "mail_timeout",
           "dest": "mail_timeout",
           "flags": [
@@ -19186,6 +19645,26 @@
           "required": false,
           "metavar": null,
           "help": "CW station callsign, independent of the digital caller; default: IDCALL, [station] idcall, then digital mycall",
+          "group": "flight"
+        },
+        {
+          "key": "mail",
+          "dest": "mail",
+          "flags": [
+            "--mail"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            "wl",
+            "rp"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
           "group": "flight"
         },
         {
@@ -19552,23 +20031,6 @@
           "group": "options"
         },
         {
-          "key": "radiopost",
-          "dest": "radiopost",
-          "flags": [
-            "--radiopost"
-          ],
-          "nargs": 0,
-          "type": "str",
-          "action": "_StoreTrueAction",
-          "default": false,
-          "const": true,
-          "choices": null,
-          "required": false,
-          "metavar": null,
-          "help": "the station is a RadioPost gateway: exchange the mail `console rp mail list` shows",
-          "group": "options"
-        },
-        {
           "key": "mail_timeout",
           "dest": "mail_timeout",
           "flags": [
@@ -19838,6 +20300,26 @@
           "required": false,
           "metavar": null,
           "help": "CW station callsign, independent of the digital caller; default: IDCALL, [station] idcall, then digital mycall",
+          "group": "flight"
+        },
+        {
+          "key": "mail",
+          "dest": "mail",
+          "flags": [
+            "--mail"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            "wl",
+            "rp"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
           "group": "flight"
         },
         {
@@ -20203,23 +20685,6 @@
           "group": "options"
         },
         {
-          "key": "radiopost",
-          "dest": "radiopost",
-          "flags": [
-            "--radiopost"
-          ],
-          "nargs": 0,
-          "type": "str",
-          "action": "_StoreTrueAction",
-          "default": false,
-          "const": true,
-          "choices": null,
-          "required": false,
-          "metavar": null,
-          "help": "the station is a RadioPost gateway: exchange the mail `console rp mail list` shows",
-          "group": "options"
-        },
-        {
           "key": "mail_timeout",
           "dest": "mail_timeout",
           "flags": [
@@ -20489,6 +20954,26 @@
           "required": false,
           "metavar": null,
           "help": "CW station callsign, independent of the digital caller; default: IDCALL, [station] idcall, then digital mycall",
+          "group": "flight"
+        },
+        {
+          "key": "mail",
+          "dest": "mail",
+          "flags": [
+            "--mail"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            "wl",
+            "rp"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
           "group": "flight"
         },
         {
@@ -20853,23 +21338,6 @@
           "group": "options"
         },
         {
-          "key": "radiopost",
-          "dest": "radiopost",
-          "flags": [
-            "--radiopost"
-          ],
-          "nargs": 0,
-          "type": "str",
-          "action": "_StoreTrueAction",
-          "default": false,
-          "const": true,
-          "choices": null,
-          "required": false,
-          "metavar": null,
-          "help": "the station is a RadioPost gateway: exchange the mail `console rp mail list` shows",
-          "group": "options"
-        },
-        {
           "key": "mail_timeout",
           "dest": "mail_timeout",
           "flags": [
@@ -21139,6 +21607,26 @@
           "required": false,
           "metavar": null,
           "help": "CW station callsign, independent of the digital caller; default: IDCALL, [station] idcall, then digital mycall",
+          "group": "flight"
+        },
+        {
+          "key": "mail",
+          "dest": "mail",
+          "flags": [
+            "--mail"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            "wl",
+            "rp"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
           "group": "flight"
         },
         {
@@ -21920,6 +22408,26 @@
           "required": false,
           "metavar": null,
           "help": "CW station callsign, independent of the digital caller; default: IDCALL, [station] idcall, then digital mycall",
+          "group": "flight"
+        },
+        {
+          "key": "mail",
+          "dest": "mail",
+          "flags": [
+            "--mail"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            "wl",
+            "rp"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
           "group": "flight"
         },
         {
@@ -24481,6 +24989,26 @@
           "group": "flight"
         },
         {
+          "key": "mail",
+          "dest": "mail",
+          "flags": [
+            "--mail"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            "wl",
+            "rp"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "group": "flight"
+        },
+        {
           "key": "send",
           "dest": "send",
           "flags": [
@@ -25492,6 +26020,26 @@
           "group": "flight"
         },
         {
+          "key": "mail",
+          "dest": "mail",
+          "flags": [
+            "--mail"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            "wl",
+            "rp"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "group": "flight"
+        },
+        {
           "key": "send",
           "dest": "send",
           "flags": [
@@ -26284,6 +26832,26 @@
           "required": false,
           "metavar": null,
           "help": "CW station callsign, independent of the digital caller; default: IDCALL, [station] idcall, then digital mycall",
+          "group": "flight"
+        },
+        {
+          "key": "mail",
+          "dest": "mail",
+          "flags": [
+            "--mail"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            "wl",
+            "rp"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
           "group": "flight"
         },
         {
@@ -27103,6 +27671,26 @@
           "group": "flight"
         },
         {
+          "key": "mail",
+          "dest": "mail",
+          "flags": [
+            "--mail"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            "wl",
+            "rp"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "group": "flight"
+        },
+        {
           "key": "send",
           "dest": "send",
           "flags": [
@@ -27916,6 +28504,26 @@
           "required": false,
           "metavar": null,
           "help": "CW station callsign, independent of the digital caller; default: IDCALL, [station] idcall, then digital mycall",
+          "group": "flight"
+        },
+        {
+          "key": "mail",
+          "dest": "mail",
+          "flags": [
+            "--mail"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            "wl",
+            "rp"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
           "group": "flight"
         },
         {
@@ -28734,6 +29342,26 @@
           "group": "flight"
         },
         {
+          "key": "mail",
+          "dest": "mail",
+          "flags": [
+            "--mail"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            "wl",
+            "rp"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "group": "flight"
+        },
+        {
           "key": "send",
           "dest": "send",
           "flags": [
@@ -29545,6 +30173,26 @@
           "required": false,
           "metavar": null,
           "help": "CW station callsign, independent of the digital caller; default: IDCALL, [station] idcall, then digital mycall",
+          "group": "flight"
+        },
+        {
+          "key": "mail",
+          "dest": "mail",
+          "flags": [
+            "--mail"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            "wl",
+            "rp"
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
           "group": "flight"
         },
         {
@@ -35887,6 +36535,23 @@
           "group": "options"
         },
         {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
+          "group": "options"
+        },
+        {
           "key": "freq",
           "dest": "freq",
           "flags": [
@@ -36328,6 +36993,23 @@
           "required": false,
           "metavar": "NAME",
           "help": "decode the recording of one of our calls: its folder name in the mode's arms/",
+          "group": "options"
+        },
+        {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
           "group": "options"
         },
         {
@@ -36775,6 +37457,23 @@
           "group": "options"
         },
         {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
+          "group": "options"
+        },
+        {
           "key": "freq",
           "dest": "freq",
           "flags": [
@@ -37216,6 +37915,23 @@
           "required": false,
           "metavar": "NAME",
           "help": "decode the recording of one of our calls: its folder name in the mode's arms/",
+          "group": "options"
+        },
+        {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
           "group": "options"
         },
         {
@@ -37663,6 +38379,23 @@
           "group": "options"
         },
         {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
+          "group": "options"
+        },
+        {
           "key": "freq",
           "dest": "freq",
           "flags": [
@@ -38104,6 +38837,23 @@
           "required": false,
           "metavar": "NAME",
           "help": "decode the recording of one of our calls: its folder name in the mode's arms/",
+          "group": "options"
+        },
+        {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
           "group": "options"
         },
         {
@@ -38551,6 +39301,23 @@
           "group": "options"
         },
         {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
+          "group": "options"
+        },
+        {
           "key": "freq",
           "dest": "freq",
           "flags": [
@@ -38992,6 +39759,23 @@
           "required": false,
           "metavar": "NAME",
           "help": "decode the recording of one of our calls: its folder name in the mode's arms/",
+          "group": "options"
+        },
+        {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
           "group": "options"
         },
         {
@@ -39439,6 +40223,23 @@
           "group": "options"
         },
         {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
+          "group": "options"
+        },
+        {
           "key": "freq",
           "dest": "freq",
           "flags": [
@@ -39880,6 +40681,23 @@
           "required": false,
           "metavar": "NAME",
           "help": "decode the recording of one of our calls: its folder name in the mode's arms/",
+          "group": "options"
+        },
+        {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
           "group": "options"
         },
         {
@@ -40327,6 +41145,23 @@
           "group": "options"
         },
         {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
+          "group": "options"
+        },
+        {
           "key": "freq",
           "dest": "freq",
           "flags": [
@@ -40768,6 +41603,23 @@
           "required": false,
           "metavar": "NAME",
           "help": "decode the recording of one of our calls: its folder name in the mode's arms/",
+          "group": "options"
+        },
+        {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
           "group": "options"
         },
         {
@@ -41215,6 +42067,23 @@
           "group": "options"
         },
         {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
+          "group": "options"
+        },
+        {
           "key": "freq",
           "dest": "freq",
           "flags": [
@@ -41656,6 +42525,23 @@
           "required": false,
           "metavar": "NAME",
           "help": "decode the recording of one of our calls: its folder name in the mode's arms/",
+          "group": "options"
+        },
+        {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
           "group": "options"
         },
         {
@@ -42103,6 +42989,23 @@
           "group": "options"
         },
         {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
+          "group": "options"
+        },
+        {
           "key": "freq",
           "dest": "freq",
           "flags": [
@@ -42544,6 +43447,23 @@
           "required": false,
           "metavar": "NAME",
           "help": "decode the recording of one of our calls: its folder name in the mode's arms/",
+          "group": "options"
+        },
+        {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
           "group": "options"
         },
         {
@@ -42991,6 +43911,23 @@
           "group": "options"
         },
         {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
+          "group": "options"
+        },
+        {
           "key": "freq",
           "dest": "freq",
           "flags": [
@@ -43432,6 +44369,23 @@
           "required": false,
           "metavar": "NAME",
           "help": "decode the recording of one of our calls: its folder name in the mode's arms/",
+          "group": "options"
+        },
+        {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
           "group": "options"
         },
         {
@@ -43879,6 +44833,23 @@
           "group": "options"
         },
         {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
+          "group": "options"
+        },
+        {
           "key": "freq",
           "dest": "freq",
           "flags": [
@@ -44320,6 +45291,23 @@
           "required": false,
           "metavar": "NAME",
           "help": "decode the recording of one of our calls: its folder name in the mode's arms/",
+          "group": "options"
+        },
+        {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
           "group": "options"
         },
         {
@@ -44767,6 +45755,23 @@
           "group": "options"
         },
         {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
+          "group": "options"
+        },
+        {
           "key": "freq",
           "dest": "freq",
           "flags": [
@@ -45208,6 +46213,23 @@
           "required": false,
           "metavar": "NAME",
           "help": "decode the recording of one of our calls: its folder name in the mode's arms/",
+          "group": "options"
+        },
+        {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
           "group": "options"
         },
         {
@@ -45655,6 +46677,23 @@
           "group": "options"
         },
         {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
+          "group": "options"
+        },
+        {
           "key": "freq",
           "dest": "freq",
           "flags": [
@@ -46096,6 +47135,23 @@
           "required": false,
           "metavar": "NAME",
           "help": "decode the recording of one of our calls: its folder name in the mode's arms/",
+          "group": "options"
+        },
+        {
+          "key": "json",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "nargs": null,
+          "type": "str",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": null,
+          "required": false,
+          "metavar": "FILE",
+          "help": "with --wav: write a JSON line for each transmission to FILE, or - for the screen, and nothing else; docs/monitor-json.md",
           "group": "options"
         },
         {

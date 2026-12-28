@@ -15,6 +15,10 @@ def says_goodbye(text):
                           r'(?!\s*(?:feet|foot|meters|metres|watts|mhz|khz))', text, re.I))
 
 
+def asks_repeat(text):
+    return bool(re.search(r'\b(?:say|send) again\b|\brepeat (?:your|that|the)\b', text, re.I))
+
+
 def asks_question(text):
     return '?' in text or bool(re.search(
         r'\b(?:what|where|when|why|how|which|could you|can you|do you|are you)\b', text, re.I))

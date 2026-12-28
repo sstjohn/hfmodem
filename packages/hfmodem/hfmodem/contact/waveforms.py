@@ -2,12 +2,19 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
 """Waveform adapters for a shared contact session. Imports are lazy."""
+from dataclasses import replace
+
 from .frame import reconcile
 
 
 class VoiceWaveform:
     name = 'voice'
     designator = '2K40J3E'
+    spoken = True
+    #: What the operator should know about the modem once it is open.
+    notice = ''
+    #: Seconds left after the other station's over, by a waveform that shows when it ends.
+    pause_s = None
 
     def __init__(self):
         from hfmodem.macagua import script
@@ -30,20 +37,33 @@ class VoiceWaveform:
         return callsigns(text)
 
     def parse(self, language, result, candidates, own_call):
-        raw = language.extract(result['text'], own_call, candidates)
-        return raw, reconcile(raw, candidates, own_call, result['probability'], result['text'])
+        try:
+            raw, failure = language.extract(result['text'], own_call, candidates), ()
+        except RuntimeError as exc:         # the words stand, and what they say outright is found without a model
+            raw, failure = {}, (str(exc),)
+        over = reconcile(raw, candidates, own_call, result['probability'], result['text'])
+        return raw, replace(over, review=over.review + failure)
 
     def silence_s(self, default):
         return default
 
+    def logged(self, dial):
+        return dict(mode='SSB', submode=self.sideband(dial or 10_000_000))
+
+    def sideband(self, dial):
+        return 'LSB' if dial < 10_000_000 else 'USB'
+
     def emission_edges(self, dial):
-        return (-2700, -300) if dial < 10_000_000 else (300, 2700)
+        return (-2700, -300) if self.sideband(dial) == 'LSB' else (300, 2700)
 
 
 def select_waveform(name='voice', wpm=20., tone=700.):
     if name == 'voice':
         return VoiceWaveform()
+    if name == 'freedv':
+        from .freedv import FreedvWaveform
+        return FreedvWaveform()
     if name == 'cw':
         from hfmodem.merlin.modem import CwWaveform
         return CwWaveform(wpm, tone)
-    raise ValueError('waveform must be voice or cw')
+    raise ValueError('waveform must be voice, freedv or cw')

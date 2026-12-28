@@ -423,29 +423,36 @@ def test_line_keyer_reports_a_refused_window_as_not_keyed(wire, line, fault):
     assert keyer.released_low is True
 
 
-# -- CAT: no Windows key-up of its own, and no line held high unproved --------
+# -- CAT: the helper keys, and only while this process has a live key window ---
 
 def cat_line(wire):
     posted = []
-    driver = NS(endpoint='emulated-cat', failure=None, _state=None, key_limit_s=lambda: 60,
+    driver = NS(endpoint='emulated-cat', failure=None, on_code=1, _state=None, key_limit_s=lambda: 60,
                 _post=lambda message: posted.append(message) or True, warning=lambda text: None)
     return x6100_pc.CatKeyingLine(driver), posted
 
 
-def test_cat_key_up_is_refused_on_windows_even_inside_a_window(wire):
+def test_cat_key_up_needs_a_key_window_on_windows(wire):
     line, posted = cat_line(wire)
-    with pytest.raises(OSError, match='no native deadman gate'):
+    with pytest.raises(OSError, match='key window not open'):
         line.submit(True, 1)
-    with pytest.raises(OSError, match='no native deadman gate'):
-        wire.watchdog.submit_key(line.submit, True, 1)
-    with pytest.raises(ptt.PttError, match='no native deadman gate'):
-        line.assert_(True)
     assert posted == [] and line.receipts == {}
-    line.submit(False, 1)
-    assert [(message['op'], message['on']) for message in posted] == [('key', False)]
+    line.assert_(True)
+    line.assert_(False)
+    assert [(message['op'], message['on']) for message in posted] == [('key', True), ('key', False)]
 
 
-def test_rig_cat_key_up_is_refused_on_windows(wire, monkeypatch):
+def test_a_cancelled_deadline_posts_no_cat_key_up(wire):
+    line, posted = cat_line(wire)
+    wire.watchdog.cancel()
+    with pytest.raises(OSError, match='not armed'):
+        wire.watchdog.submit_key(line.submit, True, 1)
+    with pytest.raises(ptt.PttError, match='not armed'):
+        line.assert_(True)
+    assert posted == []
+
+
+def test_rig_keys_cat_inside_a_window_on_windows(wire, monkeypatch):
     wire.protect(0)
     driver = Owner([])
     line = driver._line = x6100_pc.CatKeyingLine(driver)
@@ -458,12 +465,12 @@ def test_rig_cat_key_up_is_refused_on_windows(wire, monkeypatch):
     owner._armed = True
     monkeypatch.setattr(owner, '_arm_cat_watchdog', lambda token: None)
     try:
-        with pytest.raises(rig.RigError, match='no native deadman gate'):
-            owner.key(centred(7100000, 500), why='fixture', duration_s=.01)
+        owner.key(centred(7100000, 500), why='fixture', duration_s=.01)
+        assert wire.watchdog.lent
     finally:
         owner.unkey()
     assert not owner.keyed
-    assert not any(message.get('on') for message in posted)
+    assert [message['on'] for message in posted] == [True, False]
 
 
 @pytest.mark.parametrize('lines', [dict(rts=True, dtr=False), dict(rts=False, dtr=True)])
@@ -891,6 +898,7 @@ def test_no_other_code_raises_a_serial_line():
                       (CAT, 'SerialTransport._raise_lines.raise_and_prove', 'True')}
     assert sites(attribute('submit_native_key')) == {
         (PTT, 'RtsPtt.assert_'), (CAT, 'SerialTransport._raise_lines'), (RIG, 'Rig._key_cat'),
+        (X6100_PC, 'CatKeyingLine.assert_'),
         (HOST_RIG, 'Rig.ptt')}
     for name, scope, effect in ((PTT, 'RtsPtt.assert_', 'serialline.drive'),
                                 (CAT, 'SerialTransport._raise_lines', 'raise_and_prove')):
@@ -923,6 +931,7 @@ def test_no_other_code_opens_a_serial_port():
         (SERIALLINE, 'read_outputs'): {('serial.win32', ('OVERLAPPED',))},
         (SERIALLINE, '_set_timeout'): {('serial.win32', ('COMMTIMEOUTS', 'SetCommTimeouts'))},
         ('tools/consolelib/onboarding.py', 'serial_choices'): {('serial.tools', ('list_ports',))},
+        ('tools/consolelib/onboarding.py', 'beside'): {('serial.tools', ('list_ports',))},
     }
     assert not sites(lambda node: isinstance(node, ast.Call)
                      and getattr(node.func, 'id', getattr(node.func, 'attr', None))
@@ -969,7 +978,7 @@ def test_no_other_code_opens_a_serial_port():
         (CORE + 'winproc.py', 'pipe_pair'), *optional_site('tools/consolelib/windows_terminal_probe.py', 'chat')}
 
 
-def test_cat_key_up_has_no_windows_path():
+def test_cat_key_up_has_one_path_behind_the_window():
     def key_message(node):
         return (isinstance(node, ast.Call) and getattr(node.func, 'id', None) == 'dict'
                 and any(keyword.arg == 'op' and getattr(keyword.value, 'value', None) == 'key'
@@ -982,10 +991,10 @@ def test_cat_key_up_has_no_windows_path():
                                            for keyword in node.keywords if keyword.arg == 'on')
     assert posted == {(X6100_PC, 'Scheduler._ensure_off'): 'False',
                       (X6100_PC, 'CatKeyingLine.submit'): 'on'}
-    # The refusal precedes every lock and state change in submit.
+    # The window is asked for before every lock and state change in submit.
     body = function(X6100_PC, 'CatKeyingLine.submit').body
     refusal = next(i for i, statement in enumerate(body) if any(
-        attribute('refuse_ungated_key')(node) for node in ast.walk(statement)))
+        attribute('require_key_window')(node) for node in ast.walk(statement)))
     assert ast.unparse(body[refusal].test) == "on and os.name == 'nt'"
     assert not any(isinstance(node, (ast.With, ast.Assign))
                    for statement in body[:refusal] for node in ast.walk(statement))
@@ -1015,7 +1024,7 @@ def test_every_keying_line_implementation_is_accounted_for():
     assert lines == {
         (PTT, 'Ptt.assert_'),                         # the protocol
         (PTT, 'RtsPtt.assert_'),                      # opens its own window
-        (X6100_PC, 'CatKeyingLine.assert_'),          # refuses ON on Windows
+        (X6100_PC, 'CatKeyingLine.assert_'),          # opens its own window
         (CORE + 'x6100_base.py', 'X6100Ptt.assert_'),  # POSIX only
         (CORE + 'vox.py', 'VoxPtt.assert_'),          # no line: the key is audio, which ends with the process
     }

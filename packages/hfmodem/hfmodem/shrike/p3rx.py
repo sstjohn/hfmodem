@@ -302,6 +302,18 @@ def packet_of(field: bytes, path: placement.Path, start: int,
                     path.tones != placement.SPEED_PATHS[path.speed_level].tones)
 
 
+@lru_cache(maxsize=16)
+def _comb_bins(size: int, fs: int) -> tuple[np.ndarray, slice, tuple[slice, ...]]:
+    """The window of a `size`-sample spectrum, and the bins of its passband and of each channel."""
+    f = np.fft.rfftfreq(size, 1 / fs)
+
+    def between(lo, hi):
+        return slice(int(np.searchsorted(f, lo, 'right')), int(np.searchsorted(f, hi, 'left')))
+    centres = (spec.channel_freq_hz(cn) for cn in range(spec.N_CHANNELS))
+    return (np.hanning(size), between(300, 2900),
+            tuple(between(hz - TONE_HALFWIDTH_HZ, hz + TONE_HALFWIDTH_HZ) for hz in centres))
+
+
 def channel_energy(audio: np.ndarray, fs: int = FS) -> np.ndarray:
     """Energy at each of the eighteen channels, against the passband's quiet tenth.
 
@@ -319,11 +331,10 @@ def channel_energy(audio: np.ndarray, fs: int = FS) -> np.ndarray:
     """
     if audio.size < 4 * (fs // 100):
         return np.zeros(spec.N_CHANNELS)
-    F = np.abs(np.fft.rfft(audio * np.hanning(audio.size)))
-    f = np.fft.rfftfreq(audio.size, 1 / fs)
-    floor = np.quantile(F[(f > 300) & (f < 2900)], 0.10) + 1e-12
-    return np.array([F[np.abs(f - spec.channel_freq_hz(cn)) < TONE_HALFWIDTH_HZ].max()
-                     / floor for cn in range(spec.N_CHANNELS)])
+    window, passband, channels = _comb_bins(audio.size, fs)
+    F = np.abs(rfft(audio * window))
+    floor = np.quantile(F[passband], 0.10) + 1e-12
+    return np.array([F[one].max() for one in channels]) / floor
 
 
 MAX_LEVELS = 4

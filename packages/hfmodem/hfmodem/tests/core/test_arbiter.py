@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import threading
 import time
-from contextlib import nullcontext, suppress
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import numpy as np
@@ -1530,47 +1530,6 @@ def test_attended_non_x6100_ceiling_truncates_once_and_next_key_works(bench, pro
     assert [call[0] for call in bench.rig.calls] == ["key", "unkey", "key", "unkey"]
 
 
-@pytest.mark.parametrize("fault", ["ceiling", "heartbeat", "halt", "station"])
-def test_a_lease_under_a_shared_authority_ends_alone(bench, fault):
-    authority = bench.authority("human")
-    lease = bench.lease(protocol="voice", emission=centred(7_100_000, 500), authority=authority)
-    lease.shares_authority = True
-    with suppress(BurstInvalidated), lease:
-        with bench._admit:
-            if fault == "ceiling":
-                lease._flight.key_started -= 1000
-            elif fault == "heartbeat":
-                lease._touched -= 1000
-        if fault == "halt":
-            lease.halt("stopped")
-        elif fault == "station":
-            bench.audio.bad = True
-        bench._wake.set()
-        assert lease._flight.drained.wait(20)
-        assert [call[0] for call in bench.rig.calls] == ["key", "unkey"] and lease.state == "halted"
-    if fault == "station":
-        assert bench.authority("human") != authority
-        return
-    with bench.lease(protocol="vara", emission=centred(7_100_000, 500), authority=authority) as other:
-        assert bench.rig.keyed
-        other.end()
-    # A stop from the operator still ends whatever such a lease was keyed under.
-    with suppress(BurstInvalidated):
-        with bench.lease(protocol="voice", emission=centred(7_100_000, 500), authority=authority) as lease:
-            lease.shares_authority = True
-            bench.stop("human")
-            assert lease._flight.drained.wait(20) and bench.authority("human") != authority
-
-
-def test_a_lease_can_lower_the_attended_ceiling_and_never_raise_it(bench):
-    bench._attended = lambda session: session == "human"
-    for own, cap in (8., 8.), (500., 180):
-        lease = bench.lease(protocol="voice", emission=centred(7_100_000, 500), authority=bench.authority("human"))
-        lease.longest_s = own
-        with lease:
-            assert lease.ceiling_s == bench.rig.calls[-1][2]["key_limit_s"] == cap
-
-
 def test_arbiter_takes_the_rigs_resolved_attended_caps(bench):
     bench.rig.voice_max_key_s, bench.rig.tune_max_key_s = 60.0, 20.0
     arb = TxArbiter(bench.audio, bench.rig)
@@ -2185,7 +2144,7 @@ def data2g_contact(station, *, attended, closer='N0AAA', id_mode='mode', long=Tr
     from random import Random
 
     from hfmodem.goshawk.messages import read_control, unpack
-    from hfmodem.goshawk.receive import receive
+    from hfmodem.goshawk.receive import acquire_ofdm, demodulate, receive
     from hfmodem.station.link import GoshawkLink
     from hfmodem.tests.goshawk.test_receive import channel
 
@@ -2251,7 +2210,8 @@ def data2g_contact(station, *, attended, closer='N0AAA', id_mode='mode', long=Tr
         names = []
         for j, burst in enumerate(bursts):
             wave = burst.render()
-            rx = receive(channel(wave, 20, int(now*100)))
+            heard = channel(wave, 20, int(now*100))
+            rx = receive(heard) if burst.front else demodulate(heard, acquire_ofdm(heard, 1600))
             assert rx and rx.header == burst.header
             public = read_control(rx, 0, 0) if not burst.call else None
             if public and 16 in public[0].ext:

@@ -14,6 +14,8 @@ from .wave import Block, Burst
 
 DIGITS = ' ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/-'
 CALL_MASK = 0xc0c0c0
+#: The one ability of a peer that changes what we send: it finds OFDM without the opening tones.
+NO_FRONT = 2
 
 
 def pack(call, base=40):
@@ -86,9 +88,9 @@ class Call:
         return cls(unpack(names >> 54 & field), unpack(names & field), int.from_bytes(data[14:16], 'big'),
                    data[16] >> 6, data[16] & 63, int.from_bytes(data[17:19], 'big'), data[19], names >> 108)
 
-    def answer(self, mode, limit, turn=10, reason=0, detail=0, demands=0):
+    def answer(self, mode, limit, turn=10, reason=0, detail=0, demands=0, abilities=0):
         value = (b'\x03'+two(self.nonce)+bytes([reason, detail]) if reason else
-                 b'\x02'+two(self.nonce)+bytes([min(limit, self.limit), turn, 0, 0, demands]))
+                 b'\x02'+two(self.nonce)+bytes([min(limit, self.limit), turn])+two(abilities)+bytes([demands]))
         return replace(message(mode, 10, value), acceptance=not reason)
 
 
@@ -148,9 +150,9 @@ class Control:
         x = int.from_bytes(data[:4], 'big')
         ext = {}
         i = 4
-        while i < len(data) and data[i]:
+        while i+1 < len(data) and data[i]:
             t = data[i]
-            if i+2 > len(data) or t >= 128 or t <= max(ext, default=0):
+            if t >= 128 or t <= max(ext, default=0):
                 raise ValueError('Invalid control extension')
             n = data[i+1]
             i += 2
@@ -158,8 +160,8 @@ class Control:
                 raise ValueError('Truncated extension')
             ext[t] = data[i:i+n]
             i += n
-        lengths = {1:(1,),2:(2,),9:(2,),11:(0,1),12:(0,),13:(9,),14:(0,),16:(10,),17:(0,),22:(1,2)}
-        if any(len(ext[t]) not in sizes for t,sizes in lengths.items() if t in ext):
+        least = {1: 1, 2: 2, 10: 1, 13: 9, 16: 10, 22: 1}
+        if any(len(ext[t]) < n for t, n in least.items() if t in ext) or len(ext.get(22, b'')) > 2:
             raise ValueError('Invalid extension size')
         if len(ext.get(4,b'')) > 8 or (18 in ext and len(ext[18]) < 3):
             raise ValueError('Invalid bitmap or inline data')
@@ -181,10 +183,11 @@ def read_control(rx, key, direction):
     def read(i, position, paired):
         width = mode.check if mode.frames else 24
         expected = control_mask(key, direction, i) % (1 << width)
-        # Public replies, CQ and identification occupy at most 16 bytes.
-        payload, check, previous = rx.read(position, payload_bytes=None if key else 16)
-        if check == expected:
-            return payload
+        # Public replies, CQ and identification occupy at most 16 bytes, unless a later release adds to them.
+        for size in (None,) if key else (16, None):
+            payload, check, previous = rx.read(position, payload_bytes=size)
+            if check == expected:
+                return payload
         if paired and position+1 < len(rx.soft):
             for prior in (previous, None):
                 payload, check, _ = rx.read(position+1, 1, prior)

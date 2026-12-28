@@ -14,31 +14,9 @@ usage() {
 }
 
 check_dist() {
-    if [[ ${HFMODEM_WHEEL_PROFILE:-pure} == native ]]; then
-        "$PYTHON" "$ROOT/publish/wheel_matrix.py" "$1" \
-            --profile native \
-            ${HFMODEM_WHEEL_PLATFORM:+--platform "$HFMODEM_WHEEL_PLATFORM"}
-        return
-    fi
-    local dist=$1 package wheel failed=0
-    local wheels sdists
-    shopt -s nullglob
-    for package in hfhost hfmodem creance; do
-        wheels=("$dist/$package/"*.whl)
-        sdists=("$dist/$package/"*.tar.gz)
-        if [[ ${#wheels[@]} -ne 1 || ${#sdists[@]} -ne 1 ]]; then
-            echo "$dist/$package: expected one sdist and one wheel; found ${#sdists[@]} sdists and ${#wheels[@]} wheels" >&2
-            printf '  %s\n' "$dist/$package/"* >&2
-            failed=1
-        fi
-        for wheel in "${wheels[@]}"; do
-            if [[ $wheel != *-py3-none-any.whl ]]; then
-                echo "Non-pure wheel: $wheel" >&2
-                failed=1
-            fi
-        done
-    done
-    return "$failed"
+    "$PYTHON" "$ROOT/publish/wheel_matrix.py" "$1" \
+        --profile "${HFMODEM_WHEEL_PROFILE:-pure}" \
+        ${HFMODEM_WHEEL_PLATFORM:+--platform "$HFMODEM_WHEEL_PLATFORM"}
 }
 
 # auditwheel refuses a wheel that needs newer system symbols than its tag promises.
@@ -90,6 +68,7 @@ for module in (hfmodem, hfhost, creance, p4longnative, fit):
     print(module.__name__, getattr(module, "__version__", None), module.__file__)
 PY
     fi
+    "$venv_python" -I -c "from importlib.util import find_spec; from hfmodem.caracara import weights; assert find_spec('torch') is None; weights.load(weights.place())"
     # What a user gets: no compiler, and nothing generated beforehand.
     HFMODEM_C2_CACHE="$scratch/no-c2-cache" CC=no-compiler "$venv_python" -I - <<'PY'
 import os
@@ -119,8 +98,9 @@ lock() (
     scratch=$(mktemp -d)
     trap 'rm -rf "$scratch"' EXIT
     "$PYTHON" -m venv "$scratch/venv"
-    HFMODEM_PURE=1 "$scratch/venv/bin/python" -m pip install \
-        -e 'packages/hfhost[dev]' -e 'packages/hfmodem[dev]' -e 'packages/creance[dev]' \
+    echo 'torch<0' > "$scratch/no-training.txt"
+    HFMODEM_PURE=1 "$scratch/venv/bin/python" -m pip install -c "$scratch/no-training.txt" \
+        -e 'packages/hfhost[dev]' -e 'packages/hfmodem[dev,caracara]' -e 'packages/creance[dev]' -e packages/hfcaracara \
         pytest-xdist build twine
     "$scratch/venv/bin/python" -m pip freeze --exclude-editable > "$scratch/freeze.txt"
     "$scratch/venv/bin/python" - "$scratch/freeze.txt" <<'PY'
@@ -129,11 +109,14 @@ import re
 import sys
 
 lines = Path(sys.argv[1]).read_text().splitlines()
-pins = [line for line in lines if not re.match(r"(hfhost|hfmodem|creance)\b", line, re.I)]
+pins = [line for line in lines if not re.match(r"(hfhost|hfmodem|creance|hfcaracara)\b", line, re.I)]
 Path("publish/ci/constraints.txt").write_text(
+    # REUSE-IgnoreStart
     "# SPDX-License-Identifier: AGPL-3.0-only\n"
     "# SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)\n"
+    # REUSE-IgnoreEnd
     "# Regenerate: publish/ci/release-check.sh lock (on Linux x86-64, Python 3.13).\n"
+    "torch<0  # Training only.\n"
     + "\n".join(pins) + "\n"
 )
 PY
@@ -148,14 +131,20 @@ case "$command" in
         # Exercise the required kernels shipped by the default installation.
         export HFMODEM_NATIVE=1 HFMODEM_PURE=0
         "$PYTHON" -m pip install -c publish/ci/constraints.txt \
-            -e 'packages/hfhost[dev]' -e 'packages/hfmodem[dev]' \
-            -e 'packages/creance[dev]' pytest-xdist
+            -e 'packages/hfhost[dev]' -e 'packages/hfmodem[dev,caracara]' \
+            -e 'packages/creance[dev]' -e packages/hfcaracara pytest-xdist
         ;;
     test)
         export HFMODEM_NATIVE=1 HFMODEM_PURE=0
+        # Coexist participants run with a private HOME.
+        export HFMODEM_C2_CACHE="${HFMODEM_C2_CACHE:-$HOME/.cache/hfmodem/c2}"
         # The hermetic test guard refuses the compiler these tables need.
         nice -n 19 "$PYTHON" -m hfmodem.shrike.p4c2generated --all --timeout 1800 || {
             echo 'C2 permutation generation failed; no release tests ran' >&2
+            exit 1
+        }
+        nice -n 19 "$PYTHON" -c 'from hfmodem.kahu import tables; tables.load()' || {
+            echo 'Ion HF table generation failed; no release tests ran' >&2
             exit 1
         }
         selection='not slow and not realtime and not wall_clock and not corpus and not hardware and not ardopcf'
@@ -185,7 +174,7 @@ case "$command" in
         [[ $# -le 1 ]] || usage
         dist=${1:-dist}
         "$PYTHON" -m pip install -c publish/ci/constraints.txt build twine
-        for p in hfhost hfmodem creance; do
+        for p in hfhost hfmodem creance hfcaracara; do
             if [[ $p == hfmodem && ${HFMODEM_WHEEL_PROFILE:-pure} == native ]]; then
                 HFMODEM_NATIVE=1 HFMODEM_PURE=0 "$PYTHON" -m build "packages/$p" --outdir "$dist/$p"
                 [[ ${HFMODEM_WHEEL_PLATFORM:-} != manylinux_* ]] || audit_linux "$dist/$p"

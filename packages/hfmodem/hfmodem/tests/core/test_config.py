@@ -649,6 +649,38 @@ def test_a_wmhi_port_that_cannot_be_served_is_refused(name, table, why):
         config.parse(raw, environ={})
 
 
+VARA = {"enabled": True, "host": "vara", "cmd_port": 8300, "data_port": 8301}
+
+
+@pytest.mark.parametrize("table, why", [
+    ({"port": 8301}, r"already used by \[protocols.vara\]"),
+    ({"port": 8299}, r"already used by \[protocols.vara\]"),
+    ({"port": 65535}, "1 to 65534"),
+    ({"port": 8500, "modes": ["vara", "sabir"]}, "modes must be a list of"),
+    ({"port": 8500, "modes": "vara"}, "modes must be a list of"),
+    ({"port": 8500, "modes": ["vara", "ardop"]}, "ardop is not enabled"),
+    ({"port": 8500, "calls_in": "ardop"}, "calls_in must be one of"),
+    ({"port": 8500, "mode": "vara"}, "mode")])
+def test_a_wmhi_port_over_modes_it_cannot_have_is_refused(table, why):
+    raw = base()
+    raw["protocols"] = {"vara": VARA}
+    raw["wmhi"] = table
+    with pytest.raises(ConfigError, match=why):
+        config.parse(raw, environ={})
+
+
+def test_a_wmhi_port_over_every_mode():
+    raw = base()
+    raw["protocols"] = {"vara": VARA}
+    assert config.parse(raw, environ={}).wmhi.port == 0
+    raw["wmhi"] = {"port": 8500, "modes": ["vara"], "calls_in": "vara"}
+    assert config.parse(raw, environ={}).wmhi == config.Wmhi(8500, ("vara",), "vara")
+    raw["protocols"] = {"vara": {**VARA, "host": "vara-managed", "auth_token_file": "x", "port": 8300}}
+    del raw["protocols"]["vara"]["cmd_port"], raw["protocols"]["vara"]["data_port"]
+    with pytest.raises(ConfigError, match="not managed"):
+        config.parse(raw, environ={})
+
+
 def test_default_generic_mode_and_ft891_profile_override():
     raw = base()
     raw["rig"] = {"model": "generic", "profiles": {"generic": {"model": 3073}}}
@@ -865,3 +897,27 @@ def test_selected_transmit_passband_is_separate_from_the_receive_filter():
     rig['tx_passband_hz'] = [2900, 100]
     with pytest.raises(ConfigError, match='tx_passband_hz'):
         config.parse(raw)
+
+
+@pytest.mark.parametrize('mercury, data2g, tables', [
+    ('"/old/mercury"', '[]', '[protocols.mercury]'),
+    ('""', '["data2g-host", "-v"]', '[protocols.data2g]'),
+    ('"mercury"', '"data2g"', '[protocols.mercury] and [protocols.data2g]'),
+    ('""', '[]', ''),
+])
+def test_retired_modem_program_warns_once(tmp_path, capsys, mercury, data2g, tables):
+    path = tmp_path / 'station.toml'
+    path.write_text(EXAMPLE.read_text().replace('[protocols.mercury]', f'[protocols.mercury]\nprogram = {mercury}')
+                    .replace('[protocols.data2g]', f'[protocols.data2g]\nprogram = {data2g}'))
+    config._warn_program.cache_clear()
+    for _ in range(2):
+        cfg = config.load(path)
+        for mode in ('mercury', 'data2g'):
+            assert not hasattr(cfg.protocols[mode], 'program')
+    lines = [line for line in capsys.readouterr().err.splitlines() if 'program' in line]
+    assert lines == ([f'warning: {tables} program is no longer used. The built-in modem runs.'] if tables else [])
+
+
+def test_program_is_unknown_on_other_modes():
+    with pytest.raises(ConfigError, match='program'):
+        config.parse({'schema': 1, 'station': {'mycall': 'N0CALL'}, 'protocols': {'vara': {'program': 'vara'}}})

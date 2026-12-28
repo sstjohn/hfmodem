@@ -15,7 +15,7 @@ payload to transmit audio (section refs are spec/03 §3.6):
       -> per-cell reference cells (+-1)
       -> ⊗ grid480 reference:  ck = A * cell * conj(grid480[idx])           §3.6.2/§3.6.5
       -> up-convert 1350/1650 Hz, H=512, upper subband delayed H/2
-         using the measured shared real pulse                              §3.6.1
+         using the one real pulse both share                              §3.6.1
       -> real 48 kHz audio.
 
 Record 2 (host ``BITRATE (3)``, ``level=ROBUST_LEVEL``) is the gear below it and a
@@ -24,8 +24,8 @@ samples, four training columns ahead of them — and records 1 and 0 (host level
 2 and 1) are the same family below it. Same coding chain on each record's own
 interleaver columns; see "the index ladder" below.
 
-Reuses the RX's fixed tables and turbo codec. ``bw500_pulse`` holds the measured
-base-level envelope, independently checked against stations' own payloads.
+Reuses the RX's fixed tables and turbo codec. The pulse is
+``tone_pulse.P500``.
 """
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ from ..coding import turbo as _turbo
 from ..coding.crc import crc16_genibus
 from ..rx import tablegen
 from ..rx import varahf500 as _rx
-from .bw500_pulse import PULSE
+from .tone_pulse import P500
 
 FS = _rx.FS
 H = _rx.H
@@ -62,7 +62,7 @@ def _cell_index(advance: int) -> dict:
 # The old low-passed correlation estimate blurred that envelope and placing
 # both carriers on the same centers changed the native waveform substantially.
 _DSPAN = np.arange(-H // 2, H // 2 + 1)
-_PULSE = {s: np.asarray(PULSE, dtype=float) for s in (0, 1)}
+_PULSE = {s: P500 for s in (0, 1)}
 _F0 = {0: 1350.0, 1: 1650.0}
 
 

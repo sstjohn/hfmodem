@@ -11,8 +11,8 @@ from hfmodem.core.audio import BurstInvalidated
 from hfmodem.core.rig import RigError
 from hfmodem.harrier import hopping
 from hfmodem.harrier import station_runtime as air
-from hfmodem.harrier.hopping import ORDERS, SCHEDULE, Plan
-from hfmodem.harrier.slot import WSPR
+from hfmodem.harrier.hopping import ORDERS, SCHEDULE, Plan, Rounds
+from hfmodem.harrier.slot import MODES, OHFD, WSPR
 from hfmodem.tests.harrier.test_station_runtime import Bench
 
 ALL = SCHEDULE
@@ -78,16 +78,16 @@ class Air:
     """An `OnAir` whose clock moves only as it is used."""
     mode, call = WSPR, 'K1ABC'
     begins = air.OnAir.begins
-    next_slot = air.OnAir.next_slot
+    next_slot, next_text = air.OnAir.next_slot, air.OnAir.next_text
 
     def __init__(self, *, tune_s=lambda hz: 1.0, refuse=lambda band: None):
         self.now, self.sent, self.dial, self.may_send_on = FIRST * 120 - 30.0, 0, 0, None
         self.tune_s, self.refuse = tune_s, refuse
         self.keyed, self.visits, self.said, self.stopped = [], [], [], False
         self.station = SimpleNamespace(rig=SimpleNamespace(retired=False))
-        self._ear = SimpleNamespace(due_s=116.1)
         self.say = self.said.append
         self.set_power = lambda: None
+        self.ramp, self.watts = (), 5
 
     def clock(self):
         return self.now
@@ -206,4 +206,98 @@ def test_a_dial_is_tuned_again_after_it_failed_and_not_while_it_holds(monkeypatc
     for _ in range(3):
         on.visit(DIALS[20])
     assert tuned == [DIALS[20]] * 2 and on.dial_hz == DIALS[20]
+    bench.arbiter.close()
+
+
+OHFD60 = MODES['ohfd60']
+
+
+class Unclocked(Air):
+    mode = OHFD60
+
+    def until(self, when, heard):
+        if when > self.now:
+            heard((self.dial, self.now, when))
+        super().until(when, heard)
+
+    def send(self, text, slot, hz):
+        band = air.band_of(self.dial)
+        assert band in self.may_send_on
+        if why := self.refuse(band):
+            raise why
+        self.keyed.append((slot, band, text))
+        self.now, self.sent = max(self.now, self.begins(slot)) + OHFD60.duration_s, self.sent + 1
+        return True
+
+
+def go_round(on, plan, texts=('A',), rounds=4, **kw):
+    dials, heard = {air.band_of(d): d for d in reversed(OHFD60.dials)}, []
+    until = on.now + rounds * len(plan.listen) * (plan.stay_s + 3)
+    hopping.run(on, plan, dials, texts, 2600, until=until, heard=heard.append, **kw)
+    return [air.band_of(hz) for hz in on.visits], heard
+
+
+def test_ohfd_sends_once_on_each_band_in_turn_and_listens_there():
+    on = Unclocked(tune_s=lambda hz: 4.0)
+    visits, heard = go_round(on, Rounds((80, 40, 20), (80, 40, 20), OHFD60))
+    assert visits[:6] == [80, 40, 20] * 2 and [band for _, band, _ in on.keyed] == visits
+    listened = [when - since for _, since, when in heard if when - since > 5]
+    assert len(listened) == len(visits) and all(4 * 56 < each < 4 * 56 + 13 for each in listened)
+
+
+@pytest.mark.parametrize('mode', OHFD)
+@pytest.mark.parametrize('every', [1, 5])
+def test_a_visit_lasts_as_every_says_and_until_the_last_message_is_read(mode, every):
+    assert Rounds((80,), (80,), mode, every).stay_s == every * mode.period_s + 10
+
+
+def test_a_band_not_sent_on_is_listened_to_as_long():
+    on = Unclocked()
+    visits, heard = go_round(on, Rounds((80, 40, 20), (40,), OHFD60))
+    assert visits[:3] == [80, 40, 20] and {band for _, band, _ in on.keyed} == {40}
+    assert sum(when - since for _, since, when in heard[:1]) == pytest.approx(290, abs=2)
+
+
+def test_a_slow_tune_costs_ohfd_no_transmission():
+    on = Unclocked(tune_s=lambda hz: 30.0)
+    visits, _ = go_round(on, Rounds((80, 40), (80, 40), OHFD60))
+    assert len(on.keyed) == len(visits) > 4
+
+
+def test_an_ohfd_band_the_radio_stops_on_is_only_listened_to_from_then_on():
+    on = Unclocked(refuse=lambda band: RigError('high SWR') if band == 80 else None)
+    visits, _ = go_round(on, Rounds((80, 40), (80, 40), OHFD60))
+    assert visits.count(80) > 2 and {band for _, band, _ in on.keyed} == {40} and on.may_send_on == (40,)
+
+
+def test_ohfd_hopping_ends_after_the_transmissions_asked_for():
+    on = Unclocked()
+    go_round(on, Rounds((80, 40, 20), (80, 40, 20), OHFD60), times=2)
+    assert [band for _, band, _ in on.keyed] == [80, 40]
+
+
+def test_every_band_gets_every_piece_of_a_text_and_every_step_of_a_ramp():
+    on = Unclocked()
+    go_round(on, Rounds((80, 40, 20), (80, 40, 20), OHFD60), texts=('A', 'B', 'C'), rounds=3)
+    assert {(band, text) for _, band, text in on.keyed} == {(b, t) for b in (80, 40, 20) for t in 'ABC'}
+    on = Unclocked()
+    on.ramp, on.set_power = (1, 2, 5), lambda step: setattr(on, 'watts', step)
+    go_round(on, Rounds((80, 40, 20), (80, 40, 20), OHFD60), texts=lambda watts: [str(watts)], rounds=3)
+    assert {(band, text) for _, band, text in on.keyed} == {(b, t) for b in (80, 40, 20) for t in '125'}
+
+
+def test_ohfd_changes_band_on_the_station_only_while_unkeyed(monkeypatch):
+    mode, bench, tuned = MODES['ohfd30'], Bench(dial=14085000), []
+
+    def retune(station, hz, *, protocol):
+        assert not station.rig.keyed
+        tuned.append((hz, station.audio.samples))
+        station.rig.tune(hz + 1500)
+    monkeypatch.setattr(air, 'retune', retune)
+    on = bench.on(mode, watts=5)
+    dials = {80: 3585000, 40: 7044000}
+    assert hopping.run(on, Rounds((80, 40), (80, 40), mode, 1), dials, ['K1ABC'], 2600, times=2, heard=bench.said.append) == 2
+    (first, x), (second, _) = bench.audio.transmitted
+    assert [hz for hz, _ in tuned] == [3585000, 7044000] and first + len(x) < tuned[1][1] < second
+    assert [round(hz - 2600) for _, hz, _ in on.went] == [3585000, 7044000]
     bench.arbiter.close()

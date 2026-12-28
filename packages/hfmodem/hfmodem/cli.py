@@ -3,8 +3,11 @@
 
 """One command, several verbs.
 
-    hfmodem winlink  [pactor|vara|ardop|rpr|data2g|mercury|aether|ion] [PEER]
-                                        guided Winlink mail call
+    hfmodem wl mail  [pactor|vara|ardop|rpr|data2g|mercury|aether|ion] [PEER]
+                                        guided Winlink mail call; `wl mail list`
+                                        and the other mail commands work here too
+    hfmodem rp mail  [COMMAND]          the RadioPost inbox and queue, and its
+                                        mail commands
     hfmodem console  ...                the operator console
     hfmodem report   [NUMBER]           pack a contact that went wrong into one
                                         file for the developers; `report open
@@ -43,6 +46,7 @@ from pathlib import Path
 from hfhost.config import ConfigError
 
 from hfmodem import __version__
+from hfmodem.core import ending
 
 
 def _config(path: str):
@@ -367,6 +371,11 @@ def cmd_report(argv: list[str]) -> int:
     return report_main(argv)
 
 
+def _console(argv):
+    from hfmodem.operator import bootstrap
+    return bootstrap.console(argv)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="hfmodem", description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="verb", required=True)
@@ -377,10 +386,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     console = sub.add_parser('console', help='operator console: setup, peers, calls and monitors', add_help=False)
     console.add_argument('args', nargs=argparse.REMAINDER)
-    console.set_defaults(fn=lambda args: __import__('hfmodem.operator.bootstrap', fromlist=['console']).console(args.args))
-    winlink = sub.add_parser('winlink', help='guided Winlink mail session', add_help=False)
-    winlink.add_argument('args', nargs=argparse.REMAINDER)
-    winlink.set_defaults(fn=lambda args: __import__('hfmodem.operator.bootstrap', fromlist=['winlink']).winlink(args.args))
+    console.set_defaults(fn=lambda args: _console(args.args))
+    for short, text in (('wl', 'Winlink mail: a guided call, and the commands that write and read it'),
+                        ('rp', 'RadioPost mail, gateways and account')):
+        system = sub.add_parser(short, help=text, add_help=False)
+        system.add_argument('args', nargs=argparse.REMAINDER)
+        system.set_defaults(fn=lambda args: _console([args.verb, *args.args]))
 
     report = sub.add_parser('report', help='pack a contact that went wrong into one file for the developers',
                             add_help=False)
@@ -566,9 +577,14 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_bbs(argv[1:])
     if argv[:1] == ['report']:
         return cmd_report(argv[1:])
-    if argv and argv[0] in ('console', 'winlink'):
-        from hfmodem.operator import bootstrap
-        return getattr(bootstrap, argv[0])(argv[1:])
+    argv = ending.respelled(argv)
+    if argv and argv[0] in ('console', 'wl', 'rp', 'pat', 'station', 'mail'):
+        from hfmodem.core.childproc import load_single_threaded
+        load_single_threaded()
+    if argv[:1] == ['console']:
+        return _console(argv[1:])
+    if argv and argv[0] in ('wl', 'rp'):
+        return _console(argv)
     from hfmodem.core.claim import ClaimBusy, ClaimError
 
     args = build_parser().parse_args(argv)

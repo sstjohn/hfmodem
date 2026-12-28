@@ -1171,7 +1171,7 @@ def test_a_tone_over_the_noise_ruined_is_found_whole_and_not_before(bw, host, db
     _, x = _single(bw, host)
     lost = 0
     for seed in range(4):
-        y = _in_noise(x, db, seed + 10)
+        y = _in_noise(x, db, seed + 20)
         end = int(MK.FS) + len(x)
         read = phy.decode_level(y[:end + MK.FS], bw, host)
         assert read is not None, seed

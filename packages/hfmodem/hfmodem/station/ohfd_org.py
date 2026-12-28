@@ -114,6 +114,7 @@ class Station:
     software: str = SOFTWARE
     rig: str = ''
     antenna: str = ''
+    url: str = ''
 
 
 class Reporter:
@@ -215,7 +216,8 @@ class Reporter:
 
     def _about(self, dial_hz):
         return dict(callsign=self.station.call, grid=self.station.grid, bands=[f'{_band(dial_hz)}m'], dials_hz=[dial_hz],
-                    software=self.station.software, rig=self.station.rig, antenna=self.station.antenna)
+                    software=self.station.software, rig=self.station.rig, antenna=self.station.antenna,
+                    web_url=self.station.url)
 
     def _shown_as(self, dial_hz, answer):
         now = self._steady()
@@ -276,10 +278,10 @@ def reporter(cfg, dials, choice=None, *, say=print, make=None):
         say('ohfd.org off: it needs a plain callsign and a Maidenhead locator')
         return None
     told = cfg.pskreporter
-    station = Station(call, grid[:6], told.software.strip() or SOFTWARE, antenna=told.antenna.strip(),
+    station = Station(call, grid[:6], told.software.strip() or SOFTWARE, antenna=told.antenna.strip(), url=cfg.ohfd_org.url,
                       rig=cfg.rig.model.upper() if cfg.rig_source == '[rig] model' and cfg.rig.model != 'generic' else '')
     say(f'ohfd.org on: publishing that this station listens, and each OHFD message heard, as {call} in {station.grid} ('
-        + ', '.join(filter(None, (station.software, station.rig, station.antenna))) + ')')
+        + ', '.join(filter(None, (station.software, station.rig, station.antenna, station.url))) + ')')
     return (make or Reporter)(station, dials, say=say)
 
 

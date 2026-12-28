@@ -30,6 +30,53 @@ a program is attached there or the station's chat has the modem. ARDOP's `VERSIO
 PACTOR's usual interface is the PTC's serial name. The name is not there while a WMHI host is
 attached, and comes back when it leaves.
 
+## One port for every mode
+
+A `[wmhi]` table puts several modes behind one pair of ports. The station then listens in all of them
+on one frequency, and the host has the call whichever mode it comes in.
+
+```toml
+[wmhi]
+port = 8490
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `port` | 0, off | The control port. The data port is the next one. |
+| `modes` | every enabled mode of the table below | Which modes answer there, as in `["vara", "ardop", "pactor"]`. |
+| `calls_in` | the first of `modes`, or VARA | The mode the host's `CONNECT` uses until it names another. |
+
+Each mode is set up under its own `[protocols]` table as usual, and its `wmhi_port` may be left out.
+The modes are lent together: a host is turned away while a program has any of them, and no program
+gets one while a host is attached here.
+
+`BW<n>` holds each mode to its own widest up to n. A mode with nothing that narrow neither answers nor
+calls: Ion HF is 2450 Hz wide and nothing else, so it needs `BW2450` or more. `BW2750` leaves every
+mode at its widest. A narrower caller is answered at its own width.
+
+`MYCALL` is for every mode. One that cannot use a call, or that has failed, is left out and the
+station's log says so. The first mode to answer has the channel, and the others rest until that
+contact is over.
+
+Two words go beyond the draft, and `FEATURES` has `MODES` where they are understood. A host that
+does not use them sees one ordinary modem.
+
+| Host | Modem | |
+|---|---|---|
+| `MODES` | `MODES VARA ARDOP PACTOR` | The modes behind this port. From then on `MODE <name>` comes before each `PENDING` and `CONNECTED`. |
+| `MODE ARDOP` | `OK` | `CONNECT` uses this mode from now on. It is `WRONG` during a call or a session. |
+
+```text
+> MODES
+< MODES VARA ARDOP MERCURY DATA2G AETHER ION PACTOR
+> LISTEN ON
+< OK
+< MODE ARDOP
+< PENDING 20000
+< MODE ARDOP
+< CONNECTED K1ABC N0CALL 2000
+```
+
 ## What each modem offers
 
 | Mode | `NAME` | `BW` | `FEATURES` |
@@ -52,7 +99,7 @@ connects to the data port. `DATAREADY` says that connection is taken. Then it ca
 
 ```text
 > CAPABILITIES
-< CAPABILITIES WMHI=1.1 PROFILE=HF NAME=hfmodem-Mercury VER=0.10.2 KEYING=MODEM BW=500,2300,2750
+< CAPABILITIES WMHI=1.1 PROFILE=HF NAME=hfmodem-Mercury VER=0.10.3 KEYING=MODEM BW=500,2300,2750
 > MYCALL N0CALL
 < OK
 > BW2300
@@ -105,7 +152,9 @@ with WmhiClient(8500) as modem:
     modem.finish()
 ```
 
-`finish` raises `SessionFailed` unless the other modem acknowledged everything.
+`finish` raises `SessionFailed` unless the other modem acknowledged everything. On a port over several
+modes, `modem.modes()` gives them, `modem.call_in('ARDOP')` picks the one `connect` uses, and
+`modem.mode` is that of the latest contact.
 
 ## Choices where the draft may decide otherwise
 
@@ -115,7 +164,8 @@ with WmhiClient(8500) as modem:
   setting decides, and a MYLevel a program sets on the PTC does not. A station set to level 1 or 2
   offers 500 alone. `CONNECTED` gives the width the host chose, since a PACTOR link
   begins at 500 and widens.
-- **Choosing a modem.** Each mode has its own pair of ports, and `NAME` says which modem it is.
+- **Choosing a modem.** Each mode has its own pair of ports, and `NAME` says which modem it is. The port
+  for every mode has the `NAME` `hfmodem`, and `MODES` and `MODE` are not in the draft.
 - **Encryption.** WMHI has no command for it. A link follows the station's `answer_cipher_modes`
   and the installed payload cipher.
 - **Compression.** `COMPRESSION` is accepted and changes nothing. VARA and PACTOR compress text, Mercury,
@@ -128,4 +178,8 @@ with WmhiClient(8500) as modem:
 `RETRIES`, `PTTREADY`, `CHAT ON` and `CONNECT` with `VIA` are answered `WRONG`. Mercury, Aether HF, Ion HF,
 PACTOR and ARDOP do not report a busy channel. Managed hosts do not offer WMHI, so PACTOR has it on
 macOS and Linux. The Mercury and ARDOP sessions checked were over simulated audio, and the PACTOR
-sessions over a simulated link.
+sessions over a simulated link. The port for every mode was checked over simulated audio alone, with a
+caller in each mode.
+
+HF packet and Robust Packet have no WMHI, so they are not behind this port. Programs reach them over
+[KISS, AGWPE or the Tracker interface](HOST-COMPATIBILITY.md).

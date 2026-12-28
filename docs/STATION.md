@@ -8,7 +8,7 @@ See the [station service guide](README-station.md) for startup, ownership,
 STOP and handoff to the legacy tools.
 
 For a first Winlink call over PACTOR, VARA HF, ARDOP, Robust Packet, Data2G,
-Mercury, Aether HF or Ion HF, use `hfmodem winlink` and the
+Mercury, Aether HF or Ion HF, use `hfmodem wl mail` and the
 [operator quickstart](CONSOLE.md#install-and-receive-winlink-mail). It guides
 radio and identity setup without transmitting. The sections below describe
 manual station operation and its interlocks.

@@ -230,7 +230,7 @@ def queued(station=None):
 
 
 def left_behind():
-    """Messages in the folder `hfmodem winlink --to` once used, which is not the outbox."""
+    """Messages in the folder `hfmodem wl mail --to` once used, which is not the outbox."""
     from . import operator
     directory = operator.data_root() / 'outbox'
     return [] if directory.resolve() == outbox_directory() else sorted(directory.glob('*.b2f'))
@@ -409,6 +409,8 @@ def _retire(record, peer):
 #: What the operator is told of a message that went out without the gateway's word that it arrived.
 UNCONFIRMED = ('The gateway did not confirm your message. {} resends the same message, '
                "so it can't arrive twice")
+#: And of one that did not go out.
+UNSENT = 'Your message was not sent. {} sends it'
 
 
 def _records():
@@ -615,6 +617,11 @@ def pending(record):
     return bool(unfinished(dict(rows=rows, p2p=peer)))
 
 
+def may_have_arrived(record):
+    """Whether this call may have delivered a message that the gateway did not confirm."""
+    return any(row['fate'] in ('unconfirmed', 'unknown') for _, row in _carried(record, _offers(record)))
+
+
 def resend_command(mode, record):
     from . import modes
     argv = list(record.get('console_argv') or ())
@@ -624,12 +631,14 @@ def resend_command(mode, record):
             at = len(argv) if '--' not in argv else argv.index('--')
         else:
             del argv[at:at + (1 if '=' in argv[at] else 2)]
-        words = ['tools/console', *argv[:at], '--send', AGAIN, *argv[at:]]
+        said = [] if any(word.partition('=')[0] == '--mail' for word in argv) else ['--mail', 'wl']
+        words = ['tools/console', *argv[:at], *said, '--send', AGAIN, *argv[at:]]
         return subprocess.list2cmdline(words) if sys.platform == 'win32' else shlex.join(words)
     peer = record['peer']
     words = ['tools/console', mode, 'fly', peer.get('id') or record['call']]
     if record.get('band_m') and record['band_m'] in modes.resolve(mode).bands:
         words += ['--band', str(record['band_m'])]
+    words += ['--mail', 'wl']
     how = record.get('mode', 'sense')
     words += ['--pounce', str(record['pounce_s'])] if how == 'pounce' else ['--' + how]
     options = record.get('adjustments', {})
@@ -949,7 +958,7 @@ def list_inbox(pending=False):
     if pending:
         record = last_pending()
         if record is None:
-            print('No saved check. Use console <mode> fly GATEWAY --check.')
+            print('No saved check. Use console <mode> fly GATEWAY --mail wl --check.')
             return 0
         print(f'Last check: {record["checked_utc"]} via {record["gateway"]}'
               + ('' if record['complete'] else ' (incomplete session)'))
@@ -1115,19 +1124,14 @@ def held_arguments(parser):
 def run_namespace(argv):
     if argv[:1] == ['mail']:
         return run(argv[1:])
-    parser = argparse.ArgumentParser(prog='console wl', description='Winlink mail: `console wl mail --help` lists the commands.')
+    parser = argparse.ArgumentParser(prog='hfmodem wl', description='Winlink mail: `hfmodem wl mail --help` lists the commands.')
     parser.add_argument('function', choices=['mail'])
     parser.parse_args(argv)
     return 0
 
 
-def run(argv):
-    if argv[:1] == ['listen']:
-        from . import capability, chat
-        options = ['--mail', *argv[1:]]
-        capability.flight('chat', chat.parser(None).parse_args(options))
-        return chat.run(options, protocol=None)
-    parser = argparse.ArgumentParser(prog='console wl mail', description='Read and write Winlink mail offline, or answer stations that call with it.')
+def verb_parser():
+    parser = argparse.ArgumentParser(prog='hfmodem wl mail', description='Read and write Winlink mail offline, or answer stations that call with it.')
     sub = parser.add_subparsers(dest='action', required=True)
     sub.add_parser('listen', help='answer P2P mail beside chat on one multimode listener')
     new = sub.add_parser('new', help='edit a plain To/Cc/Subject/body template in EDITOR')
@@ -1148,6 +1152,19 @@ def run(argv):
     forward.add_argument('mid', metavar='MID', help='the message to pass on')
     forward.add_argument('--to', nargs='+', default=[], metavar='CALL_OR_ADDR', help='who gets it')
     held_arguments(sub.add_parser('held', help='mail held for other stations to collect'))
+    return parser, sub.choices
+
+
+def run(argv):
+    if argv[:1] == ['listen']:
+        from . import capability, chat
+        options = ['--mail', *argv[1:]]
+        capability.flight('chat', chat.parser(None).parse_args(options))
+        return chat.run(options, protocol=None)
+    parser, verbs = verb_parser()
+    if not argv or argv[0] not in verbs:
+        from . import onboarding
+        return onboarding.winlink(argv, verbs)
     args = parser.parse_args(argv)
     if args.action == 'held':
         return held_mail(args)

@@ -342,6 +342,21 @@ def test_a_log_that_shrinks_under_us_is_read_again_from_the_top(tmp_path):
     assert tail.lines() == ["  link down"]
 
 
+def test_a_restarted_log_is_followed_where_only_pipes_can_be_set_nonblocking(tmp_path, monkeypatch):
+    log = tmp_path / "run.log"
+    log.write_text("  CONNECTED WW2MI @ 200 Hz\n")
+    tail = tail_on(log)
+    tail.lines()
+
+    def refused(fd, blocking):
+        raise OSError(87, "The parameter is incorrect")
+
+    monkeypatch.setattr(os, "set_blocking", refused)
+    log.write_text("  link down\n")
+    assert tail.lines() is None
+    assert tail.lines() == ["  link down"]
+
+
 def test_a_pipe_that_is_merely_quiet_is_not_a_pipe_that_has_finished():
     """Reading nothing right now is what a live session looks like most of the
     time; reading nothing ever again is the launcher exiting. Confusing the two

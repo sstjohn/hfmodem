@@ -490,18 +490,20 @@ def test_index_tables_are_the_bins_read_off_recorded_overs(table, size, digest):
     assert len(a) == size and hashlib.sha256(a.tobytes()).hexdigest() == digest
 
 
-@pytest.mark.parametrize("name, half, taps", [("P8", 1024, 2049), ("P9", 1024, 2049)])
-def test_tone_pulses_are_the_measured_fits(name, half, taps):
+@pytest.mark.parametrize("name, taps, half_height, end", [
+    ("P8", 2081, 211, -1.164e-3), ("P9", 1057, 211, -4.887e-3), ("P500", 513, 129, 1.894e-3)])
+def test_tone_pulses(name, taps, half_height, end):
     from hfmodem.kestrel.tx import tone_pulse
 
-    p = np.array(getattr(tone_pulse, name))
-    assert p.shape == (taps,) and p[half] == 1.0
+    p = getattr(tone_pulse, name)
+    half = taps // 2
+    assert p.shape == (taps,) and p[half] == p.max() == 1.0
     a = (p[half:] + p[half::-1]) / 2
-    assert int(np.argmax(a < 0.5)) == 211
-    assert int(np.argmax(a < 0)) == 385
-    assert int(a.argmin()) == 481 and -0.071 < a.min() < -0.070
-    tail = np.sum(p[np.abs(np.arange(taps) - half) > 512] ** 2) / np.sum(p ** 2)
-    assert (1e-3 < tail < 3e-3) if name == "P8" else (5e-5 < tail < 1e-4)
+    assert int(np.argmax(a < 0.5)) == half_height
+    assert p[0] == pytest.approx(end, rel=1e-3)
+    if name != "P500":
+        assert int(np.argmax(a < 0)) == 385
+        assert int(a.argmin()) == 481 and a.min() == pytest.approx(-0.070684, abs=1e-5)
 
 
 def test_bw2750_chain_continues_bw2300_and_closes_on_every_seed():

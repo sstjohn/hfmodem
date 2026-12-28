@@ -426,16 +426,20 @@ def close(lane, call, stopped, burst_limit):
             modem.abort()
             call.orderly = False
             break
-        if not left and not hung_up and not call.client.session.done:
-            call.clear()
-        if call.connected:
-            call.client.poll()
-            call.push()
-        if not hung_up and (call.written or not call.connected):
-            hung_up = True
-            if call._data2g:
-                call._data2g.peer_closes = call.client.session.done
-            modem.disconnect()
+        try:
+            if not left and not hung_up and not call.client.session.done:
+                call.clear()
+            if call.connected:
+                call.client.poll()
+                call.push()
+            if not hung_up and (call.written or not call.connected):
+                hung_up = True
+                if call._data2g:
+                    call._data2g.peer_closes = call.client.session.done
+                modem.disconnect()
+        except ConnectionAbortedError as error:
+            call.fault(str(error))
+            break
         time.sleep(TICK_S)
     until = time.monotonic() + burst_limit + RETIRE_MARGIN_S
     while lane.active and time.monotonic() < until:

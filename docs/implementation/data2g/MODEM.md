@@ -2,6 +2,9 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # Data2G on HF
 
+This modem follows the Data2G 1.0.0 protocol, which stays the same through every 1.x
+release. Data2G 0.x stations use an earlier one and cannot connect.
+
 Both stations can receive compressed text from the first burst. The modem
 uses one picture to send and receive. Each dot's location gives three
 letters and its colour gives up to two positions in the compression
@@ -34,10 +37,16 @@ tries single tones if they fit the station's keying limit. It makes up to
 timeout. The callsigns and a fresh call number distinguish this contact
 from earlier ones.
 
-Each transmission starts with a tone sequence. The receiver estimates
-tuning error from that sequence. For OFDM it matches the repeated
-preamble against a one-sided reference so the mirror image of the
-signal cannot cancel the tuning correction. Pilots track the channel
+At connection time each station tells the other whether it can receive
+OFDM without the opening tones. This modem can. Skipping the tones saves
+0.32 s on each OFDM data burst, answer or poll. Calls, disconnects, their
+replies, station IDs and single-tone modes keep the tones.
+
+The receiver listens for opening tones throughout the contact. It also
+searches all three bandwidths for the repeated OFDM preamble and uses
+the header to tell where the repeats end. It measures tuning error
+against a one-sided reference so the mirror image of the signal cannot
+cancel the tuning correction. Pilots track the channel
 and clock drift. The opening tones use full power. In 64- and 256-point
 modes the preamble matches the average data power. Other OFDM modes
 use a stronger preamble. All modes keep the same 0.85 sample peak.
@@ -47,7 +56,8 @@ Each station recommends a speed for the other direction. A receiver can
 keep good blocks beyond a gap and request just the missing blocks. It
 combines evidence across retransmissions, even when a block moves.
 When the speed changes, the sender can repack the outstanding bytes at
-the new speed. The receiver delivers records in order and only once.
+the new speed, once the other station has answered the last data sent.
+The receiver delivers records in order and only once.
 During silence the caller polls every 15 to 30 seconds. It answers
 a wake, a restart or a report of a lost reply immediately. A station
 puts its callsign in front of a turn at least every ten minutes, except
@@ -63,7 +73,7 @@ before burst overhead.
 
 ## Limits
 
-The modem requests full answers and leading tone sequences.
+The modem requests full answers.
 The station keying limit applies to transmission. A peer can send a
 valid tone burst longer than 30 seconds. For bursts of 27 seconds or
 more the receiver requires a close match on at least half of the

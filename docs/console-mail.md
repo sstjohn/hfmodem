@@ -153,7 +153,7 @@ it on the same channel with the same options.
 ```text
   result: sent "Net report" (TEST00000001), 332 bytes
   result: stays in the outbox "Weather" (TEST00000002): accepted, and none of its 262 bytes were keyed
-  send again: tools/console vara fly K1ABC --band 40 --send again --execute
+  send again: tools/console vara fly K1ABC --band 40 --mail wl --send again --execute
 ```
 
 Copy the command starting at `tools/console`. To check the subject, message ID,
@@ -163,7 +163,7 @@ size and last call first, replace `--execute` with `--dry-run`.
 and RPR. It offers just the unfinished messages from that call, oldest first.
 A call that never linked or was stopped still counts. A dry run or a call
 still in progress does not. You can use a different gateway or mode, or use
-`--send again` in a campaign, a plan or `hfmodem winlink`.
+`--send again` in a campaign, a plan or `hfmodem wl mail`.
 
 The message ID and bytes stay the same so the gateway can resume a partial
 transfer or decline a copy it already has. Once any gateway takes the message

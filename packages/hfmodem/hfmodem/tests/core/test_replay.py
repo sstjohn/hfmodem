@@ -317,14 +317,14 @@ def test_unpaced_station_samples_need_no_clock(monkeypatch):
 def test_replay_waits_for_all_lanes_before_starting_the_clock(no_devices, monkeypatch):
     import threading
     from types import SimpleNamespace
-    from hfmodem.station.link import ProgramLane
+    from hfmodem.station.link import OspreyLink
 
     monkeypatch.chdir(REPO)
     station = Station(config.load(EXAMPLE))
     try:
         tape = station.open_audio()
         class Lane:
-            ready = ProgramLane.ready
+            ready = OspreyLink.ready
             runtime = SimpleNamespace(ready=threading.Event(), failure=None)
 
         station.lanes = {'first': SimpleNamespace(ready=True), 'second': Lane()}

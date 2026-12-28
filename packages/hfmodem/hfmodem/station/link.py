@@ -48,7 +48,8 @@ import numpy as np
 
 from hfhost.config import ConfigError
 from hfmodem.core import band
-from hfmodem.core.audio import AudioError, BurstDamaged, RollingLane, StreamFault, StreamLane, arm_notice
+from hfmodem.core.audio import (READER_LOST_S, AudioError, BurstDamaged, RollingLane, StreamFault, StreamLane,
+                                arm_notice)
 from hfmodem.core.band import amateur_hf
 from hfmodem.core.busy import POUNCE_WINDOW_S, is_busy
 from hfmodem.core.config_validation import check_linking_protection
@@ -60,7 +61,7 @@ from hfmodem.core.regulatory import Emission
 from hfmodem.core.rig import RigError
 from hfmodem.core.tx_events import TxEvents
 from hfhost.waits import join, sleep_until, wait_until
-from hfmodem.station.arbiter import LIVE, ERRAND, Refused, RequestState, TxRequest, longest_burst_s
+from hfmodem.station.arbiter import LIVE, ERRAND, MissedIndex, Refused, RequestState, TxRequest, longest_burst_s
 
 
 #: What a resting receiver keeps. A VARA or ARDOP call runs 1.75 s and the caller
@@ -68,7 +69,7 @@ from hfmodem.station.arbiter import LIVE, ERRAND, Refused, RequestState, TxReque
 REST_HOLD_S = 3.
 
 #: How soon a paused card must be delivering again for the contact to go on.
-CARD_RESUMES_S, CARD_FRESH_S = 1., .05
+CARD_RESUMES_S, CARD_FRESH_S = READER_LOST_S, .05
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,10 +92,9 @@ class Waveform:
     name: str
     rate: int
     bw: str = ""
-    occupies: str = ""      # the modem whose rows hold, where they are not the protocol's own
 
     def emission(self, dial_hz: int, **kw) -> Emission:
-        lo, hi = keyed_hz(self.occupies or self.name, self.bw)
+        lo, hi = keyed_hz(self.name, self.bw)
         return Emission(dial_hz, lo, hi, technique=self.name, **kw)
 
 
@@ -123,6 +123,9 @@ class ProtocolLink:
 
     waveform: Waveform
     active = False
+    #: How long an answer may wait for received audio the computer is late in reading.
+    #: The peer repeats soon after, and a later answer would land on that.
+    answer_wait_s = math.inf
 
     @property
     def hearing(self):
@@ -267,7 +270,7 @@ class ProtocolLink:
     def transmit(self, audio: np.ndarray, *, why: str = "", at: int | None = None,
                  responding: bool = False, power_w: float | None = None,
                  on_ptt=None, gain: float = 1.0, marks=None, authority=None, fence=None,
-                 owner_poll=None, about=None, identifies=False) -> int | None:
+                 owner_poll=None, about=None, identifies=False, wait_s=None) -> int | None:
         """Ask the station to put `audio` on the air. Returns the card index it
         ended at, or None if it was refused.
 
@@ -278,13 +281,15 @@ class ProtocolLink:
                 return self._transmit(audio, why=why, at=at, responding=responding,
                     power_w=power_w, on_ptt=on_ptt, gain=gain, marks=marks,
                     authority=authority, fence=fence, owner_poll=owner_poll, about=about,
-                    identifies=identifies)
+                    identifies=identifies, wait_s=wait_s)
         except RigError as exc:
             self.refusals.append(str(exc))
             return None
 
     def _transmit(self, audio, *, why, at, responding, power_w, on_ptt, gain,
-                  marks, authority, fence, owner_poll, about, identifies):
+                  marks, authority, fence, owner_poll, about, identifies, wait_s):
+        if wait_s is None:
+            wait_s = self.answer_wait_s if responding else math.inf
         arb = self.station.arbiter
         if arb is None:
             self.refusals.append("no arbiter: this station cannot transmit")
@@ -301,7 +306,7 @@ class ProtocolLink:
                     power_w=power_w if power_w is not None else self.station.cfg.declared_power_w),
                 at=at, responding=responding, identifies=identifies,
                 settle_s=self.station.cfg.rig.ptt.settle_s, on_ptt=on_ptt, gain=gain, marks=marks,
-                authority=authority, control_fence=fence, owner_poll=owner_poll, about=about)
+                authority=authority, control_fence=fence, owner_poll=owner_poll, about=about, wait_s=wait_s)
             end = arb.submit(req)
         except Exception as exc:
             if reconnect is not None and reconnect.explains(exc):
@@ -310,6 +315,8 @@ class ProtocolLink:
                 logging.getLogger(__name__).warning(
                     "%s: burst damaged on its way out, left to the repeat: %s", self.waveform.name, exc)
                 return int(self.station.audio.sample_now())
+            if isinstance(exc, MissedIndex) and at is None and self._in_contact:
+                return self._left_to_the_repeat(exc)
             if not isinstance(exc, (Refused, RigError)):
                 raise
             self.refusals.append(str(exc))
@@ -318,16 +325,25 @@ class ProtocolLink:
         self.sent += 1
         return end
 
+    @property
+    def _in_contact(self):
+        return self.station.arbiter.contact_protocol == self.waveform.name
+
+    def _left_to_the_repeat(self, why):
+        """An answer whose time has passed counts as one the peer never heard."""
+        logging.getLogger(__name__).warning("%s: not sent, left to the repeat: %s", self.waveform.name, why)
+        return int(self.station.audio.sample_now())
+
     def _card_resumed(self):
         """In a contact, the card delivers again within `CARD_RESUMES_S` of a pause."""
-        audio, arb = self.station.audio, self.station.arbiter
-        return (arb.contact_protocol == self.waveform.name
+        audio = self.station.audio
+        return (self._in_contact
                 and sleep_until(lambda: audio.callback_age() < CARD_FRESH_S, time.monotonic() + CARD_RESUMES_S))
 
     def _ride_out(self, reconnect, fence):
         """A burst the radio's absence took. In a contact it is one the peer never heard,
         which the ARQ repeats, so it counts as sent once the radio is back."""
-        if (self.station.arbiter.contact_protocol == self.waveform.name
+        if (self._in_contact
                 and reconnect.wait(lambda: fence is None or fence())):
             return int(self.station.audio.samples)
         self.refusals.append(self.station.rig.retired_why or "the radio is away")
@@ -346,6 +362,7 @@ class BesraLink(ProtocolLink):
     #: The 12 kHz core rate is normative to the protocol and is what the ardopcf
     #: cross-decode holds at.
     waveform = Waveform("ardop", 12000)
+    answer_wait_s = .5
 
     def __init__(self, station, modem=None, **kw) -> None:
         from hfmodem.besra.decoder_process import DecoderProcess
@@ -769,6 +786,7 @@ class KestrelLink(ProtocolLink):
     """
 
     waveform = Waveform("vara", 48000)
+    answer_wait_s = .5
 
     def __init__(self, station, **kw):
         from hfmodem.kestrel.host.station_runtime import StationVaraRuntime
@@ -929,12 +947,7 @@ class IonLink(GrantedLink):
         return bool(receiver._active)
 
 
-class ProgramLane(ProtocolLink):
-    """A lane whose modem may be another project's program, when `[protocols.<mode>] program` names one."""
-
-    #: The program's rows in `core.occupied`, where they differ from the built-in modem's.
-    program_occupies = ''
-
+class _ContactStreamLink(ProtocolLink):
     def __init__(self, station, **kw) -> None:
         from hfmodem.station.contact import ContactOwner
         super().__init__(station, **kw)
@@ -943,17 +956,11 @@ class ProgramLane(ProtocolLink):
     def make_lane(self, depth):
         return StreamLane(CARD_RATE_HZ, depth=depth)
 
-    @property
-    def command(self):
-        config = self.station.cfg.protocols.get(self.waveform.name)
-        return config and config.program
 
-    def program(self):
-        """A runtime of the program the station file names, or None for the built-in modem."""
-        if not self.command:
-            return None
-        from hfmodem.station.programs import ProgramRuntime
-        return ProgramRuntime(self, self.waveform.name, self.command, contact=self.contact)
+class OspreyLink(_ContactStreamLink):
+    """Mercury owns the receive stream and submits each transmission to the arbiter."""
+
+    waveform = Waveform("mercury", 8000)
 
     def restart(self) -> None:
         """A fresh modem process on this lane in place of one that failed."""
@@ -964,45 +971,19 @@ class ProgramLane(ProtocolLink):
     @property
     def ready(self):
         runtime = self.runtime
-        return runtime is None or runtime.ready.is_set() or runtime.failure is not None
+        return runtime.ready.is_set() or runtime.failure is not None
 
     def revive(self) -> bool:
         """Start a modem that failed again. Whether it takes commands yet; one that does not
         get that far raises, and the next call starts it once more."""
         runtime = self.runtime
-        if runtime is None or not runtime.failure:
-            return runtime is None or runtime.ready.is_set()
+        if not runtime.failure:
+            return runtime.ready.is_set()
         if not runtime.ready.is_set() and not runtime.told:
             runtime.told = True
-            which = f'the {runtime.name} program' if self.command else 'the built-in modem'
-            raise ConnectionAbortedError(f'{which} stopped: {runtime.failure}')
+            raise ConnectionAbortedError(f'the built-in modem stopped: {runtime.failure}')
         self.restart()
         return False
-
-    @property
-    def using(self):
-        """Which modem this lane runs."""
-        if not self.command:
-            return 'the built-in modem'
-        return 'the program ' + (self.command if isinstance(self.command, str) else ' '.join(self.command))
-
-    def lease(self, bandwidth, *, responding, on_ptt=None, authority=None, fence=None):
-        """The transmitter, keyed, for an over whose length its sender alone knows."""
-        waveform = Waveform(self.waveform.name, self.waveform.rate, str(bandwidth), self.program_occupies)
-        with self.dial_exchange():
-            lease = self.station.arbiter.lease(
-                protocol=waveform.name, settle_s=self.station.cfg.rig.ptt.settle_s, authority=authority,
-                emission=waveform.emission(self.station.rig.dial(), power_w=self.station.cfg.declared_power_w))
-            lease.responding, lease.on_ptt, lease.control_fence = responding, on_ptt, fence
-            lease.longest_s, lease.shares_authority = self.station.cfg.rig.max_key_s, True
-            return lease.__enter__()
-
-
-class OspreyLink(ProgramLane):
-    """Mercury owns the receive stream and submits each transmission to the arbiter."""
-
-    waveform = Waveform("mercury", 8000)
-    program_occupies = 'mercury-program'
 
     @property
     def hearing(self):
@@ -1013,8 +994,6 @@ class OspreyLink(ProgramLane):
         self.runtime = self._runtime()
 
     def _runtime(self):
-        if program := self.program():
-            return program
         from hfmodem.osprey.station_runtime import MercuryRuntime
         from hfmodem.osprey.profile import KEYDOWN, MODES, NARROW, fits
         rig, slowest = self.station.cfg.rig, MODES[NARROW]
@@ -1058,14 +1037,18 @@ class OspreyLink(ProgramLane):
 
     @property
     def opening(self):
-        return getattr(self.runtime, 'opening', None)
+        return self.runtime.opening
 
     def emit(self, audio, bandwidth, latest, responding, on_ptt, authority=None, fence=None):
         settle = round(self.station.cfg.rig.ptt.settle_s * CARD_RATE_HZ)
-        if latest is not None and int(self.station.audio.samples) + settle > latest:
-            return None, 'the time to answer had passed'
         self.waveform = Waveform('mercury', 8000, str(bandwidth))
-        end = self.transmit(audio, why='Mercury frame', responding=responding, on_ptt=on_ptt,
+        wait = math.inf
+        if latest is not None:
+            wait = (latest - settle - int(self.station.audio.sample_now())) / CARD_RATE_HZ
+            if wait < 0:
+                why = 'the time to answer had passed'
+                return (self._left_to_the_repeat(why), None) if self._in_contact else (None, why)
+        end = self.transmit(audio, why='Mercury frame', responding=responding, on_ptt=on_ptt, wait_s=wait,
                             authority=authority, fence=fence)
         return end, None if end is not None else self.refusals[-1]
 
@@ -1076,23 +1059,21 @@ class OspreyLink(ProgramLane):
         raise AssertionError('Mercury receives through its stream owner')
 
 
-class GoshawkLink(ProgramLane):
-    """Data2G. A host's modem is made when it attaches; with none, nothing is received.
-
-    A program in its place runs as long as the lane does."""
+class GoshawkLink(_ContactStreamLink):
+    """Data2G makes a modem when a host attaches."""
 
     waveform = Waveform("data2g", 8000)
 
     def __init__(self, station, **kw):
         self.modem = None
         super().__init__(station, **kw)
-        self.runtime = self._runtime()
 
-    _runtime = ProgramLane.program
+    def revive(self):
+        return True
 
     @property
     def active(self):
-        return (self.runtime or self.modem) is not None and (self.runtime or self.modem).active
+        return self.modem is not None and self.modem.active
 
     @property
     def hearing(self):
@@ -1101,7 +1082,7 @@ class GoshawkLink(ProgramLane):
     @property
     def arriving(self):
         """Whether a burst is coming in."""
-        return bool(self.runtime.state.arriving if self.runtime else self.modem and self.modem.arriving)
+        return bool(self.modem and self.modem.arriving)
 
     @property
     def others_on(self):
@@ -1111,8 +1092,6 @@ class GoshawkLink(ProgramLane):
     @property
     def advice(self):
         """What the operator should know at the start, or None."""
-        if self.runtime:
-            return self.runtime.advice
         if self.modem and self.modem.left_out:
             return (f'Data2G limits transmissions to {self.longest:.0f} s and skips '
                     + ', '.join(self.modem.left_out))
@@ -1130,15 +1109,7 @@ class GoshawkLink(ProgramLane):
     def refusal(self):
         return self.refusals[-1] if self.refusals else "the station cannot transmit"
 
-    def start(self):
-        if self.runtime:
-            self.runtime.start()
-
     def modem_factory(self, *, authority=None, fence=None):
-        if self.runtime:
-            if self.runtime.failure:
-                self.restart()
-            return self.runtime.attach(authority=authority, fence=fence)
         from hfmodem.goshawk.station_runtime import StationModem
         self.stop()
         self.modem = StationModem(self, authority=authority, fence=fence,
@@ -1150,10 +1121,7 @@ class GoshawkLink(ProgramLane):
 
     def poll(self):
         chunks = self.listen()
-        if self.runtime:
-            for chunk in chunks:
-                self.runtime.feed(chunk.at, chunk.samples)
-        elif self.modem is not None and not self.modem.stopped:
+        if self.modem is not None and not self.modem.stopped:
             for chunk in chunks:
                 self.modem.feed(chunk)
         return []
@@ -1168,9 +1136,7 @@ class GoshawkLink(ProgramLane):
         return self.transmit(audio, why="Data2G burst", identifies=named, **kw)
 
     def stop(self):
-        if self.runtime:
-            self.runtime.stop()
-        elif self.modem is not None and not self.modem.stopped:
+        if self.modem is not None and not self.modem.stopped:
             self.modem.stop()
 
     def decode(self, samples: np.ndarray):

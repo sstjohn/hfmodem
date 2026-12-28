@@ -22801,7 +22801,7 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
             messages.extend(_p4_detail_lines(events[event_counts[i]:]))
             event_counts[i] = len(events)
 
-    from .p4waveforms import audio_for, cache_key, render, unprepared
+    from .p4waveforms import announced_key, audio_for, cache_key, render, unprepared
 
     render_cost = [round(.010*FS)]
 
@@ -22812,7 +22812,10 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
         keys = None
         while max(live.pos, int(live.sample_now())) + 2*render_cost[0] <= until:
             if keys is None:
-                keys = unprepared(cache, machine)
+                first = announced_key(machine)
+                keys = unprepared(cache, machine, keep=first)
+                if first is not None and first not in cache:
+                    keys = [first] + [k for k in keys if k != first]
             if not keys:
                 return
             started = _render_clock()
@@ -22836,11 +22839,19 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
             machine._next = replace(last, stream_sample=due, repeat=True)
             return None
 
+    def announced_packet(p):
+        # A first host write during the word read has no cut to preview.
+        return (p.kind in (Kind.CHIRP, Kind.LONG) and machine.last is not None
+                and (payload_ready or not p.payload)
+                and machine.last.kind == Kind.SHORT and announced(machine.last.value) is not None)
+
     def waveform_for(p):
         key = cache_key(p.kind, p.word, p.value, p.header, p.payload, p.status,
                         p.repeat, p.chirp_slot, p.level)
         if key in cache:
             return audio_for(cache, key, machine.fs, host)
+        if announced_packet(p):
+            return None
         return measured('prepare', audio_for, cache, key, machine.fs, host, word_render)
 
     def slot_owed(now, slot):
@@ -22911,7 +22922,8 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
         prepared = [None]
         def prepare_slot(proposal):
             prepared[0] = proposal
-            return waveform_for(proposal) is not None
+            # U27 owns the long cycle even if the waveform missed admission.
+            return announced_packet(proposal) or waveform_for(proposal) is not None
         def publishable():
             proposal = prepared[0]
             extra = (max(0, machine.armed_slot-proposal.stream_sample)
@@ -23188,7 +23200,7 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                     # A catch-up dispatch yields here. The next dispatch checks
                     # capture/key slack again before spending another block.
                     continue
-            if not keying:
+            if not keying and machine.armed_slot is None:
                 measured('prepare_idle', prepare, until)
             part_end = min(until, live.pos + FS // 4)
             if timing is not None:
@@ -23301,6 +23313,9 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
         print(f"    [p4 link] Refused {reason}: {proposal.kind} "
               f"at {proposal.stream_sample / FS:.3f}", flush=True)
         receiver.note_refusal(proposal.kind, proposal.stream_sample)
+        if (proposal.kind in (Kind.LONG, Kind.CHIRP) and receiver.clock is not None
+                and receiver.clock.expects == Expect.WORD):
+            receiver.clock.cycle_s = link.period(proposal.kind)
         if machine.armed_slot is not None:
             # Rule 3: a refused key cannot settle the staged ACK or source.
             machine.cancel_slot(replay=False)
@@ -23311,7 +23326,7 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                 machine._next = proposal
         now = max(live.pos, int(live.sample_now()))
         if machine._next is not proposal:
-            machine.missed_slot(proposal.stream_sample, now + admission_notice())
+            machine.missed_slot(proposal.stream_sample, now + admission_notice(), proposal=proposal)
         else:
             machine.refused(reason, now=now)
             moved = machine._next
@@ -23726,6 +23741,7 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
 
     turn = -1
     breakin_long_generation = None
+    listened = False
     wall_end = time.monotonic() + (link_end-live.pos)/FS
     machine.session_wall_end = wall_end if link_s is not None else None
     if machine._opening_end is not None:
@@ -23781,6 +23797,7 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                 _p4_mail_progress(mail, machine, max(live.pos, int(live.sample_now())),
                                   drained=_p4_drained(machine.outbox))
             first_heard = len(probe.heard)
+            payload_ready = machine._bytes_waiting()
             retained = machine._next
             if (retained is not None and retained.kind != Kind.WORD
                     and retained.accepted_target is None
@@ -24419,7 +24436,7 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                     view = machine.decision_view
                     if (view.state == P4State.ISS_LADDER
                             and view.last is not None and view.last.kind == Kind.WORD
-                            and not fits(name)
+                            and (late_read or not fits(name))
                             and not any(abs(o.stream_sample-onset) < FS//10
                                 and (o.frame is not None or o.word not in (None, 'BREAKIN')
                                      or o.kind == Kind.SHORT and o.value is not None)
@@ -24591,7 +24608,16 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                                     and machine.pending[s].get('body') is not None
                                     and machine.pending[s]['body'].kind in (Kind.LONG, Kind.CHIRP)
                                     for s in pending))
-                    if not borrowed_word_delay and not _p4_turn_taken(machine):
+                    # Row 34: after a checked chirp, an empty slot owes the
+                    # same word. Finish the unplaced search behind that key.
+                    held = machine._held_answer
+                    empty_chirp = (not word_expected and machine.state == P4State.IRS_ANSWER
+                                   and held is not None and held.kind == Kind.CHIRP
+                                   and held.acknowledged and held.generation == machine._peer_generation
+                                   and not pending and not heads
+                                   and not receiver.has_normal_long(onset)
+                                   and not acquired_chirp_heads(onset))
+                    if not borrowed_word_delay and not empty_chirp and not _p4_turn_taken(machine):
                         if chirp_heads:
                             onset = chirp_heads[-1]
                         elif heads:
@@ -24935,9 +24961,20 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                 now = max(live.pos, int(live.sample_now()))
             if not word_expected:
                 proposal = answer_on_raster(proposal, onset, delay)
+            if not receiver.silent_cycles:
+                listened = False
+            listen = (not listened and word_expected and receiver.silent_cycles >= 2
+                      and len(probe.heard) == first_heard and not late_read
+                      and machine.listen_for_repeat(proposal))
+            wait_close = word_expected and machine.wait_for_long_close(proposal)
+            if listen:
+                listened = True
+            if listen or wait_close:
+                proposal = None
             repeat_request = proposal is not None and proposal.purpose == 'repeat-request'
             unread_selected = machine.decision_view.unread != unread
-            reason = ('body unread at decision' if unread_selected
+            reason = ('listen for repeated word' if listen or wait_close else
+                      'body unread at decision' if unread_selected
                       and (proposal is None or not proposal.current_slot_accepted) else
                       'proposal' if proposal is not None and not repeat_request else
                       machine.reason if machine.state == P4State.DOWN else
@@ -25070,14 +25107,17 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                         # whose effects keyed() commits after this final input.
                         proposal = published
                         waveform = waveform_for(proposal)
-                        aimed = _MasterGrid(anchor=live.to_output(proposal.stream_sample),
-                            slot_n=round(link.period(proposal.kind)*FS), offset_n=0,
-                            packet_n=len(waveform), cs_n=round(.244*FS), d_max_n=round(.1*FS))
+                        if waveform is not None:
+                            aimed = _MasterGrid(anchor=live.to_output(proposal.stream_sample),
+                                slot_n=round(link.period(proposal.kind)*FS), offset_n=0,
+                                packet_n=len(waveform), cs_n=round(.244*FS), d_max_n=round(.1*FS))
                         sf8_source = machine.sf8_source(proposal)
                         admission_at = proposal.stream_sample-admission_notice()
                         decision_row.update(proposed_at=proposal.stream_sample,
                             admission_at=admission_at, published_at_sample=slot_published_at)
-                    if not machine.can_key(proposal):
+                    if waveform is None:
+                        refuse("waveform not prepared", proposal)
+                    elif not machine.can_key(proposal):
                         refuse("deadline", proposal)
                         hold_slot(proposal)
                     elif hear_slot(proposal) or not machine.peer_span_fits(proposal, len(waveform), aimed.d_max_n):
@@ -25451,6 +25491,23 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
                 if (machine.state != P4State.DOWN and receiver.silent_cycles > silent
                         and _p4_peer_silent(machine, receiver, receiver.clock.next_due)):
                     machine.link_down(NO_DECODE_REASON)
+            if wait_close and advance_clock:
+                receiver.clock.next_due = onset + round(2*link.cycle_s*FS)
+            if listen and silent and machine.state in DATA_TURN and advance_clock:
+                # The usual WORD read covers the third phase. Check the two
+                # hidden by our carrier before returning to that read.
+                for step in (1, 2):
+                    phase = onset + round(step*link.cycle_s*FS)
+                    if not capture(phase + round((.3 + clock.slack_s)*FS)):
+                        break
+                    with receiver.scoped_clock(replace(clock, next_due=phase)):
+                        obs = receiver._word(audio, begin, whole=True)
+                    repeat = machine.follow_repeat(obs)
+                    if repeat is not None:
+                        receiver.clock.next_due = repeat
+                        probe.link_events.append(dict(event='long-realigned', at=obs.stream_sample,
+                                                      word=obs.word, due=machine._own_slot()))
+                        break
             if gateway_listened:
                 machine.gateway_listen_finished(receiver.clock.next_due)
                 if machine._gateway_listen is None:

@@ -299,7 +299,8 @@ def channels(mode, bands, now, skip=(), limit=0, order='roster', args=None):
     unknown = 0
     allowed = getattr(args, 'pactor', None) if mode.name == 'pactor' else None
     generation_dropped = 0
-    from . import operator
+    from . import mailsystem, operator
+    passed = {}
     path = operator.station_file()
     permitted, barred = licensed(mode.name, config.load(path) if path.is_file() else None), 0
     for peer in candidates:
@@ -319,6 +320,9 @@ def channels(mode, bands, now, skip=(), limit=0, order='roster', args=None):
                 generation_dropped += 1
                 continue
         if rank(mode, peer, args) is None:
+            continue
+        if not wanted and (why := mailsystem.left_out(peer, args)):
+            passed[why] = passed.get(why, 0) + 1
             continue
         open_now, note = hours_open(peer.get('hours', ''), now.hour)
         if note:
@@ -343,6 +347,7 @@ def channels(mode, bands, now, skip=(), limit=0, order='roster', args=None):
     if barred:
         notes.append(f'{barred} channel(s) are outside the station\'s licence segments; '
                      'name one with --only to include it.')
+    notes += [f'{count} channel(s) left out: {why}.' for why, count in passed.items()]
     within = ORDERS[order]
     place = {band: index for index, band in enumerate(bands)}
     chosen.sort(key=within if order in CROSSES_BANDS else

@@ -5,7 +5,8 @@ from functools import lru_cache
 from typing import NamedTuple
 
 import numpy as np
-from scipy.signal import fftconvolve, resample_poly, spectrogram
+from scipy.fft import fft, ifft
+from scipy.signal import resample_poly, spectrogram
 from scipy.special import i0e
 
 from . import draft, fec, mfsk, ofdm
@@ -48,6 +49,7 @@ class Receiver:
         self._harq = []
         self._mfsk_pending = {}
         self._mfsk_tried = {}
+        self._strengths = _Strengths()
 
     @property
     def receiving(self):
@@ -105,7 +107,7 @@ class Receiver:
                      for start in _find_mfsk(search_samples)]
             search_base = _baseband(search_samples, search_first)
             fresh += [(first + start * 6, 'OFDM', numerology)
-                      for start, numerology in _find_ofdm(search_base)]
+                      for start, numerology in _find_ofdm(search_base, self._strengths(search_base, search_first))]
             fresh = [
                 candidate for candidate in fresh
                 if np.any(np.abs(self._samples[
@@ -359,10 +361,13 @@ def _frame_ok(frame):
     return len(frame) >= 4 and draft.crc32(frame[:-4]).to_bytes(4, 'little') == frame[-4:]
 
 
+#: Samples in one cycle of the centre frequency.
+_TURN = draft.RATE // draft.CENTRE_HZ
+
+
 def _baseband(samples, first=0):
-    when = first + np.arange(len(samples))
-    mixed = 2 * samples * np.exp(-2j * np.pi * draft.CENTRE_HZ * when / draft.RATE)
-    return resample_poly(mixed, 1, 6)
+    turn = np.exp(-2j * np.pi * (first + np.arange(_TURN)) / _TURN)
+    return resample_poly(2 * samples * np.resize(turn, len(samples)), 1, 6)
 
 
 def _find_mfsk(samples):
@@ -407,9 +412,9 @@ def _find_mfsk(samples):
                 found.append(refined)
             continue
         near = range(max(0, at - 480), min(len(samples) - minimum, at + 481) + 1, 8)
-        coarse = max(near, key=lambda start: _mfsk_preamble_score(samples[start:start + minimum]))
+        coarse = near[_mfsk_preamble_scores(samples, near).argmax()]
         fine = range(max(0, coarse - 8), min(len(samples) - minimum, coarse + 8) + 1)
-        refined = max(fine, key=lambda start: _mfsk_preamble_score(samples[start:start + minimum]))
+        refined = fine[_mfsk_preamble_scores(samples, fine).argmax()]
         width = 96
         timing = np.arange(max(0, refined - 1344),
                            min(len(samples) - minimum, refined + 1344) + 1)
@@ -426,50 +431,29 @@ def _find_mfsk(samples):
 
 def _refine_mfsk_timing(samples, rough, offset):
     minimum = 16 * 1344
-    starts = np.arange(16) * 1344 + 384
     offsets = np.clip(offset + np.array([-24, 0, 24]), -75, 75)
-    frequencies = (draft.CENTRE_HZ + (mfsk.preamble()[None, :] - 23.5) * 50
-                   + offsets[:, None])
-    turns = np.exp(-2j * np.pi * frequencies[:, :, None]
-                   * np.arange(960) / draft.RATE)
-
-    def score(start):
-        pieces = samples[start + starts[:, None] + np.arange(960)]
-        coherent = np.abs(np.einsum('it,oit->oi', pieces, turns)) ** 2
-        total = np.sum(pieces ** 2, axis=1) * 960 + 1e-30
-        return float(np.max(np.sum(coherent / total, axis=1)))
-
-    coarse = list(range(max(0, rough - 480),
-                        min(len(samples) - minimum, rough + 480) + 1, 16))
-    if not coarse:
+    coarse = np.arange(max(0, rough - 480), min(len(samples) - minimum, rough + 480) + 1, 16)
+    if not len(coarse):
         return min(max(rough, 0), len(samples) - minimum)
-    coarse_scores = np.array([score(start) for start in coarse])
-    best = coarse[np.flatnonzero(coarse_scores >= .9 * coarse_scores.max())[-1]]
-    fine = list(range(max(0, best - 16), min(len(samples) - minimum, best + 16) + 1))
-    fine_scores = np.array([score(start) for start in fine])
-    return fine[np.flatnonzero(fine_scores >= .98 * fine_scores.max())[-1]]
+    scores = _mfsk_preamble_scores(samples, coarse, offsets)
+    best = coarse[np.flatnonzero(scores >= .9 * scores.max())[-1]]
+    fine = np.arange(max(0, best - 16), min(len(samples) - minimum, best + 16) + 1)
+    scores = _mfsk_preamble_scores(samples, fine, offsets)
+    return int(fine[np.flatnonzero(scores >= .98 * scores.max())[-1]])
 
 
-def _mfsk_preamble_score(samples):
-    if len(samples) < 16 * 1344:
-        return 0.
-    starts = np.arange(16) * 1344 + 384
-    pieces = samples[starts[:, None] + np.arange(960)]
-    frequencies = draft.CENTRE_HZ + (mfsk.preamble() - 23.5) * 50
-    turns = np.exp(-2j * np.pi * frequencies[:, None] * np.arange(960) / draft.RATE)
-    coherent = np.abs(np.sum(pieces * turns, axis=1)) ** 2
-    total = np.sum(pieces ** 2, axis=1) * 960 + 1e-30
-    return float(np.sum(coherent / total))
+def _mfsk_preamble_scores(samples, starts, offsets=(0.,)):
+    """The preamble's share of the power at each of `starts`, at the best of the offsets, from running sums."""
+    first, last = starts[0], starts[-1]
+    pieces = samples[first + 384 + np.arange(16)[:, None] * 1344 + np.arange(last - first + 960)].astype(float)
+    frequencies = draft.CENTRE_HZ + (mfsk.preamble() - 23.5) * 50 + np.asarray(offsets)[:, None]
+    turned = pieces * np.exp(-2j * np.pi * frequencies[..., None] * np.arange(pieces.shape[1]) / draft.RATE)
+    at = np.asarray(starts) - first
 
-
-def _mfsk_is_preamble(samples):
-    offset = _mfsk_offset(samples)
-    if offset is None:
-        return False
-    energy = _tone_energy(samples, np.arange(16) * 1344, 'R0', 48, offset)
-    differences = (energy.argmax(1) - mfsk.preamble() + 24) % 48 - 24
-    _, counts = np.unique(differences, return_counts=True)
-    return int(counts.max(initial=0)) >= 3 and _mfsk_preamble_score(samples) >= 6
+    def sums(values):
+        total = np.cumsum(np.pad(values, [(0, 0)] * (values.ndim - 1) + [(1, 0)]), axis=-1)
+        return total[..., at + 960] - total[..., at]
+    return (np.abs(sums(turned)) ** 2 / (sums(pieces ** 2) * 960 + 1e-30)).sum(-2).max(0)
 
 
 @lru_cache(maxsize=None)
@@ -485,24 +469,62 @@ def _a_template(numerology):
     return np.sqrt(2) * wave
 
 
-def _find_ofdm(base):
+#: Samples in one transform of the preamble search: 0.3 s of new audio and the longest preamble.
+_BLOCK = 3840
+
+
+@lru_cache(maxsize=None)
+def _a_spectra(numerology):
+    template = _a_template(numerology)
+    centres = (0, -800, 800) if numerology == 'Slice' else (0,)
+    offsets = np.add.outer(centres, np.arange(-60, 61, 10)).ravel()
+    turns = np.exp(2j * np.pi * offsets[:, None] * np.arange(len(template)) / draft.BASE_RATE)
+    return fft(template * turns, _BLOCK).conj()
+
+
+def _preamble_strength(base, numerology):
+    """The best normalized correlation of one OFDM preamble with the audio from each sample on."""
+    template = _a_template(numerology)
+    size, count = len(template), len(base) - len(template) + 1
+    power = np.cumsum(np.r_[0., base.real ** 2 + base.imag ** 2])
+    # Silence after a signal holds the transforms' rounding, which must not read as a match.
+    floor = 1e-13 * power[-1] + 1e-30
+    norm = (power[size:] - power[:-size] + floor) * np.vdot(template, template).real
+    best = np.empty(count)
+    step = _BLOCK - size + 1
+    for at in range(0, count, step):
+        heard = fft(base[at:at + _BLOCK], _BLOCK)
+        found = ifft(heard * _a_spectra(numerology), overwrite_x=True)[:, :min(step, count - at)]
+        best[at:at + step] = (found.real ** 2 + found.imag ** 2).max(0)
+    return np.sqrt(best / norm)
+
+
+class _Strengths:
+    """`_preamble_strength` of each numerology over overlapping searches, worked out once for each sample."""
+    #: Baseband samples at the end of a search that its low-pass filter had not all the audio for.
+    EDGE = 11
+
+    def __init__(self):
+        self._first, self._kept = 0, {}
+
+    def __call__(self, base, first):
+        """Strengths over `base`, whose first sample is `first` of the 48 kHz audio."""
+        skip, off_grid = divmod(first - self._first, 6)
+        reusable = skip >= 0 and not off_grid
+        strengths = {}
+        for numerology in ('Normal', 'Long', 'Slice'):
+            if len(base) < len(_a_template(numerology)):
+                continue
+            kept = self._kept.get(numerology, np.empty(0))[skip:] if reusable else np.empty(0)
+            strengths[numerology] = np.r_[kept, _preamble_strength(base[len(kept):], numerology)]
+        self._first, self._kept = first, {name: one[:-self.EDGE] for name, one in strengths.items()}
+        return strengths
+
+
+def _find_ofdm(base, strengths):
     found = []
     taken = np.zeros(len(base) + 9, bool)
-    for numerology in ('Normal', 'Long', 'Slice'):
-        template = _a_template(numerology)
-        if len(base) < len(template):
-            continue
-        norm = np.sqrt(np.maximum(
-            fftconvolve(np.abs(base) ** 2, np.ones(len(template)), 'valid'), 0.)
-                       * np.vdot(template, template).real + 1e-30)
-        best = np.zeros(len(norm))
-        centres = (0, -800, 800) if numerology == 'Slice' else (0,)
-        for centre in centres:
-            for offset in range(-60, 61, 10):
-                turned = template * np.exp(2j * np.pi * (centre + offset)
-                                           * np.arange(len(template)) / draft.BASE_RATE)
-                correlation = fftconvolve(base, turned[::-1].conj(), 'valid')
-                best = np.maximum(best, np.abs(correlation) / norm)
+    for numerology, best in strengths.items():
         threshold = .22 if numerology == 'Slice' else .25
         candidates = np.flatnonzero(best >= threshold)
         for at in candidates:
@@ -547,33 +569,27 @@ def _find_ofdm(base):
     return sorted((start, numerology) for start, numerology, _ in selected[:8])
 
 
-def _ofdm_preamble_score(base, numerology):
-    template = _a_template(numerology)
-    origin = 140 if numerology == 'Slice' else 40
-    if len(base) < origin + len(template):
-        return 0.
-    heard = base[origin:origin + len(template)]
-    return float(abs(np.vdot(template, heard))
-                 / np.sqrt(np.vdot(template, template).real * np.vdot(heard, heard).real + 1e-30))
+#: What a tone's frequency is searched over: the bins of a 16384-point transform within 75 Hz.
+_NEAR_HZ = np.array([*range(26), *range(-25, 0)]) * draft.RATE / 16384
+
+
+def _best_offset(pieces, frequencies):
+    """How far off the tones of `frequencies` are, one of them in each of the pieces."""
+    when = np.arange(pieces.shape[1]) / draft.RATE
+    turned = pieces * np.exp(-2j * np.pi * frequencies[:, None] * when)
+    score = np.sum(np.abs(turned @ np.exp(-2j * np.pi * np.outer(when, _NEAR_HZ))) ** 2, axis=0)
+    best = int(score.argmax())
+    offset = float(_NEAR_HZ[best])
+    if 0 < best < len(score) - 1:
+        left, middle, right = np.log(score[best - 1:best + 2] + 1e-30)
+        offset += float(.5 * (left - right) / (left - 2 * middle + right) * draft.RATE / 16384)
+    return offset
 
 
 def _mfsk_offset(samples):
     pattern = mfsk.preamble()
     starts = np.arange(16) * 1344 + 384
-    pieces = samples[starts[:, None] + np.arange(960)]
-    frequency = draft.CENTRE_HZ + (pattern - 23.5) * 50
-    pieces = pieces * np.exp(-2j * np.pi * frequency[:, None] * np.arange(960) / draft.RATE)
-    nfft = 16384
-    spectrum = np.fft.fft(pieces, nfft, axis=1)
-    hz = np.fft.fftfreq(nfft, 1 / draft.RATE)
-    bins = np.flatnonzero(np.abs(hz) <= 75)
-    score = np.sum(np.abs(spectrum[:, bins]) ** 2, axis=0)
-    best = int(score.argmax())
-    offset = float(hz[bins[best]])
-    if 0 < best < len(score) - 1:
-        left, middle, right = np.log(score[best - 1:best + 2] + 1e-30)
-        offset += float(.5 * (left - right) / (left - 2 * middle + right)
-                        * draft.RATE / nfft)
+    offset = _best_offset(samples[starts[:, None] + np.arange(960)], draft.CENTRE_HZ + (pattern - 23.5) * 50)
     starts = np.arange(16) * 1344
     energy = _tone_energy(samples, starts, 'R0', 48, offset)
     heard = energy.argmax(1)
@@ -602,20 +618,7 @@ def _known_tone_offset(samples, starts, mode, bins):
     pieces = samples[np.asarray(starts)[:, None] + lead + np.arange(length)]
     spacing = 50 if mode == 'R0' else draft.RATE / size
     frequencies = draft.CENTRE_HZ + (np.asarray(bins) - (count - 1) / 2) * spacing
-    pieces = pieces * np.exp(-2j * np.pi * frequencies[:, None]
-                             * np.arange(length) / draft.RATE)
-    nfft = 16384
-    spectrum = np.fft.fft(pieces, nfft, axis=1)
-    hz = np.fft.fftfreq(nfft, 1 / draft.RATE)
-    candidates = np.flatnonzero(np.abs(hz) <= 75)
-    score = np.sum(np.abs(spectrum[:, candidates]) ** 2, axis=0)
-    best = int(score.argmax())
-    offset = float(hz[candidates[best]])
-    if 0 < best < len(score) - 1:
-        left, middle, right = np.log(score[best - 1:best + 2] + 1e-30)
-        offset += float(.5 * (left - right) / (left - 2 * middle + right)
-                        * draft.RATE / nfft)
-    return offset
+    return _best_offset(pieces, frequencies)
 
 
 def _tone_likelihood(energy):
@@ -697,32 +700,37 @@ def _viterbi_values(values, generators, constraint):
         if np.any(values >= 1 << len(generators)):
             return np.zeros(count, np.uint8)
     states = 1 << (constraint - 1)
-    destinations = np.arange(states)
-    bit = destinations & 1
-    first = destinations >> 1
-    second = first + states // 2
     outputs, distance = _value_trellis(generators, constraint)
-    sequence = np.tile(values.astype(np.float32), (3, 1)) if soft else np.tile(values, 3)
+    if soft:
+        first = outputs[:states // 2].T.astype(np.intp)
+        costs = (-value[first] for _ in range(3) for value in values.astype(np.float32))
+    else:
+        costs = (distance[:states // 2, :, value].T for _ in range(3) for value in values)
+    return _tail_biting(costs, states)[count:2 * count]
+
+
+def _tail_biting(costs, states):
+    """The input bits of the cheapest path through a code whose every generator has its first and last taps.
+
+    States k and k + half lead to 2k and 2k + 1, and what a 0 costs from the one is what a
+    1 costs from the other. Each of `costs` is the 0 and the 1 from the lower half."""
+    half = states // 2
     metric = np.zeros(states, np.float32)
-    from_first, from_second = outputs[first, bit], outputs[second, bit]
     history = []
-    for value in sequence:
-        if soft:
-            one = metric[first] - value[from_first]
-            two = metric[second] - value[from_second]
-        else:
-            one = metric[first] + distance[first, bit, value]
-            two = metric[second] + distance[second, bit, value]
-        choose = two < one
-        metric = np.where(choose, two, one)
-        previous = np.where(choose, second, first).astype(np.int32)
-        history.append(previous)
+    for zero, one in costs:
+        low, high = metric[:half], metric[half:]
+        ways = (low + zero, high + one), (low + one, high + zero)
+        metric, choose = np.empty(states, np.float32), np.empty(states, bool)
+        for bit, (lower, upper) in enumerate(ways):
+            choose[bit::2] = upper < lower
+            metric[bit::2] = np.minimum(lower, upper)
+        history.append(choose)
     state = int(metric.argmin())
     bits = []
-    for previous in reversed(history):
+    for choose in reversed(history):
         bits.append(state & 1)
-        state = int(previous[state])
-    return np.array(bits[::-1][count:2 * count], np.uint8)
+        state = (state >> 1) + half * int(choose[state])
+    return np.array(bits[::-1], np.uint8)
 
 
 @lru_cache(maxsize=None)
@@ -885,29 +893,11 @@ def _ofdm_header(base, numerology, forced_offset=None):
 def _viterbi_bits_soft(observations, generators, constraint):
     observations = np.asarray(observations, np.float32)
     states = 1 << (constraint - 1)
-    destination = np.arange(states)
-    bit = destination & 1
-    first = destination >> 1
-    second = first + states // 2
     outputs = _bit_trellis(generators, constraint)
     sequence = np.tile(observations, (3, 1))
     signs = 1 - 2 * outputs.astype(np.float32)
-    branches = (.5 * np.nan_to_num(sequence) @ signs.reshape(-1, len(generators)).T)
-    branches = branches.reshape(len(sequence), states, 2)
-    metric = np.zeros(states, np.float32)
-    history = []
-    for branch in branches:
-        one = metric[first] - branch[first, bit]
-        two = metric[second] - branch[second, bit]
-        choose = two < one
-        metric = np.where(choose, two, one)
-        history.append(np.where(choose, second, first).astype(np.int32))
-    state = int(metric.argmin())
-    bits = []
-    for previous in reversed(history):
-        bits.append(state & 1)
-        state = int(previous[state])
-    return np.array(bits[::-1][len(observations):2 * len(observations)], np.uint8)
+    branches = .5 * np.nan_to_num(sequence) @ signs[:states // 2].transpose(1, 2, 0)
+    return _tail_biting(-branches.transpose(1, 0, 2), states)[len(observations):2 * len(observations)]
 
 
 @lru_cache(maxsize=None)

@@ -892,6 +892,38 @@ def test_foreign_conack_does_not_seize_the_caller():
     assert pair.relay.log[-1] == ("W9SSJ", CONACK[500])
 
 
+def test_a_grant_wider_than_the_call_is_another_callers():
+    """A gateway heard on 20 m on 2026-12-27: it repeated ConAck2000 to a caller whose session id
+    is also ours while we called at 500 Hz, and then acknowledged that caller."""
+    assert session_id("N1AAY", "K7ABC") == session_id("W9SSJ", "K7ABC")
+    pair = Pair(bandwidth=500)
+    pair.caller.connect("K7ABC")
+    pair.relay.q.clear()
+    ours = pair.caller.expected_session
+
+    for at, ft in ((3.7, CONACK[2000]), (7.6, CONACK[2000]), (11.0, CONACK[2000]), (12.6, _dataack_for(76))):
+        pair.caller.tick(at)
+        pair.caller.on_receive(ft, bytes([12]) * 3 if ft == CONACK[2000] else b"", ours, True)
+    assert not pair.caller.connected and pair.obs_a.connects == []
+    assert {ft for _, ft in pair.relay.log} == {S.CONREQ_MAX[500]}
+
+    pair.relay.q.clear()
+    pair.caller.on_receive(CONACK[500], bytes([12]) * 3, ours, True)
+    pair.caller.on_receive(_dataack_for(76), b"", ours, True)
+    assert pair.obs_a.connects == [("K7ABC", 500)]
+
+
+@pytest.mark.parametrize("forced, granted, linked", [
+    (False, 200, True), (False, 500, True), (False, 1000, False),
+    (True, 200, False), (True, 500, True), (True, 1000, False)])
+def test_the_grants_that_answer_a_500_hz_call(forced, granted, linked):
+    pair = Pair(bandwidth=500)
+    pair.caller.bandwidth_forced = forced
+    pair.caller.connect("K7ABC")
+    pair.caller.on_receive(CONACK[granted], bytes([12]) * 3, pair.caller.expected_session, True)
+    assert (pair.relay.log[-1][1] == CONACK[granted]) == linked
+
+
 def test_foreign_dataack_does_not_clear_outstanding_data():
     """A DATAACK from another session must not delete bytes our peer has never
     acknowledged."""

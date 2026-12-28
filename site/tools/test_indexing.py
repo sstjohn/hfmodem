@@ -19,7 +19,7 @@ DESK = {'demo/index.html', 'demo/logbook.html', 'demo/console-tools.html'}
 PRIMARY = ({'docs/' + name for name, _, _ in build.DOCUMENTS}
            | {'docs/viz/' + name for name in build.ROUTES})
 REFERENCES = {build.reference_route(source).as_posix() for source in build.REFERENCE_FILES - PRIMARY
-              if not source.endswith('.z')}
+              if not source.endswith(build.DOWNLOADS)}
 # GitHub Pages serves the not-found page at every missing URL; it names none.
 MISSING = '404.html'
 NOINDEX = DESK | REFERENCES | {MISSING}
@@ -76,7 +76,7 @@ class Indexing(unittest.TestCase):
                 href = re.search(r'<link rel="canonical" href="([^"]+)">', text)[1]
                 self.assertIn(href, destinations, route)
         retired = json.loads((build.ROOT / 'site/tools/retired-logbook-paths.json').read_text())
-        expected = {build.reference_route(source).as_posix() for source in build.MOVED}
+        expected = {build.archive_route(source).as_posix() for source in build.MOVED}
         expected.update(('examples/vara/index.html', 'examples/pactor3/index.html'))
         # A grown ledger may reuse a retired browse route as a real page.
         expected.update(route for route in retired if not route.startswith('logbook/') or self.forward(self.pages[route]))

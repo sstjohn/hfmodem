@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""`console wspr monitor --hop` and `console wspr send --hop`: another band for each slot."""
+"""`--hop` of `console wspr monitor`, `console wspr send` and `console ohfd send`: one band after another."""
 from __future__ import annotations
 
 import math
@@ -28,10 +28,10 @@ def listed(which):
     return ', '.join(map(str, which)) + ' m' if which else 'no band'
 
 
-def chosen(args, cfg, watts):
-    """The dial of each band to listen on, and the bands to send on."""
+def chosen(args, mode, cfg, watts=None, hz=None, out_of_reach=None):
+    """The dial of each band to listen on, and the bands to send on: those that are not `out_of_reach`."""
     listen = named(args.hop, hopping.SCHEDULE)
-    dials = {band: air.dial_for(WSPR, band, cfg, watts) for band in listen}
+    dials = {band: air.dial_for(mode, band, cfg, watts) for band in listen}
     if watts is None:
         return dials, ()
     if 'all' in args.hop and not args.tx:
@@ -41,7 +41,7 @@ def chosen(args, cfg, watts):
         raise ValueError(f'--tx {" ".join(map(str, outside))}: not among the bands of --hop, {listed(listen)}.')
     send, refused = [], {}
     for band in named(asked, listen):
-        if why := air.refusal(WSPR, dials[band], 1500, cfg, watts) or air.too_low(cfg, watts, dials[band]):
+        if why := air.refusal(mode, dials[band], hz, cfg, watts) or out_of_reach(args, cfg, watts, dials[band]):
             refused[band] = why
         else:
             send.append(band)
@@ -50,6 +50,10 @@ def chosen(args, cfg, watts):
     for band, why in refused.items():
         print(f'{band} m is only listened to: {why}')
     return dials, tuple(send)
+
+
+def show(h):
+    print(f'  {h.band_m or "?":>3} m  {air.spell(h)}', flush=True)
 
 
 class Heard:
@@ -63,7 +67,7 @@ class Heard:
         self.before = planner.recent_reports(datetime.fromtimestamp(clock(), timezone.utc))
 
     def __call__(self, h):
-        print(f'  {h.band_m or "?":>3} m  {air.spell(h)}', flush=True)
+        show(h)
         self.found = [one for one in self.found if one.slot > h.slot - self.recent_s] + [h]
 
     def soundings(self):
@@ -105,32 +109,47 @@ def planned(args, dials, send, heard, every=5):
     return plan, first
 
 
-def send(args, cfg, path, *, prepare, messages, reports, fly):
-    """`prepare`, `messages`, `reports` and `fly` are the console's own for a message sent on one dial."""
-    if args.every < hopping.LEAST_EVERY:
+def in_turn(args, mode, dials, send, hz):
+    """The same for a mode without slots."""
+    plan = hopping.Rounds(tuple(dials), send, mode, args.every)
+    print(f'{mode.name.upper()} on each band in turn, {plan.stay_s:.0f} s at a time')
+    for band, dial in dials.items():
+        print(f'  {band:3} m  dial {dial / 1e3:g} kHz USB, '
+              + (f'{(dial + hz) / 1e6:.6f} MHz: sends for {mode.duration_s:.0f} s, then listens' if band in send
+                 else 'listens'))
+    return plan, 0
+
+
+def send(args, mode, cfg, path):
+    from .harrier import messages, out_of_reach, payloads, prepare, published, say_pieces, say_ramp, turns
+    if mode.clocked and args.every < hopping.LEAST_EVERY:
         raise ValueError(f'--every is at least {hopping.LEAST_EVERY} with --hop')
-    _, watts, hz = prepare(args, WSPR, cfg)
-    dials, tx = chosen(args, cfg, watts)
-    texts, heard = messages(args, WSPR, cfg, watts), Heard(cfg)
-    plan, first = planned(args, dials, tx, heard, args.every)
-    print(f'  {" / ".join(texts)}, {config.spell_power(watts)}, {hz:g} Hz audio\n'
-          f'  at most one slot in {args.every}, '
+    _, watts, hz = prepare(args, mode, cfg)
+    dials, tx = chosen(args, mode, cfg, watts, hz, out_of_reach)
+    texts = messages(args, mode, cfg, args.ramp[0] if args.ramp else watts)
+    kept = Heard(cfg) if mode.clocked else None
+    plan, first = planned(args, dials, tx, kept, args.every) if mode.clocked else in_turn(args, mode, dials, tx, hz)
+    print(f'  {" / ".join(texts) if mode.clocked else texts[0]}' + ('' if args.ramp else f', {config.spell_power(watts)}')
+          + f', {hz:g} Hz audio\n  ' + (f'at most one slot in {args.every}, ' if mode.clocked else '')
           + (f'{args.times} transmissions' if args.times else 'until Ctrl-C')
           + f'\n  the antenna has to suit {"each of " if tx[1:] else ""}{listed(tx)}\n'
-          f"  the radio's own time-out has to allow {WSPR.duration_s:.0f} s", flush=True)
+          f"  the radio's own time-out has to allow {mode.duration_s:.0f} s", flush=True)
+    if args.ramp:
+        say_ramp(args.ramp, 'with each transmission' if mode.clocked else 'each time round')
+    say_pieces(payloads(args))
     if args.dry_run:
         return 0
 
-    def session(on):
-        if not args.text:
-            texts[:] = air.introductions(WSPR, on.call, cfg.station.grid, on.watts)
-        heard.clock = on.clock
-        with reports(args.pskreporter, cfg, to_wsprnet=args.wsprnet, clock=on.clock) as tell:
-            hopping.run(on, plan, dials, texts, hz, first=first, times=args.times or 0, heard=taking(heard, tell))
+    def session(on, tell):
+        if kept:
+            kept.clock = on.clock
+        hopping.run(on, plan, dials, turns(args, mode, cfg, on, texts), hz, first=first, times=args.times or 0,
+                    heard=taking(kept or show, tell))
     try:
-        return fly(args, WSPR, cfg, path, session, dials[tx[0]], watts, hand_on=lambda found, stopped: False)
+        return published(args, mode, cfg, path, session, dials[tx[0]], watts, hand_on=lambda found, stopped: False)
     finally:
-        heard.file()
+        if kept:
+            kept.file()
 
 
 def monitor(args, unset, cfg, path, *, reports):
@@ -138,7 +157,7 @@ def monitor(args, unset, cfg, path, *, reports):
     from . import claim
     if other := [name for name, value in unset.items() if name not in PARTS and getattr(args, name) != value]:
         raise ValueError('--hop does not go with ' + ', '.join('--' + name.replace('_', '-') for name in other) + '.')
-    dials, _ = chosen(args, cfg, None)
+    dials, _ = chosen(args, WSPR, cfg)
     heard = Heard(cfg)
     plan, first = planned(args, dials, (), heard)
     clock = air.Clock()

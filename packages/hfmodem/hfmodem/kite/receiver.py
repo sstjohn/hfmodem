@@ -110,7 +110,17 @@ class _ToneSync:
         self.offsets = np.arange(-self.REACH, self.REACH + 1)
         self._bins = (4 * np.arange(16)[:, None] - 30 + self.offsets) % _BINS
         self._patterns = sorted({kind.pattern + version for kind in kinds for version in range(kind.versions)})
-        self._place = {pattern: at for at, pattern in enumerate(self._patterns)}
+        place = {pattern: at for at, pattern in enumerate(self._patterns)}
+        # For the kinds whose blocks lie alike: where, each kind and version, and the columns of
+        # `_block` with its own pattern and with those its middle block may name.
+        self._layouts = []
+        for blocks, versions in dict.fromkeys((kind.blocks, kind.versions) for kind in kinds):
+            names = [(kind, version) for kind in kinds if (kind.blocks, kind.versions) == (blocks, versions)
+                     for version in range(versions)]
+            self._layouts.append((4 * np.array(blocks[1:]), names,
+                                  [place[kind.pattern + version] for kind, version in names],
+                                  np.array([[place[kind.pattern + (version + count) % versions]
+                                             for count in range(versions)] for kind, version in names])))
         self._samples = np.empty(0, complex)
         # By hop: each tone's standing over the others, then each pattern's block from there.
         shape = (0, 16, len(self.offsets))
@@ -153,26 +163,22 @@ class _ToneSync:
         known = len(self._block)
         self._block = np.concatenate([self._block, block])
         found = []
-        for kind in self.kinds:
-            _, middle, last = (4 * at for at in kind.blocks)
+        for (middle, last), names, own, turned in self._layouts:
             # The starts whose last block is among the new rows.
-            starts = np.arange(max(0, known - last), len(self._block) - last)
-            if not len(starts):
-                continue
-            for version in range(kind.versions):
-                own = self._place[kind.pattern + version]
-                before, after = self._block[starts, own], self._block[starts + last, own]
-                middles = np.stack([
-                    self._block[starts + middle, self._place[kind.pattern + (version + count) % kind.versions]]
-                    for count in range(kind.versions)])
-                best = middles[..., 0].argmax(0)
-                named = np.take_along_axis(middles, best[None, ..., None], 0)[0]
+            fresh = np.arange(max(0, known - last), len(self._block) - last)
+            for starts in np.split(fresh, range(256, len(fresh), 256)):
+                before, after = self._block[starts][:, own], self._block[starts + last][:, own]
+                middles = self._block[starts + middle][:, turned]
+                best = middles[..., 0].argmax(2, keepdims=True)
+                named = np.take_along_axis(middles, best[..., None], 2)[:, :, 0]
                 total = (before[..., 0] + after[..., 0] + named[..., 0]) / 24
+                good = total >= draft.TONE_THRESHOLD
+                if not good.any():
+                    continue
                 hits = np.stack([before[..., 1], after[..., 1], named[..., 1]])
-                good = ((total >= draft.TONE_THRESHOLD) & (hits.sum(0) >= draft.TONE_HITS)
-                        & (np.sort(hits, 0)[1] >= draft.TONE_SECOND_BLOCK_HITS))
-                for row, bin_ in zip(*np.nonzero(good)):
-                    found.append((float(total[row, bin_]), kind, version,
+                good &= (hits.sum(0) >= draft.TONE_HITS) & (np.sort(hits, 0)[1] >= draft.TONE_SECOND_BLOCK_HITS)
+                for which, row, bin_ in zip(*np.nonzero(good.swapaxes(0, 1))):
+                    found.append((float(total[row, which, bin_]), *names[which],
                                   (self._first + int(starts[row])) * _HOP, float(self.offsets[bin_] * _BIN_HZ)))
         extra = max(0, len(self._block) - self.hold)
         self._block, self._first = self._block[extra:], self._first + extra
@@ -288,11 +294,13 @@ class _OfdmSync:
         self._turns = (np.arange(size) + self._shifts[:, None]) % size
         self._loudest = 0.
 
-    def feed(self, samples):
-        """(statistic, control, start, offset) of every preamble that ended here."""
+    def feed(self, samples, last=False):
+        """(statistic, control, start, offset) of every preamble, by whole blocks of `POINTS`.
+
+        The shortest frame is longer than a block, so none is found too late to read."""
         self._samples = np.concatenate([self._samples, samples])
         found = []
-        while (count := min(self.POINTS, len(self._samples)) - self.SPAN + 1) > 0:
+        while (count := min(self.POINTS, len(self._samples)) - self.SPAN + 1) > (0 if last else self.POINTS - self.SPAN):
             found += self._look(self._samples[:self.SPAN + count - 1], count)
             self._samples = self._samples[count:]
             self._first += count
@@ -472,9 +480,9 @@ class Receiver:
 
     def flush(self):
         """The frames in what the filters still hold, once the audio is over."""
-        return self.take(np.zeros(PERIOD, complex))
+        return self.take(np.zeros(PERIOD, complex), last=True)
 
-    def take(self, samples):
+    def take(self, samples, last=False):
         """More of the passband as complex samples at 8 kHz."""
         if not len(samples):
             return []
@@ -483,7 +491,7 @@ class Receiver:
         for grid, band, heard, sync, waiting in self._airs:
             limited = band.feed(samples)
             heard.add(limited)
-            waiting += [(start - band.delay, control, offset) for _, control, start, offset in sync.feed(limited)]
+            waiting += [(start - band.delay, control, offset) for _, control, start, offset in sync.feed(limited, last)]
             frames += self._ofdm_frames(grid, heard, waiting)
         self._told = [one for one in self._told if one.end > self._heard.first]
         self._spoilt = [one for one in self._spoilt if one[2] > self._heard.first]

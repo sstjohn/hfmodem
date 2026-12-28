@@ -599,10 +599,12 @@ pilots` per band. BW2750 L5–9 and BW2300 L5–9 carry the same records (seeds,
 lengths and pilot draws); BW2750 L10 is a record of its own, and BW500 L5–6 are
 BW500's records 4 and 5.
 
-**Pulses** are measured taps, not a closed form: P500 is BW500's 513-tap pulse
-(`tx/bw500_pulse.py`), P8 and P9 are 2049-tap fits over offsets −1024..1024
-(`tx/tone_pulse.py`). Crossed, P8 and P9 read each other's rows at −27 dB, so they
-are two pulses and not two fits of one.
+**Pulses** come from `tx/tone_pulse.py`. Each is worked out at 3 kHz, 32 points to a
+symbol, and raised to 48 kHz by a 32-tap Hamming-windowed low-pass filter with its
+corner at 125 Hz. P8 and P9 are the root raised cosine at roll-off 1, held to 128 and
+64 points: 2081 and 1057 taps. P500 is the raised cosine at roll-off 1 for half that
+symbol and ends by itself at 513 taps. P8 and P9 differ only in where they end, and
+read each other's rows at −27 dB.
 
 **Burst edges** are the pulses' own: the burst rises and falls with its first and
 last pulses and carries no extra ramp. L5 at BW2300 runs 383·512 + 336 samples

@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""WSPR on a band for each slot, by the schedule that hopping stations share.
+"""Beacons on one band after another.
 
-WSJT-X's user guide (10.1, Band Hopping) gives each two-minute slot of a twenty-minute cycle
-to one band. Stations that follow it meet there."""
+WSPR goes by the schedule that hopping stations share: WSJT-X's user guide (10.1, Band Hopping)
+gives each two-minute slot of a twenty-minute cycle to one band, and stations that follow it meet
+there. OHFD keeps no slots, and takes its bands in turn."""
 from __future__ import annotations
 
 import datetime as dt
@@ -14,9 +15,11 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 
 from hfmodem.core.audio import BurstInvalidated
+from hfmodem.core.config import spell_power
 from hfmodem.core.locator import grid_to_latlon
 from hfmodem.core.rig import RigError
-from hfmodem.harrier.slot import READY_S, WSPR
+from hfmodem.harrier.ohfd import LOOK_S
+from hfmodem.harrier.slot import READY_S, WSPR, Listener, Mode
 
 #: The band of each slot of the cycle, which begins at minutes 00, 20 and 40.
 SCHEDULE = (160, 80, 60, 40, 30, 20, 17, 15, 12, 10)
@@ -80,6 +83,8 @@ class Plan:
     _owed: float = 1.0
     #: The slots last sent in. Those after them, and the same ones a cycle later, are for listening.
     _sent: deque[int] = field(default_factory=lambda: deque(maxlen=len(SCHEDULE)))
+    #: How long to stay on a band from the start of its slot.
+    stay_s = WSPR.start_s + WSPR.duration_s + Listener.LATE_S
 
     def band(self, slot: int, sending: bool) -> int:
         """Where a slot is spent: always one of `listen`."""
@@ -104,20 +109,38 @@ class Plan:
         self._sent.append(slot)
         return band, True
 
-    def drop(self, band: int) -> None:
-        """Send no more on a band."""
-        self.send = tuple(b for b in self.send if b != band)
-
     def preview(self, slot: int, slots: int = len(SCHEDULE)) -> list[tuple[int, int, bool]]:
         """The slots to come, as they go if nothing gets in the way."""
         ahead = replace(self, turns=self.turns.copy(), _sent=self._sent.copy())
         return [(n, *ahead.step(n)) for n in range(slot, slot + slots)]
 
 
-def run(air, plan: Plan, dials: dict[int, int], texts: list[str], hz: float, *, first: int = 0,
+@dataclass
+class Rounds:
+    """The bands in turn. Each visit sends once, if it may, and listens for the rest of `every` transmissions' time."""
+    listen: tuple[int, ...]
+    send: tuple[int, ...]
+    mode: Mode
+    every: int = 5
+    _visits: int = 0
+
+    @property
+    def stay_s(self) -> float:
+        # A message is read up to `LOOK_S` after it ends.
+        return self.every * self.mode.period_s + LOOK_S
+
+    def step(self, slot: int) -> tuple[int, bool]:
+        band = self.listen[self._visits % len(self.listen)]
+        self._visits += 1
+        return band, band in self.send
+
+
+def run(air, plan: Plan | Rounds, dials: dict[int, int], texts, hz: float, *, first: int = 0,
         times: int = 0, until: float = math.inf, heard) -> int:
-    """Spend each slot from `first` on its band, until `times` transmissions are out or the time is up.
-    `air` is an open `station_runtime.OnAir`.
+    """Go from band to band as planned, from slot `first`, until `times` transmissions are out or the time is up.
+    `air` is an open `station_runtime.OnAir`, and `texts` are as for its `next_text`. A ramp goes
+    on by a step with each transmission, on whichever band. For bands taken in turn each band has the
+    ramp to itself, or it could meet the same few steps every time.
 
     A band the radio will not send on, or stops sending on, is only listened to from then on."""
     sent, failed = Counter(), 0
@@ -133,26 +156,28 @@ def run(air, plan: Plan, dials: dict[int, int], texts: list[str], hz: float, *, 
             failed += 1
             if failed == TUNES or air.stopped:
                 raise
-            air.say(f"{at}  {error}" + ("; nothing is sent in this slot" if sends else ""))
+            air.say(f"{at}  {error}" + ("; nothing is sent this time" if sends else ""))
             sends = False
+        if not air.mode.clocked:
+            slot = air.next_slot()
         if sends:
-            text = texts[sent[band] % len(texts)]
             air.until(air.begins(slot) + air.mode.start_s - 2 * READY_S, heard)
             if air.stopped:
                 break
-            air.say(f"{at}  sending {text}")
             try:
-                air.set_power()
+                if not air.ramp:
+                    air.set_power()
+                text = air.next_text(texts, air.sent if air.ramp and air.mode.clocked else sent[band])
+                air.say(f"{at}  sending {f'at {spell_power(air.watts)}: ' if air.ramp else ''}{text}")
                 sent[band] += air.send(text, slot, hz)
             except (RigError, BurstInvalidated) as error:
                 if air.stopped or air.station.rig.retired:
                     raise
-                plan.drop(band)
-                air.may_send_on = plan.send
+                air.may_send_on = plan.send = tuple(b for b in plan.send if b != band)
                 air.say(f"{at}  {error}; nothing more is sent on this band")
         elif not failed:
             air.say(f"{at}  listening")
-        air.until(air.begins(slot) + air._ear.due_s + 0.3, heard)
+        air.until(air.begins(slot) + plan.stay_s + 0.3, heard)
         slot = max(slot + 1, air.next_slot())
     if times and not plan.send:
         air.say("no band is left to send on")

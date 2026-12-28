@@ -17,9 +17,9 @@ from setuptools.command.sdist import sdist
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
-# hfmodem/operator would shadow the standard library's operator if hfmodem/ led sys.path from the start.
-RUN = ("import operator, runpy, sys; sys.path.insert(0, 'hfmodem'); name = sys.argv.pop(1); "
-       "runpy.run_module(name, run_name='__main__', alter_sys=True)")
+# An isolated build has none of the dependencies that hfmodem/__init__ imports.
+RUN = ("import runpy, sys, types; package = sys.modules['hfmodem'] = types.ModuleType('hfmodem'); "
+       "package.__path__ = ['hfmodem']; runpy.run_module(sys.argv.pop(1), run_name='__main__', alter_sys=True)")
 
 
 def operator_source():
@@ -57,9 +57,9 @@ class OperatorBuild(build_py):
         copy_operator(resources)
         if not self.editable_mode:
             self.package_t1()
-            subprocess.run([sys.executable, '-c', RUN, 'osprey.coding', root / 'hfmodem/osprey/graphs.dat'],
+            subprocess.run([sys.executable, '-c', RUN, 'hfmodem.osprey.coding', root / 'hfmodem/osprey/graphs.dat'],
                            cwd=HERE, check=True)
-            subprocess.run([sys.executable, '-c', RUN, 'goshawk.measure', root / 'hfmodem/goshawk/tables.json'],
+            subprocess.run([sys.executable, '-c', RUN, 'hfmodem.goshawk.measure', root / 'hfmodem/goshawk/tables.json'],
                            cwd=HERE, check=True)
             self.package_c2_tables()
             self.package_ion_tables()
@@ -72,7 +72,7 @@ class OperatorBuild(build_py):
 
     def package_t1(self):
         target = Path(self.build_lib).resolve() / 'hfmodem/osprey/T1.json'
-        subprocess.run([sys.executable, '-c', RUN, 'osprey.t1', str(target)],
+        subprocess.run([sys.executable, '-c', RUN, 'hfmodem.osprey.t1', str(target)],
                        cwd=HERE, check=True)
 
     def package_ion_tables(self):

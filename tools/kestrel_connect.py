@@ -47,8 +47,8 @@ from rig_client import (CAT_UNKEY_CONFIRMED_STATUSES, CAT_UNKEY_UNCONFIRMED,
 
 from hfmodem.core import (audio_copy, audio_io, band, config, console, cwid, goodbye, identification, keying,
                           levels, rates)
-from hfmodem.core.audio import (WARM_S, drop_output, hold_output, host_api_name, play_drained,
-                                timestamp_limitation, warm_output)
+from hfmodem.core.audio import (READER_LOST_S, READER_STALL_S, WARM_S, drop_output, hold_output, host_api_name,
+                                play_drained, timestamp_limitation, warm_output)
 from hfmodem.core.busy import (DEAF_DBFS, MUTE_DROP_DB, POUNCE_WINDOW_S, level_range,
                                receiver_fault)
 from hfmodem.core.busy import is_busy as _is_busy
@@ -1219,6 +1219,14 @@ class AudioVaraIO(_MailSeam, VaraIO):
             self._pump_fault = exc
             print(f"VARA capture pump stopped at sample {self.samples}: {exc!r}", flush=True)
 
+    def _catch_up(self):
+        """Give a pump that is behind the card time to hand over what the card has delivered."""
+        deadline = time.monotonic() + READER_LOST_S
+        while (self._pump_thread is not None and self._io.frames - self._native_end > READER_STALL_S * FS
+               and time.monotonic() < deadline):
+            self._check_capture()
+            time.sleep(.01)
+
     def _check_capture(self):
         if self._pump_fault is not None:
             raise RuntimeError('VARA capture pump stopped') from self._pump_fault
@@ -1501,6 +1509,11 @@ class AudioVaraIO(_MailSeam, VaraIO):
             self._pump_stop.set()
             if self._pump_thread is not None:
                 self._pump_thread.join(STOP_BUDGET_S)
+                unread = self._io.frames - self._native_end
+                if unread > 0:
+                    self.lost += unread
+                    print(f"  the last {unread / FS:.1f} s of audio was lost: the computer fell "
+                          f"behind the sound card", flush=True)
             self._run.clear()
 
     def stop_recording(self):
@@ -1606,6 +1619,7 @@ class AudioVaraIO(_MailSeam, VaraIO):
             self.hs.rx_gap(sample_start)
 
     def before_step(self):
+        self._catch_up()
         self._check_capture()
         with self._lock:
             gaps = self._capture_gaps
@@ -1755,6 +1769,8 @@ class AudioVaraIO(_MailSeam, VaraIO):
                 audio_start = self.samples
                 source_start = (getattr(self.rec, 'position', audio_start)
                                 if self.rec is not None else audio_start)
+                # What the card has delivered and the pump has not read yet came before this.
+                source_start += max(0, self._io.frames - self._native_end)
             self.trace_timing_event("play_start", waveform_samples=len(s),
                                     capture_samples=audio_start,
                                     buffer_samples=playing_from, cursor=self._consumed)
@@ -2030,6 +2046,9 @@ class AudioVaraIO(_MailSeam, VaraIO):
         busy, _per_sec, margin = _is_busy(audio[-take:] if len(audio) > take else audio,
                                           FS, occupied_hz("vara", bw))
         return busy, margin
+
+    def heard_last(self, secs: float) -> np.ndarray:
+        return self._receive_audio(tail=max(1, int(secs * FS)))[-int(secs * FS):]
 
     def rx_level_range(self, secs: float) -> tuple[float, float, float]:
         """`core.busy.level_range` over the last ``secs`` of RX audio.
@@ -2569,6 +2588,8 @@ def wait_clear_channel(io, bw: str, listen_first: float, force: bool,
         # Consume each window while waiting, so floor initialization cannot
         # accumulate a whole pounce budget of DSP work after the clear decision.
         io.prime_floor()
+        if budget and clear < 3 and (gain := getattr(io, "rf_gain", None)):
+            gain.heard(io.heard_last(seconds), busy)
         if budget and time.monotonic() - started > budget:
             print(f"  occupancy wait exceeded its {budget:g}s budget", flush=True)
             raise ChannelWaitExpired
@@ -3104,30 +3125,35 @@ def _run(args, identity, *, bank, admission=None) -> int:
     if not args.cat_ptt or args.dry_run:
         return _run_session(args, identity, bank=bank, admission=admission)
     rig = Rig(None, False, print, cat=cat_owner(admission))
-    cleaned = False
-    failed = False
     try:
         _install_unkey_handlers(rig)
         rig.armed = args.arm
         status = _run_session(args, identity, bank=bank, admission=admission, rig=rig)
     except BaseException:
-        failed = True
-        raise
-    finally:
-        try:
-            rig.shutdown()
-        except BaseException as exc:
-            print(f"CAT owner cleanup failed: {exc}", flush=True)
-        else:
-            cleaned = True
-            atexit.unregister(rig.shutdown)
-        unconfirmed_off = rig.keyed or (rig.cat_on_submitted and rig.released_low is not True)
-        # Atexit cannot change the status already reported to the launcher.
-        if (not cleaned or unconfirmed_off) and (not failed or rig.cat_on_submitted):
-            print("*** CAT UNKEY UNCONFIRMED; RF MAY BE KEYED — "
-                  "unkey it at the rig now. ***", flush=True)
-            return CAT_UNKEY_UNCONFIRMED
+        if _released(rig) or not rig.cat_on_submitted:
+            raise
+        return _unkey_unconfirmed()
+    if not _released(rig):
+        return _unkey_unconfirmed()
     return status if status in CAT_UNKEY_CONFIRMED_STATUSES else CAT_UNKEY_UNCONFIRMED
+
+
+def _released(rig):
+    """Shut the CAT owner down. Whether that left the radio unkeyed for certain."""
+    try:
+        rig.shutdown()
+    except BaseException as exc:
+        print(f"CAT owner cleanup failed: {exc}", flush=True)
+        return False
+    atexit.unregister(rig.shutdown)
+    return not (rig.keyed or rig.cat_on_submitted and rig.released_low is not True)
+
+
+def _unkey_unconfirmed():
+    # Atexit cannot change the status already reported to the launcher.
+    print("*** CAT UNKEY UNCONFIRMED; RF MAY BE KEYED — "
+          "unkey it at the rig now. ***", flush=True)
+    return CAT_UNKEY_UNCONFIRMED
 
 
 def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
@@ -3224,6 +3250,9 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
     from hfmodem.core import rxwidth
     if rig is not None and args.arm:
         cfg = keying.station()
+        if args.pounce_wait and not args.cat_ptt and os.environ.get("HFMODEM_RF_GAIN", "off") != "off":
+            from consolelib import rfgain
+            io.rf_gain = rfgain.Waiting()
         if rxwidth.enabled(cfg, getattr(args, 'rx_width', None)):
             io.rx_width = rig.follow_width(cfg)
     io.progress = progress_watch()

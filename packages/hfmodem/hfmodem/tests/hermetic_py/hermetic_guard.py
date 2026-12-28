@@ -75,7 +75,7 @@ SERIAL = re.compile(r"/dev/(?:tty[^\s\"',;]*|cu\.[^\s\"',;]*|pts/[^\s\"',;]+)|(?
 PORTS = {4532, 8300, 8301, 8515}
 RIGCTLD = 4532
 #: Public reception services, which tests answer for themselves.
-REPORTING = ("pskreporter.info", "wsprnet.org", "reversebeacon.net", "nc7j.com")
+REPORTING = ("pskreporter.info", "wsprnet.org", "wspr.live", "reversebeacon.net", "nc7j.com")
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 CLAIM = re.compile(r"/(private/)?tmp/hfmodem-rig-[^/]*\.claim$")
 if os.name == "posix":

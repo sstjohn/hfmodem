@@ -14,8 +14,12 @@ import sys
 import threading
 import time
 
+from hfmodem.core.config import WMHI_PROTOCOLS
 from hfmodem.core.operations import LeaseTimeout
 from hfhost.waits import join
+
+#: The name `build` serves the WMHI port over several modes by.
+TOGETHER = "wmhi"
 
 
 @dataclass
@@ -119,8 +123,20 @@ def build(cfg, *, station=None, log=print, failed=None, retain=None) -> dict[str
         radio = "" if served.keys else \
             "  -- NO RADIO: an application attaching here does not reach the air"
         endpoint = f" on {', '.join(served.endpoints)}" if served.endpoints else ' in process'
-        using = getattr(station.lanes.get(name), 'using', None) if station is not None else None
-        log(f"{name}: {p.host}{endpoint}{f', {using}' if using else ''}{radio}")
+        log(f"{name}: {p.host}{endpoint}{radio}")
+    together = getattr(getattr(cfg, "wmhi", None), "port", 0)
+    # A chat or a mail session runs its own modes alone, which may be none of these.
+    if together and (names := [name for name in cfg.wmhi.modes or WMHI_PROTOCOLS if name in out]):
+        try:
+            served = _build_together(cfg.wmhi, names, out, station)
+            served.start()
+        except Exception as exc:            # noqa: BLE001
+            log(f"WMHI: not served on {together} ({exc})")
+            if failed is not None:
+                failed.append({"name": TOGETHER, "why": str(exc)})
+        else:
+            out[TOGETHER] = served
+            log(f"WMHI: {served.server.profile.name} on {', '.join(served.endpoints)}")
     return out
 
 
@@ -140,25 +156,45 @@ def restart(station, name: str) -> Served:
 def _build(name: str, p, station=None) -> Served:
     served = _build_one(name, p, station)
     if port := getattr(p, "wmhi_port", 0):
-        from .wmhi import WmhiServer, profile, serve_with
-        link = station.lanes.get(name) if station is not None else None
-        if name == "ardop":
-            from hfmodem.station.ardop_link import ArdopLink
-            serve = serve_with(lambda: ArdopLink(served.server))
-        elif name == "vara" and link is not None:
-            from .chat_attachment import serve_pair
-
-            def serve(make):
-                serve_pair(link.runtime, None, None, lambda _command, _data, modem: make(modem))
-        elif name == "pactor":
-            from hfmodem.station.ptc_link import PactorLink
-            serve = serve_with(lambda: PactorLink(served.server.runtime))
-        else:
-            serve = serve_with(served.server.modem_factory)
-        extra = ({"burst": served.server.modem.burst} if name == "ardop"
-                 else {"mylevel": served.server.runtime.mylevel} if name == "pactor" else {})
-        served.wmhi = WmhiServer(served.server, serve, profile(name, **extra), port=port)
+        from .wmhi import WmhiServer
+        served.wmhi = WmhiServer(served.server, *_wmhi_front(name, served, station), port=port)
     return served
+
+
+def _wmhi_front(name, served, station):
+    """How a WMHI host is put in front of this mode's modem, and what the modem offers."""
+    from .wmhi import profile, serve_with
+    link = station.lanes.get(name) if station is not None else None
+    if name == "ardop":
+        from hfmodem.station.ardop_link import ArdopLink
+        serve = serve_with(lambda: ArdopLink(served.server))
+    elif name == "vara" and link is not None:
+        from .chat_attachment import serve_pair
+
+        def serve(make):
+            serve_pair(link.runtime, None, None, lambda _command, _data, modem: make(modem))
+    elif name == "pactor":
+        from hfmodem.station.ptc_link import PactorLink
+        serve = serve_with(lambda: PactorLink(served.server.runtime))
+    else:
+        serve = serve_with(served.server.modem_factory)
+    extra = ({"burst": served.server.modem.burst} if name == "ardop"
+             else {"mylevel": served.server.runtime.mylevel} if name == "pactor" else {})
+    return serve, profile(name, **extra)
+
+
+def _build_together(cfg, names, out, station) -> Served:
+    """One WMHI port over several modes, which are looked up as each host attaches:
+    `restart` can have put another server in a mode's place."""
+    from . import every_mode
+    from .wmhi import WmhiServer
+
+    def fronts():
+        return {name: _wmhi_front(name, out[name], station) for name in names if name in out}
+    server = WmhiServer(every_mode.Servers(lambda: [out[name].server for name in names if name in out]),
+                        every_mode.serve_all(fronts, cfg.calls_in or names[0]),
+                        every_mode.profile(profile for _, profile in fronts().values()), port=cfg.port)
+    return Served(TOGETHER, server, ("port", "data_port"), keys=all(out[name].keys for name in names))
 
 
 def _build_one(name: str, p, station=None) -> Served:
@@ -257,7 +293,7 @@ def _build_one(name: str, p, station=None) -> Served:
                 if cmd.lstrip('\n') != 'VERSION':
                     return super()._dispatch_live(cmd)
                 from hfmodem.osprey.profile import VERSION
-                self._send_cmd('VERSION ' + (link.runtime.version or f'MERCURY HF v4.9.0 (Mercury v{VERSION})'))
+                self._send_cmd(f'VERSION MERCURY HF v4.9.0 (Mercury v{VERSION})')
 
         class MercuryServer(VaraServer):
             session_class = MercurySession
@@ -397,7 +433,7 @@ def _managed_secret(p):
 
 
 def stop_all(served: dict[str, Served], timeout=5.0) -> None:
-    pending = []
+    pending, failures = [], []
 
     def stop(server, result):
         try:
@@ -405,14 +441,23 @@ def stop_all(served: dict[str, Served], timeout=5.0) -> None:
         except BaseException as exc:
             result.append(exc)
 
+    # Its host lets go of the modes before they stop.
+    together = served.get(TOGETHER)
+    if together is not None:
+        try:
+            if together.server.stop(timeout=timeout) is not True:
+                failures.append(TOGETHER)
+        except Exception:                   # noqa: BLE001
+            failures.append(TOGETHER)
     for name, item in served.items():
+        if item is together:
+            continue
         result = []
         thread = threading.Thread(target=stop, args=(item, result),
                                   name=f"stop-{name}", daemon=True)
         deadline = time.monotonic() + timeout + 0.25
         thread.start()
         pending.append((name, thread, deadline, result))
-    failures = []
     for name, thread, deadline, result in pending:
         joined = join(thread, deadline)
         if not joined or not result or result[0] is not True:

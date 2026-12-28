@@ -13,10 +13,11 @@ from hfmodem.core import mark
 from hfmodem.core.levels import Overload
 from hfmodem.core.resample import FirDecimator
 from . import words
-from .messages import announcement, pack
+from .messages import NO_FRONT, announcement, pack
 from .modes import MODES, WIDTHS
-from .receive import SYNC_SAMPLES, acquire, demodulate, identify
+from .receive import OFDM_LOOKAHEAD, SYNC_SAMPLES, acquire, acquire_ofdm, demodulate, identify
 from .session import Session
+from .wave import FRONT_SAMPLES
 
 
 @cache
@@ -67,7 +68,8 @@ def _limit(wave, mode):
 def modulate(burst, *, marked=False):
     wave = burst.render()
     if burst.mode.frames:
-        wave = _limit(wave, burst.mode)
+        missing = 0 if burst.front else FRONT_SAMPLES
+        wave = _limit(np.pad(wave, (missing, 0)), burst.mode)[missing:]
     else:
         wave = fftconvolve(wave, _passband(burst.mode.width), mode='same')
     if marked and (burst.call or burst.acceptance):
@@ -108,6 +110,7 @@ class Occupancy:
 
 
 class Receiver:
+    abilities = NO_FRONT
     step = 800
     overlap = SYNC_SAMPLES+80
 
@@ -115,13 +118,15 @@ class Receiver:
         self.audio = np.empty(16384)
         self.length = 0
         self._locked = self._candidate = None
-        self._cursor = 0
+        self._cursor = self._pilot = 0
 
     @property
     def start(self):
         return self._locked or self._candidate
 
-    def feed(self, samples):
+    def feed(self, samples, *, connected=False):
+        if not connected and self._locked and not self._locked.header.front:
+            self._locked = None
         end = self.length+len(samples)
         if end > len(self.audio):
             self.audio = np.resize(self.audio, max(2*len(self.audio), end))
@@ -136,6 +141,7 @@ class Receiver:
                 if identify(x, self._candidate):
                     self._locked = self._candidate
                     self._cursor = peak+self.step
+                    self._pilot = self._locked.head_end
                 else:
                     self._cursor = peak+16
                 self._candidate = None
@@ -149,14 +155,27 @@ class Receiver:
                 return
             window = x[self._cursor:self._cursor+12800]
             advance = len(window)-self.overlap
-            if advance < (2*self.step if self._locked else self.step):
-                return
-            hit = acquire(window)
+            ready = advance >= (2*self.step if self._locked else self.step)
+            hit = acquire(window) if ready else None
             # Allow the longest competing sequence and timing refinement to finish.
             if hit and hit.at < advance and (not self._locked or hit.strength > self._locked.strength):
                 hit.at += self._cursor
                 self._candidate = hit
-            elif self._locked:
+                continue
+            # The shortest OFDM answer ends before a full front search window.
+            span = self._cursor+len(window)-self._pilot-OFDM_LOOKAHEAD
+            if connected and span >= self.step:
+                pilot = acquire_ofdm(x[self._pilot:], span)
+                if pilot:
+                    pilot.at += self._pilot
+                    self._locked = pilot
+                    self._cursor = pilot.at+self.step
+                    self._pilot = pilot.head_end
+                    continue
+                self._pilot += span
+            if not ready:
+                return
+            if self._locked:
                 self._cursor += advance
             else:
                 self._discard(self._cursor+advance)
@@ -165,6 +184,7 @@ class Receiver:
         self.audio[:self.length-count] = self.audio[count:self.length]
         self.length -= count
         self._locked = self._candidate = None
+        self._pilot = max(0, self._pilot-count)
         self._cursor = 0
 
 
@@ -178,6 +198,7 @@ class StationModem:
         self.air = air
         self.binding = dict(authority=authority, fence=fence)
         self.session = Session(air.longest, self._notify, self._claim)
+        self.session.abilities = Receiver.abilities
         self.left_out = sorted({m.band for m in MODES.values() if not m.frames and m.samples(1) > 8000*air.longest})
         self.observer = None
         self._end_report = None
@@ -385,7 +406,7 @@ class StationModem:
         audio = self._decimate.push(chunk.samples[start:])
         if self.session.active:
             self._occupancy.push(audio, self.arriving)
-        for rx in self._rx.feed(audio):
+        for rx in self._rx.feed(audio, connected=self.connected):
             if epoch != self.air.contact.receive_boundary[0]:
                 return
             if not self.session.hear(rx, self.now):

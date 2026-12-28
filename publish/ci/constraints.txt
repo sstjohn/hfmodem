@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 # Regenerate: publish/ci/release-check.sh lock (on Linux x86-64, Python 3.13).
+torch<0  # Training only.
 build==1.6.1
 certifi==2026.10.23
 cffi==2.1.1

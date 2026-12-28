@@ -8,6 +8,7 @@ ChildControlReceiver(session, fd), drain().
 Records use op/contact_id/positions/anchors/provisional/keep/reason. A source
 anchor maps parent sample/clock to child position/rate/clock without resampling.
 """
+import errno
 import json
 import os
 import threading
@@ -465,7 +466,28 @@ def _witness_exits(sender, rd):
     pytest.fail('a sender writing to an exited witness never went idle')
 
 
-def test_a_witness_that_exits_between_contacts_goes_quietly():
+@pytest.fixture(params=['posix', 'windows'])
+def pipes(request, monkeypatch):
+    """Windows reports a pipe whose reader has gone as an invalid argument."""
+    if request.param == 'windows':
+        from hfmodem.core import recording
+
+        class Windows:
+            name = 'nt'
+
+            def __getattr__(self, name):
+                return getattr(os, name)
+
+            def write(self, fd, data):
+                try:
+                    return os.write(fd, data)
+                except BrokenPipeError:
+                    raise OSError(errno.EINVAL, 'Invalid argument') from None
+
+        monkeypatch.setattr(recording, 'os', Windows())
+
+
+def test_a_witness_that_exits_between_contacts_goes_quietly(pipes):
     """The witness that places no receiver exits and says so itself; the launcher's
     later controls must not each print a broken pipe."""
     from hfmodem.core import recording
@@ -484,7 +506,7 @@ def test_a_witness_that_exits_between_contacts_goes_quietly():
     assert reports == []
 
 
-def test_a_witness_that_exits_mid_contact_says_so_once():
+def test_a_witness_that_exits_mid_contact_says_so_once(pipes):
     from hfmodem.core import recording
     reports = []
     rd, wr = os.pipe()

@@ -207,6 +207,8 @@ class Mode:
     records: Callable | None = None             # (mode) -> its arm records, in CORE's spelling
     readout: Callable | None = None             # (mode, record, text) -> Readout
     ladder: Sequence[str] = ()                  # the report's rungs, lowest first; see `rungs`
+    mail: Sequence[str] = ('wl',)               # the mail systems it carries, of `config.MAIL_SYSTEMS`
+    mails: Callable | None = None               # (args) -> whether this arm carries mail; None is always
     # `resolve` names these when a command runs, never when a module loads.
     roster: Path | None = None                  # peers.json: channels, spacing, gain points
     arms: Path | None = None                    # flown arms; it never moves once one is in it

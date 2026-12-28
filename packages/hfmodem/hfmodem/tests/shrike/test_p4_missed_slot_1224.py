@@ -111,8 +111,15 @@ def check_slots(bench):
     slack = round(.035 * FS)
     # A missed changeover also moves the next key to the answer raster.
     timeline = sorted(emitted + [(at, at) for at, _ in bench.misses])
+    missed_longs = {at for at, label in bench.misses if label.rstrip() == 'P4 LINK long'}
     for (at, end), (following, _) in zip(timeline, timeline[1:]):
         cycles = 3 if end - at > FS or keys.get(at, '').endswith(' U27') else 1
+        if at in missed_longs:
+            assert following == at + 3 * CYCLE
+            assert any(label.endswith(' U27') and not refused
+                       and abs(start + round(.325 * FS) - following) <= slack
+                       for label, refused, start in peer.tx.labels)
+            cycles = 3
         for due in range(at + cycles * CYCLE, following - slack, CYCLE):
             if any(a < due + slack and b > due - slack for a, b in peer.emissions):
                 continue

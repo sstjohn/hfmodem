@@ -116,8 +116,6 @@ def tone_window(bw, level, bodies, seed=43):
             * np.exp(-2j * np.pi * tone.grid(r.nb)[:, :tone.C0] / 128))
     shift = (r.nsym - tone.C0) * tone.H
     single = tone.H * (r.nsym - 1) + len(r.taps) + max(r.stagger)
-    if (int(bw), level) == (2300, 7):
-        single = 187152
     out = np.zeros(single + (len(bodies) - 1) * shift)
     for i, body in enumerate(bodies):
         frame = body + crc16_genibus(body).to_bytes(2, 'big')

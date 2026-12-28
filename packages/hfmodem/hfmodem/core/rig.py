@@ -442,7 +442,8 @@ class Rig:
     def _check_windows_ports(self):
         """Checked at arm and not at each key: listing the ports takes milliseconds
         that a scheduled answer does not have, and the ports are held open from there."""
-        if os.name != 'nt' or not self.transmit:
+        # A radio keyed by CAT names its port by answering Hamlib on it.
+        if os.name != 'nt' or not self.transmit or self.asynchronous:
             return
         from . import serialline
         port = getattr(self.ptt, 'port', None)

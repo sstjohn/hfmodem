@@ -11,6 +11,8 @@ from .codec import crc
 from .draw import Draw, splitmix
 from .modes import MODES, Mode, bits, labels, points
 
+FRONT_SAMPLES = 2560
+
 
 def fnv(text):
     x = 2166136261
@@ -48,6 +50,7 @@ class Header:
     count: int
     double: bool = False
     call: int | None = None
+    front: bool = True
 
     def wire_position(self, block):
         return block+1 if self.double and block else block
@@ -58,7 +61,8 @@ class Header:
 
     @property
     def samples(self):
-        return self.mode.samples(self.count - bool(self.mode.frames), double=self.double and not self.mode.frames)
+        full = self.mode.samples(self.count - bool(self.mode.frames), double=self.double and not self.mode.frames)
+        return full if self.front else full-FRONT_SAMPLES
 
     @property
     def value(self):

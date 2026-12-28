@@ -185,8 +185,8 @@ state directory and restart the service to change the key.
 
 ## Mail in the browser
 
-**Mail** on the station page is the mail that `hfmodem winlink` and `console wl mail`
-use: the same received messages and read marks, the same outbox and the same calls.
+**Mail** on the station page is the mail that `hfmodem wl mail`
+uses: the same received messages and read marks, the same outbox and the same calls.
 Received text is shown as plain text, and an attachment is only offered as a file to save.
 
 A draft is saved on the station as you type, and shows how much it will take to send once

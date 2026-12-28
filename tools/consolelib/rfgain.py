@@ -13,7 +13,7 @@ import time
 import uuid
 import wave
 
-from hfmodem.core import hamlib, rfgain
+from hfmodem.core import hamlib, levels, rfgain
 from hfmodem.core.cat import RigctldCat
 from . import claim, station
 
@@ -133,8 +133,6 @@ def prepare(plan, mode, descriptor):
     if not chosen and not file.exists():
         return
     gain = rfgain.Gain(file, run=group)
-    if plan['mode'] in ('force', 'pounce'):
-        return gain if chosen or gain.pending else None
     if gain.pending and gain.data.get('run') != group:
         restore(gain, selection, descriptor)
         if gain.pending or gain.stopped:
@@ -165,13 +163,63 @@ def remember(plan):
         plan['env'][REQUEST] = json.dumps(dict(json.loads(request), gain=preflight(plan)))
 
 
+def requested():
+    return os.environ.get(REQUEST, 'off') != 'off'
+
+
+def _own(request, selection):
+    """The arm's gain, continued in this process."""
+    gain = rfgain.Gain(path(selection), run=request['run'], patience=2)
+    gain.start()
+    if not gain.stopped and request.get('gain') is not None:
+        gain.observe(rfgain.Control(None, selection.RIG_PROFILE), request['gain'])
+    return gain
+
+
+def _leave_alone(gain, error):
+    print(f'RF gain control unavailable ({error}).', flush=True)
+    if gain is None or gain.stopped:
+        return
+    gain.data.update(run=gain.run, stopped=True)
+    try:
+        gain.save()
+    except OSError:
+        pass
+
+
+class Waiting:
+    """One step at a time between the windows of a pounce, where nothing is keyed."""
+
+    def __init__(self, descriptor=None):
+        self.request, self.descriptor = json.loads(os.environ[REQUEST]), descriptor
+        self.selection = station.resolve_selection(allow_missing=True)
+        self.gain = None
+
+    def heard(self, audio, busy):
+        """Whether the gain moved after this window, and the samples queued since are of two gains."""
+        try:
+            self.gain = self.gain or _own(self.request, self.selection)
+            dial, reading = self.request['dial'], rfgain.measure(audio, 48000)
+            if busy and reading and reading.move <= 0 and not (
+                    reading.clipped or reading.peak > levels.PEAK_LIMIT_DBFS):
+                return False        # A station at a good level says nothing of the empty channel.
+            if not self.gain.needed(dial, reading):
+                return False
+            before = self.gain.data.get('last')
+            with control(self.selection, self.descriptor, daemon=self.request['daemon']) as radio:
+                self.gain.adjust(radio, dial, reading, deadline=time.monotonic() + 2)
+            return self.gain.data.get('last') != before
+        except TROUBLE as error:
+            _leave_alone(self.gain, error)
+            return False
+
+
 def before_call(audio, stream, descriptor):
     """The existing receiver window is the first measurement in either launcher."""
     request = json.loads(os.environ[REQUEST])
     if os.environ.get('HOST_FREE_IDENT'):
         return audio
-    selection = station.resolve_selection(allow_missing=True)
-    gain = rfgain.Gain(path(selection), run=request['run'])
+    selection, gain = station.resolve_selection(allow_missing=True), None
     dial = request['dial']
 
     def again():
@@ -182,23 +230,14 @@ def before_call(audio, stream, descriptor):
         return None if overflow else rfgain.measure(audio, 48000)
 
     try:
-        gain.start()
-        if not gain.stopped and request.get('gain') is not None:
-            gain.observe(rfgain.Control(None, selection.RIG_PROFILE), request['gain'])
+        gain = _own(request, selection)
         reading = rfgain.measure(audio, 48000)
         if not gain.needed(dial, reading):
             return audio
         with control(selection, descriptor, daemon=request['daemon']) as radio:
             gain.adjust(radio, dial, reading, again=again, deadline=time.monotonic() + 7)
     except TROUBLE as error:
-        print(f'RF gain control unavailable ({error}).', flush=True)
-        if gain.stopped:
-            return audio
-        gain.data.update(run=gain.run, stopped=True)
-        try:
-            gain.save()
-        except OSError:
-            pass
+        _leave_alone(gain, error)
     return audio
 
 

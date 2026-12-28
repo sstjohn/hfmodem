@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from hfmodem.besra.burst import discovery, waveform, wire
-from hfmodem.besra.burst.acquire import HeadingFinder
+from hfmodem.besra.burst.acquire import HeadingFinder, _Columns
 from hfmodem.besra.burst.code import discovery_code, interleaver, stream_code
 from hfmodem.besra.burst.demod import analytic
 from hfmodem.besra.burst.formats import (CALL, CALL_SLOW, CARRIERS, SAMPLE_RATE, SYMBOL,
@@ -295,6 +295,21 @@ def test_a_frame_that_was_read_ends_whatever_comes_after_it(fid, words):
     assert events[-1][1] < len(heard) - 7200 - 6000
 
 
+def test_columns_come_and_go_like_an_array_copied_each_time():
+    rng = np.random.default_rng(3)
+    held, plain = _Columns(3, np.float32), np.empty((3, 0), np.float32)
+    for _ in range(400):
+        new = rng.normal(size=(3, rng.integers(0, 90))).astype(np.float32)
+        keep = max(plain.shape[1] - rng.integers(0, 40), 0)
+        held.put(new, keep)
+        plain = np.concatenate((plain[:, :keep], new), axis=1)
+        drop = max(plain.shape[1] - 300, 0)
+        held.drop(drop)
+        plain = plain[:, drop:]
+        assert np.array_equal(held.now, plain)
+    assert held._held.shape[1] < 1200
+
+
 @pytest.mark.parametrize('trimmed', [100, 5000, 40000])
 def test_a_candidate_whose_audio_is_gone_is_forgotten(trimmed):
     finder = HeadingFinder(1000, 77)
@@ -572,6 +587,38 @@ def test_a_heading_is_clipped_as_hard_as_its_words(fid):
     head = fmt.head_symbols * 572
     crest = [np.abs(x).max() / np.std(x) for x in (samples[:head], samples[head:])]
     assert crest[0] < 1.1 * crest[1] and max(crest) < 1.35 * waveform.crest_ratio(fmt)
+
+
+@pytest.mark.parametrize('snr', [40, 24])
+@pytest.mark.parametrize('session,position,line', [
+    (0x66d9, 13, b'Fine here\r'), (0xdac6, 13, b'Fine here\r'), (0x49e3, 23, b'Goodbye\r')])
+def test_a_strong_word_with_a_few_bits_surely_wrong_is_read(session, position, line, snr):
+    """Peak limiting makes the errors, so these exact words hold them at any signal level."""
+    fmt = format_at(11, 500)
+    raw = wire.pack_data(fmt, wire.DataWord(position, line), session)
+    samples = render(fmt, session, 11, [wire.word_bits(raw)], shape=True)
+    receiver = BurstReceiver(500, session, formats={11})
+    events = read(receiver, through_air(samples, np.random.default_rng(snr), snr))
+    assert [w.body for _, _, ws in events for w in ws] == [raw]
+
+
+@pytest.mark.parametrize('width,session,fid,word,snr', [
+    (500, 15898, 11, wire.DataWord(0, b'Good morning\r', 1), 60),
+    (2000, 477, 16, wire.Control(wire.ANSWERING, 5, 1, 419, snr=23., short=True), 25)])
+def test_a_weak_likeness_of_a_heading_does_not_delay_the_strong_one(width, session, fid, word, snr):
+    """Under some names a heading is a little like another that begins near it."""
+    fmt = format_at(fid, width)
+    raw = (wire.pack_control(word.pack(), session) if fmt.control else
+           wire.pack_data(fmt, word, session))
+    value = fid if fmt.control else fid | 1 << 11 | 1 << 16
+    samples = BurstLink._shape(render(fmt, session, value, [wire.word_bits(raw)], shape=True))
+    audio = np.concatenate((np.zeros(6000), samples, np.zeros(7200)))
+    rng = np.random.default_rng(0)
+    noise = np.sqrt(np.mean(samples.astype(float) ** 2) * 3 / 10 ** (snr / 10))
+    receiver = BurstReceiver(width, session, formats=set(format_ids(width)) - {CALL, CALL_SLOW})
+    events = read(receiver, audio + rng.normal(size=len(audio)) * noise, step=1200)
+    assert [(f.fmt.id, w.body) for _, f, ws in events for w in ws] == [(fid, raw)]
+    assert events[-1][0] == 'over'
 
 
 def test_receiver_follows_a_data_frame_behind_a_control_word():

@@ -860,6 +860,10 @@ class PtcServer:
         self.runtime.start_host(self.endpoint)
         self.endpoint = self.runtime.endpoint
 
+    @property
+    def serving(self):
+        return self.runtime.serving
+
     def lend(self):
         return self.runtime.lend()
 

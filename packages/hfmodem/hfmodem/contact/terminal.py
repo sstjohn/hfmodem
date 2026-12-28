@@ -9,6 +9,7 @@ import time
 import unicodedata
 from dataclasses import replace
 from hfmodem.contact.calls import checked
+from hfmodem.contact.simulation import asks_repeat
 from hfmodem.core.rig import RigError
 from .txmark import Tag
 
@@ -47,6 +48,7 @@ class Terminal:
         self.last_escape = 0.
         self.heard = ''
         self.partner_text = ''
+        self.signal = None
         self.reviews = []
         self.draft_text = ''
         self.state_at_draft = ''
@@ -73,10 +75,14 @@ class Terminal:
             self.draft('exchange', self.session.codec.greeting(session.contact.own_call, session.contact.partner,
                                                  session.facts, session.contact.report_sent))
         elif not session.contact.report_sent:
-            self.edit('report', '', 'Your signal report to the partner (e.g. 57)')
+            self.edit('report', self.offered_report(), 'Your signal report to the partner (e.g. 57)')
         else:
             self.draft('exchange', self.session.codec.exchange(session.contact.own_call, session.contact.partner,
                 session.contact.report_sent, session.facts, session.contact.heard, session.cfg.voice.exchange))
+
+    def offered_report(self):
+        signal = (self.session.latest or {}).get('recognition', {}).get('signal')
+        return self.session.waveform.report(signal) if signal else ''
 
     def edit(self, kind, value, label):
         self.session.cancel_draft()
@@ -106,7 +112,9 @@ class Terminal:
         elif kind.startswith('heard_'):
             field = kind.removeprefix('heard_')
             from hfmodem.contact.frame import Over
-            session.contact.heard = replace(session.contact.heard or Over(), **{field: value})
+            contact = session.contact
+            contact.heard = replace(contact.heard or Over(), **{field: value})
+            contact.copied = replace(contact.copied or contact.heard, **{field: value})
             self.notice = 'Received field updated. v confirms the call; s sets your report; t opens conversation.'
 
     def heard_event(self, event):
@@ -118,11 +126,12 @@ class Terminal:
         if event['kind'] == 'self':
             self.notice = ('Self copy: ' + text) if event.get('loopback_calls_ok') else 'Self copy: callsign missing; replay/check the audio.'
             return
+        self.signal = event['recognition'].get('signal')
         self.heard = text or '(speech segment produced no trusted words)'
         if text:
             self.partner_text = text
         self.reviews = []
-        if not text or not event['over']:
+        if not event['over']:
             return
         from hfmodem.contact.frame import Over
         over = Over(**event['over'])
@@ -130,11 +139,12 @@ class Terminal:
         if self.auto and not self.editor:
             self.auto.heard(over, text)
             return
-        if (session.waveform.name == 'voice' and session.contact.partner
+        if (session.waveform.spoken and session.contact.partner
                 and text.strip().lower().strip('.!?') == 'over'
                 and not any((over.de, over.report, over.name, over.qth))):
             self.notice = 'Over heard; the current draft is unchanged.'
             return
+        state = session.contact.state
         session.contact.receive(over)
         if session.monitor:
             self.notice = 'Receive only.'
@@ -143,6 +153,10 @@ class Terminal:
         self.draft_text = ''
         if self.editor:
             self.notice = 'New over heard; finish your edit to draft a reply.'
+            return
+        if asks_repeat(text) and session.last_over and over.de in session.contact.partner:
+            session.contact.state = state
+            self.draft(*session.last_over)
             return
         if self.reviews:
             self.notice = 'Review the heard over; v confirms/edits the call, s sets your report, f asks for a fill.'
@@ -246,7 +260,10 @@ class Terminal:
         if session.playing:
             return True
         if key == 'p' and session.latest:
-            session.replay_heard()
+            if len(session.latest['audio']):
+                session.replay_heard()
+            else:
+                self.notice = 'FreeDV speech is shown as words; there is no voice to play it with yet.'
             return True
         if session.monitor:
             return True
@@ -266,7 +283,9 @@ class Terminal:
             if not self.receive_ok:
                 self.notice = 'Receive failed; restart before sending.'
             else:
-                session.play()
+                session.send()
+                if session.waiting:
+                    self.notice = 'Your over goes out as soon as the other station has finished. Esc stops it.'
         elif key == 'a':
             session.play(preview=True)
         elif key == 'c':
@@ -276,7 +295,7 @@ class Terminal:
             session.reset_partner()
             session.history.clear()
             session.edits.clear()
-            self.heard = self.partner_text = ''
+            self.heard, self.partner_text, self.signal = '', '', None
             from .runtime import utc
             session.contact_started = utc()
             self.draft('cq', self.session.codec.cq(session.contact.own_call))
@@ -288,7 +307,7 @@ class Terminal:
         elif key == 's':
             if self.auto:
                 self.auto.paused = True
-            self.edit('report', session.contact.report_sent, 'Your signal report to the partner')
+            self.edit('report', session.contact.report_sent or self.offered_report(), 'Your signal report to the partner')
         elif key in ('h', 'n', 'w'):
             field = {'h': 'report', 'n': 'name', 'w': 'qth'}[key]
             heard = session.contact.heard
@@ -299,8 +318,13 @@ class Terminal:
             text = session.draft['text'] if session.draft else self.draft_text
             self.edit_draft_kind = session.draft['kind'] if session.draft else 'free'
             self.edit('script', text, 'Edit the next over (existing callsign and ending are preserved)')
+        elif key == 'b':
+            if not session.contact.partner:
+                self.notice = 'Confirm the partner with v first.'
+            else:
+                self.draft('close', self.session.codec.close(session.contact.own_call, session.contact.partner))
         elif key == 'f':
-            self.draft('fill', self.session.codec.fill(session.contact.own_call))
+            self.draft('fill', self.session.codec.fill(session.contact.own_call, session.contact.missing() or 'last over'))
         elif key in ('t', 'r'):
             if not session.contact.partner:
                 self.notice = 'Confirm the partner with v first.'
@@ -348,12 +372,17 @@ class Terminal:
                  + ' | Space pauses/resumes | say 73 to finish')
             if self.auto.options.report:
                 show('Simulated report to send: ' + self.auto.options.report)
-        if session.waveform.name == 'voice' and session.cfg.voice.synthesis_backend == 'piper':
+        if session.waveform.name != 'cw' and session.cfg.voice.synthesis_backend == 'piper':
             show('Banjo / Timothy Ferguson; Data Craftsman CC BY 4.0; base Jenny (Dioco)')
         if session.dial_hz:
             show(f'Dial {session.dial_hz / 1e6:.6f} MHz | {session.cfg.selected_rig.upper()}')
         show('HEARD', curses.A_BOLD)
         show(self.heard[-1400:])
+        if session.waveform.name == 'freedv':
+            if session.receiving:
+                show('RECEIVING' + (' | ' + session.waveform.describe(session.signal) if session.signal else ''), curses.A_BOLD)
+            elif self.signal:
+                show('FreeDV: ' + session.waveform.describe(self.signal))
         if session.contact.heard:
             over = session.contact.heard
             show(f'Call: {over.de or "?"} | report received: {over.report or "?"} | name: {over.name or "?"} | QTH: {over.qth or "?"}')
@@ -373,7 +402,7 @@ class Terminal:
             show(f'{record["call"]} sent {record["report_sent"]} received {record["report_received"]}'
                  + (' (computer test)' if record['test'] else ''))
         show(self.notice)
-        show('Enter send | c CQ | v call | s report | e edit | t talk | r redraft | f fill | a preview | p replay | Esc stop | q quit')
+        show('Enter send | c CQ | v call | s report | e edit | t talk | r redraft | f fill | b say 73 | a preview | p replay | Esc stop | q quit')
         if session.test and not session.monitor:
             show('m hfmodem/off | d four-digit code | z mark off')
         show('Record: ' + str(session.directory))
@@ -454,6 +483,8 @@ class Terminal:
                 self.notice = 'Listening. Enter repeats this CQ; c prepares a CQ; v confirms the caller.'
             if self.auto:
                 self.auto.finished(playing)
+        if getattr(self.session, 'waiting', False):
+            self.session.take_turn()
         result = self.session.poll_draft()
         if result:
             self.draft_text = result['text']

@@ -40,8 +40,7 @@ from scipy.signal import fftconvolve, find_peaks, firwin, hilbert, resample_poly
 
 from hfhost.recordings import audio_info
 from hfmodem.core import wav
-from hfmodem.kestrel.tx.bw500_pulse import PULSE as _P500
-from hfmodem.kestrel.tx.tone_pulse import P8, P9
+from hfmodem.kestrel.tx.tone_pulse import P8, P9, P500
 
 FS = 48000
 
@@ -722,7 +721,7 @@ def _burst_frames(x, bw, threshold, *, compound=False, references=None):
 # --------------------------------------------------------------------------- #
 # Tone and OFDM phase cells
 
-_PULSES = {"P500": np.asarray(_P500), "P8": np.asarray(P8), "P9": np.asarray(P9)}
+_PULSES = {"P500": P500, "P8": P8, "P9": P9}
 
 
 @dataclass(frozen=True)

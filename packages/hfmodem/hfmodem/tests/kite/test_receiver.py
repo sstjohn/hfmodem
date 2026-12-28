@@ -211,3 +211,25 @@ def test_every_mode_is_read_from_its_later_versions_too(width):
         noise = np.random.default_rng(9).normal(0, .01, (2, len(wave)))
         frames = Receiver(draft.RATE, airs=(width,)).take(wave + noise[0] + 1j * noise[1])
         assert frames and all(one.payload == body and one.kind == kind.name for one in frames), kind.name
+
+
+@pytest.mark.parametrize('air', draft.AIRS.values(), ids=lambda air: str(air.width))
+@pytest.mark.parametrize('lead', range(1500, 3600, 411))
+def test_the_shortest_frame_is_read_as_it_ends(air, lead):
+    """Preambles are searched for by the block, which must not hold a frame back."""
+    rng = np.random.default_rng(lead)
+    wave = ofdm_wave(air, None, rng.bytes(7))
+    samples = through(wave, 15, rng, lead=lead, tail=4000)
+    receiver, step = Receiver(draft.RATE, airs=(air.width,)), 400
+    read = next(at + step for at in range(0, len(samples), step) if receiver.take(samples[at:at + step]))
+    assert read <= lead + len(wave) + 2 * step
+
+
+@pytest.mark.parametrize('step', [400, 9000])
+def test_tone_frames_of_every_kind_in_a_stream(step):
+    rng = np.random.default_rng(9)
+    sent = [(name, rng.bytes(kind.payload)) for name, kind in KINDS.items()]
+    samples = np.concatenate([through(tone_wave(KINDS[name], payload), 3, rng) for name, payload in sent])
+    receiver = Receiver(draft.RATE)
+    heard = [frame for at in range(0, len(samples), step) for frame in receiver.take(samples[at:at + step])]
+    assert [(frame.kind, frame.payload) for frame in heard] == sent
