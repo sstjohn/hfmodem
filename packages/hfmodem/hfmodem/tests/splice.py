@@ -21,7 +21,7 @@ GAP_S = .25
 
 
 @lru_cache(maxsize=1)
-def _recording(path):
+def _recording(path, _written):
     return wav.read(path, CARD_RATE_HZ)
 
 
@@ -39,7 +39,9 @@ def between(path, keyings) -> list[Leg]:
 
 
 def cut(path: Path | str, start_s: float, stop_s: float) -> np.ndarray:
-    audio = _recording(evidence.require_input(path))
+    path = evidence.require_input(path)
+    # pytest gives a passed test's temporary directory, and so this path, to the next one.
+    audio = _recording(path, path.stat().st_mtime_ns)
     leg = audio[round(start_s * CARD_RATE_HZ):round(stop_s * CARD_RATE_HZ)]
     assert len(leg) == round((stop_s - start_s) * CARD_RATE_HZ), f'{path} ends before {stop_s} s'
     return np.asarray(leg, np.float32)

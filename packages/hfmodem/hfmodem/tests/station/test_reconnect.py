@@ -30,7 +30,7 @@ class World:
     """The one cable, and what the radio at its end is set to."""
 
     def __init__(self, root):
-        self.here, self.serial = True, 'A1'
+        self.here, self.serial, self.pause = True, 'A1', 0
         self.dial, self.mode, self.tx, self.level = DIAL, 'PKTUSB', '0', ((41, 'on'),)
         self.restores, self.nodes = True, [root / 'cat', root / 'ptt']
         self.plug()
@@ -134,6 +134,10 @@ class Card:
         while self.world.here and not self._stopped.is_set():
             at = began + n * self.blocksize / 48000
             time.sleep(max(0, at - time.monotonic()))
+            pause, self.world.pause = self.world.pause, 0
+            if pause:
+                time.sleep(pause)
+                began += pause
             self.callback(np.zeros((self.blocksize, 1), np.float32), out, self.blocksize,
                           NS(currentTime=at, inputBufferAdcTime=at, outputBufferDacTime=at + .02), None)
             n += 1
@@ -240,6 +244,30 @@ def test_a_contact_goes_on_after_a_drop_in_the_middle_of_a_burst(bench):
     assert all(a[1] == b[0] for a, b in zip(ends, ends[1:]))
     assert send(bench)() is not None
     assert bench.line.calls[-2:] == ['assert up', 'assert down']
+
+
+@pytest.mark.parametrize('pause', [.031, .5])
+def test_a_contact_goes_on_after_the_card_pauses_in_a_burst(bench, pause):
+    contact(bench)
+    done = send(bench, 1.0)
+    until(lambda: bench.line.line)
+    time.sleep(.2)
+    bench.world.pause = pause
+    assert isinstance(done(), int)
+    assert not bench.line.line and not bench.rig.retired and not bench.told
+    assert bench.station.arbiter.contact_protocol == 'ardop'
+    assert isinstance(send(bench)(), int)
+    assert bench.line.calls[-2:] == ['assert up', 'assert down']
+
+
+def test_a_card_that_stays_stopped_ends_the_burst_as_a_fault(bench, monkeypatch):
+    from hfmodem.station import link
+    monkeypatch.setattr(link, 'CARD_RESUMES_S', .2)
+    contact(bench)
+    bench.world.pause = 1.5
+    with pytest.raises(audio.BurstDamaged):
+        bench.link.transmit(np.full(24000, .1, np.float32))
+    assert not bench.line.line
 
 
 def test_a_waiting_station_listens_again_and_keeps_the_receive_epoch(bench):

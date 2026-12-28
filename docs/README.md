@@ -17,26 +17,30 @@ Project contact: [hfmodem@ssj.lol](mailto:hfmodem@ssj.lol).
 | Mercury | Experimental | osprey | [Station setup and waveforms](implementation/mercury/MODEM.md) |
 | Data2G | Experimental | goshawk | [Station use and mode coverage](implementation/data2g/MODEM.md) |
 | Robust Packet | Experimental | brubru | [Illustrated guide](viz/robust-packet-explained.html), [waveform](protocols/robust-packet/waveform.md), [framing](protocols/robust-packet/framing.md), [link boundary](implementation/robust-packet/link.md), [station](implementation/robust-packet/station.md) |
-| RTTY, SITOR and NAVTEX | Experimental | lanner | [Illustrated text-mode guide](viz/rtty-explained.html), [implementation](implementation/sitor/README.md), [SITOR-A contacts](protocols/sitor/SITOR-A.md) |
+| HF packet | Experimental | brubru | [HF packet](hf-packet.md) |
+| RTTY, SITOR and NAVTEX | Alpha; experimental (SITOR-A) | lanner | [Illustrated text-mode guide](viz/rtty-explained.html), [implementation](implementation/sitor/README.md), [SITOR-A contacts](protocols/sitor/SITOR-A.md) |
 | MIL-STD-188-110, STANAG waveforms, 2G ALE and HF selcall | Alpha | bateleur | [Illustrated STANAG and military-waveform guide](viz/stanag-explained.html), [host interfaces](implementation/bateleur/README.md), [ALE and selcall console](console-hflink.md) |
 | Maritime DSC | Experimental | bateleur | [Calls and distress alerts](protocols/bateleur/DSC.md) |
 | WWV and WWVH time signals | Experimental | melierax | [Time signals](clock.md) |
+| NCDXF beacons | Experimental; receive only | melierax | [Beacons](beacons.md) |
 | Aether HF | Experimental; follows a published draft | kite | [Aether HF](console-radiopost.md#aether-hf) |
+| Ion HF | Experimental; not yet used on the air | kahu | [Ion HF](CONSOLE.md#ion-hf) |
 | HFDL, as an aircraft or a ground station, and aviation SELCAL | Experimental | peregrine | [HF data link](protocols/hfdl/HFDL.md), [aviation SELCAL](protocols/selcal/SELCAL.md) |
 | JS8 | Experimental | harrier | [JS8](protocols/harrier/JS8.md) |
 | FT8 and WSPR | Experimental | harrier | [FT8 and WSPR](protocols/harrier/FT8-WSPR.md) |
+| OHFD | Experimental | harrier | [OHFD](protocols/harrier/OHFD.md) |
 | sabir | Experimental | sabir | [Experimental mode](viz/sabir-explained.html) |
-| Voice and CW | Experimental | macagua, merlin | [Supervised contacts](CONSOLE.md#voice-and-cw) |
+| Voice and CW | Alpha | macagua, merlin | [Supervised contacts](CONSOLE.md#voice-and-cw) |
 
-[Compare the modes](viz/flock-compared.html) by channel occupancy, framing,
-coding and link control. [Recorded evidence](../evidence/README.md) and [implementation evidence](STATUS.md) record completed
+[Compare the modes](viz/flock-compared.html) to choose one for a contact, by reach, width,
+speed, modulation, coding and repeats. [Recorded evidence](../evidence/README.md) and [implementation evidence](STATUS.md) record completed
 transfers, independent decodes and simulation results.
 
 ## Running hfmodem
 
 Start with the [Winlink quickstart](CONSOLE.md#install-and-receive-winlink-mail)
 or [VARA chat quickstart](CONSOLE.md#vara-chat-quickstart)
-for an FTDX10 or FT-891 on macOS or Linux. For another radio, see
+on macOS or Linux. To set up your radio, see
 [Use your own radio](YOUR-RADIO.md).
 
 | Subject | Reference |
@@ -56,6 +60,7 @@ for an FTDX10 or FT-891 on macOS or Linux. For another radio, see
 | Mode announcements, sent and read | [RSID](rsid.md) |
 | Setting the clock from WWV, and sending a time signal | [Time signals](clock.md) |
 | Hearing FT8 and WSPR | [FT8 and WSPR](protocols/harrier/FT8-WSPR.md) |
+| Slow beacons that need no clock | [OHFD](protocols/harrier/OHFD.md) |
 | Automatic ALE, calls and native text; selcall and paging | [HFLINK console](console-hflink.md) |
 | Application and modem hosts | [Host compatibility](HOST-COMPATIBILITY.md), [Winlink Modem Host Interface](WMHI.md) |
 | Station files | [Configuration](CONFIG.md) |
@@ -78,7 +83,3 @@ The comparison, PACTOR, VARA and ARDOP figures are checked against their source
 data by `docs/viz/tools/build.py --check`. Sabir illustrations and recorded simulation
 results are maintained separately. Robust Packet, STANAG and text-mode guides use implementation-derived schematic data checked by the site tests. The PACTOR-4 guide includes offline waveform renders and permutation construction recipes. All nine illustrated guides can be opened offline.
 
-Regenerating the comparison's recorded figures also requires the `flac`
-command-line decoder and the retained recordings under `site/examples/` and
-`site/recordings/`.
-Viewing the built figures does not require a decoder or an audio download.

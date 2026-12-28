@@ -22,7 +22,7 @@ import threading
 import time
 from typing import NamedTuple
 
-from . import claim, coexist, posix
+from . import claim, coexist, hamlib, posix
 
 fcntl = posix.module("fcntl")
 termios = posix.module("termios")
@@ -564,6 +564,9 @@ def _observation(argv, device):
         return _Observation((), None, False, (host, port))
     pc_listener = _owned_listener(argv, device)
     device = _serial_device(argv, device)
+    if hamlib.networked(device):
+        listener = ("127.0.0.1", int(_option(argv, "-t", "--port", hamlib.RIGCTLD_PORT))) if _rigctld(argv) else None
+        return _Observation((), None, False, listener)
     if os.name == "nt":
         from . import winclaim
         return _Observation((winclaim.serial_target(device),), None, False)
@@ -829,7 +832,8 @@ def _observe_posix(child, config, interrupted):
             if config.get('nodes'):
                 ready = ready and _opened(child.pid, config['nodes'])
         else:
-            ready = _opened(child.pid, config["nodes"])
+            # A radio reached over the network has no device to be seen opening.
+            ready = _opened(child.pid, config["nodes"]) or not (config["audio"] or config["nodes"])
             # Sampled even when a held node already readies the child: only seen output
             # lets a child that then exits be acknowledged.
             output = config["audio"] and _output_ready(config["output_fd"], config["output"], observed)
@@ -1152,6 +1156,8 @@ def _observe_windows(child, config, interrupted):
         if interrupted():
             raise NativeSpawnError("native supervisor interrupted", child)
         _check_windows_child(child)
+        if not (config["audio"] or config["nodes"] or config.get("listener")):
+            return
         if time.monotonic() >= deadline:
             raise timed_out()
         ready = False

@@ -31,8 +31,17 @@ hfmodem console stanag4285 monitor --mode 1200L
 hfmodem console mil110 monitor --framing 7E1
 hfmodem console cw monitor --audio-centre 700
 hfmodem console dsc monitor --freq 8412.8
+hfmodem console data2g monitor --wav calls.wav
+hfmodem console mercury monitor --wav channel.wav
+hfmodem console aether monitor --wav beacons.wav
+hfmodem console ion monitor
+hfmodem console ion monitor --wav calls.wav
+hfmodem console selcal monitor --wav flight.wav
+hfmodem console js8 monitor --wav slots.wav
+hfmodem console packet monitor --band 30
 hfmodem console rsid monitor
 hfmodem console wwv monitor --freq 9998.5
+hfmodem console beacon monitor --band 15
 hfmodem console ft8 monitor --freq 14074
 hfmodem console monitor --list-modes
 ```
@@ -69,16 +78,21 @@ it does not tune the radio.
 | `pactor4` | PACTOR-4 alone, with the text of each packet | Automatic, within 1300 Hz of the 1500 Hz centre |
 | `vara` | VARA | Automatic |
 | `ardop` | ARDOP | Automatic |
+| `data2g` | Data2G CQs, station IDs, connect requests and replies | Public frames, all widths |
+| `mercury` | Mercury CQs, connect requests, accepts and disconnects | DATAC16, MFSK and MFSK_N32 |
+| `aether` | Aether HF beacons, calls, control and data frames | Tone and OFDM frames on both bandwidths |
+| `ion` | Ion HF calls, answers, acknowledgements, data counts and disconnects | 2450 Hz, tones and OFDM |
 | `rtty` | ITA2 RTTY, 45.45 Bd, 170 Hz shift | Automatic tone-pair acquisition |
 | `sitor-b` | SITOR-B text, including NAVTEX bulletins | 100 Bd, 170 Hz shift |
 | `navtex` | Completed NAVTEX bulletins over SITOR-B | Bulletin headers and text |
 | `sabir` | Sabir beacons and control bursts | Existing passive monitor decode path |
 | `rpr` | Robust Packet AX.25 frames | Both supported levels; CRC-checked frames |
+| `packet` or `aprs` | AX.25 at 300 baud, with APRS reports in words | Plain AX.25, FX.25 and IL2P; [frequencies](hf-packet.md#listen) |
 | `ale` | 2G ALE words, calls and messages | Receive primitives only; no link controller |
 | `selcall` | HF selcall (land mobile), pages and other supported call types | No automatic acknowledgment |
 | `dsc` | Maritime digital selective calls, distress alerts among them | 1700 Hz centre, or `--audio-centre`; [dials and limits](protocols/bateleur/DSC.md) |
 | `hfdl` | HF data link squitters, logons, reports and ACARS messages | Every rate; [limits](protocols/hfdl/HFDL.md) |
-| `air-selcal` | Aviation SELCAL codes on HF voice channels | Up to 100 Hz off frequency; [limits](protocols/selcal/SELCAL.md) |
+| `selcal` or `air-selcal` | Aviation SELCAL codes on HF voice channels | Up to 100 Hz off frequency; [limits](protocols/selcal/SELCAL.md) |
 | `mil110` | MIL-STD-188-110 serial | Rate and interleaver from preamble |
 | `stanag4285` | STANAG 4285 | `--mode 1200L` by default |
 | `stanag4529` | STANAG 4529 | `--mode 600L` by default; optional carrier suffix supported by Bateleur |
@@ -91,8 +105,22 @@ it does not tune the radio.
 | `cw` | Morse text | `--audio-centre 700` Hz by default |
 | `rsid` | [Reed-Solomon identifiers](rsid.md) that name another mode | Every code, 200 to 4000 Hz |
 | `wwv` | Date and time from WWV and WWVH, then a tick every second | USB, 1.5 kHz below the station; [time signals](clock.md) |
+| `beacon` | The eighteen NCDXF beacons, how well each is heard and at what power | 20, 17, 15, 12 or 10 m; tunes the radio itself, with options of its own; [beacons](beacons.md) |
+| `js8` | JS8 messages, 100 to 3500 Hz | Slow, Normal, Fast, Turbo and Ultra together |
 | `ft8` | FT8 messages, 100 to 3500 Hz | 15-second slots by the computer's clock; [FT8 and WSPR](protocols/harrier/FT8-WSPR.md) |
 | `wspr` | WSPR messages, 1385 to 1615 Hz | Two-minute slots by the computer's clock; [FT8 and WSPR](protocols/harrier/FT8-WSPR.md) |
+| `ohfd` | OHFD30, OHFD60 and OHFD120 beacons, 2490 to 2710 Hz | 2600 Hz centre, or `--audio-centre`; no clock needed; [OHFD](protocols/harrier/OHFD.md) |
+
+Data2G and Mercury report public traffic only. A Mercury connect request
+names the caller and carries a short destination address, shown in hex.
+Neither monitor follows a private session. Aether shows the frame type,
+the station when identified, and the session or payload when present.
+Aviation `selcal` reports the four-tone code. Use `selcall` for land mobile calls.
+
+JS8 uses the computer clock live and the capture time on replay. A plain
+WAV without timestamps is assumed to start on a slot boundary. The monitor
+assembles consecutive frames into messages and marks incomplete messages
+with `?`.
 
 The dedicated `pactor4` receiver prints the text of a PACTOR-4 contact as it
 is received: entry chirps, robust long packets, normal short and long packets
@@ -155,12 +183,15 @@ hfmodem console rtty monitor --no-rtty-usos
 retuned with `--freq` or a peer; use `--dial HZ` for its frequency label.
 The selected receiver runs directly over the input audio, without the
 multimode tracker or per-track dispatch. Use the original `hfmodem console
-monitor` when you want all available monitor decoders and track discovery.
+monitor` for track discovery and the default set of decoders listed below.
+Data2G, Mercury, Aether HF, Ion HF, JS8 and SELCAL run over the whole band and are
+omitted with `--per-track` alone.
 
 While a monitor runs in a terminal, a typed line switches its decoders without
 stopping the capture or the recording. The names are `p1`, `p2`, `p3`, `p4`,
-`vara`, `ardop` and `rtty` for `console monitor`. A single-mode monitor uses
-the names of its own decoders, for example `p1` and `robust` for `pchat`.
+`vara`, `ardop`, `rtty`, `data2g`, `mercury`, `aether`, `ion`, `js8` and `selcal`
+for `console monitor`. A single-mode monitor uses the names of its own
+decoders, for example `p1` and `robust` for `pchat`.
 
 ```text
 p4 only      PACTOR-4 alone

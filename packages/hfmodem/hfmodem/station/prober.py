@@ -137,7 +137,9 @@ class Prober:
         self._due = self.clock() + self.answer_s
 
     def _width(self):
-        return min(self.listener.channel.slot_width_hz, 25500)
+        width = min(self.listener.channel.slot_width_hz, 25500)
+        # The 100 Hz field must still admit the 2450 and 2750 Hz forms.
+        return width + 50 if 2450 <= width < 2500 or 2750 <= width < 2800 else width
 
     def answered(self, call):
         """When `call` was last answered, or None."""
@@ -226,11 +228,21 @@ class Prober:
     def opened(self, mode, mycall, call, calling):
         """A link with `call` has just begun: look for the mark in what it opened with."""
         if self.recognize and mode in self.marks and self._reader is not None:
-            # A console that was held up may have the opening still to take in.
-            self._take_in()
-            if len(self._audio):
+            decoded = None
+            if mode not in openings.BY_CALL:
+                lane = self.listener.station.lanes.get(mode)
+                decoded = getattr(lane, 'opening', None)
+                if decoded is None:
+                    return
+            if mode == 'mercury':
+                audio, decoded = decoded
+            else:
+                # A console that was held up may have the opening still to take in.
+                self._take_in()
+                audio = self._audio
+            if len(audio):
                 caller, called = (mycall, call) if calling else (call, mycall)
-                self._look = call, (self._audio, mode, caller, called, calling), None
+                self._look = call, (audio, mode, caller, called, calling, decoded), None
 
     def _look_on(self):
         if self._look is None:

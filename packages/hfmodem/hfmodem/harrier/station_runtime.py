@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""FT8 and WSPR on the station's radio: one message in its slot, and who else is heard."""
+"""FT8, WSPR and OHFD on the station's radio: one message in its slot, and who else is heard."""
 from __future__ import annotations
 
 import datetime as dt
 import math
+import os
 import random
+import re
 import threading
 import time
 from dataclasses import replace
@@ -15,28 +17,38 @@ import numpy as np
 
 from hfmodem.core import timecheck
 from hfmodem.core.audio import BurstInvalidated, StreamLane
-from hfmodem.core.band import AMATEUR_HF_BANDS
-from hfmodem.core.config import clamp_power
+from hfmodem.core.band import AMATEUR_HF_BANDS, QSY_TOLERANCE_HZ
+from hfmodem.core.config import clamp_power, spell_power
+from hfmodem.core.levels import dithered
 from hfmodem.core.rates import CARD_RATE_HZ
 from hfmodem.core.regulatory import Emission, NotPermitted
 from hfmodem.core.rig import RigError
 from hfmodem.harrier.calls import Calls, standard
 from hfmodem.harrier.message import unpack as ft8_unpack
-from hfmodem.harrier.slot import FT8, WSPR, Heard, Listener, Mode, clock_remark, pack, render
+from hfmodem.harrier import ohfd_message
+from hfmodem.harrier.ohfd_message import POWERS_DBM
+from hfmodem.harrier.ohfd_message import series as counted
+from hfmodem.harrier.ohfd_message import unpack as ohfd_unpack
+from hfmodem.harrier.slot import FT8, MODES, READY_S, WSPR, Anytime, Heard, Listener, Mode, clock_remark, pack, render
 from hfmodem.harrier.turns import Turns
 from hfmodem.harrier.wspr_message import POWERS
 from hfmodem.harrier.wspr_message import unpack as wspr_unpack
-from hfmodem.station import errand, power, pskreporter
+from hfmodem.station import borrowed, errand, ohfd_org, power, pskreporter
 from hfmodem.station.arbiter import LIVE, MissedIndex, Refused, TxRequest, longest_burst_s
 from hfmodem.station.tuning import retune
 
-#: What a keying is handed over ahead of its first sample.
-READY_S = 0.4
 #: The most of a transmission given up to a late start. The rest goes out in its place.
 LATE_S = 2.0
 #: How long after the usual end of a transmission the FT8 decoder waits: long enough for
 #: most clocks, and short enough to answer in the next slot.
 FT8_LATE_S = 1.1
+#: What a slow beacon mode may stay keyed beyond its own length before the watchdog ends it.
+OVER_S = 3.0
+#: The card's block for slotted modes. They answer nobody within milliseconds, so the computer may
+#: be busy that much longer before audio is lost.
+BLOCK = 2400
+#: FT8 answers within two seconds, so its blocks hold it up less.
+FT8_BLOCK = 960
 #: A clock this close needs no correcting.
 CLOCK_S = 0.1
 
@@ -81,15 +93,27 @@ def beacons(call: str, grid: str, watts: float) -> list[str]:
     return [f"{call} {dbm}"] + ([f"<{call}> {grid[:6].upper()} {dbm}"] if len(grid) >= 6 else [])
 
 
+def introductions(mode: Mode, call: str, grid: str, watts: float | None) -> list[str]:
+    """The messages that name a station in a mode, to be sent in turn."""
+    if mode is FT8:
+        return [cq(call, grid)]
+    if mode is WSPR:
+        return beacons(call, grid, watts)
+    dbm = min(POWERS_DBM, key=lambda p: abs(p - 10 * math.log10(watts * 1000))) if watts else None
+    return counted(" ".join(filter(None, (call, grid[:6], "" if dbm is None else f"{dbm}dBm"))))
+
+
 def names(mode: Mode, bits: int, call: str) -> bool:
     """Whether a message carries the whole of `call` and not a hash of it."""
+    if not mode.clocked:
+        return ohfd_unpack(bits).call == call.upper()
     text = (wspr_unpack(bits, Calls()) if mode is WSPR else
             ft8_unpack(np.array([int(c) for c in f"{bits:077b}"], dtype=np.uint8))).text
     return call.upper() in text.split()
 
 
 def emission(mode: Mode, dial_hz: int, hz: float, watts: float | None) -> Emission:
-    lo, hi = (-4, 4) if mode is WSPR else (-6, 50)
+    lo, hi = mode.spread_hz
     return Emission(dial_hz, hz + lo, hz + hi, technique=mode.name, power_w=watts)
 
 
@@ -99,7 +123,7 @@ def dial_for(mode: Mode, band_m: int, cfg, watts: float | None = None) -> int:
     dials = [d for d in mode.dials if lo * 1e6 <= d <= hi * 1e6]
     if not dials:
         raise ValueError(f"{mode.name.upper()} has no usual dial on {band_m} m; give --freq")
-    return next((d for d in dials if refusal(mode, d, 1500, cfg, watts) is None), dials[0])
+    return next((d for d in dials if refusal(mode, d, sum(mode.usual_hz) / 2, cfg, watts) is None), dials[0])
 
 
 def refusal(mode: Mode, dial_hz: int, hz: float, cfg, watts: float | None) -> str | None:
@@ -111,16 +135,49 @@ def refusal(mode: Mode, dial_hz: int, hz: float, cfg, watts: float | None) -> st
     return None
 
 
+def key_limit_s(mode: Mode, settle_s: float) -> float | None:
+    """The key-down a slow beacon mode is held to: its own length. FT8 goes by `[rig] max_key_s`."""
+    return None if mode is FT8 else mode.duration_s + settle_s + OVER_S
+
+
 def check_key_limit(mode: Mode, limit_s: float, settle_s: float, ceiling_s: float | None = None) -> None:
-    if mode.duration_s <= longest_burst_s(limit_s, settle_s):
-        return
-    need = 5 * math.ceil((mode.duration_s * 1.25 + settle_s) / 5)
-    what = (f"{mode.name.upper()} keys the transmitter for {mode.duration_s:.0f} s and "
-            f"[rig] max_key_s is {limit_s:g}. ")
-    if ceiling_s is not None and ceiling_s < need:
-        raise RigError(what + f"This rig is held to {ceiling_s:g} s, so it cannot send {mode.name.upper()}")
-    raise RigError(what + f"Set [rig] max_key_s = {need} in the station file; it is the limit for "
-                          "every mode, and the radio's own time-out has to allow as much")
+    keys = f"{mode.name.upper()} keys the transmitter for {mode.duration_s:.0f} s"
+    own = key_limit_s(mode, settle_s)
+    if own is not None:
+        if ceiling_s is not None and ceiling_s < own:
+            raise RigError(f"{keys} and this rig is held to {ceiling_s:g} s, so it cannot send {mode.name.upper()}")
+    elif mode.duration_s > longest_burst_s(limit_s, settle_s):
+        need = 5 * math.ceil((mode.duration_s * 1.25 + settle_s) / 5)
+        raise RigError(f"{keys} and [rig] max_key_s is {limit_s:g}. Set it to {need} in the station file")
+
+
+def power_for(cfg, mode: Mode, asked: float | None = None) -> tuple[float | None, str]:
+    """The watts to send a mode at, and the warning where that is less than was asked for. The
+    slow beacon modes have a limit of their own, under the station's."""
+    if mode is FT8:
+        return (cfg.declared_power_w, "") if asked is None else clamp_power(asked, cfg.rig.power_clamp_w, "--power")
+    limit = cfg.rig.beacon_clamp_w
+    if asked is None:
+        watts = min(limit, cfg.declared_power_w or limit)
+        return clamp_power(watts, cfg.rig.power_clamp_w, "")[0], ""
+    watts, warning = clamp_power(asked, limit, "--power", clamp="limit of the slow beacon modes ([rig] beacon_clamp_w)")
+    held, lower = clamp_power(watts, cfg.rig.power_clamp_w, "--power")
+    return held, lower or warning
+
+
+def too_low(cfg, watts: float | None, dial_hz: int | None) -> str | None:
+    """Why this power, below the radio's own settings, cannot be sent on a dial, or None."""
+    if not power.is_low(cfg, watts):
+        return None
+    try:
+        power.measured(cfg, watts, band_of(dial_hz))
+    except RigError as exc:
+        return str(exc)
+    return None
+
+
+def band_of(dial_hz: int | None) -> int | None:
+    return next((m for lo, hi, m in AMATEUR_HF_BANDS if dial_hz and lo * 1e6 <= dial_hz <= hi * 1e6), None)
 
 
 def check(cfg, mode: Mode, watts: float | None) -> None:
@@ -131,16 +188,14 @@ def check(cfg, mode: Mode, watts: float | None) -> None:
         raise RigError("no callsign: set [station] mycall")
     if not cfg.station.grid:
         raise RigError("no locator: set [station] grid")
-    if mode is WSPR and not watts:
-        raise RigError("a WSPR message states the transmitter's power: set [rig] power_w to what "
-                       "the radio is set to, or give --power")
     check_key_limit(mode, cfg.rig.max_key_s, cfg.rig.ptt.settle_s,
                     cfg.resolved_profile.get("key_ceiling_s"))
 
 
 def spell(h: Heard) -> str:
+    late = f"{h.mode.upper():7}" if h.dt_s is None else f"{h.dt_s:+.1f} s"
     return (f"{dt.datetime.fromtimestamp(h.slot, dt.timezone.utc):%H:%M:%S}  {h.snr_db:+3.0f} dB  "
-            f"{h.dt_s:+.1f} s  {h.offset_hz:4.0f} Hz  {h.message}{'' if h.sure else '  ?'}")
+            f"{late}  {h.offset_hz:4.0f} Hz  {h.message}{'' if h.sure else '  ?'}")
 
 
 def spot(h) -> pskreporter.Spot | None:
@@ -148,11 +203,47 @@ def spot(h) -> pskreporter.Spot | None:
 
     Only a sure message that spells its sender out counts: a hash names whoever
     was last known by it."""
-    if h.dial_hz is None or not h.sure or not h.call or h.call not in h.message.split():
+    if h.dial_hz is None or not h.sure or not h.call or h.call not in re.split(r"[\s-]", h.message):
         return None
     try:
         return pskreporter.Spot(h.call, round(h.dial_hz + h.offset_hz), round(h.slot), "decode",
                                 h.mode.upper(), h.grid, h.snr_db)
+    except ValueError:
+        return None
+
+
+#: ohfd.org's names for the measurements a message can carry.
+_MEASURED = dict(volts="voltage_v", temp="temp_c", hpa="pressure_hpa", humidity="humidity_pct", wind="wind_kt",
+                 alt="altitude_m", speed="speed_kt", course="course_deg", alarm="alarm_flags", status="status_bits",
+                 category="category")
+
+
+def _telemetry(schema: int, said: dict[str, str]) -> dict:
+    told = {_MEASURED[name]: float(value) for name, value in said.items() if name in _MEASURED}
+    told |= {name: said[name] for name in ("tag", "text") if said.get(name)}
+    if caps := said.get("caps"):
+        told["caps"] = sum(1 << ohfd_message.CAPS.index(cap) for cap in caps.split(","))
+    kind = ohfd_message.SCHEMAS[schema][0]
+    if kind == "balloon":
+        told["gps_live"] = "fix" in said
+    elif kind == "telemetry":
+        told |= dict(channels=[int(said.get(c, 0)) for c in "abcd"], digital_bits=int(said.get("bits", 0)))
+    elif kind == "raw" and "bits" in said:
+        told["bits38"] = said["bits"]
+    return told
+
+
+def ohfd_spot(h) -> ohfd_org.Spot | None:
+    """What ohfd.org is told of an OHFD message heard, or None."""
+    if not h.mode.startswith("ohfd") or h.dial_hz is None or not h.sure:
+        return None
+    try:
+        bits = ohfd_message.pack(h.message)
+        said = ohfd_unpack(bits)
+        schema, fields = ohfd_message.payload(bits)
+        return ohfd_org.Spot(said.call, ohfd_message.ssid(bits), h.mode.upper(), round(h.dial_hz + h.offset_hz), h.snr_db,
+                             round(h.slot + MODES[h.mode].duration_s), said.grid, said.power_dbm, schema,
+                             _telemetry(schema, fields))
     except ValueError:
         return None
 
@@ -171,14 +262,27 @@ def js8_spot(message, dial_hz) -> pskreporter.Spot | None:
 class OnAir:
     """One mode on one dial: sends in the slots it is told to, and hears in the rest."""
 
-    def __init__(self, station, mode: Mode, *, watts: float | None = None, clock=time.time, say=print):
+    def __init__(self, station, mode: Mode, *, watts: float | None = None, low=False, clock=time.time, say=print):
         self.station, self.mode, self.watts = station, mode, watts
+        #: Whether `watts` is below the radio's lowest setting and is made by lowering the audio.
+        self.low = low
         self.clock, self.say = clock, say
         self.call = station.cfg.station.mycall.upper()
         self.sent = 0
+        #: The only bands to send on, or None for any.
+        self.may_send_on: tuple[int, ...] | None = None
+        #: Sets the radio to the power sent with, for a radio that keeps one for each band.
+        self.set_power = lambda: None
+        #: The dial last tuned to and read back.
+        self._tuned: int | None = None
         #: Set by `halt` and cleared by whoever acts on it. Nothing is sent meanwhile.
         self.halted = threading.Event()
+        #: Called each time received audio has been read.
+        self.listened = lambda: None
         self._told = False
+        self._calls = Calls(self.call)
+        station.details = []
+        self._lost = 0
         self._lane = station.audio.subscribe(StreamLane(CARD_RATE_HZ, depth=65536))
         self.moved()
 
@@ -187,13 +291,27 @@ class OnAir:
         self._lane.poll()
         self._next = None
         self.dial_hz = self.station.rig.dial()
-        self._ear = Listener(self.mode, CARD_RATE_HZ, dial_hz=self.dial_hz,
-                             late_s=FT8_LATE_S if self.mode is FT8 else Listener.LATE_S)
-        self._ear.calls.learn(self.call)
+        self._ear = (Listener(self.mode, CARD_RATE_HZ, dial_hz=self.dial_hz,
+                              late_s=FT8_LATE_S if self.mode is FT8 else Listener.LATE_S)
+                     if self.mode.clocked else Anytime(CARD_RATE_HZ, dial_hz=self.dial_hz, mode=self.mode))
+        self._ear.calls = self._calls
 
     def tune(self, dial_hz: int) -> None:
-        retune(self.station, dial_hz, protocol=self.mode.name)
-        self.moved()
+        if self.low and (why := too_low(self.station.cfg, self.watts, dial_hz)):
+            raise ValueError(why)
+        self._tuned = None
+        self.visit(dial_hz)
+
+    def visit(self, dial_hz: int) -> None:
+        """Be on a dial, tuning only if the radio is not there already."""
+        if self._tuned == dial_hz and abs(self.station.rig.dial() - dial_hz) <= QSY_TOLERANCE_HZ:
+            return
+        self._tuned = None
+        try:
+            retune(self.station, dial_hz, protocol=self.mode.name)
+            self._tuned = dial_hz
+        finally:
+            self.moved()
 
     def halt(self) -> None:
         """Take us off the air now, from any thread."""
@@ -225,11 +343,12 @@ class OnAir:
             if self._next is not None and chunk.at > self._next:
                 # The card gives nothing while we send. Without the gap, what came
                 # before it would be heard again a slot late.
-                gap = min(chunk.at - self._next, round(2 * self.mode.slot_s * CARD_RATE_HZ))
+                gap = min(chunk.at - self._next, round(2 * self.mode.period_s * CARD_RATE_HZ))
                 samples = np.concatenate([np.zeros(gap, np.float32), samples])
             self._next = end
             heard += self._ear.push(samples,
                                     self.clock() - (audio.sample_now() - end) / CARD_RATE_HZ)
+            self.listened()
         if heard and self.station.rig.dial() != self.dial_hz:
             # Which dial these were heard on is no longer certain.
             heard = [replace(h, dial_hz=None) for h in heard]
@@ -238,7 +357,8 @@ class OnAir:
         off = self._ear.clock_off_s
         if off is not None and not self._told:
             self.say(clock_remark(off) + "; `hfmodem clock --set` sets it from WWV")
-        self._told = off is not None
+        if heard or off is not None:
+            self._told = off is not None
         return [h for h in heard if h.call != self.call]
 
     def wait(self, seconds: float) -> None:
@@ -256,11 +376,15 @@ class OnAir:
                 heard(h)
             left = when - self.clock()
             if left <= 0:
+                lost, self._lost = self.station.audio.air_lost - self._lost, self.station.audio.air_lost
+                if lost > 0:
+                    self.say(f"the computer was busy: {lost / CARD_RATE_HZ * 1e3:.0f} ms of received audio lost")
                 return
             self.wait(min(left, 0.25))
 
     def send(self, text: str, slot: int, hz: float, *, given_up=lambda: False, keyed=lambda: None) -> bool:
-        """Key one message in its slot. False if the slot was too far gone to use.
+        """Key one message in its slot. False if the slot was too far gone to use; a mode
+        without slots begins late instead.
 
         `given_up` is asked last of all before the key goes down, and `keyed` is told once it is."""
         def admit():
@@ -268,11 +392,13 @@ class OnAir:
                 raise Refused(str(why))
         bits = pack(self.mode, text)
         audio = render(self.mode, bits, hz, CARD_RATE_HZ).audio
+        if self.low:
+            audio = self._lowered(audio)
         arbiter, cfg = self.station.arbiter, self.station.cfg
         begins, ready = self.begins(slot) + self.mode.start_s, READY_S
         while True:
             late = max(0.0, self.clock() + ready - begins)
-            if late > LATE_S:
+            if late > LATE_S and self.mode.clocked:
                 self.say(f"too late for {dt.datetime.fromtimestamp(self.begins(slot), dt.timezone.utc):%H:%M:%S}; "
                          "nothing sent")
                 return False
@@ -280,12 +406,16 @@ class OnAir:
             at = round(card.sample_now() + (begins + late - self.clock()) * CARD_RATE_HZ)
             request = TxRequest(
                 priority=LIVE, seq=self.sent, protocol=self.mode.name,
-                audio=_from(audio, late), rate=CARD_RATE_HZ, at=at,
+                audio=_from(audio, late) if self.mode.clocked else audio, rate=CARD_RATE_HZ, at=at,
                 emission=emission(self.mode, self.station.rig.dial(), hz, self.watts),
                 settle_s=cfg.rig.ptt.settle_s, admit=admit,
+                key_limit_s=key_limit_s(self.mode, cfg.rig.ptt.settle_s), gaps_ok=True,
                 on_ptt=lambda on: on and keyed())
             if self.halted.is_set():
                 raise RigError("stopped")
+            if self.may_send_on is not None and band_of(request.emission.dial_hz) not in self.may_send_on:
+                self.say(f"the radio reads {request.emission.dial_hz / 1e3:g} kHz, not on a band to send on; nothing sent")
+                return False
             try:
                 arbiter.submit(request)
                 break
@@ -294,9 +424,23 @@ class OnAir:
             except Refused as exc:
                 raise RigError(str(exc)) from exc
         self.sent += 1
+        self._lost = card.air_lost
+        if card.tx_lost_s is not None:
+            self.say(f"the computer was busy: {card.tx_lost_s * 1e3:.0f} ms of audio lost while sending")
         if arbiter.identity is not None and names(self.mode, bits, arbiter.identity.mycall):
             arbiter.identity.note_sent()
         return True
+
+
+    def _lowered(self, audio: np.ndarray) -> np.ndarray:
+        """Set the transmit level for `watts` at the output volume of this moment."""
+        cfg, arbiter = self.station.cfg, self.station.arbiter
+        row = power.measured(cfg, self.watts, band_of(self.station.rig.dial()))
+        drive = power.drive(cfg, row, self.watts, say=self.say)
+        arbiter.set_idle_drive(drive)
+        if arbiter.drive != drive:
+            raise RigError("the transmit level could not be set; nothing sent")
+        return dithered(audio, drive)
 
 
 def _from(audio: np.ndarray, late: float) -> np.ndarray:
@@ -436,27 +580,18 @@ def listening(air: OnAir, dials: dict[int, int], slots: int, *, heard, began: di
             air.say(f"{band_m} m {ended[band_m]}")
 
 
+def unhurried(cfg, mode: Mode):
+    """The station with a card that waits longer for a busy computer. Windows drivers name their own block."""
+    if os.name == "nt":
+        return cfg
+    return replace(cfg, audio=replace(cfg.audio, blocksize=max(FT8_BLOCK if mode is FT8 else BLOCK, cfg.audio.blocksize)))
+
+
 def hear(cfg, path, mode: Mode, session, *, clock=time.time, say=print, hand_on=None) -> int:
     """Take the station's receiver and run `session(air)`. The transmitter is never opened.
 
     With `hand_on` the radio is borrowed: see `Station.borrow`."""
-    from hfmodem.station.process import Station
-    cfg = replace(cfg, station=replace(cfg.station, transmit=False), protocols={})
-    station = Station(cfg, station_file=path, ownership_preflight=False, graceful_signals=True)
-
-    def work(station):
-        try:
-            station.own(receive=True)
-            if hand_on is not None:
-                station.borrow(hand_on)
-            session(OnAir(station, mode, clock=clock, say=say))
-        except (BurstInvalidated, RigError):
-            if not station._stop.is_set():
-                raise
-        finally:
-            station._stop.set()
-
-    return station.run(on_ready=work, detach=True)
+    return errand.receive(unhurried(cfg, mode), path, lambda station: session(OnAir(station, mode, clock=clock, say=say)), hand_on=hand_on)
 
 
 def fly(cfg, path, mode: Mode, session, *, dial_hz: int | None, watts: float | None = None,
@@ -464,30 +599,57 @@ def fly(cfg, path, mode: Mode, session, *, dial_hz: int | None, watts: float | N
     """Take the station, put it on the dial and run `session(air)`; hand it back after.
 
     With `hand_on` the radio is borrowed: see `Station.borrow`."""
-    if watts is not None:
-        watts, warning = clamp_power(watts, cfg.rig.power_clamp_w, "--power")
-        if warning:
-            say(warning)
-    declared = watts if watts is not None else cfg.declared_power_w
-    check(cfg, mode, declared)
+    asked = watts
+    watts, warning = power_for(cfg, mode, asked)
+    if warning:
+        say(warning)
+    low = power.is_low(cfg, watts)
+    # The slow beacon modes always set the power, and FT8 only where it was asked for.
+    sets = asked is not None or mode is not FT8 or low
+    check(cfg, mode, watts)
+    if (limit := key_limit_s(mode, cfg.rig.ptt.settle_s)) is not None:
+        # Their messages carry the callsign, so nothing is sent in CW after them.
+        cfg = replace(cfg, station=replace(cfg.station, id_mode="none"))
+        # The process that keys by CAT is held to the longest of these limits, whatever each key asks.
+        cfg = replace(cfg, rig=replace(cfg.rig, voice_max_key_s=max(limit, cfg.rig.voice_max_key_s)))
 
     def work(station):
-        check_key_limit(mode, station.rig.max_key_s, cfg.rig.ptt.settle_s)
+        rig = station.rig
+        # A radio that runs hfmodem itself is guarded by a process with a limit of its own.
+        guard_ms = getattr(getattr(rig.cat, "link", None), "max_key_ms", None)
+        check_key_limit(mode, rig.max_key_s, cfg.rig.ptt.settle_s,
+                        guard_ms / 1000 if guard_ms else cfg.resolved_profile.get("key_ceiling_s"))
         if dial_hz is not None:
             retune(station, dial_hz, protocol=mode.name)
-        reads = power.hold(station.rig, cfg, watts, say=say)
-        if watts is not None and reads is not None:
-            stated = reads
-        else:
-            stated = declared
-            if mode is WSPR and reads is not None and abs(10 * math.log10(max(reads, .001) / stated)) > 1.5:
-                say(f"warning: the messages will say {stated:g} W and the rig is set to {reads:g} W; "
-                    "--power sets both")
-        session(OnAir(station, mode, watts=stated, clock=clock, say=say))
+        if low and (why := too_low(cfg, watts, rig.dial())):
+            raise RigError(why)
+        if sets and station.found is None:
+            was = power.found(rig, cfg)
+            if was is None and rig.cat is not None:
+                say("warning: the radio's power did not read, so nothing will put it back afterwards")
+            station.borrow(found=borrowed.Found(power_w=was))
 
-    return errand.run(cfg, path, work, hand_on=hand_on)
+        def set_power() -> float | None:
+            if low:
+                return power.lower(rig, cfg, say=say)
+            reads = power.hold(rig, cfg, watts if sets else None, say=say)
+            if sets and mode is not FT8 and reads is not None and reads > watts and not power.near(reads, watts):
+                raise RigError(f"{mode.name.upper()} is sent at {spell_power(watts)} here; set the radio to that. "
+                               "Nothing sent")
+            return reads
+        stated, reads = watts, set_power()
+        if low:
+            station.level_held = True
+            say(f"the radio is at {spell_power(reads)}, and the audio is lowered for an expected {spell_power(watts)}")
+        elif sets and reads is not None:
+            stated = reads
+        on = OnAir(station, mode, watts=stated, low=low, clock=clock, say=say)
+        on.set_power = set_power
+        session(on)
+
+    return errand.run(unhurried(cfg, mode), path, work, hand_on=hand_on)
 
 
 def anywhere(mode: Mode) -> float:
     """An audio frequency in the part of the passband the mode uses."""
-    return round(random.uniform(1420, 1580) if mode is WSPR else random.uniform(700, 2300))
+    return round(random.uniform(*mode.usual_hz))

@@ -4,7 +4,7 @@
 from itertools import islice
 
 MAIL_VALUES = {'--mail-receive', '--mail-send', '--mail-to', '--mail-subject', '--mail-sid', '--mail-out',
-               '--mail-timeout', '--mail-password', '--mail-password-file'}
+               '--mail-timeout', '--mail-scan', '--mail-password', '--mail-password-file'}
 
 
 def mail_words(words):

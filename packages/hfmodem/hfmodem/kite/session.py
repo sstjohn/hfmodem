@@ -108,6 +108,7 @@ class Block:
     #: (offset, size) of each piece, once the body no longer fits the rungs in use.
     pieces: list = field(default_factory=list)
     turn: int = 0
+    first: int = 0
 
 
 class Outbox:
@@ -121,6 +122,9 @@ class Outbox:
         self.next = self.base = 0
         self._squeeze = zlib.compressobj(9, zlib.DEFLATED, -15) if compress else None
         self._written, self._cuts = 0, deque()
+        # Read each new block once to know the original byte position even inside a compression cut.
+        self._count = zlib.decompressobj(-15) if compress else None
+        self._assigned = self.confirmed = self.ahead = 0
         #: (block's number, rung) of each data frame in the last transmission.
         self.last = []
 
@@ -242,7 +246,8 @@ class Outbox:
         rung = self._thrifty(choice, most - len(frames))
         while self._ready and len(frames) < most and (self.next - self.base) % 256 < REPEAT_WINDOW:
             size = link.cut(len(self._ready), self.rate.kind(rung).payload)
-            block = self.blocks[self.next] = Block(self.next, bytes(self._ready[:size]), rung)
+            block = self.blocks[self.next] = Block(self.next, bytes(self._ready[:size]), rung, first=self._assigned)
+            self._assigned += size if self._count is None else len(self._count.decompress(block.body))
             del self._ready[:size]
             self.next = (self.next + 1) % 256
             frames.append(self._frame(block, session))
@@ -274,6 +279,10 @@ class Outbox:
         self.last = []
         for seq in have:
             del self.blocks[seq]
+        oldest = next(iter(self.blocks.values()), None)
+        self.confirmed = oldest.first if oldest else self._assigned
+        if self._count is None:
+            self.ahead = self._assigned - self.confirmed - sum(len(b.body) for b in self.blocks.values())
         self.base = base
         return bool(have)
 
@@ -375,6 +384,7 @@ class Session:
 
     def _reset(self):
         self.state, self.peer, self.leads = self.IDLE, None, False
+        self.opening = None
         self.outbox = self.inbox = self.rate = None
         self._plan = self._slot = None
         self._next = 0.
@@ -383,7 +393,7 @@ class Session:
 
     # -- the host's side
 
-    def call(self, mine, called):
+    def call(self, mine, called, *, scan_s=0):
         """Call a station; ValueError when a callsign can't be sent."""
         if self.active:
             raise ValueError('a session is already under way')
@@ -401,6 +411,7 @@ class Session:
         else:
             self._forms = ['floor'] * self.tries
         self._tried = 0
+        self._scan_s, self._scan_until = scan_s, None
 
     def write(self, data):
         if self.connected and data:
@@ -498,7 +509,7 @@ class Session:
             return
         tones, end = frame.kind in _TONE_NAMES, start + frame.length / draft.RATE
         if said.kind == 'CONNECT_REQ':
-            return self._called(said, tones, start, end, frame.snr_db, frame.follows)
+            return self._called(said, frame, tones, start, end)
         if said.kind == 'ACCEPT':
             return self._accepted(said, frame, end)
         if said.kind in ('BEACON', 'IDENT', 'PROBE', 'PROBE_ACK'):
@@ -609,7 +620,8 @@ class Session:
 
     # -- calls
 
-    def _called(self, said, tones, start, end, snr_db, follows):
+    def _called(self, said, frame, tones, start, end):
+        snr_db, follows = frame.snr_db, frame.follows
         fields = said.fields
         caller, called = fields['caller'], fields['called']
         if called not in self.calls or not self.listening:
@@ -639,6 +651,7 @@ class Session:
                              fields.get('identifier_s', 0.), self.compress and fields['compression'])
             self._answers, self._ordinary = 0, None
             self.events.append(('calling', caller, called))
+        self.opening = frame
         self._last_try = end
         if tones:
             snr = self._ordinary[0] if self._ordinary and start - self._ordinary[1] < _TOGETHER_S else None
@@ -666,6 +679,7 @@ class Session:
                                                   f'at {peer.width} Hz'))
         peer.turnaround_s, peer.identifier_s = fields['turnaround_s'], fields['identifier_s']
         peer.compression = self.compress and fields['compression']
+        self.opening = frame
         self._heard_calls[peer.call] = snr_db
         self._begin(end)
         self.read.append((said, frame))
@@ -679,6 +693,10 @@ class Session:
         self._next = end + self._breath()
 
     def _try(self, now):
+        if self._scan_until is None:
+            self._scan_until = now + self._scan_s
+        if not self._forms and now < self._scan_until:
+            self._forms.append('both')
         if not self._forms:
             return self._over('no answer', identify=now)
         form, last = self._forms.pop(0), len(self._forms) == 0
@@ -686,18 +704,17 @@ class Session:
         level = 3 if last and self._tried else min(3, self._tried // 2)
         body = link.connect(peer.mine, peer.call, link.capabilities(peer.width, compression=self.compress, level=level),
                             turnaround_s=self.turnaround_s, identifier_s=self.identifier_s)
-        frames = tuple(
-            Frame(kind, link.data_frame('CONNECT_REQ', kind.payload, body, session=peer.session), 0, air)
-            for kind, air, forms in ((draft.CALLING[peer.width], draft.AIRS[peer.width], ('quick', 'both')),
-                                     (TONE_KINDS[1], None, ('floor', 'both'))) if form in forms)
+        frames = call_frames(peer.width, peer.session, body, form)
         self._tried += 1
         self._slot = _Slot(level, _control_s(form != 'quick'))
         return Transmission(frames, max(self._next, now + self.lead_s))
 
     # -- transmitting
 
-    def due(self, now, listened=None):
-        """The transmission to compose now, or None. `listened` is how far the receiver has read, if that is behind."""
+    def due(self, now, listened=None, receiving=False):
+        """The transmission to compose now, or None. `listened` is how far the receiver has read, if that is behind.
+
+        A call is not repeated while the receiver is `receiving` a frame, ours or another contact's."""
         if self._sending:
             return None
         self._listened = now if listened is None else min(now, max(listened, now - _BEHIND_S))
@@ -710,7 +727,7 @@ class Session:
             if turn is None and self._closing:
                 self._over('disconnected', identify=now)
         elif self.state == self.CALLING:
-            waits = self._slot is not None and self._still_reading(self._slot)
+            waits = self._slot is not None and (receiving or self._still_reading(self._slot))
             turn = self._try(now) if now >= self._next - self.lead_s and not waits else None
         elif self.connected:
             turn = self._lead(now) if self.leads else self._answer(now)
@@ -923,6 +940,13 @@ class Session:
         elif self.connected and now - self._alive > max(LINK_TIMER_S, 4 * self._exchange_s):
             self._leave_behind(now)
             self._over('link timeout', identify=now)
+
+
+def call_frames(width, session, body, form):
+    return tuple(
+        Frame(kind, link.data_frame('CONNECT_REQ', kind.payload, body, session=session), 0, air)
+        for kind, air, forms in ((draft.CALLING[width], draft.AIRS[width], ('quick', 'both')),
+                                 (TONE_KINDS[1], None, ('floor', 'both'))) if form in forms)
 
 
 def _framed(tones, width, payload):

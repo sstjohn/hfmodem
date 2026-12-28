@@ -46,7 +46,7 @@ PORTED = frozenset({'check', 'power', 'listen', 'down', 'bench'})
 CAT_PTT_FLIGHTS = frozenset({'vara', 'vara-mail'})
 #: Mail flights a private station of ours runs: the lane, and the name on the line that announces one.
 STATION_MAIL = {'rpr-mail': ('rpr', 'RPR'), 'mercury-mail': ('mercury', 'Mercury'), 'data2g-mail': ('data2g', 'Data2G'),
-                'aether-mail': ('aether', 'Aether HF')}
+                'aether-mail': ('aether', 'Aether HF'), 'ion-mail': ('ion', 'Ion HF')}
 MAIL_FLIGHTS = CAT_PTT_FLIGHTS | {'ardop', 'ardop-mail', *STATION_MAIL}
 LAST_FLIGHTS = frozenset({'sabir', 'vara-chat', 'pactor-chat', 'chat', 'vara-txcal', 'rtty', 'pounce'})
 #: The attended chats: the script each runs once the rig is on the dial, and its leading flag.
@@ -61,6 +61,8 @@ DAEMON_STOP_S = 5.0
 DOWN_WAIT_S = 90.0
 WITNESS_ALIGN_S = 120.0
 CLAIM_CLOSE_S = 1.0
+#: The dial, in Hz, that the person at a radio without CAT says it is on.
+DIAL_SET = 'HFMODEM_DIAL_SET'
 READOUT_S = 15.0
 ACKNOWLEDGE_S = 30.0
 CAT_QUERY_S = 3.0
@@ -98,7 +100,7 @@ def pounce_stage_bounds():
     return dict(launch=hardware.ADMISSION_TIMEOUT, cleanup=down.SETTLE_S,
                 daemon=hardware.ADMISSION_TIMEOUT + OPEN_TIMEOUT_S + DAEMON_READY_S + CAT_QUERY_S + DAEMON_POLL_S,
                 power=2 * (CAT_QUERY_S + native),
-                tuning=CAT_QUERY_S + max(2 * CAT_QUERY_S + TUNE_QUERY_S + 3 * native,
+                tuning=CAT_QUERY_S + max(2 * CAT_QUERY_S + TUNE_QUERY_S + 4 * native,
                                         tcp_tune + TUNE_SETTLE_S)
                        + SILENT_SETTER_S * (1 + len(ftdx10.filter_commands())),
                 sense=ACKNOWLEDGE_S + max(WINDOW_S, 2 * POUNCE_WINDOW_S),
@@ -219,7 +221,7 @@ def station_arguments(verb, words):
         if flag in {'--mycall', '--idcall'}:
             if not separator:
                 next(iterator, None)
-        elif word in {'--cwid-optional', '--mail-fetch'} or flag in MAIL_VALUES:
+        elif word in {'--cwid-optional', '--mail-fetch', '--mail-radiopost'} or flag in MAIL_VALUES:
             if word in MAIL_VALUES and len(group) == 1:
                 raise Failure('mail flag needs a value')
             result.extend(group)
@@ -599,9 +601,20 @@ class Launcher:
     def cat_backend(self):
         return CAT_BACKENDS[self.cfg.rig.cat if self.cfg else self.profile.get('cat', 'rigctld')]
 
+    @property
+    def by_hand(self):
+        """Whether the radio has no CAT, so a person sets its dial."""
+        return bool(self.cfg and self.cfg.rig.cat == 'none')
+
+    @property
+    def relayed(self):
+        """Whether the radio is reached through somebody else's rigctld."""
+        return 'radio_model' in self.profile
+
     def require_cat(self, *, transmit=False):
-        if transmit and self.cfg and self.cfg.rig.cat == 'none':
-            raise Failure('transmitting requires a real CAT connection; station CAT is none')
+        if transmit and self.by_hand and not os.environ.get(DIAL_SET):
+            raise Failure('with no CAT the frequency is known only when you set it. Mail calls from the console '
+                          'ask you to; chat and the other flights need CAT to tune')
         if self.generic_cat_keying or self.cat_port or (not transmit and self.cfg and self.cfg.rig.cat == 'none'):
             return
         how = ('list_ports' if os.name == 'nt' else
@@ -848,7 +861,7 @@ class Launcher:
                     self.profile.get('model') and (self.cfg is None or self.cfg.rig.host in LOCAL_HOSTS)):
                 # Somebody else's rigctld has the port.
                 continue
-            if port and os.name != 'nt' and not Path(port).exists():
+            if port and os.name != 'nt' and not hamlib.networked(port) and not Path(port).exists():
                 raise Failure(f'{label} port {port} missing — {message}')
 
     @phase('codecs')
@@ -952,7 +965,7 @@ class Launcher:
             print(f'  TX power: {watts} W setting', flush=True)
             return
         if self.cfg and self.cfg.rig.cat == 'none':
-            print('  TX power: CAT none; power setting unavailable', flush=True)
+            print('  TX power: as set by hand; no CAT to read it', flush=True)
             return
         level = self.query('\\get_level RFPOWER\nq\n', r'[0-9.]+', 'l', 'RFPOWER')
         if not re.fullmatch(r'[0-9.]+', level):
@@ -983,6 +996,15 @@ class Launcher:
         bind = hamlib.rigctld_bind()
         if not dummy:
             self.require_cat(transmit=True)
+        if self.relayed:
+            host, _, port = self.cat_port.rpartition(':')
+            try:
+                socket.create_connection((host, int(port)), timeout=CAT_QUERY_S).close()
+            except OSError as exc:
+                raise Failure(f'no rigctld answers at {self.cat_port}, where the station file says yours is. '
+                              f'Start it, then call again ({exc})') from exc
+            os.environ['RIGCTLD_PORT'] = str(self.rigctld_port)
+        dummy = dummy or self.by_hand
         # Inventory before spawning preserves the old daemon's CAT handoff.
         self.stop_daemons()
         argv = [hamlib.rigctld_path(), '-P', 'NONE', '-m', '1' if dummy else str(self.profile['model'])]
@@ -999,7 +1021,7 @@ class Launcher:
                 raise Failure('launcher deliberately stopped; explicit operator start required')
             down.clear_daemon_stop()
             self.daemon = spawn_native(argv, claim_fd=self.descriptor,
-                long_lived=not dummy, device=None if dummy else self.cat_port)
+                long_lived=not dummy, device=None if dummy else self.cat_port, owned=True)
         if self._daemon_cancelled():
             self.close_daemon()
             raise Failure('launcher deliberately stopped during daemon launch')
@@ -1012,6 +1034,8 @@ class Launcher:
                     self.close_daemon()
                     raise Failure('launcher deliberately stopped during daemon startup')
                 try:
+                    if self.relayed:
+                        hamlib.silence('127.0.0.1', self.rigctld_port)
                     reply = self.tcp('\\get_conf ptt_type\nq\n', min(CAT_QUERY_S, deadline - time.monotonic()))
                     if 'ptt_type=None' in reply or reply.strip() == 'None':
                         if self._daemon_cancelled():
@@ -1051,6 +1075,18 @@ class Launcher:
                       f'of {TUNE_ATTEMPTS}', flush=True)
                 time.sleep(TUNE_RETRY_S)
 
+    def hold_dial(self, dial, got, read, tune):
+        from hfmodem.core.dialcheck import hold_dial
+        from hfmodem.core.rig import RigError
+
+        def reading():
+            hz = str(read())
+            return int(hz) if hz.isdigit() else None
+        try:
+            return hold_dial(dial, reading, tune, got=got, error=lambda why: Failure(f'DIAL MISMATCH -- {why}'))
+        except (OSError, RigError) as exc:
+            raise Failure(f'DIAL UNVERIFIED -- {exc}') from exc
+
     @phase('tune and verify')
     def tune(self, dial):
         if self.cat_keying:
@@ -1061,13 +1097,11 @@ class Launcher:
         else:
             match = re.search(r'^Frequency: (\d+)$', reply, re.M)
             got = match[1] if match else ''
-        from hfmodem.core.band import QSY_TOLERANCE_HZ
         if not got.isdigit():
             raise Failure('DIAL UNVERIFIED -- the rig reported no frequency, so the\n'
                           '   channel this would key on is unknown. Ask the operator what the display reads.')
-        if abs(int(got) - dial) > QSY_TOLERANCE_HZ:
-            raise Failure(f'DIAL MISMATCH -- asked {dial}, rig reads {got} (over {QSY_TOLERANCE_HZ} Hz). The rig is\n'
-                          '   not where this would transmit. Ask the operator what the display reads.')
+        got = self.hold_dial(dial, int(got), lambda: self.daemon_field('get_freq', 'Frequency'),
+                             lambda hz: self.tcp(f'+\\set_freq {hz}\nq\n'))
         print(f'  dial {got} verified', flush=True)
         if self.name == 'ftdx10':
             ftdx10.session_report(reply, daemon=True)
@@ -1246,7 +1280,7 @@ class Launcher:
 
     def cat_free(self):
         self.pending('cat-free')
-        if self.generic_cat_keying or not self.cat_port or self.cfg and self.cfg.rig.cat == 'none':
+        if self.generic_cat_keying or not self.cat_port or hamlib.networked(self.cat_port):
             return
         if self.cat_keying and os.name == 'nt':
             from hfmodem.core.x6100_pc import WINDOWS_HELPER_LIMITATION
@@ -1270,8 +1304,12 @@ class Launcher:
     def tune_channel(self, dial):
         if self.cat_keying:
             return self.tune(dial)
-        if self.cfg and self.cfg.rig.cat == 'none':
-            print('  CAT none; dial unverified', flush=True)
+        if self.by_hand:
+            if os.environ.get(DIAL_SET) != str(dial):
+                raise Failure(f'the radio was set by hand to {os.environ.get(DIAL_SET)} Hz, and this call is on {dial} Hz')
+            mode = self.profile.get('mode', 'PKTUSB')
+            self.tcp(f'+\\set_freq {dial}\n+\\set_mode {mode} {mode_passband(self.profile, 3000)}\nq\n')
+            print(f'  dial {dial} as set by hand', flush=True)
             return
         try:
             with socket.create_connection(('127.0.0.1', self.rigctld_port), timeout=CAT_QUERY_S):
@@ -1291,9 +1329,12 @@ class Launcher:
             try:
                 got = driver.freq()
             except RigError as error:
+                if self.name == 'generic':
+                    raise Failure(f'DIAL UNVERIFIED -- the radio did not give its frequency ({error})') from error
                 print(f'  warning: dial {dial} configured; CAT readback unavailable: {error}', flush=True)
             else:
                 print(f'  dial requested {dial}, CAT reads {got}', flush=True)
+                self.hold_dial(dial, got, driver.freq, driver.set_freq)
 
     def tune_native(self, dial):
         if self.cat_keying:
@@ -1311,13 +1352,14 @@ class Launcher:
             self.native('F', dial)
             result = self.native('f')
             got = result.stdout.split('\n', 1)[0].strip()
-        from hfmodem.core.band import QSY_TOLERANCE_HZ
         if not got.isdigit():
             raise Failure('DIAL UNVERIFIED -- the rig reported no frequency, so the\n'
                           '   channel this would key on is unknown. Ask the operator what the display reads.')
-        if abs(int(got) - dial) > QSY_TOLERANCE_HZ:
-            raise Failure(f'DIAL MISMATCH -- asked {dial}, rig reads {got} (over {QSY_TOLERANCE_HZ} Hz). The rig is\n'
-                          '   not where this would transmit. Ask the operator what the display reads.')
+
+        def settle(got=None):
+            return self.hold_dial(dial, got, lambda: self.native('f').stdout.split('\n', 1)[0].strip(),
+                                  lambda hz: self.native('F', hz))
+        got = settle(int(got))
         print(f'  dial {got} verified', flush=True)
         if self.name == 'ftdx10':
             ftdx10.session_report(reply, result.returncode)
@@ -1328,6 +1370,7 @@ class Launcher:
                 ftdx10.readback_report(str(exc), rc=1)
             else:
                 ftdx10.readback_report(ftdx10.normal(result.stdout + result.stderr), result.returncode)
+            settle()    # The batch read the dial before it set the mode, which can move it.
         elif self.name == 'ft891':
             try:
                 result = self.native('L', 'PREAMP', 0, 'l', 'PREAMP')
@@ -1352,7 +1395,7 @@ class Launcher:
               f'({time.monotonic() - self.started:.0f}s since launch)', flush=True)
         self.pending('tune')
         self.tune_channel(dial)
-        if force and modem in ('mercury', 'data2g', 'aether'):
+        if force and modem in ('mercury', 'data2g', 'aether', 'ion'):
             print('  --force: calling now, without listening first', flush=True)
             return arguments
         if modem == 'vara':
@@ -1384,7 +1427,8 @@ class Launcher:
         self.pending('rx-level')
         with self.capture() as opened:
             rc = sense.rx_level(device=self.audio_in, opened=opened,
-                                **({'descriptor': self.descriptor} if os.environ.get('HFMODEM_RF_GAIN', 'off') != 'off' else {}))
+                                **({'descriptor': self.descriptor} if os.environ.get('HFMODEM_RF_GAIN', 'off') != 'off'
+                                   or os.environ.get('HFMODEM_ARQ_WIDTH') else {}))
         if rc == 3:
             print('  quiet but live: calling anyway; nothing keyed from here may read back', flush=True)
         elif rc == 2:
@@ -1534,10 +1578,17 @@ class Launcher:
         """The name the VARA and chat tools refuse to arm without: the profile's radio, or for the
         generic profile the identity the station file declares."""
         names = {'ft891': 'FT-891', 'ftdx10': 'FTDX-10', 'g90': 'G90', 'x6100': 'X6100'}
+        if self.by_hand:
+            return hamlib.DUMMY_NAME
+        if self.relayed:
+            return hamlib.NET_NAME
         identity = self.profile.get('identity', self.name)
         if identity in names:
             return names[identity]
         declared = self.cfg.rig.identity if self.cfg else ''
+        if not declared and self.profile.get('model'):
+            from . import radios
+            declared = radios.facts(self.profile['model']).name
         if not declared:
             raise Failure('this keys only a radio it can name: set [rig] identity to the '
                           "model your rigctld reports, e.g. identity = \"IC-7300\"")
@@ -1602,7 +1653,7 @@ class Launcher:
             self.codecs()
             if not self.cat_keying:
                 self.start_daemon()
-            drive = '--find-drive' in words
+            drive = '--find-drive' in words or '--low-power' in words
             say('Measuring drive at operating power' if drive else 'bench (keys into a dummy load)')
             rc = self.key_worker('bench', command=[sys.executable, '-u', str(ROOT / 'tools/rig_bench.py'),
                 os.environ['HFMODEM_STATION'], *([] if drive else ['--dummy-load']), *words[1:]])
@@ -1637,7 +1688,7 @@ class Launcher:
         dial, extra = centre - 1500, words[3:]
         self.require_hardware(transmit=True)
         with self.possession(verb):
-            if not self.cat_keying:
+            if not self.cat_keying and not hamlib.networked(self.cat_port):
                 down.record_cat_backend(self.descriptor, 'serial')
             self.codecs()
             if answer:
@@ -1648,6 +1699,8 @@ class Launcher:
                 self.stop_daemons()
             except (hardware.ClaimError, OSError, subprocess.SubprocessError) as exc:
                 print(f'NOT CONFIRMED: {exc}', file=sys.stderr, flush=True)
+            if hamlib.networked(self.cat_port):
+                self.start_daemon()
             self.power(dial)
             from .launch_capture import WITNESS_PLACE_S
             self.pending('witness')

@@ -231,6 +231,11 @@ class Rig:
         self.dial_hz = int(got[-1])
         return self.dial_hz
 
+    def get_freq(self) -> int | None:
+        rc, out = self._run("f")
+        got = out.split()
+        return int(got[-1]) if rc == 0 and got and got[-1].isdigit() else None
+
     def set_mode(self, passband: int = FILTER_HZ) -> None:
         passband = mode_passband(RIGS[self.radio], passband)
         self._run("M", self.mode, str(int(passband)))

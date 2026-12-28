@@ -24,6 +24,7 @@ import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
+from hfmodem.core.progress import transmitting
 from hfmodem.core import claim, down
 from hfmodem.core.contactlog import atomic_json
 from . import ending
@@ -41,7 +42,7 @@ class WebRun:
     def __init__(self, service, command):
         self.service, self.command = service, list(command)
         self.down = [*self.command[:1], '-m', 'hfmodem', 'down', '--prove-only', service.station_file]
-        self.run = None
+        self.run = self._key = None
         self.lines, self.seq = deque(maxlen=KEPT), 0
         self._process = self._child = None
         #: When STOP was asked of this command, whether it was asked again, and what came of it.
@@ -91,6 +92,7 @@ class WebRun:
             atomic_json(self._note, run)
             with self._changed:
                 self.lines.clear()
+                self._key = None
                 self.seq, self.run, self._child = 0, run, child
                 self._asked = self._stopped = None
                 self._hurry.clear()
@@ -147,6 +149,9 @@ class WebRun:
     def _add(self, lines):
         with self._changed:
             for line in lines:
+                if match := re.fullmatch(r'  tx clock: (\d+\.\d+) (\d+(?:\.\d+)?)', line):
+                    self._key = (float(match[1]), float(match[2])) if float(match[2]) else None
+                    continue
                 self.seq += 1
                 self.lines.append(NOISE.sub('', line))
             if lines:
@@ -159,7 +164,11 @@ class WebRun:
                 return None
             first = self.seq - len(self.lines)
             fresh = max(after, first) if run == self.run['id'] and after <= self.seq else first
-            return dict(self.run, seq=self.seq, first=fresh, stopping=self._asked is not None and self.running(),
+            clock = ''
+            if self._key and self.running():
+                start, seconds = self._key
+                clock = 'TX ' + transmitting(time.time() - start, seconds)
+            return dict(self.run, clock=clock, seq=self.seq, first=fresh, stopping=self._asked is not None and self.running(),
                         lines=list(islice(self.lines, fresh - first, None)))
 
     def stop(self):

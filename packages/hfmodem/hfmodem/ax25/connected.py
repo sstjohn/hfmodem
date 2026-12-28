@@ -29,16 +29,10 @@ import time
 
 from hfmodem.core.recording import contact_established, contact_ended
 
-from .frame import Frame, address, parse, ui_frame
+from .frame import Frame, address, callsign, parse, ui_frame
 
 SABM, UA, DISC, DM, FRMR = 0x2F, 0x63, 0x43, 0x0F, 0x87
 RR, RNR, REJ = 1, 5, 9
-
-
-def callsign(raw):
-    name = ''.join(chr(c >> 1) for c in raw[:6]).rstrip()
-    ssid = (raw[6] >> 1) & 15
-    return f'{name}-{ssid}' if ssid else name
 
 
 class State(Enum):
@@ -59,8 +53,10 @@ class Offered:
 class Connection:
     def __init__(self, mycall, transmit, *, state_changed=lambda *_: None,
                  receive=lambda *_: None, confirmed=lambda *_: None,
-                 can_accept=lambda: True, clock=time.monotonic):
+                 can_accept=lambda: True, clock=time.monotonic, mode='rpr'):
         address(mycall)
+        #: The modem its contacts are recorded under.
+        self.mode = mode
         self.mycall, self.remote, self.via = mycall, '', ()
         #: Other calls answered here, and the call this connection goes by.
         self.aliases, self.local = (), mycall
@@ -120,7 +116,7 @@ class Connection:
     def _state(self, state, reason=''):
         self.state = state
         if state is State.CONNECTED:
-            contact_established(self, 'rpr', self.local, self.remote,
+            contact_established(self, self.mode, self.local, self.remote,
                                 generation=self.generation)
         elif state is State.DISCONNECTED:
             contact_ended(self, 'disconnect' if reason in

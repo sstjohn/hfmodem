@@ -174,7 +174,8 @@ class Writer:
             else:
                 block.need = control.needs[i-base]
                 block.got = max(0, len(block.source)-block.need)
-                block.gap = control.gap if i == base else 255
+                # A gap at the next piece is already covered by the normal run.
+                block.gap = control.gap if i == base and control.gap < block.index else 255
 
     def repair(self, mode, number):
         block = self.window[number]
@@ -184,15 +185,16 @@ class Writer:
         block.index = (block.index+count) % 256
         return (part,)
 
-    def round(self, mode, count, floor=False, repeat=False):
+    def round(self, mode, count, floor=False, repeat=False, *, control=False):
         # Only a data round elicits confirmation of blocks credited by patterns.
         if count and self.window and not any(b.need for b in self.window.values()):
             return [self.repair(mode, min(self.window))]
         frames, sent = [], {}
-        for _ in range(count):
-            space = mode.payload-2
+        for frame in range(count):
+            embedded = control and frame == 0
+            space = mode.payload-2-(18 if embedded else 0)
             parts = []
-            while space >= 4+self.size and len(parts) < 8:
+            while space >= 4+self.size and len(parts) < 8-embedded:
                 for i, block in self.window.items():
                     need = min(block.need, len(block.source))-sent.get(i, 0)
                     if need > 0:
@@ -206,11 +208,9 @@ class Writer:
                     continue
                 room = min(63, (space-4)//self.size)
                 index = block.index
-                if room > 2 and block.gap <= index and block.gap < len(block.source):
+                if room > 2 and block.gap < min(index, len(block.source)):
                     index, block.gap = block.gap, 255
-                    amount = min(room, need, 2)
-                    if index == block.index:
-                        sent[i] = sent.get(i, 0)-amount
+                    amount = min(block.index-index, need, 2)
                 else:
                     extra = 1 if floor else 2 if need > 20 and block.index else 0
                     amount = min(room, need+extra)

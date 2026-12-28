@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 from hfmodem.core.config import add_recognition
 
-from . import directory, modes, roster, talk
+from . import directory, gateways, modes, roster, talk
 
 
 def parser():
@@ -33,10 +33,17 @@ def parser():
 
 def spell(args, now):
     best = {}
+    post = []
     for one in directory.stations(now=now, band=args.band, mode=args.mode):
+        if not one.get('inactive_since') and gateways.RADIOPOST in one.get('sources', ()):
+            post.append(one)
         if not one.get('inactive_since') and (one['bbs'] or args.chat and one['kind'] != 'mail'):
             best.setdefault(one['bbs'] or one['call'], one)
+    if post:
+        yield from post_list(post[:args.best])
     if not best:
+        if post:
+            return
         yield 'No BBS in the lists' + (f' on {args.band} m' if args.band else '') + '. Fetch them: console peers refresh'
         return
     yield f'{"Call":<10}{"Kind":<12}{"Mode":<12}{"Dial kHz":>9}{"Band":>6}{"Miles":>7}  Last report'
@@ -44,10 +51,19 @@ def spell(args, now):
         kind = one['kind'] if not one['bbs'] else 'packet BBS' if one['kind'] == 'mail' else f'{one["kind"]} BBS'
         yield (f'{call:<10}{kind:<12}{directory.bandwidth(one):<12}'
                f'{one["dial_hz"] / 1000:>9.1f}{one["band_m"]:>4} m{directory.miles(one):>7}  '
-               f'{roster.ago(one.get("reported_utc"), now)} ago' + ''.join(f'; {said}' for said in one['warnings']))
+               f'{roster.ago(one.get("reported_utc"), now)} ago {gateways.service(one)}'.rstrip()
+               + ''.join(f'; {said}' for said in one['warnings']))
     if len(best) > args.best:
         yield f'{len(best) - args.best} more: --best {len(best)}'
     yield 'A packet BBS reports through its Winlink gateway; a chat station was heard. Call one: console bbs CALL'
+
+
+def post_list(peers):
+    yield 'Mail gateways: console rp mail call CALL'
+    for one in peers:
+        scan = f', scan {one["scan_s"]} s' if one.get('scan_s') else ''
+        yield (f'{one["call"]:<12}{directory.bandwidth(one):<14}{one["dial_hz"] / 1000:>9.1f} kHz  '
+               f'{gateways.service(one)}{scan}')
 
 
 def ways(args, now):

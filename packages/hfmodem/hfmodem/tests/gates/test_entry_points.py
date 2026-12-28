@@ -949,9 +949,10 @@ def test_sabir_acknowledges_line_capture_and_playback(monkeypatch, failed_open):
         if failed_open == kind:
             raise OSError(f"fake {kind} failed")
 
+    tuned = []
     rig = SimpleNamespace(identify=lambda: "fake", transmitting=lambda: False,
-                          qsy=lambda dial: dial, set_mode=lambda: None, mode="PKTUSB",
-                          arm=lambda: opened("line"),
+                          qsy=lambda dial: tuned.append(dial) or dial, get_freq=lambda: tuned[-1],
+                          set_mode=lambda: None, mode="PKTUSB", arm=lambda: opened("line"),
                           hand_back=lambda: events.append("line closed"))
     def make_rig(*args, descriptor, **kwargs):
         assert descriptor is admission.claim and admission.held

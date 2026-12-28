@@ -25,16 +25,19 @@ TAIL = 6
 _CODE = ConvCode(7, (0o133, 0o171))
 
 
-def _signs(bits: str) -> np.ndarray:
-    return 1.0 - 2.0 * (np.frombuffer(bits.encode(), dtype=np.uint8) - 48)
+def _register(taps: tuple[int, ...], start: str, length: int) -> np.ndarray:
+    """A shift register's bits as signs, 0 for +1: after ``start``, each bit is the
+    sum, modulo 2, of the bits ``taps`` places before it."""
+    bits = [int(b) for b in start]
+    while len(bits) < length:
+        bits.append(sum(bits[-t] for t in taps) % 2)
+    return 1.0 - 2.0 * np.array(bits)
 
 
-A = _signs("0101101110111100011101000101011100000011110110011000100100111001"
-           "111100100000100011010101001101101001010000101100001100101111111")
-M = _signs("0111011011110100010110010111110001000000110011011000111001110101"
-           "110000100110000010101011010010010100111100100011010100001111111")
-T = _signs("000100110101111")
-SCRAMBLE = _signs(f"{0x131BC4250F8C15EFCD6AEC996E2368:0120b}")
+A = _register((1, 4, 6, 7), "0101101", SEQ)
+M = _register((1, 2, 3, 7), "0111011", SEQ)
+T = _register((3, 4), "0001", PROBE)
+SCRAMBLE = _register((1, 15), "000100110001101", 120)
 
 
 @dataclass(frozen=True)

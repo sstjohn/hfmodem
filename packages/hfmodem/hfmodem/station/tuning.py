@@ -36,7 +36,8 @@ def tune(station, hz, *, deadline, check=lambda: None, say=print, bandwidth=500,
                 attempted = True
                 rig.tune(centre_hz(hz))
                 if rig.cat.set_mode(packet, 0 if 'rx_width_hz' in profile else desired_width) is False:
-                    raise error('station CAT refused packet mode')
+                    if rig.model != 'generic':
+                        raise error('station CAT refused packet mode')
                 if rig.model == 'ftdx10':
                     from hfmodem.core.ftdx10 import filter_commands
                     for command in filter_commands(profile):
@@ -52,14 +53,22 @@ def tune(station, hz, *, deadline, check=lambda: None, say=print, bandwidth=500,
                 try:
                     mode, roof = rig.cat.receiver_filters()
                 except RigError as exc:
-                    if not getattr(rig, "asynchronous", False):
+                    if not getattr(rig, "asynchronous", False) and rig.model != 'generic':
                         raise
                     say(f'warning: CAT mode/filter readback unavailable ({exc}); requested packet mode unverified')
                     mode, roof = None, None
-                dial = rig.dial() if getattr(rig, "asynchronous", False) else rig.cat.freq()
+                read = rig.dial if getattr(rig, "asynchronous", False) else rig.cat.freq
+                dial = read()
                 assumed = getattr(rig, "asynchronous", False) and rig.dial_provenance != 'read'
+                if not assumed and abs(dial - hz) > QSY_TOLERANCE_HZ:
+                    rig.tune(centre_hz(hz))     # The mode change can have moved it.
+                    dial = read()
+                if rig.model == 'generic' and mode is not None and mode.mode != packet:
+                    say(f'warning: the radio reads {mode.mode}; set {packet} on it by hand')
+                    mode = None
                 if (not assumed and abs(dial - hz) > QSY_TOLERANCE_HZ
-                        or mode is not None and (mode.mode != packet or (mode.passband_hz or 0) < 500)):
+                        or mode is not None and rig.model != 'generic'
+                        and (mode.mode != packet or (mode.passband_hz or 0) < 500)):
                     raise error('station tune/mode/filter readback failed')
                 if rig.model == 'ftdx10':
                     shift = rig.cat.read('IS0;', 'IS0')

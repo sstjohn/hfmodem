@@ -594,6 +594,7 @@ def test_two_kiss_endpoints_move_ui_both_directions(monkeypatch):
 @pytest.mark.parametrize('stop', [None, 'lead', 'body', 'tail'])
 def test_callback_health_covers_lead_body_and_playback_tail(monkeypatch, stop):
     import hfmodem.core.audio as module
+    monkeypatch.setattr(module, 'CALLBACK_JITTER_ALLOWANCE_S', .01)
     clock = [0.0]
     audio = StationAudio(input_device=None, output_device="fake-output", blocksize=256)
     audio.lat = 4800
@@ -1046,6 +1047,7 @@ def test_card_deadline_does_not_add_watchdog_setup_time(monkeypatch):
 @pytest.mark.parametrize('stall', [False, True])
 def test_callback_health_with_three_ms_rms_delivery_jitter(monkeypatch, stall):
     import hfmodem.core.audio as module
+    monkeypatch.setattr(module, 'CALLBACK_JITTER_ALLOWANCE_S', .01)
 
     clock = [0.0]
     monkeypatch.setattr(module.time, 'monotonic', lambda: clock[0])

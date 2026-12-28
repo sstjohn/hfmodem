@@ -68,6 +68,7 @@ from kestrel_connect import TX_IDLE_HOLD_S  # noqa: E402
 from rig_client import Rig  # noqa: E402
 from hfmodem.core import band, cwid
 from hfmodem.core import config, claim, coexist
+from hfmodem.core.dialcheck import hold_dial
 from hfmodem.core.ptt import arming_refusal
 
 _HERE = Path(__file__).resolve().parent
@@ -903,6 +904,7 @@ def session() -> int:
                         # mode last used on the band it is tuned to, so a mode confirmed on
                         # 40 m says nothing about 30 m.
                         cat.set_mode(args.mode, args.passband, min_passband)
+                        hold_dial(dial, cat.rig.freq, cat.qsy, error=RuntimeError)
                     except RuntimeError as e:
                         print(f"  {e} — skipping")
                         continue

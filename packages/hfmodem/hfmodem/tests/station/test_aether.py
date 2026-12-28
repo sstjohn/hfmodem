@@ -8,6 +8,7 @@ import pytest
 
 from hfmodem.core.audio import StreamChunk
 from hfmodem.core.rates import CARD_RATE_HZ
+from hfmodem.kite import draft, link, transmit
 from hfmodem.station.aether import Runtime
 
 BLOCK = 4800
@@ -229,3 +230,90 @@ def test_an_unanswered_call_says_so(band):
     calls = [what for way, what in said if way == 'tx']
     assert all(what.startswith('call N0CALL-5, ') for what in calls)
     assert [what for way, what in said if way == 'rx'] == ['no answer to our call'] * len(calls)
+
+
+def test_a_call_is_not_repeated_over_a_frame_that_has_begun(band):
+    caller, called = attach(band)
+    called.modem.set_listen(False)
+    caller.modem.connect('K1ABC', 'N0CALL-5')
+    keyed, play = [], band.play
+
+    def record(sender, begin, audio):
+        keyed.append((begin, begin + len(audio)))
+        play(sender, begin, audio)
+    band.play = record
+    band.run(lambda: len(keyed) == 2)
+    quiet = keyed[1][0] - keyed[0][1]
+    frame = transmit.audio((transmit.Frame(draft.TONE_KINDS[0], link.control_frame('DISC', 4), 0, None),), CARD_RATE_HZ)
+    began = keyed[1][1] + quiet - round(.8 * CARD_RATE_HZ)
+    other = np.zeros(began + len(frame) + 60 * CARD_RATE_HZ)
+    other[began:began + len(frame)] = .02 * frame
+    passing = band._pass
+
+    def with_other(wave, sender=None):
+        passing(wave + other[band.now:band.now + len(wave)] if sender is None else wave, sender)
+    band._pass = with_other
+    band.run(lambda: len(keyed) == 3)
+    assert began + len(frame) <= keyed[2][0] <= began + len(frame) + 8 * CARD_RATE_HZ
+
+
+@pytest.mark.parametrize('compress', [False, True])
+def test_progress_when_a_part_and_an_answer_are_lost(band, monkeypatch, compress):
+    from hfmodem.kite.receiver import Frame
+
+    caller, called = attach(band)
+    if not compress:
+        caller.modem.set_compression('OFF')
+    here, there = (lane.runtime for lane in band.lanes)
+    here.session.longest_s = 29.
+    data = band.rng.bytes(768)
+    sent, arrived, reports = [], {}, []
+
+    def carry(sender, peer, frames, at):
+        start = at
+        for i, frame in enumerate(frames):
+            said = link.read(frame)
+            size = transmit.samples(frame.kind, frame.air)
+            end = start + size / draft.RATE
+            lost = False
+            if said.kind == 'DATA':
+                sent.append(said.seq)
+                lost = len(sent) == 2
+                if not lost:
+                    arrived[said.seq] = len(said.body)
+            elif said.kind == 'ANSWER' and sent:
+                lost = len(reports) == 1
+                reports.append(None if lost else len(called.data) if compress else sum(arrived.values()))
+            if not lost:
+                peer.session.heard(Frame(frame.kind.name, frame.payload, round(start * draft.RATE), size,
+                                         0., -11. if sender is here else -14., frame.version,
+                                         min(3, len(frames) - i - 1), frame.air and frame.air.width,
+                                         frame.control), start)
+            start = end
+        band.now = round(start * CARD_RATE_HZ)
+        return start
+
+    for sender, peer in ((here, there), (there, here)):
+        monkeypatch.setattr(sender, '_emit', lambda frames, at, s=sender, p=peer: carry(s, p, frames, at))
+    caller.modem.connect('K1ABC', 'N0CALL-5')
+    for _ in range(20000):
+        band.now += BLOCK
+        here.step()
+        there.step()
+        if caller.told('connected') and not here.transfer.written:
+            caller.modem.transmit(data)
+        if here.transfer.confirmed == len(data):
+            break
+    assert called.data == data and sent.count(sent[1]) >= 3
+    lines = [text for way, text in caller.told('told') if way == 'rx' and 'bytes confirmed' in text]
+    counts = [int(line.split(' of 768 bytes')[0].split()[-1]) for line in lines]
+    assert counts == [n for n in reports if n is not None]
+    assert 'bit/s' in lines[0] and 'left' in lines[0] and '768 of 768 bytes confirmed, 100%' in lines[-1]
+    assert any('768 bytes received' in text for _, text in called.told('told'))
+
+
+def test_mail_call_gives_the_scan_to_the_caller(band):
+    from hfmodem.station import mail_call
+    caller, _ = attach(band)
+    mail_call.connect(caller.modem, 'aether', 'K1ABC', 'N0CALL-5', 54)
+    assert band.lanes[0].runtime.session._scan_s == 54

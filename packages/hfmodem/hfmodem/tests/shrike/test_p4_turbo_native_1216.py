@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from hfmodem.shrike import p4componentnative as native, p4decode
+from hfmodem.tests.native import p4long
 
 
 def fields(n=352):
@@ -16,6 +17,7 @@ def fields(n=352):
 
 
 def backend():
+    p4long()
     result = native.backend
     assert result is not None and result.turbo_entry is not None
     return result

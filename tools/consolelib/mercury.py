@@ -8,6 +8,8 @@ the radio and the mail session together. A call goes out as wide as the station'
 entry says. Mercury and Data2G then use the narrower of the two ends' widths; an
 Aether HF link is as wide as the call.
 """
+from contextlib import nullcontext
+import json
 from pathlib import Path
 
 from hfmodem.winlink import limit
@@ -34,6 +36,8 @@ def profile(name):
     def arguments(air):
         air.add_argument('--bw', type=int, choices=WIDTHS[name],
                          help="the width to call at, in Hz; default the station's listed width")
+        air.add_argument('--radiopost', action='store_true',
+                         help='the station is a RadioPost gateway: exchange the mail `console rp mail list` shows')
         timed(air)
 
     def campaign_arguments(many):
@@ -42,23 +46,37 @@ def profile(name):
         timed(many)
 
     def flags(peer, level, args, directory, send):
-        words = ['--mail-fetch', '--mail-timeout', str(args.mail_timeout), '--mail-sid', args.client_sid,
+        scan = peer.get('scan_s') or 0
+        timeout = max(args.mail_timeout, scan)
+        words = ['--mail-fetch', '--mail-timeout', str(timeout), '--mail-sid', args.client_sid,
                  '--mail-out', str(mode_root(name) / 'mail')]
-        if send:
+        if getattr(args, 'radiopost', False):
+            words = ['--mail-radiopost', '--mail-timeout', str(timeout)]
+            if getattr(args, 'post_receive', None):
+                words += ['--mail-receive', json.dumps(args.post_receive)]
+        elif send:
             words += send_flags(send)
+        if scan and name == 'aether':
+            words += ['--mail-scan', str(scan)]
         password = str(Path(args.mail_password_file).expanduser().resolve()) if args.mail_password_file else None
         if password:
             words += ['--mail-password-file', password]
-        return words, dict(bw_hz=ardop.width(args, peer), listed_bw_hz=peer['bw_hz'],
+        width = ardop.width(args, peer)
+        if name == 'ion' and width != 2450:
+            raise ValueError('Ion HF links are only 2450 Hz wide')
+        return words, dict(bw_hz=width, listed_bw_hz=peer['bw_hz'],
                            called_centre_hz=ardop.called(peer), offset_hz=peer.get('offset_hz', 0),
-                           mail_timeout_s=args.mail_timeout, mail_password_file=password,
+                           mail_timeout_s=timeout, mail_password_file=password,
                            advertised_hours_utc=peer.get('hours'), roster_retrieved_utc=retrieved_utc(name))
+
+    def ready(mode, plan):
+        return nullcontext() if '--mail-radiopost' in plan['command'] else ardop.ready(mode, plan)
 
     return Mode(name=name, launcher=f'{name}-mail',
                 entry=('hfmodem.station.process', 'hfmodem.station.mail_call', str(ONAIR.parent / 'rpr_mail.py')),
                 bands=tuple(BANDS), levels=ardop.LEVELS, phases=(), drives=(),
                 authorised_watts=ardop.AUTHORISED_WATTS, flags=flags, arguments=arguments,
-                campaign_arguments=campaign_arguments, milestones=link.MILESTONES[name], head=ardop.head, ready=ardop.ready,
+                campaign_arguments=campaign_arguments, milestones=link.MILESTONES[name], head=ardop.head, ready=ready,
                 channel_rank=ardop.channel_rank, channel_arms=ardop.channel_arms, verdict=ardop.verdict,
                 disposition=vara.disposition, assess=ardop.assess, dwell_floor_s=vara.WINDOW_S,
                 outcome=vara.outcome, readout=ardop.readout)

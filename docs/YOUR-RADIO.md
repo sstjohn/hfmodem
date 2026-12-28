@@ -56,6 +56,12 @@ rigctld -m 2036 -r 192.168.1.20 -t 4540
 hfmodem console setup --radio 'FlexRadio 6xxx' --rigctld 127.0.0.1:4540
 ```
 
+A radio with no CAT control can make mail calls. Each call asks you to set the frequency first:
+
+```sh
+hfmodem console setup --no-cat --ptt vox
+```
+
 ## Time it on a dummy load
 
 ```sh
@@ -93,6 +99,9 @@ at −49 dBFS at 40 W on its USB AUDIO CODEC. Measure other outputs with
 If most transmissions in an FTDX10 recording exceed the target, the console
 suggests a lower drive after the call. If the drive already matches the
 calibration, it suggests measuring again.
+
+To send with less than the radio's lowest power, measure
+[low power](protocols/harrier/FT8-WSPR.md#power) as well.
 
 ## Share a profile
 

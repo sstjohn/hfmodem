@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Distances between Maidenhead grid centres."""
+"""Maidenhead grids, and the distance and bearing from one place to another."""
 import math
 import re
 
@@ -23,6 +23,18 @@ def distance_km(a: tuple[float, float], b: tuple[float, float]) -> float:
     h = (math.sin((lat2 - lat1) / 2) ** 2
          + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2)
     return 2 * 6371 * math.asin(math.sqrt(min(h, 1)))
+
+
+def bearing(a: tuple[float, float], b: tuple[float, float]) -> float:
+    """Degrees from true north in which `b` lies from `a`, along the great circle."""
+    lat1, lon1, lat2, lon2 = map(math.radians, (*a, *b))
+    return math.degrees(math.atan2(math.sin(lon2 - lon1) * math.cos(lat2),
+                                   math.cos(lat1) * math.sin(lat2)
+                                   - math.sin(lat1) * math.cos(lat2) * math.cos(lon2 - lon1))) % 360
+
+
+def compass(degrees: float) -> str:
+    return ('N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW')[round(degrees / 45) % 8]
 
 
 def grid_miles(home, away):

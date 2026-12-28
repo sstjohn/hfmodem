@@ -275,6 +275,14 @@ class Rig:
         audio_copy.dial_hz = int(out[-1])
         return audio_copy.dial_hz
 
+    def get_freq(self) -> int | None:
+        try:
+            r = self._once("f")
+        except (ClaimError, subprocess.TimeoutExpired):
+            return None
+        out = r.stdout.split()
+        return int(out[-1]) if not r.returncode and out and out[-1].isdigit() else None
+
     def ptt(self, on: bool) -> bool:
         # A retired rig refuses key-UP but never key-down: after a signal-time
         # unkey, a racing transmit thread must not put the line back up in the

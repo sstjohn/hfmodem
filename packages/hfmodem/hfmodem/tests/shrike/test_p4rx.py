@@ -5,6 +5,7 @@
 These test DSP convention and bounded impairments, not Dragon interoperability.
 """
 from hfmodem.tests.evidence import optional_path as evidence_path
+from hashlib import sha256
 import re
 
 import numpy as np
@@ -12,6 +13,14 @@ import pytest
 from scipy.signal import hilbert, resample_poly
 
 from hfmodem.shrike import p4rx
+
+
+def test_the_chip_pulse_is_the_published_129_values():
+    values = np.rint(p4rx.RRC_TAPS * 32767).astype('<i4')
+    np.testing.assert_array_equal(values / 32767.0, p4rx.RRC_TAPS)
+    assert values[60:68].tolist() == [29621, 31168, 32228, 32767, 32767, 32228, 31168, 29621]
+    assert sha256(values.tobytes()).hexdigest() == (
+        '13c1ebb9ca102aae45d8cfa9217648c01f58bbaf64747c1258b00de97f7bfa03')
 
 
 def test_published_tables_and_impulse_delay():

@@ -101,6 +101,15 @@ def test_startup_refusal_prevents_following_rf_and_records_reason(tmp_path, repl
     assert proof["status"] == "refused" and proof["reason"]
 
 
+@pytest.mark.parametrize("reply", ["USB\n3000\n", "PKTUSB\n0\n", "RPRT -4\n"])
+def test_a_generic_radio_is_warned_about_and_goes_on(tmp_path, capsys, reply):
+    proof = rx.verify_receiver_startup(StartupRig(reply), expected_mode="PKTUSB", model=3073,
+                                       output_dir=tmp_path, advisory=True)
+    assert proof["status"] == "unverified" and proof["reason"]
+    assert json.loads((tmp_path / "radio-readback.json").read_text()) == proof
+    assert "Check that the radio is in PKTUSB" in capsys.readouterr().out
+
+
 def test_success_records_requested_actual_and_unknown_calibration(tmp_path):
     rig = StartupRig()
     proof = rx.verify_receiver_startup(rig, expected_mode="PKTUSB", model=1036,

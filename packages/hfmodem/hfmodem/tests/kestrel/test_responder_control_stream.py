@@ -93,6 +93,20 @@ def test_transport_echo_guard_can_cut_the_head_but_not_the_complete_control_tail
     assert len(io.sent) == 1, io.msgs
 
 
+@pytest.mark.parametrize('bw', ['500', '2300', '2750'])
+@pytest.mark.parametrize('cut_ms', [0, 20, 30, 40, 50])
+def test_the_answer_to_our_confirm_is_read_with_its_head_under_the_echo_guard(bw, cut_ms):
+    io = _IO()
+    hs = A.VaraStationHandshake(['K1ABC'], io, bw=bw)
+    hs.role, hs.caller, hs.called = 'initiator', 'K1ABC', 'N0CALL'
+    hs.state, hs.turn, hs._confirm_acks = A.VaraState.CONNECTED, A._TURN_PEER, 0
+    answer = M.synth_tone_pairs(F.control_bursts(hs.caller, bw, 0)[1])
+    feed(hs, np.concatenate([answer[cut_ms * M.FS // 1000:], np.zeros(48000)]), 2400)
+    assert len(io.sent) == 1, io.msgs
+    long = F.for_bw(A._CONFIRM_LONG[hs._confirm_start], bw)
+    assert np.array_equal(io.sent[0], M.synth_burst(hs.called, long))
+
+
 @pytest.mark.parametrize('short,start', list(A._CONFIRM_START.items()) +
                          [(replace(F.SESSION_CONFIRM, preadv=181), 7)])
 def test_each_selected_start_has_a_complete_long_followup(short, start):

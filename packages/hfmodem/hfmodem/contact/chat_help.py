@@ -54,7 +54,9 @@ In console chat, end the line with a mode to choose it, or with a channel,
 such as pchat40, to move there first. More words can follow the mode:
   mercury 2300       call this wide, in Hz, where the channel is set narrower
   vara terminal      call a BBS; plain is for a person at a keyboard
-  rpr via DIGI,DIGI  go through packet digipeaters
+  packet             HF packet at 300 baud; rpr is Robust Packet
+  packet via DIGI,DIGI
+                     go through packet digipeaters; so can rpr
   sitor as NUMBER    call a SITOR station by its number
 """ + CALL_DETAIL),
         Entry('/bye [TEXT]', 'say goodbye and close the contact',
@@ -62,7 +64,7 @@ such as pchat40, to move there first. More words can follow the mode:
         Entry('/stop', 'cancel what is going on, or drop the link', """\
 Cancels a call, a broadcast or a wait; so does Enter on an empty line. On a
 link with nothing pending it drops the link and any unsent text, where /bye
-closes it politely. In console chat, /stop MODE turns one mode off."""),
+closes it politely."""),
         Entry('/all TEXT', 'broadcast to everyone, after /all cf or /all slot N', """\
 Choose the place first; that sends nothing:
 /all cf              the calling frequency
@@ -142,10 +144,11 @@ To turn it on, start the chat with --pskreporter."""),
     )),
     ('Mode and frequency', (
         Entry('/mode [MODE]', 'show or set the mode you send in', """\
-MODE is """ + ALL_MODES + """.
+MODE is one of these:
+""" + ALL_MODES + """.
 It is what /cq, /beacon and /call use when they name none, until you change it
 or move with /channel or /band N MODE.
-Every mode keeps receiving.""", multimode=True, screen=False),
+Every mode that is on keeps receiving; /monitor turns them on and off.""", multimode=True, screen=False),
         Entry('/channel ID', 'move to a channel', """\
 vchat20 is the VARA calling channel on 20 m, pchat20 the PACTOR one and js820
 the JS8 one. A channel
@@ -165,12 +168,18 @@ from the --channels file goes by its own ID.""", multimode=True, screen=False),
 /follow KHZ          a dial frequency in kHz, retuning if needed
 /follow off          show none"""),
         Entry('/slots', 'show which slots are busy, and with whom'),
-        Entry('/monitor [MODE on|off]', 'choose the PACTOR decoders that run', """\
-MODE is p1, p2, p3, p4 or robust.
-/monitor             show them
+        Entry('/monitor [MODE on|off]', 'choose the modes that listen and answer', """\
+/monitor             show which are on
 /monitor MODE on     turn one on; off turns it off
-/monitor MODE only   run that one alone
-/monitor all         run them all""", screen=False),
+/monitor MODE only   leave that one on alone
+/monitor all         turn them all on
+MODE is one of these, or several, as in /monitor vara,ardop only:
+""" + ALL_MODES + """.
+A mode that is off is not heard, answered, beaconed or advertised, and takes
+no computing. One with a contact turns off when that ends. console chat
+--modes sets what is on at the start.
+On PACTOR, p1, p2, p3, p4 and robust choose the decoders that show other
+stations' contacts, as in /monitor p4 only.""", screen=False),
     )),
     ('Mail and files', (
         Entry('/vmail', 'list, read, send and collect VMail', """\
@@ -245,7 +254,6 @@ GAME can be left out in a game with the linked station.
 For the developers: its recording, log, settings and computer details.
 You see what is in it first and can leave any of it out. Nothing is uploaded."""),
         Entry('/verbose on|off', 'show every frame and decode, or not'),
-        Entry('/restart MODE', 'start a mode that has stopped', multimode=True, screen=False),
         Entry('/help [COMMAND]', 'this list, or more about one command'),
         Entry('/quit', 'leave the chat',
               'Closes any link and exits at once, dropping unsent text. /bye sends it first.'),

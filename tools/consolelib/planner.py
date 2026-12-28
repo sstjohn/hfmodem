@@ -13,6 +13,7 @@ reorder, delete or edit its steps before running it or between runs.
     words     each mode's own `console MODE campaign` words, used for every call
     replan    whether results may reorder the steps still waiting
     report    whether PSKReporter is told whom a sounding hears
+    wsprnet   whether WSPRnet is told whom a WSPR sounding hears; without it the station file decides
     steps     what to do, in order, each with its reason and, later, its results
 """
 from __future__ import annotations
@@ -28,7 +29,8 @@ from pathlib import Path
 import statistics
 
 from hfmodem.core import rfgain
-from hfmodem.station import pskreporter
+from hfmodem.core.config import spell_power
+from hfmodem.station import pskreporter, wsprnet
 
 from . import mail, modes, odds, operator, outcomes, roster, sounding
 
@@ -88,6 +90,7 @@ def parser():
                           'try first, because ft8, cw and rtty call CQ for reports and make no contacts')
     rfgain.add_choice(new)
     pskreporter.add_choice(new)
+    wsprnet.add_choice(new)
     new.add_argument('--out', type=Path, help='where to write the plan')
     new.add_argument('--go', action='store_true', help='run the plan as soon as it is written')
     for name, text in (('show', 'print a plan and its results; opens nothing'),
@@ -99,6 +102,7 @@ def parser():
                              help='keep the order in the file whatever the results say')
             rfgain.add_choice(one)
             pskreporter.add_choice(one)
+            wsprnet.add_choice(one)
     return top
 
 
@@ -557,11 +561,13 @@ def spell(plan):
     limits, progress = plan['limits'], plan['progress']
     yield (f'Goal: {plan["goal"]}. Bands {", ".join(f"{b} m" for b in limits["bands_m"])}; '
            + (f'modes {", ".join(limits["modes"])}; ' if limits['modes'] else '')
-           + (f'{limits["power_w"]:g} W' if limits['power_w'] else 'power as each mode is set')
+           + (spell_power(limits["power_w"]) if limits['power_w'] else 'power as each mode is set')
            + (f'; at most {limits["tries"]} call(s) at each station.' if limits['modes'] else '.'))
     yield plan['stop']
     if plan.get('report') and any(step['do'] == 'sound' for step in plan['steps']):
         yield 'PSKReporter is told whom the soundings hear.'
+    if plan.get('wsprnet') and any(step.get('signal') in sounding.FOR_WSPRNET for step in plan['steps']):
+        yield 'WSPRnet is told whom the WSPR soundings hear.'
     if sends(plan) and plan['goal'] in ('send', 'both'):
         yield (f'Mail that may have gone is offered again at most {limits["reoffers"]} time(s), with the same '
                'message ID; its recipient may then get more than one copy.' if limits['reoffers'] else
@@ -616,7 +622,7 @@ def spell_sends(rows):
         else:
             yield (where + f'sends "{row["text"]}" {row["times"]} time(s), {row["seconds"]:.0f} s each, between '
                    f'{row["low_hz"] / 1e6:.4f} and {row["high_hz"] / 1e6:.4f} MHz'
-                   + (f', rig set to {row["power_w"]:g} W' if row['power_w'] else ''))
+                   + (f', at {spell_power(row["power_w"])}' if row['power_w'] else ''))
 
 
 def given_words(rest):
@@ -640,6 +646,8 @@ def run(argv):
             plan['rf_gain'] = args.rf_gain
         if args.pskreporter is not None:
             plan['report'] = args.pskreporter
+        if args.wsprnet is not None:
+            plan['wsprnet'] = args.wsprnet
         return executor.run(plan, args.plan, as_written=args.as_written)
     now = datetime.now(timezone.utc)
     cfg = station_config()
@@ -650,6 +658,7 @@ def run(argv):
                  rf_gain=rfgain.enabled(cfg, args.rf_gain),
                  report=sounding.reporting(cfg) if args.pskreporter is None else args.pskreporter,
                  now=now, calls=calls, reports=recent_reports(now))
+    plan['wsprnet'] = wsprnet.wanted(cfg, args.wsprnet)
     if skipped:
         plan['notes'].append(f'{len(skipped)} past call(s) could not be read and were left out.')
     path = args.out or operator.data_root() / 'plans' / f'{now:%Y%m%dT%H%M%SZ}-{args.goal}.json'

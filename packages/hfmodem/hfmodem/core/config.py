@@ -36,11 +36,13 @@ from hfhost.config import ConfigError, build_section, choice
 
 from hfmodem.core import band, hamlib, identification, levels, quiet
 from hfmodem.core.config_validation import PROTOCOL_VALIDATORS, check_linking_protection, check_station_rig
+from hfmodem.core.locator import grid_to_latlon
 from hfmodem.core.regulatory import Control, Profile, profile
 from hfmodem.core.serialline import same_port
 from hfmodem.winlink.session import CLIENT_SID
 
 SCHEMA = 1
+MARK_MODES = ("ardop", "vara", "mercury", "data2g", "aether", "ion")
 _PEER_CALL = re.compile(r'[A-Za-z0-9]{3,7}(?:-(?:[0-9]|1[0-5]))?')
 
 #: Names the station file for the on-air tools, which take device flags from
@@ -79,6 +81,10 @@ class Station:
     port: int = 8737
     mycall: str = ""
     grid: str = ""
+    #: Where the station is, in degrees, north and east positive: finer than the grid square,
+    #: for APRS and the distances the packet monitor shows. Both or neither.
+    latitude: float | None = None
+    longitude: float | None = None
     name: str = ""
     qth: str = ""
     antenna: str = ""
@@ -116,6 +122,15 @@ class Station:
     #: Empty uses ~/radio/outbox.
     mail_dir: str = ""
 
+    @property
+    def exact(self) -> tuple[float, float] | None:
+        return None if self.latitude is None else (self.latitude, self.longitude)
+
+    @property
+    def place(self) -> tuple[float, float] | None:
+        """Where the station is, or the middle of its grid square."""
+        return self.exact or (grid_to_latlon(self.grid) if self.grid else None)
+
 
 @dataclass(frozen=True, slots=True)
 class Ptt:
@@ -134,6 +149,10 @@ LONG_KEY_S = 600.0
 
 #: The TUNE carrier's RF power when the station file names none.
 TUNE_POWER_W = 10.0
+
+#: The part of full power below which a radio's own setting is not relied on, where its
+#: profile gives no lowest power.
+LOWEST_SHARE = .05
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,6 +177,9 @@ class Rig:
     #: The most RF power, in watts, anything here sets the rig to. A request above it
     #: sets this instead and says so; a rig found above it at session start is lowered.
     power_clamp_w: float | None = None
+    #: The most RF power of the slow beacon modes, WSPR and OHFD, and what they use where
+    #: `power_w` is not lower. `power_clamp_w` holds for them too.
+    beacon_clamp_w: float = 5.0
     #: The RF power of a TUNE carrier, held to `power_clamp_w` like any other.
     tune_power_w: float = TUNE_POWER_W
     #: The receiver's audio passband, lo and hi Hz: what a monitor on this rig
@@ -168,6 +190,7 @@ class Rig:
     cat_dtr: str = ""
     ptt: Ptt = field(default_factory=Ptt)
     auto_rf_gain: bool = False
+    rx_width: str = "fixed"
 
     @property
     def dial_hz(self) -> int:
@@ -264,7 +287,7 @@ ANSWER_CIPHER_MODES = {
 }
 
 
-WMHI_PROTOCOLS = ("vara", "ardop", "mercury", "data2g", "aether", "pactor")
+WMHI_PROTOCOLS = ("vara", "ardop", "mercury", "data2g", "aether", "ion", "pactor")
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,7 +298,7 @@ class ProtocolConfig:
     data_port: int = 0
     # vara only: the KISS port, which VARA chat's advanced beacons use; 0 leaves it closed.
     kiss_port: int = 0
-    # vara, ardop, mercury, data2g and aether only: the control port of the Winlink Modem
+    # vara, ardop, mercury, data2g, aether and ion only: the control port of the Winlink Modem
     # Host Interface; its data port is the next one. 0 leaves it closed.
     wmhi_port: int = 0
     # mercury and data2g only: the original program of that mode, installed by the operator,
@@ -286,6 +309,7 @@ class ProtocolConfig:
     # vara, pactor and ardop only: the encrypted links this station answers: "none", "all",
     # or for vara "obfuscated" (mode 1).
     answer_cipher_modes: str = "none"
+    wide: bool = False
     # VARA chat opt-in export root; relative to station.toml. Empty disables hosting.
     bbs_directory: str = ""
     # vara only: a table bank directory, relative to station.toml. Empty keeps the built-in tables.
@@ -344,6 +368,11 @@ class ProtocolConfig:
     acknowledge: bool = False
     invert: bool = False
     options: dict = field(default_factory=dict)
+
+    @property
+    def arqbw(self) -> str:
+        token = str(self.bandwidth).upper()
+        return token + 'MAX' if token.isdigit() else token
 
 
 @dataclass(frozen=True, slots=True)
@@ -456,6 +485,54 @@ class PSKReporter:
 
 
 @dataclass(frozen=True, slots=True)
+class WSPRnet:
+    """Telling wsprnet.org which WSPR stations this one hears. Off unless `report` is set."""
+    report: bool = False
+
+    def __post_init__(self):
+        if type(self.report) is not bool:
+            raise ConfigError('[wsprnet] report must be true or false')
+
+
+@dataclass(frozen=True, slots=True)
+class OhfdOrg:
+    """Telling ohfd.org that this station listens for OHFD, and what it hears. Off unless `report` is set."""
+    report: bool = False
+
+    def __post_init__(self):
+        if type(self.report) is not bool:
+            raise ConfigError('[ohfd_org] report must be true or false')
+
+
+@dataclass(frozen=True, slots=True)
+class Aprs:
+    """What `console packet` puts in the APRS reports it sends. None of it turns sending on."""
+    comment: str = 'hfmodem'
+    #: Its table and code: a house, for a fixed station.
+    symbol: str = '/-'
+    #: The digipeaters asked to pass it on: a gateway to other bands, and one wide-area hop.
+    path: tuple = ('GATE', 'WIDE1-1')
+    band: int = 30
+    every_min: float = 30
+    #: Whether messages to this station are acknowledged while `console packet` runs.
+    acknowledge: bool = False
+
+    def __post_init__(self):
+        if not isinstance(self.path, (list, tuple)) or not all(isinstance(p, str) for p in self.path) or len(self.path) > 8:
+            raise ConfigError('[aprs] path must be a list of at most 8 callsigns or aliases')
+        object.__setattr__(self, 'path', tuple(self.path))
+        for name in ('comment', 'symbol'):
+            if not isinstance(getattr(self, name), str):
+                raise ConfigError(f'[aprs] {name} must be text')
+        if type(self.band) is not int:
+            raise ConfigError('[aprs] band must be a band in metres')
+        if type(self.acknowledge) is not bool:
+            raise ConfigError('[aprs] acknowledge must be true or false')
+        if type(self.every_min) not in (int, float) or not 10 <= self.every_min <= 1440:
+            raise ConfigError('[aprs] every_min must be between 10 and 1440 minutes')
+
+
+@dataclass(frozen=True, slots=True)
 class RBN:
     """The DX cluster node whose Reverse Beacon Network spots are read."""
     node: str = 'dxc.nc7j.com:7373'
@@ -499,8 +576,19 @@ class Listener:
     #: Answer a call that arrives before the last contact's closing CW ID is sent;
     #: the ID then follows the new contact, or keys at the ID interval if sooner.
     answer_before_id: bool = False
+    #: The modes `console chat` listens and answers in at the start; none named is all of them.
+    modes: tuple[str, ...] = ()
 
     def __post_init__(self):
+        from hfmodem.contact.chat_channels import mode_list
+        if (isinstance(self.modes, str) or not isinstance(self.modes, (list, tuple))
+                or not all(isinstance(mode, str) for mode in self.modes)):
+            raise ConfigError('[listener] modes must be a list, such as ["vara", "ardop"]')
+        if self.modes:
+            try:
+                object.__setattr__(self, 'modes', mode_list(','.join(self.modes)))
+            except ValueError as error:
+                raise ConfigError(f'[listener] modes: {error}') from None
         if type(self.answer_before_id) is not bool:
             raise ConfigError('[listener] answer_before_id must be true or false')
         if (isinstance(self.idle_s, bool) or not isinstance(self.idle_s, (int, float))
@@ -584,6 +672,38 @@ class TxLevel:
         return self.tx_level_dbfs + 10 * math.log10(watts / self.tx_level_power_w)
 
 
+@dataclass(frozen=True, slots=True)
+class LowPower:
+    """How the RF power follows the transmit audio on one band, with the radio at its lowest setting."""
+    band_m: int
+    #: What the radio read its power setting as.
+    setting_w: float
+    #: The peak at the codec that gives 1 W. Power follows it dB for dB from `most_w` down to `least_w`.
+    one_watt_dbfs: float
+    most_w: float
+    least_w: float
+    volume_db: float
+    output: str
+    date: str = ""
+    #: "radio" for its own meter, "typed" for readings somebody took.
+    meter: str = "radio"
+    #: How far the power sent is likely to be off, or None where it was not worked out.
+    error_db: float | None = None
+
+    def __post_init__(self):
+        for name in ("band_m", "setting_w", "one_watt_dbfs", "most_w", "least_w", "volume_db"):
+            value = getattr(self, name)
+            if type(value) not in (int, float) or not math.isfinite(value):
+                raise ConfigError(f"low_power: {name} must be a number")
+        if not 0 < self.least_w <= self.most_w or self.band_m <= 0 or self.setting_w < 0:
+            raise ConfigError("low_power: band_m, most_w and least_w must be positive, least_w the smaller")
+        if self.error_db is not None and not (type(self.error_db) in (int, float) and 0 <= self.error_db < 10):
+            raise ConfigError("low_power: error_db must be a number of dB")
+
+    def level_dbfs(self, watts):
+        return self.one_watt_dbfs + 10 * math.log10(watts)
+
+
 # −49 dBFS at 40 W on 40 m; at 50 W on 20 m the ALC begins to move just above this.
 _FTDX10_USB_LEVEL = TxLevel(-49. + 10 * math.log10(50 / 40), 50.)
 _READ_VOLUME = object()
@@ -610,8 +730,12 @@ class StationConfig:
     listener: Listener = field(default_factory=Listener)
     held_mail: HeldMail = field(default_factory=HeldMail)
     pskreporter: PSKReporter = field(default_factory=PSKReporter)
+    wsprnet: WSPRnet = field(default_factory=WSPRnet)
+    ohfd_org: OhfdOrg = field(default_factory=OhfdOrg)
     rbn: RBN = field(default_factory=RBN)
+    aprs: Aprs = field(default_factory=Aprs)
     measured_tx_level: TxLevel | None = None
+    low_power: tuple[LowPower, ...] = ()
 
     @property
     def settle_setting(self):
@@ -722,6 +846,11 @@ class StationConfig:
         return self.rig.max_watts or self.resolved_profile.get("max_watts") or 100.0
 
     @property
+    def lowest_power_w(self) -> float:
+        """The lowest power the radio's own setting is relied on for."""
+        return self.resolved_profile.get("min_watts") or self.full_scale_w * LOWEST_SHARE
+
+    @property
     def declared_power_w(self) -> float | None:
         """`[rig] power_w` held to the clamp: the power this station sets and declares."""
         if self.rig.power_w is None:
@@ -740,6 +869,7 @@ _PROTOCOL_HOSTS = {
     "mercury": ("mercury",),
     "data2g": ("vara",),
     "aether": ("vara",),
+    "ion": ("vara",),
     "sabir": ("hostapi",),
     "bateleur": ("bateleur", "s5066"),
     "ale": ("ale",),
@@ -749,6 +879,7 @@ _PROTOCOL_HOSTS = {
     "air-selcal": ("air-selcal",),
     "sitor": ("sitor",),
     "rpr": ("kiss", "mail", "tracker", "tracker-managed", "agwpe"),
+    "packet": ("kiss", "mail", "tracker", "tracker-managed", "agwpe"),
 }
 
 
@@ -763,6 +894,8 @@ def add_recognition(parser, *, upgrade=True) -> None:
     parser.add_argument("--recognize", action=BooleanOptionalAction, default=None,
                         help="know other hfmodem stations by a mark on connect bursts and by probes, or not, "
                              "for this run (default: [station] recognize, off)")
+    parser.add_argument("--wide", action=BooleanOptionalAction, default=None,
+                        help="allow wide Burst data with another consenting station (needs --recognize)")
     if upgrade:
         parser.add_argument("--upgrade", action=BooleanOptionalAction, default=None,
                             help="change to a better modem with a station known to run hfmodem, or not, "
@@ -772,6 +905,9 @@ def add_recognition(parser, *, upgrade=True) -> None:
 def with_recognition(cfg: StationConfig, args) -> StationConfig:
     named = {name: value for name in ("recognize", "upgrade")
              if (value := getattr(args, name, None)) is not None}
+    if (wide := getattr(args, 'wide', None)) is not None:
+        ardop = replace(cfg.protocols.get('ardop', ProtocolConfig()), wide=wide)
+        cfg = replace(cfg, protocols={**cfg.protocols, 'ardop': ardop})
     return replace(cfg, station=replace(cfg.station, **named)) if named else cfg
 
 
@@ -862,13 +998,18 @@ def station_profile() -> Profile | None:
         raise ConfigError(f"{STATION_ENV} names {path}: {exc}") from exc
 
 
-def clamp_power(watts: float, clamp_w: float | None, what: str) -> tuple[float, str]:
+def spell_power(watts: float) -> str:
+    return f"{watts:.4g} W" if watts >= 1 else f"{watts * 1000:.3g} mW"
+
+
+def clamp_power(watts: float, clamp_w: float | None, what: str, *,
+                clamp="station clamp ([rig] power_clamp_w)") -> tuple[float, str]:
     """`watts` held to the station's power clamp, and the warning to show when that
     lowered it; an empty warning when it did not."""
     if clamp_w is None or watts <= clamp_w:
         return watts, ""
-    return clamp_w, (f"warning: {what} asks {watts:g} W, above the {clamp_w:g} W station clamp "
-                     f"([rig] power_clamp_w); setting {clamp_w:g} W")
+    held = spell_power(clamp_w)
+    return clamp_w, f"warning: {what} asks {spell_power(watts)}, above the {held} {clamp}; setting {held}"
 
 
 class PowerLimits(NamedTuple):
@@ -1249,7 +1390,7 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
     if raw.get("schema") != SCHEMA:
         raise ConfigError(f"schema must be {SCHEMA} (got {raw.get('schema')!r})")
     body = {k: v for k, v in raw.items() if k != "schema"}
-    unknown = sorted(set(body) - {"station", "rig", "audio", "protocols", "logging", "voice", "models", "desk", "bbs", "recording", "beacon", "listener", "held_mail", "pskreporter", "rbn"})
+    unknown = sorted(set(body) - {"station", "rig", "audio", "protocols", "logging", "voice", "models", "desk", "bbs", "recording", "beacon", "listener", "held_mail", "pskreporter", "wsprnet", "ohfd_org", "rbn", "aprs"})
     if unknown:
         raise ConfigError(f"unknown top-level table(s) {', '.join(unknown)}")
 
@@ -1279,7 +1420,7 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
     rig_raw.setdefault("identity", selected.get("identity", "" if name == "generic" else name))
     keyed = None
     if name == "generic":
-        if rig_raw["cat"] != "rigctld" and not selected.get("model"):
+        if rig_raw["cat"] not in ("rigctld", "none") and not selected.get("model"):
             raise ConfigError("[rig.profiles.generic] model must be a positive Hamlib model number")
         ptt_raw.setdefault("backend", "rts" if "line" in ptt_raw else "cat")
         line = str(ptt_raw.get("line", "rts")).upper()
@@ -1322,7 +1463,18 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
             raise ConfigError("[rig]: filter_hz is [lo, hi] in whole Hz, lo below hi")
         rig_raw["filter_hz"] = tuple(lo_hi)
     rig = build_section(Rig, rig_raw, "[rig]", ptt=ptt)
+    theirs = hamlib.address(rig.host, rig.port)
     rig = replace(rig, port=hamlib.rigctld_port(rig=rig, environ=environ))
+    if name == "generic" and rig.cat == "none":
+        # A flight serves the dial that was set by hand from a rigctld with no radio.
+        selected.update(model=hamlib.NET_RIGCTL, cat_port=hamlib.address("127.0.0.1", rig.port))
+    elif hamlib.relayed(rig_raw, selected):
+        # hfmodem keys the radio, so it needs a rigctld that does not. It runs its own,
+        # which controls the radio through theirs.
+        if rig.port == rig_raw.get("port", hamlib.RIGCTLD_PORT):
+            rig = replace(rig, port=hamlib.RIGCTLD_PORT + (rig.port == hamlib.RIGCTLD_PORT))
+        rig = replace(rig, host="127.0.0.1")
+        selected.update(radio_model=selected["model"], model=hamlib.NET_RIGCTL, cat_port=theirs)
     if lines := _cat_lines(rig, selected.get("cat_port"), keyed):
         selected["cat_lines"] = lines
         for line, high in lines.items():
@@ -1332,6 +1484,9 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
     chains = _optional_tables(audio_raw.pop("chains", {}), known_chains, "[audio.chains]")
     settings = audio_raw if name == "ft891" else dict(chains.get(selected["audio_chain"], {}))
     measured = {key: settings.pop(key) for key in TxLevel.__dataclass_fields__ if key in settings}
+    low_power = settings.pop("low_power", [])
+    if not isinstance(low_power, list) or not all(isinstance(row, dict) for row in low_power):
+        raise ConfigError("low_power must be a list of tables, as `rig drive --low-power` writes it")
     if "tx_drive" in settings:
         sources["tx_drive"] = "station-toml"
     tx_level = None
@@ -1420,6 +1575,15 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
                                   'vara, pactor and ardop')
             choice(p.answer_cipher_modes, ANSWER_CIPHER_MODES[name], f'[protocols.{name}]',
                    'answer_cipher_modes')
+        if 'wide' in table and (name != 'ardop' or type(p.wide) is not bool):
+            raise ConfigError(f'[protocols.{name}]: wide is a true/false setting for ardop only')
+        if name == 'ardop' and p.bandwidth != '':
+            token = p.arqbw
+            if not re.fullmatch(r'(?:200|500|1000|2000)(?:MAX|FORCED)|2400MAX', token):
+                raise ConfigError('[protocols.ardop] invalid bandwidth')
+            if token == '2400MAX' and isinstance(p.options, dict) and not p.options.get('burst', True):
+                raise ConfigError('[protocols.ardop] 2400 Hz needs Burst')
+            p = replace(p, bandwidth=str(p.bandwidth).upper())
         if p.enabled:
             choice(p.host, _PROTOCOL_HOSTS[name], f"[protocols.{name}]", "host")
             if p.host.endswith('-managed') and not p.auth_token_file:
@@ -1448,7 +1612,11 @@ def parse(raw: dict, *, rig_name=None, environ=None) -> StationConfig:
                         build_section(Listener, _listener_table(body.get("listener", {})), "[listener]"),
                         build_section(HeldMail, dict(body.get("held_mail", {})), "[held_mail]"),
                         build_section(PSKReporter, dict(body.get("pskreporter", {})), "[pskreporter]"),
-                        build_section(RBN, dict(body.get("rbn", {})), "[rbn]"), tx_level)
+                        build_section(WSPRnet, dict(body.get("wsprnet", {})), "[wsprnet]"),
+                        build_section(OhfdOrg, dict(body.get("ohfd_org", {})), "[ohfd_org]"),
+                        build_section(RBN, dict(body.get("rbn", {})), "[rbn]"),
+                        build_section(Aprs, dict(body.get("aprs", {})), "[aprs]"), tx_level,
+                        tuple(build_section(LowPower, row, "low_power") for row in low_power))
     _validate(cfg)
     cfg = clamp_key_limits(cfg)
     floor = selected.get("min_watts")
@@ -1474,6 +1642,12 @@ def _validate(cfg: StationConfig) -> None:
     if rig.max_key_s > LONG_KEY_S:
         warn_config(f"[rig] max_key_s = {rig.max_key_s:g} is in seconds: a stuck transmitter would stay on for "
                     f"{rig.max_key_s / 60:.0f} minutes")
+    for name, most in (("latitude", 90), ("longitude", 180)):
+        value = getattr(st, name)
+        if value is not None and (type(value) not in (int, float) or not -most <= value <= most):
+            raise ConfigError(f"[station]: {name} must be degrees from -{most} to {most}")
+    if (st.latitude is None) != (st.longitude is None):
+        raise ConfigError("[station]: latitude and longitude go together")
     if not isinstance(st.mail_dir, str) or "\x00" in st.mail_dir:
         raise ConfigError("[station]: mail_dir must be a path string without NUL characters")
     if not isinstance(cfg.desk.adif_dir, str) or "\x00" in cfg.desk.adif_dir:
@@ -1529,8 +1703,8 @@ def _validate(cfg: StationConfig) -> None:
     for name in ("closing_cwid", "id_reminder", "id_in_mail", "recognize", "upgrade"):
         if not isinstance(getattr(st, name), bool):
             raise ConfigError(f"[station] {name} must be a bool")
-    if not isinstance(st.mark, (list, tuple)) or set(map(str, st.mark)) - {"vara", "ardop"}:
-        raise ConfigError('[station] mark is a list of "vara" and "ardop"; [] marks nothing')
+    if not isinstance(st.mark, (list, tuple)) or any(mode not in MARK_MODES for mode in st.mark):
+        raise ConfigError(f'[station] mark must be a list drawn from {", ".join(MARK_MODES)}. [] marks nothing.')
     vara = cfg.protocols.get("vara")
     if st.idcall != "":
         try:
@@ -1590,6 +1764,7 @@ def _validate(cfg: StationConfig) -> None:
     choice(rig.ptt.backend, ("rts", "i2c", "cat", "vox"), "[rig.ptt]", "backend")
     if rig.ptt.backend == "vox" and cfg.selected_rig != "generic":
         raise ConfigError('[rig.ptt]: backend = "vox" is for [rig] model = "generic"')
+    choice(rig.rx_width, ("fixed", "follow"), "[rig]", "rx_width")
     choice(rig.ptt.line, ("rts", "dtr"), "[rig.ptt]", "line")
     # Register 12 belongs to the X6100's own board, and only under its guard.
     if (rig.ptt.backend == "i2c") != (rig.cat == "x6100_base"):

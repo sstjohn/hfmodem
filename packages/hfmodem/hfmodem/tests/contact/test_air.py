@@ -746,3 +746,26 @@ def test_channel_probes_are_named_both_ways():
     desk.settle()
     assert [line.split('  ', 1)[1] for line in desk.said] == [
         'probe for N1TEST, 4.5 s', 'probe answer from N1TEST, 4.4 s, +12 dB']
+
+
+@pytest.mark.parametrize('mode', ['aether', 'ion', 'mercury', 'data2g'])
+def test_transfer_and_key_clock_on_the_status_row(mode):
+    from hfmodem.core.progress import Transfer
+
+    desk = Desk(protocol=mode)
+    transfer = Transfer(received=40)
+    transfer.buffer(500, T0)
+    transfer.buffer(380, T0 + 10)
+    desk.air.transfers[mode] = lambda: (transfer, 24.6)
+    desk.put('key', 11, protocol=mode, about={})
+    desk.tick(12)
+    status = desk.air.status
+    assert 'transmitting 1 of 24.6 s' in desk.air.line()
+    assert 'transmitting 12 of 24.6 s' in status_line(status, T0 + 23)
+    assert '120 of 500 bytes confirmed, 24%, 96 bit/s, 32 s left, 40 bytes received' in desk.air.line()
+    desk.put('unkey', 35.6, protocol=mode, about={}, seconds=24.6, cut=False, unkeyed=True)
+    desk.tick(36)
+    assert '24.6 s' not in desk.air.line()
+    desk.contact.update(linked=False)
+    desk.tick(37)
+    assert 'bytes' not in desk.air.line()

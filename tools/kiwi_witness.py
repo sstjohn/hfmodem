@@ -117,7 +117,7 @@ FLUSH_S = 30.0
 # where nothing has ever put them, and every arm was placed for us.
 from consolelib.operator import data_root, mode_root, roster_file
 _GRID = re.compile(r"[A-R]{2}[0-9]{2}([A-X]{2})?$", re.I)
-MODES = ("pactor", "vara", "ardop", "rpr", "mercury", "data2g", "aether")
+MODES = ("pactor", "vara", "ardop", "rpr", "mercury", "data2g", "aether", "ion")
 
 
 def roster_paths() -> list[Path]:

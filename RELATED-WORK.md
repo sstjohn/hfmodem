@@ -63,6 +63,7 @@ Software, standards and publications this project relied on, referred to, or sha
 - J. Langner (WB2OSZ), *Dire Wolf* (software), 1.8.1. <https://github.com/wb2osz/direwolf>
 - C. Liechti et al., *pySerial* (software), 3.5. <https://github.com/pyserial/pyserial>
 - M. Lyon, *LORD.ts* (software), v1.4.6. <https://github.com/talisto/LORD.ts>
+- J. Milldrum (NT7S), *open-hf-2800* (software), v0.6.2-beta.3, which specifies OHFD. <https://github.com/NT7S/open-hf-2800>
 - NumPy Developers, *NumPy* (software), 2.5.4. <https://numpy.org/>
 - PortAudio community, *PortAudio* (software), v19.7.0. <https://www.portaudio.com/>
 - Python Cryptographic Authority, *cryptography* (software), 50.0.2. <https://github.com/pyca/cryptography>

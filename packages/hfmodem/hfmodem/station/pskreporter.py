@@ -8,7 +8,7 @@ The exporter takes no replay or text-name ingestion.
 Wire reference: https://pskreporter.info/pskdev.html (2026-12-22).
 Frequency is the received RF centre, not a CQ's advertised destination, except
 where a mode's own software reports its dial, as VARA chat and PACTOR chat stations do.
-PSKReporter's SNR is in a 2500 Hz reference bandwidth. FT8, WSPR and JS8 measure in
+PSKReporter's SNR is in a 2500 Hz reference bandwidth. FT8, WSPR, OHFD and JS8 measure in
 it, and their reports carry the SNR and the sender's locator too; the chat modes send
 none.
 """

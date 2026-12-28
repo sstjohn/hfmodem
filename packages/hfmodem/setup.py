@@ -62,6 +62,7 @@ class OperatorBuild(build_py):
             subprocess.run([sys.executable, '-c', RUN, 'goshawk.measure', root / 'hfmodem/goshawk/tables.json'],
                            cwd=HERE, check=True)
             self.package_c2_tables()
+            self.package_ion_tables()
             subprocess.run([sys.executable, str(HERE / 'hfmodem/kite/patterns.py'),
                             str(self.patterns_path)], check=True)
 
@@ -73,6 +74,21 @@ class OperatorBuild(build_py):
         target = Path(self.build_lib).resolve() / 'hfmodem/osprey/T1.json'
         subprocess.run([sys.executable, '-c', RUN, 'osprey.t1', str(target)],
                        cwd=HERE, check=True)
+
+    def package_ion_tables(self):
+        target = Path(self.build_lib).resolve() / ION_TABLES
+        target.unlink(missing_ok=True)
+        provided = os.environ.get('HFMODEM_C2_TABLES')
+        command = [sys.executable, HERE / 'native/c2_tables.py', '--ion', target]
+        if provided:
+            command.append(Path(provided) / 'ion.json')
+        if subprocess.run(command).returncode == 0 and target.is_file():
+            return
+        target.unlink(missing_ok=True)
+        if provided:
+            raise RuntimeError('the provided Ion HF tables did not validate')
+        # Only Ion HF needs them. It tries again at its first use, and says what is missing.
+        self.warn('this install has no Ion HF tables; every other mode is complete')
 
     def package_c2_tables(self):
         assets = Path(self.build_lib).resolve() / 'hfmodem/shrike/assets'
@@ -95,6 +111,9 @@ class OperatorBuild(build_py):
         outputs = super().get_outputs(include_bytecode)
         opening = str(Path(self.build_lib) / 'hfmodem/goshawk/_opening.py')
         if not self.editable_mode:
+            ion = Path(self.build_lib) / ION_TABLES
+            if ion.is_file():
+                outputs.append(str(ion))
             outputs += [str(self.patterns_path), *(str(Path(self.build_lib) / 'hfmodem' / name)
                                                    for name in ('osprey/T1.json', 'osprey/graphs.dat',
                                                                 'goshawk/tables.json'))]
@@ -114,7 +133,7 @@ class OperatorSdist(sdist):
 # Pure replay/development builds are explicit; every other build requires all kernels.
 pure = os.environ.get('HFMODEM_PURE') == '1' or os.environ.get('HFMODEM_NATIVE') == '0'
 sys.path.insert(0, str(HERE / 'native'))
-from build_support import limited_api
+from build_support import ION_TABLES, limited_api
 LIMITED_API = limited_api()
 TARGETS = tomllib.loads((HERE / 'native/targets.toml').read_text()).values()
 # Keyed by the last name component, which is all get_ext_filename sees.

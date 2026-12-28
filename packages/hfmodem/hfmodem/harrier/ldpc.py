@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""Low-density parity-check codes of 174 bits: encoding and two soft decoders.
+"""Low-density parity-check codes: encoding and two soft decoders.
 
 Soft values are log-likelihood ratios, positive for a one.
 
@@ -14,6 +14,9 @@ The checks of JS8's (174,87) code were measured from JS8 transmissions: they are
 only relations of seven bits or fewer that hold in every frame received. The last bit of a
 frame is always zero, so a transmission cannot show which checks cover it. Here it is a
 known zero and not part of the code.
+
+The checks of OHFD's (432,144) code were measured from OHFD transmissions in the same way:
+they are the only relations of five bits or fewer that hold in every frame received.
 """
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ from functools import cached_property
 
 import numpy as np
 
+#: The bits of FT8's code and of JS8's.
 N = 174
 
 #: For each bit of the codeword, the three checks that cover it, counted from 1.
@@ -71,81 +75,58 @@ _JS8 = """
     19,39,67,116,140,159 18,45,72,82,132,161
 """
 
+#: The checks of OHFD in blocks of eight: for each row of blocks, block column and shift.
+_OHFD = """
+    0.0 9.6 26.6 44.6 51.6, 0.0 13.7 21.1 32.3 34.3, 0.0 15.4 38.2 49.1 52.1,
+    0.0 31.2 33.7 35.6 36.7, 1.0 2.5 11.6 39.4 51.1, 1.0 5.2 8.4 25.5 33.4,
+    1.0 6.1 16.2 22.2 34.5, 1.0 29.0 36.5 44.1 46.2, 2.0 6.4 19.7 43.5 47.7,
+    2.0 7.5 24.7 34.2 40.2, 2.0 9.0 16.1 38.7 50.6, 3.0 4.3 12.2 25.1 48.7,
+    3.0 10.2 16.7 28.1 49.5, 3.0 11.4 26.3 30.7 37.1, 3.0 14.7 23.2 24.6 41.4,
+    4.0 6.7 27.4 30.1 38.0, 4.0 9.1 10.6 41.2 52.4, 4.0 24.6 31.3 32.4 53.6,
+    5.0 7.0 19.6 28.5 42.7, 5.0 10.2 13.2 30.4 39.1, 5.0 11.4 12.5 32.2 40.1,
+    6.0 8.4 37.3 45.7 48.7, 7.0 8.2 35.2 39.0 43.0, 7.0 18.0 33.4 45.0 46.0,
+    8.0 11.6 17.4 21.4 29.0, 9.0 12.6 17.5 35.2 49.7, 10.0 15.5 23.5 27.0 31.7,
+    12.0 13.4 23.0 36.2 47.5, 13.0 20.6 48.4 50.0 53.7, 14.0 15.0 28.0 45.3 51.7,
+    14.0 18.5 19.3 20.0 21.3, 14.0 27.4 42.6 43.0 46.0, 15.0 16.1 17.6 18.7 41.6,
+    17.0 22.5 42.5 44.3 50.5, 20.0 25.1 26.1 29.6 40.3, 22.0 37.1 47.4 52.3 53.4
+"""
+
 # Each check's bits, padded to seven with bit N, which is always a certain zero.
 _WIDTH = 7
 
 
-class Code:
-    """A code of `k` message bits and then their parity bits.
+def _solved(h: np.ndarray) -> np.ndarray:
+    """The matrix giving each parity bit, the last ones, as a sum of the message bits."""
+    checks, n = h.shape
+    a = np.hstack([h[:, n - checks:], h[:, :n - checks]])
+    for col in range(checks):
+        pivot = col + int(np.argmax(a[col:, col]))
+        a[[col, pivot]] = a[[pivot, col]]
+        others = a[:, col].astype(bool)
+        others[col] = False
+        a[others] ^= a[col]
+    return a[:, checks:]
 
-    `bit_checks` gives the three checks that cover each bit.
-    """
 
-    def __init__(self, k: int, bit_checks: np.ndarray) -> None:
-        self.k, self.n, self.bit_checks = k, len(bit_checks), bit_checks
-        self.checks = self.n - k
-        self.check_bits = np.full((self.checks, _WIDTH), self.n)
-        self._edge = np.empty((self.n, 3), dtype=np.int64)
-        fill = np.zeros(self.checks, dtype=np.int64)
-        for bit, checks in enumerate(self.bit_checks):
-            for j, check in enumerate(checks):
-                self.check_bits[check, fill[check]] = bit
-                self._edge[bit, j] = check * _WIDTH + fill[check]
-                fill[check] += 1
+def _words(parity: np.ndarray) -> np.ndarray:
+    """The codeword of each message bit alone."""
+    return np.hstack([np.eye(parity.shape[1], dtype=np.uint8), parity.T])
 
-    @cached_property
-    def generator(self) -> np.ndarray:
-        """The matrix giving each parity bit as a sum of message bits."""
-        h = np.zeros((self.checks, self.n), dtype=np.uint8)
-        h[self.bit_checks, np.arange(self.n)[:, None]] = 1
-        a = np.hstack([h[:, self.k:], h[:, :self.k]])
-        for col in range(self.checks):
-            pivot = col + int(np.argmax(a[col:, col]))
-            a[[col, pivot]] = a[[pivot, col]]
-            others = a[:, col].astype(bool)
-            others[col] = False
-            a[others] ^= a[col]
-        return a[:, self.checks:]
+
+class Linear:
+    """The sums of `k` independent codewords, the rows of `words`."""
+    words: np.ndarray
+
+    def __init__(self, words: np.ndarray) -> None:
+        self.words = words
+        self.k, self.n = words.shape
 
     def encode(self, bits: np.ndarray) -> np.ndarray:
-        bits = np.asarray(bits, dtype=np.uint8)
-        return np.concatenate([bits, self.generator @ bits % 2]).astype(np.uint8)
-
-    def valid(self, words: np.ndarray) -> np.ndarray:
-        """Which rows of hard decisions are codewords."""
-        padded = np.concatenate([words, np.zeros((len(words), 1), dtype=words.dtype)], axis=1)
-        return ~np.bitwise_xor.reduce(padded[:, self.check_bits], axis=2).any(axis=1)
-
-    def propagate(self, llr: np.ndarray, iterations: int = 25) -> tuple[np.ndarray, np.ndarray]:
-        """Belief propagation over rows of soft words: hard decisions, and which converged."""
-        llr = np.asarray(llr, dtype=np.float32)
-        out = (llr > 0).astype(np.uint8)
-        done = self.valid(out)
-        live = np.flatnonzero(~done)
-        channel = np.concatenate([llr, np.full((len(llr), 1), -40, dtype=np.float32)], axis=1)
-        back = np.zeros((len(live), self.checks, _WIDTH), dtype=np.float32)
-        total = channel[live]
-        for _ in range(iterations):
-            if not live.size:
-                break
-            t = np.tanh(np.clip(back - total[:, self.check_bits], -18, 18) / 2)
-            left, right = np.ones_like(t), np.ones_like(t)
-            np.multiply.accumulate(t[..., :-1], axis=2, out=left[..., 1:])
-            np.multiply.accumulate(t[..., :0:-1], axis=2, out=right[..., -2::-1])
-            back = -2 * np.arctanh(np.clip(left * right, -0.9999998, 0.9999998))
-            total = channel[live]
-            total[:, :self.n] += back.reshape(len(live), -1)[:, self._edge].sum(axis=2)
-            hard = (total[:, :self.n] > 0).astype(np.uint8)
-            good = self.valid(hard)
-            out[live[good]] = hard[good]
-            done[live[good]] = True
-            live, back, total = live[~good], back[~good], total[~good]
-        return out, done
+        return (np.asarray(bits, dtype=np.int64) @ self.words % 2).astype(np.uint8)
 
     @cached_property
     def _rows(self) -> np.ndarray:
-        return np.packbits(np.hstack([np.eye(self.k, dtype=np.uint8), self.generator.T,
-                                      np.zeros((self.k, 192 - self.n), dtype=np.uint8)]), axis=1)
+        return np.packbits(np.pad(self.words, ((0, 0), (0, -self.n % 64))), axis=1)
 
     def _independent(self, order: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """The first `k` independent bits in `order`, and the generator that is the identity on them."""
@@ -202,6 +183,71 @@ class Code:
         return word, float((1 - best / max(float(weight.sum()), 1e-9)) / 2)
 
 
+class Code(Linear):
+    """A code of `k` message bits and then their parity bits.
+
+    `bit_checks` gives the three checks that cover each bit.
+    """
+
+    def __init__(self, k: int, bit_checks: np.ndarray) -> None:
+        self.k, self.n, self.bit_checks = k, len(bit_checks), bit_checks
+        self.checks = self.n - k
+        self.check_bits = np.full((self.checks, _WIDTH), self.n)
+        self._edge = np.empty((self.n, 3), dtype=np.int64)
+        fill = np.zeros(self.checks, dtype=np.int64)
+        for bit, checks in enumerate(self.bit_checks):
+            for j, check in enumerate(checks):
+                self.check_bits[check, fill[check]] = bit
+                self._edge[bit, j] = check * _WIDTH + fill[check]
+                fill[check] += 1
+
+    @cached_property
+    def generator(self) -> np.ndarray:
+        """The matrix giving each parity bit as a sum of message bits."""
+        h = np.zeros((self.checks, self.n), dtype=np.uint8)
+        h[self.bit_checks, np.arange(self.n)[:, None]] = 1
+        return _solved(h)
+
+    def encode(self, bits: np.ndarray) -> np.ndarray:
+        bits = np.asarray(bits, dtype=np.uint8)
+        return np.concatenate([bits, self.generator @ bits % 2]).astype(np.uint8)
+
+    def valid(self, words: np.ndarray) -> np.ndarray:
+        """Which rows of hard decisions are codewords."""
+        padded = np.concatenate([words, np.zeros((len(words), 1), dtype=words.dtype)], axis=1)
+        return ~np.bitwise_xor.reduce(padded[:, self.check_bits], axis=2).any(axis=1)
+
+    def propagate(self, llr: np.ndarray, iterations: int = 25) -> tuple[np.ndarray, np.ndarray]:
+        """Belief propagation over rows of soft words: hard decisions, and which converged."""
+        llr = np.asarray(llr, dtype=np.float32)
+        out = (llr > 0).astype(np.uint8)
+        done = self.valid(out)
+        live = np.flatnonzero(~done)
+        channel = np.concatenate([llr, np.full((len(llr), 1), -40, dtype=np.float32)], axis=1)
+        back = np.zeros((len(live), self.checks, _WIDTH), dtype=np.float32)
+        total = channel[live]
+        for _ in range(iterations):
+            if not live.size:
+                break
+            t = np.tanh(np.clip(back - total[:, self.check_bits], -18, 18) / 2)
+            left, right = np.ones_like(t), np.ones_like(t)
+            np.multiply.accumulate(t[..., :-1], axis=2, out=left[..., 1:])
+            np.multiply.accumulate(t[..., :0:-1], axis=2, out=right[..., -2::-1])
+            back = -2 * np.arctanh(np.clip(left * right, -0.9999998, 0.9999998))
+            total = channel[live]
+            total[:, :self.n] += back.reshape(len(live), -1)[:, self._edge].sum(axis=2)
+            hard = (total[:, :self.n] > 0).astype(np.uint8)
+            good = self.valid(hard)
+            out[live[good]] = hard[good]
+            done[live[good]] = True
+            live, back, total = live[~good], back[~good], total[~good]
+        return out, done
+
+    @cached_property
+    def words(self) -> np.ndarray:
+        return _words(self.generator)
+
+
 class KnownZero:
     """A code with one more message bit, the last, which is always sent as zero."""
 
@@ -242,5 +288,17 @@ def _by_check(checks: str, parity: int) -> np.ndarray:
     return np.array([n for _, n in order]).reshape(-1, 3)
 
 
+def _by_block(checks: str, size: int) -> np.ndarray:
+    """The checks, from the block column and the shift of each circulant."""
+    rows = [[tuple(map(int, c.split("."))) for c in row.split()] for row in checks.split(",")]
+    h = np.zeros((len(rows), size, 1 + max(max(row)[0] for row in rows), size), dtype=np.uint8)
+    turn = np.arange(size)
+    for n, row in enumerate(rows):
+        for column, shift in row:
+            h[n, turn, column, (turn + shift) % size] = 1
+    return h.reshape(len(rows) * size, -1)
+
+
 FT8 = Code(91, _by_bit(_FT8))
 JS8 = KnownZero(Code(86, _by_check(_JS8, 87)))
+OHFD = Linear(_words(_solved(_by_block(_OHFD, 8))))

@@ -12,7 +12,11 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from hfmodem.core import mark
+from hfmodem.core.occupied import BURST_OFDM_HZ, BURST_SPREAD_HZ
+
 from .. import crc
+from ..refused import TransmitRefused
 from . import cipher, discovery, wire
 from .code import discovery_code, interleaver, stream_code
 from .formats import (CALL, CALL_SLOW, CALL_SYNCED, CONTROL_STEPS, SAMPLE_RATE, Format, format_at,
@@ -138,10 +142,16 @@ class _Ear:
 
 
 @dataclass
+class _Transmission:
+    audio: np.ndarray
+    hz: int
+
+
+@dataclass
 class _Linger:
     """What a peer that comes back to an ended link is told."""
     ear: _Ear
-    samples: np.ndarray
+    samples: _Transmission
     until: float
     # From when an abort that has not gone out yet may be sent.
     due: float | None = None
@@ -176,11 +186,14 @@ class BurstLink:
         self._ears: list[_Ear] | None = None
         self._offer: wire.Capsule | None = None
         self._answer: wire.Capsule | None = None
-        self._due: tuple[float, np.ndarray, str] | None = None
+        self._due: tuple[float, _Transmission, str, str] | None = None
         self._deadline = self._next = self._closing_by = 0.
         self._attempt = self._budget = 0
         self._called = self._keyed_zero = False
         self._heard_snr: float | None = None
+        self._fading = False
+        self._opening = np.empty(0, dtype=np.float32)
+        self._recognized = False
 
     @property
     def session(self):
@@ -217,6 +230,8 @@ class BurstLink:
                 or not self.fits(*self._calls())):
             return
         self.width = self._widest(bandwidth)
+        if not self.modem.permits_burst(BURST_OFDM_HZ[self.width]):
+            return
         if not self.caller:
             self._phase('armed')
             return
@@ -231,7 +246,9 @@ class BurstLink:
         self._status(f'PROBING {uuid.UUID(int=0)}')
 
     def _widest(self, bandwidth: int) -> int:
-        return 2400 if bandwidth == 2000 and self.session.burst_wide else bandwidth
+        if bandwidth == 2000 and self.session.burst_wide and self.modem.permits_burst(BURST_OFDM_HZ[2400]):
+            return 2400
+        return bandwidth
 
     def _widths(self) -> tuple[int, ...]:
         return (2400, 2000) if self.width >= 2000 else (self.width,)
@@ -260,6 +277,8 @@ class BurstLink:
         if self.session._session_bw not in WIDTHS or self.session.bandwidth_forced:
             raise ValueError('a Burst call needs a MAX bandwidth of 500 Hz or more')
         self.width = self._widest(self.session._session_bw)
+        if not self.modem.permits_burst(BURST_OFDM_HZ[self.width]):
+            raise ValueError('Burst does not fit the transmit passband or emission profile')
         self.caller = True
         self._offer = self._fresh_offer(0x6f)
         self._attempt, self._budget = 0, repeats
@@ -278,22 +297,27 @@ class BurstLink:
 
     def _place_call(self, now: float) -> None:
         if self._attempt >= self._budget:
-            s = self.session
-            s._obs.status(f'CONNECT TO {s._remote} FAILED!')
-            s._teardown(notify=False)
+            self.session.burst_unanswered()
             return
         fid = CALL if not self._attempt else (CALL_SLOW, CALL_SYNCED)[self._attempt % 2 - 1]
+        if fid == CALL_SYNCED and not self.modem.permits_burst(format_at(fid, self.width).emission_hz):
+            fid = CALL_SLOW
         end = now + self._key([self._word(fid, self._call_words(self._attempt), wire.CALLING)],
-                              wire.CALLING, 'BurstReq', identifies=self._calls()[0])
+                              wire.CALLING, 'BurstReq', identifies=self._calls()[0], form=self._form(fid, self._attempt + 1))
         answer, delay = _ANSWERS[fid]
         self._attempt += 1
         self._next = end + delay + format_at(answer, self.width).seconds(1) + 1.2
+
+    def _form(self, fid: int | str, attempt: int = 0) -> str:
+        tries = f' try={attempt}/{self._budget}' if attempt and self._budget else ''
+        return f'form={fid}/{self.width}{tries}'
 
     def _word(self, fid: int, body: bytes, session: int) -> Part:
         return format_at(fid, self.width), fid, [wire.pack_control(body, session)]
 
     def _send_offer(self, now: float) -> None:
-        short = self.width >= 2000 and self._attempt % 2 == 0
+        short = (self.width >= 2000 and self._attempt % 2 == 0
+                 and self.modem.permits_burst(BURST_SPREAD_HZ))
         if short:
             self._next = now + _SHORT_WINDOW_S
         else:
@@ -317,7 +341,8 @@ class BurstLink:
             part = self._shape(discovery.render(discovery.SPREAD, word))
         else:
             part = self._word(CALL_SLOW, self._call_words(0), wire.CALLING)
-        self._key([part], wire.CALLING, 'BurstProbe', identifies=None if short else self._calls()[0])
+        self._key([part], wire.CALLING, 'BurstProbe', identifies=None if short else self._calls()[0],
+                  form=self._form('spread' if short else CALL_SLOW, self._attempt))
 
     def _hear_answer(self, event) -> None:
         got = self._capsule(event)
@@ -326,6 +351,7 @@ class BurstLink:
                 or got.kind not in {offer.kind, 0x6f} or offer.limited and not got.limited
                 or not wire.marked(got.answerer)):
             return
+        self._recognize(event, self._reply_value())
         self._answer = got
         self.modem.burst_heard('BurstAck')
         if got.limited:
@@ -356,6 +382,9 @@ class BurstLink:
         if (offer is None or offer.step != wire.OFFER or not wire.marked(offer.caller)
                 or offer.limited and self.width < 2000):
             return
+        if form is None and not self.modem.permits_burst(BURST_SPREAD_HZ):
+            return
+        self._recognize(event, wire.CALLING)
         self.modem.burst_heard('BurstProbe')
         self._accept(offer, form, _GAP_S, _AGREED_LIFE_S)
 
@@ -384,16 +413,44 @@ class BurstLink:
         if (target not in (s.mycall, *s.myaux) or not s.accept_caller(caller, target)
                 or not self.modem.may_answer()):
             return
+        if not self._can_answer(frame.fmt.id):
+            return
+        self._recognize(event, wire.CALLING)
         self._coming = None
         s._obs.target(target)
         self.caller = False
         s.burst_called(caller, target, s.bandwidth)
         self._accept(offer, *_ANSWERS[event[1].fmt.id], _CALLED_LIFE_S)
 
+    def _can_answer(self, fid: int) -> bool:
+        answer, _ = _ANSWERS[fid]
+        return (self.modem.permits_burst(BURST_OFDM_HZ[self.width])
+                and (answer != CALL_SYNCED or
+                     self.modem.permits_burst(format_at(answer, self.width).emission_hz)))
+
     def _hear_repeat(self, event) -> None:
         call = self._read_call(event)
-        if call is not None and call[:2] == self._calls():
+        if call is not None and call[:2] == self._calls() and self._can_answer(event[1].fmt.id):
+            self._recognize(event, wire.CALLING)
             self._accept(call[2], *_ANSWERS[event[1].fmt.id], _CALLED_LIFE_S)
+
+    def _recognize(self, event, session: int) -> None:
+        self._fading = not isinstance(event, discovery.Discovery) and event[1].fading
+        self._recognized = False
+        if not self._opening.size:
+            return
+        if isinstance(event, discovery.Discovery):
+            word = discovery.pack(event.mode, event.session, event.capsule)
+            sent = discovery.render(event.mode, word)
+            start = event.start
+        else:
+            _, frame, words = event
+            sent = render(frame.fmt, session, frame.value, [wire.word_bits(words[0].body)], shape=True)
+            start = round(frame.start)
+        # Bound the path fit to the first second of this decoded opening.
+        at = start - self._at + len(self._opening)
+        heard = self._opening[max(0, at - 120):at + SAMPLE_RATE + 120]
+        self._recognized = mark.look(heard, sent[:SAMPLE_RATE], SAMPLE_RATE) >= mark.FOUND
 
     def _accept(self, offer: wire.Capsule, form: int | None, delay: float, life: float) -> None:
         if self._offer != offer:
@@ -413,7 +470,8 @@ class BurstLink:
         else:
             part = self._word(form, body, self._reply_value())
         now = self._now()
-        self._due = now + delay, self._render([part], self._reply_value()), 'BurstAck'
+        self._due = now + delay, self._render([part], self._reply_value()), 'BurstAck', \
+            self._form('spread' if form is None else form)
         self._deadline = now + life
         self._called = life == _CALLED_LIFE_S
         self._phase('agreed')
@@ -430,7 +488,9 @@ class BurstLink:
             self.width, wire.session_value(self.name), s._outbound, caller=self.caller,
             snr=self._heard_snr, deliver=s.receive_burst_data, confirm=s.burst_confirmed,
             now=s._now, longest=self.modem.longest_key_s, cipher=s.cipher,
-            settled=self._settled)
+            settled=self._settled, wide=self._recognized and self.modem.wide,
+            fading=self._fading, permits=self.modem.permits_burst)
+        self._opening = np.empty(0, dtype=np.float32)
         self._phase('open')
         # A host picks its mode at CONNECTED, so a caller names Burst before it.
         if self.caller:
@@ -510,6 +570,9 @@ class BurstLink:
                                          and self._channel.width != self.width):
                 self._channel = _Channel(self.width)
             self._channel.feed(audio, at)
+        if (self.width >= 2000 and self.modem.marked and self.modem.wide and self._ears
+                and self.phase != 'open'):
+            self._opening = np.concatenate((self._opening, audio))[-8 * SAMPLE_RATE:]
         used = False
         ears = list(self._ears)
         if self._linger is not None:
@@ -588,7 +651,7 @@ class BurstLink:
         if what == 'words' and words[0].body is not None and self._linger is not None:
             control = wire.Control.unpack(words[0].body[:18])
             if control.kind == wire.CLOSING and self.modem.may_answer():
-                self._due = self._now() + _GAP_S, self._linger.samples, 'BurstEnd'
+                self._due = self._now() + _GAP_S, self._linger.samples, 'BurstEnd', ''
                 self._linger.until = self._now() + _LINGER_S
                 # An owed ID keeps the station ours until the goodbye has gone out.
                 self.modem._identify_on_close('peer_disc', _LINGER_S)
@@ -678,17 +741,23 @@ class BurstLink:
         if self.busy:
             return self.phase in ('offering', 'calling', 'open')
         if self._due is not None:
-            due, samples, label = self._due
+            due, samples, label, form = self._due
             if now < due:
                 return True
             self._due = None
-            self._emit(samples, label=label)
+            self._emit(samples, label=label, form=form)
             if label == 'BurstEnd':
                 self.modem._identify_on_close('peer_disc', _LINGER_S)
             return True
         if self.phase == 'offering':
             if now >= self._deadline:
-                self._withdraw()
+                if self._budget or self.session._outbound or self.session._close_requested:
+                    self._withdraw()
+                else:
+                    # The peer takes no turn before our first IDLE, and with nothing of ours
+                    # waiting there is time to ask once more.
+                    self._budget, self._deadline = self._attempt + 1, np.inf
+                    self._send_offer(now)
                 return True
             if now >= self._next and (self._budget or now < self._deadline - 5):
                 self._send_offer(now)
@@ -715,6 +784,10 @@ class BurstLink:
             self._drive(now)
             return True
         return False
+
+    def asks_again(self, now: float) -> bool:
+        return (self.phase == 'offering' and self._attempt > 0
+                and now >= min(self._next, self._deadline))
 
     def cancel_offer(self) -> float:
         """The next probe slot leaves room for the BurstAck already invited."""
@@ -783,6 +856,7 @@ class BurstLink:
         elif stream.outcome == 'closed':
             self._finish('peer_end')
         elif stream.outcome == 'aborted':
+            s._obs.status(f'{s._remote} ended the link')
             self._finish('peer_abort')
         elif stream.outcome == 'lost':
             s._obs.status(f'END NOT RECEIVED CLOSING ARQ SESSION WITH {s._remote}')
@@ -808,7 +882,7 @@ class BurstLink:
         kind = wire.Control.unpack(words[0][:18]).kind if words and words[0] else None
         return f'{fmt.id} {wire.CONTROL_NAMES.get(kind, "control")}'
 
-    def _leave_ear(self, samples: np.ndarray, now: float) -> None:
+    def _leave_ear(self, samples: _Transmission, now: float) -> None:
         receiver = BurstReceiver(self.width, self.stream.session, formats=set(CONTROL_STEPS[:5]))
         self._linger = _Linger(_Ear(receiver, self._hear_close), samples, now + _LINGER_S)
 
@@ -830,28 +904,36 @@ class BurstLink:
                       + ('' if stream.matched else ' DIGEST MISMATCH'))
         s._end_contact(reason)
 
-    def _render(self, parts: list[Part | np.ndarray], session: int) -> np.ndarray:
-        out = []
+    def _render(self, parts: list[Part | np.ndarray], session: int) -> _Transmission:
+        out, hz = [], 0
         for part in parts:
             if isinstance(part, float):
                 part = np.zeros(int(part * SAMPLE_RATE), dtype='<i2')
-            elif not isinstance(part, np.ndarray):
+            elif isinstance(part, np.ndarray):
+                hz = max(hz, BURST_SPREAD_HZ)
+            else:
                 fmt, value, words = part
+                hz = max(hz, fmt.emission_hz)
                 part = self._shape(render(fmt, session, value,
                                           [wire.word_bits(w) for w in words], shape=True))
             out.append(part)
-        return np.concatenate(out)
+        return _Transmission(np.concatenate(out), hz)
 
     @staticmethod
     def _shape(audio: np.ndarray) -> np.ndarray:
         return np.rint(audio * (_PEAK / np.abs(audio).max())).astype('<i2')
 
-    def _key(self, parts: list[Part | np.ndarray], session: int, label: str, *, identifies=None) -> float:
-        return self._emit(self._render(parts, session), label=label, identifies=identifies)
+    def _key(self, parts: list[Part | np.ndarray], session: int, label: str, **carried) -> float:
+        return self._emit(self._render(parts, session), label=label, **carried)
 
-    def _emit(self, samples: np.ndarray, *, label: str, **carried) -> float:
-        self.modem._tx_bandwidth = self.width
+    def _emit(self, samples: _Transmission, *, label: str, **carried) -> float:
+        if not self.modem.permits_burst(samples.hz):
+            raise TransmitRefused(f'Burst at {samples.hz} Hz exceeds the transmit passband or emission profile')
+        audio = samples.audio
+        if self.modem.marked and self.width >= 2000 and label in ('BurstReq', 'BurstProbe', 'BurstAck'):
+            audio = self._shape(mark.put(audio, SAMPLE_RATE))
+        self.modem._tx_bandwidth = samples.hz
         try:
-            return self.modem._emit_samples(samples, label=label, **carried)
+            return self.modem._emit_samples(audio, label=label, **carried)
         finally:
             self.modem._tx_bandwidth = None

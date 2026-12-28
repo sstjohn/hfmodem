@@ -372,7 +372,8 @@ def listening(tmp_path):
     rig = NS(cat=cat, receiver_free=True, hold=lambda until: nullcontext(True), keyed=False,
              dial_read=(0, DIAL))
     station = NS(rig=rig, arbiter=None, lanes={}, _idle=lambda: True,
-                 cfg=NS(resolved_profile=dict(rf_gain_raw_max=255)))
+                 cfg=NS(resolved_profile=dict(rf_gain_raw_max=255), declared_power_w=None,
+                        profile=Unregulated(because='offline test'), control=Control.LOCAL))
     gain = rfgain.Gain(tmp_path / 'gain.json')
     gain.start()
     station._receiver = Receiver(station, gain)

@@ -32,12 +32,13 @@ def rigctld(*commands):
 
 
 def session_batch(dial):
-    """`tune`'s setters on one connection: VFO-A, the dial and its readback, DATA-U, AGC
-    off, IPO, then the filters. The dial goes first, since on another band the band stack
-    brings back that band's own mode and filters; the filters belong to the mode."""
-    return rigctld('set_vfo VFOA', f'send_cmd FA{dial:09d};', 'send_cmd FA;', 'send_cmd MD0C;',
+    """`tune`'s setters on one connection: VFO-A, the dial, DATA-U, AGC off, IPO, the
+    filters, then the dial's readback. The dial goes first, since on another band the band
+    stack brings back that band's own mode and filters; the filters belong to the mode. It is
+    read last, since a change of mode can move it."""
+    return rigctld('set_vfo VFOA', f'send_cmd FA{dial:09d};', 'send_cmd MD0C;',
                    'set_level AGC 0', 'get_level AGC', 'set_level PREAMP 0', 'get_level PREAMP',
-                   *(f'send_cmd {command}' for command in filter_commands()), 'get_vfo')
+                   *(f'send_cmd {command}' for command in filter_commands()), 'send_cmd FA;', 'get_vfo')
 
 
 #: Asked on a connection of its own once the setters have settled.

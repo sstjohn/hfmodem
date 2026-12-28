@@ -342,12 +342,13 @@ def test_a_senders_own_clipping_is_not_reported_as_noise(monkeypatch, fid, width
 
 
 @pytest.mark.parametrize('width', CARRIERS)
-def test_the_wide_and_tone_formats_never_carry_data(width):
+def test_a_steady_path_uses_only_carriers_within_the_session_width(width):
     stream = Stream(width, 5, bytearray(9000), caller=True, snr=60., deliver=None,
                     confirm=None, now=0.)
     for snr in range(0, 60, 3):
         stream.path = float(snr)
-        assert not 25 <= stream._choose(9000, 15.).id <= 41
+        fmt = stream._choose(9000, 30.)
+        assert not fmt.tone and fmt.occupied <= width
 
 
 def test_lost_words_leave_the_reported_noise_alone():

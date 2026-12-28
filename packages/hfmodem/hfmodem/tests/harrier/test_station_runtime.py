@@ -17,9 +17,10 @@ from hfmodem.core.audio import BurstInvalidated, ReplayAudio
 from hfmodem.core.rig import RigError
 from hfmodem.core.virtualrig import VirtualRig
 from hfmodem.harrier import station_runtime as W
-from hfmodem.harrier.slot import FT8, WSPR, decode, pack, render
+from hfmodem.harrier.slot import FT8, MODES, OHFD, WSPR, Heard, decode, pack, render
 from hfmodem.station import process
 from hfmodem.station.arbiter import LIVE, Identity, Refused, TxArbiter, TxRequest
+from hfmodem.tests.core.test_x6100_pc_process import fake_daemon as fake_daemon
 from hfmodem.tests.harrier.channel import add, noise
 
 RATE = 48000
@@ -137,13 +138,8 @@ def test_the_beacon_messages(call, grid, watts, texts):
 
 def test_the_key_limit_names_the_setting_to_change():
     W.check(configuration(max_key_s=30), FT8, None)
-    with pytest.raises(RigError, match=r"Set \[rig\] max_key_s = 140"):
-        W.check(configuration(max_key_s=30), WSPR, 5)
-    W.check(configuration(max_key_s=140), WSPR, 5)
-    with pytest.raises(RigError, match="held to 60 s"):
-        W.check_key_limit(WSPR, 60, 0.04, 60)
-    with pytest.raises(RigError, match=r"\[rig\] power_w"):
-        W.check(configuration(max_key_s=140), WSPR, None)
+    with pytest.raises(RigError, match=r"\[rig\] max_key_s is 10. Set it to 20"):
+        W.check(configuration(max_key_s=10), FT8, 5)
     with pytest.raises(RigError, match="transmit"):
         W.check(configuration(transmit=False), FT8, None)
 
@@ -211,6 +207,51 @@ def test_errand_identifies_unnamed_output(monkeypatch, tmp_path, mode):
 
     assert errand.run(cfg, None, work) == 0
     assert stations[0].closing_cwid is (mode != "none")
+
+
+@pytest.mark.posix_only('fake rigctld under the POSIX supervisor')
+@pytest.mark.parametrize('ending', ['done', 'error', 'stop', 'hear', 'put back'])
+def test_errand_owns_its_tuning_daemon(monkeypatch, tmp_path, fake_daemon, ending):
+    from hfmodem.core import claim, native_capabilities
+    from hfmodem.station import errand, reconnect
+    from hfmodem.tests.core.fakerig import FakePtt
+    from hfmodem.tests.core.test_cat_lines import station
+    cfg = station(f'port = {fake_daemon.port}', ptt=f'port = "{tmp_path}/ptt"', cat_port=fake_daemon.endpoint)
+    cfg = replace(cfg, station=configuration().station)
+    monkeypatch.setenv('HFMODEM_DATA_DIR', str(tmp_path))
+    monkeypatch.setenv('HAMLIB_BIN', str(tmp_path))
+    monkeypatch.setattr(native_capabilities, 'require_station', lambda: {})
+    monkeypatch.setattr(reconnect, 'attach', lambda station: None)
+    monkeypatch.setattr(process.Station, '_install_signals', lambda self: None)
+    monkeypatch.setattr(process.Station, 'open_audio', lambda self: setattr(self, 'audio', ReplayAudio(np.zeros(1))))
+    line = FakePtt()
+    line.open = lambda: None
+    monkeypatch.setattr(process.keying, 'line', lambda cfg: line)
+    monkeypatch.setattr(process.Rig, 'arm', lambda self, **kw: None)
+    children = []
+
+    def work(owner):
+        assert owner.rig.dial() == 7100000
+        children.append(owner._rigctld)
+        assert children[0].alive()
+        if ending == 'error':
+            raise RigError('errand failed')
+        if ending == 'stop':
+            owner._signal(2, None)
+
+    if ending == 'hear':
+        assert W.hear(cfg, None, FT8, lambda air: work(air.station)) == 0
+    elif ending == 'put back':
+        monkeypatch.setattr(process.Station, 'borrow', lambda self, found: work(self))
+        assert errand.put_back(cfg, None, object()) == 0
+    elif ending == 'error':
+        with pytest.raises(RigError, match='errand failed'):
+            errand.run(cfg, None, work)
+    else:
+        assert errand.run(cfg, None, work) == (130 if ending == 'stop' else 0)
+    assert not children[0].alive()
+    assert '--set-conf=ptt_type=None' in fake_daemon.records()[0]['argv']
+    claim.release(claim.acquire('test', 'next'))
 
 
 @pytest.mark.parametrize("when", ["during a transmission", "during the closing identification"])
@@ -372,7 +413,7 @@ def test_the_power_stated_is_within_the_clamp(monkeypatch, tmp_path):
     init = process.Station.__init__
     monkeypatch.setattr(process.Station, "__init__", lambda self, cfg, **kw: init(self, cfg, replay=np.zeros(1), **kw))
     seen, said = [], []
-    W.fly(configuration(centre_hz=14075500, max_key_s=140, power_clamp_w=40), None, WSPR, seen.append,
+    W.fly(configuration(centre_hz=14075500, max_key_s=140, power_clamp_w=40), None, FT8, seen.append,
           dial_hz=None, watts=100, say=said.append)
     assert seen[0].watts == 40 and any("40 W station clamp" in line for line in said)
 
@@ -587,3 +628,73 @@ def test_a_first_call_cut_off_by_a_skip_is_kept_and_is_not_whole():
     W.sounding(air, {40: 7074000, 20: 14074000}, None, heard=lambda h: None, sent=sent, ended=ended, whole=whole,
                turns=turns)
     assert len(sent[40]) == 1 and "cut short" in ended[40] and len(sent[20]) == 2 and whole == {20}
+
+
+OHFD30 = MODES["ohfd30"]
+
+
+def test_an_ohfd_series_begins_at_any_second_and_counts_itself(bench):
+    b = bench(dial=14085000, lead_s=3.3)
+    air = b.on(OHFD30, watts=5)
+    texts = W.introductions(OHFD30, air.call, "FN42ab", air.watts)
+    assert W.series(air, texts, 2570, times=2, every=40, heard=b.said.append) == 2
+    (one, x), (two, _) = b.audio.transmitted
+    assert (two - one) / RATE == pytest.approx(40, abs=0.01) and one / RATE < 5
+    assert len(x) == round(OHFD30.duration_s * RATE)
+    quiet = 1e-4 * noise(np.random.default_rng(1), OHFD30.duration_s, RATE)
+    heard = [decode(OHFD30, quiet + y, RATE)[0] for _, y in b.audio.transmitted]
+    assert [h.message for h in heard] == ["K1ABC FN42AB 37dBm", "K1ABC FN42AB 37dBm #1"]
+    assert not b.identity.unnamed
+
+
+def test_a_listener_is_told_of_received_audio_and_never_while_it_sends(bench):
+    b = bench(band=np.zeros(95 * RATE, np.float32), dial=14085000)
+    air, times = b.on(OHFD30), []
+    air.listened = lambda: times.append(b.audio.samples)
+    W.series(air, ["K1ABC"], 2600, times=1, every=60, heard=b.said.append)
+    [(at, sent)] = b.audio.transmitted
+    assert min(times) < at and max(times) > at + len(sent) + 20 * RATE
+    assert not any(at < t < at + len(sent) for t in times)
+
+
+def test_a_late_ohfd_start_loses_none_of_the_transmission(bench):
+    b = bench(dial=14085000, lead_s=-0.8)
+    assert b.on(OHFD30).send("K1ABC", EPOCH, 2570)
+    [(_, x)] = b.audio.transmitted
+    assert len(x) == round(OHFD30.duration_s * RATE)
+
+
+def test_another_ohfd_beacon_is_heard_after_ours(bench):
+    band = noise(np.random.default_rng(5), 100, RATE)
+    add(band, render(MODES["ohfd60"], pack(MODES["ohfd60"], "W9XYZ EN37AB"), 2540, RATE).audio, 35, -10, RATE)
+    b = bench(band=0.05 * band, dial=14085000)
+    heard = []
+    W.series(b.on(MODES["ohfd60"]), ["K1ABC"], 2600, times=0, every=5, heard=heard.append)
+    air = b.on(MODES["ohfd60"])
+    air.until(b.clock() + 99, heard.append)
+    [h] = heard
+    assert (h.mode, h.message, h.dial_hz) == ("ohfd60", "W9XYZ EN37AB", 14085000)
+    assert h.slot - EPOCH == pytest.approx(31, abs=0.1) and "OHFD60" in W.spell(h)
+    told = W.spot(h)
+    assert (told.call, told.mode, told.grid) == ("W9XYZ", "OHFD60", "EN37AB")
+
+
+@pytest.mark.parametrize("call,grid,watts,first", [
+    ("K1ABC", "FN42ab12", 5, "K1ABC FN42AB 37dBm"), ("K1ABC", "FN42", None, "K1ABC FN42MM"),
+    ("VP2E/W1AB/P", "FK88lf", .001, "VP2E/W1AB/P FK88LF 0dBm")])
+def test_what_an_ohfd_beacon_says(call, grid, watts, first):
+    texts = W.introductions(OHFD30, call, grid, watts)
+    assert texts[0] == first and len(set(texts)) == 8
+    assert all(W.names(OHFD30, pack(OHFD30, t), call) for t in texts)
+
+
+def test_an_ohfd_ssid_does_not_hide_who_sent_it():
+    h = Heard("ohfd30", EPOCH, "K1ABC-7 FN42AB", 0, "K1ABC", "", "FN42AB", -20, 2580, None, dial_hz=14085000)
+    assert W.spot(h).call == "K1ABC"
+
+
+def test_ohfd_has_its_own_place_in_the_band():
+    for mode in OHFD:
+        for _ in range(20):
+            sent = W.emission(mode, 14085000, W.anywhere(mode), 5)
+            assert 2500 <= sent.audio_lo_hz and sent.audio_hi_hz <= 2700

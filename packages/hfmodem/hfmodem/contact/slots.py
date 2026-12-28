@@ -12,7 +12,7 @@ watched however wide it is. Nothing here keys.
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import multiprocessing
 import queue
 import re
@@ -1227,9 +1227,14 @@ class SlotWatch:
         """Whether the station has a contact, through which the watch reads nothing."""
         return False
 
-    def __init__(self, dial, plan, **monitor):
-        plan = Plan.of(plan)
-        self._plan, self._generation = plan, 0
+    #: The modes that may be read, whatever the plan's slots carry; None for them all.
+    _allowed = None
+
+    def __init__(self, dial, plan, *, modes=None, **monitor):
+        self._allowed = None if modes is None else frozenset(modes)
+        self._offered = Plan.of(plan)
+        plan = self._read_of(self._offered)
+        self._plan, self._generation, self._dial = plan, 0, dial
         context = multiprocessing.get_context('spawn')
         self._in, self._out = context.Queue(maxsize=64), context.Queue(maxsize=512)
         self._resting = context.Event()
@@ -1308,13 +1313,30 @@ class SlotWatch:
         with self._command_lock:
             self._generation += 1
             self._found, self._table = [], []
+            self._dial = dial
             if plan is not None:
-                self._plan = Plan.of(plan)
+                self._offered = Plan.of(plan)
+                self._plan = self._read_of(self._offered)
             # The latest tune carries authoritative band state, even when an
             # unsent band change was followed by a slot-only tune.
             self._commands.clear()
             self._commands.append(('tune', dial, self._plan, self._generation))
             self._flush_controls()
+
+    def _read_of(self, plan):
+        return plan if self._allowed is None else replace(
+            plan, modes=tuple(mode for mode in plan.modes if mode in self._allowed))
+
+    @property
+    def modes(self):
+        """What is read in each slot."""
+        return self._plan.modes
+
+    def read(self, modes):
+        """Read the slots for MODES alone, where their plan carries them."""
+        self._allowed = frozenset(modes)
+        if self._read_of(self._offered) != self._plan:
+            self.retune(self._dial, self._offered)
 
     def heard(self, call, slot=None):
         if not hasattr(self, '_commands'):

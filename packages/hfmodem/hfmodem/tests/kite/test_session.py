@@ -314,3 +314,12 @@ def test_a_slot_is_as_long_as_the_family_an_empty_answer_asks_for():
     hears(link.acceptance(session.peer.session, 'K1ABC', 2300, level=0, snr_db=20., compression=False))
     said = hears(link.control_frame('ANSWER', session.peer.session, tones=True, n=1, snr_db=20.))
     assert said['slot_tones'] and said['n'] == 1
+
+
+def test_unanswered_call_covers_the_scan():
+    air = Air(tries=1)
+    air.ends[1].session.listening = False
+    caller = air.ends[0]
+    caller.session.call('K1ABC', 'N0CALL-5', scan_s=54)
+    air.run(lambda: not caller.session.active, 90)
+    assert air.now >= 54 and len(caller.keyed) > 1

@@ -6,7 +6,7 @@ import {loadContactCatalogue} from '../demo/public-qsos.mjs';
 import {selectContacts,contactPage} from './filters.mjs';
 const form=document.getElementById('ledger-filters'),host=document.getElementById('ledger-rows'),main=document.querySelector('.ledger');
 const make=(tag,text)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;return n;};
-const glyphs={'PACTOR-1':'○','PACTOR-3':'●','PACTOR-4':'◉','VARA':'■','ARDOP':'▲','ARDOP Burst':'△','Data2G':'▼','Mercury':'◇','Voice':'×'},bars={t:[0,6],v:[9,6],c:[9,3],f:[12,3],s:[14,1]},svg=name=>document.createElementNS('http://www.w3.org/2000/svg',name);
+const glyphs={'PACTOR-1':'○','PACTOR-3':'●','PACTOR-4':'◉','VARA':'■','ARDOP':'▲','ARDOP Burst':'△','Data2G':'▼','Mercury':'◇','Aether HF':'□','Voice':'×'},bars={t:[0,6],v:[9,6],c:[9,3],f:[12,3],s:[14,1]},svg=name=>document.createElementNS('http://www.w3.org/2000/svg',name);
 function trace(value){
  const [tx]=value.split('|'),root=svg('svg'),paths={};
  for(const rail of value.split('|'))for(const run of rail.matchAll(/([a-z])\1*/g)){const [y,h]=bars[run[1]],w=run[0].length;paths[run[1]]=(paths[run[1]]||'')+`M${run.index} ${y}h${w}v${h}h-${w}z`;}
@@ -82,7 +82,7 @@ if(form&&host){try{
   for(const field of form.elements){if(field.type==='checkbox')field.checked=field.name==='base'?params.get('base')==='1':params.getAll(field.name).includes(field.value);else if(field.name){const value=params.get(field.name)||(field.name==='sort'?'newest':'');if(field.value!==value)field.value=value;}}
   const filtered=selectContacts(records,params),page=contactPage(filtered,params.get('page'));host.replaceChildren(...page.rows.map(row));
   document.getElementById('filter-count').textContent=`${filtered.length} contacts · ${new Set(filtered.map(r=>r.peer)).size} stations · page ${page.page} of ${page.pages}`;
-  const labels=['mode','band','peer'].flatMap(k=>params.getAll(k).map(v=>`${k}: ${v}`));document.getElementById('filter-labels').textContent=labels.join(' · ')||'All contacts';
+  const labels=['mode','band','activity','peer'].flatMap(k=>params.getAll(k).map(v=>`${k}: ${v}`));document.getElementById('filter-labels').textContent=labels.join(' · ')||'All contacts';
   document.getElementById('ledger-empty').hidden=filtered.length>0;
   const pager=document.querySelector('.ledger-pages');pager.replaceChildren();for(let i=1;i<=page.pages;i++){const a=make('a',String(i)),next=new URLSearchParams(params);next.set('page',String(i));a.href='/?'+next;a.dataset.page=String(i);if(i===page.page)a.setAttribute('aria-current','page');pager.append(a);}
  }

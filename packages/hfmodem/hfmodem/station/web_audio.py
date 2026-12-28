@@ -28,7 +28,7 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
-from hfmodem.core import audio_copy
+from hfmodem.core import am, audio_copy
 from hfmodem.core.band import DIAL_OFFSET_HZ
 from hfmodem.core.occupied import OCCUPIED_HZ, keyed_hz
 from hfmodem.core.rates import CARD_RATE_HZ
@@ -36,7 +36,7 @@ from hfmodem.core.rigs import RIGS
 
 PREFIX = '/receive'
 LISTENERS = 4
-RATE = 8000
+RATE = am.RATE
 DOWN = CARD_RATE_HZ // RATE
 WINDOW, HOP, BINS = 2048, RATE // 5, 768
 #: Where in the audio of one row its looks begin.
@@ -104,12 +104,15 @@ class Picture:
     def __init__(self, source, hears_us):
         self.source, self.hears_us = source & 255, hears_us
         self.narrow = Narrow()
-        self._muted_to = 0
+        self.receiver = am.Receiver()
+        self._next = self._started = 0
+        self._clean = am.CleanVoice()
+        self._clean_next = self._muted_to = 0
         self._seen, self._seen_from = np.zeros(0, np.float32), 0
         self._ours = [0, 0]  # Up to where we were transmitting, and up to where unseen.
 
-    def messages(self, n0, heard, played, transmitting, *, sound, rows):
-        """Yield ('sound' or 'rows', message) for card samples from `n0`."""
+    def messages(self, n0, heard, played, transmitting, *, sound, rows, voice=False, clean=False):
+        """Yield ('sound', 'voice', 'clean' or 'rows', message) for card samples from `n0`."""
         shown = heard if played is None or self.hears_us else played
         at, narrowed = self.narrow(n0, shown.astype(np.float32) / 32768)
         end = at + len(narrowed)
@@ -119,8 +122,22 @@ class Picture:
             if played is None and not self.hears_us:
                 self._ours[1] = end
         if sound and len(narrowed) and (self.hears_us or at >= self._muted_to):
-            pcm = (np.clip(narrowed, -1, 1) * 32767).astype(np.int16)
-            yield 'sound', KIND.pack(b'S', self.source, 0, at) + self.mulaw[pcm.view(np.uint16)].tobytes()
+            raw = self._sound(at, narrowed)
+            yield 'sound', raw
+            if clean and at >= self._muted_to:
+                if at != self._clean_next:
+                    self._clean = am.CleanVoice()
+                self._clean_next = end
+                yield 'clean', self._sound(at, self._clean.push(narrowed))
+            if voice:
+                if at != self._next:
+                    self.receiver = am.Receiver()
+                    self._started = at
+                self._next = end
+                audio = self.receiver.push(narrowed)
+                # Leave time to acquire before falling back to the carrier whistle.
+                locked = self.receiver.carrier is not None or end - self._started < RATE // 5
+                yield 'voice', self._sound(at, audio) if locked else raw
         if not rows:
             self._seen = self._seen[:0]
             return
@@ -138,11 +155,16 @@ class Picture:
                            + np.clip((level + 130) * 2, 0, 255).astype(np.uint8).tobytes())
             self._seen, self._seen_from = self._seen[HOP:], self._seen_from + HOP
 
+    def _sound(self, at, samples):
+        pcm = (np.clip(samples, -1, 1) * 32767).astype(np.int16)
+        return KIND.pack(b'S', self.source, 0, at) + self.mulaw[pcm.view(np.uint16)].tobytes()
+
 
 class Listener:
     def __init__(self, connection):
         self.connection = connection
-        self.sound = self.rows = False
+        self.sound = self.rows = self.clean = False
+        self.am = None
         self.waiting = deque(maxlen=BEHIND)
         self.wake = threading.Event()
 
@@ -170,6 +192,8 @@ class Listener:
             body = bytes(b ^ head[2 + i % 4] for i, b in enumerate(self._exactly(size)))
             if head[0] == 0x81:
                 wants = json.loads(body)
+                self.am = wants.get('am')
+                self.clean = wants.get('clean') is True
                 self.sound, self.rows = wants.get('sound') is True, wants.get('rows') is True
             elif head[0] == 0x89:
                 self.write(body, 10)
@@ -194,6 +218,7 @@ class WebAudio:
         self._thread = None
         self._said, self._said_at = None, 0.
         self._source = 0
+        self._wwv = self._tracking = False
 
     # -- from the program that has the radio ------------------------------------
 
@@ -217,13 +242,15 @@ class WebAudio:
                         sock, offer = None, found
                     if sock is None and offer is not None:
                         self._source += 1
+                        self._wwv = offer.get('mode') == 'wwv'
+                        self._tracking = False
                         picture = Picture(self._source, self._hears_us())
                         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                         sock.connect(('127.0.0.1', offer['port']))
                         sock.settimeout(.25)
                     if sock is not None:
                         _quietly(lambda: sock.send(offer['token'].encode()))
-                    self._tell(now - heard < STALE_S, dial)
+                    self._tell(now - heard < STALE_S, dial, bool(self._said and self._said['transmitting']))
                 if sock is None:
                     self.service.closing.wait(.25)
                     continue
@@ -245,12 +272,25 @@ class WebAudio:
                 if late or hz != dial or transmitting != self._said.get('transmitting'):
                     dial = hz
                     self._tell(True, dial, transmitting)
+                listeners = self._listeners
+                sounds = [who for who in listeners if who.sound]
+                pages = dict(rows=[who for who in listeners if who.rows], voice=[], clean=[], sound=[])
+                for who in sounds:
+                    if who.clean:
+                        pages['clean'].append(who)
+                    elif not transmitting and (self._wwv if who.am is None else who.am is True):
+                        pages['voice'].append(who)
+                    else:
+                        pages['sound'].append(who)
                 for kind, message in picture.messages(
                         n0, pcm[:n], pcm[n:] if flags & audio_copy.PLAYED else None, transmitting,
-                        sound=any(who.sound for who in self._listeners), rows=any(who.rows for who in self._listeners)):
-                    for who in self._listeners:
-                        if getattr(who, kind):
-                            who.give(message)
+                        sound=sounds, rows=pages['rows'], voice=not transmitting, clean=pages['clean']):
+                    for who in pages[kind]:
+                        who.give(message)
+                tracking = bool(sounds) and not transmitting and picture.receiver.carrier is not None
+                if self._tracking != tracking:
+                    self._tracking = tracking
+                    self._tell(True, dial, transmitting)
         finally:
             if sock is not None:
                 sock.close()
@@ -268,6 +308,7 @@ class WebAudio:
         radio = self.service.station.radio() if self.service.station is not None else None
         state = dict(state='on' if hearing else 'silent' if radio else 'off',
                      who=radio and ('this console' if radio['here'] else radio['operation']),
+                     am=hearing and self._tracking, wwv=hearing and self._wwv,
                      dial_hz=dial or None, transmitting=hearing and transmitting,
                      muted=hearing and transmitting and not self._hears_us(),
                      **self._marks(radio, dial))

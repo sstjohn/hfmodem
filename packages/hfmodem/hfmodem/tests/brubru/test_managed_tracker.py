@@ -13,6 +13,7 @@ from hfmodem.station.hosts import _build_one
 
 def test_managed_tracker_retains_its_lease_until_cancelled_rf_work_completes(tmp_path):
     link = Link()
+    link.runtime = lambda **kw: PacketRuntime(link, **kw)
     token = tmp_path/'token'
     token.write_text(SECRET.hex())
     cfg = SimpleNamespace(host='tracker-managed', port=0, auth_token_file=str(token), options={})

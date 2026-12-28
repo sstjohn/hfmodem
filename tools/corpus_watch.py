@@ -177,7 +177,7 @@ def receiver(args, out):
                 proc = spawn_native([exe, '-m', str(args.model), '-r', args.cat_port,
                     '-s', str(args.baud), '-t', str(address[1]), '-T', address[0],
                     '--set-conf=ptt_type=None', *config.cat_line_argv()], claim_fd=held.claim,
-                    long_lived=True, device=args.cat_port)
+                    long_lived=True, device=args.cat_port, owned=True)
                 readers = drain_native(proc, log)
             for _ in range(20):
                 if proc is not None and not proc.alive():

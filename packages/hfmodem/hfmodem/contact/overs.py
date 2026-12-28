@@ -37,7 +37,9 @@ PACTOR_CLOSE = re.compile(r'burst\(s\) of control-signal length|not attributed')
 ARDOP = re.compile(r'(?:INFO )(TX|RX) (?!funnel)(\S+(?: (?!\w+=)[a-z]\S*)?)(.*)$')
 ARDOP_BYTES = re.compile(r'INFO payload (\d+) bytes at (\d+)'
                          r'(?: repeated=(\d+) new=(\d+):(\d+) try=(\d+)(?: again=(\d+))?)?')
-ARDOP_WIDTH = re.compile(r'(?:CONNECTED \S+ @ |SESSION BW = )(\d+) Hz', re.I)
+ARDOP_WIDTH = re.compile(r'(?:CONNECTED \S+ @ |SESSION BW = |ARDOP Burst at )(\d+) Hz', re.I)
+BURST_SENT = re.compile(r' ([\d.]+)s form=(\w+)/(\d+)(?: try=(\d+)/(\d+))?')
+ARDOP_CALL = re.compile(r'ConReq(\d+)([MF])')
 BURST_PARTS = re.compile(r'(?:^Burst\.|\+)(\d+)x(\d+)$')
 #: The formats that carry a heading and no data, and what this one says.
 BURST_HEADING = re.compile(r'RX Burst\.(?:16|17|18|20|21|22|23|38)x\d+(?:.* says=(\w+))?')
@@ -52,7 +54,7 @@ VARA_ANSWERS = (
 VARA_OURS = re.compile(r'^\s*rx (?:wideband over: .*|[\d.]+ s burst at BW500 carries) a body we keyed')
 VARA_RX = re.compile(r'^\s*rx (.+)$')
 RPR = re.compile(r'^\s*rpr (tx|rx) (\S+)(?: (.*))?$')
-STATION = re.compile(r'^\s*(?:mercury|data2g|aether) (tx|rx|link|warn) (.+)$')
+STATION = re.compile(r'^\s*(?:mercury|data2g|aether|ion) (tx|rx|link|warn) (.+)$')
 STREAM = re.compile(r'^\s*mail stream: (in|out) (\d+)\+(\d+) (hex|message)=(.*)$')
 PROGRESS = re.compile(r'^\s*progress: (.*)$')
 RECEIVING = re.compile(r'mail: receiving \[(.*)\]$')
@@ -75,6 +77,7 @@ LINK = (
     (re.compile(r'^\s*\[ISS\]$'), 'we send'), (re.compile(r'^\s*\[IRS\]$'), 'they send'),
     (re.compile(r'^\*\* CONNECTED to (\S+)'), r'connected to \1'),
     (re.compile(r'^\s+CONNECTED (\S+) @ (\d+ Hz)'), r'connected to \1, \2'),
+    (re.compile(r'^\s*(ARDOP Burst at \d+ Hz)$'), r'\1'),
     (re.compile(r'^\s+CONNECTED (\S+)$'), r'connected to \1'),
     (re.compile(r'^\s+link down$'), 'link down'),
 )
@@ -106,16 +109,17 @@ def whole(data, split=False):
     return [f'{" " * 11}{line}\n' for line in lines]
 
 
-def burst_form(number, parts, width):
-    """A Burst data format: its parts, then modulation and code rate where the width is known."""
+def burst_form(number, width):
+    """A Burst format's modulation and code rate, where the width is known."""
     from hfmodem.besra.burst.formats import format_at
-    said = count(int(parts), 'part')
+    if number == 'spread':
+        return 'short spread QPSK'
     try:
         form = format_at(int(number), int(width or 0))
     except ValueError:
-        return said
+        return ''
     carrier = f'{form.tones} tones' if form.tone else {2: 'QPSK'}.get(form.bits, f'{1 << form.bits}QAM')
-    return f'{said}, {carrier} {form.k / (form.n * form.repeat):.2f}'
+    return f'{carrier} {form.k / (form.n * form.repeat):.2f}'
 
 
 def word(last, name):
@@ -203,9 +207,10 @@ class Overs:
 
     # -- lines ---------------------------------------------------------------------
 
-    def _line(self, arrow, text, at=None, *, routine=False):
+    def _line(self, arrow, text, at=None, *, routine=False, form=''):
         if arrow in '→←':
-            key = arrow + re.sub(r'\d+', '#', text)
+            key = arrow + re.sub(r'\d+', '#', text) + form
+            text += form and f', {form}'
             if not routine:
                 self.runs.clear()
             else:
@@ -464,7 +469,7 @@ class Overs:
         width = re.match(r'^(\d+[A-Z]+)\.(\d+)\.(\d+)', code)
         if parts or width:
             hz = self.burst_width if parts else width[2]
-            form = burst_form(*parts.groups(), hz) if parts else f'{width[1]} {width[3]} baud'
+            form = ', '.join(filter(None, (count(int(parts[2]), 'part'), burst_form(parts[1], hz)))) if parts else f'{width[1]} {width[3]} baud'
             what = f'data, {form}' if parts else f'data {form}'
             what += f', {hz} Hz' if hz else ''
         elif code.startswith('ID-'):
@@ -486,10 +491,20 @@ class Overs:
                 what = 'asks what arrived'
             if parts or width:
                 return self._ardop_sent(what, size)
+            if sent := BURST_SENT.match(rest):
+                seconds, number, hz, attempt, tries = sent.groups()
+                what = f'Burst {what}' if what == 'call' else what
+                what += f' {attempt} of {tries}' if attempt else ''
+                return self.flush() + self._line('→', f'{what}, {burst_form(number, hz)}, {hz} Hz, {float(seconds):.1f} s')
+            form = ''
+            if control := re.match(r'Burst\.(\d+) ', code):
+                form = burst_form(control[1], self.burst_width)
+            elif call := ARDOP_CALL.match(code):
+                form = f'{"up to " if call[2] == "M" else ""}{call[1]} Hz'
             if self.got is not None and (answer or what == 'acknowledged'):
-                self.behind += self._line('→', what, routine=True)
+                self.behind += self._line('→', what, routine=True, form=form)
                 return []
-            return self.flush() + self._line('→', what, routine=what not in ('disconnect', 'station ID'))
+            return self.flush() + self._line('→', what, routine=what not in ('disconnect', 'station ID'), form=form)
         ok = re.search(r'ok=(\w+)', rest)
         good = ok is None or ok[1] not in ('False', '0')
         if good and (heading := BURST_HEADING.search(line)):

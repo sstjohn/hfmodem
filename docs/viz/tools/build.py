@@ -6,28 +6,24 @@
     python docs/viz/tools/build.py          # update figure blocks
     python docs/viz/tools/build.py --check  # verify the embedded values
 
-The comparison and mode pages contain delimited JSON blocks so their figures
-work offline. Source data includes ARDOP recordings in the test fixtures,
-retained public PACTOR-3/VARA FLAC recordings, and mode implementation tables.
-Regenerating the comparison requires the FLAC command-line decoder. Pages absent from a reduced source tree are
-reported and skipped.
+Mode pages contain a delimited JSON block so their figures work offline. The
+comparison is a page of plain HTML whose numbers and drawings `compare.py`
+computes. Source data includes ARDOP recordings in the test fixtures and the mode
+implementation tables. Pages absent from a reduced source tree are reported and
+skipped.
 """
 from __future__ import annotations
 
 import argparse
 import base64
-import hashlib
-import io
 import json
-import shutil
-import subprocess
 import sys
 import wave
 from pathlib import Path
 
 import numpy as np
 
-FLAC = shutil.which("flac") or "flac"
+from compare import Comparison
 
 REPO = Path(__file__).resolve().parents[3]
 FIXTURES = REPO / "packages/hfmodem/hfmodem/tests/besra/fixtures"
@@ -92,215 +88,6 @@ def _psd(x: np.ndarray, fs: int, nfft: int, f_hi: float) -> dict:
             "db": [round(v - db[keep].max(), 2) for v in db[keep]]}
 
 
-def _measured(x: np.ndarray, fs: int) -> dict:
-    """Actual PCM, an RMS envelope and a short list of separated spectral peaks."""
-    x = np.asarray(x, dtype=float)
-    nfft = 1 << round(np.log2(fs / 11.71875))
-    psd = _psd(x, fs, nfft, 3000)
-    psd["bin_spacing_hz"] = fs / nfft
-    hz, db = np.array(psd["hz"]), np.array(psd["db"])
-    maxima = [i for i in range(1, len(db) - 1)
-              if db[i] >= db[i - 1] and db[i] > db[i + 1]]
-    chosen = []
-    for i in sorted(maxima, key=lambda i: -db[i]):
-        if all(abs(hz[i] - hz[j]) >= 100 for j in chosen):
-            chosen.append(i)
-        if len(chosen) == 6:
-            break
-    center = max(0, len(x) // 2 - round(.02 * fs))
-    trace = x[center:center + round(.04 * fs)]
-    edges = np.linspace(0, len(x), 65).astype(int)
-    envelope = [round(float(np.sqrt(np.mean(x[a:b] ** 2))) / 32768, 6)
-                for a, b in zip(edges, edges[1:])]
-    return {"psd": psd, "peaks": [[float(hz[i]), float(db[i])] for i in chosen],
-            "sample_rate": fs, "samples": len(x), "seconds": round(len(x) / fs, 6),
-            "waveform": [int(v) for v in trace], "waveform_offset_s": center / fs,
-            "envelope": envelope, "peak": round(float(np.max(np.abs(x))) / 32768, 6),
-            "rms": round(float(np.sqrt(np.mean(x ** 2))) / 32768, 6)}
-
-
-def public_recordings() -> dict:
-    """Hash-bound public QSO windows; source-clock offsets come from the manifests.
-
-    These are transmitted audio recorded by the local monitor, not peer receive
-    measurements. Selection also checks the public decoder event and its packet
-    digest. No filename-derived clock adjustments or private recordings are used.
-    FLAC is needed to regenerate this comparison figure, but not to view it.
-    """
-    picks = [
-        ("pactor3", "pactor3-send", "source0-p3-00071",
-         "2ebac0630d50ed829bd632337b2048e568d76587fcf98905358378a3cc8d5937",
-         "becaac678f066d6e917daeb2ed3ea8a826b309f9bd29efa270e8203702a4f98c",
-         .09, "PACTOR-3 SL6 · VE1YZ · 2026-09-24",
-         "CRC-passing SL6 rate probe; no mail payload in this frame. The QSO sent one message accepted by the gateway."),
-        ("vara", "vara-send", "source0-frame-00057",
-         "350e4d8da638ec9fcf7bcb83f287a8b39bff94cd65d685f9b35ca00af2bb50c0",
-         "779c0bf916c214f5b748dc68df714e923fc6878e36a4ef965e0db1749fab4547",
-         0, "VARA Tone L9 · NS0A · 2026-09-27",
-         "CRC-passing local L9 DATA frame. The QSO reached acknowledged L9 and sent one destination-confirmed message; this is a tone frame, not OFDM."),
-    ]
-    out = {}
-    for key, route, event_id, digest, packet_digest, body_offset, title, context in picks:
-        directory = REPO / "site/examples" / route
-        manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
-        events = json.loads((directory / "events.json").read_text(encoding="utf-8"))
-        if isinstance(events, dict):
-            events = events["events"]
-        event = next(e for e in events if e["id"] == event_id)
-        assert event["status"] == "CRC pass" and event["direction"] == "tx", event_id
-        assert event["packet_sha256"] == packet_digest and not event.get("combined"), event_id
-        source = next(s for s in manifest["sources"] if s["id"] == "source0")
-        audio = directory / source["url"].removeprefix("./")
-        assert source["file_sha256"] == digest
-        assert hashlib.sha256(audio.read_bytes()).hexdigest() == digest, audio
-        fs = manifest["sample_rate"]
-        start = round((event["t0"] + body_offset + source["offset_s"]) * fs)
-        end = round((event["t1"] + source["offset_s"]) * fs)
-        decoded = subprocess.run([FLAC, "--decode", "--stdout", "--silent",
-                                  f"--skip={start}", f"--until=+{end - start}", str(audio)],
-                                 check=True, capture_output=True).stdout
-        with wave.open(io.BytesIO(decoded)) as wav:
-            assert wav.getframerate() == fs and wav.getnchannels() == 1 and wav.getsampwidth() == 2
-            samples = np.frombuffer(wav.readframes(end - start), "<i2")
-        assert len(samples) == end - start
-        out[key] = {**_measured(samples, fs), "title": title, "context": context,
-                    "spectrogram": _spectrogram(samples.astype(float), fs, 150, 96, 3000),
-                    "route": route, "event_id": event_id, "source_kind": source["kind"],
-                    "source_sha256": digest, "packet_sha256": event["packet_sha256"],
-                    "source_offset_s": source["offset_s"], "source_start_sample": start,
-                    "source_end_sample": end, "audio_url": source["url"]}
-    return out
-
-
-def _decision_summary(points: np.ndarray, ideal: np.ndarray) -> dict:
-    """Angular offset from the nearest ideal direction, not a decoder quality score.
-
-    The radial scales differ between decoders. In particular, PACTOR exports only
-    phase, so a common amplitude-error or EVM score would misrepresent its input.
-    """
-    phase = np.angle(points[:, 0] + 1j * points[:, 1])
-    target = np.angle(ideal[:, 0] + 1j * ideal[:, 1])
-    offsets = np.abs(np.angle(np.exp(1j * (phase[:, None] - target))))
-    error = np.min(offsets, axis=1)
-    return {"rms_deg": round(float(np.degrees(np.sqrt(np.mean(error ** 2)))), 2),
-            "worst_deg": round(float(np.degrees(np.max(error))), 2),
-            "direction_counts": np.bincount(offsets.argmin(axis=1), minlength=len(ideal)).tolist()}
-
-
-def _public_constellation(recording: dict, asset: str, digest: str) -> dict:
-    """Read the reviewed decoder export exactly, never synthesize a point cloud."""
-    directory = REPO / "site/examples" / recording["route"] / "data"
-    raw = (directory / asset).read_bytes()
-    if hashlib.sha256(raw).hexdigest() != digest:
-        raise ValueError(f"Recorded constellation asset changed: {asset}")
-    data = json.loads(raw)
-    event = next(e for e in json.loads((directory.parent / "events.json").read_text(encoding="utf-8"))
-                 if e["id"] == recording["event_id"])
-    if (event["symbols"] != asset or event["status"] != "CRC pass"
-            or event["packet_sha256"] != recording["packet_sha256"]
-            or event["stage"] != data["stage"]
-            or event["source_id"] != recording.get("source_id", "source0")
-            or event.get("combined")
-            or event["direction"] != recording.get("direction", "tx")):
-        raise ValueError(f"Recorded constellation event mismatch: {asset}")
-    points = np.column_stack((data["i"], data["q"]))
-    ideal = np.asarray(data["ideal"], dtype=float)
-    t = np.asarray(data["t"], dtype=float)
-    if (points.shape != (len(t), 2) or len(data["carrier"]) != len(t)
-            or not np.isfinite(points).all() or not np.isfinite(ideal).all()
-            or not np.isfinite(t).all() or ideal.shape != (4, 2)
-            or np.min(t) < event["t0"] - 1e-6 or np.max(t) > event["t1"] + 1e-6):
-        raise ValueError(f"Invalid recorded constellation decisions: {asset}")
-    payload_bytes = sum(p.get("payload_length", p["length"]) for p in event["payloads"])
-    return {"title": recording["title"], "points": points.tolist(), "ideal": ideal.tolist(),
-            **_decision_summary(points, ideal), "normalization": data["normalization"],
-            "stage": data["stage"], "carriers": len(set(data["carrier"])),
-            "point_count": len(points), "payload_bytes": payload_bytes,
-            "context": recording["context"], "route": recording["route"],
-            "event_id": event["id"], "asset": asset, "asset_sha256": digest,
-            "source_sha256": recording["source_sha256"],
-            "packet_sha256": recording["packet_sha256"], "direction": recording.get("direction", "tx"),
-            "source_kind": recording["source_kind"], "quality": event.get("quality"),
-            "omitted": data["omitted_nonfinite_or_outside"]}
-
-
-def _ofdm_constellation() -> dict:
-    """Decode the bounded public crop without a supplied level or cached telemetry."""
-    from hfmodem.kestrel.rx import varaofdm
-
-    directory = REPO / "site/recordings"
-    provenance = json.loads((directory / "vara-ofdm-k5dat-0930.json").read_text(encoding="utf-8"))
-    audio = directory / provenance["audio"]
-    expected_audio = "9e962f2e070ec0f7d957b020c0b637a0afacac04c89b1586d31ed5c96a98b17b"
-    expected_pcm = "aa22e6b58187185a59d781d50d49aeb0bc7388ebf9cc69b759b6850001e876e1"
-    expected_packet = "9fcf2548dbac0ef8af07ea2412eafc0885c910101ea3b437dec924952f8574b6"
-    if (hashlib.sha256(audio.read_bytes()).hexdigest() != expected_audio
-            or provenance["audio_file_sha256"] != expected_audio
-            or provenance["pcm_s16le_sha256"] != expected_pcm
-            or provenance["packet_sha256"] != expected_packet):
-        raise ValueError("Public OFDM recording identity changed")
-    decoded = subprocess.run([FLAC, "--decode", "--stdout", "--silent", str(audio)],
-                             check=True, capture_output=True).stdout
-    with wave.open(io.BytesIO(decoded)) as wav:
-        if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (48000, 1, 2):
-            raise ValueError("Unexpected OFDM recording format")
-        pcm = wav.readframes(wav.getnframes())
-    if len(pcm) != 422400 or hashlib.sha256(pcm).hexdigest() != expected_pcm:
-        raise ValueError("Public OFDM decoded PCM changed")
-    observations = []
-    result = varaofdm.decode_burst(np.frombuffer(pcm, "<i2").astype(float) / 32768,
-                                   500, on_symbols=observations.append)
-    if (not result.ok or result.level != 7 or len(result.frames) != 1 or len(observations) != 1
-            or len(result.frames[0]) != 197 or not observations[0].crc_ok
-            or hashlib.sha256(result.frames[0]).hexdigest() != expected_packet
-            or result.quality.raw_errors != 0):
-        raise ValueError("Public OFDM crop no longer independently validates")
-    observation = observations[0]
-    points = np.round(np.column_stack((observation.points.real, observation.points.imag)), 6)
-    ideal = np.column_stack((observation.ideal.real, observation.ideal.imag))
-    if (points.shape != (1584, 2) or not np.isfinite(points).all()
-            or len(set(observation.carrier_hz)) != 11
-            or ideal.shape != (4, 2) or not np.isfinite(ideal).all()):
-        raise ValueError("Unexpected public OFDM decision points")
-    return {"title": "VARA OFDM BW500 L7 · K5DAT-13 · 2026-09-30",
-            "points": points.tolist(), "ideal": ideal.tolist(), **_decision_summary(points, ideal),
-            "point_count": len(points), "carriers": len(set(observation.carrier_hz)),
-            "frame_bytes": 197, "payload_bytes": 194, "decoded_bytes": 197,
-            "bytes_label": "decoded frame bytes (including control/CRC)",
-            "normalization": provenance["normalization"], "stage": "OFDM differential QPSK",
-            "context": "CRC-passing BW500 L7 OFDM data frame carrying the Winlink FQ close request, padding and trailer. This supplemental narrowband frame is not a maximum-rate wideband example and contains no mail body.",
-            "source_kind": provenance["source_kind"], "direction": "tx", "omitted": 0,
-            "audio": provenance["audio"], "source_sha256": expected_audio,
-            "pcm_s16le_sha256": expected_pcm, "packet_sha256": expected_packet,
-            "crop_source_start_sample": provenance["original_start_sample"],
-            "crop_source_end_sample": provenance["original_end_sample"],
-            "decision_start_sample": observation.start_sample,
-            "decision_end_sample": observation.end_sample,
-            "raw_errors": result.quality.raw_errors, "raw_bits": result.quality.raw_bits}
-
-
-def recorded_constellations(recordings: dict) -> dict:
-    pactor = _public_constellation(recordings["pactor3"], "symbols-source0-symbols-pactor-00071.json",
-                                  "7e60ed02e715f6e2f626ae9cdd8efe857d4ac69a867d222c0f3939adc759e4d3")
-    vara = _public_constellation(recordings["vara"], "symbols-source0-symbols-00057.json",
-                                "d09d81d4675ffab75ed550a76488b5801a1b1343f27ded41729a52af4e2b796a")
-    directory = REPO / "site/examples/ardop-send"
-    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
-    source = manifest["sources"][0]
-    source_digest = "5c2ab275898cd15fc7367076ce1e4681bea2cc23eb2fb3372ffe58b7ab34aa0a"
-    if (source["file_sha256"] != source_digest or
-            hashlib.sha256((directory / source["url"].removeprefix("./")).read_bytes()).hexdigest() != source_digest):
-        raise ValueError("Curated ARDOP witness changed")
-    metadata = {"route": "ardop-send", "event_id": "ardop-604005-64", "source_id": "rx",
-                "source_kind": "remote SDR witness", "source_sha256": source_digest, "direction": "rx",
-                "packet_sha256": "4d719cc8ac1c37fa7bee9c3142cfc1475532df28bcf8ca7a7fdbd8d3ce39545e",
-                "title": "ARDOP 4PSK.200.100.E · WW2MI · 2026-08-23",
-                "context": "CRC-passing peer data frame from WW2MI. The session sent one destination-confirmed message; subsequent receive parsing failed and END was not confirmed."}
-    ardop = _public_constellation(metadata, "symbols-ardop-604005-64.json",
-                                  "5aba7b85a4d804f63fc14ced9ce30aaeb44eb72ada46c8ea7309a01471ff7448")
-    return {"ardop": ardop, "pactor3": pactor, "vara": vara, "vara-ofdm": _ofdm_constellation()}
-
-
 class _Recorder:
     """The decoder's own symbol decisions, taken on the way past.
 
@@ -324,26 +111,16 @@ class _Recorder:
         self.demod = Tapped(**kw)
 
 
-def offair(*, measured: bool = False) -> dict:
-    """Two of the three off-air ARDOP recordings the distribution carries.
-
-    `greeting` is the window `RollingDecoder` held when it read KE8LVA's RMS
-    Trimode banner on 7103.5 kHz, 2026-08-05; `conack` is the answer to a connect
-    request to the same gateway two days earlier, from the session that failed.
-    Between them they are a data frame and a control frame from one transmitter,
-    which is the comparison the geometry section cannot make from a specification.
+def _greeting() -> dict:
+    """A recorded ARDOP data frame: KE8LVA's RMS Trimode banner, 7103.5 kHz, 2026-08-05.
 
     Every figure is taken over the decoded frame's own span rather than the whole
-    fixture. Both recordings open on this station's own transmission leaking into
-    a muted receiver, and a spectrum that includes it is a picture of our own
-    keying.
+    fixture. The recording opens on this station's own transmission leaking into a
+    muted receiver, and a spectrum that includes it is a picture of our own keying.
     """
-    from hfmodem.besra import crc
     from hfmodem.besra.frame.frame import FRAMES
     from hfmodem.besra.phy.demodulator import (_HEADER_LEN, Demodulator,
                                                _body_span)
-
-    out: dict = {}
 
     fs, au = _wav(FIXTURES / "offair_ke8lva_greeting.wav")
     rec = _Recorder(Demodulator)
@@ -360,7 +137,7 @@ def offair(*, measured: bool = False) -> dict:
     step = 1570.796                                     # 90 degrees, in mrad
     nearest = np.round(dphase / step)
     err = dphase - nearest * step
-    out["greeting"] = {
+    return {
         "name": frame.name, "quality": int(frame.quality),
         "payload": frame.payload.decode("ascii", "replace"),
         "bytes": len(frame.payload),
@@ -377,107 +154,6 @@ def offair(*, measured: bool = False) -> dict:
             "worst_deg": round(float(np.degrees(np.abs(err).max() / 1000)), 2),
         },
     }
-
-    fs, au = _wav(FIXTURES / "offair_ke8lva_conack2000.wav")
-    sid = crc.session_id("W9SSJ", "KE8LVA")
-    frames = Demodulator(expect_session=lambda: sid).decode(au)
-    frame = next(f for f in frames if f.ok)
-    span = slice(frame.offset, frame.offset + _HEADER_LEN + _body_span(frame.type))
-    body = au[span].astype(float)
-    out["conack"] = {
-        "name": frame.name, "session_id": int(frame.session_id),
-        "timing_ms": int(frame.conack_timing_ms),
-        "seconds": round(body.size / fs, 3),
-        "spectrogram": _spectrogram(body, fs, 90, 96, 3000.0),
-        "psd": _psd(body, fs, 1024, 3000.0),
-    }
-    if not measured:
-        return out
-    for key, entry in out.items():
-        # The last decoded body is the conack; re-read the greeting span for its
-        # measured trace rather than trying to recover amplitude from symbols.
-        if key == "greeting":
-            fs, au = _wav(FIXTURES / "offair_ke8lva_greeting.wav")
-            f = next(f for f in Demodulator().decode(au) if f.ok)
-            clip = au[f.offset:f.offset + _HEADER_LEN + _body_span(f.type)]
-        else:
-            clip = body
-        entry.update(_measured(clip, fs))
-    return out
-
-
-def geometry() -> dict:
-    """Each waveform's carriers and rungs, read off the modules that place them.
-
-    PACTOR-III and sabir carry their carrier positions as audio frequencies, so
-    those are drawn; ARDOP derives its from the carrier count, so that is called.
-    VARA index bins are converted with each record's own DFT length. They are
-    possible one-hot positions, distinct from simultaneous tone/OFDM carriers.
-    """
-    import hfmodem.besra.frame.frame as bframe
-    from hfmodem.besra.phy.demodulator import _carrier_freq
-    from hfmodem.kestrel.rx import varahf2300, varahf500, varatone, varaofdm
-    from hfmodem.sabir.phy import modem as smodem
-    from hfmodem.shrike import spec as pspec
-
-    pactor = {"tones": [round(pspec.TONE0_HZ + i * pspec.TONE_SPACING_HZ, 1)
-                        for i in range(pspec.N_CHANNELS)],
-              "levels": [{"sl": s.sl, "lit": list(s.channels),
-                          "rate": f"{s.code_rate[0]}/{s.code_rate[1]}",
-                          "k": s.constraint_length, "net": s.ndr_bps,
-                          "crest_db": s.crest_factor_db}
-                         for s in pspec.SPEED_LEVELS.values()]}
-
-    seen: dict = {}
-    for fd in bframe.FRAMES.values():
-        seen.setdefault(fd.name, fd)
-    data = [fd for name, fd in seen.items() if fd.k and fd.name.count(".") == 3]
-    ardop = {"widths": {str(n): [_carrier_freq(c, n) for c in range(n)]
-                        for n in sorted({fd.carriers for fd in data})},
-             "frames": sorted(({"name": fd.name, "carriers": fd.carriers,
-                                "mod": fd.mod.value, "baud": fd.baud,
-                                "k": fd.k, "r": fd.r,
-                                "bw": int(fd.name.split(".")[1])}
-                               for fd in data),
-                              key=lambda f: (f["bw"], f["k"]))}
-
-    sabir = {"gears": [{"rung": name,
-                        "lo": round(float(g.carrier_hz[0]), 4),
-                        "hi": round(float(g.carrier_hz[-1]), 4),
-                        "carriers": g.n_carriers,
-                        "constellation": g.constellation, "code": g.code,
-                        "repeat": g.repeat}
-                       for name in smodem.LADDER
-                       if (g := smodem.GEARS.get(name)) is not None]}
-
-    allocations = []
-    for r in varahf2300.RECORDS.values():
-        allocations.append({"bw": 2750 if r.level >= 100 else 2300,
-                            "level": r.level % 100 + 1, "family": "index", "bpc": r.bpc,
-                            "frame_bytes": r.frame_bytes, "name": "one-hot index",
-                            "marks": [round(float(f), 6) for f in
-                                      np.arange(r.first_bin, r.first_bin + r.span) * varahf2300.FS / r.dw50]})
-    for r in varahf500.INDEX_RECORDS.values():
-        allocations.append({"bw": 500, "level": r.level, "family": "index", "bpc": 3,
-                            "frame_bytes": r.payload + 3, "name": "one-hot index",
-                            "marks": [round(float(f), 6) for f in
-                                      np.arange(r.first_bin, r.first_bin + r.span) * varahf500.FS / r.dw]})
-    allocations.append({"bw": 500, "level": 4, "family": "index", "bpc": 1,
-                        "frame_bytes": 46, "name": "two-subband DBPSK",
-                        "marks": [f for _, f in varahf500.SUBBANDS]})
-    for r in varatone.ROWS.values():
-        allocations.append({"bw": r.bw, "level": r.level, "family": "tone", "bpc": 2,
-                            "frame_bytes": r.frame_bytes, "name": "differential QPSK tones",
-                            "marks": [round(float(f), 6) for f in r.centres]})
-    for r in varaofdm.ROWS.values():
-        allocations.append({"bw": r.bw, "level": r.level, "family": "ofdm", "bpc": r.pos + 1,
-                            "frame_bytes": r.frame_bytes, "name": "OFDM",
-                            "marks": [round(float(f), 6) for f in
-                                      (r.first_bin + np.arange(r.carriers)) * varaofdm.FS / varaofdm.TU]})
-    allocations.sort(key=lambda r: (r["bw"], r["level"]))
-    vara = {"allocations": allocations,
-            "levels": [r for r in allocations if r["bw"] == 2300]}
-    return {"pactor3": pactor, "ardop": ardop, "sabir": sabir, "vara": vara}
 
 
 def sabir() -> dict:
@@ -533,43 +209,6 @@ def sabir() -> dict:
             "preamble_s": len(preamble_waveform()) / FS,
             "measurements": json.loads(measurements.read_text(encoding="utf-8"))
                 if measurements.exists() else None}
-
-
-def kernels() -> dict:
-    """shrike's transmit pulse, computed here the same way the modem computes it.
-
-    There are no shipped bytes behind this figure because there is no shipped
-    table: `symbol_pulse` is a root-raised cosine evaluated at import, and what
-    the modulator convolves with is what this plots.
-    """
-    from hfmodem.shrike import tablegen
-
-    taps = tablegen.symbol_pulse()
-    fs = tablegen.SPS * 100.0
-    grid = 4096
-    mag = np.abs(np.fft.rfft(taps, grid))
-    freqs = np.fft.rfftfreq(grid, 1 / fs)
-    db = 20 * np.log10(mag / mag.max() + 1e-12)
-    keep = (freqs <= 200)[::4]
-    return {"rolloff": round(float(tablegen.ROLLOFF), 6), "sps": int(tablegen.SPS),
-            "taps": [round(float(t), 6) for t in taps],
-            "response": {"hz": [round(float(f), 2) for f in freqs[::4][keep]],
-                         "db": [round(float(v), 2) for v in db[::4][keep]]}}
-
-
-def raster() -> dict:
-    """The PACTOR-1 cycle, to scale, from the constants the receiver keeps time by."""
-    from hfmodem.shrike import spec as pspec
-
-    return {"cycle_s": pspec.CYCLE_SHORT_S, "packet_s": pspec.P1_PACKET_S,
-            "cs_s": pspec.P1_CS_S}
-
-
-def figures() -> dict:
-    off_air, recordings = offair(measured=True), public_recordings()
-    return {"offair": off_air, "recordings": recordings,
-            "constellations": recorded_constellations(recordings), "geometry": geometry(),
-            "kernel": kernels(), "raster": raster()}
 
 
 def pactor3() -> dict:
@@ -774,7 +413,7 @@ def ardop() -> dict:
             "frequencies": list(FSK_TONES[fd.baud]) if fsk else
                            [_carrier_freq(c, fd.carriers) for c in range(fd.carriers)],
         })
-    greeting = offair()["greeting"]
+    greeting = _greeting()
     return {"modes": modes, "sample_rate": SAMPLE_RATE,
             "leader_ms": DEFAULT_LEADER_MS, "trailer_ms": DEFAULT_TRAILER_MS,
             "leader_tones": list(LEADER_TONES),
@@ -782,7 +421,7 @@ def ardop() -> dict:
                          ("name", "quality", "payload", "bytes", "seconds", "psd")}}
 
 
-PAGES = {"flock-compared.html": figures,
+PAGES = {"flock-compared.html": None,
          "pactor-explained.html": pactor3,
          "vara-explained.html": vara,
          "ardop-explained.html": ardop,
@@ -815,7 +454,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{rel} is not in this tree; not checked")
             continue
         page = path.read_text(encoding="utf-8")
-        made = splice(path, page, block(make()))
+        made = splice(path, page, block(make())) if make else Comparison().fill(page)
         if made == page:
             print(f"{rel} is current")
         elif a.check:

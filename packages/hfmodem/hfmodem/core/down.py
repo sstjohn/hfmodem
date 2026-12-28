@@ -25,6 +25,8 @@ SETTLE_S = 45.0
 # Pauses between CAT proof tries, one fewer than the tries. With a fresh open
 # per try, the whole proof spans about 2 s.
 CAT_RETRY_S = (.5, 1.0)
+#: Longer than a radio's VOX delay.
+VOX_RELEASE_S = 4.0
 POLL_S = .05
 TARGET_ROLES = {'python', 'supervisor', 'native', 'one-shot', 'recorder'}
 
@@ -119,6 +121,34 @@ class Settings:
         print('CAT ok', flush=True)
         return 'ok'
 
+    @property
+    def vox(self):
+        return self.profile.get('ptt_backend') == 'vox' and not self.ptt_port
+
+    def vox_proof(self):
+        """What CAT says of a radio keyed by our sound, which cleanup has ended.
+
+        The radio holds its key for a moment after the sound. Most radios have nothing to say
+        here, because our own rigctld leaves PTT alone; one that reads transmitting is refused."""
+        reply = None
+        if self.backend == 'rigctld':
+            deadline = time.monotonic() + VOX_RELEASE_S
+            try:
+                with socket.create_connection((self.host, self.port), timeout=2) as connection:
+                    while True:
+                        connection.sendall(b't\n')
+                        reply = connection.recv(128).strip()
+                        if reply != b'1' or time.monotonic() >= deadline:
+                            break
+                        time.sleep(.2)
+            except OSError as exc:
+                print(f'CAT note: {exc}', flush=True)
+        if reply == b'1':
+            raise Refusal('the sound has stopped and the radio still reads transmitting; unkey it at the radio now')
+        said = 'ok' if reply == b'0' else 'none'
+        print(f'CAT {said}', flush=True)
+        return said
+
 
 def endpoint_inventory(path=None):
     """Best-effort endpoint hints, independent of startup configuration validation.
@@ -159,18 +189,23 @@ def endpoint_inventory(path=None):
             or (backend == 'cat' and not os.environ.get('PTT_PORT'))
             or profile.get('ptt_iface') is None):
         ports[1] = None
+    profile = dict(profile, ptt_backend=backend)
     ports = [claim.serial_port(value) for value in ports]
     refuse_device_in_test(*ports)
     cat = CAT_BACKENDS.get(string(rig.get('cat'), profile_cat(name)), 'none')
     cat_port = port(rig.get('port'), hamlib.RIGCTLD_PORT)
+    host = string(rig.get('host'), '127.0.0.1')
     if 'RIGCTLD_PORT' in os.environ:
         try:
             cat_port = port(int(os.environ['RIGCTLD_PORT']), cat_port)
         except (TypeError, ValueError):
             pass
+        else:
+            if hamlib.relayed(rig, profile):
+                host = '127.0.0.1'
     settings = Settings(Path(path) if path else None,
                         port(table(body.get('station')).get('port'), 8737),
-                        cat, string(rig.get('host'), '127.0.0.1'), cat_port, *ports, profile)
+                        cat, host, cat_port, *ports, profile)
     audio = table(body.get('audio'))
     if name != 'ft891':
         audio = table(table(audio.get('chains')).get(profile.get('audio_chain')))
@@ -260,6 +295,9 @@ def _read_back(settings, daemon_stopped=lambda: False):
     # Cleanup does not load station configuration. RtsPtt.open clears
     # both outputs; release verifies both low, including DTR.
     backend, ptt_port = settings.backend, settings.ptt_port
+    if settings.vox:
+        print('PTT LINE vox', flush=True)
+        return 'vox', settings.vox_proof()
     try:
         line = claim.line_proof(claim.line_factory(ptt_port, line="rts"))
     except claim.LineUnreadable:
@@ -283,7 +321,7 @@ def _read_back(settings, daemon_stopped=lambda: False):
 
 def _confirm(line, cat):
     _record(line, cat)
-    if line != 'low' and cat != 'ok':
+    if line not in ('low', 'vox') and cat != 'ok':
         raise Refusal('no PTT-line or CAT reading confirmed unkeyed')
 
 
@@ -313,7 +351,7 @@ def end_and_prove(path, nonce, end):
         if held is not None and held.nonce != nonce:
             raise Refusal('the radio has changed hands')
         settings = selected_cat_settings(Settings.load(path))
-        if settings.backend == 'rigctld' and not settings.ptt_port:
+        if settings.backend == 'rigctld' and not settings.ptt_port and not settings.vox:
             # Nothing drops a key held by CAT when its process ends.
             from .cat import RigctldCat
             RigctldCat(settings.host, settings.port).emergency_unkey()

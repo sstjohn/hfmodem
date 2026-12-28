@@ -172,6 +172,8 @@ def no_packaged_c2(monkeypatch, tmp_path_factory):
     from hfmodem.shrike import p4c2generated
     directory = tmp_path_factory.mktemp('no-packaged-c2')
     monkeypatch.setattr(p4c2generated, 'PACKAGED', directory)
+    # Loaded tables are remembered by path, and pytest can hand out a deleted one again.
+    p4c2generated._load.cache_clear()
     return directory
 
 

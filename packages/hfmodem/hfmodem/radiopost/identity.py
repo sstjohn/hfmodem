@@ -15,6 +15,7 @@ from .wire import blob, text, uint
 
 CREDENTIAL_CONTEXT = b'RadioPost-credential-v1'
 SESSION_CONTEXT = b'RadioPost-session-v1'
+APPLY_CONTEXT = b'RadioPost-api-apply-v1'
 SEND, RECEIVE, ROLE, GATEWAY = 1, 2, 4, 8
 CLOCK_WINDOW_S = 600
 REPLAY_S = 2 * CLOCK_WINDOW_S
@@ -72,6 +73,10 @@ class DeviceKey:
 
     def sign_statement(self, statement):
         return self.sign(SESSION_CONTEXT + b'\0' + statement)
+
+    def sign_application(self, address, operator, office):
+        """RP-5 §6.7: `office` is the base URL the application goes to."""
+        return self.sign(APPLY_CONTEXT + b'\0' + f'{address}\n{operator}\n{office}'.encode())
 
 
 def verifies(public, signature, data):

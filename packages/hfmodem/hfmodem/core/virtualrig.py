@@ -12,6 +12,9 @@ from hfmodem.core.rig import (ArmReport, KeyToken, RigBusy, RigError,
 
 
 class VirtualRig:
+    asynchronous = False
+    dial_provenance = "read"
+
     def __init__(self, audio, *, centre_hz, transmit=True, max_key_s=30.0):
         self.audio = audio
         self._dial_hz = band.dial_hz(centre_hz)
@@ -72,7 +75,7 @@ class VirtualRig:
 
     def key(self, emission, *, why, duration_s=None, settle_s=0.0,
             responding=False, sample_now=None, deadline_index=None,
-            attended=False, open=False, key_limit_s=None, key_kind="voice"):
+            attended=False, open=False, key_limit_s=None, key_kind="voice", beacon_limit_s=None):
         if duration_s is None and not open:
             raise TypeError("finite key requires duration_s")
         with self._lock:
@@ -87,7 +90,7 @@ class VirtualRig:
             index = int(self.audio.sample_now())
             cap = key_limit_s if key_limit_s is not None else self.max_key_s
             duration = (cap + _WATCHDOG_SLACK_S if attended else None) if open else min(
-                self.max_key_s, settle_s + duration_s + max(
+                beacon_limit_s or self.max_key_s, settle_s + duration_s + max(
                     _WATCHDOG_SLACK_S, _WATCHDOG_FRACTION * duration_s))
             end = None if duration is None else index + int(duration * CARD_RATE_HZ)
             self._seq += 1

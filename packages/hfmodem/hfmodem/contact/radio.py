@@ -7,7 +7,7 @@ import re
 
 from hfmodem.core.band import QSY_TOLERANCE_HZ
 from hfmodem.core.ftdx10 import read_filters
-from hfmodem.core.rig import Cat
+from hfmodem.core.rig import Cat, RigError
 
 # Hamlib AGC enum -> Yaesu GT value. SUPERFAST/USER are not FTDX10 settings.
 FTDX10_AGC = {2: '1', 3: '3', 5: '2'}
@@ -48,12 +48,20 @@ def verify(session):
     if abs(dial - session.dial_hz) > QSY_TOLERANCE_HZ:
         raise ValueError(f'Dial changed: expected {session.dial_hz} Hz, read {dial}. Restore it before sending.')
     cat = rig.cat
-    vfo = Cat._field(cat.command('v'), 'VFO')
-    split = Cat._field(cat.command('s'), 'Split')
-    if vfo not in ('VFOA', 'Main') or split != '0':
+    generic = cfg.selected_rig == 'generic'
+
+    def read(command, field):
+        try:
+            return Cat._field(cat.command(command), field)
+        except RigError:
+            # Hamlib cannot read this from every radio.
+            if not generic:
+                raise
+    vfo, split = read('v', 'VFO'), read('s', 'Split')
+    if generic and split == '1' or not generic and (vfo not in ('VFOA', 'Main') or split != '0'):
         raise ValueError(f'Voice needs VFO A with split off; read VFO={vfo!r}, split={split!r}')
     expected = '8' if session.dial_hz < 10_000_000 else 'C'
-    result = dict(dial_hz=dial, vfo=vfo, split=False)
+    result = dict(dial_hz=dial, vfo=vfo, split=None if split is None else False)
     if cfg.selected_rig == 'ftdx10':
         if raw(cat, 'VS;', 'VS') != '0' or raw(cat, 'MD0;', 'MD0') != expected:
             raise ValueError('FTDX10 VFO/mode changed; restore VFO A and the selected DATA sideband before sending')
@@ -83,13 +91,15 @@ def verify(session):
         result.update(mode='DATA-L' if expected == '8' else 'DATA-U', route=route,
                       agc_raw=agc, width_hz=width, roofing_hz=roof, power_w=power)
     else:
-        mode_reply = cat.command('m')
-        mode = Cat._field(mode_reply, 'Mode')
         wanted = voice_mode(cfg, session.dial_hz)
-        width = Cat._field(mode_reply, 'Passband')
-        if mode != wanted or not width or not width.isdecimal() or int(width) < 2700:
-            raise ValueError(f'Voice mode/filter changed: read {mode!r}, {width!r}; expected {wanted}, 3 kHz')
-        result.update(mode=mode, width_hz=int(width))
+        mode, width = read('m', 'Mode'), read('m', 'Passband')
+        known = bool(width) and width.isdecimal()
+        if mode != wanted or not known or int(width) < 2700:
+            wrong = f'Voice mode/filter changed: read {mode!r}, {width!r}; expected {wanted}, 3 kHz'
+            if not generic:
+                raise ValueError(wrong)
+            print(f'warning: {wrong}. Set it on the radio.', flush=True)
+        result.update(mode=mode, width_hz=int(width) if known else None)
     if not math.isfinite(dial):
         raise ValueError('Invalid radio frequency')
     return result

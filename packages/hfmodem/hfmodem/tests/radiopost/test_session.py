@@ -490,3 +490,69 @@ def test_a_sender_cannot_add_lines_to_the_log(tmp_path):
     pair.one.queue(Message.compose('x@y\nRadioPost: delivered', ['ana@hampost.org'], 's', 'b', date=NOW))
     _, called = pair.call()
     assert called.received and all(line.isprintable() for line in called.log_lines)
+
+
+@pytest.mark.parametrize('mode', ['aether', 'data2g', 'mercury'])
+def test_progress_counts_message_bytes_inside_each_piece(tmp_path, mode, capsys, monkeypatch):
+    from types import SimpleNamespace
+    from hfmodem.station import mail_call
+
+    pair = Pair(tmp_path, caller_mail=(), called_mail=())
+    pair.one.queue(long_mail('facundo@radiopost.org', 'ana@hampost.org', 2500))
+    item, = pair.one.queued()
+    caller = Caller(pair.one, 'N0CALL', clock=lambda: NOW)
+    called = Answerer(pair.two, 'N0CALL', clock=lambda: NOW)
+    sent = bytearray()
+    now = 0.
+    monkeypatch.setattr(mail_call, 'time', SimpleNamespace(monotonic=lambda: now))
+    modem = SimpleNamespace(room=65536, transmit=sent.extend)
+    call = mail_call.MailCall(modem, caller, mode)
+    called.start()
+    call.modem_connected('KK4ODA', 'N0CALL', '500')
+    hello = bytes(sent)
+    sent.clear()
+    call.modem_buffer(0)
+    call.modem_data_received(called.feed(hello))
+    start = sent.index(item.air[:100])
+    second = sent.index(item.air[960:1060])
+    call.modem_buffer(len(sent))
+    now += 10
+    call.modem_buffer(len(sent) - start - 100)
+    now += 60
+    call.modem_buffer(len(sent) - second - 20)
+    called.feed(bytes(sent[:second]))
+    assert called.arriving[1:] == (960, len(item.air))
+    assert called.sending(0) is None
+    now += 100
+    call.modem_buffer(0)
+    lines = [line for line in capsys.readouterr().out.splitlines() if 'Sending "Long"' in line]
+    assert len(lines) == 3
+    for line, count in zip(lines, [100, 980, len(item.air)]):
+        assert f'{count} of {len(item.air)} bytes confirmed' in line and 'bit/s' in line
+    assert 'left' in lines[0] and '100%' in lines[-1] and 'left' not in lines[-1]
+
+
+def test_download_progress_uses_the_subject_and_excludes_the_serial(tmp_path):
+    from hfmodem.core.progress import MailScreen as Screen
+    from hfmodem.winlink import MailClient
+
+    pair = Pair(tmp_path, caller_mail=(), called_mail=())
+    pair.two.queue(long_mail('ana@hampost.org', 'facundo@radiopost.org', 2500))
+    item, = pair.two.queued()
+    caller = Caller(pair.one, 'N0CALL', clock=lambda: NOW)
+    called = Answerer(pair.two, 'N0CALL', clock=lambda: NOW)
+    sent = bytearray()
+    client = MailClient(caller, sent.extend)
+    client.link_up()
+    called.start()
+    reply = called.feed(bytes(sent))
+    cut = reply.index(item.air[960:1060])
+    assert called.sending(cut) == ('Long', 960, len(item.air))
+    screen = Screen(client, lambda: 0)
+    client.on_link_data(reply[:cut])
+    line, = screen.changes()
+    assert f'Receiving "Long": 960 of {len(item.air)} bytes received' in line
+    assert not list(screen.changes())
+    client.on_link_data(reply[cut:])
+    line, = screen.changes()
+    assert f'{len(item.air)} of {len(item.air)} bytes received, 100%' in line

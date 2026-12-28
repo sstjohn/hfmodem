@@ -51,6 +51,52 @@ def test_tablefit():
     fit.backend.self_test()
 
 
+def test_ion():
+    from hfmodem.kahu import draft, receiver, transmit
+
+    _installed(receiver.__file__)
+    frame = bytes(draft.LEVELS[7].frame_bytes - 4)
+    burst = transmit.Burst(7, 4, None, (frame + draft.crc32(frame).to_bytes(4, 'little'),))
+    heard, = receiver.Receiver().feed(transmit.wave(burst))
+    assert heard.frames == burst.frames
+
+
+def test_every_console_mode_opens(tmp_path):
+    script = """
+from pathlib import Path
+import sys
+from hfmodem.operator import bootstrap
+root, installed = bootstrap.tools_root()
+assert installed
+bootstrap.environment(root, installed)
+from consolelib import modes
+for name in modes.KNOWN:
+    assert modes.resolve(name).name == name
+import console
+commands = {(name,) for name in modes.KNOWN}
+for rows in console.commands().values():
+    for command, _ in rows:
+        first, *rest = command.split()
+        verbs = rest[0].split('|') if rest and rest[0].islower() and rest[0][0] != '-' else ['']
+        commands |= {(name, verb) for verb in verbs
+                     for name in (modes.KNOWN if first == 'MODE' else first.split('|'))}
+failed = []
+for command in sorted(commands):
+    try:
+        status = console.main([*filter(None, command), '--help'])
+    except SystemExit as stop:
+        status = stop.code
+    if status:
+        failed.append(command)
+assert not failed, failed
+"""
+    env = dict(os.environ, HOME=str(tmp_path), XDG_CACHE_HOME=str(tmp_path), LOCALAPPDATA=str(tmp_path),
+               HFMODEM_CONSOLE_DIRECT='1')
+    result = subprocess.run([sys.executable, '-I', '-c', script], env=env, cwd=tmp_path,
+                            capture_output=True, text=True, timeout=180)
+    assert result.returncode == 0, result.stderr
+
+
 def _check_macos_linkage(path, dependencies, commands, deployment):
     """These three standalone binaries need only Apple's system libraries."""
     identities = re.findall(r'cmd LC_ID_DYLIB\s+cmdsize \d+\s+name (.*?) \(offset', commands)

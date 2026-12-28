@@ -474,3 +474,22 @@ def test_force_failure_waits_for_unkey_completion():
     desk.hear('PTT OFF', 'CANCELPENDING')
     desk.drive()
     assert not desk.kinds('beacon')
+
+
+HELD = '14105.0 is busy (a signal at 1325-1675 Hz); waiting for it to clear'
+
+
+@pytest.mark.parametrize('command', ['/beacon now', '/beacon 15'], ids=['asked for', 'scheduled'])
+def test_a_beacon_the_station_hears_a_signal_under_waits_and_says_so_once(command):
+    busy = [True, True, False]
+
+    def submit():
+        if busy.pop(0):
+            raise v.Occupied('a signal at 1325-1675 Hz', holder='a signal at 1325-1675 Hz')
+        return CQ_DONE
+    desk = Desk(**{BEACON: submit})
+    desk.do(command)
+    wait(desk, 4 * v.BEACON_CLEAR_S)
+    assert not busy and desk.said.count(HELD) == 1
+    assert any('beacon sent' in line for line in desk.said)
+    assert not any('WRONG' in line or 'not sent' in line for line in desk.said)

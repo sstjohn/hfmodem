@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Saved channel plans; selection is independent of modem activation."""
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -43,16 +43,20 @@ MODES = {
                    (('p1-unproto-200', 1), ('p3-wide', 3), ('p4-wide', 4)),
                    slot_modes=('pactor', 'vara', 'ardop')),
     'ardop': Mode('ARDOP', 'achat', 500, 750, 'ardop-500',
-                  _widths('ardop', (200, 500, 1000, 2000), '{}MAX')),
+                  _widths('ardop', (200, 500, 1000, 2000, 2400), '{}MAX')),
     'mercury': Mode('Mercury', 'mchat', 500, 750, 'mercury-500',
                     _widths('mercury', (500, 2300, 2750)), beacons=False, broadcasts=False),
     'data2g': Mode('Data2G', 'dchat', 500, 750, 'data2g-500',
                    _widths('data2g', (500, 1200, 2300)), beacons=False, broadcasts=False),
     'aether': Mode('Aether HF', 'vchat', 500, 750, 'aether-500', _widths('aether', (500, 2300)),
                    broadcasts=False),
+    'ion': Mode('Ion HF', 'vchat', 2450, 3000, 'ion-2450', _widths('ion', (2450,)),
+                beacons=False, broadcasts=False),
     'js8': Mode('JS8', 'js8', 3000, 3000, 'js8', (('js8', 50),), beacons=False, broadcasts=False),
     'rpr': Mode('Robust Packet', 'rchat', 500, 750, 'rpr-500', _widths('rpr', (500,)),
                 beacons=False, broadcasts=False),
+    'packet': Mode('HF packet', 'hchat', 500, 750, 'packet-500', _widths('packet', (500,)),
+                   beacons=False, broadcasts=False),
     'sitor': Mode('SITOR-A', 'tchat', 500, 750, 'sitor', (('sitor', 500),), beacons=False,
                   broadcasts=False),
 }
@@ -61,7 +65,19 @@ PROFILES = {mode: one.profile for mode, one in MODES.items()}
 
 def widths(mode):
     """The bandwidths an operator can name for a mode that is called at one, narrowest first."""
+    if mode == 'ardop':
+        return tuple(int(cap[:-3]) for _, cap in MODES[mode].ceilings)
     return tuple(int(cap[2:]) for _, cap in MODES[mode].ceilings if str(cap).startswith('BW'))
+
+
+def mode_list(text):
+    """The modes a list such as `vara,ardop` names, in this table's order; `all` is every one."""
+    names = [name for name in text.lower().replace(',', ' ').split() if name]
+    if unknown := [name for name in names if name not in MODES and name != 'all']:
+        raise ValueError(f'{unknown[0]} is not a mode; choose from {", ".join(MODES)}')
+    if not names:
+        raise ValueError(f'name the modes, from {", ".join(MODES)}')
+    return tuple(MODES) if 'all' in names else tuple(mode for mode in MODES if mode in names)
 
 
 def spoken_modes(modes=MODES):
@@ -158,6 +174,12 @@ class Channel:
 def _slots(dial, spacing):
     from .vchat import DEFAULT_CODEC
     return tuple((n, dial + DEFAULT_CODEC.offset_hz(n, spacing)) for n in DEFAULT_CODEC.slots)
+
+
+def ion_channel(channel):
+    """`channel` as a console that runs only Ion HF uses it: one wide slot."""
+    return replace(channel, protocol='ion', profile=PROFILES['ion'], slots=(), slot_width_hz=None,
+                   spacing_hz=None, cf_widest=None, slot_modes=('ion',))
 
 
 def vara_channel(band=20):

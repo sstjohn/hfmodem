@@ -506,7 +506,7 @@ def test_rpr_receive_line_identifies_the_actual_sender_without_payload(capsys):
     from hfmodem.ax25.frame import Frame, address
     from hfmodem.station.link import RprLink
     delivered = []
-    link = SimpleNamespace(station=SimpleNamespace(arbiter=None), host=None, monitor=None, _on_frame=delivered.append)
+    link = SimpleNamespace(waveform=RprLink.waveform, station=SimpleNamespace(arbiter=None), host=None, monitor=None, _on_frame=delivered.append)
     raw = Frame((address('W9SSJ'), address('W9OTR', last=True)), 0x73, None, b'').encode()
     RprLink.on_frame(link, raw)
     assert capsys.readouterr().err == 'rpr RX from W9OTR control=0x73\n'

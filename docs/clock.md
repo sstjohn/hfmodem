@@ -87,6 +87,15 @@ After two readings agree it also prints the time every second. Those lines are
 carried forward on the sound card's clock and count the seconds since the last
 reading. They stop ten minutes after the last one. The console sets nothing.
 
+To hear the announcements and ticks, turn down the radio speaker and add
+`--hear` for the computer's default output or `--hear "NAME"` for a particular
+one. The monitor refuses the radio's sound card for playback. If the output
+is unavailable or disconnects, the monitor retries while decoding continues.
+
+On the station page, press **Listen**. Once the receiver finds the carrier,
+**AM voice** removes the whistle and the low time code. The WWV monitor
+selects it automatically. Choose **As received** to hear the original audio.
+
 ## Sending one
 
 `hfmodem wwv` sends a signal laid out like WWV's, timed by this computer's clock:

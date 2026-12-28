@@ -2269,7 +2269,9 @@ class PactorArq:
             self._entry_close_limit = self._entry_close_slots()
             if not self._entry_close_limit:
                 prepare(local=True)
-        if self._mail_cs4_wait is not None:
+        # The PTC sends its last text before its QRT (PTC-IIIusb 4.1 6.37), so
+        # the first disconnect leaves the wait to its own answer or limit.
+        if self._mail_cs4_wait is not None and self._qrt_pending:
             self._end_mail_unconfirmed()
             return
         if (self.state == State.CONNECTED

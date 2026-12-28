@@ -8,6 +8,7 @@ import tomllib
 import zipfile
 
 PACKAGE = Path(__file__).resolve().parents[1]
+ION_TABLES = 'hfmodem/kahu/assets/tables.json'
 C2_TABLES = {f'hfmodem/shrike/assets/c2-{size}.table.z' for size in (4140, 8280, 12420, 16560, 20700)}
 
 
@@ -80,6 +81,8 @@ def validate_wheel(path, platform_tag, *, python_tag='cp313', pure=False):
             raise ValueError(f'wheel metadata tag/purity must match {tag}')
         if path.name.startswith('hfmodem-') and (absent := C2_TABLES - set(names)):
             raise ValueError(f'generated C2 tables missing: {sorted(absent)}')
+        if path.name.startswith('hfmodem-') and ION_TABLES not in names:
+            raise ValueError(f'{path.name}: generated Ion HF tables missing')
         native = {name for name in names if name.endswith(('.so', '.pyd', '.dll', '.dylib'))}
         matched = set()
         wheel_python, wheel_abi, wheel_platform = info['Tag'].split('-')

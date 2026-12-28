@@ -97,9 +97,7 @@ these records with a stand-in and the body is exact.
 
 The de-rotation grid, Stage-1 permutation, pilot map and PN whitener are
 fixed session-independent tables carrying no payload data. They are generated
-by :mod:`hfmodem.kestrel.rx.tablegen`; the
-fixed input, ``grid480``'s 786 lattice integers, is
-written out in that module as literals.
+by :mod:`hfmodem.kestrel.rx.tablegen`.
 Records 2 and 1 need no measured table at all: their base bins and 24 reference
 classes are the draws of their own interleaver gaps, which land exactly on the
 next record's seed, and their reference columns are a closed form. Record 0's

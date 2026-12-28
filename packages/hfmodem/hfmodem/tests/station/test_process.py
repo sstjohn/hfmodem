@@ -2045,7 +2045,7 @@ def ident_station():
 def test_a_station_id_reads_sent_only_with_the_line_read_back_low(asynchronous, outcome, capsys):
     from hfmodem.core.tx_events import TxEvents
     st = NS(_ident_seq=0, _ident_events=TxEvents('ident'), rig=NS(asynchronous=asynchronous),
-            arbiter=NS(identity=NS(mycall='K1ABC')), transmissions=deque(), _report_advisories=lambda: None)
+            arbiter=NS(identity=NS(mycall='K1ABC')), transmissions=deque(), details=None, _report_advisories=lambda: None)
     process.Station._ident_sent(st)
     assert list(st.transmissions) == [dict(label='ID K1ABC', outcome=outcome)]
 

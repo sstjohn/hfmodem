@@ -26,7 +26,8 @@ def wheel(tmp_path, *, tag='cp313-abi3-win_amd64', missing=None, extra=None, met
     path = tmp_path / f'hfmodem-0.7.1-{tag}.whl'
     platform = tag.rsplit('-', 1)[1]
     library_suffix = '.dll' if platform == 'win_amd64' else '.dylib' if platform.startswith('macosx_') else '.so'
-    names = ['hfmodem/core/_dsp' + dsp_suffix, 'hfmodem/shrike/_p4long_native' + library_suffix,
+    names = ['hfmodem/kahu/assets/tables.json', 'hfmodem/core/_dsp' + dsp_suffix,
+             'hfmodem/shrike/_p4long_native' + library_suffix,
              'hfmodem/kestrel/banks/_tablefit_native' + library_suffix,
              *(f'hfmodem/shrike/assets/c2-{size}.table.z' for size in C2_SIZES)]
     with zipfile.ZipFile(path, 'w') as archive:
@@ -50,6 +51,11 @@ def test_missing_kernel_rejected(support, tmp_path, kernel, platform):
     with pytest.raises(ValueError, match='native artifacts'):
         support.validate_wheel(wheel(tmp_path, tag=f'cp313-abi3-{platform}',
                                      missing=missing, dsp_suffix=dsp_suffix), platform)
+
+
+def test_missing_ion_tables_rejected(support, tmp_path):
+    with pytest.raises(ValueError, match='Ion HF tables missing'):
+        support.validate_wheel(wheel(tmp_path, missing=support.ION_TABLES), 'win_amd64')
 
 
 @pytest.mark.parametrize('size', C2_SIZES)
@@ -146,7 +152,7 @@ def setup_config(monkeypatch):
 
 @pytest.fixture
 def table_build(setup_config, tmp_path, monkeypatch):
-    """`package_c2_tables` against a scratch package whose generator exits with a chosen status."""
+    """A scratch package whose table generator exits with a chosen status."""
     import subprocess
     from setuptools import Distribution
     monkeypatch.delenv('HFMODEM_C2_TABLES', raising=False)
@@ -159,12 +165,15 @@ def table_build(setup_config, tmp_path, monkeypatch):
     warned, commands = [], []
     monkeypatch.setattr(build, 'warn', warned.append)
 
-    def run(status):
+    def run(status, *, ion=False):
         def fake(command, **kwargs):
             commands.append(command)
             return subprocess.CompletedProcess(command, status)
         monkeypatch.setattr(subprocess, 'run', fake)
-        build.package_c2_tables()
+        if ion:
+            build.package_ion_tables()
+        else:
+            build.package_c2_tables()
         return commands[-1]
     return SimpleNamespace(run=run, here=here, warned=warned, assets=tmp_path / 'lib/hfmodem/shrike/assets')
 
@@ -202,6 +211,15 @@ runpy.run_path(sys.argv[0], run_name='__main__')
 def test_a_build_without_valid_c2_tables_fails(table_build, status):
     with pytest.raises(RuntimeError, match='SL6-10 C2 tables'):
         table_build.run(status)
+
+
+@pytest.mark.parametrize('status', [0, 1, 3, -11])
+def test_only_provided_ion_tables_are_required(table_build, monkeypatch, tmp_path, status):
+    table_build.run(status, ion=True)
+    assert 'no Ion HF tables' in table_build.warned[0]
+    monkeypatch.setenv('HFMODEM_C2_TABLES', str(tmp_path / 'absent'))
+    with pytest.raises(RuntimeError, match='Ion HF tables'):
+        table_build.run(status, ion=True)
 
 
 def test_installing_the_sdist_without_a_compiler_warns_of_the_sl5_limit(table_build, monkeypatch, tmp_path):
@@ -505,6 +523,7 @@ def test_aether_wheel_patterns_and_mercury_graphs(setup_config, tmp_path, monkey
     monkeypatch.setattr(build_py, 'run', lambda self: None)
     monkeypatch.setattr(build_py, 'get_outputs', lambda self, bytecode: [])
     monkeypatch.setattr(build, 'package_c2_tables', lambda: None)
+    monkeypatch.setattr(build, 'package_ion_tables', lambda: None)
     monkeypatch.setitem(build.run.__globals__, 'copy_operator', lambda path: None)
     build.editable_mode = True
     build.run()

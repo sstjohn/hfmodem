@@ -24,7 +24,7 @@ from types import SimpleNamespace
 
 from hfmodem.core import quiet
 from hfmodem.core.config import add_recognition
-from hfmodem.contact.chat_channels import MODES
+from hfmodem.contact.chat_channels import MODES, mode_list
 from hfmodem.contact.vchat import (AWAY_LINK_S, BANDWIDTHS, BEACON_MIN, CALLING_HZ, CLEAR_S,
                                    CQ_FRAMES, CQ_PERIOD_S, DEFAULT_BW, SLOT_WAIT_S,
                                    SNIFF_S, emit_tag)
@@ -39,6 +39,26 @@ BANDS = tuple(sorted({*CALLING_HZ, 160, 60, 6}))
 BW_HELP = (f'VARA call, CQ and beacon width. Defaults to {DEFAULT_BW} Hz in VARA chat or the widest call '
            'that fits a slot in multimode chat. Answers 500, 2300 and 2750 Hz callers where the band rules '
            'allow. /answer uses the width advertised in the CQ.')
+
+
+def add_bandwidth(parser, *, multimode, default=None):
+    choices = sorted((*BANDWIDTHS, 2000, 2400, 2450)) if multimode else BANDWIDTHS
+    help_text = BW_HELP + (' Use 2000 or 2400 for the ARDOP ceiling instead.' if multimode else '')
+    parser.add_argument('--bw', type=int, choices=choices, default=default, help=help_text)
+
+
+def chosen_modes(text):
+    try:
+        return mode_list(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
+def add_modes(parser):
+    parser.add_argument('--modes', type=chosen_modes, action='extend', metavar='MODE,MODE',
+                        help='listen and answer in these modes alone, as in vara,ardop,pactor; /monitor turns modes '
+                             f'on and off later (default: [listener] modes, else all: {", ".join(MODES)})')
+    parser.add_argument('--only', dest='modes', type=chosen_modes, action='extend', help=argparse.SUPPRESS)
 
 
 PACTOR = """Chat with PACTOR chat stations.
@@ -60,7 +80,8 @@ A literal \\n in --name or --qth is sent as a line break.
 ANY = """Chat in every mode this station answers, on one frequency at a time.
 
 All the modes listen together, and incoming calls in any of them are answered
-until you type /auto off. The session starts on the VARA calling frequency of
+until you type /auto off. --modes vara,ardop keeps to those, which takes less
+computing; /monitor turns modes on and off while it runs. The session starts on the VARA calling frequency of
 --band; --channel starts it elsewhere: vchat20 is VARA's on 20 m, pchat20
 PACTOR's. /channel ID and /band N [vara|pactor|js8] move it.
 
@@ -77,10 +98,13 @@ def parser(protocol='vara'):
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     from hfmodem.core.rfgain import add_choice
     add_choice(p)
+    from hfmodem.core import rxwidth
+    rxwidth.add_choice(p)
     if protocol is not None:
         p.add_argument('--ui', choices=('auto', 'textual', 'line'), default='auto',
                        help='chat interface (default: sense a rich terminal)')
     else:
+        add_modes(p)
         p.add_argument('--mail', action='store_true', help='also answer P2P mail on this listener')
         p.add_argument('--radiopost', action='store_true', help='also answer RadioPost callers on this listener')
         p.add_argument('--bbs-answer', action='store_true',
@@ -103,8 +127,7 @@ def parser(protocol='vara'):
                    help='the band to start on (default 20)' if protocol is None else
                         'the band whose calling frequency to monitor (default 20)')
     p.add_argument('--dial', type=int, metavar='HZ', help='start on this USB dial')
-    p.add_argument('--bw', type=int, choices=BANDWIDTHS, default=DEFAULT_BW if protocol else None,
-                   help=BW_HELP)
+    add_bandwidth(p, multimode=protocol is None, default=DEFAULT_BW if protocol else None)
     helps = dict(loc='sent as <LOC:...> in the opening and in the beacon '
                      '(default [station] grid; not sent when there is none)',
                  services='sent as <S:...> in the opening report')
@@ -129,7 +152,7 @@ def parser(protocol='vara'):
 
 
 def recognition_words(args):
-    return [f'--{"" if value else "no-"}{name}' for name in ('recognize', 'upgrade')
+    return [f'--{"" if value else "no-"}{name}' for name in ('recognize', 'upgrade', 'wide')
             if (value := getattr(args, name, None)) is not None]
 
 
@@ -147,7 +170,6 @@ def plan(args, now, talk=None):
         if getattr(args, 'kiwi', None) is not None:
             raise ValueError('--quiet makes no witness recording; leave out --kiwi')
         args.no_bbs = args.no_bbs_service = True
-    selected_channel = start_channel(args) if agnostic else saved_channel(args)
     station_path = os.environ.get(config.STATION_ENV)
     if not station_path and (station.ROOT / 'station.toml').is_file():
         station_path = station.ROOT / 'station.toml'
@@ -170,6 +192,16 @@ def plan(args, now, talk=None):
             finally:
                 check.close()
     selection = station.resolve_selection()
+    if agnostic:
+        # A call to a station takes the mode it needs, whatever the station usually listens in.
+        usual = () if talk is not None or getattr(args, 'call', None) else getattr(
+            getattr(selection._STATION_CONFIG, 'listener', None), 'modes', ())
+        args.modes = list(mode_list(','.join(getattr(args, 'modes', None) or usual or MODES)))
+    selected_channel = start_channel(args) if agnostic else saved_channel(args)
+    if agnostic and args.modes == ['ion']:
+        from hfmodem.contact.chat_channels import ion_channel
+        selected_channel = ion_channel(selected_channel)
+        args.bw = 2450
     if not hush:
         station.warn_receive_only(selection)
     from hfmodem.core.recording import resolve_recording
@@ -194,6 +226,8 @@ def plan(args, now, talk=None):
     head = quiet_command(verb, selection) if hush else station.launcher_command(verb) + [str(dial)]
     command = [*head, '--band', str(args.band),
                *([] if pactor or args.bw is None else ['--bw', str(args.bw)]), '--session', str(directory)]
+    if agnostic and args.modes != list(MODES):
+        command += ['--modes', ','.join(args.modes)]
     if agnostic and getattr(args, 'mail', False):
         command += ['--mail']
     if agnostic and getattr(args, 'radiopost', False):
@@ -234,6 +268,8 @@ def plan(args, now, talk=None):
     if (choice := getattr(args, 'pskreporter', None)) is not None:
         command += ['--pskreporter' if choice else '--no-pskreporter']
     command += recognition_words(args)
+    if getattr(args, 'rx_width', None):
+        command += ['--rx-width', args.rx_width]
     if getattr(args, 'rf_gain', None) is not None:
         command.append('--rf-gain' if args.rf_gain else '--no-rf-gain')
     reports = pskreporter.wanted(selection._STATION_CONFIG, choice)
@@ -261,13 +297,14 @@ def plan(args, now, talk=None):
         return dict(arm=f'chat-{stamp}', directory=str(directory), mode='chat', call='',
                     band_m=selected_channel.band, dial_hz=dial, bandwidth_hz=args.bw, locator=args.loc,
                     protocol=selected_channel.protocol, profile=selected_channel.profile,
-                    channel=selected_channel.id, protocols=list(MODES),
+                    channel=selected_channel.id, protocols=args.modes,
                     pskreporter=reports,
                     rig=selection.RIG_NAME, rig_mode=cfg.rig.mode if cfg else 'PKTUSB',
                     power_w=cfg.rig.power_w if cfg else None,
                     power_clamp_w=cfg.rig.power_clamp_w if cfg else None,
-                    flow=[f'the rig is claimed once; {spoken_modes()} run in-process on one listener, '
-                          'all of them receiving on one channel',
+                    flow=[f'the rig is claimed once; {spoken_modes(args.modes)} '
+                          'run in-process on one listener, '
+                          'all of them receiving on one channel; /monitor turns modes on and off',
                           f'starts on {selected_channel.id}; /channel ID and /band N [vara|pactor] move, '
                           'read back before anything keys',
                           'one heard list: /answer N moves to where N was heard; /call CALL uses the mode CALL '
@@ -427,10 +464,17 @@ def start_channel(args):
     lookup = channel_lookup(args.channels)
     if args.channel:
         return lookup(args.channel)
+    return calling_channel(lookup, args.band, getattr(args, 'modes', None))
+
+
+def calling_channel(lookup, band, modes=None):
+    """The band's VARA calling channel, or the one of the only mode asked for where that has its own."""
+    from hfmodem.contact.chat_roam import NAMED
+    alone = NAMED[modes[0]] if modes and len(modes) == 1 and modes[0] in NAMED else 'vchat'
     try:
-        return lookup(f'vchat{args.band}')
+        return lookup(f'{alone}{band}')
     except ValueError:
-        return lookup(f'pchat{args.band}')
+        return lookup(f'pchat{band}')
 
 
 def saved_channel(args):
@@ -523,7 +567,8 @@ def header(plan):
     width = 'in PACTOR' if plan['protocol'] == 'pactor' else f"at {plan['bandwidth_hz']} Hz"
     if 'protocols' in plan:
         from hfmodem.contact.chat_channels import spoken_modes
-        return (f"chat on {plan['channel']}: {plan['dial_hz'] / 1e3:.3f} kHz, {spoken_modes()}, "
+        return (f"chat on {plan['channel']}: {plan['dial_hz'] / 1e3:.3f} kHz, "
+                f"{spoken_modes(plan['protocols'])}, "
                 + (f'RFPOWER {power}' if power else 'RFPOWER unread') + locator)
     return (f"{plan['protocol']} chat {plan['band_m']} m: calling frequency {plan['dial_hz'] / 1e3:.3f} kHz "
             f"{width}, " + (f'RFPOWER {power}' if power else 'RFPOWER unread')

@@ -54,6 +54,7 @@ from hfmodem.core.busy import (DEAF_DBFS, MUTE_DROP_DB, POUNCE_WINDOW_S, level_r
 from hfmodem.core.busy import is_busy as _is_busy
 from hfmodem.core.occupied import FILTER_HZ, clipped, occupied_hz
 from hfmodem.core.ptt import PttError, arming_refusal
+from hfmodem.core.dialcheck import hold_dial
 from hfmodem.core.rig import RigError
 from hfmodem.core.rigs import mode_passband, resolve_rig
 from hfmodem.kestrel import banks
@@ -2628,6 +2629,10 @@ def connect(gateway: str, mycall: str, bw: str, io: AudioVaraIO,
     session = Session()
     if not wait_clear_channel(io, bw, listen_first, force, pounce_wait):
         return False
+    if width := getattr(io, 'rx_width', None):
+        width.call('vara', bw)
+    if (asked := getattr(io.rig, 'asked_hz', None)) is not None:
+        hold_dial(asked, io.rig.freq, io.rig.set_freq, error=SystemExit)
     _leaving(io).begin()
     print(f"originating: {mycall} -> {gateway} (BW{bw}) — up to {max_cr} requests "
           f"of {CR_BURST_S:.2f} s, {cr_interval:.1f} s apart", flush=True)
@@ -2805,6 +2810,8 @@ def build_parser():
     ap.add_argument("--mycall", required=True, help="our digital (caller) callsign")
     ap.add_argument("--idcall", help="CW station callsign, independent of --mycall; "
                     "default: IDCALL, [station] idcall, then --mycall")
+    from hfmodem.core import rxwidth
+    rxwidth.add_choice(ap)
     ap.add_argument("--bw", default="2300", choices=["2300", "2750", "500"],
                     help="session bandwidth. A VARA 2750 listing answers 2300 as "
                          "well as its own; VARA and VARA 500 listings answer only "
@@ -3158,10 +3165,18 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
         if args.freq:
             want = int(args.freq * 1000)
             radio = keying.profile(resolve_rig())
+            generic = radio.get("audio_chain") == "generic"
             try:
                 rig.set_freq(want)
-                rig.set_mode(radio["mode"], mode_passband(radio, FILTER_HZ))
+                try:
+                    rig.set_mode(radio["mode"], mode_passband(radio, FILTER_HZ))
+                except RigError:
+                    if not generic:
+                        raise
                 st = rig.state()
+                if abs(st['frequency_hz'] - want) > band.QSY_TOLERANCE_HZ:
+                    rig.set_freq(want)      # The mode change can have moved it.
+                    st = rig.state()
             except (OSError, RigError) as e:
                 print(f"TUNE FAILED: {owner} went away while "
                       f"tuning ({e}) — nothing keyed.")
@@ -3173,8 +3188,10 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
             # stricter than the shared fact every other transmit path uses --
             # a rig reporting one hertz off would refuse here and pass there.
             # Twenty hertz cannot reach another channel: they are 500 apart.
+            if generic and st["mode"] != radio["mode"]:
+                print(f"  !! the radio reads {st['mode']}; set {radio['mode']} on it by hand", flush=True)
             if (abs(st["frequency_hz"] - want) > band.QSY_TOLERANCE_HZ
-                    or st["mode"] != radio["mode"]):
+                    or st["mode"] != radio["mode"] and not generic):
                 print(f"TUNE DID NOT TAKE: asked for {want} Hz {radio['mode']}, rig reads "
                       f"back {st['frequency_hz']} Hz {st['mode']} — not keying a "
                       f"radio on the wrong frequency.")
@@ -3183,7 +3200,7 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
                 print(f"TUNE DID NOT TAKE: {narrow} — not keying a radio that "
                       f"cuts the emission down on its way out.")
                 return PREKEY_REFUSED
-            audio_copy.dial_hz = want
+            audio_copy.dial_hz = rig.asked_hz = want
             print(f"tuned {args.freq} kHz dial, {radio['mode']} / {st['passband_hz']} Hz")
         if not args.arm:
             print("  NOT ARMED — pass --arm to key the transmitter", flush=True)
@@ -3204,6 +3221,11 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
                          record=wav, tx_tail=args.tx_tail, warm=args.arm,
                          trace_timing=args.trace_timing, resolved=getattr(args, 'recording_selection', None))
         print(f'  recording {io.rec.session.policy}: {io.rec.session.directory}', flush=True)
+    from hfmodem.core import rxwidth
+    if rig is not None and args.arm:
+        cfg = keying.station()
+        if rxwidth.enabled(cfg, getattr(args, 'rx_width', None)):
+            io.rx_width = rig.follow_width(cfg)
     io.progress = progress_watch()
     # The station keys this link under the peer's bank; the shared receive
     # context the IO built, and its CQ detector, stay on the process bank.
@@ -3233,6 +3255,9 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
                          max_cr=args.max_cr, listen_first=args.listen_first,
                          force=args.force, hs=hs, pounce_wait=args.pounce_wait,
                          admission=admission)
+            if ok and (width := getattr(io, 'rx_width', None)):
+                accepted = io.connected_info[2] if io.connected_info else hs.bw
+                width.connected('vara', accepted, rxwidth.vara_gap(hs))
             if ok and mail is not None:
                 print(f"  mail: {args.mycall.upper()} -> {args.gateway.upper()} over "
                       "the held link", flush=True)
@@ -3301,6 +3326,8 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
                     raise unwinding
                 raise
             finally:
+                if width := getattr(io, 'rx_width', None):
+                    width.restore()
                 # Every session that keyed owes its ID, even if its first burst failed.
                 if not identified and id_owed and io.key_attempted:
                     cwid.unsent(identity.cw_call, "the attempt ended before its closing ID")

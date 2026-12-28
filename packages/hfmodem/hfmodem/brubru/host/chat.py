@@ -48,7 +48,7 @@ class ChatHost:
             engine.clear_unsent()
             self._buffer()
         elif verb != f'BW{WIDTH_HZ}':
-            raise ValueError(f'unsupported Robust Packet command {text}')
+            raise ValueError(f'unsupported packet command {text}')
 
     def write(self, data, generation=None):
         """Queue `data` for contact `generation`, or for the one that is up. A link that has

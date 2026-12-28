@@ -9,6 +9,8 @@ import sys
 
 import numpy as np
 
+from hfmodem.tests.native import dsp
+
 
 RUN = '''
 import json
@@ -31,6 +33,7 @@ np.savez(folder / 'pcm.npz', **{f'{side}_{n}': t.pcm
 
 
 def test_fresh_processes_repeat_events_pcm_and_delivery(tmp_path):
+    dsp()
     package = Path(__file__).resolve().parents[3]
     root = package.parent.parent
     roots = sorted(p for p in (root / 'packages').iterdir()

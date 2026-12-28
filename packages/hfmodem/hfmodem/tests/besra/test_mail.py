@@ -108,7 +108,8 @@ def test_cli_mail_verb_runs_the_ardop_rehearsal(tmp_path, capsys):
         assert "ardop-mail)" in launcher.read_text()
 
 
-def test_the_printed_command_carries_the_channel_it_rehearsed(tmp_path, capsys):
+@pytest.mark.parametrize('width', [2000, 2400])
+def test_the_printed_command_carries_the_channel_it_rehearsed(tmp_path, capsys, width):
     """The rig slot flies the printed line verbatim, so the line must name the
     channel the rehearsal used — centre AND bandwidth.
 
@@ -119,10 +120,11 @@ def test_the_printed_command_carries_the_channel_it_rehearsed(tmp_path, capsys):
     from hfmodem import cli
     rc = cli.main(["mail", "--gateway", "KE8LVA", "--protocol", "ardop",
                    "--mycall", "W9SSJ", "--fetch", "--freq", "7103500",
-                   "--bandwidth", "2000", "--out", str(tmp_path / "in")])
+                   "--bandwidth", str(width), "--recognize", "--wide", "--out", str(tmp_path / "in")])
     out = capsys.readouterr().out
     assert rc == 0, out
-    assert "ardop-mail KE8LVA 7103500 2000" in out
+    assert f"ardop-mail KE8LVA 7103500 {width} --recognize --wide" in out
+    assert f"ARDOP Burst at {width} Hz" in out
     assert "--mail-send" not in out, "a fetch composes nothing in anyone's name"
 
 
@@ -184,7 +186,7 @@ def _mail_args(tmp_path, **over):
     import types
     args = dict(call="K7ABC", mycall="W9SSJ", mail_send=None, mail_fetch=True,
                 mail_to="", mail_subject="", mail_password="", mail_sid="",
-                mail_out=str(tmp_path / "in"), mail_timeout=5.0)
+                mail_out=str(tmp_path / "in"), mail_timeout=5.0, bandwidth=2000)
     args.update(over)
     return types.SimpleNamespace(**args)
 
@@ -828,6 +830,73 @@ def test_burst_only_mail_starts_on_agreement_or_closes_unused(tmp_path, capsys, 
         assert 'K7ABC has Burst; asking again (5 of 5)' in out
         assert not call.rms.inbox and call.modem.last_payload_status['accepted'] == 0
         assert path.read_bytes() == message.render()
+
+
+@pytest.mark.parametrize('burst', [False, True])
+def test_mail_over_a_burst_call_never_connects_as_legacy(tmp_path, capsys, burst):
+    from hfmodem.besra.host import run_server
+
+    message = compose("W9SSJ", "K7ABC", "outbound", b"mail over Burst.\r\n")
+    path = tmp_path / 'send.b2f'
+    path.write_bytes(message.render())
+    call = ArdopLoopback("W9SSJ", "K7ABC", bandwidth=2000)
+    call.far.set_burst(burst)
+    call.far.start(ArdopMail(MailClient(call.rms, call.far.transmit)))
+    call.air.join(call.modem)
+    call.air.join(call.far)
+
+    class Pump:
+        def __getattr__(self, name):
+            return getattr(call.modem, name)
+
+        def connect(self, *args, **options):
+            pytest.fail('a Burst call opens without a legacy connection')
+
+        @property
+        def connected(self):
+            call.air.run(max_time=call.air.clock + 10, quiet_ticks=1000)
+            return call.modem.connected
+
+    args = _mail_args(tmp_path, burst_call=True, mail_send=[str(path)], mail_timeout=60)
+    result = run_server._run_mail(args, Pump())
+    out = capsys.readouterr().out
+    if burst:
+        assert result == 0 and 'CONNECTED K7ABC @ 2000 Hz' in out
+        assert [m.render() for m in call.rms.inbox] == [message.render()]
+    else:
+        assert result == 1 and 'CONNECT TO K7ABC FAILED!' in out and not call.rms.inbox
+
+
+@pytest.mark.parametrize('known', [True, False])
+def test_mail_calls_the_usual_way_and_offers_burst_once_linked(tmp_path, capsys, monkeypatch, known):
+    from hfmodem.besra.burst.known import Known
+    from hfmodem.besra.host import run_server
+
+    message = compose("W9SSJ", "K7ABC", "outbound", b"mail over Burst.\r\n")
+    path = tmp_path / 'send.b2f'
+    path.write_bytes(message.render())
+    call = ArdopLoopback("W9SSJ", "K7ABC", bandwidth=2000)
+    call.modem.burst_known = Known(tmp_path / 'burst.json')
+    if known:
+        call.modem.burst_known.keep('K7ABC')
+    call.far.start(ArdopMail(MailClient(call.rms, call.far.transmit)))
+    monkeypatch.setattr(call.modem, 'burst_connect', lambda *_: pytest.fail('opened with a Burst call'))
+    call.air.join(call.modem)
+    call.air.join(call.far)
+
+    class Pump:
+        def __getattr__(self, name):
+            return getattr(call.modem, name)
+
+        @property
+        def connected(self):
+            call.air.run(max_time=call.air.clock + 10, quiet_ticks=1000)
+            return call.modem.connected
+
+    assert run_server._run_mail(_mail_args(tmp_path, mail_send=[str(path)], mail_timeout=120), Pump()) == 0
+    assert [m.render() for m in call.rms.inbox] == [message.render()]
+    out = capsys.readouterr().out
+    assert out.index('Calling K7ABC; Burst will be offered once linked') < out.index('BURST-STREAM CONNECTED')
 
 
 def test_burst_only_waits_for_the_modems_disconnect_and_id(monkeypatch, tmp_path, capsys):

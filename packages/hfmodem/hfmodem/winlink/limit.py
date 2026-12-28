@@ -4,6 +4,7 @@
 import argparse
 import time
 
+from ..core.mail_cap import MAIL_CAP_S
 from .progress import Traffic
 
 #: Ten minutes with nothing from the peer, as on a PACTOR channel. The modem's own
@@ -15,11 +16,6 @@ MAIL_LIMIT_S = 600
 #: most, so a fade that clears leaves the peer time to resume.
 MAIL_STALL_S = 420
 ANSWER_GAP_S = 60
-#: The longest one mail call may take. Whatever bounds a call from outside allows this much
-#: and the connect and close around it. At the 40 bit/s of the slowest levels an
-#: hour carries about 18 kB.
-MAIL_CAP_S = 3600
-
 HELP = ('end the call after this many seconds with nothing heard from the other station '
         '(default %(default)s). Every frame it sends restarts the count, a request to repeat '
         f'included; a call it keeps answering may last {MAIL_CAP_S // 60} minutes, or '

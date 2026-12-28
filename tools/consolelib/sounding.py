@@ -38,7 +38,10 @@ SIGNALS = {
     'ardop-chat': 'an ARDOP chat beacon, and whom we hear on its frequency',
     'hear-ft8': 'listening for FT8, sending nothing',
     'hear-wspr': 'listening for WSPR, sending nothing',
+    'hear-beacons': 'listening for the NCDXF beacons, sending nothing',
 }
+#: The signals whose listening WSPRnet may be told of.
+FOR_WSPRNET = ('wspr', 'hear-wspr')
 OUR_RECEIVER = 'our receiver'
 
 
@@ -62,7 +65,7 @@ def dials_for(cfg, mode, bands_m, watts, *, sends=True):
     for band in bands_m:
         try:
             dials[band] = air.dial_for(mode, band, cfg, watts)
-            why = air.refusal(mode, dials[band], 1500, cfg, watts) if sends else None
+            why = (air.refusal(mode, dials[band], 1500, cfg, watts) or air.too_low(cfg, watts, dials[band])) if sends else None
         except ValueError as error:
             why = str(error)
         if why:
@@ -80,14 +83,13 @@ def preview(signal, bands_m, power_w, cfg):
 
 def slot_preview(signal, bands_m, power_w, cfg):
     """`Sounder.preview` for the modes that go by the clock."""
-    from hfmodem.core import config
     from hfmodem.core.rig import RigError
     from hfmodem.harrier import station_runtime as air
     from hfmodem.harrier import terminal
     from hfmodem.harrier.slot import MODES, WSPR
     sends = not signal.startswith('hear-')
     mode = MODES[signal.removeprefix('hear-')]
-    watts = cfg.declared_power_w if power_w is None else config.clamp_power(power_w, cfg.rig.power_clamp_w, '')[0]
+    watts = air.power_for(cfg, mode, power_w)[0]
     if sends:
         try:
             air.check(cfg, mode, watts)
@@ -254,13 +256,14 @@ class SlotSounder(Asker):
     def preview(self, bands_m, power_w, cfg):
         return slot_preview(self.signal, bands_m, power_w, cfg)
 
-    def sound(self, bands_m, *, power_w, report=None, turns=None):
+    def sound(self, bands_m, *, power_w, report=None, to_wsprnet=None, turns=None):
         from hfmodem.core.rig import RigError
         from hfmodem.harrier import station_runtime as air
         from hfmodem.harrier.slot import MODES
         from . import harrier
         mode = MODES[self.signal]
-        path, cfg, watts = station_setup(power_w)
+        path, cfg, _ = station_setup(power_w)
+        watts = air.power_for(cfg, mode, power_w)[0]
         turns = turns or Turns()
         try:
             air.check(cfg, mode, watts)
@@ -279,7 +282,8 @@ class SlotSounder(Asker):
                 # The transmissions are timed by this clock, which a time server has put right.
                 asked.wall = on.clock
 
-                with harrier.reports(report, cfg, make=self.reporter) as tell:
+                with harrier.reports(report, cfg, make=self.reporter, clock=on.clock,
+                                     to_wsprnet=to_wsprnet if self.signal == 'wspr' else False) as tell:
                     def take(h):
                         print(air.spell(h), flush=True)
                         heard.append(h)
@@ -691,7 +695,7 @@ class EarSounder:
     def preview(self, bands_m, power_w, cfg):
         return slot_preview(self.signal, bands_m, power_w, cfg)
 
-    def sound(self, bands_m, *, power_w=None, report=None, turns=None):
+    def sound(self, bands_m, *, power_w=None, report=None, to_wsprnet=None, turns=None):
         from hfmodem.core import config
         from hfmodem.core.audio import AudioError, BurstInvalidated
         from hfmodem.core.rig import RigError
@@ -703,7 +707,7 @@ class EarSounder:
         heard, began, ended, code = [], {}, {}, 0
 
         def session(on):
-            with harrier.reports(report, cfg) as tell:
+            with harrier.reports(report, cfg, to_wsprnet=to_wsprnet if self.signal == 'hear-wspr' else False) as tell:
                 def take(h):
                     print(air.spell(h), flush=True)
                     heard.append(h)
@@ -735,6 +739,76 @@ class EarSounder:
         if code >= 128:
             raise Stopped([replace(one, note='stopped while listening') for one in found if one.band_m in began])
         return found
+
+
+class BeaconEar:
+    """The NCDXF beacons on each band in turn, for a round of theirs. It never opens the transmitter.
+
+    A beacon that is heard says that its part of the world is open on that band. One that is not says nothing."""
+    signal, asking = 'hear-beacons', 0.0
+    #: A round, and up to a slot before its first whole one.
+    minutes = 3.5
+
+    def __init__(self, *, hear=None, clock=time.time):
+        self.hear, self.clock = hear, clock
+
+    @staticmethod
+    def refusal(band):
+        from hfmodem.melierax import beacon
+        return None if band in beacon.BANDS else f'the beacons are on {", ".join(map(str, beacon.BANDS))} m only'
+
+    def preview(self, bands_m, power_w, cfg):
+        from hfmodem.melierax import beacon
+        return [dict(signal=self.signal, band_m=band, why_not=why) if (why := self.refusal(band)) else
+                dict(signal=self.signal, band_m=band, why_not=None, dial_hz=beacon.BANDS[band] - beacon.TONE_HZ)
+                for band in bands_m]
+
+    def sound(self, bands_m, *, power_w=None, report=None, turns=None):
+        from hfmodem.core import config
+        from hfmodem.core.audio import AudioError, BurstInvalidated
+        from hfmodem.core.rig import RigError
+        from . import beacons, operator
+        path = operator.station_file()
+        cfg, turns = config.load(path), turns or Turns()
+        left_out = {band: f'not listened to: {why}' for band in bands_m if (why := self.refusal(band))}
+        table, began, ended, code = beacons.Table(), {}, {}, 0
+
+        def told(band, note=''):
+            at = datetime.fromtimestamp(began.get(band, self.clock()), timezone.utc)
+            return beacons.sounding_of(table.heard(band), band, at, note)
+
+        def session(ear):
+            for band in bands_m:
+                if band in left_out or ear.stopped or not turns.next(band):
+                    continue
+                began[band] = self.clock()
+                print(f'{band} m: listening for the beacons for {self.minutes:g} min', flush=True)
+
+                def heard(h):
+                    table.add(h)
+                    if h.grade:
+                        print(beacons.line(h, cfg.station.grid), flush=True)
+                if why := ear.hear(band, beacons.TURNS, heard, lambda: turns.left(band)):
+                    ended[band] = f'cut short: {why}'
+
+        def so_far():
+            return [told(band, ended.get(band, '')) for band in began]
+        if any(band not in left_out for band in bands_m):
+            try:
+                with handlers_kept():
+                    code = (self.hear or beacons.hear)(cfg, path, session, letting_go(turns, so_far))
+            except (RigError, AudioError, BurstInvalidated) as error:
+                if not began:
+                    raise RuntimeError(str(error)) from error
+                *_, last = began
+                ended[last] = f'cut short: {error}'
+                left_out |= {band: f'not listened to: {last} m was {ended[last]}'
+                             for band in bands_m if band not in began and band not in left_out}
+        turns.over()
+        if code >= 128:
+            raise Stopped([told(band, 'stopped while listening') for band in began])
+        return [told(band, left_out.get(band) or ended.get(band, '')) for band in bands_m
+                if band in left_out or band in began]
 
 
 @contextmanager
@@ -792,7 +866,8 @@ class Faults:
 
     def write(self, text):
         for line in text.splitlines():
-            if line.startswith(('error: ', 'beacon held: ', 'beacon not sent: ')):
+            if line.startswith(('error: ', 'beacon held: ', 'beacon not sent: ')) or line.endswith(
+                    'waiting for it to clear'):
                 self.wrong = line.removeprefix('error: ')
 
     write_bbs = write
@@ -857,7 +932,8 @@ SOUNDERS: dict[str, Sounder] = {
     'cw': SkimmerSounder('cw', 1.5), 'rtty': SkimmerSounder('rtty', 1.0),
     'vara-chat': ChatSounder('vara-chat', 2.0), 'pactor-chat': ChatSounder('pactor-chat', 2.0),
     'ardop-chat': ChatSounder('ardop-chat', 2.0),
-    'hear-ft8': EarSounder('hear-ft8', 4), 'hear-wspr': EarSounder('hear-wspr', 2)}
+    'hear-ft8': EarSounder('hear-ft8', 4), 'hear-wspr': EarSounder('hear-wspr', 2),
+    'hear-beacons': BeaconEar()}
 
 
 class FakeSounder:

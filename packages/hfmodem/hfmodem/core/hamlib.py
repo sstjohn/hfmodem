@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
 import socket
@@ -14,6 +15,38 @@ from pathlib import Path
 
 
 RIGCTLD_PORT = 4532
+
+#: Hamlib's numbers for a radio that is another rigctld, and for the one that is no radio.
+NET_RIGCTL, DUMMY = 2, 1
+NET_NAME, DUMMY_NAME = 'NET rigctl', 'Dummy'
+
+
+def address(host, port) -> str:
+    return f'{host}:{port}'
+
+
+def networked(port) -> bool:
+    """Whether a CAT port is a network address, with no device to open."""
+    return bool(re.fullmatch(r'[^/\\]+:\d+', str(port or '')))
+
+
+def relayed(rig, profile) -> bool:
+    """Whether a generic rig is reached through somebody else's rigctld and keyed by hfmodem.
+
+    `rig` is the station file's [rig] table and `profile` the resolved one."""
+    return (profile.get('audio_chain') == 'generic' and rig.get('cat', 'rigctld') == 'rigctld'
+            and profile.get('ptt_backend') in ('rts', 'vox') and not profile.get('cat_port')
+            and bool({'host', 'port'} & rig.keys()))
+
+
+def silence(host, port):
+    """Have a rigctld that serves another one never key the radio.
+
+    It takes the other's PTT type as it opens, over its own --set-conf."""
+    with socket.create_connection((host, port), timeout=2) as connection:
+        connection.sendall(b'\\set_conf ptt_type None\n')
+        if connection.recv(128).strip() != b'RPRT 0':
+            raise OSError('rigctld did not agree to leave the keying to hfmodem')
 
 
 def rigctld_bind(environ=None) -> str | None:
@@ -148,13 +181,18 @@ def serve_receive_only(host, port, profile, *, claim_fd, ready_s=12):
                                     streams=(null,) * 3, owned=True)
     finally:
         os.close(null)
-    deadline = time.monotonic() + ready_s
-    while child.alive() and time.monotonic() < deadline:
-        if serving():
-            return child
-        time.sleep(.1)
-    native._end(child)
-    raise OSError(f"rigctld did not start on {profile['cat_port']}")
+    try:
+        deadline = time.monotonic() + ready_s
+        while child.alive() and time.monotonic() < deadline:
+            if serving():
+                if profile['model'] == NET_RIGCTL:
+                    silence(host, port)
+                return child
+            time.sleep(.1)
+        raise OSError(f"rigctld did not start on {profile['cat_port']}")
+    except BaseException:
+        native._end(child)
+        raise
 
 
 def stop_rigctld(proc, timeout):

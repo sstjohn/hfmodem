@@ -87,10 +87,26 @@ def test_contact_tune_keeps_same_authority_fence_and_requires_paused_owner():
 
 def test_failed_readback_still_retires_old_frequency_capture():
     item, events = attachment()
+    item.station.rig.model = 'ft891'
     item.station.rig.cat.receiver_filters = lambda: (SimpleNamespace(mode='USB', passband_hz=3000), None)
     with pytest.raises(HostError, match='readback'):
         item._tune_boundary(7105000)
     assert events[-1] == 'retuned'
+
+
+def test_a_generic_radio_in_another_mode_is_named_and_the_channel_changes():
+    item, events = attachment()
+    item.station.rig.cat.receiver_filters = lambda: (SimpleNamespace(mode='USB', passband_hz=3000), None)
+    item._tune_boundary(7105000)
+    assert events[-1] == 'retuned'
+    assert 'warning: the radio reads USB; set PKTUSB on it by hand' in events
+
+
+def test_a_generic_radio_on_another_dial_is_refused():
+    item, _ = attachment()
+    item.station.rig.cat.freq = lambda: 7100000
+    with pytest.raises(HostError, match='readback'):
+        item._tune_boundary(7105000)
 
 
 @pytest.mark.parametrize('bad_readback', [None, 'roof', 'shift'])

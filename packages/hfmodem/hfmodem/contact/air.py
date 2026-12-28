@@ -16,6 +16,7 @@ import time
 
 from hfmodem.core.identification import parse_id_label
 from hfmodem.core.rates import CARD_RATE_HZ
+from ..core.progress import transmitting
 from .vchat import frame_message, khz
 
 #: What each VARA frame does, by what its name contains. The first that fits says it.
@@ -233,6 +234,7 @@ class Air:
         #: By protocol: whose turn it is, how far behind the received audio its modem
         #: is, and how long it keeps a silent link.
         self.turns, self.lags, self.ends = {}, {}, {}
+        self.transfers = {}
         #: The contact as Roam last described it: peer, linked, protocol, place.
         self.contact = {}
         self._waiting = []
@@ -837,7 +839,12 @@ class Air:
         parts = [c.get('head', ''), c.get('turn', '')]
         sending = self.sending
         doing = c.get('doing', '')
-        if c.get('pending'):
+        progress, seconds = None, None
+        if read := self.transfers.get(c.get('protocol')):
+            progress, seconds = read()
+        if progress and c.get('linked') and (progress.written or progress.received):
+            doing = ', '.join(filter(None, (progress.sending(), progress.receiving())))
+        elif c.get('pending'):
             copy = self._tries.get('data', (None, 1))[1]
             again = f', try {copy}' if copy > 1 else ''
             # PACTOR's count is in blocks of its queue.
@@ -851,6 +858,7 @@ class Air:
                'transmitting' if c.get('keyed') else 'receiving' if self.receiving is not None else 'quiet')
         behind = c.get('behind', 0)
         return dict(text=[p for p in parts if p], air=air,
+                    transmission=(sending.at, seconds) if sending and seconds else None,
                     heard_at=round(self.heard_at) if self.heard_at and c.get('linked') else None,
                     heard_db=self.heard_db if c.get('linked') else None,
                     heard_unread=self.heard_unread,
@@ -883,7 +891,11 @@ def status_line(status, now):
     """The status in one line, its ages and countdowns as of `now`."""
     if not status:
         return ''
-    parts = [*status['text'], status['air']]
+    parts = list(status['text'])
+    if key := status.get('transmission'):
+        parts.insert(1, f"{status['air']} {transmitting(now - key[0], key[1])}")
+    else:
+        parts.append(status['air'])
     ago = None if status['heard_at'] is None else max(0, round(now - status['heard_at']))
     if ago is not None:
         level = '' if status['heard_db'] is None else f' {status["heard_db"]:+d} dB'

@@ -206,7 +206,8 @@ def parse_modems(raw: list, groups: tuple[SpawnGroupConfig, ...]
         quirks = build_section(Quirks, table.pop("quirks", {}), f"{ctx} quirks")
         modem = build_section(ModemConfig, table, ctx, quirks=quirks)
         choice(modem.dialect, DIALECTS, ctx, "dialect")
-        choice(modem.bandwidth, BANDWIDTHS, ctx, "bandwidth")
+        widths = BANDWIDTHS + ("200", "1000", "2000", "2400") if modem.dialect == "ardop" else BANDWIDTHS
+        choice(modem.bandwidth, widths, ctx, "bandwidth")
         choice(modem.compression, COMPRESSION_MODES, ctx, "compression")
         if modem.spawn is not None and modem.spawn_group is not None:
             raise ConfigError(f"{ctx}: spawn and spawn_group are mutually exclusive")

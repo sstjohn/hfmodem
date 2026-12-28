@@ -9,10 +9,12 @@ import numpy as np
 import pytest
 
 from hfmodem.shrike import p4componentnative as native, p4decode
+from hfmodem.tests.native import p4long
 from hfmodem.tests.shrike.test_p4_turbo_native_1216 import fields, same
 
 
 def backend():
+    p4long()
     assert native.backend is not None and native.backend.scope_entry is not None
     return native.backend
 

@@ -54,6 +54,7 @@ const {compactOutcome}=await import('../js/logbook/ledger-values.mjs');
 test('compact ledger outcomes retain established counts and receipts',()=>{
  for(const [full,compact] of [
   ['1 sent','↑1'],
+  ['RadioPost · 1 sent · gateway receipt · link closed','RadioPost ↑1✓ closed'],
   ['1 sent · destination receipt confirmed','↑1 receipt✓'],
   ['3 received · link closed','↓3 closed'],
   ['link closed','closed'],

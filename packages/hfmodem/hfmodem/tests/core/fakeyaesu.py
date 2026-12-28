@@ -117,7 +117,12 @@ class FakeYaesu:
                    if command.startswith(query[:-1]) and command != query]
         if matches:
             query = max(matches, key=len)
-            self.replies[query] = command
+            if query == 'RF0;':
+                self.replies[query] = {'RF01;': 'RF06;', 'RF02;': 'RF07;',
+                                       'RF04;': 'RF09;', 'RF05;': 'RF0A;'}[command]
+                self.replies['SH0;'] = 'SH0018;'
+            else:
+                self.replies[query] = command
         else:
             self.send('?;')
 

@@ -50,7 +50,8 @@ Set the rig's own PTT menu to match `[rig.ptt] line`: `"rts"` (default) or `"dtr
     cat_port = "/dev/ttyUSB0"
 
 hfmodem starts rigctld on `cat_port`, or uses one that already answers at `[rig]
-host` and `port`. It asks for the radio's data input where Hamlib has one. When
+host` and `port`. Where VOX or an RTS or DTR line keys the radio, hfmodem runs a rigctld of its own
+that controls the radio through yours and never keys it. It asks for the radio's data input where Hamlib has one. When
 hfmodem or its CAT helper stops, the other sends the unkey, and with the daemon gone
 too it opens the port once more to send it.
 
@@ -112,13 +113,16 @@ plain one and the first four listed; PACTOR calls hold eight characters. The
 station warns about a call it cannot listen for, and those callers use the plain one.
 
 `[listener] answer_wait_s` sets how long a silent caller has before the greeting.
-Unset, it is 4 seconds on PACTOR and Robust Packet, 8 on Mercury, 10 on SITOR-A, 60 on JS8 and 6 on
+Unset, it is 4 seconds on PACTOR, Robust Packet and HF packet, 8 on Mercury, 10 on SITOR-A, 60 on JS8 and 6 on
 the others, and less when the modem reads that the caller holds the turn with nothing
 to send. JS8 and SITOR-A carry typed characters only and no SSID, so their callers get chat and the BBS and no mail.
 
 `[listener] idle_s` ends a link that has carried nothing either way for that long,
 whatever its service. It is 900 seconds, and four times as long on JS8, where an
 answer takes minutes; `0` leaves a quiet link up.
+
+`[listener] modes = ["vara", "ardop", "pactor"]` lists the modes `console chat` listens and
+answers in when `--modes` names none. Without it they are all on.
 
 `[listener] answer_before_id` settles the order when a call arrives after a
 contact ends and before its closing CW ID is sent. `false`, the default, sends
@@ -162,6 +166,9 @@ off at the radio. The G90 and X6100 use neither line.
 Opening the CAT port, which rigctld does again after a command fails, can raise RTS or DTR
 briefly: have the radio key from neither line, or set `[rig] cat = "none"`, to avoid it.
 
+With `cat = "none"` a generic radio keyed by VOX or by a line can make mail calls: the console
+asks you to set the dial for each one.
+
 ## Transmit power
 
 `[rig] power_w` is the power the guided preparation and voice sessions set and the
@@ -171,6 +178,9 @@ A request above it sets the clamp and prints a warning naming both figures; a ri
 found above it when an arm or session starts is lowered to it. Without the key
 nothing is clamped. A clamp below the rig's minimum (5 W on the FT-891 and FTDX10)
 is held at that minimum, with a warning.
+
+`[rig] beacon_clamp_w` (default 5) is the ceiling for WSPR and OHFD, under
+`power_clamp_w`. See [their power](protocols/harrier/FT8-WSPR.md#power).
 
 `[rig] tune_power_w` (default 10) is the power of a `--tune` carrier, also held to
 the clamp. Whether a tune carrier is sent at all is the rig profile's
@@ -236,10 +246,21 @@ are implemented. Run it attended.
 See [host compatibility](HOST-COMPATIBILITY.md) for client checks and limits.
 
 ARDOP offers and answers [Burst](protocols/ardop/22-BURST.md) unless
-`options.burst = false`. Burst is experimental, with one
-Winlink contact on the air at 500 Hz.
+`options.burst = false`. In `[protocols.ardop]`, `bandwidth = 2400` allows a
+2400 Hz Burst stream on a 2000 Hz legacy call. Both ends settle on 2000 Hz
+if either end stops there. The usual ceiling is 2000 Hz and a narrower
+channel still sets its own limit.
 
-Robust Packet also accepts `host = "mail"`, hfmodem's own Winlink client with no
+`wide = true` in the same table allows 115-carrier data at 2000 or 2400 Hz.
+It defaults to false. Both stations need `[station] recognize = true`, ARDOP in
+`mark` (the default), and `wide = true`. The settings are independent of `upgrade`.
+
+If the rig has a known transmit passband, set e.g. `tx_passband_hz = [100, 2900]`
+under `[rig.profiles.NAME]` for that rig. Both audio edges of each Burst
+transmission must fit, even with `regulatory = "unregulated"`. The receive
+filter setting does not set these limits.
+
+Robust Packet and [HF packet](hf-packet.md) also accept `host = "mail"`, hfmodem's own Winlink client with no
 endpoint, `host = "tracker"` on a POSIX PTY and `host = "agwpe"` on a TCP `port`.
 These hosts provide connected AX.25 sessions. The KISS host leaves link control to
 its client.
@@ -252,7 +273,7 @@ localhost ports cannot identify racing applications.
 
 The optional VARA `kiss_port` enables its KISS beacon and UI broadcast interface.
 `wmhi_port` opens the [Winlink Modem Host Interface](WMHI.md) for VARA, ARDOP, PACTOR,
-Mercury, Data2G or Aether HF on that port and the next. It is off by default.
+Mercury, Data2G, Aether HF or Ion HF on that port and the next. It is off by default.
 `high_speed` (default `true`) marks the link-setup high speed capable, so the
 link may climb the bandwidth's full speed ladder; `false` keys the speed limited
 link-setup and holds levels 1 to 4. The `--low-speed-only` option of the VARA
@@ -349,19 +370,21 @@ measure antenna gain.
 |---|---|---|
 | `[station] recognize` | false | Know other hfmodem stations: mark connect bursts, look for the mark, send and answer channel probes (docs/protocols/sabir/UPGRADE.md); `--recognize` and `--no-recognize` win |
 | `[station] upgrade` | false | Change to a better modem with a station known to run hfmodem, by itself or when that station asks; `--upgrade` and `--no-upgrade` win |
-| `[station] mark` | `["ardop"]` | With `recognize` on, the modes, of `"vara"` and `"ardop"`, whose connect bursts carry the mark |
+| `[station] mark` | `["ardop"]` | With `recognize` on, the built-in modems that send and look for the mark on connect bursts. Choose from `"ardop"`, `"vara"`, `"mercury"`, `"data2g"`, `"aether"` and `"ion"`. An empty list marks none. |
 | `[station] mail_dir` | `~/radio/outbox` | Outgoing Winlink mail |
 | `[station] id_in_mail` | false | Send `; TARGET DE CALL` with the next PACTOR or VARA mail offer after `id_interval_s` |
 | `[station] name`, `qth` | empty | VARA chat profile |
 | `[rig] cat` | the rig profile's | `yaesu`, `civ`, `rigctld`, `none`, `x6100_pc` or `x6100_base` |
 | `[rig] cat_rts`, `cat_dtr` | low on serial CAT, as the port opens on rigctld | `high` or `low` holds that line of the CAT port there, on serial CAT and on the rigctld the console starts |
+| `[rig] rx_width` | `"fixed"` | Keep the listening filter. Set `"follow"` to [match the receive filter to the contact](CONSOLE.md#receive-width) on an FTDX10 or FT-891. |
 | `[rig] auto_rf_gain` | `false` | Adjust RF gain before calls and while listening. [Receiver gain](CONSOLE.md#receiver-gain) covers levels and manual control. |
-| `[rig] max_watts` | the rig profile's | Watts at full RF power |
-| `[rig] max_key_s`, `voice_max_key_s`, `tune_max_key_s` | 30, 180, 20 | Longest key-down |
+| `[rig] max_watts` | the rig profile's, or Hamlib's figure | Watts at full RF power |
+| `[rig] max_key_s`, `voice_max_key_s`, `tune_max_key_s` | 30, 180, 20 | Longest key-down. WSPR and OHFD are held to their own length instead |
 | `[rig.profiles.<rig>] settle`, `tr_switch_s`, `tx_latency_ms` | the rig profile's | Timing; ignored on the X6100 profiles |
 | `[audio.chains.<chain>] tx_drive` | automatic when calibrated, otherwise 0.6 | Fixed peak, 0 to 1. The FT-891 uses `[audio]` for these transmit settings |
 | `tx_level_dbfs`, `tx_level_power_w` | rig profile | Last peak below ALC and RF power in watts |
 | `tx_level_band_m`, `tx_level_volume_db`, `tx_level_date` | from `rig drive` | Band, computer output volume and measurement date |
+| `low_power` | from `rig drive --low-power` | For each band and output, how the audio level sets power below the radio's lowest setting |
 | `[audio.chains.<chain>] p3_drive`, `p4_drive` | `tx_drive` | Drive in PACTOR-3, PACTOR-4 |
 | `[audio.chains.<chain>] p1_drive` | 0.6 | PACTOR-1 drive as a share of the drive above |
 | `[audio] blocksize` | 128 | Frames the sound card hands over at a time. Above 512 the PTT lead in PACTOR can be shorter than `settle_s`, and SITOR-A can take two to three times as long |
@@ -371,12 +394,17 @@ measure antenna gain.
 | `[pskreporter] report` | false | [Publish who is heard](#pskreporter) |
 | `[pskreporter] antenna` | empty | Your antenna in a few words, shown publicly |
 | `[pskreporter] software` | `hfmodem` and its version | The program name in the reports, shown publicly |
+| `[wsprnet] report` | false | [Publish the WSPR stations heard](#wsprnet) |
+| `[ohfd_org] report` | false | [Join the directory of OHFD listeners](#ohfdorg) |
 | `[rbn] node` | `dxc.nc7j.com:7373` | [Where skimmer spots are read](#reverse-beacon-network) |
 | `[protocols.vara] table_bank` | built in | Table bank directory; `[protocols.vara.table_banks]` sets one per peer |
 
-ARDOP Burst sends its [format 42](protocols/ardop/22-BURST.md#format-42-at-2000-and-2400-hz)
-only when `max_key_s` is 42 or more. The format is one 29-second transmission. With less, Burst
-receives it and sends its other formats.
+ARDOP Burst can send [tone formats](protocols/ardop/22-BURST.md#tone-formats) 33 to 36
+with the default `max_key_s = 30`. At 2000 and 2400 Hz, set `max_key_s = 42` or more to
+allow the 29-second format 42 with an answer in front.
+
+`[protocols.packet.options]` sets `form` (`ax25`, `fx25` or `il2p`), `txdelay` in milliseconds from
+the key to the frame (300), and `persistence` and `slot_ms` for sharing the channel.
 
 ### PSKReporter
 
@@ -392,8 +420,8 @@ these tell it which stations they hear on your radio:
 
 - `console chat`, `console vara chat` and `console pactor chat`;
 - `hfmodem station`, when VARA or PACTOR is enabled in it;
-- `console ft8 monitor`, `console wspr monitor` and `console pchat monitor`;
-- `console ft8` and `console wspr` when they send, and `console ft8 qso`;
+- `console ft8 monitor`, `console wspr monitor`, `console ohfd monitor` and `console pchat monitor`;
+- `console ft8`, `console wspr` and `console ohfd` when they send, and `console ft8 qso`;
 - `console plan`, while it sounds with FT8, WSPR or a chat beacon and in the chat it opens.
 
 The reports carry `[station] mycall` and
@@ -403,9 +431,9 @@ The reports carry `[station] mycall` and
 beside your callsign. An antenna is reported only when `antenna` is
 set. `software` stands in place of hfmodem and its version.
 
-A report gives the other station's callsign, frequency, mode and time, and for FT8, WSPR and JS8 its
-signal-to-noise ratio and locator. It covers VARA and PACTOR chat CQs and beacons and FT8, WSPR and
-JS8 messages received on your own radio. The same station in the same mode on the same band is
+A report gives the other station's callsign, frequency, mode and time, and for FT8, WSPR, OHFD and JS8
+its signal-to-noise ratio and locator. It covers VARA and PACTOR chat CQs and beacons and FT8, WSPR,
+OHFD and JS8 messages received on your own radio. The same station in the same mode on the same band is
 reported at most every five minutes.
 
 `hfmodem station` reads the dial soon after it hears a chat station, at most every 10 seconds and
@@ -418,6 +446,76 @@ minutes is dropped. With `[rig] cat = "none"` the reports carry the dial that
 Each of these takes `--no-pskreporter` to turn reporting off for one run and `--pskreporter` to turn
 it on without the setting. `console plan new` keeps the choice in the plan. In a chat,
 `/pskreporter off` stops it.
+
+### WSPRnet
+
+```toml
+[wsprnet]
+report = true
+```
+
+[WSPRnet](https://www.wsprnet.org) is where most WSPR stations report whom they hear. With
+`report = true`, these send it the WSPR stations heard on your radio:
+
+- `console wspr monitor`;
+- `console wspr send`, in the slots it listens;
+- `console plan`, while it sounds with WSPR or listens for it.
+
+The reports carry `[station] mycall` and `grid`, and both are needed. A report gives the other
+station's callsign, locator and power as its message states them, the frequency, the
+signal-to-noise ratio, how late the signal began, its drift and the start of its two-minute slot.
+
+Each slot goes in one upload. If the site doesn't take it, the reports are kept and tried again after
+5 minutes, then at longer waits up to an hour, for as long as the program runs. A report a day old
+is dropped.
+
+The computer's clock is checked with a time server before the first upload. Nothing is sent while it
+is more than 2 seconds off.
+
+`--wsprnet` and `--no-wsprnet` choose for one run, and `console plan new` keeps the choice in the
+plan. This setting and `[pskreporter] report` don't affect each other.
+
+### ohfd.org
+
+```toml
+[ohfd_org]
+report = true
+```
+
+[ohfd.org](https://ohfd.org) is a public directory of the stations that listen for
+[OHFD](protocols/harrier/OHFD.md) and of the messages they hear. With `report = true`,
+`console ohfd monitor` and `console ohfd send` publish there, while they listen on your own radio:
+
+- `[station] mycall` and `grid`, the grid in up to six characters;
+- the band and the dial, on a usual OHFD frequency;
+- hfmodem and its version, or `[pskreporter] software` if you set it;
+- `[rig] model` and `[pskreporter] antenna`, if you set them;
+- each OHFD message heard, with its frequency, time and signal-to-noise ratio.
+
+It is separate from PSKReporter: either can be on without the other. `--no-ohfd-org` turns it off for one
+run and `--ohfd-org` turns it on without the setting.
+
+### APRS
+
+```toml
+[aprs]
+comment = "hfmodem"
+symbol = "/-"
+path = ["GATE", "WIDE1-1"]
+band = 30
+every_min = 30
+acknowledge = false
+```
+
+What [`console packet`](hf-packet.md#send-aprs-reports) puts in the reports it sends, shown with the
+defaults. None of these turns sending on. `symbol` is the APRS table and code: `/-` is a house.
+`path` names the digipeaters asked to repeat a report. `every_min` is at least 10. The command
+line overrides these. `acknowledge = true` answers APRS messages sent to your callsign while
+`console packet` runs.
+
+The position is the middle of `[station] grid`, sent no finer than the square. `latitude` and
+`longitude` under `[station]`, in degrees with north and east positive, replace it with an exact
+one, which the packet monitor also measures distances from.
 
 ### Reverse Beacon Network
 

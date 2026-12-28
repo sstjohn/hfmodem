@@ -18,7 +18,7 @@ def test_the_code_is_the_published_one():
     assert mark.code().sum() == -1
 
 
-@pytest.mark.parametrize('mode', openings.MODES)
+@pytest.mark.parametrize('mode', openings.BY_CALL)
 def test_length_level_and_envelope_stay(mode):
     rate, bursts = openings.bursts(mode, 'W1ABC', 'K9XYZ', False)
     plain = np.asarray(bursts[0], float)

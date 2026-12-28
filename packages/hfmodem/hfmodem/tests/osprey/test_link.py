@@ -6,8 +6,9 @@ import numpy as np
 import pytest
 
 from hfmodem.osprey import frames as f
+from hfmodem.osprey.blocks import pieces
 from hfmodem.osprey.link import Burst, Session, slot_end
-from hfmodem.osprey.profile import CONTROL, LADDERS, MODES, NARROW, RATE
+from hfmodem.osprey.profile import CONTROL, LADDERS, MODES, NARROW, RATE, WIDE
 from hfmodem.osprey.receiver import Reception
 from hfmodem.osprey.sequences import patterns
 from .lab import WAVES, channel
@@ -25,7 +26,6 @@ def pair(width=2300):
 def transfer(sender, receiver, at, db=10, *, drop=(), rng=None):
     burst = sender.due(at)
     assert burst, (sender.state, at, sender.when)
-    wave = WAVES[burst.name]
     end = at+burst.duration
     sender.sent(burst, end)
     if callable(drop):
@@ -34,18 +34,25 @@ def transfer(sender, receiver, at, db=10, *, drop=(), rng=None):
         ack, stop = patterns(receiver.seed, receiver.waves[CONTROL].tables)
         assert tuple(burst.pattern) in (tuple(ack), tuple(stop))
         receiver.pattern(end, tuple(burst.pattern) == tuple(stop))
-    cursor = at+.1
-    for i, payload in enumerate(burst.payloads):
-        cursor += wave.mode.samples/RATE
-        if i not in drop:
-            if rng:
-                signal = wave.modulate(payload, burst.seed)
-                result = wave.receive(channel(signal, db, rng, hz=50 if sender.caller else -50), receiver.seed)
-                assert result, (at, burst.name, db)
-            else:
-                result = Reception(payload, 0, wave.mode.samples, 0, db, burst.seed)
-            receiver.heard(burst.name, result, cursor+.2)
-        cursor += wave.mode.gap
+    i = 0
+    for part in (burst.control, burst):
+        if not part:
+            continue
+        wave = WAVES[part.name]
+        cursor = at+.1
+        for payload in part.payloads:
+            cursor += wave.mode.samples/RATE
+            if i not in drop:
+                if rng:
+                    signal = wave.modulate(payload, part.seed)
+                    result = wave.receive(channel(signal, db, rng, hz=50 if sender.caller else -50), receiver.seed)
+                    assert result, (at, part.name, db)
+                else:
+                    result = Reception(payload, 0, wave.mode.samples, 0, db, part.seed)
+                receiver.heard(part.name, result, cursor+.2)
+            cursor += wave.mode.gap
+            i += 1
+        at += part.duration
     return burst
 
 
@@ -88,6 +95,212 @@ def contact(width, db, start):
     return a, b
 
 
+@pytest.mark.parametrize("size", [0, 40, 100, 5000])
+@pytest.mark.parametrize("repeat", [False, True])
+def test_data_answers_data(size, repeat):
+    a, b = contact(500, 18, 6)
+    left, right = np.random.default_rng(42).bytes(size), b"peer text"
+    b.tx.queue.extend(right)
+    transfer(a, b, a.when, 18)
+    a.tx.queue.extend(left)
+    incoming = transfer(b, a, b.when, 18)
+    end = b.muted
+    if repeat:
+        raw, = incoming.payloads
+        end += incoming.duration
+        a.heard(incoming.name, Reception(raw, 0, 0, 0, 18, a.seed), end)
+    assert end < a.when <= end+1
+    assert a.due(a.when-.001) is None
+    answer = transfer(a, b, a.when, 18)
+    if size:
+        assert answer.name == a.ladder[6]
+        data = f.Data.read(answer.payloads[0], a.size, a.ladder, 6)
+        ack = read_poll(a, answer.control) if answer.control else data.control
+        if size <= 100:
+            assert ("data_received", left) in b.events
+    else:
+        ack = read_poll(a, answer)
+    assert ack.base == 1 and not ack.count and not b.pending
+    for _ in range(40):
+        if not a.pending:
+            break
+        sender, receiver = (a, b) if a.when < b.when else (b, a)
+        assert sender.when > receiver.muted
+        transfer(sender, receiver, sender.when, 18)
+    assert not a.pending and not b.pending
+    for station, expected in ((a, right), (b, left)):
+        assert b"".join(e[1] for e in station.events if e[0] == "data_received") == expected
+
+
+@pytest.mark.parametrize("limit", [8, 30])
+def test_small_data_frame_needs_room_for_the_ack_prefix(limit):
+    a, b = contact(500, -4, 1)
+    b.tx.queue.extend(b"hello")
+    transfer(a, b, a.when, -4)
+    transfer(b, a, b.when, -4)
+    a.limit = limit
+    a.tx.queue.extend(b"reply")
+    assert a.when == pytest.approx(b.muted+.5)
+    burst = transfer(a, b, a.when, -4)
+    report = read_poll(a, burst.control or burst)
+    assert not b.pending and report.base == 1
+    assert burst.duration <= limit
+    if limit == 8:
+        assert not report.own_count and a.tx.queue == b"reply"
+    else:
+        assert (report.own_rung, report.own_count, report.own_number) == (1, 1, a.number)
+        assert ("data_received", b"reply") in b.events
+        transfer(b, a, b.when, -4)
+        assert not a.pending
+
+
+@pytest.mark.parametrize("drop", [(), (0,), (0, 1, 2, 3)])
+def test_caller_waits_for_the_grant_in_its_data_even_if_the_reply_prefix_fades(drop):
+    a, b = contact(500, 18, 6)
+    b.tx.queue.extend(bytes(1500))
+    transfer(a, b, a.when, 18)
+    transfer(b, a, b.when, 18)
+    a.tx.queue.extend(b"reply")
+    answer = transfer(a, b, a.when, 18)
+    grant = f.Data.read(answer.payloads[0], a.size, a.ladder, 6).control
+    assert grant.count == 3 and grant.needs[0] < 127
+    assert b.when == pytest.approx(a.muted+.9)
+    deadline = a.when
+    reply = transfer(b, a, b.when, 18, drop=drop)
+    assert reply.control and len(reply.payloads) == grant.count
+    assert deadline > b.muted and a.due(b.muted) is None
+    if not drop:
+        assert not a.pending
+
+
+@pytest.mark.parametrize("grant", [None, 0, 1])
+def test_called_station_needs_a_grant_in_the_incoming_round(grant):
+    a, b = contact(500, 18, 6)
+    a.number, a.count = 4, 2
+    a.tx.queue.extend(bytes(300))
+    b.tx.queue.extend(b"answer")
+    first, last = a.round(reply_count=grant).payloads
+    name = a.ladder[6]
+    if grant is not None:
+        data = f.Data.read(first, a.size, a.ladder, 6)
+        msg = f.Control(number=4, rung=6, count=grant, hint=True)
+        first = replace(data, control=msg).pack(MODES[name].payload)
+    b.heard(name, Reception(first, 0, 0, 0, 18, a.seed), 10)
+    end = 10+MODES[name].samples/RATE+MODES[name].gap
+    assert b.due(end) is None
+    b.heard(name, Reception(last, 0, 0, 0, 18, a.seed), end)
+    assert b.when == pytest.approx(end+.9)
+    answer = b.due(b.when)
+    report = read_poll(b, answer.control or answer)
+    assert report.base == 1 and report.more
+    assert report.own_count == (grant or 0)
+    if grant:
+        assert answer.name == name and len(answer.payloads) == 1
+    else:
+        assert b.tx.queue == b"answer"
+
+
+@pytest.mark.parametrize("size", [40, 5000])
+def test_lost_joined_answer_reports_the_completed_round_and_waits_for_a_new_grant(size):
+    a, b = contact(2300, 12, 5)
+    a.tx.queue.extend(b"a"*40)
+    b.tx.queue.extend(b"b"*size)
+    a.ack_due = a.peer_more = True
+    transfer(a, b, a.when, 12)
+    lost = transfer(b, a, b.when, 12, drop=(0, 1))
+    assert lost.control and len(lost.payloads) == 1
+    question = read_poll(a, transfer(a, b, a.when, 12))
+    assert question.kind == 1 and question.own_number == 0
+    status = read_poll(b, transfer(b, a, b.when, 12))
+    assert status.base == 1 and status.more and not status.count and not status.own_count
+    grant = read_poll(a, transfer(a, b, a.when, 12))
+    assert grant.count and not a.pending
+    answer = transfer(b, a, b.when, 12)
+    assert answer.name == a.ladder[grant.rung]
+    while b.pending:
+        assert a.when < 120
+        transfer(a, b, a.when, 12)
+        if b.pending:
+            transfer(b, a, b.when, 12)
+    assert b"".join(e[1] for e in a.events if e[0] == "data_received") == b"b"*size
+    assert [e[1] for e in b.events if e[0] == "data_received"] == [b"a"*40]
+
+
+def test_pattern_after_nine_narrow_frames_leaves_no_hole_in_the_first_block():
+    a, b = contact(500, 25, 6)
+    body = np.random.default_rng(12).bytes(5000)
+    b.tx.queue.extend(body)
+    transfer(a, b, a.when, 25)
+    transfer(b, a, b.when, 25)
+    a.tx.queue.extend(bytes(40))
+    a.number = 1
+    outgoing = a.round()
+    request = replace(a.control(11), own_number=1, own_rung=6, own_count=1)
+    assert request.needs[0] == 87 and request.gap == 9
+    a.answer = replace(outgoing, control=a.short("PSKC", request.pack(), a.seed))
+    transfer(a, b, a.when, 25)
+    first = transfer(b, a, b.when, 25)
+    assert first.control and len(first.payloads) == 9
+    a.number += 1
+    a.answer = Burst(NARROW, (), pattern=tuple(patterns(a.seed)[0]))
+    transfer(a, b, a.when, 25)
+    assert b.tx.window[0].need == a.rx.state()[1][0] == 6
+    second = transfer(b, a, b.when, 25)
+    assert len(second.payloads) == 10
+    assert ("data_received", body[:2300]) in a.events
+    assert a.rx.state()[:2] == (1, (12,)+(127,)*7)
+
+
+def test_gap_repair_stops_where_new_pieces_start():
+    a, b = contact(500, 25, 6)
+    a.tx.queue.extend(bytes(2300))
+    transfer(a, b, a.when, 25)
+    a.feedback(f.Control(rung=6, count=1, needs=(88,)+(127,)*7, gap=8))
+    sent = a.round()
+    parts = f.Data.read(sent.payloads[0], a.size, a.ladder, 6).segments
+    assert [(p.index, len(p.pieces)) for p in parts] == [(8, 1), (9, 8)]
+
+
+def test_question_without_a_new_grant_announces_the_change_to_floor():
+    a, b = contact(2300, 12, 6)
+    body = np.random.default_rng(62).bytes(2700)
+    a.tx.next = b.rx.base = 1
+    a.tx.queue.extend(body)
+    a.tx.open()
+    block = a.tx.window[1]
+    block.index = 111
+    for start, stop in ((0, 18), (65, 111)):
+        b.rx.add(f.Segment(1, 96, start, 0, pieces(block.source, start, stop-start)))
+    a.number = b.number = 5
+    a.feedback(f.Control(number=5, rung=6, count=2, snr=14, loss=2, base=1,
+                         needs=(32,)+(127,)*7, gap=18, hint=True))
+    sent = transfer(a, b, a.when, 12, drop=(0,))
+    assert len(sent.payloads) == 2
+    assert b.rx.state() == (1, (32, 14)+(127,)*6, 18)
+    b.answer = Burst(WIDE, (), pattern=tuple(patterns(b.seed)[0]))
+    transfer(b, a, b.when, 12)
+    for number, loss in ((8, 8), (10, 11)):
+        missed = transfer(a, b, a.when, 12, drop=range(3))
+        assert missed.name == "QAM16C2"
+        question = read_poll(a, transfer(a, b, a.when, 12))
+        assert (question.kind, question.number, question.own_number) == (1, number, number-1)
+        status = f.Control(number=number, snr=14, loss=loss, base=1, gap=18,
+                           needs=(32, 14)+(127,)*6, highest=0, hint=True)
+        b.answer = b.short(CONTROL, status.pack(), b.seed)
+        transfer(b, a, b.when, 12)
+    recovery = transfer(a, b, a.when, 12)
+    assert recovery.name == WIDE and recovery.control.name == "PSKC"
+    report = read_poll(a, recovery.control)
+    assert (report.number, report.own_number, report.own_rung, report.own_count) == (11, 11, 0, 1)
+    assert b.rx.state()[2] > 18
+    while a.pending:
+        assert b.when < 180
+        transfer(b, a, b.when, 12)
+        if a.pending:
+            transfer(a, b, a.when, 12)
+    assert b"".join(e[1] for e in b.events if e[0] == "data_received") == body
+
+
 def test_wide():
     a, b = contact(2300, 10, 4)
     a.tx.queue.extend(b"The "*1500)
@@ -96,12 +309,12 @@ def test_wide():
     assert b.when == pytest.approx(6.6)
     assert transfer(b, a, b.when).payloads[0].hex() == "00a21097ffffffffffff158100f4"
     second = transfer(a, b, a.when)
-    assert second.payloads[0][:6].hex() == "08100be10a80"
-    assert transfer(b, a, b.when).payloads[0].hex() == "02c2003bffffffffffff438100f4"
+    assert second.payloads[0][:6].hex() == "08100bf88a80"
+    assert transfer(b, a, b.when).payloads[0].hex() == "02c20035ffffffffffff468100f4"
     third = transfer(a, b, a.when)
     assert third.payloads[0][:2] == bytes.fromhex("0821")
-    assert transfer(b, a, b.when).payloads[0].hex() == "04c401a3ffffffffffff0f8100f4"
-    for prefixes in (["1032", "0032"], ["1042", "0042"]):
+    assert transfer(b, a, b.when).payloads[0].hex() == "04c40199ffffffffffff148100f4"
+    for prefixes in (["1032", "0032"], ["0042"]):
         sent = transfer(a, b, a.when)
         assert [p[:2].hex() for p in sent.payloads] == prefixes
         b.again = False  # Exercise full replies instead of short ACKs.
@@ -130,11 +343,45 @@ def test_floor():
     assert transfer(b, a, b.when, -12).payloads[0][:15].hex() == "0783000000000000000000002200f4"
 
 
+def calls(width):
+    a, _ = pair(width)
+    a.finish()
+    a.dial("N0CALL", "W1AW", 0)
+    now, sent = 0, []
+    while a.active:
+        burst = a.due(now)
+        if burst:
+            sent.append((now, burst.name, a.session))
+            now += burst.duration
+            a.sent(burst, now)
+        else:
+            now += .1
+    return sent
+
+
+@pytest.mark.parametrize("width, slow", ((500, {NARROW}), (2300, {WIDE, NARROW})))
+def test_a_call_repeats_quickly_for_a_station_that_scans(width, slow):
+    sent = calls(width)
+    names = [name for _, name, _ in sent]
+    assert names[:6] == [CONTROL]*6 and sent[5][0] < 60
+    assert set(names) - {CONTROL} == slow
+    assert all(a[2] != b[2] for a, b in zip(sent, sent[1:]))
+
+
+def test_a_missed_answer_is_followed_by_one_as_short():
+    a, b = pair(500)
+    transfer(a, b, 0)
+    transfer(b, a, b.when, drop=(0,))
+    transfer(a, b, a.when)
+    assert transfer(b, a, b.when).name == CONTROL
+    assert a.state == "linked" and a.session == b.session
+
+
 def test_repeat_late_and_revision():
     a, b = pair(500)
     transfer(a, b, 0)
     first = transfer(b, a, b.when, drop=(0,))
-    transfer(a, b, a.when)
+    b.heard(CONTROL, Reception(a.request, 0, 0, 0, 10, 0), a.when)
     repeat = b.due(b.when)
     assert repeat.name == NARROW and repeat.payloads[0][:14] == first.payloads[0]
     bad = bytearray(first.payloads[0])
@@ -402,11 +649,11 @@ def test_caller_sends_slot_zero_after_hearing_second_slot():
     assert ("data_received", body) in a.events
 
     a.tx.queue.extend(b"text")
-    transfer(a, b, a.when, -7)
-    transfer(b, a, b.when, -7)
     sent = transfer(a, b, a.when, -7)
     assert sent.payloads[0][0] & 7 == 0
-    assert ("data_received", b"text") in b.events
+    assert ("data_received", b"text") in b.events and not b.pending
+    transfer(b, a, b.when, -7)
+    assert not a.pending
 
 
 def test_called_station_reads_caller_slot_one():

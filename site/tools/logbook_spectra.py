@@ -22,8 +22,11 @@ def object_key(entry_id, image):
 
 
 def clock(manifest):
-    return dict(recording_sha256=manifest['recording'].get('sha256'),
-                duration_s=manifest['duration_s'])
+    recording = manifest['recording']
+    result = dict(recording_sha256=recording.get('sha256'), duration_s=manifest['duration_s'])
+    if recording.get('transmit_mix'):
+        result['pcm_sha256'] = recording['transmit_mix']['pcm_sha256']
+    return result
 
 
 @lru_cache(maxsize=1)

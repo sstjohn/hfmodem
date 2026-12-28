@@ -6,6 +6,7 @@ off the air, and the two ends of a channel against each other, in octets and in
 audio."""
 from __future__ import annotations
 
+import hashlib
 import random
 import time
 import tomllib
@@ -39,6 +40,19 @@ AIRCRAFT = dict(role="aircraft", icao="A00001", registration="N1TST", flight="HF
                 position=[43.05, -87.9], log_on=True)
 GROUND = dict(role="ground", gs=9, utc=True, table_version=5, stations=[
     dict(gs=9, position=[40.0, -90.0], frequencies=[[8977000, 0], [5000000, 3]])])
+
+
+
+@pytest.mark.parametrize("name, length, digest", [
+    ("A", 127, "02e4d3a2866ad7c216cdbcec78f648d774b8087a530952b03180e2ff747f93f2"),
+    ("M", 127, "ec828b0c61d81f4cf6c00a928a4f6b2838227accd1ad3bdb30942601abf425ac"),
+    ("T", 15, "00abcf978d0bdc4185fe0acb8faf15cbf62d71e2da148ba2e09940d69f56190e"),
+    ("SCRAMBLE", 120, "edb088ced528a5bfd2fa8bbe659a1b05f05d7fbea729aff7c0f01abf22be4fec"),
+])
+def test_the_known_sequences(name, length, digest):
+    signs = getattr(C, name)
+    assert signs.shape == (length,) and set(signs) == {-1.0, 1.0}
+    assert hashlib.sha256((signs < 0).astype(np.uint8).tobytes()).hexdigest() == digest
 
 
 def _data(m, seed=0):

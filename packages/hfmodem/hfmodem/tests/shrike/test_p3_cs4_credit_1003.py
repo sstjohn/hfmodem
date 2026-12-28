@@ -426,14 +426,17 @@ def test_operator_1003_ve3kpg_peer_model_three_cs4_credits_only_validating_cs2_c
     assert peer.got == PROPOSAL and peer.got.count(SID) == 1
 
 
-@pytest.mark.parametrize('end', ['on_host_abort', 'on_host_disconnect'])
-def test_operator_1003_early_end_retains_unconfirmed_field_and_suffix(arm, end):
+@pytest.mark.parametrize('ends', [('on_host_abort',), ('on_host_disconnect', 'on_host_disconnect')],
+                         ids=['abort', 'disconnect twice'])
+def test_operator_1003_early_end_retains_unconfirmed_field_and_suffix(arm, ends):
     """A second CS4 alone does not credit the pending field, so no byte is lost."""
     host, seam, wire = seed(arm)
     control(host, 4)
     control(host, 4)
     frames = tuple(seam.frames)
-    getattr(host.arq, end)()
+    for end in ends:
+        assert host.arq.state == arq.State.CONNECTED
+        getattr(host.arq, end)()
     assert host.arq.state == arq.State.DISCONNECTED
     retained = host.arq.transfer_unconfirmed
     assert retained['field'] + retained['suffix'] == wire[3:]
@@ -637,7 +640,7 @@ def exchange(host, frame):
     return replies[0]
 
 
-@pytest.mark.parametrize('end', ['timeout', 'D', 'DD'])
+@pytest.mark.parametrize('end', ['timeout', 'D D', 'DD'])
 @pytest.mark.parametrize('gear_hold', [False, True])
 def test_operator_1003_external_hostmode_no_credit_failure_event_and_retained_history(end, gear_hold):
     """Opaque external writes use the mail policy; the first terminal poll fails."""
@@ -669,7 +672,9 @@ def test_operator_1003_external_hostmode_no_credit_failure_event_and_retained_hi
     if end == 'timeout':
         host.tick(elapsed_ticks=a.cfg.p3_mail_cs4_wait_ticks)
     else:
-        assert exchange(host, hostmode.command(ch, end, ignore_counter=True)).code == hostmode.OK
+        for command in end.split():
+            assert a.state == arq.State.CONNECTED
+            assert exchange(host, hostmode.command(ch, command, ignore_counter=True)).code == hostmode.OK
     assert a.state == arq.State.DISCONNECTED and tuple(seam.frames) == held
     retained = a.transfer_unconfirmed
     assert retained['field'] + retained['suffix'] == suffix

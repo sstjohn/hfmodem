@@ -26,6 +26,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 from consolelib import directory, modes, outcomes, planner, roster, sounding
+from hfmodem.ax25 import aprs_log
 from hfmodem.core import claim, config
 from hfmodem.station import ending
 
@@ -390,6 +391,10 @@ class Plans:
                 continue
         return dict(receptions=heard, soundings=sounded, dropped=dropped)
 
+    def aprs(self):
+        """The stations whose APRS reports this one heard, in any mode."""
+        return dict(aprs=aprs_log.stations(time.time() - KEPT.total_seconds(), self.config().station.place))
+
     def peers(self):
         """Every channel that could be called, and how likely an answer looks there with the reason."""
         newest = max((path.stat().st_mtime for path in planner.plans()[:20]), default=0)
@@ -429,7 +434,7 @@ class Plans:
         asked = {k: v[0] for k, v in parse_qs(url.query).items()}
         if request.command == 'GET':
             look = {'/setup': self.setup, '/now': lambda: self.now(asked.get('id')), '/list': self.listed,
-                    '/map': self.map, '/peers': self.peers, '/one': lambda: self.shown(asked.get('id'))}.get(path)
+                    '/map': self.map, '/aprs': self.aprs, '/peers': self.peers, '/one': lambda: self.shown(asked.get('id'))}.get(path)
             return request.reply(200, look()) if look else request.reply(404, {'error': 'not found'})
         act = {'/draft': self.draft, '/save': self.save, '/start': self.start, '/pause': self.pause,
                '/skip': self.skip, '/stop': self.stop}.get(path)

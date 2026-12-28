@@ -76,9 +76,13 @@ termios = posix.module("termios")
 #: Then rig.py holding a rig retired, without the panic, while its USB ports are gone
 #: from the computer: it panics by itself after 30 s, and is used again only once
 #: the line reads low and the radio says it receives.
+#: Then rig.py taking a slow beacon mode's own length as the limit of a key of known
+#: length, for the watchdog and the Windows deadman alike, never for an open or attended
+#: key; telling a pinned dial from a key in progress for receive filter changes; and
+#: leaving a generic radio's identity unverified behind another rigctld (reviewed 2026-12-27).
 REVIEWED = {
     'ptt': 'a2eab3cf4544590c2da811119ae9fdb2f293c27071c2aef392bf0da9c605929d',
-    'rig': '3e87d4d3f2f02fa5285f46f973ecc7c6675a139e9e73698c1c8adc17f17f8472',
+    'rig': 'e1c01961dd6e709f4e57a1b5d7f5ad61bcf757cbe134afee2129139b74d0343b',
 }
 GUARD = '''
 if os.environ.get("HFMODEM_COEXIST_HARNESS") == "1" and os.environ.get("HFMODEM_COEXIST_INSTRUMENT") == "1":

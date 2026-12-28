@@ -69,6 +69,20 @@ def test_robust_packet_releases_crc_checked_frames():
     assert rows[0]['grade'] == 'confirmed'
 
 
+def test_hf_packet_shows_a_digipeated_report_once_with_its_path():
+    from hfmodem.ax25.frame import ui_frame
+    from hfmodem.brubru import fsk
+    frames = [ui_frame('N1CALL-9', 'APRS', b'!4300.00N/08900.00W>hello', via) for via in ((), ('N2DIG',))]
+    quiet = np.zeros(4800)
+    audio = np.concatenate([part for raw in frames for part in (quiet, fsk.modulate(fsk.line(raw), 1580))] + [quiet])
+    rows = heard(R.receiver(R.parser().parse_args(['--protocol', 'packet'])), audio, 9600)
+    assert [r['monitor']['repeat'] for r in rows] == [False, True]
+    assert rows[0]['station'] == 'N1CALL-9'
+    assert rows[0]['text'] == 'car, 43.0000 N 89.0000 W: hello'
+    assert rows[1]['monitor']['path'] == 'N2DIG'
+    assert rows[0]['monitor']['aprs']['symbol'] == '/>'
+
+
 def test_ale_receives_calls_and_message_without_a_controller():
     from hfmodem.bateleur.ale import fsk, words as W
     x = fsk.modulate(W.call('JOE', 'SAM', scan_words=4, message=W.amd_words('HELLO')))
@@ -294,3 +308,82 @@ def test_a_message_that_only_just_fits_and_a_wrong_clock_are_marked(monkeypatch)
     row, = rx.push(np.zeros(4800))
     assert row['kind'] == 'CLOCK' and '7.0 s late' in row['detail'] and 'recording' in row['detail']
     assert rx.push(np.zeros(4800)) == []
+
+
+@pytest.mark.parametrize('width', [500, 2300])
+def test_mercury_tone_calls_across_many_search_windows(width):
+    from hfmodem.osprey import frames, modem, profile
+    wave = modem.WAVEFORMS[profile.LADDERS[width][0]]
+    x = wave.modulate(frames.cq('W9XYZ', width).ljust(wave.payload, b'\0'))
+    row, = heard(R.Mercury(), np.concatenate([np.zeros(5360), x]), profile.RATE)
+    assert (row['kind'], row['station']) == ('CQ', 'W9XYZ')
+    assert row['t'] == pytest.approx(.67, abs=.01)
+
+
+def test_ion_answer_and_data_across_streaming_blocks():
+    from hfmodem.kahu import link, transmit
+    answer = transmit.Burst(1, link.user_word(1, 42, tiny=2), link.answer(link.Answer(-8)), ())
+    data = transmit.Burst(0, link.user_word(0, 42), None, (link.data_frame(0, b'hello', size=32),))
+    audio = np.concatenate([np.zeros(24000), transmit.wave(answer), np.zeros(48000), transmit.wave(data)])
+    rx = R.receiver(R.parser().parse_args(['--protocol', 'ion']))
+    first, second = heard(rx, audio, R.FS)
+    assert first['kind'] == 'ACCEPT' and 'reports -8 dB' in first['detail']
+    assert second['kind'] == 'DATA' and '1 of 1 frame, 5 bytes' in second['detail']
+    assert first['t'] == pytest.approx(.5, abs=.01)
+    assert first['t'] < second['t'] and first['grade'] == second['grade'] == 'confirmed'
+
+
+def test_ion_monitor_says_what_it_needs_before_it_listens(monkeypatch):
+    from hfmodem.kahu import tables
+
+    def missing():
+        raise tables.NoCompiler()
+
+    monkeypatch.setattr(tables, 'load', missing)
+    with pytest.raises(SystemExit, match='release wheel or a C11 compiler'):
+        R.main(['--protocol', 'ion'])
+
+
+def test_ion_monitor_skips_partial_and_unread_bursts_and_names_controls():
+    from hfmodem.kahu import link
+    from hfmodem.kahu.receiver import Heard
+    rx = R.Ion()
+    burst = Heard(1., 2., 0, link.control_user(42), None, (None,), 6., True, 0., 0., 1500.)
+    reports = [burst, burst._replace(partial=True, frames=())]
+    for kind in (link.POLL, link.TURN, link.IDLE, link.DISCONNECT, link.DISCONNECT_ACK, 1):
+        reports.append(burst._replace(user=link.user_word(0, 42, tiny=kind), frames=(), failed=False, extra=0))
+    reports.append(burst._replace(frames=(link.full_ack(link.Ack(0, 1, 6, delivered=22), 42),), failed=False))
+    rx.rx = SimpleNamespace(feed=lambda x: reports)
+    assert [row['kind'] for row in rx.push([])] == [
+        'POLL', 'TURN', 'IDLE', 'DISCONNECT', 'DISCONNECT_ACK', 'ACK', 'ACK']
+
+
+def test_js8_assembles_across_slots_and_drains_the_last_one():
+    from hfmodem.harrier import js8, js8_message
+    speed = js8.FAST
+    frames = js8_message.pack('W9XYZ MSG HELLO', 'K1ABC')
+    assert len(frames) > 1
+    audio = np.zeros((len(frames) * 10 + 1) * 12000)
+    for n, frame in enumerate(frames):
+        at = round((2 + n * 10 + speed.signal.start_s) * 12000)
+        x = js8.waveform(speed, *frame, 1500, 12000)
+        audio[at:at + len(x)] = x
+    row, = heard(R.Js8(1008), audio, 12000)
+    assert row['station'] == 'K1ABC' and row['grade'] == 'confirmed'
+    assert 'W9XYZ MSG HELLO' in row['text']
+    assert row['t'] == pytest.approx(2, abs=.01)
+
+
+def test_ohfd_is_read_at_every_speed_and_placed_by_when_it_began():
+    from hfmodem.harrier.slot import MODES, pack, render
+    rng = np.random.default_rng(12)
+    x = rng.normal(0, .05, 75 * 12000)
+    for name, text, at in (('ohfd30', 'K1ABC-7 FN42AB 23dBm', 4), ('ohfd60', 'W1AW FN31PR', 15)):
+        sent = render(MODES[name], pack(MODES[name], text), 1500 + at, 12000).audio
+        x[at * 12000:at * 12000 + len(sent)] += .05 * sent
+    args = R.parser().parse_args(['--protocol', 'ohfd', '--origin', '1200', '--audio-centre', '1500'])
+    rows = sorted(heard(R.receiver(args), x, 12000), key=lambda r: r['t'])
+    assert [(r['protocol'], r['station'], r['grade']) for r in rows] == [
+        ('OHFD30', 'K1ABC', 'confirmed'), ('OHFD60', 'W1AW', 'confirmed')]
+    assert [r['t'] for r in rows] == pytest.approx([4, 15], abs=.1)
+    assert rows[0]['monitor']['slot'] == pytest.approx(1204, abs=.1) and rows[0]['monitor']['grid'] == 'FN42AB'

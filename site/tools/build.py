@@ -78,7 +78,7 @@ def mode_navigation(current):
         links.append(f'<a href="{filename}" data-route="{ROUTES[filename]}"{selected}>{label}</a>')
     return '<nav class="site-nav" aria-label="Modes">' + ''.join(links) + '</nav>'
 
-DOCUMENTS = [('STATUS.md', 'status', 'Implementation evidence'),
+DOCUMENTS = [('STATUS.md', 'status', 'Status'),
              ('ACCESSIBILITY.md', 'accessibility', 'Accessibility'),
              ('README.md', 'docs', 'Documentation'),
              ('CONSOLE.md', 'console', 'Console and operator tools'),
@@ -164,9 +164,9 @@ METADATA = {
         'Illustrated guide to ITA2 RTTY framing, SITOR-B seven-unit time diversity and '
         'NAVTEX bulletin decoding in hfmodem.'),
     'compared/index.html': (
-        'HF data modes compared: PACTOR, VARA, ARDOP and sabir',
-        'Carrier placement, timing and mode parameters for PACTOR, VARA, ARDOP and sabir '
-        'side by side, with recorded off-air audio.'),
+        'HF data modes compared: PACTOR, VARA, ARDOP, Mercury and more',
+        'Which HF mail or chat mode suits a contact: PACTOR, VARA, ARDOP, Data2G, Mercury, '
+        'Aether HF, Robust Packet and Sabir side by side, with widths and speeds.'),
     'examples/index.html': (
         'Recorded HF contacts: PACTOR-3, VARA and ARDOP replays',
         'Replays of real hfmodem contacts over PACTOR-3, VARA and ARDOP: listen to the '
@@ -220,9 +220,9 @@ METADATA = {
         'Index of hfmodem operator guides, protocol references and recorded results, with '
         'each mode’s release status and implementation.'),
     'status/index.html': (
-        'hfmodem implementation evidence: on-air and bench results',
-        'What hfmodem has shown for each mode: RF reception, gateway transfers, independent '
-        'bench decodes and simulations, each identified separately.'),
+        'hfmodem status: where each mode stands',
+        'Which hfmodem modes are beta, alpha or experimental, what each has been tested '
+        'with on the air, on recordings and in simulation, and their limits.'),
     'accessibility/index.html': (
         'hfmodem website accessibility: WCAG 2.2 AA',
         'How the hfmodem website targets WCAG 2.2 Level AA for screen readers, speech '

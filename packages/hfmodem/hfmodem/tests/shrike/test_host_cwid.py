@@ -198,9 +198,12 @@ def test_peer_qrt_after_binary_receive_emits_the_requested_closing_cw(running):
                     block[lo-first:hi-first] += samples[lo-start:hi-start]
             return block
         station.audio.source = source
+        # On the card's clock: an idle computer can run the stand-in card a tenth slow.
+        limit = station.audio.samples + 25 * 48000
         received, links, contact_tx = bytearray(), [], None
         def retired():
             nonlocal contact_tx
+            assert station.audio.samples <= limit
             reply = client.command('G')
             if reply.code == ptc.DATA:
                 received.extend(reply.data)
@@ -210,7 +213,7 @@ def test_peer_qrt_after_binary_receive_emits_the_requested_closing_cw(running):
                     contact_tx = runtime.tx
             assert runtime.failure is None and station.audio.failure is None
             return len(links) == 2 and not runtime.active
-        eventually(retired, timeout=25)
+        eventually(retired, timeout=60)
         assert received == original
         assert links == ['(31) CONNECTED to N0DX', '(31) DISCONNECTED fm N0DX']
         assert runtime.host.arq.state == arq.State.LISTENING

@@ -23,17 +23,21 @@ from . import p4prepare
 
 SAMPLES_PER_CHIP = 16
 SAMPLE_RATE = int(CHIP_RATE * SAMPLES_PER_CHIP)
-# Exact 129-entry §10 array, including the terminal zero. Not an ideal RRC.
-RRC_TAPS = np.array([
-    226,215,194,161,117,61,-6,-84,-171,-263,-356,-446,-525,-586,-623,-627,
-    -592,-514,-388,-215,4,262,550,855,1162,1452,1705,1898,2013,2030,1933,1711,
-    1358,875,270,-440,-1230,-2070,-2919,-3733,-4464,-5058,-5466,-5638,-5530,-5103,-4330,-3194,
-    -1689,174,2374,4873,7621,10554,13601,16682,19712,22603,25270,27634,29621,31168,32228,32767,
-    32767,32228,31168,29621,27634,25270,22603,19712,16682,13601,10554,7621,4873,2374,174,-1689,
-    -3194,-4330,-5103,-5530,-5638,-5466,-5058,-4464,-3733,-2919,-2070,-1230,-440,270,875,1358,
-    1711,1933,2030,2013,1898,1705,1452,1162,855,550,262,4,-215,-388,-514,-592,
-    -627,-623,-586,-525,-446,-356,-263,-171,-84,-6,61,117,161,194,215,226,0,
-], dtype=float) / 32767.0
+
+
+def _chip_pulse() -> np.ndarray:
+    """§10's 129 taps: a root raised cosine of roll-off 0.334, built as one period of
+    128 samples, eight chips, from the seven harmonics its band holds. The taps are
+    16-bit fractions, and the last is zero."""
+    harmonic = np.arange(7)
+    band = np.cos(np.pi / 2 * np.clip((harmonic / 8 - 0.5) / 0.334 + 0.5, 0, 1))
+    band[0] /= 2
+    n = np.arange(128) - 63.5
+    pulse = np.cos(2 * np.pi / 128 * np.outer(n, harmonic)) @ band
+    return np.append(np.rint(pulse / pulse.max() * 32767), 0) / 32767.0
+
+
+RRC_TAPS = _chip_pulse()
 _SPREAD8_IQ = np.array([32767,0,30273,12539,0,32767,-30273,-12539,
                         32767,0,-30273,-12539,0,32767,30273,12539])
 SPREAD8 = (_SPREAD8_IQ[::2] + 1j * _SPREAD8_IQ[1::2]) / 32767.0

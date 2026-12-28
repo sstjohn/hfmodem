@@ -13,7 +13,7 @@ by its mark alone is probed first too; while it upgrades, any known one is, and 
 modem may change during the contact.
 """
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .chat_channels import MODES, widths
 from .chat_roam import FOLLOW_S, SILENT_S
@@ -53,6 +53,14 @@ class Way:
         width = f' {self.bandwidth_hz}' if self.bandwidth_hz else ''
         return f'{self.mode.upper()}{width} on {khz(self.dial_hz)} kHz'
 
+    def within(self, limit):
+        """Keep a saved call width if it fits, else use the widest shared setting."""
+        offered = widths(self.mode)
+        if offered:
+            ceiling = min(self.bandwidth_hz, limit) if self.bandwidth_hz in offered else limit
+            return replace(self, bandwidth_hz=max(width for width in offered if width <= ceiling))
+        return replace(self, bandwidth_hz=min(MODES[self.mode].slot_width_hz, limit))
+
     def word(self):
         return ','.join(str(v or '') for v in (self.mode, self.dial_hz, self.bandwidth_hz, self.dialect))
 
@@ -89,6 +97,7 @@ class Talk:
         #: The book entry behind a probe can have an SSID which the probe leaves out.
         self._probing, self._probed, self._silent = call, 0, set()
         self._answered_before = False
+        self._peer_width = {}
         self._declined = set()
         #: Until when the other station may still keep the link we left, whose modem hears no other call.
         self._holds_until = 0
@@ -190,8 +199,16 @@ class Talk:
             else:
                 if answer is None:
                     self._unanswered()
-                elif same_dial and self._back is not None and not answer[0].modems:
-                    self._stay()
+                elif same_dial and self._back is not None:
+                    probe = answer[0]
+                    self._peer_width[way.dial_hz] = probe.width_hz
+                    modem = MODEMS[way.mode]
+                    local = self._channel(way).slot_width_hz
+                    room = min(local, probe.width_hz or local)
+                    if not probe.modems & modem.bit or modem.need_db and modem.width_hz > room:
+                        self._stay()
+                    elif modem.need_db:
+                        self.ways[0] = way.within(room)
         if (left := self._holds_until - self.now()) > 0:
             self.say(f'{self.call} may still hold the last link; calling in {left:.0f} s, /stop to give up')
         while self.now() < self._holds_until:
@@ -291,7 +308,7 @@ class Talk:
             way = next(way for way in self.ways if way.dial_hz == dial)
             for n in range(1 if once else PROBES):
                 try:
-                    if (channel := self._channel(way)) != self.roam.channel:
+                    if self._back is None and (channel := self._channel(way)) != self.roam.channel:
                         self.roam.move(channel)
                     yield from self._give_way(n > 0 or self._back is not None)
                     self.say(f'looking for {self.call} on {khz(dial)} kHz')
@@ -363,7 +380,12 @@ class Talk:
         # A station can decline a frequency change in silence.
         yield from self._return()
 
+    def _room(self):
+        local = self.roam.channel.slot_width_hz
+        return min(local, self._peer_width.get(self.roam.listener.dial_hz) or local)
+
     def _answered(self, dial, probe, path):
+        self._peer_width[dial] = probe.width_hz
         named = self._named
         self.find = self._named = False
         if self._back is not None and not probe.modems:
@@ -378,7 +400,7 @@ class Talk:
             self.say(f'{self.call} runs hfmodem and hears you')
             self._call()
             return True
-        chosen = choose(self.roam.stacks, probe.modems, *self._path, probe.width_hz, self._text)
+        chosen = choose(self.roam.stacks, probe.modems, *self._path, self._room(), self._text)
         if chosen is None:
             self.say(f'{self.call} answered, but no modem runs at both ends')
             return False
@@ -386,7 +408,7 @@ class Talk:
         self.call = probe.source
         mode, why = chosen
         known = next((way for way in self.ways if (way.mode, way.dial_hz) == (mode, dial)), Way(mode, dial))
-        self.ways = deque([known, *(way for way in self.ways if way != known)])
+        self.ways = deque([known.within(self._room()), *(way for way in self.ways if way != known)])
         self.say(f'{self.call} hears you; {mode.upper()} chosen: {why}')
         self._call()
         return True
@@ -397,6 +419,7 @@ class Talk:
         if session is None:
             raise HostError('not linked')
         if not self._ours(session):
+            self._peer_width.clear()
             self.call = session.peer
             self.ways.clear()
             self._drop()
@@ -436,7 +459,8 @@ class Talk:
                 self._failed_call()
             return
         self.say(f'calling {self.call}: {way}')
-        self.roam.command(' '.join(filter(None, ('/call', self.call, way.mode, way.dialect))))
+        width = str(way.bandwidth_hz) if way.bandwidth_hz in widths(way.mode) else None
+        self.roam.command(' '.join(filter(None, ('/call', self.call, way.mode, width, way.dialect))))
         if self._quiet():
             self.say('the call did not go out')
             if not returning:
@@ -616,7 +640,7 @@ class Talk:
                 return None
             self._declined.remove(call)
         now = next(mode for mode, stack in self.roam.stacks.items() if stack.session is session)
-        better = choose(self.roam.stacks, peer.modems, snr, fading, self.roam.channel.slot_width_hz, text)
+        better = choose(self.roam.stacks, peer.modems, snr, fading, self._room(), text)
         if better is None or better[0] == now or MODEMS[now].need_db is None:
             return None
         here, there = MODEMS[now], MODEMS[better[0]]

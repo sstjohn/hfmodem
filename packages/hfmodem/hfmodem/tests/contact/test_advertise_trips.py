@@ -4,7 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from hfmodem.contact.chat_roam import CLEAR_WAIT_S, Roam, Stack, advertise_words, builtin
+from hfmodem.contact.chat_roam import (BUSY_TRIP_S, CLEAR_WAIT_S, READ_WAIT_S, Roam, Stack, advertise_words,
+                                       builtin)
 from hfmodem.contact.vchat import QSY_INVITE_S
 from hfmodem.tests.contact.test_listener_chat import FakeSession
 from hfmodem.tests.station.test_listener import listener as listener
@@ -150,6 +151,16 @@ def test_a_trip_visits_each_calling_frequency_beacons_and_broadcasts_per_mode_an
     assert status[1].startswith('  last trip: 0 min ago: vchat40: beacon vara, pactor, ardop; broadcast vara')
 
 
+@pytest.mark.parametrize('title, name', [
+    ('W9SSJ BBS', 'W9SSJ BBS'), ('The w9ssj-1 board', 'The w9ssj-1 board'),
+    ('Prairie BBS', 'W9SSJ Prairie BBS'), ('W9SSJX BBS', 'W9SSJ W9SSJX BBS')])
+def test_the_broadcast_names_our_call_once(trip, title, name):
+    roam, _ = trip
+    roam.stacks['vara'].session.bbs = SimpleNamespace(
+        core=SimpleNamespace(config=SimpleNamespace(title=title), _available=lambda: []))
+    assert roam.advert_texts()[0] == f'{name} on 14112.0 USB · VARA PACTOR ARDOP'
+
+
 def listener_dial(roam):
     return roam.listener.station.rig.hz
 
@@ -263,3 +274,69 @@ def test_advertise_off_mid_trip_goes_home_and_beacon_hop_replaces_advertising(tr
     roam.command('/advertise 40 every 30')
     roam.command('/beacon hop 40')
     assert roam.hop.advert is None and roam.listener.warnings[-1].startswith('beacon hopping rotation')
+
+
+def test_a_signal_at_the_last_check_puts_the_beacon_back_to_wait_and_the_trip_goes_on(trip):
+    roam, air = trip
+    air.busy.add('vchat40')
+    roam.command('/advertise 40 vara every 30 dwell 0')
+    run(roam, air, CLEAR_WAIT_S - 10)
+    assert roam.channel.id == 'vchat40' and not air.sent
+    air.busy.clear()
+    run(roam, air, 60, until=lambda: home(roam))
+    assert [what for _, _, what in air.sent][0] == 'beacon' and len(air.sent) == 2
+
+
+def test_a_trip_that_found_every_frequency_busy_goes_again_soon_and_says_when(trip):
+    roam, air = trip
+    air.busy.update(('vchat40', 'pchat40'))
+    roam.command('/advertise 40 every 30 dwell 0')
+    run(roam, air, 600, until=lambda: home(roam) and roam.hop.advert.last)
+    assert not air.sent and roam.listener.warnings[-1].endswith('next trip in 5 min')
+    air.busy.clear()
+    run(roam, air, BUSY_TRIP_S + 5, until=lambda: bool(air.sent))
+    assert air.sent
+
+
+def test_a_trip_stays_while_a_signal_is_received_and_until_it_is_read(trip):
+    roam, air = trip
+    receiver = roam.air = SimpleNamespace(receiving=None, failed=False, tick=lambda contact: None,
+                                          refresh=lambda contact: None)
+    roam.command('/advertise 40 vara every 30 dwell 0')
+    run(roam, air, 60, until=lambda: roam.hop.advert.stage == 'dwell')
+    receiver.receiving = air.now[0]
+    run(roam, air, 20)
+    assert roam.channel.id == 'vchat40'
+    receiver.receiving = None
+    run(roam, air, READ_WAIT_S - 2)
+    assert roam.channel.id == 'vchat40', 'it may still be read'
+    roam.heard.append(SimpleNamespace(observation=None, call='N0CALL', at=0))
+    run(roam, air, 3)
+    assert home(roam)
+    assert sum('staying on vchat40' in line for line in roam.listener.warnings) == 1
+
+
+def test_a_signal_without_an_end_holds_a_trip_no_longer_than_a_minute(trip):
+    roam, air = trip
+    roam.air = SimpleNamespace(receiving=None, failed=False, tick=lambda contact: None, refresh=lambda contact: None)
+    roam.command('/advertise 40 vara every 30 dwell 0')
+    run(roam, air, 60, until=lambda: roam.hop.advert.stage == 'dwell')
+    roam.air.receiving = air.now[0]
+    run(roam, air, CLEAR_WAIT_S + 5, until=lambda: home(roam))
+    assert home(roam)
+
+
+def test_advertising_follows_the_modes_that_are_on(trip):
+    roam, air = trip
+    roam.runtimes = SimpleNamespace(retire=lambda mode, quit: None, unready=lambda: None)
+    roam.available = MODES
+    roam.command('/advertise 40 every 30 dwell 0')
+    run(roam, air, 600, until=lambda: home(roam) and roam.hop.advert.last)
+    first = len(air.sent)
+    roam.command('/monitor pactor off')
+    run(roam, air, 3600, until=lambda: len(air.sent) > first and home(roam))
+    later = air.sent[first:]
+    assert {mode for _, mode, _ in later} == {'vara', 'ardop'} and {stop for stop, _, _ in later} == {'vchat40'}
+    assert all('PACTOR' not in what for _, _, what in later)
+    roam.command('/advertise status')
+    assert 'in vara, ardop;' in roam.listener.warnings[-2]

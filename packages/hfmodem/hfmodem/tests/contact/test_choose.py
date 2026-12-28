@@ -4,6 +4,7 @@ import pytest
 
 from hfmodem.contact import choose as choosing
 from hfmodem.contact.choose import FAST, SLOW, STEADY, bits, choose
+from hfmodem.tests.kahu.conftest import pexit_compiler as pexit_compiler
 
 ALL = ('vara', 'pactor', 'ardop')
 
@@ -32,7 +33,7 @@ def test_the_reason_is_given_in_one_line():
 
 
 def test_a_modem_wider_than_the_room_is_left_out(monkeypatch):
-    broad = choosing.Modem(1 << 9, .5, dict.fromkeys(choosing.FADING, -20), width_hz=2300)
+    broad = choosing.Modem(1 << 10, .5, dict.fromkeys(choosing.FADING, -20), width_hz=2300)
     monkeypatch.setitem(choosing.MODEMS, 'broad', broad)
     ours = [*choosing.MODEMS]
     assert [choosing.choose(ours, 0xFFFF, 10, 1, width)[0] for width in (0, 2300, 500)] == ['broad', 'broad', 'pactor']
@@ -89,3 +90,57 @@ def test_the_3000_byte_time_includes_the_whole_wait():
     vara = choosing.MODEMS['vara']
     assert vara.seconds(0, 3000, FAST) == pytest.approx(240)
     assert vara.seconds(12, 3000, STEADY) == pytest.approx(3000 / 52.23)
+
+
+def test_an_older_station_reads_the_modems_it_knows(monkeypatch):
+    from hfmodem.sabir.arq import wire
+
+    advertised = bits(['ardop', 'ion', 'ion'])
+    assert advertised == 0x0204
+    packed = wire.Probe(wire.ANSWER, 'W1AW', 'K6XYZ', advertised).pack()
+    assert packed[14:16] == b'\x02\x04'
+    monkeypatch.delitem(choosing.MODEMS, 'ion')
+    heard = wire.Probe.unpack(packed)
+    assert choosing.names(heard.modems) == ['ardop']
+    assert choose(ALL, heard.modems, 10, STEADY)[0] == 'ardop'
+    assert choose(ALL, 0x200, 10, STEADY) is None
+
+
+@pytest.mark.parametrize('mode, bit, minimum', [
+    ('mercury', 3, 500), ('data2g', 4, 500), ('aether', 5, 500), ('ion', 9, 2450)])
+def test_shared_modes_have_turns_and_message_rates(mode, bit, minimum):
+    modem = choosing.MODEMS[mode]
+    assert bits([mode]) == 1 << bit
+    assert choose([mode], bits(ALL), 20, SLOW) is None
+    assert choose(ALL, modem.bit, 20, SLOW) is None
+    assert choose([mode], modem.bit, 20, SLOW, minimum - 1) is None
+    for fading in choosing.FADING:
+        need = modem.need_db[fading]
+        for size in (0, *choosing.LENGTHS):
+            assert choose([*ALL, mode], modem.bit, need + 3, fading, minimum, size)[0] == mode
+            assert all(modem.seconds(db, size, fading) > 0 for db in choosing.MARGINS)
+
+
+def test_three_db_to_spare_before_turn_length_decides():
+    pair = ('pactor', 'aether')
+    both = bits(pair)
+    assert choose(pair, both, 3, STEADY)[0] == 'pactor'
+    assert choose(pair, both, 2, STEADY)[0] == 'aether'
+    assert choose(pair, both, -30, STEADY)[0] == 'aether'
+
+
+@pytest.mark.parametrize('mode', ['mercury', 'data2g', 'aether', 'ion'])
+def test_probe_measurement_reads_a_clear_frame_and_delivers_a_line(mode, tools, tmp_path, monkeypatch, request):
+    if mode == 'ion':
+        request.getfixturevalue('pexit_compiler')
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('HFMODEM_DATA_DIR', str(tmp_path))
+    campaign = pytest.importorskip('probe_modes')
+    from mark_campaign import _Path, through
+
+    rate = 48000 if mode == 'ion' else 8000
+    samples, read = campaign.robust(mode)
+    assert read(through(samples, rate, 24, 'awgn', 0))
+    paths = [_Path('awgn', 24, rate, seed) for seed in (1, 2)]
+    elapsed = getattr(campaign, mode)(paths, b'How is the signal at your end?', monkeypatch, 1)
+    assert 0 < elapsed < 240

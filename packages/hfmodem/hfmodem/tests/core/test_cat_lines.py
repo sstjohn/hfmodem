@@ -182,6 +182,37 @@ def test_the_quiet_rigctld_is_started_with_both_lines_low_and_ends_with_its_owne
     assert started['owned'] and started['long_lived'] and started['claim_fd'] == 9
 
 
+def test_an_errand_leaves_an_answering_rigctld_alone(monkeypatch):
+    from hfmodem.station.process import Station
+    from hfmodem.tests.core.fakerig import FakeRigctld
+    daemon = FakeRigctld(ptt_type='None')
+    try:
+        owner = Station(station(f'port = {daemon.port}'))
+        owner.starts_rigctld = True
+        monkeypatch.setattr(native, 'spawn_native', lambda *a, **kw: pytest.fail('second daemon'))
+        try:
+            assert owner.open_rig().dial() == daemon.freq
+            assert owner._rigctld is None
+        finally:
+            owner.shutdown()
+        socket.create_connection(('127.0.0.1', daemon.port), 1).close()
+    finally:
+        daemon.close()
+
+
+def test_interrupted_rigctld_readiness_ends_the_child(monkeypatch):
+    def interrupted():
+        raise KeyboardInterrupt
+    child = SimpleNamespace(alive=interrupted)
+    ended = []
+    monkeypatch.setattr(native, 'spawn_native', lambda *a, **kw: child)
+    monkeypatch.setattr(native, '_end', ended.append)
+    monkeypatch.setattr(hamlib, 'rigctld_path', lambda: 'rigctld')
+    with pytest.raises(KeyboardInterrupt):
+        hamlib.serve_receive_only('127.0.0.1', free_port(), station().resolved_profile, claim_fd=9)
+    assert ended == [child]
+
+
 def test_a_quiet_session_does_not_open_the_ptt_port_as_cat(hushed, monkeypatch):
     from hfmodem.station.process import Station
     monkeypatch.setattr(hamlib, 'serve_receive_only', lambda *a, **kw: pytest.fail('opened it'))

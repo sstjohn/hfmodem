@@ -282,6 +282,15 @@ RIGS['ftdx10']['roofing_codes'] = {
     for command, _, meanings in _FTDX10_READBACK['raw_reads'] if command == 'RF0;'
     for code, value in meanings.items()}
 RIGS['ftdx10']['width_modes'] = ('8', 'C', 'E')
+# Nominal DATA passbands at zero shift. Reserve 50 Hz inside each edge
+# until band-noise recordings establish the usable flat spans.
+for _name, _shift_prefix, _roof in (('ft891', '', None), ('ftdx10', '0', 3000)):
+    _profile = RIGS[_name]
+    _profile['shift_prefix'] = _shift_prefix
+    _profile['rx_filters'] = tuple(
+        (hz, 1500 - hz // 2 + 50, 1500 + hz // 2 - 50,
+         _roof if hz <= 3000 else _profile['roofing_hz'])
+        for hz in _profile['data_widths'] if hz > 100)
 # Empty rows are intentional: no Yaesu decoders or widths for unqualified rigs.
 # The G90 and X6100 read hamlib's own levels; VOX among their funcs, since VOX
 # keys the radio from any audio we send it.
@@ -337,7 +346,7 @@ def profile_cat(name=None, *, environ=None, legacy_model=None):
 
 PROFILE_OVERRIDES = frozenset({"cat_port", "ptt_port", "settle", "tr_switch_s",
                                "tr_recovery_slack_s", "tx_latency_ms",
-                               "cat_rts", "cat_dtr", "tune_carrier",
+                               "cat_rts", "cat_dtr", "tune_carrier", "tx_passband_hz",
                                "calibration_status", "calibration_evidence"})
 
 
@@ -376,6 +385,13 @@ def resolve_profile(name=None, *, environ=None, legacy_model=None, profiles=None
                      and (key not in ("settle", "tr_switch_s") or value > 0)
                      and (key != "tx_latency_ms" or value <= 60)
                      and (selected != "generic" or key == "tx_latency_ms" or value <= 1))
+        elif key == "tx_passband_hz":
+            if not (isinstance(value, list) and len(value) == 2
+                    and all(type(v) is int for v in value) and 0 <= value[0] < value[1]):
+                from .config import ConfigError
+                raise ConfigError(f"[rig.profiles.{selected}] tx_passband_hz needs [low, high] in Hz")
+            configured[key] = tuple(value)
+            continue
         elif key in ("model", "baud"):
             valid = type(value) is int and value > 0
         elif key in ("cat_rts", "cat_dtr", "tune_carrier"):

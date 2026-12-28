@@ -30,11 +30,8 @@ import threading
 import time
 from contextlib import contextmanager
 
+from ..refused import TransmitRefused as TransmitRefused
 from . import protocol as P
-
-
-class TransmitRefused(OSError):
-    """The station declined to key this burst; the modem and the rig are well."""
 
 
 class ModemObserver(abc.ABC):

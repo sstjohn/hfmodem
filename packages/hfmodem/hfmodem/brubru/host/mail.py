@@ -99,7 +99,7 @@ class MailHost:
 
 
 def run_exchange(runtime, session, gateway, *, timeout=MAIL_LIMIT_S, stopped=lambda: False,
-                 outdir=None, close_timeout=30., burst_limit=30.04):
+                 outdir=None, close_timeout=30., burst_limit=30.04, ready=lambda: None):
     """Connect, exchange, close and retire before releasing the station lane."""
     attachment = runtime.attach('mail', session=session)
     host = attachment.host
@@ -119,6 +119,7 @@ def run_exchange(runtime, session, gateway, *, timeout=MAIL_LIMIT_S, stopped=lam
     try:
         print(f'mail: {session.mycall.upper()} -> {gateway.upper()} — connecting '
               f'as {session.sid}', flush=True)
+        ready()
         runtime._call(lambda: runtime.engine.connect(gateway.upper()))
         while True:
             connected, down, done, failure, sent = status()

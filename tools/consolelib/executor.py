@@ -155,6 +155,23 @@ def sounded(heard):
                  we_heard=[spell_reception(r) for r in heard.we_heard], listeners=heard.listeners))
 
 
+def filed(soundings, command, now):
+    """Keep what `command` heard as a sounding, so that plans and the station page have it. Where to, or None."""
+    if not soundings:
+        return None
+    plan = planner.build('sound', [one.band_m for one in soundings], {}, sound=[soundings[0].signal], report=False,
+                         now=now, calls=[])
+    by_band = {one.band_m: one for one in soundings}
+    for step in plan['steps']:
+        said, facts = sounded(by_band[step['band_m']])
+        step['results'].append(dict(at=now.isoformat(), said=said, state=PARTLY, **facts))
+        step['state'] = 'done'
+    plan['progress']['stopped_because'] = f'Written by `{command}`.'
+    path = operator.data_root() / 'plans' / f'{now:%Y%m%dT%H%M%SZ}-{soundings[0].signal}.json'
+    planner.save(plan, path)
+    return path
+
+
 class Turns(sounding.Turns):
     """The bands of one sounding, each a step that can be skipped, and before which the run can be paused."""
 
@@ -556,13 +573,15 @@ class Executor:
         steps = {other['band_m']: other for other in self.plan['steps'] if other is step or (
             other['do'] == 'sound' and other['signal'] == step['signal'] and other['state'] == 'waiting')}
         said = f'no {step["signal"]} sounder is installed here'
+        wsprnet = ({'to_wsprnet': self.plan['wsprnet']}
+                   if 'wsprnet' in self.plan and step['signal'] in sounding.FOR_WSPRNET else {})
         soundings, stopped, turns = [], None, Turns(self, steps)
         if sounder is not None:
             with self.lock:
                 self.turns = turns
             try:
                 soundings = sounder.sound(list(steps), power_w=self.plan['limits']['power_w'],
-                                          report=self.plan.get('report'), turns=turns)
+                                          report=self.plan.get('report'), turns=turns, **wsprnet)
             except sounding.Stopped as stop:
                 soundings, stopped = stop.soundings, stop
             except (claim.station_client.ClientError, ValueError, RuntimeError, OSError) as error:

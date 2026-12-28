@@ -315,7 +315,7 @@ def long_terminal_chat(tmp_path, carrier, remind):
     chat.drive()
     wait(chat, 650)
     # Every AX.25 frame carries the callsign.
-    assert len(chat.ids) == (0 if carrier == 'rpr' else 1)
+    assert len(chat.ids) == (0 if carrier in ('rpr', 'packet') else 1)
     assert wire(chat) == sent and not chat.session.owed
 
 

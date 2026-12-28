@@ -5,7 +5,8 @@
 The lane holds the audio the local modem handed to the sound card, on the
 receive lane's sample clock. A decoded frame that lies inside that audio was
 sent by this station; one that lies wholly outside it, with a verified decode,
-was heard from the other station. Anything between stays observed.
+was heard from the other station. Anything between stays observed, as does a
+frame of another contact.
 """
 import hashlib
 import re
@@ -135,7 +136,9 @@ def attribute(events, manifest, rec_path, rec, directory, recording, text=''):
     spans = [[a - zero, b - zero] for a, b in spans]
     sha = hashlib.sha256(Path(rec_path).read_bytes()).hexdigest()
     sessions = [m[1] for e in events if (m := re.search(r'Session 0x(\w+)', e.get('detail', ''))) and m[1] != 'FF']
-    modal = max(set(sessions), key=sessions.count) if sessions else None
+    # The answer to our call names the link; another contact on the frequency can hold more frames.
+    answered = re.findall(r' RX ConAck\d+ sess=0x(\w+)', text)
+    modal = answered[-1].upper() if answered else max(set(sessions), key=sessions.count) if sessions else None
     candidates = [e for e in events if e.get('direction') == 'observed']
     straddling = sum(OUTSIDE < overlap(e, spans) < INSIDE for e in candidates if not burst_direction(e, manifest))
     if candidates and straddling > STRADDLE_LIMIT * len(candidates):
@@ -178,10 +181,12 @@ def attribute(events, manifest, rec_path, rec, directory, recording, text=''):
             sent += 1
         elif share <= OUTSIDE and e.get('kind') != 'Not identified':
             session = re.search(r'Session 0x(\w+)', e.get('detail', ''))
+            if session and session[1] != 'FF' and modal and session[1] != modal:
+                if answered:
+                    e['attribution'] = 'from another contact on the frequency'
+                continue
             header = e.get('status', '').startswith('header-only control') and session and session[1] == modal
             if not (VERIFIED.search(e.get('status', '')) or header):
-                continue
-            if session and session[1] != 'FF' and modal and session[1] != modal:
                 continue
             e.update(direction='rx', role=peer, sender_evidence=dict(evidence, turn_events=previous),
                      attribution='decoded while this station\'s transmit audio was silent; verified decode')

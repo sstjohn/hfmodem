@@ -99,9 +99,12 @@ class MailAnswer:
             # The link has carried what other services wrote, and of a shared greeting
             # the session counts lines that did not go out.
             offset = link.written - client.traffic.queued_total
-            return MailScreen(client, confirmed if link.confirmed_at_start is not None else None,
+            read = confirmed if link.confirmed_at_start is not None else None
+            display_only = link.mode in ('aether', 'ion', 'mercury', 'data2g')
+            return MailScreen(client, None if display_only else read,
                               lambda: reading(link.host.in_flight), ahead=lambda: reading(link.host.ahead),
-                              clock=link.clock, stream=False, offset=offset)
+                              clock=link.clock, stream=False, offset=offset,
+                              display_confirmed=read if display_only else None)
 
     def _say(self, link, text):
         with suppress(Exception):

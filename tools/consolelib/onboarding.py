@@ -165,7 +165,7 @@ def audio_choices(kind, devices=None):
 def write_station(path, *, rig, call, grid, cat, ptt, audio_in, audio_out, licence,
                   regulatory, because, drive, power, transmit, pskreporter=False, radio=None, keying='rts'):
     """`radio` is a generic rig's own facts: model, baud, mode, identity and, for a daemon
-    somebody else runs, its host and port."""
+    somebody else runs, its host and port. One without CAT has cat = "none" and no model."""
     from hfmodem.core import config
     if sys.platform == 'win32':
         from hfmodem.core.audio_endpoints import bind_endpoint, enumerate_endpoints
@@ -180,14 +180,15 @@ def write_station(path, *, rig, call, grid, cat, ptt, audio_in, audio_out, licen
             + (f'licence = {quote(licence)}\n' if regulatory == 'part97' else f'because = {quote(because)}\n')
             + f'transmit = {str(transmit).lower()}\n\n[rig]\nmodel = {quote(rig)}\n'
             f'centre_hz = 28150000\nmode = {quote(radio.get("mode", "PKTUSB"))}\npower_w = {power:g}\n'
-            + ''.join(f'{key} = {quote(radio[key])}\n' for key in ('identity', 'host', 'port') if key in radio)
+            + ''.join(f'{key} = {quote(radio[key])}\n' for key in ('cat', 'identity', 'max_watts', 'host', 'port')
+                      if key in radio)
             + ('# Low keeps a radio that keys from one of these lines in receive while the port is open.\n'
                '# A radio with its CAT RTS menu on answers only with cat_rts = "high".\n'
                f'cat_rts = {quote(radio.get("cat_rts", "low"))}\ncat_dtr = "low"\n' if rig == 'generic' and cat else '')
             + f'[rig.ptt]\nbackend = {quote("rts" if line else keying)}\nport = {quote(ptt)}\n' + (f'line = {quote(line)}\n' if line else '')
             + f'\n[rig.profiles.{rig}]\ncat_port = {quote(cat)}\nptt_port = {quote(ptt)}\n'
             'calibration_status = "PROVISIONAL"\n'
-            + (f'model = {radio["model"]}\nbaud = {radio["baud"]}\n' if rig == 'generic' else '')
+            + (f'model = {radio["model"]}\nbaud = {radio["baud"]}\n' if 'model' in radio else '')
             + f'\n[audio]\ninput = {quote(audio_in)}\noutput = {quote(audio_out)}\n'
             f'rate = 48000\ntx_drive = {drive:g}\n'
             + (f'\n[audio.chains.{"generic" if rig == "generic" else "ftdx10_usb"}]\ninput = {quote(audio_in)}\noutput = {quote(audio_out)}\n'
@@ -211,6 +212,7 @@ def setup_parser():
     parser.add_argument('--radio', help='maker and model as Hamlib lists them, such as "Icom IC-7300"')
     parser.add_argument('--hamlib-model', type=int, help='Hamlib model number, in place of the name')
     parser.add_argument('--rigctld', metavar='HOST:PORT', help='the rigctld that controls the radio, where you run one yourself')
+    parser.add_argument('--no-cat', action='store_true', help='the radio has no CAT control: you set its dial by hand')
     parser.add_argument('--cat-baud', type=int, help='CAT serial speed')
     parser.add_argument('--ptt', '--ptt-line', dest='ptt', choices=('cat', 'rts', 'dtr', 'vox'),
                         help='what keys the radio: CAT, the RTS or DTR line of a serial port, or its VOX')
@@ -291,6 +293,20 @@ def keying_port(line, cat=None):
                    for label, port in serial_choices()])
 
 
+LINES = [('RTS line of a serial port', 'rts'), ('DTR line of a serial port', 'dtr')]
+
+
+def uncontrolled_radio(args):
+    """`generic_radio`'s answer for a radio with no CAT."""
+    if args.ptt == 'cat':
+        raise ValueError('A radio with no CAT is keyed by its VOX, or by the RTS or DTR line of a serial port.')
+    print('Without CAT you set the frequency, mode and power on the radio, and each mail call asks you to. '
+          'Chat and the other modes that change frequency need CAT.')
+    keying = args.ptt or choose('What keys the radio', [("The radio's VOX", 'vox'), *LINES])
+    ptt = '' if keying == 'vox' else args.ptt_port or keying_port(keying)
+    return 'generic', dict(cat='none', mode='USB'), '', keying, ptt
+
+
 def generic_radio(args):
     """The rig's name, and for a radio without a profile of its own its facts, CAT port,
     keying and PTT port."""
@@ -306,10 +322,11 @@ def generic_radio(args):
             return radios.NAMED[picked.model], None, None, None, None
     facts = radios.facts(picked.model)
     known = dict(model=picked.model, mode=facts.mode, identity=picked.name)
+    if facts.watts:
+        known['max_watts'] = facts.watts
     for hint in radios.MENUS.get(picked.model, ()):
         print('On the radio: ' + hint)
-    ways = ([('CAT command', 'cat')] if facts.cat_ptt else []) + [
-        ('RTS line of a serial port', 'rts'), ('DTR line of a serial port', 'dtr'), ("The radio's VOX", 'vox')]
+    ways = ([('CAT command', 'cat')] if facts.cat_ptt else []) + [*LINES, ("The radio's VOX", 'vox')]
     interactive = args.hamlib_model is None and args.radio is None
     keying = args.ptt or (choose('What keys the radio', ways) if interactive else ways[0][1])
     ptt = args.ptt_port if keying in ('rts', 'dtr') else ''
@@ -340,7 +357,7 @@ def generic_radio(args):
 def setup(argv=None):
     parser = setup_parser()
     args = parser.parse_args(argv)
-    from . import capability
+    from . import capability, station
     capability.check('setup', 'dependencies')
     path = operator.station_file()
     if path.is_file() and not args.replace:
@@ -350,11 +367,14 @@ def setup(argv=None):
         raise ValueError('Drive must be greater than zero and at most 1; radio power must be 1–100 W.')
     dependencies(args.install_system_deps)
     radio = cat = keying = ptt = None
-    rig = args.rig or ('generic' if args.radio or args.hamlib_model is not None else
+    rig = 'no-cat' if args.no_cat else args.rig or ('generic' if args.radio or args.hamlib_model is not None else
                        choose('Your radio', [('Yaesu FTDX10 (USB audio)', 'ftdx10'),
                                              ('Yaesu FT-891 (external sound card)', 'ft891'),
-                                             ('Another radio', 'generic')]))
-    if rig == 'generic':
+                                             ('Another radio', 'generic'),
+                                             ('A radio with no CAT control', 'no-cat')]))
+    if rig == 'no-cat':
+        rig, radio, cat, keying, ptt = uncontrolled_radio(args)
+    elif rig == 'generic':
         rig, radio, cat, keying, ptt = generic_radio(args)
     if rig != 'generic' and args.ptt in ('cat', 'vox'):
         raise ValueError(f'{rig} is keyed by the RTS or DTR line of its second serial port.')
@@ -387,10 +407,12 @@ def setup(argv=None):
         print(vox.ONCE + ' On the radio, set the shortest VOX delay.')
     audio_in = args.audio_in or choose('Radio sound card input', audio_choices('input'))
     audio_out = args.audio_out or choose('Radio sound card output', audio_choices('output'))
-    named = radio['identity'] if radio else rig.upper()
-    control = cat or f'rigctld at {radio["host"]}:{radio["port"]}'
+    named = radio.get('identity', 'Radio with no CAT') if radio else rig.upper()
+    control = cat or (f'rigctld at {radio["host"]}:{radio["port"]}' if 'host' in radio else 'by hand')
     print(f'{named} · {call} · {grid}\nControl: {control} · PTT: {f"{keying.upper()} {ptt}".rstrip()}\nAudio: {audio_in} → {audio_out}\n'
-          f'Later mail calls will prepare the radio for {radio["mode"] if radio else "DATA USB"} at {args.power:g} W.\n'
+          + ('' if radio and 'cat' in radio else
+             f'Later mail calls will prepare the radio for {station.said_mode(radio["mode"] if radio else "PKTUSB")} '
+             f'at {args.power:g} W.\n') +
           'Initial audio drive is provisional; keep ALC out of compression during the first call.')
     transmit = args.transmit
     if not transmit and sys.stdin.isatty():
@@ -404,7 +426,9 @@ def setup(argv=None):
                   drive=args.drive, power=args.power, transmit=transmit, pskreporter=report,
                   radio=radio, keying=keying)
     print(f'Saved {path}. Setup has not transmitted.')
-    if transmit:
+    if transmit and rig == 'generic' and 'cat' in radio:
+        print('On the first call, watch ALC and lower tx_drive in that file if it moves.')
+    elif transmit:
         print('Run hfmodem console rig drive to measure the drive at operating power.')
     return 0
 
@@ -414,7 +438,7 @@ def eligible(peers, cfg, mode, band=None):
     permitted = roster.licensed(mode, cfg)
     result = []
     for peer in peers:
-        if peer.get('inactive_since'):
+        if peer.get('inactive_since') or peer.get('kind', 'mail') != 'mail' or gateways.service(peer) == 'RadioPost':
             continue
         if mode == 'pactor' and peer.get('advertised_mode') and not re.search(r'\b[34]\b', peer['advertised_mode']):
             continue
@@ -479,19 +503,26 @@ def inbox():
     return 0
 
 
-MAIL_MODEMS = [('PACTOR: the most gateways, and steady when signals are weak or fading', 'pactor'),
-               ('VARA HF: fast when signals are good, with fewer gateways', 'vara'),
-               ('ARDOP: many gateways, usually slower; suits short messages', 'ardop')]
+MAIL_MODEMS = [('PACTOR: steady when signals are weak or fading', 'pactor'),
+               ('VARA HF: fast when signals are good', 'vara'),
+               ('ARDOP: usually slower; suits short messages', 'ardop'),
+               ('Robust Packet', 'rpr'),
+               ('Data2G', 'data2g'),
+               ('Mercury', 'mercury'),
+               ('Aether HF', 'aether'),
+               ('Ion HF', 'ion')]
 
 
 def winlink_parser():
     parser = argparse.ArgumentParser(prog='hfmodem winlink', description='Set up, choose a gateway and exchange Winlink mail. Ctrl-C stops the session.')
-    parser.add_argument('mode', nargs='?', choices=('pactor', 'vara', 'ardop', 'rpr'), help='mail modem')
+    from hfmodem.core import rxwidth
+    rxwidth.add_choice(parser)
+    parser.add_argument('mode', nargs='?', choices=[mode for _, mode in MAIL_MODEMS], help='mail modem')
     parser.add_argument('peer', nargs='?', help='gateway callsign or full channel ID')
     parser.add_argument('--band', type=int, help='only gateways on this band, in metres')
     parser.add_argument('--sid', default='', help='client name and version to announce; defaults to [station] client_sid')
     parser.add_argument('--refresh', action='store_true', help='bring the station list up to date first')
-    parser.add_argument('--csv', type=Path, help='read a saved winlink.org channel CSV and download nothing')
+    parser.add_argument('--csv', type=Path, help='read a saved winlink.org channel CSV offline (PACTOR, VARA, ARDOP or RPR)')
     parser.add_argument('--dry-run', action='store_true', help='preview the mail call without opening hardware')
     parser.add_argument('--execute', action='store_true', help='start the reviewed call without another prompt')
     parser.add_argument('--install-system-deps', action='store_true', help='install missing radio tools')
@@ -507,9 +538,11 @@ def winlink_parser():
 RECEIVE_ONLY = 'Station is receive-only. Run hfmodem console setup --replace --transmit to enable explicit calls.'
 
 
-def call_words(mode, peer, send=None, client_sid=None):
+def call_words(mode, peer, send=None, client_sid=None, rx_width=None):
     """The console command for one mail call. Without a send it only receives."""
     words = [mode, 'fly', peer['id'], '--sense', '--no-witness', '--prepare-radio']
+    if rx_width:
+        words += ['--rx-width', rx_width]
     if client_sid is not None:
         words += [f'--mail-sid={client_sid}']
     if mode in ('vara', 'ardop'):
@@ -519,12 +552,42 @@ def call_words(mode, peer, send=None, client_sid=None):
     return words + (['--send', str(send)] if send else [])
 
 
+def any_radio_plan(cfg, peer):
+    """What a call sets on a radio with no profile of its own, how it keys it, and what is left to the person."""
+    from . import station
+    profile, ptt = cfg.resolved_profile, cfg.rig.ptt
+    mode = station.said_mode(cfg.rig.mode)
+    power = [] if cfg.declared_power_w is None else [f'{cfg.declared_power_w:g} W RF power']
+    if ptt.backend == 'cat':
+        line = profile.get('ptt_type', 'RIG')
+        key = 'CAT command' if line == 'RIG' else line
+    else:
+        key = 'its VOX' if ptt.backend == 'vox' else ptt.line.upper()
+    if cfg.rig.cat == 'none':
+        settings = ', '.join([f'{peer["dial_hz"] / 1000:.3f} kHz', mode, *power])
+        return [f'The call will ask you to set {settings} on the radio, and then key it by {key}.']
+    facts = station.radio_facts(profile)
+    able = [(mode, not facts or facts.sets_mode), *((watts, bool(cfg.rig.max_watts or facts and facts.watts) and (not facts or facts.sets_power))
+                                                          for watts in power)]
+    sets = ', '.join(['the frequency', *(what for what, can in able if can)])
+    by_hand = [what for what, can in able if not can]
+    hints = radios.MENUS.get(profile.get('radio_model') or profile.get('model'), ())
+    return [f'The call will set {sets}, and key the radio by {key}.',
+            *([station.set_by_hand(by_hand)] if by_hand else []), *('On the radio: ' + hint for hint in hints)]
+
+
 def call_plan(cfg, mode, peer, send=None):
     """What one mail call will do, for the operator to read before starting it."""
-    power = 'the RF power set on the radio' if cfg.declared_power_w is None else f'{cfg.declared_power_w:g} W RF power'
+    from . import station
+    if cfg.selected_rig in station._MAIL_DATA_SETTINGS:
+        power = 'the RF power set on the radio' if cfg.declared_power_w is None else f'{cfg.declared_power_w:g} W RF power'
+        setup = [f'The call will set DATA USB, the radio data-audio route and {power}, '
+                 f'and key the radio by {cfg.rig.ptt.line.upper()}.']
+    else:
+        setup = any_radio_plan(cfg, peer)
     return [f'{mode.upper()} mail via {peer["call"]}, {peer["dial_hz"]/1000:.3f}kHz USB. '
             + ('Send and receive.' if send else 'Receive mail.'),
-            f'The call will set DATA USB, the radio data-audio route, RTS PTT and {power}.',
+            *setup,
             *(['After connecting, ARDOP can wait about 20 seconds to learn whether the gateway has Burst, '
                'its faster mode. That pause is normal.'] if mode == 'ardop' else [])]
 
@@ -611,7 +674,7 @@ def winlink(argv=None):
                 # The plan reads a file; the outbox gets the message only when a call is to send it.
                 send = Path(directory) / f'{message.mid}.b2f'
                 send.write_bytes(message.render())
-            return console(call_words(mode, peer, send, client_sid) + ['--dry-run'])
+            return console(call_words(mode, peer, send, client_sid, args.rx_width) + ['--dry-run'])
     queued = None
     try:
         dependencies(args.install_system_deps)
@@ -638,7 +701,7 @@ def winlink(argv=None):
     guided = mail.GUIDED.set(True)
     try:
         from hfmodem.operator.bootstrap import console
-        result = console(call_words(mode, peer, send, client_sid) + ['--execute'])
+        result = console(call_words(mode, peer, send, client_sid, args.rx_width) + ['--execute'])
         print('Read saved mail with: hfmodem winlink --inbox')
         return result
     finally:

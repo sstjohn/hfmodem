@@ -10,14 +10,14 @@ Host support:
 | VARA | Command/data TCP, managed TCP, optional KISS | Calling and answering, TEXT/FILES/OFF compression, chat, CQ, beacons and UI broadcasts |
 | ARDOP | Command/data TCP, managed TCP | Calling and answering; legacy Trimode CONNECT syntax; [Burst](protocols/ardop/22-BURST.md) |
 | Mercury | Command/data TCP | Calling and answering, chat, CQ; see [the modem](implementation/mercury/MODEM.md) |
-| Data2G, Aether HF | Command/data TCP | VARA's commands; [Data2G](implementation/data2g/MODEM.md), [Aether HF](console-radiopost.md#aether-hf) |
+| Data2G, Aether HF, Ion HF | Command/data TCP | VARA's commands; [Data2G](implementation/data2g/MODEM.md), [Aether HF](console-radiopost.md#aether-hf), [Ion HF](CONSOLE.md#ion-hf) |
 | Robust Packet | KISS TCP, Tracker serial, AGWPE TCP, managed Tracker | Raw frames through KISS; connected AX.25 through Tracker and AGWPE; `host = "mail"` runs hfmodem's own Winlink client in process |
 | Bateleur | Command/data TCP, STANAG 5066 node TCP | [Host interface](implementation/bateleur/HOST-API.md), [S5066 node](implementation/bateleur/S5066.md) |
 | ALE | Text TCP | [ALE host](implementation/bateleur/ALE-HOST.md) |
 | Selcall | Text TCP | [Calls and pages](protocols/bateleur/SELCALL.md) on a held channel |
 | Maritime DSC | Text TCP | [Calls and distress alerts](protocols/bateleur/DSC.md) on a held channel; alerts and urgency calls off by default |
 
-VARA, ARDOP, PACTOR, Mercury, Data2G and Aether HF also offer the experimental
+VARA, ARDOP, PACTOR, Mercury, Data2G, Aether HF and Ion HF also offer the experimental
 [Winlink Modem Host Interface](WMHI.md) on ports of its own.
 
 The station supplies the modem and radio ownership. Standalone development

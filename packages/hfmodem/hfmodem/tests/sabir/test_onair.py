@@ -93,6 +93,11 @@ def _qsy(offset: int = 0):
     return qsy
 
 
+@pytest.fixture(autouse=True)
+def _dial(monkeypatch):
+    monkeypatch.setattr(radio.Rig, "get_freq", lambda self: self.dial_hz)
+
+
 def cli(*extra: str, channel: int = CHANNEL) -> list[str]:
     """A complete armed command line, for tests that remove one thing from it.
 

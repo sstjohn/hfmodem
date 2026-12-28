@@ -282,6 +282,17 @@ def test_ping_notification_splits_the_callsign_pair():
     assert f == {"caller": "N7CAII", "target": "K6CALL", "snr": 10, "quality": 95}
 
 
+def test_2400_is_offered_only_when_requested():
+    from hfhost.config import ConfigError, parse_modems
+    table = dict(name='m', cmd_port=1, data_port=2, bandwidth='2400')
+    with pytest.raises(ConfigError):
+        parse_modems([table.copy()], ())
+    modem, = parse_modems([dict(table, dialect='ardop')], ())
+    assert _arqbw(modem) == '2400MAX'
+    for width, token in [('2400', '2400MAX'), ('2750', '2000MAX')]:
+        assert _arqbw(ModemConfig(name='m', cmd_port=1, data_port=2, bandwidth=width)) == token
+
+
 def test_bandwidth_maps_down_never_up():
     """ARDOP has nothing as wide as 2300, and a station may not use more channel
     than it was configured for."""

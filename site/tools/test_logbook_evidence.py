@@ -129,7 +129,7 @@ class PublicEvidence(unittest.TestCase):
                 unresolved = [e for e in events if e['direction'] == 'observed' and decoded(e, protocol)]
                 self.assertEqual(len(unresolved), row['unresolved_decoded'])
                 if row['keyed']:
-                    self.assertFalse(unresolved)
+                    self.assertEqual({e['attribution'] for e in unresolved} - {'from another contact on the frequency'}, set())
                 self.assertTrue(all(e.get('observation_label') == 'No decoded '+protocol+' frame'
                                     for e in events if e['direction'] == 'observed' and not decoded(e, protocol)))
 
@@ -138,7 +138,7 @@ class PublicEvidence(unittest.TestCase):
         continuation = reference['continuation']
         self.assertEqual((continuation['before_unresolved_decoded'], continuation['after_unresolved_decoded'],
                           continuation['changed_directions']), (411, 138, 309))
-        self.assertEqual(sum(row.get('unresolved_decoded', 0) for row in reference['entries'].values()), 138)
+        self.assertEqual(sum(row.get('unresolved_decoded', 0) for row in reference['entries'].values()), 151)
         expected = {
             '2026-12-08-222705-k4shp-pactor-3': [13, 0, 7],
             '2026-12-15-152957-ws8eoc-pactor-4': [44, 36, 20],
@@ -701,7 +701,7 @@ class PublicEvidence(unittest.TestCase):
                 if direction == 'rx':
                     self.assertIn(proposal, stream)
 
-    def test_december_25_and_26_evidence_shows_each_exchange(self):
+    def test_december_25_to_27_evidence_shows_each_exchange(self):
         import logbook_spectra
         for entry_id, count, verified, summary, samples, theirs, ours, proposal in (
             ('2026-12-25-212308-n5tw-ardop-burst', 69, 54, '1 sent · 1 received · link closed', 17961600, 1438, 33967, b'FC EM ZF2VJSL2M0WG 33507 33535 0\r'),
@@ -718,6 +718,14 @@ class PublicEvidence(unittest.TestCase):
             ('2026-12-26-191739-ku0hn-10-data2g', 22, 22, '1 sent · link closed', 7016960, 86, 4986, b'FC EM 4QGKG6TDBGWG 4842 4782 0\r'),
             ('2026-12-26-192049-ku0hn-10-mercury', 41, 34, '1 sent · link closed', 17671424, 86, 4997, b'FC EM LHFHMA2OVULV 4845 4792 0\r'),
             ('2026-12-26-192749-ku0hn-10-data2g', 69, 69, '1 sent · link closed', 30328320, 86, 42247, b'FC EM E1CLCRI5TEX5 41711 41747 0\r'),
+            ('2026-12-27-172403-ns0a-ardop-burst', 49, 44, '1 sent · link closed', 13291200, 201, 17450, b'FC EM VSR51NYK6XCM 17141 17155 0\r'),
+            ('2026-12-27-173226-w6ids-ardop-burst', 64, 43, '1 sent · link closed', 13262400, 238, 17456, b'FC EM 3J77OW5ILG0M 17144 17159 0\r'),
+            ('2026-12-27-173811-n5tw-ardop-burst', 47, 42, '1 sent · link closed', 14784000, 235, 17450, b'FC EM XG60KU36D3DZ 17144 17155 0\r'),
+            ('2026-12-27-174429-ns0a-ardop-burst', 45, 37, '1 sent · link closed', 13612800, 165, 9153, b'FC EM WF8V9AVDJA1R 8953 8926 0\r'),
+            ('2026-12-27-175023-w6ids-ardop-burst', 55, 43, '1 sent · link closed', 15456000, 202, 9177, b'FC EM U2R5CEDVXTRG 8956 8948 0\r'),
+            ('2026-12-27-180054-ns0a-ardop-burst', 46, 39, '1 sent · link closed', 14707200, 165, 17459, b'FC EM HW3ZPF402PJP 17151 17164 0\r'),
+            ('2026-12-27-180705-w6ids-ardop-burst', 47, 39, '1 sent · link closed', 12662400, 202, 17462, b'FC EM GV71L9IAOP0I 17154 17165 0\r'),
+            ('2026-12-27-181243-n5tw-ardop-burst', 55, 48, '1 sent · link closed', 17476800, 138, 17472, b'FC EM 2LR9PUEQDK80 17170 17177 0\r'),
         ):
             with self.subTest(entry=entry_id):
                 with zipfile.ZipFile(evidence.ROOT/(entry_id+'.zip')) as archive:
@@ -737,6 +745,68 @@ class PublicEvidence(unittest.TestCase):
                     self.assertEqual(len(stream), total)
                     exchange += stream
                 self.assertIn(proposal, exchange)
+
+    def test_december_26_chicago_evening_mail_streams(self):
+        import logbook_pages as pages
+        import logbook_spectra
+
+        entries = {e['id']: e for e in catalogue.load()['entries']}
+        for ident, width, dial, samples, sent, received, mid, tx, rx in (
+            ('2026-12-26-194214-ku0hn-10-data2g', 500, 7101300, 10656768, 1, 0, 'HPRGE8EOSYDG', 4985, 86),
+            ('2026-12-27-000823-kg9ni-2-aether-hf', 500, 3596000, 7383040, 1, 0, 'kzsixa7t7hcqn26avhta', 518, 87),
+            ('2026-12-27-005003-kg9ni-2-aether-hf', 2300, 3586000, 30882816, 0, 1, 'amo5cemtwqbam6davzaq', 184, 3309),
+            ('2026-12-27-015527-ku0hn-10-data2g', 500, 3596000, 27049728, 1, 0, 'PANDRON7UXDN', 4985, 86),
+            ('2026-12-27-021417-k7ek-10-data2g', 2300, 3593000, 19815424, 1, 0, 'U5L58RJFJ2Y1', 1824, 85),
+            ('2026-12-27-022401-k7ek-10-data2g', 2300, 3593000, 17506560, 1, 0, 'PBQO535FIKKZ', 5000, 85),
+            ('2026-12-27-045802-kk4oda-1-aether-hf', 500, 3590000, 40668928, 1, 0, 'pja4a46w5hb7n2mg25va', 1624, 87),
+        ):
+            with self.subTest(entry=ident), zipfile.ZipFile(evidence.ROOT/(ident+'.zip')) as archive:
+                entry = entries[ident]
+                events = json.loads(archive.read('events.json'))
+                manifest = json.loads(archive.read('manifest.json'))
+                rp = ident.endswith('aether-hf')
+                self.assertEqual(entry['activity'], 'RadioPost mail' if rp else 'Winlink mail')
+                self.assertEqual((manifest['protocol'], manifest['bw_hz']), ('Aether HF' if rp else 'Data2G', width))
+                self.assertEqual(entry['dial_hz'], dial)
+                self.assertEqual(entry['transcript_facts'], dict(sent=[mid]*sent, received=[mid]*received,
+                                                               close='015527' not in ident))
+                self.assertEqual(entry['audio_selection']['last_sample'], samples)
+                self.assertAlmostEqual(manifest['duration_s'], samples/48000, places=5)
+                self.assertEqual(logbook_spectra.index()[ident]['clock'], logbook_spectra.clock(manifest))
+                self.assertEqual(manifest['recording']['transmit_mix']['recording_index_sha256'],
+                                 entry['audio_selection']['recording_index_sha256'])
+                self.assertEqual(entry['assets'][0]['sha256'], manifest['recording']['listening_sha256'])
+                self.assertEqual(catalogue.public_entry(entry, manifest)['outcomeFacts']['kind'], 'mail')
+                page = pages.shell(entry, pages.manifest_for(entry))
+                self.assertIn(mid, page)
+                self.assertNotRegex(page, r'/(?:Users|private)/|operator-data|password')
+                self.assertEqual({e['direction'] for e in events}, {'tx', 'rx'})
+                streams = {}
+                for direction, size in (('tx', tx), ('rx', rx)):
+                    stream = b''
+                    for event in events:
+                        if event['direction'] != direction:
+                            continue
+                        if direction == 'tx':
+                            self.assertEqual(event['acquisition']['lane'], 'submitted-tx')
+                        for block in event.get('payloads', []):
+                            at, raw = block['position'], bytes.fromhex(block['hex'])
+                            self.assertIn(block['hex'], page)
+                            self.assertLessEqual(at, len(stream))
+                            self.assertEqual(stream[at:at+len(raw)], raw[:len(stream)-at])
+                            stream = stream[:at]+raw+stream[at+len(raw):]
+                    self.assertEqual(len(stream), size)
+                    streams[direction] = stream
+                if rp:
+                    self.assertIn('RadioPost MSG', page)
+                    self.assertIn('RadioPost RECEIPT', page)
+                    self.assertNotIn('Winlink', page)
+                    self.assertEqual(entry['outcome']['delivered'], sent)
+                    self.assertIn('gateway receipt' if sent else '1 received', page)
+                else:
+                    self.assertIn(b'FC EM '+mid.encode(), streams['tx'])
+                    self.assertTrue(streams['tx'].endswith(b'FQ\r'))
+                    self.assertTrue(streams['rx'].endswith(b'FF\r'))
 
     def test_data2g_bursts_name_their_sender_signal_and_result(self):
         with zipfile.ZipFile(evidence.ROOT/'2026-12-26-171909-ku0hn-10-data2g.zip') as archive:
@@ -1221,8 +1291,8 @@ class PublicEvidence(unittest.TestCase):
         for entry in entries:
             self.assertEqual(frozen[entry['id']]['binding'],evidence.binding(entry))
         self.assertEqual({archive.stem for archive in evidence.ROOT.glob('*.zip')}, set(frozen))
-        self.assertEqual(sum(e['events'] for e in frozen.values()),39553)
-        self.assertEqual(sum(e['verified'] for e in frozen.values()),13092)
+        self.assertEqual(sum(e['events'] for e in frozen.values()),40432)
+        self.assertEqual(sum(e['verified'] for e in frozen.values()),13876)
         sizes=[p.stat().st_size for p in evidence.ROOT.iterdir() if p.is_file()]
         self.assertLessEqual(sum(sizes),40_000_000)
         self.assertLessEqual(max(sizes),5_000_000)

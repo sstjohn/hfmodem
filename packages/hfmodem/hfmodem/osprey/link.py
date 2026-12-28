@@ -8,6 +8,7 @@ import secrets
 
 import numpy as np
 
+from hfmodem.core import mark
 from . import frames as f
 from .blocks import BadBlock, Reader, Writer
 from .modem import WAVEFORMS, tones
@@ -32,7 +33,7 @@ class Burst:
         prefix = self.control.duration if self.control else 0.
         return prefix+.3+len(self.payloads)*m.samples/RATE+(len(self.payloads)-1)*m.gap
 
-    def render(self, waves=WAVEFORMS):
+    def render(self, waves=WAVEFORMS, *, marked=False):
         chunks = [np.zeros(800, np.float32)]
         if self.control:
             # The control tail and data lead together give the 300 ms gap.
@@ -45,7 +46,12 @@ class Burst:
                 chunks.append(np.zeros(round(wave.mode.gap*RATE), np.float32))
             chunks.append(wave.modulate(payload, self.seed))
         chunks.append(np.zeros(1600, np.float32))
-        return np.concatenate(chunks)
+        audio = np.concatenate(chunks)
+        if marked and not self.seed and self.payloads and self.payloads[0][0] >> 5 == 6:
+            # The code starts at key-down. Keep the lead and tail silent.
+            on = slice(len(chunks[0]), -len(chunks[-1]))
+            audio[on] = mark.put(audio, RATE)[on]
+        return audio
 
 
 def slot_end(end, sent, answer, count, floor, pattern=False, *, status=CONTROL):
@@ -132,7 +138,7 @@ class Session:
         self.require_call(self.width)
         self.recent = self.expired = None
         self.source, self.target = src.upper(), dst.upper()
-        self.session = session or 2*(1+(self.randbelow or secrets.randbelow)(63))
+        self.session = session or self.new_session()
         self.tones = not self.can_send(CONTROL)
         self.request = f.call(src, dst, self.session, self.width, self.tones)
         self.state, self.caller, self.when = "calling", True, now
@@ -365,17 +371,32 @@ class Session:
             message = replace(message, base=0, needs=(0,)*8, gap=0, loss=0)
         return self.short(self.control_mode(), message.pack(), self.seed)
 
-    def round(self, *, prefix=0.):
+    def round(self, *, reply_count=None):
+        """A reply count of zero acknowledges the peer without asking for more."""
         name = self.ladder[self.grant]
         mode = MODES[name]
         if not self.can_send(name):
             return
+        embedded = reply_count is not None and self.caller and self.grant != 0 and mode.payload >= 48
+        prefix = None
+        limit = self.limit
+        if reply_count is not None and not embedded:
+            prefix = self.control_mode()
+            if not self.can_send(prefix):
+                return
+            limit -= MODES[prefix].air+.3
         count = min(self.count, mode.maximum)
-        while count and not fits(mode, self.limit-prefix, count):
+        while count and not fits(mode, limit, count):
             count -= 1
-        groups = self.tx.round(mode, count, floor=not self.grant, repeat=self.pattern_after)
+        groups = self.tx.round(mode, count, floor=not self.grant, repeat=self.pattern_after, control=embedded)
         if not groups:
             return
+        report = control = None
+        if reply_count is not None:
+            report = replace(self.control(reply_count), own_rung=self.grant,
+                             own_count=len(groups), own_number=self.number)
+            if prefix:
+                control = self.short(prefix, report.pack(), self.seed)
         self.credit = {}
         for group in groups:
             for part in group:
@@ -383,17 +404,19 @@ class Session:
                 self.credit[number] = self.credit.get(number, 0)+len(part.pieces)
         payloads = tuple(f.Data(self.number, self.tx.next-1, group, len(groups)-1-j,
                                 bool(self.tx.queue), 0 if self.caller else self.slot,
-                                self.pattern_after, self.deaf).pack(mode.payload)
+                                self.pattern_after, self.deaf, report if embedded and not j else None).pack(mode.payload)
                          for j, group in enumerate(groups))
         self.pattern_after = False
         self.last_round = self.number, self.grant, len(groups)
         self.rounds += 1
-        return Burst(name, payloads, self.seed)
+        return Burst(name, payloads, self.seed, control=control)
 
     def feedback(self, msg):
         """Return whether the peer confirmed anything or named another rung."""
         useful = False
-        self.peer_deaf, self.peer_level, self.peer_more = msg.deaf, msg.snr, msg.more
+        self.peer_deaf, self.peer_level = msg.deaf, msg.snr
+        if msg.kind != 1:
+            self.peer_more = msg.more
         if msg.kind in (0, 3):
             report = msg.base, msg.needs
             if report != self.peer_report:
@@ -469,6 +492,10 @@ class Session:
         if self.caller and number != self.number:
             return
         if not self.caller:
+            # A grant in the first frame applies through the end of this round.
+            if msg or number != self.number or not self.ack_due:
+                self.turn = bool(msg and msg.count and msg.kind in (0, 3))
+                self.question = bool(msg and msg.kind == 1)
             if number != self.number:
                 self.received.clear()
             self.number = number
@@ -500,12 +527,14 @@ class Session:
                 self.barren = 0
             elif asked:
                 self.barren += 1
-                # The peer reads the floor whatever rung it last asked for.
                 if self.barren >= 2 and self.can_send(self.ladder[0]):
                     self.grant, self.count = 0, 1
             if not self.caller and msg.kind == 1:
-                if self.last_data != (msg.own_number, msg.rung) and msg.rung == self.want:
-                    self.missed_round(msg.rung, now, question=True)
+                # The question describes the old round. Keep its actual receive state.
+                if self.last_data != (msg.own_number, msg.rung):
+                    self.peer_more = True
+                    if msg.rung == self.want:
+                        self.missed_round(msg.rung, now, question=True)
             elif not data:
                 self.last_data = None
             self.announced = None
@@ -524,6 +553,7 @@ class Session:
                 delay = max(delay, control_delay)
             else:
                 self.announced = None
+                self.turn = False
         if data:
             self.last_data = number, rung
             self.proven = rung
@@ -548,8 +578,8 @@ class Session:
                 if self.caller:
                     self.place(end+.5)
                 elif now <= end+delay:
-                    self.turn = self.question = False
                     self.place(end+.9, delay)
+                    self.first_slot, self.grant_delay = self.when, delay
                 return
             history = self.loss//2 if self.loss < 15 else 0
             expected = max(self.received)+1
@@ -572,8 +602,6 @@ class Session:
         elif not (msg and msg.kind == 3 and not msg.count and not msg.own_count) and now <= end+delay:
             self.place(end+.9, delay)
             self.first_slot, self.grant_delay = self.when, delay
-            self.turn = bool(msg and msg.count and msg.kind in (0, 3))
-            self.question = bool(msg and msg.kind == 1)
 
     def disconnect_heard(self, end, now):
         seed = self.seed if self.active else self.recent[1]
@@ -620,13 +648,26 @@ class Session:
         self.place(end+(.7 if self.caller else .9), inf if self.caller else .8)
         self.opened = self.closes = -inf
 
+    def new_session(self):
+        return 2*(1+(self.randbelow or secrets.randbelow)(63))
+
     def next_call(self):
-        cycle = (NARROW, CONTROL) if self.width == 500 else (WIDE, NARROW, NARROW)
-        choices = [m for m in cycle if self.can_send(m)]
-        if self.can_send(CONTROL) and (self.tries < 2 or not choices):
-            name = CONTROL
+        """Six short calls for a station that scans, then a slow one before every three more."""
+        slow = [m for m in ((NARROW,) if self.width == 500 else (WIDE, NARROW)) if self.can_send(m)]
+        after = self.tries-6
+        if self.tones:
+            name = slow[self.tries % len(slow)]
+        elif slow and after >= 0 and after % 4 == 0:
+            name = slow[after//4 % len(slow)]
         else:
-            name = choices[(self.tries-(0 if self.tones else 2)) % len(choices)]
+            name = CONTROL
+        if self.tries:
+            # A repeat within a session is answered on the slow tones, which costs 24 s of listening
+            # and leaves the contact there. A call of its own is answered as short as it was sent.
+            old = self.session
+            while self.session == old:
+                self.session = self.new_session()
+            self.request = f.call(self.source, self.target, self.session, self.width, self.tones)
         self.tries += 1
         return self.short(name, self.request)
 
@@ -647,10 +688,21 @@ class Session:
                                 snr=-24, needs=(0,)*8, gap=0, own_number=old, highest=0)
                 return self.short(self.control_mode(), ask.pack(), self.seed)
             if self.ack_due or self.turn:
+                count = self.length if self.peer_more else 0
+                acknowledge = self.ack_due
                 self.ack_due = self.turn = False
                 self.rounds = 0
-                return self.poll(self.length if self.peer_more else 0)
+                if acknowledge and self.pending:
+                    burst = self.round(reply_count=count)
+                    if burst:
+                        return burst
+                return self.poll(count)
             if self.pending:
+                # A status without a grant did not tell the peer to listen on the floor.
+                if not self.grant and self.barren:
+                    burst = self.round(reply_count=0)
+                    if burst:
+                        return burst
                 burst = self.round()
                 if burst:
                     return burst
@@ -670,16 +722,11 @@ class Session:
         self.pattern_run = 0
         if self.ack_due or self.question or self.peer_more:
             self.ack_due = False
-            count = self.length if self.peer_more or self.question else 0
-            request = self.announced[0] if self.announced else None
-            if (request and request.count and request.rung and request.own_rung
-                    and self.pending and not self.deaf and not self.peer_deaf):
-                name = self.control_mode()
-                burst = self.round(prefix=MODES[name].air+.3)
+            count = self.length if self.peer_more else 0
+            if self.turn and self.pending and (self.received or self.announced):
+                burst = self.round(reply_count=count)
                 if burst:
-                    poll = replace(self.control(count), own_rung=self.grant,
-                                   own_count=len(burst.payloads), own_number=self.number)
-                    return replace(burst, control=self.short(name, poll.pack(), self.seed))
+                    return burst
             return self.poll(count)
         return self.poll(0, 2)
 
@@ -758,9 +805,7 @@ class Session:
         self.muted = end
         name = burst.name
         if self.state == "calling":
-            floor = LADDERS[self.width][0] if name == CONTROL else name
-            wait = 8 if name == CONTROL and self.tries == 1 else 37.5 if floor == NARROW else 24
-            self.place(end-.2+wait)
+            self.place(end-.2+{NARROW: 37.5, WIDE: 24}.get(name, 8))
         elif self.state in ("cq", "replying"):
             self.finish()
         elif self.state == "closing":
@@ -775,31 +820,38 @@ class Session:
                 return
             floor = self.ladder[0]
             data = name not in (CONTROL, FAST_CONTROL) and burst.payloads[0][0] != 7
+            if not data or burst.control:
+                raw = (burst.control or burst).payloads[0]
+                poll = f.Control.read(raw if len(raw) == 14 else raw[1:15], self.ladder)
+            else:
+                poll = f.Data.read(burst.payloads[0], self.size, self.ladder, self.grant).control
             if self.caller:
                 if data:
                     self.retry = self.last_round
-                    count = 0
-                else:
-                    raw = burst.payloads[0]
-                    request = f.Control.read(raw if len(raw) == 14 else raw[1:15], self.ladder)
-                    count = request.count if request.kind in (0, 3) else 0
+                count = poll.count if poll and poll.kind in (0, 3) else 0
                 status = floor if self.deaf or self.peer_tones else CONTROL
-                answer = self.ladder[self.want] if count else status
+                answer = self.ladder[poll.rung] if count else status
                 close = slot_end(end, name, answer, count, floor, status=status)
+                if burst.control:
+                    # With only the prefix decoded the peer times the round by its charge.
+                    mode = MODES[name]
+                    close += len(burst.payloads)*max(0., mode.air-mode.samples/RATE)
+                    close += max(0., MODES[burst.control.name].delay-mode.delay)
+                if data and count:
+                    # A lost status frame may still be followed by the full grant.
+                    close += .3+MODES[status].air
                 if data:
                     self.opened, self.closes = end+1.45, close+.8
                 else:
                     self.opened = self.closes = -inf
-                if not data and request.kind == 3 and not request.count:
+                if not data and poll.kind == 3 and not poll.count:
                     self.place(end+.7)
                 else:
                     self.place(close+.7)
                     if count:
                         self.waiting_for = self.when
                 return
-            if not data or burst.control:
-                raw = (burst.control or burst).payloads[0]
-                poll = f.Control.read(raw if len(raw) == 14 else raw[1:15], self.ladder)
+            if poll:
                 if poll.count and (self.floor_misses == 2 or self.proven is not None and self.want != self.proven):
                     requested = MODES[self.ladder[self.want]]
                     self.waiting_for = end+.7+.61+requested.charge(poll.count)+requested.delay

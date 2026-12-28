@@ -24,7 +24,14 @@ export class Receive extends EventTarget {
     return () => { if (!ended) { ended = true; this.wants[part]--; this.update(); } };
   }
 
-  get asked() { return {rows: this.wants.rows > 0 && !document.hidden, sound: this.wants.sound > 0}; }
+  get asked() {
+    const request = {rows: this.wants.rows > 0 && !document.hidden, sound: this.wants.sound > 0};
+    if (this.mode != null) request.am = this.mode === 'am';
+    if (this.mode === 'clean') request.clean = true;
+    return request;
+  }
+
+  choose(mode) { this.mode = mode; this.update(); }
 
   update() {
     const asked = this.asked;

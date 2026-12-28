@@ -350,24 +350,30 @@ class CallingMonitor:
     pump thread hands the child contiguous audio every `POLL_S` and collects
     what it read; `deliver` runs on the chat's thread and is the only place
     items are shown. `switches` turns the reader's decoders on and off; the pump
-    tells the child within `POLL_S`.
+    tells the child within `POLL_S`. `close` ends the child, and `attach` starts
+    another; with `begin` False the first waits for `attach` too.
     """
 
     rate = FS
 
-    def __init__(self, mycall):
+    def __init__(self, mycall, *, begin=True):
         self.audio, self.mycall = None, mycall.upper()
         self.context = lambda: None
-        self.failure, self._said = None, False
         self._lock = threading.Lock()
+        self.switches = Switches(MODES)
+        self._child = None
+        if begin:
+            self._begin()
+
+    def _begin(self):
+        self.failure, self._said = None, False
         self._queue, self._queued = deque(), 0
         self._out = deque(maxlen=512)
         self._listening, self._behind = None, False
-        self.switches = Switches(MODES)
-        self._told = self.switches.on
+        self._told = frozenset(MODES)
         spawn = multiprocessing.get_context('spawn')
         self._inbox, self._results = spawn.Queue(maxsize=round(BACKLOG_S / POLL_S)), spawn.Queue()
-        self._child = spawn.Process(target=_read, args=(self._inbox, self._results, mycall),
+        self._child = spawn.Process(target=_read, args=(self._inbox, self._results, self.mycall),
                                     name='pactor-calling-monitor', daemon=True)
         _start_single_threaded(self._child)
         self._stop = threading.Event()
@@ -375,6 +381,8 @@ class CallingMonitor:
         self._thread.start()
 
     def attach(self, audio):
+        if self._child is None:
+            self._begin()
         audio.subscribe(self, removable=True)
         self.audio = audio
 
@@ -511,6 +519,10 @@ class CallingMonitor:
                 self.audio.unsubscribe(self, timeout=timeout)
                 self.audio = None
         finally:
+            self._end(timeout)
+
+    def _end(self, timeout):
+        if self._child is not None:
             self._stop.set()
             self._thread.join(timeout)
             try:
@@ -526,3 +538,4 @@ class CallingMonitor:
             for channel in (self._inbox, self._results):
                 channel.cancel_join_thread()
                 channel.close()
+            self._child = None

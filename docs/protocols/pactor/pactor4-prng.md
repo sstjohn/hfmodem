@@ -2,8 +2,8 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # PACTOR-4 C2 generator and PRNG
 
-Coded Modulation Library (CML) recipes construct the second turbo component's
-input permutations for twelve of the thirteen runtime sizes. The
+Seeded recipes construct the second turbo component's input permutations for
+twelve of the thirteen runtime sizes. The
 1160-entry permutation is the column walk with
 [two position cycles](pactor4-c2-derivation.md#the-1160-entry-table) and draws no
 random numbers here.
@@ -56,11 +56,7 @@ For an explicit nonnegative seed, initialize `x = y = max(seed, 1)`.
 Advance the first recurrence 40 times, with loop index 39 down to 0; store
 its last 32 outputs at `shuffle[31]` through `shuffle[0]`. Set
 `previous = shuffle[0]`, then execute and discard one complete draw.
-The constructor seeds are listed in the [recipe table](pactor4-c2-derivation.md#recovered-recipes).
-
-CML's time seed is the sum of zero-based month, day of month, hour, minute
-and second. This sum does not specify a unique timestamp.
-The offline tool supplies that sum directly.
+The constructor seeds are listed in the [recipe table](pactor4-c2-derivation.md#recipes).
 
 Initialize once per session. Each constructor call resets its permutation
 array, but retains both recurrence states, the shuffle array and `previous`.
@@ -86,7 +82,7 @@ are included. A symmetric endpoint convention or testing an already-swapped
 array produces a different constructor.
 
 Rejected proposals still consume two draws. The listed recipes stop after
-20N **accepted swaps**, while upstream CML defaults to 10N. A proposal-count
+20N **accepted swaps**. A proposal-count
 limit is an execution limit, not an alternative recipe.
 
 ## Sessions that must stay intact
@@ -106,7 +102,7 @@ See the [complete recipes and hashes](pactor4-c2-derivation.md).
 ## Runtime tables and evidence
 
 Lower-profile runtime permutations start from the column walk and apply stored
-position swaps. Those swaps encode the final permutation, not accepted CML
+position swaps. Those swaps encode the final permutation, not accepted
 proposals. For SL6–10 the constructor executes the seeded recipes above, for the wheel
 build or an offline cache; all thirteen published runtime sizes retain canonical
 hashes. The offline 2484 codec uses its two-call seed-99 recipe. The 1160
@@ -129,13 +125,10 @@ proposals and 254 draws, excluding the discarded initialization draw.
 Its canonical u16-LE SHA-256 is
 `bbc4cf10386548b3c02ff9f38423310212ab41310d82a1b94bc514b887ed4db3`.
 This is an algorithm control, not a PACTOR-4 packet size. The bundled
-`python -m hfmodem.shrike.c2proof self-test` compares this and other small
-cases across the scalar, cached and audit modes, and against a fetched copy of
-the upstream implementation when given one.
+`python -m hfmodem.shrike.c2proof self-test` checks this and other small cases.
 
 ## Source definitions
 
-- [Standalone constructor](../../../packages/hfmodem/hfmodem/shrike/c2proof/cml/cml_generate.c)
+- [Standalone constructor](../../../packages/hfmodem/hfmodem/shrike/c2proof/s_random.c)
 - [Recipe verification](../../../packages/hfmodem/hfmodem/shrike/c2proof/__main__.py)
 - [Runtime reconstruction](../../../packages/hfmodem/hfmodem/shrike/p4c2.py)
-- [CML attribution and license](../../../packages/hfmodem/hfmodem/shrike/c2proof/NOTICE.md)

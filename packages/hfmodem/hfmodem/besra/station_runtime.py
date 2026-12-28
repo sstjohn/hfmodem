@@ -431,8 +431,7 @@ class StationArdopModem(ModemCore):
     def set_cwid(self, value): return self._call('set_cwid', value)
     def set_radioctrl(self, value): return self._call('set_radioctrl', value)
     def connect(self, target, repeats=5): return self._call('connect', target, repeats)
-    def burst_connect(self, target, repeats=5):
-        return self._call('burst_connect', target, repeats)
+    def burst_connect(self, target, repeats=5): return self._call('burst_connect', target, repeats)
     def transmit(self, data): return self._call('transmit', bytes(data))
     def reply(self, data): return self._call('reply', bytes(data))
     def disconnect(self, *, discard=False): return self._call('disconnect', discard)

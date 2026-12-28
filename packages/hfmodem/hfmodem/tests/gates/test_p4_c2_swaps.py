@@ -95,9 +95,9 @@ def test_n1160_is_the_walk_with_two_cycles():
     assert table[-8:].tolist() == [917, 951, 985, 1019, 32, 1087, 1154, 1051]
 
 
-def test_n1160_reports_no_cml_recipe():
+def test_n1160_reports_no_recipe():
     result = subprocess.run([sys.executable,'-m','hfmodem.shrike.c2proof','--cc','compiler-that-does-not-exist',
                              'verify','1160'],capture_output=True,text=True)
     assert result.returncode == 3
-    assert '"cml_proof": false' in result.stdout
-    assert 'no_cml_recipe' in result.stdout
+    assert '"proved": false' in result.stdout
+    assert 'no_recipe' in result.stdout

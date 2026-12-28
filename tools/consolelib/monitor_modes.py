@@ -15,10 +15,12 @@ WAVEFORMS = {
     'wbhf': ('WBHF', None), 'tone39': ('39', '600/33/A10.8'),
     'tone16': ('16', '1200'), 'fsk': ('FSK', '75W'),
 }
+MULTIMODE = ('data2g', 'mercury', 'aether', 'ion', 'js8', 'selcal')
+SLOTTED = ('ft8', 'wspr', 'js8')
 NAMES = ('pchat', 'pactor', 'pactor4', 'vara', 'ardop', 'rtty', 'sitor-b', 'navtex',
-         'sabir', 'rpr', 'ale', 'selcall', 'dsc', 'hfdl', 'air-selcal', *WAVEFORMS, 'mod110', 'cw', 'rsid', 'wwv',
-         'ft8', 'wspr', 'stanag')
-CENTRES = {'cw': 700.0, 'dsc': 1700.0}
+         'sabir', 'rpr', 'packet', 'ale', 'selcall', 'dsc', 'hfdl', 'air-selcal', *WAVEFORMS, 'mod110', 'cw', 'rsid', 'wwv',
+         'ft8', 'wspr', 'ohfd', 'stanag', *MULTIMODE)
+CENTRES = {'cw': 700.0, 'dsc': 1700.0, 'packet': 1500.0, 'ohfd': 2600.0}
 ALIASES = {
     'shrike': 'pactor', 'p4': 'pactor4', 'kestrel': 'vara', 'besra': 'ardop',
     'sitor': 'sitor-b', 'lanner': 'rtty', 'robust-packet': 'rpr', 'brubru': 'rpr',
@@ -26,6 +28,8 @@ ALIASES = {
     '4529': 'stanag4529', '4539': 'stanag4539', '39': 'tone39', '16': 'tone16',
     'bateleur': 'stanag', 'stang': 'stanag', 'wwvh': 'wwv', 'melierax': 'wwv',
     'harrier': 'ft8', 'peregrine': 'hfdl',
+    'hf-packet': 'packet', 'aprs': 'packet',
+    'goshawk': 'data2g', 'osprey': 'mercury', 'kite': 'aether', 'kahu': 'ion',
 }
 
 
@@ -39,6 +43,12 @@ def canonical(name):
     return current(ALIASES.get(name.lower(), name.lower()))
 
 
+def single(name, defaults, *options):
+    return MonitorSpec(name, _interpreter(), str(RUNNERS / 'single_runner.py'),
+                       defaults[0].cwd if defaults else str(MODEM_ROOT),
+                       ('--protocol', name, *options), modes=(name,))
+
+
 def selected(args, defaults):
     """Build only the requested decoders, validating every setting before CAT."""
     name = canonical(args.monitor_mode)
@@ -47,7 +57,8 @@ def selected(args, defaults):
     order = getattr(args, 'bit_order', 'lsb')
     centre = getattr(args, 'audio_centre', None)
     if centre is not None and name not in CENTRES:
-        raise ValueError('--audio-centre is the CW tone or the DSC centre, in Hz.')
+        raise ValueError('--audio-centre is the CW tone, or the middle of the DSC or packet tones '
+                         'or of the OHFD band, in Hz.')
     if centre is None:
         centre = CENTRES.get(name, 700.0)
     if not math.isfinite(centre) or not 100 <= centre <= 4000:
@@ -65,7 +76,7 @@ def selected(args, defaults):
         lanner = next(s for s in defaults if s.name == 'lanner')
         return [replace(lanner, args=(*lanner.args, '--protocol', name.upper(),
                                      '--search-span', '2500'), modes=(name,))]
-    options = ['--protocol', name, '--audio-centre', str(centre)]
+    options = ['--audio-centre', str(centre)]
     if name in WAVEFORMS or name == 'stanag':
         from hfmodem.bateleur.modem import Mode, ASYNC_STANDARDS
         from hfmodem.bateleur.charframe import CharFormat
@@ -103,9 +114,7 @@ def selected(args, defaults):
         options += ['--standard', standard, '--bit-order', order, '--framing', framing]
         if waveform:
             options += ['--mode', waveform]
-    return [MonitorSpec(name, _interpreter(), str(RUNNERS / 'single_runner.py'),
-                        defaults[0].cwd if defaults else str(MODEM_ROOT), tuple(options),
-                        modes=(name,))]
+    return [single(name, defaults, *options)]
 
 
 def timed(specs, live, origin):
@@ -117,7 +126,21 @@ def timed(specs, live, origin):
         return specs
 
     return [replace(s, args=(*s.args, '--origin', str(origin or 0.0)))
-            if s.name in ('ft8', 'wspr') else s.for_recording() for s in specs]
+            if s.name in (*SLOTTED, 'ohfd') else s.for_recording() for s in specs]
+
+
+def usual_packet(args):
+    """The dial that puts the middle of the tones on the band's usual channel where we listen."""
+    from hfmodem.ax25 import channels
+    from hfmodem.brubru import fsk
+    known = channels.CHANNELS.get(args.band)
+    if not known:
+        raise ValueError(f'Packet has no usual frequency on {args.band} m here; give --freq, '
+                         f'or --band {", ".join(map(str, channels.CHANNELS))}.')
+    centre = args.audio_centre or fsk.CENTRE
+    args.freq = (known[0].centre_hz - centre) / 1000
+    print(f'# {known[0].name}, {known[0].centre_hz / 1000:.1f} kHz between the tones'
+          + ''.join(f'; also {c.name} (--freq {(c.centre_hz - centre) / 1000:.1f})' for c in known[1:]), flush=True)
 
 
 def peer_frequency(args):
@@ -125,6 +148,8 @@ def peer_frequency(args):
     from . import modes, roster
     name = getattr(args, 'peer', None)
     if not name:
+        if args.band and args.monitor_mode == 'packet' and not (args.freq or args.wav or args.arm):
+            usual_packet(args)
         return
     if args.freq is not None or args.wav or args.arm:
         raise ValueError('A peer selects a receiver frequency; give a peer or --freq, not both, '

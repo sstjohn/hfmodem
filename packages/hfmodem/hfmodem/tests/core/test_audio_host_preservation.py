@@ -30,7 +30,7 @@ def baseline():
     if not evidence.private_source_tree(ROOT):
         pytest.skip('base equivalence requires unshipped development git history')
     modules = {}
-    for package, name in (('core', 'audio'), ('core', 'config'), ('station', 'arbiter')):
+    for package, name in (('core', 'audio'), ('core', 'config_validation'), ('core', 'config'), ('station', 'arbiter')):
         source = subprocess.check_output(['git', 'show',
             f'{BASE}:packages/hfmodem/hfmodem/{package}/{name}.py'], cwd=ROOT, text=True)
         module = ModuleType(f'hfmodem.{package}._p4b_base_{name}')
@@ -38,6 +38,8 @@ def baseline():
         sys.modules[module.__name__] = module
         exec(compile(source, f'<{BASE}/{name}.py>', 'exec'), module.__dict__)
         modules[name] = module
+    # The base's settings are checked by the base's own rules, which know no later setting.
+    modules['config'].check_station_rig = modules['config_validation'].check_station_rig
     yield SimpleNamespace(**modules)
     for module in modules.values():
         sys.modules.pop(module.__name__, None)

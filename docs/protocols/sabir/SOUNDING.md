@@ -19,12 +19,18 @@ Type 49. Integers are big-endian.
 | 1 | Version in the high four bits, now 1. Kind in the low four: 1 call, 2 answer, 3 move |
 | 2–7 | Source callsign |
 | 8–13 | Destination callsign |
-| 14–15 | Modems the source runs: bit 0 VARA, 1 PACTOR, 2 ARDOP, 3 Mercury, 4 Data2G, 5 Aether HF, 6 JS8, 7 Robust Packet, 8 SITOR-A |
+| 14–15 | Modems the source runs: bit 0 VARA, 1 PACTOR, 2 ARDOP, 3 Mercury, 4 Data2G, 5 Aether HF, 6 JS8, 7 Robust Packet, 8 SITOR-A, 9 Ion HF |
 | 16 | S/N at which the source heard the call, in dB in 3 kHz, signed; −128 if not measured |
 | 17 | Fading on that path: 0 not measured, 1 steady, 2 slow, 3 fast |
 | 18 | The widest signal the source may send here, in units of 100 Hz; 0 if not said |
 | 19 | Zero |
 | 20–21 | CRC-16/CCITT-FALSE over bytes 0–19 |
+
+Each station uses only bits it knows. For instance, a station that knows bits
+0–8 reads `02 04` as ARDOP. A station that knows bit 9 reads ARDOP and Ion HF.
+The width is a ceiling on the available forms. At 2450 and 2750 Hz the station
+sends 25 and 28 respectively, the first codes admitting those forms. At 2400
+and 2700 Hz it sends 24 and 27.
 
 In a move, bytes 14–15 name the modem the source will call in, and bytes 16–19 are
 the USB dial in Hz where it will call. On the same frequency, zero in bytes 14–15
@@ -99,7 +105,10 @@ without its SSID, sorts first waits 8 s before it calls back or repeats a probe.
 station that has answered a probe waits 30 s for the call.
 
 A station learns that another one answers probes from a probe, or from the mark on its
-connect bursts ([UPGRADE.md](UPGRADE.md)). Chat text never tells it.
+connect bursts ([UPGRADE.md](UPGRADE.md)). Recognition is off by default.
+With `recognize = true`, the station marks and checks only ARDOP unless
+`[station] mark` lists other modes. VARA, Mercury, Data2G, Aether HF and
+Ion HF can also carry the mark. Chat text never tells it.
 
 ## Measurement
 
@@ -113,7 +122,13 @@ fading, where a strong signal reads low: 20 dB on the poor channel reads 14.
 
 ## Choice of modem
 
-`contact/choose.py` holds the rule. A modem wider than byte 18 allows is left out. Among the modems both stations run with 3 dB
+The probe can choose any of the seven modems in the table below automatically,
+even if neither station marks that modem. JS8, Robust Packet and SITOR-A
+appear in the probe but can be chosen only by name.
+
+`contact/choose.py` holds the rule. The caller uses the narrower of
+its channel and the width in byte 18. A zero there leaves the local limit in
+force. A modem with no form that fits is left out. Among the modems both stations run with 3 dB
 to spare, the one that hands over the turn soonest is chosen. If none has 3 dB to
 spare, the one that needs the least signal is.
 
@@ -122,12 +137,23 @@ spare, the one that needs the least signal is.
 | PACTOR | 2.5 | 0 dB | 3 dB | 5 dB |
 | ARDOP | 7.4 | −6 dB | 1 dB | 0 dB |
 | VARA 500 | 6.5 | −5 dB | −3 dB | −3 dB |
+| Mercury 500 | 10.5 | −12 dB | −11 dB | −9 dB |
+| Data2G 500 | 7.1 | −14 dB | −10 dB | −11 dB |
+| Aether HF 500 | 9.3 | −13 dB | −12 dB | −10 dB |
+| Ion HF 2450 | 7.1 | −13 dB | −10 dB | −10 dB |
 
 The needs are the S/N at which about half the modem's robust frames read. The turn
 times are reckoned from frame lengths, not timed on links, except ARDOP's.
 
-The choice is among these three. Mercury, Data2G, Aether HF, JS8, Robust Packet and
-SITOR-A are listed in a probe, and an operator names them, as in `/move data2g`.
+One row per modem applies at all its call widths. A saved width is kept if it fits.
+Otherwise the caller takes the widest form that fits.
+
+| Modem | Call widths, Hz | Robust frame | Short turn estimate |
+| --- | --- | --- | --- |
+| Mercury | 500, 2300, 2750 | DATAC16 | DATAC4 and DATAC16 with 1 s for turnaround |
+| Data2G | 500, 1200, 2300 | Tone mode 1 | Mode 32 with one data word, mode 50 reply and two 1 s gaps |
+| Aether HF | 500, 2300 | 24-byte tone frame | Tone data and control with 0.7 s for turnaround |
+| Ion HF | 2450 | Level 0 | Three level 3 frames, a short tone reply and 0.3 s for turnaround |
 
 PACTOR here means a link that starts at level 1 and rises to level 3 where both
 ends can; chat calls do not use level 4.
@@ -172,6 +198,30 @@ repeats and waits for answers.
 | VARA 500 | Slow | 3000 | 12.5 | 15.17 | 20.88 | 32.71 | 62.94 |
 | VARA 500 | Fast | 600 | 3.39 | 7.31 | 10.5 | 18.33 | 25.38 |
 | VARA 500 | Fast | 3000 | 12.5 | 14.87 | 19.07 | 25.31 | 44.09 |
+| Mercury 500 | Steady | 600 | 2.94 | 2.51 | 4.05 | 9.42 | 21.6 |
+| Mercury 500 | Steady | 3000 | 12.5 | 12.5 | 12.5 | 14.01 | 37.92 |
+| Mercury 500 | Slow | 600 | 2.58 | 2.5 | 2.5 | 6.46 | 17.22 |
+| Mercury 500 | Slow | 3000 | 12.5 | 12.5 | 12.5 | 12.55 | 24.93 |
+| Mercury 500 | Fast | 600 | 2.5 | 2.5 | 4.63 | 6.7 | 10.86 |
+| Mercury 500 | Fast | 3000 | 12.5 | 12.5 | 12.5 | 12.5 | 16.64 |
+| Data2G 500 | Steady | 600 | 2.5 | 2.5 | 2.5 | 7.06 | 20.78 |
+| Data2G 500 | Steady | 3000 | 12.5 | 12.5 | 12.5 | 12.5 | 35.28 |
+| Data2G 500 | Slow | 600 | 2.5 | 2.5 | 2.5 | 8.36 | 25.12 |
+| Data2G 500 | Slow | 3000 | 12.5 | 12.5 | 12.5 | 12.52 | 40.65 |
+| Data2G 500 | Fast | 600 | 2.5 | 2.5 | 2.5 | 8 | 19.01 |
+| Data2G 500 | Fast | 3000 | 12.5 | 12.5 | 12.5 | 13.44 | 32.1 |
+| Aether HF 500 | Steady | 600 | 5.11 | 6.51 | 8.75 | 20.76 | 75.06 |
+| Aether HF 500 | Steady | 3000 | 12.5 | 12.5 | 12.5 | 30.76 | 127.26 |
+| Aether HF 500 | Slow | 600 | 2.5 | 3.47 | 7.41 | 12.57 | 54.29 |
+| Aether HF 500 | Slow | 3000 | 12.5 | 12.5 | 12.5 | 14.21 | 63.51 |
+| Aether HF 500 | Fast | 600 | 3.05 | 5.28 | 5.75 | 13.15 | 62.29 |
+| Aether HF 500 | Fast | 3000 | 12.5 | 12.5 | 12.5 | 14.84 | 79.08 |
+| Ion HF 2450 | Steady | 600 | 2.5 | 2.5 | 2.69 | 9.08 | 66.86 |
+| Ion HF 2450 | Steady | 3000 | 12.5 | 12.5 | 12.5 | 12.5 | 134.43 |
+| Ion HF 2450 | Slow | 600 | 2.5 | 2.5 | 3.08 | 7.83 | 21.72 |
+| Ion HF 2450 | Slow | 3000 | 12.5 | 12.5 | 12.5 | 12.5 | 18.58 |
+| Ion HF 2450 | Fast | 600 | 2.5 | 2.5 | 3.56 | 7.84 | 9.12 |
+| Ion HF 2450 | Fast | 3000 | 12.5 | 12.5 | 12.5 | 12.5 | 12.69 |
 
 For each size, read the rate along a straight line between columns, using the
 nearest column outside the range. Divide the size by that rate to get seconds.
@@ -184,6 +234,14 @@ at level 1 and can rise to 3. ARDOP negotiates Burst at 500 Hz. VARA uses
 500 Hz with text compression. Both directions have independent noise and
 fading, including the answers. Slow fading has two paths 1 ms apart with
 0.5 Hz spread. Fast fading has two paths 2 ms apart with 1 Hz spread.
+
+`python tools/probe_modes.py` measures Mercury, Data2G and Aether HF at
+500 Hz and Ion HF at 2450 Hz. It searches for the first readable S/N in
+1 dB steps with the same noise and fading at each step and up to 20 Hz of
+tuning error. The median of three thresholds gives the need for each path.
+The text runs use those needs and the same two directions and time limits
+as `mark_campaign.py`. The tables come from
+`--frames 5 --messages 5`. `--mode ion` measures one modem.
 
 Timing starts when the caller queues the text on the link and ends when the
 other station has every byte. A link that does not open within 60 s or a

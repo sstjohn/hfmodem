@@ -71,6 +71,57 @@ def test_loss_and_idle():
     transfer(b,a,'0482802d')
 
 
+@pytest.mark.parametrize('limit, fast, robust', [(0, 37, 50), (1, 18, 48), (2, 24, 49)])
+def test_short_tail_and_retry_keep_the_requested_speed(limit, fast, robust):
+    a, b = [Transfer(KEY, d, limit) for d in (0, 1)]
+    b.wanted = fast
+
+    def answer():
+        rx = receive(b.burst().render())
+        a.receive(rx, *read_control(rx, KEY, 1))
+
+    answer()
+    a.write(b'FQ\r')
+    for version in (0, 1):
+        tx = a.burst()
+        assert tx.mode.rec == a.previous_mode == robust and a.speed == fast
+        assert tx.header.samples <= MODES[fast].samples(1)
+        assert tx.blocks[-1].version == version and a.epoch == 0
+        rx = receive(tx.render())
+        ctl, first = read_control(rx, KEY, 0)
+        if not version:
+            rx.soft[first].fill(0)
+        assert b.receive(rx, ctl, first) == (b'FQ\r' if version else b'')
+        answer()
+    assert not a.waiting
+    a.write(bytes(2000))
+    assert a.burst().mode.rec == fast
+
+
+def test_repack_only_the_unconfirmed_record_bytes():
+    a, b = [Transfer(KEY, d, 0) for d in (0, 1)]
+    a.speed = b.wanted = 37
+    a.duration = 3
+    data = bytes(MODES[37].size-1) + b'FQ\0'
+    a.write(data)
+    tx = a.burst()
+    assert tx.mode.rec == 37
+    rx = receive(tx.render())
+    ctl, first = read_control(rx, KEY, 0)
+    rx.soft[first+1].fill(0)
+    assert b.receive(rx, ctl, first) == data[:-3]
+    ack = receive(b.burst().render())
+    a.receive(ack, *read_control(ack, KEY, 1))
+    assert a.waiting == 3
+    retry = a.burst()
+    assert retry.mode.rec == 50 and retry.header.samples <= MODES[37].samples(1)
+    rx = receive(retry.render())
+    assert b.receive(rx, *read_control(rx, KEY, 0)) == data[-3:]
+    ack = receive(b.burst().render())
+    a.receive(ack, *read_control(ack, KEY, 1))
+    assert not a.waiting and a.confirmed.history == b.reader.history
+
+
 def test_inline_restart_and_deflate():
     a = Transfer(KEY,0,2)
     a.size = 1

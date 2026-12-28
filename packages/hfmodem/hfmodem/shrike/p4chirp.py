@@ -45,7 +45,7 @@ from __future__ import annotations
 from math import gcd
 
 import numpy as np
-from scipy.signal import resample_poly
+from scipy.signal import remez, resample_poly
 
 from . import coding, p4frame, pactor2, placement, spec
 
@@ -59,18 +59,12 @@ CHIRP_HZ_PER_S = 294.0              # 11.7.3
 CHIRP_START_T = 12.25
 """Empirical T/4 advance of the 12.5 T reading, calibrated against stock chirps."""
 
-QUASI_RRC = np.array([
-    0.0013033, 0.00099339, 0.00015167, -0.0021225,
-    -0.0058615, -0.01035, -0.014008, -0.014558,
-    -0.0095413, 0.002945, 0.023476, 0.050767,
-    0.081603, 0.11134, 0.13489, 0.14791, 0.14791,
-    0.13489, 0.11134, 0.081603, 0.050767, 0.023476,
-    0.002945, -0.0095413, -0.014558, -0.014008,
-    -0.01035, -0.0058615, -0.0021225, 0.00015167,
-    0.00099339, 0.0013033,
-])
-"""11.8's `scsRrc_chirp`, verbatim: 32 real coefficients, 8 per symbol, so the
-pulse spans the 4 T that 11.11's packet-length arithmetic charges for it."""
+QUASI_RRC = np.array([float(f"{tap:.5g}") for tap in remez(
+    32, [0, 0.2090863, 1, 4], [1, 0], weight=[1, 1.4], fs=8)])
+"""11.8's `scsRrc_chirp` to its five digits: 32 real coefficients, 8 per symbol, so the
+pulse spans the 4 T that 11.11's packet-length arithmetic charges for it. An equal-ripple
+low-pass filter, its stopband starting at the symbol rate and its passband edge set where
+the response at half the symbol rate is 1/sqrt(2). Frequencies are in symbol rates."""
 
 _SPS8 = 8                           # the filter's own rate: 8 samples per T
 

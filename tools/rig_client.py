@@ -180,6 +180,15 @@ class Rig:
         """An extended-framing batch closed by `q`, on one connection, read to its end."""
         return self._cmd(text, timeout, whole=True)
 
+    def freq(self) -> int | None:
+        try:
+            if self.cat is not None:
+                return self.cat.freq()
+            word = self._cmd("f\n").split()[:1]
+        except (OSError, RigError):
+            return None
+        return int(word[0]) if word and word[0].isdigit() else None
+
     def set_freq(self, hz: float) -> str:
         if self.cat is not None:
             self.cat.set_freq(int(hz))
@@ -191,6 +200,28 @@ class Rig:
             self.cat.set_mode(mode, int(passband))
             return ""
         return self._cmd(f"M {mode} {int(passband)}\n")
+
+    def follow_width(self, cfg, *, centre=1500):
+        from hfmodem.core import rigs, rxwidth
+        from hfmodem.core.cat import RigctldCat
+        profile = cfg.resolved_profile if cfg else rigs.RIGS[rigs.resolve_rig()]
+
+        def change(setting, seconds):
+            if not self.addr or not self._lock.acquire(blocking=False):
+                return False
+            try:
+                low = self.released_low is True if self.retired else self.line_state() is False
+                if self.keyed or not low:
+                    return False
+                driver = RigctldCat(*self.addr, profile=profile)
+                try:
+                    return rxwidth.apply(driver, profile, setting, seconds)
+                finally:
+                    driver.close()
+            finally:
+                self._lock.release()
+
+        return rxwidth.Follow(profile, change, self.log, centre=centre)
 
     def power_w(self, watts: float | None = None, scale_w: float = 100.0) -> float | None:
         """RFPOWER in watts, 1.0 being `scale_w`, read back after setting it to `watts`

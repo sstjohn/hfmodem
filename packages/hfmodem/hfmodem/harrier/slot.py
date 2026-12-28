@@ -1,24 +1,27 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
-"""The two modes behind one face: a message to audio, and a slot of audio to who was heard.
+"""The modes behind one face: a message to audio, and audio to who was heard.
 
 Slots are counted from the Unix epoch, and the times come from the caller, so a
-recording and a live receiver are read alike.
+recording and a live receiver are read alike. OHFD keeps no slots: a transmission may begin
+at any second, and `Heard.slot` is when it did.
 """
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from hfmodem.core.band import AMATEUR_HF_BANDS
-from hfmodem.harrier import ft8, message, wspr, wspr_message
+from hfmodem.harrier import ft8, message, ohfd, ohfd_message, wspr, wspr_message
 from hfmodem.harrier.calls import Calls
 
 #: The bandwidth every signal-to-noise ratio here is against.
 SNR_BANDWIDTH_HZ = 2500
+#: What a keying is handed over ahead of its first sample.
+READY_S = 0.4
 
 
 @dataclass(frozen=True)
@@ -31,18 +34,42 @@ class Mode:
     bits: int
     #: What the audio frequency of a signal names.
     names_hz: str
-    #: The usual dials, USB, in Hz: WSJT-X's for FT8, and WSPRnet's for WSPR.
+    #: The usual dials, USB, in Hz: WSJT-X's for FT8, WSPRnet's for WSPR, and open-hf-2800's for OHFD.
     dials: tuple[int, ...]
+    #: Where in the audio its transmissions usually go.
+    usual_hz: tuple[float, float]
+    #: How far a transmission reaches below and above the frequency that names it.
+    spread_hz: tuple[float, float]
+    #: Whether both ends must agree on the time.
+    clocked: bool = True
+
+    @property
+    def period_s(self) -> float:
+        """The time one transmission takes up."""
+        return self.slot_s if self.clocked else float(np.ceil(self.duration_s))
 
 
 FT8 = Mode("ft8", ft8.SLOT_S, ft8.START_S, ft8.DURATION_S, message.BITS, "lowest tone",
            (1840000, 3573000, 5357000, 7074000, 10136000, 14074000, 18100000, 21074000,
-            24915000, 28074000))
+            24915000, 28074000), (700, 2300), (-6, 50))
 WSPR = Mode("wspr", wspr.SLOT_S, wspr.START_S, wspr.DURATION_S, wspr_message.BITS,
             "middle of the four tones",
             (1836600, 3568600, 5287200, 5364700, 7038600, 10138700, 14095600, 18104600, 21094600,
-             24924600, 28124600))
-MODES = {m.name: m for m in (FT8, WSPR)}
+             24924600, 28124600), (1420, 1580), (-4, 4))
+
+
+def _ohfd(speed: ohfd.Speed) -> Mode:
+    wide, df = 8 * speed.spacing_hz, speed.spacing_hz
+    return Mode(f"ohfd{speed.seconds}", 1.0, 0.0, speed.duration_s, ohfd_message.BITS, "lowest tone",
+                (1850000, 3585000, 5354000, 5346500, 5371500, 7044000, 10145000, 14085000, 18106200,
+                 21085000, 24926000, 28105000),
+                (ohfd.CENTRE_HZ - 80, ohfd.CENTRE_HZ + 80 - wide), (-df, wide), clocked=False)
+
+
+#: The speed taken when none is asked for.
+OHFD_SPEED = 60
+OHFD = tuple(map(_ohfd, ohfd.SPEEDS.values()))
+MODES = {m.name: m for m in (FT8, WSPR, *OHFD)}
 
 
 @dataclass(frozen=True)
@@ -58,12 +85,15 @@ class Heard:
     grid: str
     snr_db: float
     offset_hz: float
-    dt_s: float
+    #: How late it began in its slot, for the modes that have slots.
+    dt_s: float | None
     #: False for a WSPR message that only just fits: it has no check, and wants hearing twice.
     sure: bool = True
     drift_hz: float | None = None
     power_dbm: int | None = None
     dial_hz: float | None = None
+    #: False when the clock that timed the slot looks wrong.
+    timed: bool = True
 
     @property
     def frequency_hz(self) -> float | None:
@@ -92,6 +122,8 @@ class Transmission:
 def pack(mode: Mode, text: str) -> int:
     if mode is WSPR:
         return wspr_message.pack(text)
+    if mode in OHFD:
+        return ohfd_message.pack(text)
     return int("".join(map(str, message.pack(text))), 2)
 
 
@@ -102,6 +134,10 @@ def render(mode: Mode, bits: int, hz: float, rate: int) -> Transmission:
     if mode is WSPR:
         tones = wspr.symbols(bits)
         return Transmission(mode, bits, tones, wspr.waveform(tones, hz, rate))
+    if mode in OHFD:
+        speed = ohfd.SPEEDS[int(mode.name[4:])]
+        tones = ohfd.symbols(bits, speed.seconds)
+        return Transmission(mode, bits, tones, speed.waveform(tones, hz, rate))
     tones = ft8.symbols(np.array([int(c) for c in f"{bits:0{mode.bits}b}"], dtype=np.uint8))
     return Transmission(mode, bits, tones, ft8.waveform(tones, hz, rate))
 
@@ -110,8 +146,13 @@ def decode(mode: Mode, audio: np.ndarray, rate: int, *, slot: float = 0.0, start
            calls: Calls | None = None, dial_hz: float | None = None) -> list[Heard]:
     """Who was heard in the slot that begins at sample `start` of `audio`, at Unix time `slot`.
 
-    Pass the same `calls` from slot to slot: it puts names to hashed callsigns.
+    Pass the same `calls` from slot to slot: it puts names to hashed callsigns. For OHFD,
+    `audio` is a recording of any length, and all three speeds are read.
     """
+    if mode in OHFD:
+        listener = Anytime(rate, dial_hz=dial_hz)
+        heard = listener.push(audio[start:], slot + (len(audio) - start) / rate) + listener.flush()
+        return sorted(heard, key=lambda h: h.slot)
     if mode is WSPR:
         return [Heard("wspr", slot, d.message.text, d.bits, d.message.call, "", d.message.grid,
                       d.snr_db, d.hz, d.dt_s, d.sure, d.drift_hz, d.message.power_dbm, dial_hz)
@@ -190,7 +231,7 @@ class Listener:
         elif self._empty == self._EMPTY:
             self._empty = 0
             self.clock_off_s = self._elsewhere(start)
-        return heard
+        return heard if self.clock_off_s is None else [replace(h, timed=False) for h in heard]
 
     def _elsewhere(self, start: int) -> float | None:
         """How late the signals begin that lie outside their slots, if there are any."""
@@ -204,6 +245,33 @@ class Listener:
                 half = self.mode.slot_s / 2
                 return (float(np.median(off)) + half) % self.mode.slot_s - half
         return None
+
+
+class Anytime:
+    """The listener for OHFD, whose transmissions begin when they like."""
+    clock_off_s = None
+
+    def __init__(self, rate: int, *, dial_hz: float | None = None, centre_hz: float = ohfd.CENTRE_HZ,
+                 mode: Mode = OHFD[0]):
+        self.rate, self.dial_hz = rate, dial_hz
+        self.calls = Calls()
+        #: When a transmission in `mode` can have been answered by one as long.
+        self.due_s = 2 * mode.duration_s + ohfd.LOOK_S
+        self._receiver = ohfd.Receiver(rate, centre_hz=centre_hz)
+        self._samples, self._now = 0, 0.0
+
+    def push(self, samples: np.ndarray, now: float) -> list[Heard]:
+        self._samples += len(samples)
+        self._now = now
+        return self._heard(self._receiver.push(samples))
+
+    def flush(self) -> list[Heard]:
+        return self._heard(self._receiver.flush())
+
+    def _heard(self, decodes: list[ohfd.Decode]) -> list[Heard]:
+        return [Heard(f"ohfd{d.seconds}", self._now - (self._samples - d.begun) / self.rate, d.message.text,
+                      d.info, d.message.call, "", d.message.grid, d.snr_db, d.hz, None, drift_hz=d.drift_hz,
+                      power_dbm=d.message.power_dbm, dial_hz=self.dial_hz) for d in decodes]
 
 
 def clock_remark(off_s: float) -> str:

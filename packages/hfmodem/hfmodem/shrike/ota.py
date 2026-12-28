@@ -49,6 +49,7 @@ from ..core.occupied import FILTER_HZ
 from ..core.rxreadiness import RadioMode, parse_mode_readback, parse_frequency_readback, ReceiverReadbackError
 from ..core.ptt import (VOX_DEVICE, LineKeyer, PttError, derive_ptt_port,
                         require_char_device)
+from ..core.dialcheck import hold_dial
 from ..core.rig import arm_deadman
 from ..core.rigs import RIGS, flight_defaults, mode_passband
 from hfhost.waits import sleep_until
@@ -216,6 +217,14 @@ def cat_once(argv, timeout, *, own_session=False, descriptor=None):
         raise
     return subprocess.CompletedProcess(argv, child._process.returncode,
                                        out.decode(errors="replace"), err.decode(errors="replace"))
+
+
+def hold_ota_dial(rig, dial):
+    """`hold_dial` for a rig that answers `get_freq` in text; ends the run where it cannot be held."""
+    def read():
+        got = str(rig.get_freq())
+        return int(got) if got.isdigit() else None
+    return hold_dial(dial, read, rig.set_freq, error=SystemExit)
 
 
 class Rig:
@@ -430,6 +439,31 @@ class Rig:
             print(f"Line PTT in {mode}: a port-open RTS/DTR pulse can key a carrier.", flush=True)
             self._line_mode_warned = True
         return readback
+
+    def receive_filter(self, profile, setting, seconds):
+        """Only before the first call or after stop has handed back the line."""
+        if self._down.is_set():
+            if self._keyer.released_low is not True:
+                return False
+        elif self._keyer.transport.sense() is not False:
+            return False
+        registers = list(setting.registers(profile))
+        words = [prefix + value + ';' for prefix, value, _ in registers]
+        words.extend(prefix + ';' for prefix, _, _ in registers)
+        self._close()
+        timeout = within_deadman(seconds)
+        if timeout < seconds:
+            return False
+        try:
+            result = cat_once(self._argv(*(arg for word in words for arg in ('w', word))),
+                              timeout, own_session=True, descriptor=self.descriptor)
+        except (ClaimError, subprocess.TimeoutExpired) as error:
+            raise RuntimeError('receiver filter command failed') from error
+        from ..core.ftdx10 import answer
+        for prefix, _, expected in registers:
+            if result.returncode or answer(r'\b' + prefix + r'([^;\s]+);', result.stdout) != expected:
+                raise RuntimeError(f'{prefix} readback failed')
+        return True
 
     def get_receiver_filters(self):
         from ..core.ftdx10 import read_filters
@@ -907,6 +941,7 @@ def _run(args, *, admission=None):
         print(f"rig dial {readback} Hz (signal centre ~{readback + int(spec.CENTER_FREQ_HZ)} Hz).")
         # A beat between tuning and the first key. No channel check runs here:
         # whether to transmit on a shared band is the operator's judgement.
+        hold_ota_dial(rig, dial)
         rig.arm()
         admission.opened()
         time.sleep(3)

@@ -77,7 +77,7 @@ export function runPanel({stopText = 'Stop'} = {}) {
     root.hidden = !run;
     if (!run) return;
     if (run.id !== shown) { shown = run.id; if (told !== STOPPING) told = ''; }
-    title.textContent = `${run.what}: ${standing(run)}`;
+    title.textContent = [`${run.what}: ${standing(run)}`, run.clock].filter(Boolean).join(' | ');
     said.textContent = watch.lost ? 'The station console does not answer; what is below may be old.' : told || (run.stopping ? STOPPING : '');
     stop.hidden = note.hidden = !watch.running;
     stop.textContent = run.stopping || told === STOPPING ? 'End it now' : stopText;

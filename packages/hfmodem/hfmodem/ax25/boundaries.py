@@ -15,8 +15,8 @@ class RawBoundaries:
     candidate_limit = 32
     active_limit = 16
 
-    def __init__(self, source, local):
-        self.source, self.local = source, local
+    def __init__(self, source, local, mode='rpr'):
+        self.source, self.local, self.mode = source, local, mode
         self.candidates = OrderedDict()
         self.active = {}
         self.generation = self.epoch = 0
@@ -96,7 +96,7 @@ class RawBoundaries:
             source = inherit_boundaries(SimpleNamespace(
                 traffic=False, route=route, _recording_endpoint=self._endpoint), self.source)
             self.active[slot] = source
-            contact_established(source, 'rpr', local, peer, slot=peer,
+            contact_established(source, self.mode, local, peer, slot=peer,
                                 generation=self.generation)
             cid = getattr(source, '_recording_id', None)
             if cid is not None:

@@ -5,7 +5,7 @@
 The station includes optional classic bulletin-board functionality: boards,
 messages and a few text games, reachable over the radio entrances.
 The radio entrance accepts callers in every connected mode: VARA, PACTOR, ARDOP,
-Mercury, Data2G, Aether HF, JS8, Robust Packet and SITOR-A.
+Mercury, Data2G, Aether HF, Ion HF, JS8, Robust Packet and SITOR-A.
 
 On a calling channel, type `BBS` to arrange a move before entering. A chat
 client exchanges the counted records and QSY tags. A plain modem terminal gets
@@ -29,7 +29,8 @@ To answer callers with the board, park the multimode console on a clear dial wit
 hfmodem console chat --band 20 --dial 14110000 --bbs-answer
 ```
 
-Callers in every mode reach the same board, with its messages, games
+Add `--modes vara,ardop,pactor` to answer in those modes alone; see
+[Multimode chat](CONSOLE.md#multimode-chat). Callers in every mode reach the same board, with its messages, games
 and players. Chat programs on VARA, PACTOR and ARDOP can also list and download the
 station's files with a checksum; see [Chat BBS files](VCHAT-BBS.md). A caller at a plain terminal gets a prompt, or simply types: the
 menu opens and the line is their first command. A chat client opens chat, and

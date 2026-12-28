@@ -263,6 +263,9 @@ class Receiver:
         if not heard:
             return None
         code, off, at, snr = heard[0]
+        # Refinement can move a candidate back onto the previous call's second pulse.
+        if at < self._after:
+            return None
         self._after = at + round(1.8 * FS)
         return Heard(code, round(off, 1), tuple(h[0] for h in heard[1:]), max(0, at), round(snr, 1))
 

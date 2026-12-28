@@ -35,6 +35,10 @@ class ArdopMail(ModemObserver):
 
     def __init__(self, client: MailClient):
         self.client = client
+        self.width = None
+
+    def modem_width(self, hz: int) -> None:
+        self.width = hz
 
     def modem_connected(self, remote: str, bw: int) -> None:
         self.client.link_up()
@@ -189,7 +193,8 @@ class ArdopLoopback:
         return self.modem.transmit
 
     def attach(self, client: MailClient) -> None:
-        self.modem.start(ArdopMail(client))
+        self.observer = ArdopMail(client)
+        self.modem.start(self.observer)
         self.far.start(ArdopMail(MailClient(self.rms, self.far.transmit)))
         self.air.join(self.modem)
         self.air.join(self.far)
@@ -643,6 +648,9 @@ def _onair_command(args) -> str:
     if args.protocol == "ardop":
         cmd = ["onair.sh", "ardop-mail", args.gateway, centre,
                str(getattr(args, "bandwidth", 500))]
+        for name in ("recognize", "wide"):
+            if (value := getattr(args, name, None)) is not None:
+                cmd.append(f'--{"" if value else "no-"}{name}')
     else:
         cmd = ["onair.sh", "vara-mail", args.gateway, centre]
     return shlex.join(cmd + ["--mycall", args.mycall] + mail) + pw
@@ -678,10 +686,18 @@ def run(args) -> int:
     transport = TRANSPORTS[args.protocol](args.mycall, args.gateway,
                                           rms_outbox=rms_outbox, **extra)
 
+    if args.protocol == "ardop":
+        from hfmodem.besra.host.run_server import _burst_settings
+        _burst_settings(transport.modem, args)
+        transport.far.marked = transport.modem.marked
+        transport.far.wide = transport.modem.wide
+
     print(f"rehearsal: {args.protocol} loopback, "
           f"{args.mycall.upper()} -> {args.gateway.upper()}, "
           f"announcing as {session.sid}")
     print(MailExchange(session, transport).run())
+    if args.protocol == "ardop" and transport.observer.width:
+        print(f"ARDOP Burst at {transport.observer.width} Hz")
     say_written(write_inbox(session, args.out))
     print("\non air, this exchange is:\n  " + _onair_command(args))
 

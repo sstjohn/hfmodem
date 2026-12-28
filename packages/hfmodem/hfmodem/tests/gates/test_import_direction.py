@@ -17,7 +17,7 @@ PACKAGES = REPO / "packages"
 LAYERS = {
     0: {"core", "ax25", "evidence_locations"},
     1: {"brubru", "shrike", "kestrel", "besra", "sabir", "lanner", "bateleur",
-        "macagua", "melierax", "merlin", "osprey", "goshawk", "kite", "harrier", "peregrine"},
+        "macagua", "melierax", "merlin", "osprey", "goshawk", "kite", "kahu", "harrier", "peregrine"},
     2: {"station", "monitor"},
     3: {"contact", "winlink", "radiopost"},
     4: {"bbs", "postoffice", "operator", "ui", "cli", "__main__"},
@@ -41,6 +41,7 @@ hfmodem.besra.sim.echo -> hfmodem.besra.host.modem_core
 hfmodem.brubru.host.mail -> hfmodem.winlink
 hfmodem.contact.pchat -> hfmodem.bbs.frontends.ptc
 hfmodem.contact.vchat -> hfmodem.bbs.frontends.vchat
+hfmodem.core.config -> hfmodem.contact.chat_channels
 hfmodem.core.config -> hfmodem.winlink.session
 hfmodem.goshawk.staged_pipe -> hfmodem.goshawk.station_runtime
 hfmodem.kestrel.arq.modem -> hfmodem.kestrel.host.modem_core

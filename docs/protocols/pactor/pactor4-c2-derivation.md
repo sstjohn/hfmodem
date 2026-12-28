@@ -4,9 +4,9 @@
 
 The runtime needs **13** distinct C2 permutation sizes:
 280, 348, 352, 704, 1056, 1160, 1408, 1656, 4140, 8280, 12420, 16560, 20700.
-Twelve permutations have matching CML recipes. **1160 is the column walk with
-[two position cycles](#the-1160-entry-table).** The 2484 table has a recovered recipe useful for
-understanding the 1656 session. It now serves the isolated, unpublished
+Twelve come from a seeded recipe. **1160 is the column walk with
+[two position cycles](#the-1160-entry-table).** The 2484 table comes from
+the same session as 1656. It serves the isolated, unpublished
 308-input codec (`p4half`), never the speed ladder or live receiver.
 
 The permutation is a **direct gather order**:
@@ -31,7 +31,9 @@ the canonical digest. A packaged table that is missing or damaged is reported by
 In a source checkout, `packages/hfmodem/build-native.sh` generates the packaged
 tables. They are ignored by Git. An install from the source distribution
 generates them too; without a C compiler it still installs, limited to SL5.
-There, or in a checkout without the native build, fill the cache offline:
+There, or in a checkout without the native build, the console builds any missing
+table before it takes the rig or starts the station service. To fill the cache
+offline:
 
 ```sh
 python -m hfmodem.shrike.p4c2generated
@@ -68,8 +70,7 @@ bijection. The complete canonical digest is checked against `TABLE_SHA256`.
 
 A permutation relative to the walk can be decomposed into cycles; each cycle of
 length k needs k−1 transpositions. These compact correction swaps describe the
-final permutation. **They are not the accepted stochastic swaps in the original
-CML run.** Packaged or cached higher profiles need no
+final permutation. **They are not the constructor's accepted swaps.** Packaged or cached higher profiles need no
 compiler; lower profiles retain their compiler-free reconstruction.
 
 ## The 1160-entry table
@@ -121,37 +122,31 @@ The input bits are then gathered directly, never through the inverse table.
 For the exact PRNG recurrence, initialization and draw order, see
 [C2 generator and PRNG](pactor4-prng.md).
 
-## Original CML constructor
+## Constructor
 
 The offline package is
-[`hfmodem.shrike.c2proof`](../../../packages/hfmodem/hfmodem/shrike/c2proof/__main__.py).
-It carries a standalone C adaptation of the public CML `srandom.h`, with its
-attribution and licence in `NOTICE.md` and `cml/COPYING.LESSER`.
+[`hfmodem.shrike.c2proof`](../../../packages/hfmodem/hfmodem/shrike/c2proof/__main__.py),
+and its generator is
+[`s_random.c`](../../../packages/hfmodem/hfmodem/shrike/c2proof/s_random.c).
 
-The CML implementation by Matthew C. Valenti and Yufei Wu (2005–2006) creates the
-same column walk, then proposes two positions drawn from L'Ecuyer's combined
-generator with a Bays–Durham shuffle ([C2 generator and PRNG](pactor4-prng.md)). It
-accepts their exchange only when both incoming values pass the **old** array's
-neighborhood tests. At position p the scanned window is
-`[max(0,p−S), min(N,p+S))`; a value v is rejected if any window entry a has
-`abs(v−a) < S`. The upper endpoint is excluded and the lower included. Tests
-include the old entries at the proposed positions; neither is removed before
-checking. Replacing this with a symmetric window or a general “S-random” test
-can change the table.
+Each table is an S-random interleaver: the column walk, stirred by exchanging
+pairs of positions drawn from L'Ecuyer's combined generator with a Bays–Durham
+shuffle ([C2 generator and PRNG](pactor4-prng.md)). An exchange is accepted only
+when both incoming values pass the **old** array's neighborhood tests. At
+position p the scanned window is `[max(0,p−S), min(N,p+S))`; a value v is
+rejected if any window entry a has `abs(v−a) < S`. The upper endpoint is
+excluded and the lower included. Tests include the old entries at the proposed
+positions; neither is removed before checking. Replacing this with a symmetric
+window or a general “S-random” test can change the table.
 
-CML initializes the generator once per session, discards that initialization call's
-returned value, then consumes two further values for every proposal, including
-rejections and equal indices. Its original time seed sums zero-based month,
-day, hour, minute and second. The offline tool supplies the recovered sum
-explicitly. It preserves `floor(N * min((1.0/2147483563)*previous, 1−1.2e−7))` in
-double precision; do not compile with `-ffast-math`. Each subsequent constructor
-call resets the walk, **not the RNG**.
+The generator is initialized once per session, and the first value it returns is
+discarded. Every proposal then consumes two further values, including rejections
+and equal indices. A position is
+`floor(N * min((1.0/2147483563)*previous, 1−1.2e−7))` in double precision; do not
+compile with `-ffast-math`. Each subsequent constructor call resets the walk,
+**not the RNG**. Each table stops after 20N accepted swaps.
 
-Upstream's default budget is 10N accepted swaps. The recovered recipes below use
-20N. This is an explicit constructor parameter, not a claim that upstream's
-unmodified default produces these permutations.
-
-## Recovered recipes
+## Recipes
 
 Each entry `(N,S,B)` is one complete call with B accepted swaps. Calls in a row
 share a seed and continuous RNG state.
@@ -185,7 +180,7 @@ With hfmodem and a C compiler installed:
 python -m hfmodem.shrike.c2proof list
 python -m hfmodem.shrike.c2proof self-test
 python -m hfmodem.shrike.c2proof verify 280
-python -m hfmodem.shrike.c2proof verify 348 --method scalar
+python -m hfmodem.shrike.c2proof verify 348
 ```
 
 `list` does not compile or regenerate anything. `verify` compiles the bundled C
@@ -193,15 +188,14 @@ source in a temporary directory, executes the complete selected recipe, checks
 length/range/bijection, compares **every entry and every canonical byte** with
 `p4c2.permutation(size)`, and compares generated/reference/runtime-declared
 SHA-256 values. Its JSON record includes all stage proposal/accepted counts,
-source and actual binary hashes, the method and full recipe. A stored expected
-digest alone never sets `cml_proof: true`.
+the source hash and full recipe. A stored expected digest alone never sets
+`proved: true`.
 
-`verify 1160` reports `no_cml_recipe` with `cml_proof: false` and exits 3:
+`verify 1160` reports `no_recipe` with `proved: false` and exits 3:
 that table needs no constructor call.
-`verify --all-solved` explicitly requests all twelve solved runtime sizes; it
-may take hours or longer. Separate selectors with shared session prefixes
+`verify --all-solved` requests all twelve sizes with a recipe. Separate selectors with shared session prefixes
 currently recompute those prefixes. Do not confuse the tiny self-test with
-having rerun every recovered recipe.
+having rerun every recipe.
 
 An optional per-stage proposal cap is available:
 
@@ -215,42 +209,22 @@ be unable to reach their requested accepted-swap budget, so callers should
 choose a cap for exploratory recipes. An operating-system interruption likewise
 cannot produce a successful proof record.
 
-The standalone generator also provides a slow original-algorithm path for any
-explicit seed/history, independently of recovered selectors:
+`generate` runs any explicit seed and session:
 
 ```sh
 python -m hfmodem.shrike.c2proof generate --seed 99 \
   --call 2484,38,49680 --call 2484,40,49680 --call 1656,32,33120 \
-  --method scalar --output generated.u16le
+  --output generated.u16le
 ```
 
 Output must be a new file. `generate` reports `generated_not_compared`; producing
-a permutation is not proof that it matches a runtime table. Research-only2484
+a permutation is not proof that it matches a runtime table. Research-only 2484
 can be compared against an explicitly supplied canonical reference with
 `verify 2484 --reference reference.u16le`; no research table is embedded here.
 
-## Exact acceleration and small controls
+## Small controls
 
-`scalar` uses the literal CML guard for every unequal proposal. Default `cached`
-maintains a necessary-condition flag for each position: whether **any** value
-0…N−1 could pass its window. Window entry a forbids the integer interval
-`[a−S+1,a+S−1]`, clipped to 0…N−1. A coverage count of zero identifies a value
-outside their union. Since every actual incoming value is in that range, no
-legal proposal can touch a position with a false flag. Candidates still undergo
-both literal guards; a flag is never sufficient for acceptance.
-
-Changing array position i only changes windows centered in
-`[i−S+1,i+S]`, clipped to valid positions. Recomputing those flags after each
-accepted exchange restores the invariant. Cache work consumes no RNG. `audit`
-also computes the literal scalar decision on **every** proposal and fails if
-it differs, including a skipped proposal.
-
-`self-test` compares scalar/cached/audit final bytes against digests the
-unmodified upstream implementation produced with only its seed and budget made
-explicit. With `--upstream srandom.h`, a copy fetched from CML, it also compiles
-and runs that implementation. It covers a small
-lower-boundary case, ordinary accepted/rejected proposals, a continuous two-call
-session, zero-budget initialization, and incomplete-cap behavior. All three
-adapted modes must also agree on every stage's proposal/draw counts. These are
-small deterministic equivalence controls; they do not replace full selected
-runtime comparisons.
+`self-test` compares small cases with pinned digests: a lower-boundary case,
+ordinary accepted and rejected proposals, a continuous two-call session,
+zero-budget initialization, and incomplete-cap behavior. It does not replace a
+full comparison of the runtime tables.

@@ -184,8 +184,8 @@ until each has taken it.
 
 ## Inbox and editor
 
-The console uses hfmodem's own Winlink client for PACTOR, VARA, ARDOP, RPR, Mercury, Data2G
-and Aether HF.
+The console uses hfmodem's own Winlink client for PACTOR, VARA, ARDOP, RPR, Mercury, Data2G,
+Aether HF and Ion HF.
 
 ```sh
 tools/console wl mail inbox
@@ -217,7 +217,7 @@ A plain mail flight with no `--send` downloads **all waiting messages**, includi
 multiple proposal batches, then closes the B2F session and link normally.
 `--send outbox` adds queued outgoing messages to that same exchange.
 
-On Mercury, Data2G and Aether HF, press `Ctrl-G` or `Ctrl-C` once to close the link.
+On Mercury, Data2G, Aether HF and Ion HF, press `Ctrl-G` or `Ctrl-C` once to close the link.
 Press either key again to stop at once. With `--choose` or on Windows, use `Ctrl-C`.
 
 Preview first; the existing `--execute` option authorizes the live flight:

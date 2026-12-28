@@ -18,8 +18,8 @@ LABEL = 'label'              # what a transmission is called, in one of the list
 HOST = 'host'                # a modem host command or reply, in one of the listed forms
 PROSE = 'prose'              # what somebody said or a program explained: withheld, and named for its length
 
-_MODE = ('PACTOR-1', 'PACTOR-2', 'PACTOR-3', 'PACTOR-4', 'vara', 'pactor', 'ardop', 'mercury', 'data2g', 'aether', 'js8', 'sitor', 'ident',
-         'rpr', 'ale', 'sabir', 'PACTOR', 'VARA', 'ARDOP', 'vchat', 'pchat', 'achat', 'mchat', 'dchat', 'rchat', 'tchat')
+_MODE = ('PACTOR-1', 'PACTOR-2', 'PACTOR-3', 'PACTOR-4', 'vara', 'pactor', 'ardop', 'mercury', 'data2g', 'aether', 'ion', 'js8', 'sitor', 'ident',
+         'rpr', 'packet', 'ale', 'sabir', 'PACTOR', 'VARA', 'ARDOP', 'vchat', 'pchat', 'achat', 'mchat', 'dchat', 'rchat', 'hchat', 'tchat')
 _LINK = dict(peer=CALL, how=('answer', 'call', 'incoming'), dial_hz=NUMBER, bandwidth_hz=NUMBER, n=NUMBER,
              started_utc=TIME, ended_utc=TIME)
 _CHAT_STATE = ('monitoring', 'connecting', 'connected', 'failed', 'returned-to-calling-frequency')
@@ -103,7 +103,7 @@ FACTS = frozenset('''
 GROUPS = frozenset('''
     adjustments codec_capabilities codec_gains codec_levels drive_sources funcs generation level levels menu modes output
     input radio raw readings readings_at_end rig sound station tx_timing_plan audio_telemetry uncertain source_anchor
-    ardop mercury data2g aether js8 kestrel pactor sabir vara rpr ale rtty sitor voice cw options received sent
+    ardop mercury data2g aether ion js8 kestrel pactor sabir vara rpr packet ale rtty sitor voice cw options received sent
     '''.split())
 #: Facts that name a sound card or an adapter.
 DEVICES = frozenset(('input', 'output', 'device', 'p4_audio_input', 'p4_audio_output'))

@@ -47,7 +47,7 @@ def parser() -> argparse.ArgumentParser:
     # governs the next ConReq, so a client carrying its own default overrules
     # the server's ceiling: a call launched at BW200 went out `ARQBW now
     # 2000MAX`, and 200 is the only bandwidth that has moved mail from here.
-    p.add_argument("--bandwidth", type=int, default=500, choices=(200, 500, 1000, 2000),
+    p.add_argument("--bandwidth", type=int, default=500, choices=(200, 500, 1000, 2000, 2400),
                    help="ARQ bandwidth in Hz; besra's own default is 500")
     p.add_argument("--launcher", action="store_true", help=argparse.SUPPRESS)
     return p

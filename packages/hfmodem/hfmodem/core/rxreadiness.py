@@ -56,6 +56,10 @@ def assessment_sources(protocol="pactor", source_names=None):
                 "core/fec.py", "core/crc.py", "core/resample.py", "ax25/frame.py",
                 "brubru/rx.py", "brubru/tx.py", "brubru/frame.py",
                 "brubru/waveform.py", "brubru/access.py"),
+        "packet": ("core/rxreadiness.py", "core/audio.py", "station/link.py",
+                   "core/reedsolomon.py", "core/crc.py", "core/resample.py", "ax25/frame.py",
+                   "ax25/hdlc.py", "ax25/fx25.py", "ax25/il2p.py",
+                   "brubru/fsk.py", "brubru/waveform.py", "brubru/access.py"),
     }
     names = sets[protocol] if source_names is None else source_names
     return {n: hashlib.sha256((package / n).read_bytes()).hexdigest() for n in names}
@@ -196,12 +200,13 @@ def validate_mode_width(actual: RadioMode, *, expected_mode: str, model: int,
 
 def verify_receiver_startup(rig, *, expected_mode: str, model: int,
                             pactor1_only: bool = False, output_dir: Path,
-                            occupied_key=None) -> dict:
+                            occupied_key=None, advisory=False) -> dict:
     """Request, observe and gate before first RF; preserve exact startup evidence.
 
     Mode/nominal-width only. IF shift, DATA-menu cuts, DSP and analog/codec
     calibration remain unknown. P1-only uses its enforced narrower emission;
     other supported rigs are not forced through FT-891-specific width steps.
+    `advisory` names a readback that differs or is missing, and goes on.
     """
     output_dir = Path(output_dir)
     now = datetime.now(timezone.utc)
@@ -250,14 +255,19 @@ def verify_receiver_startup(rig, *, expected_mode: str, model: int,
                 if report.get('warnings'):
                     report['status'] = 'mode_verified_filters_warning'
             except BaseException as exc:
-                report["status"] = "refused"
+                excused = advisory and isinstance(exc, ReceiverReadbackError)
+                report["status"] = "unverified" if excused else "refused"
                 report["reason"] = str(exc)
                 try:
                     json.dump(report, handle, indent=2)
                     handle.write("\n")
                 except BaseException as metadata_error:
                     exc.add_note(f"Receiver refusal metadata also failed: {metadata_error}")
-                raise
+                if not excused:
+                    raise
+                print(f"  !! receiver mode and width not verified ({exc}). Check that the radio is in "
+                      f"{expected_mode} with a filter wide enough", flush=True)
+                return report
             else:
                 json.dump(report, handle, indent=2)
                 handle.write("\n")

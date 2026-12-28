@@ -26,9 +26,13 @@ Wait for `BUFFER 0` before `DISCONNECT`. The station also offers WMHI.
 
 The modem uses upper sideband with 8 kHz audio. The channel and the
 two stations' bandwidth settings cap the link at 500, 1200 or 2300 Hz.
-A call starts on ten or twenty-four parallel carriers. If the caller
-hears no answer, it tries single tones. The callsigns and a fresh call
-number distinguish this contact from earlier ones.
+A call starts on ten or twenty-four parallel carriers. The caller also
+tries single tones if they fit the station's keying limit. It makes up to
+12 attempts about 11 to 14 seconds apart, so a gateway that scans every
+54 seconds has time for two rounds. An unanswered call lasts about
+2½ minutes. The operator can stop it earlier or set a shorter mail
+timeout. The callsigns and a fresh call number distinguish this contact
+from earlier ones.
 
 Each transmission starts with a tone sequence. The receiver estimates
 tuning error from that sequence. For OFDM it matches the repeated

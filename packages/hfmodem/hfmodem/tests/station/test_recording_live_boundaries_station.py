@@ -94,6 +94,7 @@ def test_station_link_construction_inherits_owner_hook_without_replacing_observe
 @pytest.mark.parametrize('host', ['kiss', 'tracker', 'tracker-managed', 'agwpe', 'mail'])
 def test_rpr_host_branches_inherit_shared_boundary_before_start(live, monkeypatch, host, tmp_path):
     from hfmodem.brubru.host import connected_server, managed_tracker, server
+    from hfmodem.brubru.host.runtime import PacketRuntime
 
     owner = live('off')
     secret = tmp_path / 'broker-token'
@@ -102,6 +103,7 @@ def test_rpr_host_branches_inherit_shared_boundary_before_start(live, monkeypatc
     station = NS(cfg=cfg({'rpr': p}), capture=owner.capture, rig=None, arbiter=None,
                  recording_boundaries=owner.edges, recording_positions=owner.positions)
     packet = NS(station=station)
+    packet.runtime = lambda **given: PacketRuntime(packet, **given)
     station.lanes = {'rpr': packet}
     captured = []
 

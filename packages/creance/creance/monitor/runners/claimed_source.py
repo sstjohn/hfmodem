@@ -12,6 +12,7 @@ from hfhost.audio import AudioError, CommandSource
 class ClaimedSource(CommandSource):
     def __init__(self, cmd, *, descriptor=None):
         super().__init__(cmd)
+        self.mode = None
         self.descriptor = descriptor
         self._claim = None
         self._owned = False
@@ -43,7 +44,7 @@ class ClaimedSource(CommandSource):
             if admission is None or not admission.active:
                 admission = claim.inherited(self._claim, launch=True)
             reader, writer = os.pipe()
-            env = dict(os.environ)
+            env = dict(os.environ, HFMODEM_CAPTURE_MODE=self.mode or "")
             if os.name != 'nt':
                 import fcntl
                 status_fd = fcntl.fcntl(writer, fcntl.F_DUPFD_CLOEXEC, 10)

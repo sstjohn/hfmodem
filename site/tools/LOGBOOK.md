@@ -18,9 +18,13 @@ shown in a detail view, must come from that contact’s own logs and use
 `software: <version or short commit>`. Never infer it from the site’s version.
 
 Publication requires a reviewed, original contact that moved mail: a Winlink
-message sent with the far end's `FF` or a destination receipt, or received. A
-VARA chat contact must move mail or a file: a VARA chat file, VMail or email
-completed in either direction and confirmed in the session record. Peer frames,
+message sent with the far end's `FF` or a destination receipt, or received.
+RadioPost counts a sent message when the online gateway confirms its content
+ID and the session logs delivery. A received message needs a completed local
+pickup. A gateway receipt confirms acceptance by that gateway. Delivery to
+a destination mailbox needs separate evidence. A VARA chat contact qualifies
+when the session record confirms a completed transfer of a VARA chat file,
+VMail or email in either direction. Peer frames,
 controls, a greeting and an acknowledged close alone do not qualify. A proposal, FS
 acceptance, prepared body or locally printed upgrade does not establish a
 completed transfer. `import_logbook.py` and `recover_logbook.py` apply this
@@ -141,7 +145,7 @@ deploys, or provisions cloud resources.
 pinned asset at build time. It does not enable listening by itself; a published
 base must also be given. Without that directory a build uses the pinned manifest;
 the audio does not need to be downloaded. To reproduce the
-curation from retained station transcripts and recordings:
+initial import from retained station transcripts and recordings:
 
 ```sh
 nice -n 19 python3 site/tools/import_logbook.py \
@@ -264,8 +268,7 @@ times of FS Y and of the gateway's answer to the whole body; the speeds on the
 pages are those bytes over that time. The first transcript, 06:57:51Z, has no
 such lines and its page gives no speed.
 
-Six of these contacts have listening audio; the others keep their spectrum,
-frames and session record, and their recordings are retained.
+All twenty now have listening audio on their original recording clocks.
 
 Five contacts of December 25 follow, all over ARDOP Burst at 2000 Hz through RMS
 Trimode 1.4.4.15. No destination receipt is counted. N5TW on 20 m (dial 14108.5
@@ -282,8 +285,7 @@ kHz, 22:59:58Z) took 00R2ZJPVDK16, 42,131 bytes on the link, with FF at 23:08:14
 The speed of a received message is its bytes on the link over the time from our
 FS + to its last byte.
 
-Two of these contacts have listening audio, 22:11Z and 22:59Z; the others keep
-their spectrum, frames and session record, and their recordings are retained.
+All five now have listening audio on their original recording clocks.
 
 Nine contacts of December 26 follow, each with one message sent. All but the 18:13Z
 contact closed with the gateway's confirmation. No destination receipt is counted. N5TW on 20 m (dial 14108.5 kHz) took
@@ -296,9 +298,38 @@ station's first mail over Mercury. It then took 1UQYIDDQ0JQI, 33,874 bytes
 (18:13:46Z), over Data2G; it confirmed our FQ, and no answer to our disconnect was
 heard. Three more followed: 4QGKG6TDBGWG, 4,882 bytes (19:17:39Z), over Data2G;
 LHFHMA2OVULV, 4,893 bytes (19:20:49Z), over Mercury at 500 Hz; and E1CLCRI5TEX5,
-42,141 bytes (19:27:49Z), over Data2G. The Data2G and Mercury contacts have listening
-audio. The Mercury calls to
+42,141 bytes (19:27:49Z), over Data2G. All nine contacts have listening audio. The Mercury calls to
 KU0HN-10 at 17:09Z, 17:15Z, 17:32Z, 18:21Z and 19:03Z moved no message and are not listed.
+
+Seven more contacts on December 26 in Chicago span two UTC dates. KU0HN-10
+took HPRGE8EOSYDG at 19:42:14Z on December 26 (40 m) and PANDRON7UXDN at
+01:55:27Z on December 27 (80 m), both on Data2G at 500 Hz. K7EK-10 took
+U5L58RJFJ2Y1 at 02:14:17Z and PBQO535FIKKZ at 02:24:01Z on Data2G at
+2300 Hz on 80 m. Each gateway sent FF after the body. The 01:55Z link
+close was unconfirmed.
+
+The other three used Aether HF on 80 m on December 27 UTC. At 00:08:23Z
+KG9NI-2 took the logbook's first RadioPost message, kzsixa7t7hcqn26avhta
+(154 bytes in air format), at 500 Hz. At 00:50:03Z KG9NI-2 sent the first
+incoming RadioPost message, amo5cemtwqbam6davzaq (3,049 bytes in four MSG
+packets), at 2300 Hz. KK4ODA-1 took pja4a46w5hb7n2mg25va (1,207 bytes)
+at 04:58:02Z at 500 Hz. All three receipts match the content IDs computed
+from the complete decoded messages. All three link closes were confirmed.
+The 19:42Z, 01:55Z and 04:58Z filenames say 2300 Hz. The session headers
+and decoded calls and answers agree on 500 Hz.
+
+Eight contacts of December 27 follow, from 17:24Z to 18:19Z, over ARDOP Burst with NS0A and
+W6IDS on 40 m (dials 7100.5 and 7102.3 kHz) and N5TW on 20 m (dial 14108.5 kHz). Each sent
+one message, had FF after its body and closed with every byte acknowledged. No destination
+receipt is counted. At 2000 Hz NS0A took VSR51NYK6XCM (17:24:03Z) and N5TW XG60KU36D3DZ
+(17:38:11Z), 17,348 bytes on the link each, and W6IDS took 3J77OW5ILG0M, 17,353 bytes
+(17:32:26Z). At 500 Hz NS0A took WF8V9AVDJA1R, 9,053 bytes (17:44:29Z), and W6IDS
+U2R5CEDVXTRG, 9,076 bytes (17:50:23Z). At 1000 Hz, the first mail at that width, NS0A took
+HW3ZPF402PJP, 17,357 bytes (18:00:54Z), W6IDS GV71L9IAOP0I, 17,359 bytes (18:07:05Z), and
+N5TW 2LR9PUEQDK80, 17,370 bytes (18:12:43Z). On these eight pages the speed is the message's
+bytes on the link over the time from keying its first byte to the acknowledgement of its
+last. The 17:32Z recording opens with another ARDOP contact, session 0x3D; its 13 frames
+keep no sender.
 
 `ARDOP Burst` is a mode of its own for a contact whose transcript records
 `BURST-STREAM CONNECTED`; an offer that went unanswered leaves the contact
@@ -332,6 +363,15 @@ Data travels in pieces of a block. A piece in the clear has its place in the sen
 stream. A repair piece has none, and the bytes it helps to restore are named by the
 transmission that completes their block. A tone pattern carries no CRC and is shown as a
 decoded control, as is the closing callsign in CW.
+
+`Aether HF` is the mode and manifest protocol. The activity filter separates
+`RadioPost mail` from Winlink mail and VARA chat. `tools/logbook_view/kite_view.py`
+reads CRC-checked frames from the two lanes, trying a second sync grid 2 ms
+later for weak tones. The call and acceptance identify the session and
+negotiate compression. Each direction has its own receiver inbox. The row
+that fills a gap can release several blocks at once. The byte positions
+refer to the ordered, decompressed stream, including the RadioPost packet
+lengths. A repeat adds no duplicate stream bytes.
 
 The December 19 contacts each sent a message that the destination mailbox
 holds; through 15:42Z no CMS FF was logged for any of them. 02:05:21Z K4MSU (PACTOR-3, dial
@@ -526,7 +566,58 @@ The December 16 20:42:53Z PACTOR-4 contact with VE3KPG (FN04VE), on
 The finalized receive capture supplies the listening and spectrum derivatives;
 the portable evidence retains decoded frame bytes without substituting text.
 
-To fill missing pinned whole-recording derivatives without rerunning curation:
+### Matched transmit audio
+
+When freezing new replays, `freeze_logbook_evidence.py` checks the original
+rig receive recording and its capture index after decoding. When W9SSJ is
+more than 10 dB quieter than the peer, it substitutes the submitted waveform
+inside each local transmission. A reviewed `audio_selection.tx_lane` of
+`submitted-tx` selects that lane even with a louder monitor, as for the
+02:14Z K7EK-10 contact. It uses the indexed waveform spans, or the
+sounding runs between digital silences on a continuous DAC lane. The receive
+sample clock, selected window and unkeyed samples stay intact. One gain per
+contact matches the median RMS of aligned peer decodes, capped at full scale.
+The fallback uses the loudest tenth of unkeyed 100 ms blocks. Each join fades
+over 4 ms inside the transmission.
+
+The recording manifest keeps its original receive hash. Its `transmit_mix`
+records the receive, submitted segment and index hashes, linear gain, sample
+rate, capture start and half-open sample intervals relative to the player.
+The recipe also records the fade length and `pcm_sha256`, the SHA-256 of the
+mixed mono signed 16-bit little-endian samples without a file header. Both
+spectrum views use this lossless mix and the original receive image scales.
+The detailed renderer rebuilds the mix from the pinned lanes and verifies
+the sample hash. Frame evidence comes from the original lanes.
+
+The curator encodes the mix as mono 64 kbit/s MP3 with libmp3lame on the
+receive clock. The separate `listening_sha256` pins `listen-SHA256.mp3`.
+Check decoded length and waveform alignment against the mix within the
+50 ms listening-copy tolerance. Check exact sample counts and unchanged
+unkeyed samples on the lossless mix.
+
+Use the same private evidence map for replay and freezing. With `--replays`,
+the capture tree defaults to this checkout. Pass `--media-source-root` for
+a different tree. The listening store defaults to `LOGBOOK_AUDIO_DIR` or
+`~/radio/logbook-audio`. Freezing writes the updated catalogue alongside the
+usual snapshot changes. A custom `--output PATH` writes the catalogue to
+`PATH-catalogue.json` instead. To refresh one frozen contact without
+redecoding, run the following commands with the durable stores.
+
+```sh
+nice -n 19 python3 site/tools/freeze_logbook_evidence.py \
+  --snapshot site/logbook-evidence --entry CONTACT-ID --overwrite \
+  --media-source-root /path/to/original/hfmodem --audio-directory /path/to/media
+LOGBOOK_AUDIO_DIR=/path/to/media \
+nice -n 19 python3 site/tools/render_logbook_spectra.py render \
+  --source-root /path/to/original/hfmodem --entry CONTACT-ID --overwrite
+```
+
+Review the new spectrum pin as described below. Repacking with `--snapshot`
+alone leaves the listening selection intact.
+
+### Restoring listening copies
+
+To fill missing pinned whole-recording MP3 derivatives without rerunning curation:
 
 ```sh
 nice -n 19 python3 site/tools/import_logbook.py \
@@ -534,10 +625,12 @@ nice -n 19 python3 site/tools/import_logbook.py \
   --audio-directory /path/to/media --export-selected-audio
 ```
 
-This verifies existing derivatives and the original source hash, requires the
-new derivative to match the catalogue, and refuses a full recording when a
-reviewed contact window is required. Restore such selected derivatives from
-their reviewed export instead.
+This verifies existing derivatives and requires each new derivative to match
+the catalogue. For matched contacts it rebuilds the pinned mix from the
+original lanes using the frozen recipe and the same private evidence map.
+For other contacts it verifies the original source hash and refuses a full
+recording when a reviewed contact window is required. Restore those windows
+from their reviewed export.
 
 With Wrangler OAuth already logged in, upload new selected assets idempotently:
 
@@ -624,8 +717,7 @@ the image keys as well as any listening audio used for review.
 
 `render` and `publish` accept repeated `--entry ID` to touch only those contacts;
 the other indexed images are kept as they are. Seed a new store with the committed
-`logbook-spectra.json` first. The durable store retains the recent December images;
-143 older images exist only remotely. Use `--entry ID` for new contacts instead of
+`logbook-spectra.json` first. Some older images exist only remotely. Use `--entry ID` for new contacts instead of
 rerendering that history. Use `--entry ID --overwrite` to restore a missing local
 image, then review its generated pin before updating the committed index.
 

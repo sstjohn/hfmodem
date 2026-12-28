@@ -10,7 +10,7 @@ backend-path = ["native"]
 
 [project]
 name = "hfmodem"
-version = "0.10.1"
+version = "0.10.2"
 maintainers = [{ email = "hfmodem@ssj.lol" }]
 description = "Experimental HF modems, receive monitors and shared radio station tools."
 # Inline, not a file path: this package directory carries no README.md, and
@@ -20,7 +20,7 @@ readme = { content-type = "text/markdown", text = """
 HF softmodems — **shrike** (PACTOR-1/2/3/4), **kestrel** (VARA), **besra**
 (ARDOP), **sabir**, **lanner** (RTTY, SITOR and NAVTEX), **brubru**
 (Robust Packet), **osprey** (Mercury), **goshawk** (Data2G), **kite** (Aether HF),
-**harrier** (JS8, FT8 and WSPR), **peregrine** (HFDL and aviation SELCAL), **melierax** (WWV and WWVH time signals) and **bateleur** (military waveforms, ALE, selcall and maritime DSC) — with
+**harrier** (JS8, FT8, WSPR and OHFD), **peregrine** (HFDL and aviation SELCAL), **melierax** (WWV and WWVH time signals) and **bateleur** (military waveforms, ALE, selcall and maritime DSC) — with
 shared station control, host ports and operator tools.
 
 Everything runs from recordings with no radio attached, and `transmit = false`
@@ -50,7 +50,7 @@ classifiers = [
 # hfhost supplies the config primitives and the client the station probes itself
 # through. The dependency runs one way only and tests/gates/test_import_direction.py
 # enforces it: hfhost must stay able to drive a modem it knows nothing about.
-dependencies = ["hfhost>=0.10.1", "creance>=0.10.1", "numpy>=1.24", "scipy>=1.10", "sounddevice>=0.4", "pyserial>=3.5",
+dependencies = ["hfhost>=0.10.2", "creance>=0.10.2", "numpy>=1.24", "scipy>=1.10", "sounddevice>=0.4", "pyserial>=3.5",
                 # Windows ships no IANA zone database and no curses.
                 "tzdata; sys_platform == 'win32'", "windows-curses; sys_platform == 'win32'"]
 
@@ -81,10 +81,11 @@ namespaces = false
 exclude = ["hfmodem.tests*"]
 
 [tool.setuptools.package-data]
+"hfmodem.kahu" = ["pexit.c"]
 "hfmodem.osprey" = ["T2.txt"]
 "hfmodem.goshawk" = ["format.json", "dictionary.png"]
 "hfmodem.shrike" = ["assets/c2-*.swaps.z"]
-"hfmodem.shrike.c2proof" = ["cml/cml_generate.c", "cml/COPYING.LESSER", "NOTICE.md"]
+"hfmodem.shrike.c2proof" = ["s_random.c"]
 # Lower P4 profiles use the replay swaps. The 1160 list and the five larger ones
 # are references that nothing loads, so they ship in the source distribution only. setup.py
 # generates the SL6-10 tables (assets/c2-*.table.z) with the bundled constructor
@@ -118,7 +119,7 @@ markers = [
 ]
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py313"
 
 [tool.ruff.lint]
 # The pyflakes rules — undefined names (F821), unused imports and vars. This is

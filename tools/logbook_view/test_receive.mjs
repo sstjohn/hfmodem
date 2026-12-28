@@ -139,7 +139,7 @@ test('the station is asked only while somebody wants it, and again when it goes 
 
 test('Listen and Waterfall follow the run once, also when the page follows it already', async t => {
   const nothing = new Proxy(() => nothing, {get: (_, name) => name === Symbol.toPrimitive ? () => 0 : nothing, set: () => true});
-  const buttons = [];
+  const buttons = [], selects = [], labels = [];
   class Element extends EventTarget {
     style = nothing; dataset = {};
     append() {} replaceChildren() {} setAttribute() {} remove() {} getContext() { return nothing; } getBoundingClientRect() { return {width: 0}; }
@@ -149,6 +149,8 @@ test('Listen and Waterfall follow the run once, also when the page follows it al
       getElementById: () => new Element(), createElement: tag => {
         const node = new Element();
         if (tag === 'button') buttons.push(node);
+        if (tag === 'select') selects.push(node);
+        if (tag === 'span') labels.push(node);
         return node;
       }},
     AudioContext: class { state = 'running'; resume() {} suspend() {} createGain() { return nothing; } },
@@ -165,6 +167,42 @@ test('Listen and Waterfall follow the run once, also when the page follows it al
     const press = () => buttons.find(b => b.textContent === name).dispatchEvent(new Event('click'));
     press();
     assert.equal(watch.watchers, 2, name);
+    if (name === 'Listen') {
+      const {receive} = await import('./receive.mjs');
+      const [mode] = selects;
+      const report = (am, wwv) => {
+        receive.state = {state: 'on', am, wwv};
+        receive.dispatchEvent(new Event('state'));
+      };
+      report(false, true);
+      assert.ok(mode.hidden);
+      report(false, false);
+      assert.ok(!mode.hidden);
+      assert.equal(mode.value, 'raw');
+      receive.state.transmitting = true;
+      for (const value of ['clean', 'raw']) {
+        mode.value = value;
+        mode.dispatchEvent(new Event('change'));
+        assert.equal(labels.find(node => node.className === 'said').textContent,
+          value === 'clean' ? 'Muted while we transmit' : '');
+      }
+      receive.choose(undefined);
+      report(true, false);
+      assert.equal(mode.value, 'raw');
+      report(true, true);
+      assert.ok(!mode.hidden);
+      assert.equal(mode.value, 'am');
+      for (const value of ['clean', 'raw', 'am']) {
+        mode.value = value;
+        mode.dispatchEvent(new Event('change'));
+        report(true, true);
+        assert.equal(receive.asked.am, value === 'am');
+        assert.equal(!!receive.asked.clean, value === 'clean');
+        assert.equal(mode.value, value);
+      }
+      report(false, true);
+      assert.ok(mode.hidden);
+    }
     press();
     assert.equal(watch.watchers, 1, name);
   }

@@ -70,10 +70,12 @@ def test_checks_run_in_order_and_warn_without_changing_channel():
 def test_caps_per_builtin_channel(band):
     if band in CALLING_HZ:
         assert modem_caps(builtin(f'varac{band}')) == dict(
-            vara='BW500', ardop='500MAX', pactor=1, mercury='BW500', data2g='BW500', aether='BW500', js8=50, rpr='BW500', sitor=500)
+            vara='BW500', ardop='500MAX', pactor=1, mercury='BW500', data2g='BW500', aether='BW500', ion=None,
+             js8=50, rpr='BW500', packet='BW500', sitor=500)
     if band in PCHAT_HZ:
         assert modem_caps(builtin(f'scl{band}')) == dict(
-            vara='BW2300', ardop='2000MAX', pactor=4, mercury='BW2300', data2g='BW1200', aether='BW500', js8=50, rpr='BW500', sitor=500)
+            vara='BW2300', ardop='2000MAX', pactor=4, mercury='BW2300', data2g='BW1200', aether='BW500', ion=None,
+             js8=50, rpr='BW500', packet='BW500', sitor=500)
 
 
 def test_caps_use_measured_edges_as_well_as_nominal_class():
@@ -82,9 +84,10 @@ def test_caps_use_measured_edges_as_well_as_nominal_class():
     assert modem_caps(channel)['mercury'] == 'BW2750'
     cramped = replace(channel, spacing_hz=2000)
     assert modem_caps(cramped) == dict(
-        vara='BW500', ardop='1000MAX', pactor=1, mercury='BW500', data2g='BW500', aether='BW500', js8=50, rpr='BW500', sitor=500)
+        vara='BW500', ardop='1000MAX', pactor=1, mercury='BW500', data2g='BW500', aether='BW500', ion=None,
+             js8=50, rpr='BW500', packet='BW500', sitor=500)
     assert modem_caps(replace(channel, slot_width_hz=100, spacing_hz=750)) == dict.fromkeys(
-        ('vara', 'ardop', 'pactor', 'mercury', 'data2g', 'aether', 'rpr', 'sitor')) | {'js8': 50}
+        ('vara', 'ardop', 'pactor', 'mercury', 'data2g', 'aether', 'ion', 'rpr', 'packet', 'sitor')) | {'js8': 50}
 
 
 def test_extent_bound_and_neighbour_windows_include_asymmetric_edges():

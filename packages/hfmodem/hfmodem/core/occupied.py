@@ -47,6 +47,14 @@ from .busy import FULL_BAND
 #: width. `dsp` filtering does the same job after the fact.
 FILTER_HZ = int(FULL_BAND[1])
 
+# Centred Burst emissions, rounded out from the -26 dB sweeps in 22-BURST.
+BURST_OFDM_HZ = {500: 860, 1000: 1380, 2000: 2420, 2400: 2740}
+BURST_SYNC_HZ = {500: 800, 1000: 1400, 2000: 2480, 2400: 2480}
+BURST_WIDE_HZ, BURST_SPREAD_HZ, BURST_TONE_HZ = 2790, 2760, 2560
+_BURST_ROWS = {('ardop', str(hz)): (1500 - hz / 2, 1500 + hz / 2)
+               for hz in (*BURST_OFDM_HZ.values(), *BURST_SYNC_HZ.values(),
+                          BURST_WIDE_HZ, BURST_SPREAD_HZ, BURST_TONE_HZ)}
+
 #: ``(modem, bandwidth) -> (low_hz, high_hz)``, bandwidth as the launchers spell it.
 OCCUPIED_HZ = {
     ("pactor", ""): (380.0, 2620.0),         # SL6 data, 480-2520 Hz at 100 Bd
@@ -80,6 +88,7 @@ OCCUPIED_HZ = {
     ("ardop", "1000"): (1000.0, 2000.0),
     ("ardop", "2000"): (500.0, 2500.0),
     ("ardop", "2400"): (300.0, 2700.0),
+    **_BURST_ROWS,
     # Every Data2G mode each bandwidth admits: Welch PSD at 30 Hz, -26 dB.
     ("data2g", "500"): (1190.0, 1855.0),
     ("data2g", "1200"): (840.0, 2210.0),
@@ -88,12 +97,17 @@ OCCUPIED_HZ = {
     # are: 1130..1870 Hz and 225..2770 Hz.
     ("aether", "500"): (1125.0, 1875.0),
     ("aether", "2300"): (220.0, 2775.0),
+    # Ion HF's default 2450 Hz waveforms, centred at 1500 Hz.
+    ("ion", "2450"): (220.0, 2780.0),
     # Sabir's 56-carrier gears centered at 1500 Hz, including shaped skirts.
     # A 32-payload sweep per gear measures 147.9..2852.1 Hz at -26 dB;
     # rounded outward with margin. Carrier endpoints alone are insufficient.
     ("sabir", ""): (140.0, 2860.0),
     # Converted Robust Packet bursts, both levels and limiter settings, 48 cases.
     ("rpr", ""): (1247.0, 1755.0),
+    # HF packet, in each form and with random and steady tones, measured as Mercury's are.
+    ("packet", ""): (1150.0, 1850.0),
+    ("packet", "500"): (1150.0, 1850.0),
     # JS8's lowest tone runs from 500 to 2500 Hz, and a signal from 3 tone spacings below it
     # to 10 above. The lane states each emission's own extent; this is the reach of them all.
     ("js8", ""): (400.0, 2815.0),
@@ -152,8 +166,9 @@ def keyed_hz(modem: str, bw: str = "") -> tuple[float, float]:
     name, want = modem.lower(), str(bw)
     if (name, want) in OCCUPIED_HZ:
         return OCCUPIED_HZ[(name, want)]
-    # 2400 Hz is Burst's alone, and Burst always pins the bandwidth it keys.
-    rows = [v for (m, b), v in OCCUPIED_HZ.items() if m == name and (m, b) != ("ardop", "2400")]
+    # Burst always pins the bandwidth it keys.
+    rows = [v for (m, b), v in OCCUPIED_HZ.items()
+            if m == name and (m, b) != ("ardop", "2400") and (m, b) not in _BURST_ROWS]
     if rows and not want:
         return min(lo for lo, _ in rows), max(hi for _, hi in rows)
     known = sorted(b or "(unpinned)" for m, b in OCCUPIED_HZ if m == name)

@@ -360,7 +360,7 @@ class Call:
 DATE = datetime(2026, 12, 1, tzinfo=timezone.utc)
 
 
-@pytest.mark.parametrize('mode', COUNTED)
+@pytest.mark.parametrize('mode', [*COUNTED, 'ion'])
 def test_screen_both_ways(listener, mail, mode, capsys):
     outgoing = compose('W9SSJ', 'K1ABC', 'Net report', 'ready', date=DATE, mid='REPORT000001')
     incoming = compose('K1ABC', 'W9SSJ', 'Reply one', 'received', date=DATE, mid='REPLY0000001')
@@ -454,7 +454,7 @@ def test_lost_link_keeps_only_this_calls_acknowledgements(listener, mail, mode, 
     call.drop()
     assert call.lines[-5:] == [
         f'Sending 1 of 1 "reply": 0/{size} bytes confirmed, 0%',
-        f'Sending 1 of 1 "reply": 40/{size} bytes confirmed, {4000 // size}%, 240 B/min, {(size - 40) / 4:.0f} s left',
+        f'Sending 1 of 1 "reply": 40/{size} bytes confirmed, {4000 // size}%, 32 bit/s, {(size - 40) / 4:.0f} s left',
         f'{start + 40} bytes sent, 22 received',
         f'stays in the outbox "reply" (REPLY0000001): accepted, 40 of {size} bytes confirmed',
         'K1ABC: the link was lost',

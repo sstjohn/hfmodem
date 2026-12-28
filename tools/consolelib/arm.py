@@ -35,7 +35,7 @@ import time
 import traceback
 import wave
 
-from hfmodem.core import goodbye, rfgain as receiver
+from hfmodem.core import goodbye, rfgain as receiver, rxwidth
 from hfmodem.core.recording import control_launch
 from hfmodem.core.session_transcript import SessionTranscript, ENVIRONMENT
 from hfmodem.core.contactlog import atomic_json
@@ -61,7 +61,7 @@ TAP_TAIL_S = 30.0
 INTERRUPT_GRACE_S = 45.0
 DOWN_TIMEOUT_S = 120.0
 #: The calls a Ctrl-C closes the link of.
-CLOSED_BY_INTERRUPT = ('ardop', 'rpr', 'vara', 'mercury', 'data2g', 'aether')
+CLOSED_BY_INTERRUPT = ('ardop', 'rpr', 'vara', 'mercury', 'data2g', 'aether', 'ion')
 
 
 class AdmissionTimeout(TimeoutError):
@@ -344,6 +344,13 @@ def plan(mode, args, now):
                POUNCE_WAIT=str(args.pounce), WITNESS_MAX_S=str(args.witness_seconds),
                WITNESS_NEAR=getattr(args, 'witness_near', 'us'),
                HFMODEM_STATION=station_file)
+    choice = getattr(args, 'rx_width', None)
+    if rxwidth.enabled(selected_cfg, choice):
+        env[rxwidth.ENV] = adjustments['rx_width'] = 'follow'
+        if mode.name == 'ardop':
+            env['HFMODEM_ARQ_WIDTH'] = str(getattr(args, 'bw', None) or peer['bw_hz'])
+    elif choice:
+        env[rxwidth.ENV] = choice
     if send:
         env['HFMODEM_OUTBOX_MIDS'] = ' '.join(row['mid'] for row in outbox)
     if args.kiwi:
@@ -445,6 +452,12 @@ def warn_after_robust_p3(mode, plan):
 
 def said_first(mode, plan, indent=''):
     """What this call is, above the command that makes it."""
+    from .gateways import CODES, RADIOPOST, service
+    peer = plan.get('peer', {})
+    if mode.name in CODES and RADIOPOST in peer.get('sources', ()) and '--mail-radiopost' not in plan['command']:
+        note = ('warning: RadioPost only, calling with Winlink' if service(peer) == 'RadioPost'
+                else 'takes both Winlink and RadioPost')
+        print(f'{indent}{peer["call"]} {note}. For RadioPost add --radiopost.', flush=True)
     for note in plan.get('again', ()):
         print(indent + note, flush=True)
     if mode.name == 'pactor':
@@ -608,7 +621,7 @@ def cleanup_result(text, code):
     line = next((line for line in reversed(lines) if line.startswith('PTT LINE ')), None)
     cat = next((line for line in reversed(lines) if line.startswith('CAT ')), None)
     # With no line, or one that gave no reading, `down` reads the radio's TX state over CAT.
-    confirmed = line == 'PTT LINE low' or (
+    confirmed = line in ('PTT LINE low', 'PTT LINE vox') or (
         (line in (None, 'PTT LINE none') or line.startswith('PTT LINE unreadable')) and cat == 'CAT ok')
     failed = any('NOT CONFIRMED' in line or line == 'CAT failed' for line in lines)
     return dict(complete=code == 0 and 'CLEANUP COMPLETE' in lines and confirmed and not failed,
@@ -965,6 +978,18 @@ def write_record(directory, plan):
     atomic_json(directory / 'provenance.json', plan, durable=True)
 
 
+def restore_width(plan, descriptor):
+    selection = station.selection_for_plan(plan)
+    profile = selection.RIG_PROFILE
+    if profile.get('rx_filters'):
+        with station.driver_session(selection, descriptor=descriptor) as cat:
+            setting = rxwidth.listening(profile)
+            if rxwidth.apply(cat, profile, setting, 4.):
+                print(f'RX listening width {setting.width} Hz verified')
+            else:
+                print('RX listening filter not restored')
+
+
 def recorded_drive(plan):
     """Report at most one recommendation after the final lease closes."""
     from hfmodem.core import tx_monitor
@@ -1007,6 +1032,8 @@ def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenanc
             note = claim.spacing_note(mode, plan['call'], now)
             if note:
                 print(note, flush=True)
+            if station.without_cat(station.selection_for_plan(plan)):
+                station.confirm_dial(plan)
             if plan['adjustments'].get('prepare_radio'):
                 station.prepare_radio(plan, descriptor=descriptor)
             try:
@@ -1104,6 +1131,8 @@ def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenanc
                 except Exception as trouble:
                     plan['readings_at_end'] = dict(error=f'{type(trouble).__name__}: {trouble}')
                     failures.append(f'console finalization failed: {trouble}')
+                if launcher is not None and plan['cleanup']['complete'] and 'HFMODEM_ARQ_WIDTH' in plan['env']:
+                    finalize(lambda: restore_width(plan, descriptor))
                 if gain is not None:
                     finalize(lambda: rfgain.finish(gain, plan, descriptor))
                 ended = finalize(lambda: residency.evidence(mode, plan, qualify))

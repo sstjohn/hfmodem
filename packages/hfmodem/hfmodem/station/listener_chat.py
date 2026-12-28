@@ -9,15 +9,17 @@ import time
 from types import SimpleNamespace
 
 from hfhost.waits import join
+from hfmodem.ax25 import aprs_log
 from hfmodem.ax25.connected import State as PacketState, callsign as ax25_call
 from hfmodem.besra.burst.cipher import NOTICE
 from hfmodem.contact import pchat
-from hfmodem.contact.chat_channels import MODES as CARRIED
+from hfmodem.core.progress import Transfer, burst_seconds
+from hfmodem.contact.chat_channels import MODES as CARRIED, widths
 from hfmodem.contact.chat_geometry import FORMS
 from hfmodem.contact.chat_roam import NotYet, Stack
-from hfmodem.contact.vchat import (Client, Flow, HostError, Identification, Operator, Session, State,
+from hfmodem.contact.vchat import (Client, Flow, HostError, Identification, Occupied, Operator, Session, State,
                                   RETUNE_WAIT_S, Unlent, Unsupported, base_call, callsign, khz, status_letter)
-from hfmodem.contact.wire_profile import ArdopWireProfile, Data2gWireProfile, Js8WireProfile, MercuryWireProfile, PacketWireProfile, SitorWireProfile, VaraWireProfile
+from hfmodem.contact.wire_profile import ArdopWireProfile, Data2gWireProfile, Js8WireProfile, MercuryWireProfile, HfPacketWireProfile, PacketWireProfile, SitorWireProfile, VaraWireProfile
 from hfmodem.core.rates import CARD_RATE_HZ
 from hfmodem.core.audio import BurstInvalidated
 from hfmodem.core.rig import RigBusy, RigError
@@ -25,13 +27,15 @@ from hfmodem.kestrel.host.server import SessionState
 from hfmodem.kestrel.tx.ui import packetize
 from hfmodem.kestrel.ui import UIFrame
 from .arbiter import IDENT_WAIT_S, Refused
-from .listener import Burst, Host, HostSend, Listener, MODES, Service, TYPED, VARA_HOSTS
+from .listener import Burst, Host, HostSend, Listener, MODES, PACKET, Service, TYPED, VARA_HOSTS
 
 
 NAMES = {mode: one.name for mode, one in CARRIED.items()}
 PROFILES = {'ardop': ArdopWireProfile, 'mercury': MercuryWireProfile, 'data2g': Data2gWireProfile,
-            'aether': lambda: VaraWireProfile(protocol='aether'), 'js8': Js8WireProfile,
-            'rpr': PacketWireProfile, 'sitor': SitorWireProfile}
+            'aether': lambda: VaraWireProfile(protocol='aether'),
+            'ion': lambda: VaraWireProfile(protocol='ion', auto_qsy=False, follow_qsy=False, slot_hz=2450),
+            'js8': Js8WireProfile,
+            'rpr': PacketWireProfile, 'packet': HfPacketWireProfile, 'sitor': SitorWireProfile}
 #: ARDOP chat's FEC form, for its beacon, CQ and broadcast.
 FEC_MODE = '4FSK.500.100'
 #: How long a close waits for a disk that has stalled, once nothing can key.
@@ -116,6 +120,15 @@ class ChatClient(Client):
     def listen(self):
         self.listening = True
 
+    def receive_frame(self, port, command, payload):
+        super().receive_frame(port, command, payload)
+        if not port and command in (0, 1):
+            with suppress(ValueError):
+                frame = UIFrame.from_ax25(payload, command=command)
+                to, source, *path = frame.addresses
+                aprs_log.note(self.bridge.mode, source.call, to.call, frame.info,
+                              ', '.join(one.call + '*' * one.h for one in path))
+
     def _line(self, raw):
         if raw == 'IDENTIFIED':
             return self._identified_frame(self.identity, f'{NAMES[self.bridge.mode]} text', self.sequence)
@@ -173,6 +186,9 @@ class Bridge:
         self.data = pchat._Port(self.write)
         self.client = None
         self._shown = 0
+        self.transfer = None
+        self.seconds = None
+        self.keyed = 0
         #: Called once a poll: the station's recorder takes what the capture queued.
         self.record = lambda: None
         self.lost_audio = None
@@ -208,6 +224,8 @@ class Bridge:
                                  beacon_submit=self.beacon, broadcast_submit=self.broadcast)
         self.client.bridge = self
         self.client.reports_snr = self.mode in VARA_HOSTS
+        if self.mode == 'data2g':
+            self.client.connect_timeout_s = 180
         return self.client
 
     def connected(self, link, board=None):
@@ -254,6 +272,8 @@ class Bridge:
             form = f'{self.mode}-{session.client.bandwidth}'
         elif self.mode == 'aether':
             form = f'aether-{session.client.bandwidth if kind == "call" else 500}'
+        elif self.mode == 'ion':
+            form = 'ion-2450'
         elif self.mode == 'pactor':
             if kind == 'call':
                 self._call_dial = dial
@@ -261,14 +281,18 @@ class Bridge:
             form = 'p4-wide' if level == 4 else 'p3-wide' if level > 1 else 'p1-unproto-100'
         elif self.mode in TYPED:
             form = self.mode
-        elif self.mode == 'rpr':
-            form = 'rpr-500'
+        elif self.mode in PACKET:
+            form = f'{self.mode}-500'
         else:
             width = session.client.bandwidth
             form = f'vara-500-{"beacon" if kind == "beacon" else "cq"}' if width == 500 else f'vara-{width}'
-        # A broadcast has waited out its own clear spell, or the operator forced it.
-        override = self.explicit or kind == 'broadcast'
-        result = listener.send(form, channel, slot, HostSend(submit, 'calling' if kind in ('call', 'cq') else 'sending'), override=override)
+        # The operator's own broadcast has waited out its clear spell; a trip's waits for as long as its stop does.
+        override = self.explicit or kind == 'broadcast' and not session.broadcast.polite
+        waits = kind in ('beacon', 'broadcast') or getattr(session, 'intent', None) == 'beacon'
+        result = listener.send(form, channel, slot, HostSend(submit, 'calling' if kind in ('call', 'cq') else 'sending',
+                                                             waits=waits), override=override)
+        if result.busy is not None and waits:
+            raise Occupied(result.busy, holder=result.busy)
         if result.warnings and not override:
             raise Unsupported('automatic beacon skipped after listener warnings')
 
@@ -285,7 +309,7 @@ class Bridge:
     def beacon(self, text):
         if not CARRIED[self.mode].beacons:
             raise Unsupported(f'{NAMES[self.mode]} has no beacon; /cq calls instead')
-        if self.mode == 'rpr':
+        if self.mode in PACKET:
             raise Unsupported('the chat sends no packet beacon; it lists the ones it hears')
         self.admit('beacon', lambda: self._beacon(text))
 
@@ -353,7 +377,7 @@ class Bridge:
         if words[0] == 'CONNECT':
             self.outgoing, self.placed = True, False
             self.listener.placing(self.mode, self.mycall)
-        if self.mode == 'rpr':
+        if self.mode in PACKET:
             return self._packet_command(text)
         if self.mode != 'ardop':
             if self.mode == 'pactor':
@@ -385,7 +409,7 @@ class Bridge:
     def _packet_command(self, text):
         verb = text.split()[0]
         if verb == 'VERSION':
-            self.line('VERSION ROBUST PACKET')
+            self.line(f'VERSION {NAMES[self.mode].upper()}')
             return
         try:
             self.host.command(text)
@@ -398,10 +422,38 @@ class Bridge:
         """A packet frame off the air: an unconnected one is a beacon, or a call to everyone."""
         if frame.control & 0xEF != 3:
             return
-        source, *path = map(ax25_call, frame.addresses[1:])
+        to, source, *path = map(ax25_call, frame.addresses)
         via = ','.join(call + '*' * (raw[6] >> 7) for call, raw in zip(path, frame.addresses[2:]))
         text = ''.join(c if c.isprintable() else ' ' for c in frame.info.decode('utf-8', 'replace')).strip()
+        aprs_log.note(self.mode, source, to, frame.info, via.replace(',', ', '))
         self.emit('ui', (source, via, text[:200]))
+
+    def told(self, way, text):
+        if way == 'tx':
+            self.seconds = burst_seconds(text)
+
+    def confirmed(self):
+        if self.mode in ('aether', 'ion'):
+            return self.native._modem.confirmed
+        return self.transfer.confirmed if self.transfer else 0
+
+    def in_flight(self):
+        return max(0, self.keyed - self.confirmed())
+
+    def _progress(self, kind, payload):
+        if kind == 'line' and payload == 'PTT OFF':
+            self.seconds = None
+        if kind == 'line' and payload.startswith('CONNECTED '):
+            self.transfer, self.keyed = Transfer(), 0
+        if not self.transfer:
+            return
+        if kind == 'data':
+            self.transfer.received += len(payload)
+        elif kind == 'line':
+            if payload.startswith('BUFFER ') and payload[7:].isdigit():
+                self.transfer.buffer(int(payload[7:]), time.time())
+            elif payload == 'PTT ON':
+                self.keyed = self.transfer.written
 
     def receive(self):
         if self.mode == 'pactor':
@@ -418,6 +470,8 @@ class Bridge:
                 kind, payload = self.events.get_nowait()
             except queue.Empty:
                 break
+            if self.mode in ('aether', 'ion', 'mercury', 'data2g'):
+                self._progress(kind, payload)
             if kind == 'data':
                 if self.outgoing:
                     self.data.incoming.extend(payload)
@@ -440,6 +494,7 @@ class Bridge:
                 if self.mode == 'ardop':
                     payload = f'CONNECTED {words[1]} {self.mycall} {words[2]}'
                 if self.outgoing:
+                    self.listener.accepted_width(self.mode, words[-1])
                     if self.mode == 'data2g':
                         self.host.routed('chat')
                     if self.mode == 'ardop':
@@ -508,7 +563,7 @@ class Bridge:
         self.listener.poll()
         if self.link is not None:
             self.data.incoming.extend(self.link.read())
-        if self.session is not None and self.mode in ('ardop', 'rpr'):
+        if self.session is not None and self.mode in ('ardop', *PACKET):
             for entry in self.listener.heard[self._shown:]:
                 if entry.observation is not None and entry.observation.source == self.mode:
                     self.session.say(self.session.listing(entry))
@@ -556,7 +611,6 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
     from hfmodem.core.ptystream import PtyStream
     from hfmodem.besra.arq.session import HOST_BUFFER_LIMIT
     from hfmodem.besra.host.server import HostServer
-    from hfmodem.brubru.host.runtime import PacketRuntime
     from . import hosts
     from .chat import OwnFence, PrivateSession, ReceiveSink
     from .contact import ContactOwner
@@ -571,7 +625,7 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
     board = (dict(bbs_core=bbs_service.core, bbs_catalog=bbs_service.catalog, bbs_reload=bbs_service.reload)
              if bbs_service is not None else dict(bbs_catalog=bbs_catalog))
     with ExitStack() as held:
-        record = station.sessions.start(kind='chat', lane='vara', attended=True, holds_rig=True,
+        record = station.sessions.start(kind='chat', lane='vara' if 'vara' in station.lanes else next(iter(station.lanes)), attended=True, holds_rig=True,
             directory=directory, client='listener', recording_origin_index=int(station.audio.samples))
         fence = OwnFence('listener')
         held.callback(station.sessions.end, record.id, outcome='stopped')
@@ -602,7 +656,7 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
                 with suppress(queue.Full):
                     observations.put_nowait((kind, fields))
         held.callback(station.diagnostics.subscribe(record.authority, observed))
-        runtime = station.lanes['vara'].runtime
+        runtime = station.lanes['vara'].runtime if 'vara' in station.lanes else None
         directory.mkdir(parents=True, exist_ok=True)
         sink = ReceiveSink()
         sink_lock = threading.RLock()
@@ -632,7 +686,7 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
             say(f'not recording: {error}; the station goes on and logs contacts without audio')
 
         # The station's own recorder and contact log, whichever protocols run.
-        slots = SlotWatch(channel.calling_hz or channel.dial_hz, channel,
+        slots = SlotWatch(channel.calling_hz or channel.dial_hz, channel, modes=station.lanes,
                           mycall=mycall, passband=station.cfg.rig.filter_hz)
         slots.engaged = lambda: station.arbiter.contact is not None
         contacts, recorder = ContactLog(directory), None
@@ -676,7 +730,8 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
         lost_audio = LostAudio(station)
 
         def start_vara(vara, own):
-            nonlocal modem
+            nonlocal modem, runtime
+            runtime = station.lanes['vara'].runtime
             modem = runtime.modem_factory(authority=record.authority, fence=fence)
             vara.native = PrivateSession(_Sink(lambda data: vara.emit('line', data.decode('ascii').rstrip('\r'))),
                 _Sink(lambda data: vara.emit('data', bytes(data))), modem, kiss=sink, fence=fence)
@@ -798,17 +853,18 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
                             in_flight=lambda: owner.host.arq.keyed_bytes,
                             engaged=lambda: not ptc_link.idle or ptc_link.answering)
 
-        def start_aether(aether, own):
-            runtime = station.lanes['aether'].runtime
+        def start_granted(bridge, own):
+            runtime = station.lanes[bridge.mode].runtime
             modem = runtime.modem_factory(authority=record.authority, fence=fence)
-            aether.native = PrivateSession(_Sink(lambda data: aether.emit('line', data.decode('ascii').rstrip('\r'))),
-                _Sink(lambda data: aether.emit('data', bytes(data))), modem, fence=fence)
-            aether.native.modem_peer_idle = lambda: aether.emit('idle', None)
-            own.callback(aether.native.close)
-            modem.start(aether.native)
-            aether.host = Host(aether.native._dispatch, aether.receive, retuned=aether.retuned,
+            bridge.native = PrivateSession(_Sink(lambda data: bridge.emit('line', data.decode('ascii').rstrip('\r'))),
+                _Sink(lambda data: bridge.emit('data', bytes(data))), modem, fence=fence)
+            bridge.native.modem_peer_idle = lambda: bridge.emit('idle', None)
+            own.callback(bridge.native.close)
+            modem.start(bridge.native)
+            bridge.host = Host(bridge.native._dispatch, bridge.receive, retuned=bridge.retuned,
                                write=modem.transmit, room=lambda: modem.room, clear=modem.clean_tx_buffer,
-                               engaged=engaged(aether.native))
+                               confirmed=bridge.confirmed, in_flight=bridge.in_flight,
+                               ahead=lambda: modem.ahead, engaged=engaged(bridge.native))
 
         def revive(lane):
             if not lane.revive():
@@ -832,6 +888,7 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
             mercury.host = Host(mercury.native._dispatch, mercury.receive, retuned=mercury.retuned,
                                 write=attachment.transmit, reply=attachment.reply,
                                 clear=attachment.clean_tx_buffer, room=lambda: attachment.room,
+                                confirmed=mercury.confirmed, in_flight=mercury.in_flight,
                                 receiving=lambda: owner.state.arriving, engaged=engaged(mercury.native))
 
         def start_data2g(bridge, own):
@@ -852,14 +909,14 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
                                routed=attendance(modem), write=modem.transmit,
                                reply=modem.reply, clear=modem.withdraw_tx_buffer, room=lambda: modem.room,
                                receiving=lambda: lane.arriving, others_on=lambda: lane.others_on,
-                               engaged=engaged(bridge.native))
+                               confirmed=bridge.confirmed, in_flight=bridge.in_flight, engaged=engaged(bridge.native))
             if lane.advice:
                 say(lane.advice)
 
-        def start_rpr(packet, own):
-            lane = station.lanes['rpr']
-            packet.native = PacketRuntime(lane, mycall=base_call(mycall), contact=ContactOwner(station.arbiter, 'rpr'),
-                                          authority=record.authority, fence=fence)
+        def start_packet(packet, own):
+            lane = station.lanes[packet.mode]
+            packet.native = lane.runtime(mycall=base_call(mycall), contact=ContactOwner(station.arbiter, packet.mode),
+                                         authority=record.authority, fence=fence)
             packet.native.start()
             own.callback(packet.native.stop)
             attachment = packet.native.attach('chat', packet.emit, failed=lambda why: packet.emit('fault', why))
@@ -894,14 +951,15 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
                               clear=lambda: sitor.native.command('CLEANTXBUFFER'))
 
         starts = {'vara': start_vara, 'ardop': start_ardop, 'mercury': start_mercury, 'data2g': start_data2g,
-                  'aether': start_aether, 'js8': start_js8, 'rpr': start_rpr, 'sitor': start_sitor,
+                   'aether': start_granted, 'ion': start_granted, 'js8': start_js8,
+                   'rpr': start_packet, 'packet': start_packet, 'sitor': start_sitor,
                   'pactor': start_pactor}
 
         def configure(mode, bridge):
             if mode == 'vara':
                 for command in ('PUBLIC ON', 'CWID OFF', 'COMPRESSION TEXT', 'CHAT ON'):
                     bridge.host.command(command)
-            elif mode == 'aether':
+            elif mode in ('aether', 'ion'):
                 bridge.host.command('CHAT ON')
             elif mode in ('ardop', 'js8') and profile.get('LOC'):
                 bridge.host.command('GRIDSQUARE ' + profile['LOC'][:8])
@@ -954,7 +1012,7 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
         listener.enter(channel)
 
         def tuner(dial, *, at_owner=False, linked_mode=None, generation=None):
-            contact = runtime.transport.contact
+            contact = runtime.transport.contact if runtime is not None else None
             hold = None
             if 'vara' in listener.hosts and station.arbiter.contact_protocol == 'vara' and contact.token is not None:
                 hold = lambda: station.arbiter.try_contact_hold('vara', contact.token,
@@ -962,7 +1020,7 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
             elif linked_mode is not None:
                 lane = station.lanes[linked_mode]
                 linked_contact = (lane if linked_mode in ('data2g', 'sitor') else lane.modem if linked_mode in ('ardop', 'js8')
-                                  else bridges['rpr'].native if linked_mode == 'rpr' else lane.runtime).contact
+                                  else bridges[linked_mode].native if linked_mode in PACKET else lane.runtime).contact
                 hold = lambda: linked_hold(station.arbiter, linked_mode, linked_contact.token,
                     authority=record.authority,
                     fence=fence, unkeyed=lambda: (
@@ -1028,7 +1086,7 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
             end = clock() + IDENT_WAIT_S
             budgeted = None
             while session.owed:
-                if protocol in ('ardop', 'rpr', 'pactor', 'data2g') and not identity.unnamed:
+                if protocol in ('ardop', *PACKET, 'pactor', 'data2g') and not identity.unnamed:
                     return outcome(True)
                 hold = identity.hold
                 if hold is not budgeted and session._id_deadline is not None and hasattr(hold, 'deadline'):
@@ -1095,7 +1153,11 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
 
         def follow_air(mode, bridge):
             """What the status line asks of `mode`'s modem."""
-            if mode == 'vara':
+            if mode in ('aether', 'ion', 'mercury', 'data2g'):
+                bridge.native.modem_told = bridge.told
+                air.transfers[mode] = lambda: (bridge.native._modem.runtime.transfer if mode in ('aether', 'ion')
+                                               else bridge.transfer, bridge.seconds)
+            elif mode == 'vara':
                 air.vara(lambda: runtime.transport)
             elif mode == 'ardop':
                 air.ardop(lambda: station.lanes[mode])
@@ -1126,7 +1188,8 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
             else:
                 client = bridge.factory()
                 cap = listener.caps[mode]
-                width = (cap if mode in TYPED else int(cap[2:] if mode in VARA_HOSTS else cap[:-3])) if cap else 500
+                width = ((cap if mode in TYPED else int(cap[2:] if mode in VARA_HOSTS else cap[:-3])) if cap
+                         else min(widths(mode), default=500))
                 client.initialize(base_call(mycall), width)
                 flow = Flow(client, tuner, band=here.band, channel=plan(here, mode), profile=dict(profile),
                             wire_profile=PROFILES[mode]() if mode in PROFILES else None)
@@ -1240,6 +1303,9 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
             bridge.lost_audio = lost_audio
             owned[mode] = own
             try:
+                if mode not in station.lanes:
+                    station.add_lane(mode)
+                    slots.read(station.lanes)
                 starts[mode](bridge, own)
                 # CHAT ON makes VARA listen, so it comes before the listener says what is answered.
                 configure(mode, bridge)
@@ -1254,7 +1320,8 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
 
         def retire(mode, *, quit=False):
             """Retire `mode`'s stack and close its runtime. A failed runtime is not
-            asked to close its link; what fails on the way is said, not raised."""
+            asked to close its link; what fails on the way is said, not raised. With `quit`
+            the operator turned it off, and its lane goes too, with what it runs."""
             stack = live.pop(mode, None)
             if stack is not None:
                 hand_slots(slots, stack.session, [other.session for other in live.values()])
@@ -1270,6 +1337,14 @@ def open_chat(station, channel, *, mycall, profile, mailbox, say, emit, monitor,
                 except Exception as error:
                     problems.append(error)
             abandon(mode)
+            if quit:
+                try:
+                    if mode == 'pactor':
+                        monitor.close()
+                    station.drop_lane(mode)
+                except Exception as error:
+                    problems.append(error)
+                slots.read(station.lanes)
             if stack is not None:
                 stack.session._check_modem_id()
             for problem in problems:

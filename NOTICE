@@ -53,6 +53,10 @@ program, which is under the GNU General Public License version 3. The parity che
 measured from JS8 transmissions. The word list is fetched and never shipped.
 docs/protocols/harrier/JS8.md lists the source of each part.
 
+OHFD is Jason Milldrum NT7S's; harrier implements the published specification. The parity
+checks are measured from OHFD transmissions, as JS8's are.
+docs/protocols/harrier/OHFD.md lists the source of each part.
+
 HFDL's frame and message formats were learned from dumphfdl and libacars
 (https://github.com/szpajder) and from fd-datalink
 (https://github.com/jmceara/fd-datalink); no code of theirs is used.
@@ -95,12 +99,6 @@ The outline map on the station page (tools/logbook_view/world.json) is made by
 make_world.py beside it from Natural Earth's 1:110m land, country boundaries and state
 lines, version 5.1.2, https://www.naturalearthdata.com. Natural Earth is in the public
 domain.
-
-The PACTOR-4 C2 table generator (shrike/c2proof/cml/cml_generate.c) adapts the
-S-random interleaver of the Iterative Solutions Coded Modulation Library,
-copyright 2005-2006 Matthew C. Valenti and Yufei Wu, under the GNU Lesser General
-Public License version 2.1 or later. It is distributed under that licence, with
-its text and attribution beside it in shrike/c2proof/.
 
 Mercury is the protocol of the Mercury project, copyright 2022-2024 Fadi
 Jerji and 2026 Rhizomatica, under the GNU General Public License version 3

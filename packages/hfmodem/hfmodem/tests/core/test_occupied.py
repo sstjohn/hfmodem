@@ -317,6 +317,21 @@ def test_the_rpr_row_covers_converted_station_output(level, limiter):
             assert lo <= actual[0] and actual[1] <= hi, (level, limiter, capacity, seed, actual)
 
 
+@pytest.mark.parametrize("form", ["ax25", "fx25", "il2p"])
+def test_the_packet_row_covers_every_form(form):
+    from scipy.signal import resample_poly
+
+    from hfmodem.ax25.connected import ui_frame
+    from hfmodem.brubru import fsk
+
+    lo, hi = occupied_hz("packet", "")
+    # Reversals, long runs of one tone, and what mail looks like.
+    for info in (bytes(128), b"U" * 128, b"\xff" * 128, np.random.default_rng(3).bytes(128), b""):
+        sound = fsk.modulate(fsk.line(ui_frame("W9SSJ", "K1ABC", info), form))
+        actual = _minus_26db_span(resample_poly(sound, 48000 // fsk.RATE, 1))
+        assert lo <= actual[0] and actual[1] <= hi, (form, info[:1], actual)
+
+
 def _mean_density_span(bursts, fs=48000, resolution=30.):
     """Where the bursts' power density stands within 26 dB of its mean inside that band.
 

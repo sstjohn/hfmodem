@@ -38,7 +38,8 @@ def flight(path, args):
         if getattr(args, 'sense', False) or getattr(args, 'pounce', 0):
             check(path, 'sense')
         verb = path.split()[0]
-        verb = {'campaign': 'pounce', **{mode: f'{mode}-mail' for mode in ('rpr', 'mercury', 'data2g', 'aether')}}.get(verb, verb)
+        verb = {'campaign': 'pounce', **{mode: f'{mode}-mail'
+                for mode in ('rpr', 'mercury', 'data2g', 'aether', 'ion')}}.get(verb, verb)
         if path in {'vara chat', 'vara txcal', 'pactor chat'}:
             verb = path.replace(' ', '-')
         check(path, verb)

@@ -78,7 +78,7 @@ MYCALL=TACTIC hfmodem console ardop fly PEER --sense --dry-run --idcall N0CALL
 
 Replace the example calls and peer with your actual station and destination.
 The same `--idcall` reaches `tools/onair.sh pactor`, `pactor-answer`, `vara`,
-`vara-mail`, `ardop-mail`, `rpr-mail`, `mercury-mail`, `data2g-mail`, `aether-mail`, the chat verbs, and their calling Python
+`vara-mail`, `ardop-mail`, `rpr-mail`, `mercury-mail`, `data2g-mail`, `aether-mail`, `ion-mail`, the chat verbs, and their calling Python
 entry points. Identity options must be spelled completely (`--mycall`,
 `--idcall`); these entry points do not abbreviate options. Final passthrough
 identity options take precedence over console-native values. Console plans

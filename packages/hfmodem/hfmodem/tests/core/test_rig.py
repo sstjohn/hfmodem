@@ -201,6 +201,16 @@ def test_no_cat_command_runs_while_keyed(fake):
     r.cat.freq()        # fine again
 
 
+def test_dial_pin_allows_filter_but_key_blocks_it(fake):
+    rig = make(fake)
+    with rig.pin_dial():
+        assert rig.filter_free and not rig.receiver_free
+        rig.key(burst(), why='filter test', duration_s=1)
+        assert not rig.filter_free
+        rig.unkey()
+    assert rig.receiver_free
+
+
 def test_dial_does_not_query_the_radio_while_keyed(fake):
     r = make(fake)
     token = r.key(burst(), why="test", duration_s=0.5)

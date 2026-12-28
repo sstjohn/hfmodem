@@ -30,12 +30,14 @@ from .tuning import tune
 
 MODES = tuple(CARRIED)
 #: Modes whose host speaks VARA's commands.
-VARA_HOSTS = ('vara', 'mercury', 'data2g', 'aether', 'rpr')
+VARA_HOSTS = ('vara', 'mercury', 'data2g', 'aether', 'ion', 'rpr', 'packet')
+#: Modes that carry AX.25, whose calls go out under the primary MYCALL.
+PACKET = ('rpr', 'packet')
 #: How long a caller of the plain call has to speak before the station does. A
 #: caller seen to hold the turn with nothing to send is greeted at once; these
 #: cover the one who is not, and the longest frame one can be in the middle of.
-ANSWER_WAIT_S = {'vara': 6., 'pactor': 4., 'ardop': 6., 'mercury': 8., 'data2g': 6., 'aether': 6., 'js8': 60.,
-                 'rpr': 4., 'sitor': 10.}
+ANSWER_WAIT_S = {'vara': 6., 'pactor': 4., 'ardop': 6., 'mercury': 8., 'data2g': 6., 'aether': 6., 'ion': 10., 'js8': 60.,
+                 'rpr': 4., 'packet': 4., 'sitor': 10.}
 #: How much longer than the others a mode's link may be quiet: a JS8 answer is minutes away.
 PATIENCE = {'js8': 4}
 #: Modes that carry typed characters alone, so no mail.
@@ -141,12 +143,16 @@ class HostSend:
     submit: Callable[[], object]
     #: What it does, for the operator: `calling`, or `sending`.
     doing: str = 'sending'
+    #: The sender waits for a clear channel and says so itself.
+    waits: bool = False
 
 
 @dataclass(frozen=True)
 class SendResult:
     end: int | None
     warnings: tuple[str, ...]
+    #: What holds the channel, where that alone kept it from being sent.
+    busy: str | None = None
 
 
 @dataclass(eq=False, frozen=True)
@@ -337,14 +343,18 @@ class Listener:
 
     def _ceilings(self, channel, modes):
         warnings = []
-        for mode, cap in modem_caps(channel, vara_bandwidth=self.vara_bandwidth).items():
+        ardop = getattr(self.station.cfg, 'protocols', {}).get('ardop')
+        limit = getattr(ardop, 'arqbw', '') or '2000MAX'
+        caps = modem_caps(channel, vara_bandwidth=self.vara_bandwidth,
+                          ardop_bandwidth=int(limit.removesuffix('MAX').removesuffix('FORCED')))
+        for mode, cap in caps.items():
             if mode not in modes:
                 continue
             if mode == 'vara':
                 self.set_vara_width(int((cap or 'BW500')[2:]), warnings.append)
                 self.caps[mode] = f'BW{self.vara_call_width}'
                 continue
-            if mode in TYPED:
+            if mode in TYPED or mode == 'ion':
                 self.caps[mode] = cap       # the one width there is; no host ceiling to set
                 continue
             if cap is None:
@@ -380,20 +390,21 @@ class Listener:
         return self._busy(form)[0]
 
     def _busy(self, form):
-        """`occupied`, and what was measured in words."""
+        """`occupied`, what was measured in words, and what holds the channel."""
         with self._lock:
             extent, samples = tuple(AUDIO_CENTRE_HZ + edge for edge in form.extent_hz), self._capture_audio()
             occupied, _, margin = busy.is_busy(samples, CARD_RATE_HZ, band=extent)
             span = audio_span(form)
             if any(host.others_on() for host in self.hosts.values()):
-                return max(margin, 0.), 'other stations are in contact here'
+                return max(margin, 0.), 'other stations are in contact here', 'other stations are in contact here'
             if not occupied:
-                return None, ''
+                return None, '', None
             if margin:
-                return margin, f'heard something on {span}, {margin:.0f} dB over the busy level'
+                return (margin, f'heard something on {span}, {margin:.0f} dB over the busy level',
+                        f'a signal at {span}')
             if len(samples) < busy.MIN_LIVE_S * CARD_RATE_HZ:
-                return margin, f"haven't listened on {span} long enough yet"
-            return margin, f'the receiver is silent, so {span} was not measured'
+                return margin, f"haven't listened on {span} long enough yet", 'not listened to long enough yet'
+            return margin, f'the receiver is silent, so {span} was not measured', 'the receiver is silent'
 
     def send(self, form, channel, slot, payload: Burst | HostSend, *, override=False, admit=None):
         """`admit` runs with the transmitter in hand, just before a burst keys, and may refuse it."""
@@ -415,15 +426,18 @@ class Listener:
             if self.dial_hz != dial:
                 self._tune(dial, channel.slot_width_hz)
             extent = tuple(AUDIO_CENTRE_HZ + edge for edge in form.extent_hz)
-            margin, measured = self._busy(form)
+            margin, measured, holder = self._busy(form)
             if margin is not None:
                 warnings.append(f'{measured}; {then}')
             contact = self.station.arbiter.contact_protocol
             if contact is not None and contact != form.protocol and form.protocol != 'ident':
                 warnings.append(f'the station is in a contact in {contact.upper()}; {then}')
-            self._warnings(warnings[len(placement_warnings):])
             if warnings and not override:
-                return SendResult(None, tuple(warnings))
+                held = holder if margin is not None and len(warnings) == 1 else None
+                if held is None or not (isinstance(payload, HostSend) and payload.waits):
+                    self._warnings(warnings[len(placement_warnings):])
+                return SendResult(None, tuple(warnings), held)
+            self._warnings(warnings[len(placement_warnings):])
 
             if isinstance(payload, HostSend):
                 payload.submit()
@@ -536,7 +550,7 @@ class Listener:
     def placing(self, mode, mycall):
         """Before `mode` places a call: ARDOP, PACTOR and packet call under their primary MYCALL."""
         with self._lock:
-            if (mode in VARA_HOSTS and mode != 'rpr' or mode not in self.hosts
+            if (mode in VARA_HOSTS and mode not in PACKET or mode not in self.hosts
                     or self._armed_calls.get(mode, ())[:1] == (mycall,)):
                 return
             self._listening(mode, False)
@@ -656,6 +670,10 @@ class Listener:
         self._reconsider(link, bytes(link.data))
         return link
 
+    def accepted_width(self, mode, bandwidth):
+        if mode not in ('vara', 'pactor') and (width := getattr(self.station, 'rx_width', None)):
+            width.connected(mode, bandwidth)
+
     def _connected(self, mode, caller, called, bandwidth=None):
         self._ended(mode, 'another call was answered')
         called = called.upper()
@@ -670,6 +688,7 @@ class Listener:
         except Exception:
             pass  # A missing reading leaves this link without byte confirmations.
         self.incoming[mode] = link
+        self.accepted_width(mode, bandwidth)
         self.contacts += 1
         link.record = dict(n=self.contacts, protocol=mode, peer=link.caller, called=called, how='incoming',
                            service=None, dial_hz=self.dial_hz, bandwidth_hz=bandwidth, started_utc=_utc())
@@ -689,6 +708,8 @@ class Listener:
         return link
 
     def _ended(self, mode, line):
+        if mode != 'vara' and (width := getattr(self.station, 'rx_width', None)):
+            width.restore(mode)
         link = self.incoming.pop(mode, None)
         if link is not None:
             link.closed = True
@@ -806,7 +827,11 @@ class Listener:
         elif mode in (*VARA_HOSTS, *TYPED, 'pactor') and words[0] == 'CONNECTED' and len(words) == 4:
             return self._connected(mode, words[1], words[2], int(words[3]))
         elif mode == 'ardop':
-            if words[0] == 'TARGET' and len(words) == 2:
+            if words[0] == 'BW' and len(words) == 2 and words[1].isdigit():
+                if mode in self.incoming:
+                    self.incoming[mode].bandwidth = int(words[1])
+                self.warn(f'ARDOP Burst at {words[1]} Hz')
+            elif words[0] == 'TARGET' and len(words) == 2:
                 self._targets[mode] = words[1]
             elif words[0] == 'CONNECTED' and len(words) == 3:
                 target = self._targets.pop(mode, None)

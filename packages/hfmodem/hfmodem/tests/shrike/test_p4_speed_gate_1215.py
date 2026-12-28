@@ -245,3 +245,26 @@ def test_cli_generates_2484_only_on_request(monkeypatch, capsys, argv, sizes):
     assert not p4c2generated.main()
     assert called == sizes
     assert len(capsys.readouterr().out.splitlines()) == len(sizes)
+
+
+def test_prepare_builds_only_missing_tables_and_says_so(tmp_path, monkeypatch, capsys, no_packaged_c2):
+    built = []
+    monkeypatch.setattr(p4c2generated, 'cached', lambda size: size == 4140 or size in built)
+    monkeypatch.setattr(p4c2generated, 'generate', lambda size, **kwargs: built.append(size))
+    p4c2generated.prepare()
+    assert built == [8280, 12420, 16560, 20700]
+    assert len(capsys.readouterr().err.splitlines()) == 1
+    p4c2generated.prepare()
+    assert not capsys.readouterr().err
+
+
+def test_prepare_names_the_command_when_it_cannot_build(monkeypatch, capsys):
+    def refused(size, **kwargs):
+        raise p4c2generated.NoCompiler('no compiler')
+
+    monkeypatch.setattr(p4c2generated, 'cached', lambda size: False)
+    monkeypatch.setattr(p4c2generated, 'generate', refused)
+    p4c2generated.prepare()
+    said = capsys.readouterr().err
+    assert 'limited to SL5: no compiler' in said
+    assert f'{sys.executable} -m hfmodem.shrike.p4c2generated' in said

@@ -20,13 +20,35 @@ def band_number(word):
     return int(digits) if digits.isdigit() else None
 
 
+def split_words(words):
+    """The words of a list spelled with commas, spaces or both."""
+    return [w for word in words for w in word.replace(',', ' ').split()]
+
+
+def band_list(words, bands, every=False):
+    """`80 40`, `80,40` or `80m, 40 m` as numbers out of `bands`, and `all` where `every` allows it."""
+    found, last = [], None
+    for word in split_words(words):
+        band = band_number(word)
+        if band in bands:
+            found.append(band)
+        elif every and word.lower() == 'all':
+            found.append('all')
+        elif word.lower() != 'm' or last is None or not last.isdigit():
+            raise ValueError(f"{word!r} is not {'`all` or ' if every else ''}one of {' '.join(map(str, bands))}")
+        last = word
+    if words and not found:
+        raise ValueError('name at least one band')
+    return found
+
+
 def hop_words(words, usage, protocols=None):
     """`[auto] BANDS [PROTOCOL] [every N]` as (auto, bands, protocol, minutes).
 
     Bands are spelled `80`, `80m`, `80 m` or `80,40`, each named once. A last
     number of 15 or less, or one that is no band, is the minutes unless it has
     an `m`. A word that fits nowhere is named back to the operator."""
-    words = [w for word in words for w in word.split(',') if w]
+    words = split_words(words)
     auto, bands, protocol, minutes = False, [], None, None
     for at, word in enumerate(words):
         band, last = band_number(word), words[at - 1] if at else None

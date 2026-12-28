@@ -59,5 +59,6 @@ done <<< "$targets"
     cd "$SCRIPT_DIR"
     "$PYTHON" -m hfmodem.kite.patterns
     "$PYTHON" -m hfmodem.osprey.coding
+    "$PYTHON" native/c2_tables.py --ion hfmodem/kahu/assets/tables.json || echo 'Ion HF has no tables.' >&2
     "$PYTHON" -m hfmodem.shrike.p4c2generated --package hfmodem/shrike/assets --timeout 1800
 )

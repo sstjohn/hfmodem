@@ -104,6 +104,51 @@ def test_ardop_gateways_by_licence_band_and_distance(onboarding, tmp_path, monke
     assert menu.index('1. PACTOR:') < menu.index('2. VARA HF') < menu.index('3. ARDOP')
 
 
+@pytest.mark.parametrize('mode', ['data2g', 'mercury', 'aether', 'ion'])
+def test_winlink_service_code_gateways(onboarding, monkeypatch, capsys, mode):
+    import json
+    import console
+    from consolelib import arm, gateways
+    station(onboarding)
+    feed = [dict(callsign=call, channels=[dict(service_code=code, raw_mode='VARA 500',
+                                               center_frequency_hz=hz)])
+            for call, code, hz in [('W1RP', 'RADIOPOST', 7103500), ('W1TEN', mode.upper(), 28151500),
+                                   ('W1AAA', mode.upper(), 7101500)]]
+    monkeypatch.setattr(gateways, 'get_radar', lambda: json.dumps(feed))
+    width = 2450 if mode == 'ion' else 500
+    other_band = dict(modem=mode, bandwidth_hz=width, dial_hz=28_200_000)
+    monkeypatch.setattr(gateways, 'get_radiopost',
+                        lambda: json.dumps(dict(gateways=[dict(callsign='W1POST', channels=[other_band])])))
+    monkeypatch.setattr(arm, 'source_evidence', lambda: {})
+    monkeypatch.setattr(arm, 'git_head', lambda: {})
+    monkeypatch.setattr('hfmodem.operator.bootstrap.console', console.run)
+    monkeypatch.setattr(onboarding.sys.stdin, 'isatty', lambda: True)
+    number = [name for _, name in onboarding.MAIL_MODEMS].index(mode) + 1
+    answers = iter([str(number), '1'])
+    monkeypatch.setattr('builtins.input', lambda prompt: next(answers))
+    assert onboarding.winlink(['--refresh', '--band', '40', '--dry-run']) == 0
+    preview = capsys.readouterr().out
+    assert f'{mode}-mail W1AAA 7101500 {width}' in preview
+    assert '--mail-fetch' in preview and '--mail-radiopost' not in preview
+
+    monkeypatch.setattr(onboarding.sys.stdin, 'isatty', lambda: False)
+    monkeypatch.setattr(onboarding, 'dependencies', lambda *args: None)
+    monkeypatch.setenv('WINLINK_PASSWORD', 'fixture secret')
+    flights = []
+    monkeypatch.setattr(arm, 'fly', lambda profile, plan, qualify: flights.append(plan['command']) or 0)
+    with pytest.raises(ValueError, match='No listed gateways'):
+        onboarding.winlink([mode, 'W1RP', '--execute'])
+    assert onboarding.winlink([mode, f'W1AAA-40m-7101500-{width}', '--execute', '--to', 'W1BBB',
+                               '--subject', 'Test', '--body', 'Hello']) == 0
+    assert len(flights) == 1 and '--mail-send' in flights[0] and '--mail-fetch' in flights[0]
+
+
+def test_winlink_skips_non_mail_channels_in_saved_roster(onboarding):
+    peer = onboarding.gateways.channel('aether', 'W1AAA', 7101500, 'Aether HF')
+    peers = [dict(peer, kind='radiopost'), dict(peer, kind='chat'), peer]
+    assert onboarding.eligible(peers, station(onboarding), 'aether') == [peer]
+
+
 def test_password_restored_and_receive_first(onboarding, tmp_path, monkeypatch):
     station(onboarding)
     csv = tmp_path / 'peers.csv'; csv.write_text(CSV)

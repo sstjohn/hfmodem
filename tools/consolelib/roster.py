@@ -554,6 +554,7 @@ def ago(then, now):
 
 def provenance(mode, now=None):
     """Where a mode's list is, where it came from, and how old it is."""
+    from .gateways import CODES, services
     now = now or datetime.now(timezone.utc)
     listing = load(mode)
     if not listing['peers']:
@@ -564,6 +565,8 @@ def provenance(mode, now=None):
             + (f', {gone} inactive' if gone else '')
             + f', from {listing.get("source") or "a saved list"}, '
             + (f'{ago(when, now)} old' if when else 'of unknown age') + f': {mode.roster}')
+    if mode.name in CODES and (summary := services(listing['peers'])):
+        said += '\n  ' + summary
     if listing.get('copied_from'):
         said += f'\n  copied from {listing["copied_from"]}'
     return said
@@ -577,6 +580,7 @@ def burst_known():
 
 def spell_peers(mode, args=None):
     from types import SimpleNamespace
+    from .gateways import service
     now = datetime.now(timezone.utc)
     ardop = mode.name == 'ardop'
     seen = burst_known().stations() if ardop else {}
@@ -590,7 +594,10 @@ def spell_peers(mode, args=None):
         level = ','.join(f'P{n}' for n in levels) if levels else str(peer.get('bw_hz', '?'))
         distance = distance_km(peer) / 1.609344
         miles = f'{distance:.0f}' if math.isfinite(distance) else '?'
-        kind = ', '.join(filter(None, (peer.get('kind', 'mail'), peer.get('bbs') and f'BBS {peer["bbs"]}')))
+        kind = ', '.join(filter(None, (service(peer) or peer.get('kind', 'mail'),
+                                       peer.get('bbs') and f'BBS {peer["bbs"]}')))
+        if peer.get('scan_s'):
+            kind += f', scan {peer["scan_s"]} s'
         reported = f'{ago(peer["reported_utc"], now)} ago' if peer.get('reported_utc') else '?'
         yield (f'{peer["id"]}\t{peer["band_m"]}\t{peer["dial_hz"]}\t{level}\t'
                f'{peer.get("hours", "?")}\t{miles}\t{kind}\t{reported}\t{peer["our_last_result"]}\t{peer["our_last_date"]}'

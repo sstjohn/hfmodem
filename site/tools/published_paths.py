@@ -6,9 +6,7 @@ import json
 import mimetypes
 import subprocess
 from pathlib import Path
-from urllib.error import URLError
 from urllib.parse import unquote, urlsplit
-from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
 
 BASELINE = Path(__file__).with_name('published-paths.json')

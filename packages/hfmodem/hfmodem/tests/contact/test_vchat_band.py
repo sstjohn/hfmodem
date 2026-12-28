@@ -88,7 +88,7 @@ def band_rig(tools, monkeypatch):
     fake = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fake)
     state, requests = dict(fake.RIG), []
-    rig = SimpleNamespace(keyed=False)
+    rig = SimpleNamespace(keyed=False, set_freq=lambda hz: None, state=lambda: dict(frequency_hz=14_100_000))
     def batch(text):
         return fake.answer(text.splitlines(), state, rig.ignores, requests.append)
     rig.batch, rig.ignores = batch, ()

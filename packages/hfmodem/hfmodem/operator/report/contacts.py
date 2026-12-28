@@ -22,8 +22,8 @@ from . import forms
 #: How many of the newest records of each kind are read for one listing.
 RECENT = 80
 MODES = {'pactor': 'PACTOR', 'vara': 'VARA', 'ardop': 'ARDOP', 'mercury': 'Mercury', 'data2g': 'Data2G',
-         'aether': 'Aether HF', 'js8': 'JS8', 'rtty': 'RTTY', 'sitor': 'SITOR-A',
-         'sabir': 'Sabir', 'rpr': 'Robust Packet', 'ale': 'ALE', 'voice': 'Voice', 'cw': 'CW'}
+         'aether': 'Aether HF', 'ion': 'Ion HF', 'js8': 'JS8', 'rtty': 'RTTY', 'sitor': 'SITOR-A',
+         'sabir': 'Sabir', 'rpr': 'Robust Packet', 'packet': 'HF packet', 'ale': 'ALE', 'voice': 'Voice', 'cw': 'CW'}
 #: Lanes that hold a distant receiver's audio rather than this station's.
 DISTANT = 'witness'
 #: Every way this module describes an ending, besides a reason some mode recorded.

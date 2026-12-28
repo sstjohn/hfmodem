@@ -16,6 +16,7 @@ from hfmodem.core import claim as hardware
 from hfmodem.core import coexist, posix
 from hfmodem.core.native import NativeChild, REAP_GRACE_S
 from hfmodem.core.rigs import CAT_BACKENDS
+from hfmodem.shrike import p4c2generated
 from hfmodem.station import client as station_client, handover
 
 from . import logbook, operator, roster, station
@@ -41,6 +42,7 @@ def attach(station_file=None):
     client = capability.attached(station_file or operator.station_file())
     if client is not None:
         return client
+    p4c2generated.prepare()
     return station_client.attach(station_file or operator.station_file(),
                                  data_root=operator.data_root())
 
@@ -223,6 +225,7 @@ def lease(mode, *, env=None):
             hardware.inherited(_local.held)
             yield _local.held
             return
+        p4c2generated.prepare()
         environment = dict(os.environ, **(env or {}))
         selection = station.resolve_selection(environ=environment)
         release(environment.get('HFMODEM_STATION'))

@@ -54,6 +54,7 @@ client_sid = "HFM-0.2"
 # mail_dir = "~/radio/outbox"
 
 [listener]
+# modes = ["vara", "ardop", "pactor"]   # what `console chat` answers in; all of them when absent
 # [listener.services]           # SSID = service; the plain call works it out
 # 10 = "mail"                   # these two are the default when this table is absent
 # 5  = "radiopost"
@@ -68,6 +69,14 @@ client_sid = "HFM-0.2"
 # [pskreporter]
 # report  = true
 # antenna = "EFHW at 8 m"       # shown there beside your callsign; optional
+
+# Tell wsprnet.org which WSPR stations this one hears, under the same callsign and grid.
+# [wsprnet]
+# report  = true
+
+# List this station on ohfd.org while it listens for OHFD, and publish what it hears.
+# [ohfd_org]
+# report  = true
 
 [rig]
 model     = "ft891"
@@ -153,6 +162,12 @@ enabled   = false
 host      = "vara"
 cmd_port  = 8310
 data_port = 8311
+
+[protocols.ion]                 # Ion HF, for programs that speak VARA's commands
+enabled   = false
+host      = "vara"
+cmd_port  = 8320
+data_port = 8321
 
 [protocols.mercury]
 enabled   = false               # Mercury 1.9.28, behind a VARA-style host
@@ -266,6 +281,15 @@ txdelay = 100
 persistence = 63
 slot_ms = 100
 # Set tx_events to an operator-selected transcript path to retain transmit events.
+
+[protocols.packet]
+enabled = false                 # HF packet: AX.25 at 300 baud, 200 Hz shift
+host = "kiss"
+port = 8101
+
+[protocols.packet.options]
+form = "ax25"                   # what is sent; "fx25" adds correction, "il2p" is for IL2P stations
+txdelay = 300
 
 # FTDX10 station: selected automatically by HFMODEM_RIG=ftdx10.
 # Endpoints and exact device names are installation-specific. Set cat_port and

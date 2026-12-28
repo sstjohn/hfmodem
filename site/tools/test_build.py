@@ -20,7 +20,6 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
 import build
-import exchange_figure
 import indexnow
 
 
@@ -132,6 +131,14 @@ class SiteBuild(unittest.TestCase):
                 ('2026-12-26-191739-ku0hn-10-data2g', ['Mail: 1 sent · link closed', '4QGKG6TDBGWG', '2300 Hz · 64-point · rate 1/2 · 28 data parts in 9.2 s']),
                 ('2026-12-26-192049-ku0hn-10-mercury', ['Mail: 1 sent · link closed', 'LHFHMA2OVULV', '500 Hz · 32 tones · rate 1/2 in 26.2 s']),
                 ('2026-12-26-192749-ku0hn-10-data2g', ['Mail: 1 sent · link closed', 'E1CLCRI5TEX5', '2300 Hz · 16-point · rate 2/3 · 19 data parts in 12.3 s']),
+                ('2026-12-27-172403-ns0a-ardop-burst', ['Mail: 1 sent · link closed', 'VSR51NYK6XCM', '64QAM']),
+                ('2026-12-27-173226-w6ids-ardop-burst', ['Mail: 1 sent · link closed', '3J77OW5ILG0M', '16QAM']),
+                ('2026-12-27-173811-n5tw-ardop-burst', ['Mail: 1 sent · link closed', 'XG60KU36D3DZ', 'QPSK']),
+                ('2026-12-27-174429-ns0a-ardop-burst', ['Mail: 1 sent · link closed', 'WF8V9AVDJA1R', '64QAM']),
+                ('2026-12-27-175023-w6ids-ardop-burst', ['Mail: 1 sent · link closed', 'U2R5CEDVXTRG', '16QAM']),
+                ('2026-12-27-180054-ns0a-ardop-burst', ['Mail: 1 sent · link closed', 'HW3ZPF402PJP', '16QAM']),
+                ('2026-12-27-180705-w6ids-ardop-burst', ['Mail: 1 sent · link closed', 'GV71L9IAOP0I', '16QAM']),
+                ('2026-12-27-181243-n5tw-ardop-burst', ['Mail: 1 sent · link closed', '2LR9PUEQDK80', '16QAM']),
             ):
                 self.assertIn('/examples/logbook/'+night_id+'/', home)
                 night = (root/'examples/logbook'/night_id/'index.html').read_text()
@@ -308,12 +315,20 @@ class SiteBuild(unittest.TestCase):
             self.assertIn('<title>hfmodem: multimode software modem featuring PACTOR-3</title>', about)
             self.assertIn('<h1>Multimode software modem featuring <span>PACTOR-3</span></h1>', about)
             self.assertIn('The first PACTOR-3 to run beyond its original hardware.', about)
-            self.assertIn('It sends and receives Winlink mail with PACTOR-1, PACTOR-3, VARA and ARDOP, '
-                          'and has sent and received mail over PACTOR-4 through SCS gateways.', about)
-            self.assertIn('keys its own changeover on the narrow stock pulse', about)
+            self.assertIn('It carries Winlink and RadioPost mail, chat and bulletin boards', about)
+            self.assertIn('href="/status/"', about)
+            status = (root / 'status/index.html').read_text()
             for guide in ('pactor3-operation', 'pactor-unproto', 'pactor-robust'):
-                self.assertIn(f'href="/reference/docs/{guide}.html"', about)
+                self.assertIn(f'href="../reference/docs/{guide}.html"', status)
                 self.assertTrue((root / f'reference/docs/{guide}.html').is_file())
+            # Fragments of earlier versions still land on the page that had them.
+            self.assertTrue({'modes', 'results', 'examples', 'tab-pactor', 'tab-vara', 'evidence-pactor', 'evidence-vara'}
+                            <= Links(about).ids)
+            start = (root / 'start/index.html').read_text()
+            self.assertTrue({'winlink', 'run', 'console', 'operate', 'chat', 'commands', 'copy', 'copy-status'}
+                            <= Links(start).ids)
+            self.assertTrue({'pactor', 'pactor-3', 'pactor-4', 'vara', 'ardop', 'mercury-data2g-aether-hf-and-js8', 'sabir',
+                             'lanner-rtty-sitor-and-navtex', 'release-qualification', 'limits'} <= Links(status).ids)
             # Previously published home fragments remain usable at their old URLs.
             self.assertTrue({'modes', 'results', 'examples', 'run', 'operate', 'chat',
                              'tab-pactor', 'tab-vara', 'evidence-pactor', 'evidence-vara'}
@@ -599,20 +614,6 @@ class SiteBuild(unittest.TestCase):
             self.assertIn('/compared/', local)
             self.assertEqual([href for href in local if not href.startswith(('/', '#'))], [])
 
-    def test_recordings_the_comparison_figures_link_are_published(self):
-        # The figure script builds these links at run time, out of reach of the
-        # static link check above.
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            build.build(root)
-            page = (root / 'compared/index.html').read_text()
-            self.assertIn('href="../recordings/${c.audio}"', page)
-            figures = json.loads(re.search(r'^const FIG = (.*);$', page, re.M)[1])
-            linked = [c['audio'] for c in figures['constellations'].values() if 'audio' in c]
-            self.assertTrue(linked)
-            for audio in linked:
-                self.assertTrue((root / 'recordings' / audio).is_file(), audio)
-
     def test_released_routes_of_moved_sources_forward_to_the_new_route(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -657,7 +658,7 @@ class SiteBuild(unittest.TestCase):
             console = (root / 'console/index.html').read_text()
             self.assertIn('<pre><code class="language-sh">', console)
             self.assertIn('hfmodem winlink', console)
-            self.assertIn('python3 -m pip install --pre hfmodem', console)
+            self.assertIn('python3 -m pip install hfmodem', console)
             self.assertIn('Start this mail call?', console)
             self.assertIn('hfmodem console setup --replace', console)
             self.assertIn('hfmodem winlink --inbox', console)
@@ -809,13 +810,33 @@ class SiteBuild(unittest.TestCase):
         text = (build.ROOT / 'site/about/index.html').read_text()
         modes = text.split('<section id="modes"', 1)[1].split('</section>', 1)[0]
         results = text.split('<section id="results"', 1)[1].split('</section>', 1)[0]
-        self.assertIn('PACTOR-1, PACTOR-3, PACTOR-4, VARA and ARDOP are beta. Lanner’s RTTY/SITOR-B/NAVTEX modes, bateleur’s MIL-STD, STANAG, FSK, ALE and selcall modes, voice and CW are alpha. PACTOR-2 and all other modes are experimental.', modes)
-        for mode in ('PACTOR-1','PACTOR-2','PACTOR-3','PACTOR-4','Kestrel','ARDOP','Robust Packet','RTTY','CW','Voice'):
-            self.assertIn(mode, modes)
+        labels = dict(re.findall(r'<li><a href="[^"]+">([^<]+)</a> — [^<]*; (beta|alpha|experimental)\.</li>', modes))
+        self.assertEqual(len(labels), modes.count('<li>'))
+        self.assertEqual({mode for mode, label in labels.items() if label == 'beta'},
+                         {'PACTOR-1', 'PACTOR-3', 'PACTOR-4', 'VARA', 'ARDOP'})
+        self.assertEqual({mode for mode, label in labels.items() if label == 'alpha'},
+                         {'RTTY', 'SITOR-B and NAVTEX', 'MIL-STD-188-110', 'STANAG 4285, 4529 and 4539', 'STANAG 5066',
+                          'Binary FSK', '2G ALE', 'HF selcall', 'Voice', 'CW'})
+        for mode in ('PACTOR-2', 'ARDOP Burst', 'Data2G', 'Mercury', 'Aether HF', 'Ion HF', 'Robust Packet', 'HF packet',
+                     'Sabir', 'JS8', 'OHFD', 'SITOR-A', 'NCDXF beacons'):
+            self.assertEqual(labels[mode], 'experimental')
+        status = (build.ROOT / 'docs/STATUS.md').read_text()
+        for mode in ('PACTOR-1', 'PACTOR-2', 'PACTOR-3', 'PACTOR-4', 'VARA', 'ARDOP', 'ARDOP Burst', 'Data2G', 'Mercury',
+                     'Aether HF', 'Ion HF', 'Robust Packet', 'HF packet', 'Sabir', 'NCDXF beacons', 'OHFD', 'FT8 and WSPR', 'JS8', 'SITOR-A', '2G ALE', 'HF selcall',
+                     'Maritime DSC', 'MIL-STD-188-110', 'Voice', 'CW'):
+            row = re.search(rf'^\| {re.escape(mode)} \| \w+ \| (\w+) \|', status, re.M)
+            self.assertEqual(row and row[1].lower(), labels[mode], mode)
         comparison = (build.ROOT / 'docs/viz/flock-compared.html').read_text()
-        self.assertIn('shrike · beta · P2 experimental', comparison)
-        self.assertIn('kestrel · beta', comparison)
-        self.assertIn('besra · beta', comparison)
+        side = comparison.split('<section id="latitude">', 1)[1].split('</section>', 1)[0]
+        stages = dict(re.findall(r'<th scope="row">([^<]+)</th>.*data-label="Status"><span>(\w+)</span></td>', side))
+        self.assertEqual({mode for mode, stage in stages.items() if stage == 'Beta'},
+                         {'PACTOR-1', 'PACTOR-3', 'PACTOR-4', 'VARA', 'ARDOP'})
+        self.assertEqual({mode for mode, stage in stages.items() if stage == 'Experimental'},
+                         {'PACTOR-2', 'ARDOP Burst', 'Data2G', 'Mercury', 'Aether HF', 'Ion HF', 'Robust Packet', 'HF packet',
+                          'Sabir'})
+        # Fragments of earlier versions still land on the page that had them.
+        self.assertTrue({'channel', 'latitude', 'spectrum', 'symbols', 'fec', 'arq', 'ladder', 'crossed'}
+                        <= Links(comparison).ids)
         for name in ('Robust Packet', 'STANAG', 'RTTY', 'SITOR', 'NAVTEX'):
             self.assertNotIn(name, results)
 
@@ -978,7 +999,6 @@ class SiteBuild(unittest.TestCase):
         entries = json.loads((examples / 'logbook/entries.json').read_text())
         self.assertEqual({row['route'] for row in entries}, set(expected))
         logbook = (examples / 'logbook/index.html').read_text()
-        home = (build.ROOT / 'site/index.html').read_text()
         for route, (speed, peer, level) in expected.items():
             self.assertIn(f'href="../{route}/"', logbook)
             self.assertIn(f'href="{route}/"', (examples / 'index.html').read_text())

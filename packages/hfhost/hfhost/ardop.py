@@ -58,7 +58,7 @@ STATES = ("OFFLINE", "DISC", "ISS", "IRS", "IDLE", "IRSTOISS", "FECSEND", "FECRC
 #: carry; FORCED refuses anything narrower.
 ARQ_BANDWIDTHS = (200, 500, 1000, 2000)
 ARQ_BW_TOKENS = tuple(f"{hz}{suffix}" for hz in ARQ_BANDWIDTHS
-                      for suffix in ("MAX", "FORCED"))
+                      for suffix in ("MAX", "FORCED")) + ("2400MAX",)
 
 #: CONREQ frames per ARQCALL. One is enough for the parser and far too few for
 #: a real path; ten is what Pat dials with.
@@ -915,12 +915,11 @@ class ArdopLink:
 def _arqbw(cfg) -> str:
     """The widest ARQ bandwidth that fits the one the site configured.
 
-    The configured bandwidths are 500, 2300 and 2750 Hz for VARA; ARDOP uses
-    200/500/1000/2000, so they do not line up and ARDOP has nothing as wide as
-    2300. Rounding down keeps a run inside the channel the site was told to use;
-    rounding up would put a station outside it. MAX rather than FORCED, so a
-    session still negotiates down to whatever the path will carry.
+    Only an explicit 2400 selects the Burst extension. Shared VARA widths
+    round down to a legacy ARDOP width.
     """
     want = int(getattr(cfg, "bandwidth", None) or ARQ_BANDWIDTHS[0])
+    if want == 2400:
+        return "2400MAX"
     fits = [hz for hz in ARQ_BANDWIDTHS if hz <= want]
     return f"{fits[-1] if fits else ARQ_BANDWIDTHS[0]}MAX"

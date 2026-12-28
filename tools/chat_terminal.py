@@ -8,7 +8,7 @@ import argparse
 from collections import deque
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
-from functools import partial
+from functools import cache, partial
 import io
 from importlib.util import find_spec
 import json
@@ -23,10 +23,10 @@ import sys
 import threading
 import time
 
-from consolelib.chat import BANDS, BW_HELP
+from consolelib.chat import BANDS, add_bandwidth, add_modes
 from hfmodem.contact import chat_help
 from hfmodem.contact.talk import Way
-from hfmodem.contact.vchat import (BANDWIDTHS, CALLING_HZ, DEFAULT_BW, Client, Flow, HostError, Identification,
+from hfmodem.contact.vchat import (CALLING_HZ, DEFAULT_BW, Client, Flow, HostError, Identification,
                                    Mailbox, Session, Unlent, emit_tag, utc)
 from hfmodem.core import posix, quiet
 from hfmodem.core.rig import RigBusy, RigError
@@ -52,7 +52,7 @@ def tune_station(station, dial, say, *, hold=None, seconds=10, lane='pactor'):
     except (HostError, OSError, RuntimeError, RigError) as error:
         return f'the rig did not confirm {dial / 1000:.1f} kHz: {error}'
     if not tuned['verified']:
-        return f'the rig could not be read back on {dial / 1000:.1f} kHz'
+        return f'the rig did not confirm {dial / 1000:.1f} kHz and its mode'
     say(f'rig on {dial / 1000:.1f} kHz USB in {station.cfg.rig.mode}, confirmed by readback')
     return None
 
@@ -145,6 +145,7 @@ def open_pactor_chat(args, rig=None, admission=None, bbs_service=None, *, output
         reporter = start_reporter(held, cfg, args, say, emit)
         station = (station_factory or Station)(cfg, station_file=station_path)
         args.station_rig = lambda: station.rig
+        station.rx_width_choice = getattr(args, 'rx_width', None)
         station.rf_gain_choice = getattr(args, 'rf_gain', None)
         station.tell = say
         held.callback(station.shutdown)
@@ -157,6 +158,7 @@ def open_pactor_chat(args, rig=None, admission=None, bbs_service=None, *, output
         endpoint, = served.endpoints
         link = PtcLink(PtcClient(PtyStream(endpoint), channel=31), args.mycall,
                        robust_calls=served.server.runtime.robust_calls)
+        link.rx_width = getattr(station, 'rx_width', None)
         link.unproto_max_s = lambda: getattr(getattr(served.server.runtime, 'tx', None), 'unproto_max_s', None)
         held.callback(link.client.close)
         link.open(idle=True)
@@ -268,6 +270,7 @@ def open_station_chat(args, rig=None, admission=None, bbs_service=None, *, outpu
         reporter = start_reporter(held, cfg, args, say, emit)
         station = (station_factory or Station)(cfg, station_file=station_path)
         args.station_rig = lambda: station.rig
+        station.rx_width_choice = getattr(args, 'rx_width', None)
         station.rf_gain_choice = getattr(args, 'rf_gain', None)
         station.tell = say
         held.callback(station.shutdown)
@@ -313,12 +316,23 @@ def spot_watch(call, roam, held):
     held.callback(stop.set)
 
 
+def chat_width(cfg, bw):
+    """Return the ARDOP ceiling in the station config and the VARA override separately."""
+    if bw not in (2000, 2400):
+        return cfg, bw
+    ardop = replace(cfg.protocols['ardop'], bandwidth=str(bw))
+    if bw == 2400 and not ardop.options.get('burst', True):
+        raise ValueError('2400 Hz needs ARDOP Burst')
+    return replace(cfg, protocols={**cfg.protocols, 'ardop': ardop}), None
+
+
 @contextmanager
 def open_any_chat(args, rig=None, admission=None, bbs_service=None, *, output=None, station_factory=None):
-    """Chat sessions on one listener with every mode's receiver live, or only those `args.only` names:
-    a sounding needs one, and asks PSKReporter its own question afterwards."""
+    """Chat sessions on one listener, with the receivers of `args.modes` live and the other modes a `/monitor` away.
+    `args.only` leaves nothing else to turn on: a sounding needs one mode, and asks PSKReporter its own
+    question afterwards."""
     from hfmodem.contact.chat_channels import MODES, spoken_modes
-    from hfmodem.contact.chat_roam import PREFIX, Roam
+    from hfmodem.contact.chat_roam import NAMED, PREFIX, Roam
     from hfmodem.contact.peer import Book
     from hfmodem.contact.choose import bits
     from hfmodem.contact.talk import Talk
@@ -332,7 +346,14 @@ def open_any_chat(args, rig=None, admission=None, bbs_service=None, *, output=No
     from consolelib.chat import channel_lookup, pactor_distances
     lookup = channel_lookup(getattr(args, 'channels', None))
     start, only = args.start_channel, getattr(args, 'only', None)
-    modes = only or [mode for mode in MODES if mode not in getattr(args, 'left_out', ())]
+    available = only or [mode for mode in MODES if mode not in getattr(args, 'left_out', ())]
+    asked = getattr(args, 'modes', None)
+    modes = [mode for mode in available if not asked or mode in asked]
+    if modes == ['ion']:
+        available = modes
+        from hfmodem.contact.chat_channels import ion_channel
+        start, original_lookup = ion_channel(start), lookup
+        lookup = lambda ident: ion_channel(original_lookup(ident))
     if 'ardop' in modes:
         from consolelib.roster import burst_known
         burst_known()
@@ -376,7 +397,7 @@ def open_any_chat(args, rig=None, admission=None, bbs_service=None, *, output=No
                           ptt_device=getattr(args, 'ptt_device', None),
                           tx_device=getattr(args, 'tx_device', None), rx_device=getattr(args, 'rx_device', None),
                           expect_model=getattr(args, 'expect_model', None))
-        cfg = config.with_recognition(cfg, args)
+        cfg, vara_bw = chat_width(config.with_recognition(cfg, args), args.bw)
         if getattr(args, 'no_bbs_service', False):
             cfg = replace(cfg, bbs=replace(cfg.bbs, config=''))
         elif getattr(args, 'bbs_config', None):
@@ -385,14 +406,16 @@ def open_any_chat(args, rig=None, admission=None, bbs_service=None, *, output=No
         station = (station_factory or Station)(cfg, station_file=station_path)
         args.station_rig, args.off_air = lambda: station.rig, station.off_air
         args.interrupted = lambda: station.interrupted
+        station.rx_width_choice = getattr(args, 'rx_width', None)
         station.rf_gain_choice = getattr(args, 'rf_gain', None)
         station.tell = say
         held.callback(station.shutdown)
+        station.starts_rigctld = True
         say(f'claiming the rig for {spoken_modes(modes)}; starting on {start.id}')
         home = getattr(args, 'loc', None) or cfg.station.grid
-        distances = pactor_distances(home, getattr(args, 'talk', None)) if 'pactor' in modes else {}
+        distances = cache(lambda: pactor_distances(home, getattr(args, 'talk', None)))
         peers = Book(args.session.parent.parent / 'stations.json')
-        monitor = CallingMonitor(args.mycall)
+        monitor = CallingMonitor(args.mycall, begin='pactor' in modes)
         held.callback(monitor.close)
         station.own()
         if (hand_on := getattr(args, 'hand_on', None)) is not None:
@@ -415,7 +438,7 @@ def open_any_chat(args, rig=None, admission=None, bbs_service=None, *, output=No
                              if (value := getattr(args, field, None))},
                     mailbox=Mailbox(args.session.parent.parent / 'vmail'), say=say, emit=emit,
                     monitor=monitor, beacon_min=cfg.beacon.min_interval_min, directory=args.session / 'vara',
-                    bandwidth=args.bw, bbs_service=service, bbs_catalog=files, reporter=reporter,
+                    bandwidth=vara_bw, bbs_service=service, bbs_catalog=files, reporter=reporter,
                     services=args.services, peers=peers,
                     answer=not getattr(args, 'no_answer', False)))
                 if getattr(args, 'mail', False):
@@ -449,8 +472,7 @@ def open_any_chat(args, rig=None, admission=None, bbs_service=None, *, output=No
                 roam = Roam(listener, stacks, start, say=say, log=say.log_only, lookup=lookup,
                             beacon_min=cfg.beacon.min_interval_min, runtimes=runtimes,
                             home=start if start.calling_hz is None else None)
-                if 'pactor' in roam.stacks:
-                    roam.stacks['pactor'].session.roster_miles = distances
+                roam.available = tuple(available)
                 roam.typing = getattr(tty, 'typing', roam.typing)
                 roam.recognize, roam.upgrade = cfg.station.recognize, cfg.station.upgrade
                 if roam.recognize or roam.upgrade:
@@ -461,9 +483,16 @@ def open_any_chat(args, rig=None, admission=None, bbs_service=None, *, output=No
                     recognize=roam.recognize, answering=lambda: any(s.session.auto for s in roam.stacks.values()),
                     follows=lambda: roam.upgrade, declines=roam.declines, contacts=roam, met=peers.answers_probes,
                     marks=[mode for mode in MODES if marks_openings(station, mode)], marked=peers.mark, say=say)
-                if roam.prober is not None:
-                    for stack in roam.stacks.values():
+
+                def joined(stack):
+                    if stack.protocol == 'pactor':
+                        stack.session.roster_miles = distances()
+                    if roam.prober is not None:
                         stack.session.opened = partial(roam.prober.opened, stack.protocol)
+                roam.joined = joined
+                for stack in roam.stacks.values():
+                    joined(stack)
+                if roam.prober is not None:
                     attached.callback(roam.prober.close)
                 if getattr(args, 'bbs_answer', False):
                     roam.command('/bbs answer on')
@@ -474,9 +503,12 @@ def open_any_chat(args, rig=None, admission=None, bbs_service=None, *, output=No
                 if reporter is not None and not only and not quiet.on():
                     spot_watch(args.mycall, roam, attached)
                 tell = say.log_only if args.talk else say
-                tell('channels: ' + ', '.join(f'{prefix}BAND' for protocol, prefix in PREFIX.items()
+                named = PREFIX if only is None else NAMED
+                tell('channels: ' + ', '.join(f'{prefix}BAND' for protocol, prefix in named.items()
                                              if any(stack.protocol == protocol for stack in stacks))
                      + '; /channel ID or /band N [vara|pactor|js8] moves there')
+                if not only and not args.talk:
+                    roam.monitor_status()
                 if not quiet.on():
                     tell(chat_help.START)
                 roam.operator.steady = getattr(tty, 'steady', False)
@@ -510,19 +542,16 @@ def open_any_chat(args, rig=None, admission=None, bbs_service=None, *, output=No
 
 def start_channel(args):
     """Where a chat in every mode begins: the channel asked for, or the band's calling channel."""
-    from consolelib.chat import channel_lookup
+    from consolelib.chat import calling_channel, channel_lookup
     lookup = channel_lookup(getattr(args, 'channels', None))
     if args.channel:
         channel = lookup(args.channel)
         if channel.protocol in args.left_out:
             raise ValueError(f'{args.channel} is a VARA channel, and VARA is left out of this chat')
         return channel
-    if 'vara' not in args.left_out:
-        try:
-            return lookup(f'vchat{args.band}')
-        except ValueError:
-            pass
-    return lookup(f'pchat{args.band}')
+    if 'vara' in args.left_out and args.modes != ['js8']:
+        return lookup(f'pchat{args.band}')
+    return calling_channel(lookup, args.band, args.modes)
 
 
 def any_main(args):
@@ -544,12 +573,14 @@ def any_main(args):
     return 0
 
 
-def parser():
+def parser(*, multimode=False):
     from hfmodem.core.config import add_recognition
     from hfmodem.station.pskreporter import add_choice
     p = argparse.ArgumentParser(description=__doc__)
     from hfmodem.core import rfgain
     rfgain.add_choice(p)
+    from hfmodem.core import rxwidth
+    rxwidth.add_choice(p)
     p.add_argument('--ui', choices=('auto', 'textual', 'line'), default='auto',
                    help='chat interface (default: sense a rich terminal)')
     p.add_argument('--no-answer', action='store_true',
@@ -557,6 +588,7 @@ def parser():
     p.add_argument('--quiet', action='store_true', help='receive only: this process cannot key the radio')
     p.add_argument('--channels', type=Path)
     p.add_argument('--channel')
+    add_modes(p)
     p.add_argument('--mail', action='store_true', help='answer P2P mail beside multimode chat')
     p.add_argument('--radiopost', action='store_true', help='answer RadioPost callers beside chat')
     p.add_argument('--heard-events', type=Path, help='read-only PACTOR chat monitor JSONL history')
@@ -565,7 +597,7 @@ def parser():
     p.add_argument('--idcall', help='CW call for the closing ID; default IDCALL, [station] idcall, then --mycall')
     p.add_argument('--band', type=int, choices=BANDS, required=True)
     p.add_argument('--dial', type=int, help="start on this USB dial")
-    p.add_argument('--bw', type=int, choices=BANDWIDTHS, help=BW_HELP)
+    add_bandwidth(p, multimode=multimode)
     for field in ('name', 'qth', 'loc', 'services'):
         p.add_argument('--' + field)
     p.add_argument('--talk', metavar='CALL', help='call this station once the session is listening')
@@ -936,6 +968,9 @@ def tune(rig, dial, bandwidth, say=print):
         rig.set_freq(dial)
         rig.set_mode(radio['mode'], mode_passband(radio, 3000))
         state = rig.state()
+        if state['frequency_hz'] is not None and abs(state['frequency_hz'] - dial) > QSY_TOLERANCE_HZ:
+            rig.set_freq(dial)      # The mode change can have moved it.
+            state = rig.state()
     except OSError as error:
         raise HostError(f'CAT failed during QSY to {dial} Hz: {error}') from error
     if (state['frequency_hz'] is None or abs(state['frequency_hz'] - dial) > QSY_TOLERANCE_HZ
@@ -961,6 +996,9 @@ def change_band(rig, dial, bandwidth, say=print, settle=1.0):
     try:
         reply = ftdx10.normal(rig.batch(ftdx10.session_batch(dial)))
         got = ftdx10.session_frequency(reply, daemon=True)
+        if got and abs(int(got) - dial) > QSY_TOLERANCE_HZ:
+            rig.set_freq(dial)
+            got = rig.state()['frequency_hz']
         if not got or abs(int(got) - dial) > QSY_TOLERANCE_HZ:
             raise HostError(f'band change did not take: asked {dial} Hz, the rig reads {got or "no dial"}')
         say(f'  dial {got} verified')
@@ -1573,6 +1611,10 @@ def open_chat(args, rig, admission, bbs_service=None, *, output=None):
             slots.put(np.zeros_like(frame) if rig.keyed else frame)
         monitor.gap = slots.gap
         audio.taps.append(monitor)
+        from hfmodem.core import rxwidth
+        if rxwidth.enabled(loaded, getattr(args, 'rx_width', None)):
+            audio.rx_width = rig.follow_width(loaded, centre=1500 - offset)
+            radio.callback(audio.rx_width.restore)
         host_owner = Host(audio)
         host_owner.release = radio.close
         host = held.enter_context(host_owner)
@@ -1857,7 +1899,7 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     pactor = argv[:1] == ['--pactor']
     both = argv[:1] == ['--all-protocols']
-    p = parser()
+    p = parser(multimode=both)
     args = p.parse_args(argv[pactor or both:])
     if args.quiet:
         from consolelib.chat import quiet_conflicts
@@ -1879,7 +1921,10 @@ def main(argv=None):
                 if not both:
                     raise
                 args.left_out = ('vara',)
-                print(f'{exc}; VARA is left out of this chat')
+                if args.modes == ['vara']:
+                    raise
+                if not args.modes or 'vara' in args.modes:
+                    print(f'{exc}; VARA is left out of this chat')
         if both:
             args.start_channel = start_channel(args)
         args.recording_selection = resolve_recording(args.recording, no_record=args.no_record, record=args.record)

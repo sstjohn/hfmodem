@@ -23,6 +23,16 @@ tools/console rp trust example.org KEYHEX
 what it returns, given as hexadecimal or a file. `rp trust` names a post office
 whose accounts this station accepts; both stations need the other's.
 
+To ask a post office for an account over the Internet:
+
+```sh
+tools/console rp apply n0call@radiopost.org --name 'Name On Licence' --contact EMAIL --execute
+tools/console rp apply
+```
+
+Its operators check the licence and decide. The second command asks how the
+application stands, and keeps the credential once it is approved.
+
 Stations that only ever meet on the air can run a post office themselves. One of
 them issues every credential:
 
@@ -58,6 +68,23 @@ sent; the rest stay queued. `--gateway` calls a RadioPost gateway instead, which
 takes mail for everyone. Messages over `--auto` bytes are listed, not fetched;
 `--want ID` fetches them.
 
+For a listed gateway, let the console choose the channel:
+
+```sh
+tools/console peers refresh
+tools/console rp peers
+tools/console rp mail call KK4ODA-1
+```
+
+Add `--band 40` to pick a band or `--execute` to tune, listen and call.
+The listed scan time sets a minimum wait. Aether HF repeats unanswered
+calls for at least that long. Use `--host 127.0.0.1` to stay on the running
+modem's current frequency. To choose a channel by ID:
+
+```sh
+tools/console aether fly N0CALL-1-40m-7102500-2300 --radiopost --sense --dry-run
+```
+
 When a link breaks, messages already receipted are done. The next call sends the
 rest of an unfinished message from where it stopped. A station keeps the pieces
 for a week.
@@ -83,8 +110,10 @@ hfmodem follows the draft of 2026-12-22 (revision 74ede348c, link protocol 13).
 
 `console chat` and the answering station receive it beside the other
 modes; `/call CALL aether` calls with it, and
-[`console aether fly`](CONSOLE.md#mercury-data2g-and-aether-hf-winlink) exchanges mail with
-a Winlink gateway. For other programs, enable
+[`console aether fly`](CONSOLE.md#mercury-data2g-aether-hf-and-ion-hf-winlink) exchanges mail with
+a Winlink gateway. With `--radiopost`,
+`console aether fly`, `console data2g fly`, `console mercury fly` and `console ion fly` call a RadioPost
+gateway instead and exchange the queued mail. For other programs, enable
 [`[protocols.aether]`](../examples/station.toml), which takes VARA's host commands.
 Then `rp mail call N0CALL-5 --mode aether` uses it too.
 `python -m hfmodem.kite FILE.wav` prints the frames in a recording.

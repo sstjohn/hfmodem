@@ -30,7 +30,7 @@ from pathlib import Path
 import re
 from typing import Callable, Mapping, Sequence
 
-KNOWN = ('pactor', 'vara', 'ardop', 'rpr', 'mercury', 'data2g', 'aether')
+KNOWN = ('pactor', 'vara', 'ardop', 'rpr', 'mercury', 'data2g', 'aether', 'ion')
 #: Everything that holds the rig's card under a lock of its own. The RTTY
 #: terminal is one and is not a campaign mode, which `multimode` takes every
 #: KNOWN mode to be.

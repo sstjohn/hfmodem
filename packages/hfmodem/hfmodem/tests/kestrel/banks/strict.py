@@ -45,10 +45,10 @@ class Sentinel:
 
 
 GENERATORS = (tg.permutation, tg._scramble, tg._generated_columns, tg._gap_state, tg._base_gap_state,
-              tg._gap_cells, tg._tone_pilots, tg._measured_grid480_k, tg._grid_draws, tg._index_bins, turbo._generated_il,
+              tg._gap_cells, tg._tone_pilots, tg._grid_draws, tg._index_bins, turbo._generated_il,
               turbo._generated_interleaver, varatone._generated_perms, varaofdm._generated_perms,
               cq._generated_tables)
-DATA = {tg: ('_GRID_LAW', '_GRID480_CELLS', '_GRID480_TAIL', '_CHAIN_END'),
+DATA = {tg: ('_GRID_LAW', '_CHAIN_END'),
         cq: ('ALLOCATION', 'REFERENCE_BINS', 'DATA_BINS', 'REFERENCE_CLASSES')}
 
 

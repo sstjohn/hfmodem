@@ -274,6 +274,20 @@ def test_the_vara_host_keys_the_configured_link_setup():
         assert owner.high_speed is high_speed
 
 
+def test_ardop_station_bandwidth():
+    from hfmodem.operator.pat import _bandwidth
+    raw = base()
+    for width in ('2400MAX', 2400):
+        raw['protocols']['ardop'] = dict(bandwidth=width)
+        cfg = config.parse(raw)
+        assert cfg.protocols['ardop'].arqbw == '2400MAX'
+        assert _bandwidth(cfg, 'ardop') == dict(Max=2400, Forced=False)
+    for options in (dict(bandwidth='2400FORCED'), dict(bandwidth='2400', options=dict(burst=False))):
+        raw['protocols']['ardop'] = options
+        with pytest.raises(ConfigError, match='ardop'):
+            config.parse(raw)
+
+
 def test_answer_cipher_modes_are_the_ones_each_protocol_maps():
     from hfmodem.besra.burst import cipher as ardop
     from hfmodem.kestrel.vara import cipher as vara
@@ -773,6 +787,24 @@ def test_a_beacon_minimum_under_five_minutes_is_refused(tmp_path, value):
         config.load(f, environ={})
 
 
+@pytest.mark.parametrize('written, modes', [('["ardop", "vara"]', ('vara', 'ardop')), ('["all"]', None)])
+def test_the_station_file_names_the_modes_of_console_chat(tmp_path, written, modes):
+    from hfmodem.contact.chat_channels import MODES
+    f = tmp_path / "station.toml"
+    f.write_text(EXAMPLE.read_text(encoding="utf-8").replace('[listener]', f'[listener]\nmodes = {written}', 1),
+                 encoding="utf-8")
+    assert config.load(f, environ={}).listener.modes == (modes or tuple(MODES))
+
+
+@pytest.mark.parametrize('written, said', [('["morse"]', 'morse is not a mode'), ('"vara"', 'must be a list')])
+def test_a_wrong_list_of_chat_modes_is_refused(tmp_path, written, said):
+    f = tmp_path / "station.toml"
+    f.write_text(EXAMPLE.read_text(encoding="utf-8").replace('[listener]', f'[listener]\nmodes = {written}', 1),
+                 encoding="utf-8")
+    with pytest.raises(config.ConfigError, match=said):
+        config.load(f, environ={})
+
+
 @pytest.mark.parametrize('written, services', [
     ('W9SSJ-7', {'7': 'mail'}), ('W9SSJ', {'10': 'mail', '5': 'radiopost'}), ('', {'10': 'mail', '5': 'radiopost'})])
 def test_an_earlier_mail_ssid_is_read_and_says_what_to_write(capsys, written, services):
@@ -805,3 +837,31 @@ def test_a_flag_wins_over_the_station_file_on_knowing_hfmodem_stations(stated, w
     cfg = config.parse(raw, environ={})
     mine = config.with_recognition(cfg, parser.parse_args(words)).station
     assert (mine.recognize, mine.upgrade) == expected
+
+
+def test_ardop_wide_needs_a_boolean_and_can_be_overridden():
+    raw = base()
+    raw['protocols']['ardop'] = {}
+    assert not config.parse(raw).protocols['ardop'].wide
+    raw['protocols']['ardop']['wide'] = True
+    cfg = config.parse(raw)
+    assert cfg.protocols['ardop'].wide
+    assert not config.with_recognition(cfg, SimpleNamespace(wide=False)).protocols['ardop'].wide
+    for name, value in [('ardop', 1), ('vara', True)]:
+        raw['protocols']['ardop'] = {}
+        raw['protocols'][name]['wide'] = value
+        with pytest.raises(ConfigError, match='wide'):
+            config.parse(raw)
+
+
+def test_selected_transmit_passband_is_separate_from_the_receive_filter():
+    raw = base()
+    cfg = config.parse(raw)
+    rig = raw['rig'].setdefault('profiles', {}).setdefault(cfg.selected_rig, {})
+    rig['tx_passband_hz'] = [100, 2900]
+    selected = config.parse(raw)
+    assert selected.resolved_profile['tx_passband_hz'] == (100, 2900)
+    assert selected.rig.filter_hz == cfg.rig.filter_hz
+    rig['tx_passband_hz'] = [2900, 100]
+    with pytest.raises(ConfigError, match='tx_passband_hz'):
+        config.parse(raw)

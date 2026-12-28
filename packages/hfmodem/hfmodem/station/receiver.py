@@ -9,6 +9,28 @@ from hfmodem.core import rfgain
 from hfmodem.core.rates import CARD_RATE_HZ
 
 
+def attach_width(station):
+    from hfmodem.core import rxwidth
+    if station.replay is not None or not rxwidth.enabled(station.cfg, station.rx_width_choice):
+        return
+    profile = station.cfg.resolved_profile
+    rig = station.rig
+    if not getattr(rig, 'cat', None):
+        station.tell('RX width unchanged. CAT unavailable.')
+        return
+
+    def change(setting, seconds):
+        def ready():
+            return (rig.filter_free and rig.line_state in ('low', 'none')
+                    and (station.arbiter is None or station.arbiter.idle))
+
+        return ready() and rxwidth.apply(rig.cat, profile, setting, seconds, ready)
+
+    modes = sum(protocol.enabled for protocol in station.cfg.protocols.values())
+    width = rxwidth.Follow(profile, change, station.tell, multimode=modes > 1)
+    return width if profile.get('rx_filters') else None
+
+
 def attach(station):
     if station.replay is not None or os.environ.get('HFMODEM_RF_GAIN'):
         return None

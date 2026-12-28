@@ -187,11 +187,53 @@ def test_public_offline_storage_needs_no_private_rosters(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('mode, asked, used', [('dsc', None, '1700.0'), ('dsc', 500.0, '500.0'),
-                                               ('cw', None, '700.0'), ('selcall', None, '700.0')])
+                                               ('cw', None, '700.0'), ('selcall', None, '700.0'),
+                                               ('ohfd', None, '2600.0')])
 def test_a_monitor_listens_on_its_own_audio_centre(mode, asked, used):
     from consolelib import monitor_modes
     spec, = monitor_modes.selected(SimpleNamespace(monitor_mode=mode, audio_centre=asked), [])
     assert spec.args[spec.args.index('--audio-centre') + 1] == used
+
+
+@pytest.mark.parametrize('mode, text, hz, late, lasts', [
+    ('ft8', 'CQ K1ABC FN42', 1500, .5, 30), ('wspr', 'K1ABC FN42 37', 1500, 1, 120),
+    ('ohfd30', 'K1ABC FN42AB 23dBm', 2580, 7, 70), ('ohfd60', 'K1ABC-7 FN42AB', 2580, 3, 90),
+    ('ohfd120', 'K1ABC FN42AB tag=A', 2580, 5, 140)])
+def test_a_monitor_reports_who_it_hears_to_pskreporter(mode, text, hz, late, lasts):
+    np = pytest.importorskip('numpy')
+    from creance.monitor.activity import Detection
+    from creance.monitor.runners import single_runner
+    from hfmodem.harrier.slot import MODES, pack, render
+    from hfmodem import __version__
+    from hfmodem.station.pskreporter import Config, Reporter
+    from consolelib import harrier
+
+    began, rate = 1699999920, 48000
+    sent = render(MODES[mode], pack(MODES[mode], text), hz, rate).audio
+    x = np.random.default_rng(3).normal(0, .05, lasts * rate)
+    at = round(late * rate)
+    x[at:at + len(sent)] += .05 * sent
+    now, packets = [float(began)], []
+    udp = SimpleNamespace(settimeout=lambda s: None, close=lambda: None,
+                          sendto=lambda packet, to: packets.append(packet) or len(packet))
+    reporter = Reporter(Config('W9XYZ', 'EN61', True), clock=lambda: now[0], wall=lambda: now[0], start_worker=False,
+                        resolver=lambda *a, **k: [(2, 2, 17, '', ('127.0.0.1', 4739))], socket_factory=lambda *a: udp)
+    monitored = harrier.Monitored(reporter.offer, 14085000, clock=lambda: now[0])
+    listener = single_runner.Slots('ohfd' if mode.startswith('ohfd') else mode, began)
+    for i in range(0, len(x), rate):
+        now[0] += 1
+        if not i % (10 * rate):
+            monitored.read(now[0], 14085000)
+        for row in listener.push(x[i:i + rate]):
+            monitored.heard(Detection.from_json(json.loads(json.dumps(row))))
+    now[0] += 300
+    monitored.read(now[0], 14085000)
+    assert reporter._batch()
+    packet, = packets
+    name, grid = mode.upper().encode(), b'FN42AB' if mode.startswith('ohfd') else b'FN42'
+    assert reporter.submitted == 1 and f'hfmodem {__version__}'.encode() in packet
+    assert b'\x05K1ABC' + (14085000 + hz).to_bytes(4, 'big')[:3] in packet
+    assert bytes([len(name)]) + name + b'\x01' + bytes([len(grid)]) + grid in packet
 
 
 def test_a_monitor_without_an_audio_centre_refuses_one():

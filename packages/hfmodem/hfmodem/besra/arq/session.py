@@ -358,6 +358,7 @@ class ArqSession:
         self.burst = None
         self._try_burst_more = False
         self._burst_only = False
+        # Whether the peer answered this contact's Burst call; None if none was sent.
         self.burst_wide = False
         self.answer_cipher_modes = "none"
         self.regulatory = ""
@@ -519,7 +520,7 @@ class ArqSession:
             raise ValueError('contact already active')
         self._placing(_canon_call(target), lambda: self._connect(target, repeats, burst_only, try_burst_more))
 
-    def _connect(self, target: str, repeats: int, burst_only: bool, try_burst_more: bool) -> None:
+    def _connect(self, target: str, repeats: int, burst_only: bool = False, try_burst_more: bool = False) -> None:
         self._try_burst_more = try_burst_more
         self._burst_only = burst_only
         self._remote = _canon_call(target)
@@ -721,12 +722,14 @@ class ArqSession:
         self._teardown(notify=True)
 
     def idle_due(self, now: float) -> bool:
-        """Whether the ISS would announce or repeat IDLE, or key its first data after an
-        unanswered IDLE or Burst offer, at this poll.
+        """Whether the ISS would announce or repeat IDLE, repeat a Burst offer, or key its
+        first data after an unanswered IDLE or Burst offer, at this poll.
 
         The live capture owner uses the same predicate to inspect fresh input
         before allowing that transmission, even between acquisition steps.
         """
+        if self.burst is not None and self.burst.asks_again(now):
+            return True
         leaving = self.burst is not None and self.burst.phase == 'leaving'
         return (self._state in (P.ArdopState.ISS, P.ArdopState.IDLE)
                 and self._sub == _Sub.ISS_DATA
@@ -1476,6 +1479,10 @@ class ArqSession:
         self._session_bw = self.bandwidth
         self.burst.call(repeats)
         self._begin_burst(P.ArdopState.ISS)
+
+    def burst_unanswered(self) -> None:
+        self._obs.status(f'CONNECT TO {self._remote} FAILED!')
+        self._teardown(notify=False)
 
     def burst_called(self, caller: str, target: str, bandwidth: int) -> None:
         self._remote, self._target = caller, target

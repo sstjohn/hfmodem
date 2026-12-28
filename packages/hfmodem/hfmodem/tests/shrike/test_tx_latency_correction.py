@@ -293,6 +293,7 @@ def test_generic_p1_answer_settle_is_said_and_not_refused(tmp_path, monkeypatch,
     from hfmodem.core import config
     from hfmodem.core.rigs import RIGS
     monkeypatch.delenv(config.STATION_ENV, raising=False)
+    monkeypatch.setattr(onair, "_CAPTURE_ROOTS", {})
     monkeypatch.setenv("HFMODEM_RIG", "generic")
     monkeypatch.setitem(RIGS, "generic", {**RIGS["generic"], "settle": settle,
                                          "ptt_backend": backend})

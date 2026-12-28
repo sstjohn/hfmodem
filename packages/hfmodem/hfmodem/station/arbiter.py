@@ -151,6 +151,10 @@ class TxRequest:
     #: What the burst is, in its modem's own terms, for the operator's display.
     about: dict | None = field(compare=False, default=None)
     identifies: bool = field(compare=False, default=False)
+    #: The longest key-down of a slow beacon mode, in place of the rig's `max_key_s`.
+    key_limit_s: float | None = field(compare=False, default=None)
+    #: Whether a short gap in the audio leaves this transmission good.
+    gaps_ok: bool = field(compare=False, default=False)
 
     @property
     def duration_s(self) -> float:
@@ -953,7 +957,11 @@ class TxArbiter:
                               int(now) - req.at)
         lead = max(req.settle_s, req.lead_s or 0)
         duration = req.duration_s + (0.1 if req.lead_s is not None else 0)
-        if duration > longest_burst_s(self.rig.max_key_s, lead) and not getattr(self.rig, "asynchronous", False):
+        if req.key_limit_s is not None:
+            if lead + duration > req.key_limit_s:
+                self.refused += 1
+                raise Refused(f"{req.protocol}: the transmission is longer than its mode's own limit")
+        elif duration > longest_burst_s(self.rig.max_key_s, lead) and not getattr(self.rig, "asynchronous", False):
             self.refused += 1
             raise Refused("complete keyed interval exceeds max_key_s. Refused rather than truncated")
         self.audio.alive()
@@ -1057,7 +1065,7 @@ class TxArbiter:
 
     def _transmit(self, req, flight, lead, duration):
         waveform = levels.at_drive(resample.for_card(req.audio, req.rate), self.drive * getattr(req, 'gain', 1.0))
-        if (getattr(self.rig, "asynchronous", False)
+        if (getattr(self.rig, "asynchronous", False) and req.key_limit_s is None
                 and lead + duration > self.rig.max_key_s):
             tail = .1 if req.lead_s is not None else 0
             permitted = max(0, int((self.rig.max_key_s - lead - tail) * CARD_RATE_HZ))
@@ -1093,7 +1101,7 @@ class TxArbiter:
                                 if frame_at else int(self.audio.sample_now()) + settle)
                     else:
                         want = req.at - tx_latency
-                    at = self.audio.arm_burst(waveform, at=want)
+                    at = self.audio.arm_burst(waveform, at=want, **(dict(gaps_ok=True) if req.gaps_ok else {}))
                     if req.at is not None and at != want:
                         self.dropped_late += 1
                         raise MissedIndex(f'{req.protocol}: output cannot meet card index {req.at}',
@@ -1108,7 +1116,8 @@ class TxArbiter:
                     self.audio.wait_until(req.at, deadline=deadline,
                                           cancelled=lambda: self._cancelled(flight))
                 self._commit(req, flight)
-                token = self._key(req, flight, duration_s=duration, settle_s=lead)
+                token = self._key(req, flight, duration_s=duration, settle_s=lead,
+                                  **({} if req.key_limit_s is None else dict(beacon_limit_s=req.key_limit_s)))
                 if req.lead_s is not None:
                     if token.card_index is None or token.card_deadline is None:
                         raise BurstInvalidated("key did not report its card interval")

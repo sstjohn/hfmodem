@@ -327,9 +327,9 @@ async function load(index){stop();state.loop=null;state.generation++;const a=art
 const frequency=manifest.waterfall?frequencyView(manifest):{maximum:0,expected:false};$('frequencyRange').replaceChildren(new Option(`Full recording · 0–${frequency.maximum} Hz`,'full'),...(frequency.expected?[new Option(`Expected signal · ${manifest.bw_hz} Hz`,'signal')]:[]));
 const rows=waveformRows(manifest.protocol,manifest.bw_hz);$('modeGuide').closest('table').hidden=!rows.length;$('modeGuide').replaceChildren(...rows.map(r=>{const tr=document.createElement('tr');for(const value of [`${r.protocol} ${r.protocol==='VARA'?'L':'SL'}${r.level}`,`${r.family} · ${r.modulation}`,`${r.carrier_count}`]){const td=document.createElement('td');td.textContent=value;tr.append(td);}return tr;}));
 $('listenSource')?.replaceChildren(...listenable.map(s=>new Option(sourceName(s.id),s.id)));if($('listenSource'))$('listenSource').hidden=!listenable.length;if($('listen')){$('listen').disabled=!listenable.length;if(!listenable.length)$('listen').checked=false;$('listen').title=listenable.length?'':'This example has no recording audio.';}
-$('sourcekind').textContent=({'rig rx':'Waterfall & RX: rig receiver input.','rig tap':'Source: rig monitor tap.','sdr witness':'Source: remote SDR witness.'})[manifest.recording.kind]||manifest.recording.kind;
+$('sourcekind').textContent=manifest.recording.transmit_mix?'RX: rig receiver input.':({'rig rx':'Waterfall & RX: rig receiver input.','rig tap':'Source: rig monitor tap.','sdr witness':'Source: remote SDR witness.'})[manifest.recording.kind]||manifest.recording.kind;
 if(manifest.sources?.some(s=>s.kind==='rig tap'&&s.offset_s!==null))$('sourcekind').textContent+=' TX inspection: aligned monitor tap.';
-$('sourcefile').href=manifest.recording.url||'./manifest.json';$('sourcefile').textContent=manifest.recording.url?decodeURIComponent(manifest.recording.url.split('/').at(-1)):'Recording details';
+$('sourcefile').href=manifest.recording.url||'./manifest.json';$('sourcefile').textContent=manifest.recording.url?(manifest.recording.transmit_mix?'Listening audio':decodeURIComponent(manifest.recording.url.split('/').at(-1))):'Recording details';
 const comparison=manifest.comparison;
 if(document.body.dataset.contact){
  const count=comparison?.replayed_rx_frames;
@@ -338,7 +338,7 @@ if(document.body.dataset.contact){
  $('comparison').hidden=!show;
  $('comparison').textContent=show?`${count} data frame${count===1?'':'s'} received`:'';
  const moved=burstProgress(state.events,Infinity);
- if(moved.length){$('comparison').hidden=false;$('comparison').textContent=moved.map(row=>`${row.by} received ${row.received} bytes`).join(' · ')+(['Data2G','Mercury'].includes(manifest.protocol)?` over ${manifest.protocol}`:' over Burst');}
+ if(moved.length){$('comparison').hidden=false;$('comparison').textContent=moved.map(row=>`${row.by} received ${row.received} bytes`).join(' · ')+(['Data2G','Mercury','Aether HF'].includes(manifest.protocol)?` over ${manifest.protocol}`:' over Burst');}
 }else{
  $('comparison').textContent=comparison?.logged_rx_overs!=null?`${comparison.logged_rx_overs} data overs received on the air · ${comparison.replayed_rx_frames} data frames decoded from the recording`:'';
 }

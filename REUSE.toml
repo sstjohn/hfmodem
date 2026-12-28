@@ -79,11 +79,6 @@ SPDX-License-Identifier = "MIT"
 path = "packages/**/fixtures/p4-robust-taunus/*.npz"
 SPDX-License-Identifier = "NOASSERTION"
 
-[[annotations]]
-path = "packages/hfmodem/hfmodem/shrike/c2proof/cml/**"
-SPDX-FileCopyrightText = ["2005-2006 Matthew C. Valenti and Yufei Wu", "2026 Saul St John (W9SSJ)"]
-SPDX-License-Identifier = "LGPL-2.1-or-later"
-
 # The C2 interleaver tables (a generator's output, kept as swaps) and data decoded
 # from on-air sessions: no copyright is claimed, no licence assigned.
 [[annotations]]

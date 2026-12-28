@@ -29,7 +29,7 @@ def test_single_station_tick_drains_and_copies_only_matching_authority():
     item.diagnostics, item.arbiter, item.rig, item.audio = router, arbiter, rig, None
     item.service = SimpleNamespace(events=SimpleNamespace(publish=lambda *args: public.append(args)))
     import threading
-    item._stop = threading.Event()
+    item._stop, item._polling = threading.Event(), threading.Lock()
     item._identify_if_due = lambda: None
     item.capture = None
     item.replay = None

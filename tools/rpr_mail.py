@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""One Winlink exchange on a private station: Robust Packet, Mercury, Data2G or Aether HF."""
+"""One Winlink exchange on a private station: Robust Packet, Mercury, Data2G, Aether HF or Ion HF."""
 import argparse
 from contextlib import nullcontext
 from dataclasses import replace
@@ -16,7 +16,8 @@ import tomllib
 
 from hfmodem.core import console
 from hfmodem.core.pipeio import Reader
-from hfmodem.core.hamlib import rigctld_port
+from hfmodem.core import config
+from hfmodem.core.hamlib import NET_RIGCTL, address, networked, rigctld_port
 from hfmodem.winlink import MAIL_LIMIT_S
 
 
@@ -67,7 +68,7 @@ def free_port():
 
 
 #: Each mode and its host dialect; only Robust Packet's mail host is started.
-MODES = {'rpr': 'mail', 'mercury': 'mercury', 'data2g': 'vara', 'aether': 'vara'}
+MODES = {'rpr': 'mail', 'mercury': 'mercury', 'data2g': 'vara', 'aether': 'vara', 'ion': 'vara'}
 
 
 def derive_station(source, centre, directory, *, port=None, mode='rpr'):
@@ -79,8 +80,14 @@ def derive_station(source, centre, directory, *, port=None, mode='rpr'):
     for field, variable in (('mycall', 'MYCALL'), ('idcall', 'IDCALL')):
         if variable in os.environ:
             station[field] = os.environ[variable]
-    body.setdefault('rig', {}).update(centre_hz=centre, cat='rigctld', host='127.0.0.1',
-                                      port=rigctld_port(source) if port is None else port)
+    rig = body.setdefault('rig', {})
+    profile = config.parse(body).resolved_profile if rig.get('model') == 'generic' else {}
+    if networked(profile.get('cat_port')) and profile['ptt_backend'] != 'cat':
+        # The launcher's own rigctld serves this radio, so the arm starts none.
+        rig['profiles'] = {'generic': dict(rig.get('profiles', {}).get('generic', {}), model=NET_RIGCTL,
+                                           cat_port=address('127.0.0.1', port or rigctld_port(source)))}
+    rig.update(centre_hz=centre, cat='rigctld', host='127.0.0.1',
+               port=rigctld_port(source) if port is None else port)
     audio = body.setdefault('audio', {})
     audio['capture_dir'] = str(directory)
     for chain in audio.get('chains', {}).values():
@@ -147,8 +154,10 @@ def unhosted(cfg):
 @console.off_thread
 def run_station(path, gateway, *, mail_send=None, mail_fetch=False, mail_to='',
                 mail_subject='', mail_sid='', mail_out=None, mail_timeout=MAIL_LIMIT_S, mail_receive='',
-                cwid_optional=False, launcher_control=False, bandwidth=500):
+                cwid_optional=False, launcher_control=False, bandwidth=500, mail_radiopost=False, mail_scan=0):
     from hfmodem.core import config, goodbye, identification
+    from hfmodem.core.dialcheck import hold_station_dial
+    from hfmodem.core.rig import RigError
     from hfmodem.station.process import Station
     from hfmodem.station.service import Service
     from hfmodem.winlink import B2FSession, load_outbound
@@ -164,26 +173,54 @@ def run_station(path, gateway, *, mail_send=None, mail_fetch=False, mail_to='',
     from hfmodem.winlink.receive import session_options
     from types import SimpleNamespace
     mail_out = Path(mail_out) if mail_out else Path(path).resolve().parent/'mail'
-    receive = session_options(SimpleNamespace(mail_receive=mail_receive, mail_timeout=mail_timeout,
-                                              mail_out=mail_out))
-    session = B2FSession(cfg.station.mycall, target=gateway, password=config.mail_password(),
-                         outbox=outbox, client_sid=config.client_sid(mail_sid, path=path), **receive)
+    held, receive = None, {}
+    if mail_radiopost:
+        from consolelib.radiopost import account, store
+        from hfmodem.radiopost.message import id_bytes
+        from hfmodem.radiopost.session import AUTO, Caller
+        options = json.loads(mail_receive or '{}')
+        held = store()
+        account(held)
+        session = Caller(held, gateway, operator=cfg.station.mycall, direct=False, auto=options.get('auto', AUTO),
+                         want=[id_bytes(value) for value in options.get('want', ())])
+    else:
+        receive = session_options(SimpleNamespace(mail_receive=mail_receive, mail_timeout=mail_timeout,
+                                                  mail_out=mail_out))
+        session = B2FSession(cfg.station.mycall, target=gateway, password=config.mail_password(),
+                             outbox=outbox, client_sid=config.client_sid(mail_sid, path=path), **receive)
     result = 1
+
+    def on_dial(station):
+        if cfg.station.transmit:
+            hold_station_dial(station.rig, cfg.rig.dial_hz)
 
     def exchange(station):
         nonlocal result
         shared = dict(timeout=mail_timeout, outdir=mail_out,
                       stopped=lambda: bool(station._signal_number) or station._stop.is_set(),
-                      burst_limit=cfg.rig.max_key_s + cfg.rig.ptt.settle_s)
+                      burst_limit=cfg.rig.max_key_s + cfg.rig.ptt.settle_s,
+                      ready=lambda: on_dial(station))
+        width = getattr(station, 'rx_width', None)
         try:
-            if mode == 'rpr':
+            if width:
+                width.call(mode, bandwidth)
+            if mail_radiopost:
+                from hfmodem.station.mail_call import run_radiopost
+                result = run_radiopost(station.lanes[mode], session, bandwidth, timeout=mail_timeout, scan_s=mail_scan,
+                                       stopped=shared['stopped'], burst_limit=shared['burst_limit'],
+                                       ready=shared['ready'])
+            elif mode == 'rpr':
                 from hfmodem.brubru.host.mail import run_exchange
                 result = run_exchange(station.hosts['rpr'].server, session, gateway, **shared)
             else:
                 from hfmodem.station.mail_call import run_exchange
-                result = run_exchange(station.lanes[mode], session, gateway, bandwidth, **shared)
+                result = run_exchange(station.lanes[mode], session, gateway, bandwidth, scan_s=mail_scan, **shared)
+        except RigError as error:
+            print(error, flush=True)
         finally:
             station._stop.set()
+            if width:
+                width.restore()
     identity = identification.from_station(cfg.station) if cfg.station.transmit else None
     if identity is not None:
         identity.announce(optional=cwid_optional)
@@ -196,6 +233,7 @@ def run_station(path, gateway, *, mail_send=None, mail_fetch=False, mail_to='',
                           closing_cwid=bool(identity and identity.closing_required(
                               mode, optional=cwid_optional)))
         if mode != 'rpr':
+            station.starts_rigctld = True
             station.closing_lane = mode
         station.service = service
         service.station = station
@@ -218,6 +256,8 @@ def run_station(path, gateway, *, mail_send=None, mail_fetch=False, mail_to='',
         return code or result
     finally:
         service.close()
+        if held is not None:
+            held.close()
 
 
 class StationControl(Reader):
@@ -260,10 +300,12 @@ def mail_flags(parser):
     add_receive_argument(parser)
     parser.add_argument('--mail-send', type=Path, action='append', default=[])
     parser.add_argument('--mail-fetch', action='store_true')
+    parser.add_argument('--mail-radiopost', action='store_true', help='call a RadioPost gateway, not a Winlink one')
     parser.add_argument('--mail-to', default='')
     parser.add_argument('--mail-subject', default='')
     parser.add_argument('--mail-sid', default='')
     parser.add_argument('--mail-out', type=Path)
+    parser.add_argument('--mail-scan', type=seconds, default=0)
     parser.add_argument('--mail-timeout', type=seconds, default=MAIL_LIMIT_S, help=HELP)
     parser.add_argument('--cwid-optional', action='store_true')
 

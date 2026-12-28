@@ -57,6 +57,7 @@ _DUMP_CAPS_PADDING = "\n".join(
 
 #: Hamlib's ENAVAIL. What a rig with no PTT of its own says to `t` and `T`.
 _ENAVAIL = -11
+_LONG = {"\\set_freq": "F", "\\get_freq": "f", "\\set_mode": "M", "\\get_mode": "m"}
 
 
 class FakeRigctld:
@@ -65,7 +66,7 @@ class FakeRigctld:
     def __init__(self, *, model="Yaesu FT-891", freq=7_100_000, wedge=False,
                  refuse=False, delay=0.0, lie_ptt=False, chunk=64, ptt_line=None,
                  ptt_type="RIG", no_extended=False, no_cache=False,
-                 no_terminator=False, no_ptt_type=False):
+                 no_terminator=False, no_ptt_type=False, mode_shift=0, stuck=False):
         self.model, self.freq = model, freq
         self.mode, self.passband = "PKTUSB", 1700
         self.wedge, self.refuse, self.delay, self.lie_ptt = wedge, refuse, delay, lie_ptt
@@ -87,6 +88,10 @@ class FakeRigctld:
         self.no_terminator = no_terminator
         #: A distro rigctld that refuses `\\get_conf ptt_type` with ENAVAIL.
         self.no_ptt_type = no_ptt_type
+        #: Hz the dial moves when the mode changes, as by a CW pitch.
+        self.mode_shift = mode_shift
+        #: A dial that does not follow `F` or `FA`.
+        self.stuck = stuck
         self.ptt = False
         self.cache = True
         #: Every line as it arrived, `+` and all.
@@ -152,7 +157,7 @@ class FakeRigctld:
     def _hangs_up(self, line: str) -> bool:
         """Refusing a setup command and dropping the connection are one event."""
         cmd = line.lstrip("+")
-        return (cmd.startswith("\\set_conf extended_resp")
+        return (cmd == "q" or cmd.startswith("\\set_conf extended_resp")
                 or (self.no_extended and cmd.startswith("\\set_cache")))
 
     def _send(self, conn, payload: str) -> bool:
@@ -186,6 +191,18 @@ class FakeRigctld:
         return code)."""
         head, _, rest = cmd.partition(" ")
         arg = rest.strip()
+        if cmd == "q":
+            return "", "", [], [], 0
+        if head == "\\send_cmd":
+            return self._raw(arg)
+        if head in _LONG:
+            return self._answer(f"{_LONG[head]} {arg}".strip())
+        if head in ("\\set_vfo", "\\set_level"):
+            return head[1:], arg, [], [], 0
+        if head == "\\get_level":
+            return "get_level", arg, ["0"], ["0"], 0
+        if head == "\\get_vfo":
+            return "get_vfo", "", ["VFO: VFOA"], ["VFOA"], 0
         if head == "\\set_conf":
             return "set_conf", arg, [], [], -1
         if head == "\\set_cache":
@@ -205,14 +222,14 @@ class FakeRigctld:
         if cmd == "f":
             return "get_freq", "", [f"Frequency: {self.freq}"], [str(self.freq)], 0
         if head == "F":
-            self.freq = int(arg)
+            self.freq = self.freq if self.stuck else int(arg)
             return "set_freq", arg, [], [], 0
         if cmd == "m":
             return ("get_mode", "",
                     [f"Mode: {self.mode}", f"Passband: {self.passband}"],
                     [self.mode, str(self.passband)], 0)
         if head == "M":
-            self.mode = arg.split()[0] if arg else self.mode
+            self._set_mode(arg.split()[0] if arg else self.mode)
             return "set_mode", arg, [], [], 0
         if cmd == "t":
             if not self.ptt_readable:
@@ -227,6 +244,20 @@ class FakeRigctld:
             self.ptt = arg == "1"
             return "set_ptt", arg, [], [], 0
         return head or cmd, arg, [], [], -1
+
+    def _set_mode(self, mode):
+        if mode != self.mode:
+            self.mode, self.freq = mode, self.freq + self.mode_shift
+
+    def _raw(self, cmd: str):
+        """The FTDX10's own commands, as `send_cmd` passes them on."""
+        answer = {"FA;": f"FA{self.freq:09d};", "MD0;": "MD0C;" if self.mode == "PKTUSB" else "MD02;",
+                  "SH0;": "SH0021;", "RF0;": "RF06;", "IS0;": "IS00+0500;"}.get(cmd)
+        if cmd == "MD0C;":
+            self._set_mode("PKTUSB")
+        elif cmd.startswith("FA") and cmd != "FA;" and not self.stuck:
+            self.freq = int(cmd[2:-1])
+        return "send_cmd", cmd, [answer] if answer else [], [answer] if answer else [], 0
 
     def close(self):
         self._stop.set()

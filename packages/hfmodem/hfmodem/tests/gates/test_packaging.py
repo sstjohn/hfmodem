@@ -62,7 +62,7 @@ DISTS = {
 
 # Every subpackage of hfmodem, by equality. Adding one is a deliberate act and has
 # to be recorded here; `host` joins this set when the dialects are extracted.
-TOP = {"kite", "ax25", "bbs", "postoffice", "brubru", "core", "station", "besra", "kestrel", "lanner", "monitor", "sabir", "shrike",
+TOP = {"kahu", "kite", "ax25", "bbs", "postoffice", "brubru", "core", "station", "besra", "kestrel", "lanner", "monitor", "sabir", "shrike",
        "bateleur", "winlink", "operator", "_operator", "contact", "harrier", "goshawk", "macagua", "melierax", "merlin", "osprey", "peregrine", "radiopost",
        "ui"}
 
@@ -83,12 +83,12 @@ SUB = {
 }
 
 # Every reviewed non-Python wheel resource, by equality. The compact C2 swap
-# recipes travel with the generator and its licence notices. Private recordings
+# recipes travel with the generator. Private recordings
 # do not ship in wheels.
 WHEEL_DATA = {
-    "hfmodem/shrike/c2proof/cml/cml_generate.c",
-    "hfmodem/shrike/c2proof/cml/COPYING.LESSER",
-    "hfmodem/shrike/c2proof/NOTICE.md",
+    "hfmodem/kahu/pexit.c",
+    "hfmodem/kahu/assets/tables.json",
+    "hfmodem/shrike/c2proof/s_random.c",
     "hfmodem/goshawk/format.json",
     "hfmodem/osprey/T1.json",
     "hfmodem/osprey/graphs.dat",
@@ -189,6 +189,7 @@ def wheels(tmp_path_factory):
             if r.returncode != 0:
                 pytest.fail(f"{dist} wheel build failed:\n"
                             f"{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
+            assert not (package / 'hfmodem/kahu/assets/tables.json').exists()
             built = list(out.glob("*.whl"))
             assert len(built) == 1, f"expected one {dist} wheel, got {built}"
             assert built[0].name.endswith("-py3-none-any.whl"), built[0].name
@@ -322,6 +323,9 @@ import json
 import sys
 sys.path.insert(0, sys.argv[1])
 from hfmodem.core import native_capabilities
+from hfmodem.kahu import tables
+assert tables.PACKAGED.is_relative_to(sys.argv[1])
+assert len(tables.load()['BASE']) == 50
 from hfmodem.shrike import p4c2, p4c2generated
 assert p4c2generated.__file__.startswith(sys.argv[1])
 for size in p4c2generated.DEFAULT_SIZES:
@@ -330,7 +334,8 @@ print(json.dumps(native_capabilities.report()['p4_speed_ladder']))
 '''
     cache = tmp_path / 'no-cache'
     child = subprocess.run([sys.executable, '-c', script, str(target)], capture_output=True, text=True,
-                           env=dict(os.environ, HFMODEM_C2_CACHE=str(cache), PATH='', CC='no-compiler'),
+                           env=dict(os.environ, HFMODEM_C2_CACHE=str(cache), PATH='', CC='no-compiler',
+                                    XDG_CACHE_HOME=str(cache), LOCALAPPDATA=str(cache)),
                            timeout=120)
     assert child.returncode == 0, child.stderr
     ladder = json.loads(child.stdout)

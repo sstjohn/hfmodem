@@ -10,9 +10,9 @@ import pytest
 from hfmodem.besra.phy.demodulator import decode
 from hfhost.ptc import PtcError
 from hfmodem.contact.chat_channels import PROFILES
-from hfmodem.contact.chat_roam import Roam, Stack, builtin
+from hfmodem.contact.chat_roam import PACKETS, Roam, Stack, builtin
 from hfmodem.contact.pchat import PtcVaraHost, beacon_payload, cq_payload
-from hfmodem.contact.vchat import Heard, HostError, Session, Unsupported
+from hfmodem.contact.vchat import Heard, HostError, Occupied, Session, Unsupported
 from hfmodem.station.listener import Host, MODES, Service, chat_record
 from hfmodem.station.diagnostics import LostAudio
 from hfmodem.station.listener_chat import Bridge, plan
@@ -44,6 +44,21 @@ def beacon_session(bridge, channel, *, explicit=True):
         bbs_host=SimpleNamespace(advertise=lambda: None), service_ready=lambda *a, **kw: False)
     bridge.session = session
     return session
+
+
+def test_multimode_width_waits_for_connected_and_restores(listener):
+    from hfmodem.core import rigs, rxwidth
+    seen = []
+    listener.station.rx_width = rxwidth.Follow(rigs.RIGS['ft891'],
+        lambda setting, seconds: seen.append(setting.width) or True, multimode=True)
+    bridge = Bridge('ardop', 'N0CALL')
+    bridge.listener, bridge.outgoing = listener, True
+    bridge.factory()
+    for line in ('CONNECTED K7ABC 500', 'DISCONNECTED'):
+        bridge.emit('line', line)
+        for kind, payload in bridge.receive():
+            listener.receive('ardop', kind, payload)
+    assert seen == [1200, 3000]
 
 
 def test_ardop_chat_carries_on_through_the_lines_of_a_burst_contact(listener):
@@ -150,13 +165,17 @@ def test_listener_warning_precedes_operator_submission_and_automatic_beacons_ski
     submitted = []
     monkeypatch.setattr('hfmodem.station.listener.busy.is_busy', lambda *a, **kw: (True, [], 5.))
     listener.warn = lambda message: submitted.append(('warning', message))
-    with pytest.raises(Unsupported, match='skipped'):
+    with pytest.raises(Unsupported) as refused:
         bridge.admit('beacon', lambda: submitted.append(('key', mode)))
-    assert [kind for kind, _ in submitted] == ['warning']
+    warnings = [kind for kind, _ in submitted]
+    if mode == 'ion':
+        assert set(warnings) == {'warning'} and not isinstance(refused.value, Occupied)
+    else:
+        assert not submitted and refused.value.holder.startswith('a signal at '), 'the session says that it waits'
     submitted.clear()
     session.operator_send = True
     bridge.admit('beacon', lambda: submitted.append(('key', mode)))
-    assert [kind for kind, _ in submitted] == ['warning', 'key']
+    assert [kind for kind, _ in submitted] == [*(warnings or ['warning']), 'key']
 
 
 def test_ardop_reads_both_existing_text_grammars_and_ignores_invalid_fec(listener):
@@ -445,7 +464,7 @@ def roam(listener):
                                        ('/call K1ABC-1 packet via N0DIG N1DIG-2', ('N0DIG', 'N1DIG-2'))])
 def test_a_packet_station_is_called_by_ssid_and_through_digipeaters(roam, monkeypatch, line, via):
     calls = []
-    monkeypatch.setattr(roam.stacks['rpr'].session, 'call', lambda call, slot=None, **options: calls.append(
+    monkeypatch.setattr(roam.stacks[line.split()[2]].session, 'call', lambda call, slot=None, **options: calls.append(
         (call, options.get('via', ()))), raising=False)
     roam.command(line)
     assert calls == [('K1ABC-1', via)]
@@ -1000,14 +1019,14 @@ def test_the_failure_bound_ends_automatic_restarts_and_names_the_manual_command(
     assert attempts == [2, 7, 22, 37]
     assert listener.warnings[-1] == (
         f'pactor stopped: its restart failed (pactor host would not open); {RESTART_LIMIT} failures in 10 min, '
-        'so it is not restarted again; /restart pactor tries once more; '
+        'so it is not restarted again; /monitor pactor on tries once more; '
         f'the session continues on {without("pactor")}')
     assert len(runtimes.started) == RESTART_LIMIT - 1
     now[0] += 3600
     roam.tick()
     assert len(runtimes.started) == RESTART_LIMIT - 1 and not roam.restarts
     runtimes.broken = False
-    roam.command('/restart pactor')
+    roam.command('/monitor pactor on')
     assert runtimes.started[-1] == 'pactor' and 'pactor' in roam.stacks
 
 
@@ -1015,11 +1034,11 @@ def test_an_operator_stop_is_never_restarted(supervised, listener):
     roam, runtimes, now = supervised
     roam.command('/stop pactor')
     assert runtimes.retired == [('pactor', True)] and 'pactor' not in roam.stacks
-    assert listener.warnings[-1] == ('pactor stopped by the operator; /restart pactor starts it again; '
-                                     f'the session continues on {without("pactor")}')
+    assert listener.warnings[-1] == f'Listening and answering in {without("pactor")}; off: pactor'
     fail(roam, 'ardop')
-    roam.command('/stop ardop')
-    assert listener.warnings[-1] == 'ardop stays stopped; /restart ardop starts it'
+    roam.command('/monitor ardop off')
+    assert listener.warnings[-1] == (
+        f'Listening and answering in {", ".join(m for m in MODES if m not in ("pactor", "ardop"))}; off: pactor, ardop')
     now[0] += 3600
     roam.tick()
     assert runtimes.started == [] and set(roam.stacks) == {*MODES} - {'pactor', 'ardop'}
@@ -1027,8 +1046,83 @@ def test_an_operator_stop_is_never_restarted(supervised, listener):
     for mode in MODES[3:]:
         roam.command(f'/stop {mode}')
     assert not roam.stacks and roam.command('/cq') is True
-    assert listener.warnings[-1] == 'error: no protocol is running; /restart pactor starts one'
+    assert listener.warnings[-1] == 'error: no protocol is running; /monitor pactor on starts one'
     assert roam.command('/quit') is False
+
+
+def test_monitor_shows_turns_on_and_off_and_leaves_only_the_modes_named(supervised, listener):
+    roam, runtimes, now = supervised
+    roam.command('/monitor vara,ardop only')
+    assert list(roam.stacks) == ['vara', 'ardop']
+    assert sorted(runtimes.retired) == sorted((mode, True) for mode in MODES if mode not in ('vara', 'ardop'))
+    roam.command('/monitor')
+    assert listener.warnings[-1] == ('Listening and answering in vara, ardop; off: '
+                                     + ', '.join(mode for mode in roam.available if mode not in ('vara', 'ardop')))
+    roam.command('/monitor pactor on')
+    assert runtimes.started == ['pactor'] and list(roam.stacks) == ['vara', 'pactor', 'ardop']
+    roam.command('/monitor all')
+    assert set(roam.stacks) == set(MODES)
+
+
+def test_a_mode_that_is_off_is_not_sent_in(supervised, listener):
+    roam, runtimes, now = supervised
+    roam.command('/monitor vara off')
+    assert listener.warnings[-1] == f'vara is off; you now send in {roam.default_mode}' and roam.default_mode != 'vara'
+    for line in ('/mode vara', '/cq vara', '/call K1ABC vara'):
+        roam.command(line)
+        assert listener.warnings[-1].startswith('error: vara is off; /monitor vara on turns it on. On now: pactor, ')
+    roam.command('/help cq')
+    assert listener.warnings[-1].startswith('  On now: pactor, ')
+    roam.command('/monitor vara on')
+    assert roam.default_mode == 'vara'
+
+
+@pytest.mark.parametrize('mode', ['ardop', 'pactor'], ids=['linked', 'beside'])
+def test_a_mode_turned_off_during_a_contact_goes_once_it_ends(supervised, listener, mode):
+    roam, runtimes, now = supervised
+    linked = roam.stacks['ardop'].session
+    linked.contact, linked.client.connected, linked.peer = {'peer': 'K1ABC'}, True, 'K1ABC'
+    roam.command(f'/monitor {mode} off')
+    assert f'{mode} turns off when the contact with K1ABC ends' in listener.warnings
+    assert f'off after this contact: {mode}' in listener.warnings[-1]
+    roam.tick()
+    assert mode in roam.stacks and not runtimes.retired and mode in listener.off
+    roam.command('/monitor')
+    linked.contact, linked.client.connected = None, False
+    roam.tick()
+    assert mode not in roam.stacks and runtimes.retired == [(mode, True)]
+    assert f'{mode} is off' in listener.warnings and mode not in listener.off
+    now[0] += 3600
+    roam.tick()
+    assert not runtimes.started
+
+
+def test_a_mode_turned_on_again_during_the_contact_stays(supervised, listener):
+    roam, runtimes, now = supervised
+    linked = roam.stacks['ardop'].session
+    linked.contact, linked.client.connected, linked.peer = {'peer': 'K1ABC'}, True, 'K1ABC'
+    roam.command('/monitor ardop off')
+    roam.command('/monitor ardop on')
+    linked.contact, linked.client.connected = None, False
+    roam.tick()
+    assert 'ardop' in roam.stacks and not runtimes.retired and not listener.off
+
+
+def test_lost_audio_is_said_with_the_modes_to_turn_off(supervised, listener):
+    roam, runtimes, now = supervised
+    audio = listener.station.audio
+    audio.overflows, audio.lost, audio.air_lost = 0, 0, 0
+    said = lambda: [line for line in listener.warnings if "can't keep up" in line]
+    roam.tick()
+    for n in range(20):
+        audio.overflows += 1
+        now[0] += 60
+        roam.tick()
+        assert len(said()) == (0 if n < 2 else 1 if n < 17 else 2)
+    others = [mode for mode in MODES if mode != 'vara']
+    assert said()[0] == (f"This computer can't keep up with {len(MODES)} modes: received audio is being lost. "
+                         f'Not heard so far: {", ".join(others)}; /monitor {",".join(others)} off turns them off')
+    assert set(roam.stacks) == set(MODES), 'nothing is turned off by itself'
 
 
 def test_a_linked_mode_quits_before_one_that_may_owe_an_id(roam):
@@ -1247,6 +1341,21 @@ def test_the_default_mode_is_the_operators_until_a_channel_is_named(listener):
     assert roam.default_mode == 'vara'
 
 
+@pytest.mark.parametrize('line', ('/call N1ABC packet', '/call N1ABC hf-packet', '/mode robust', '/mode rpr'))
+def test_a_packet_mode_named_wrongly_is_told_which_is_which(listener, line):
+    said = []
+    roam = Roam(listener, [Stack('vara', FakeSession())], builtin('vchat20'), say=said.append)
+    roam.command(line)
+    assert said[-1].startswith('error: ') and said[-1].endswith(PACKETS)
+
+
+def test_choosing_either_packet_mode_says_which_it_is(roam):
+    said = []
+    roam.say = said.append
+    roam.command('/mode packet')
+    assert roam.default_mode == 'packet' and said[-1] == PACKETS
+
+
 def test_following_a_slot_leaves_another_modes_contact_on_its_dial():
     session = SimpleNamespace(contact_elsewhere=lambda: 'ARDOP')
     with pytest.raises(HostError, match='ARDOP has the contact'):
@@ -1321,3 +1430,16 @@ def test_an_ardop_session_stops_through_its_abort_fence(listener, tmp_path):
     finally:
         session.parking.store.close()
         sender.stop()
+
+
+@pytest.mark.parametrize('command', (0, 1))
+def test_an_aprs_report_heard_over_vara_goes_with_the_others(tmp_path, monkeypatch, command):
+    from hfmodem.ax25 import aprs_log
+    from hfmodem.kestrel.ui import UIAddress, UIFrame
+    monkeypatch.setenv('HFMODEM_DATA_DIR', str(tmp_path))
+    client = Bridge('vara', 'N0CALL').factory()
+    addresses = UIAddress('APRS', 0, 0xE0), UIAddress('N1CALL', 9), UIAddress('N2DIG', 0, 0xE1)
+    frame = UIFrame(command, addresses, 3, 0xF0, b'!4300.00N/08900.00W>mobile')
+    client.receive_frame(0, command, frame.ax25())
+    [one] = aprs_log.stations(0)
+    assert (one['call'], one['mode'], one['path'], one['what']) == ('N1CALL-9', 'vara', 'N2DIG*', 'car')

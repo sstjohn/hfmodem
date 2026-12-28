@@ -122,7 +122,8 @@ class AudioCopy:
         path.parent.mkdir(parents=True, exist_ok=True)
         draft = path.with_suffix('.draft')
         with open(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as stream:
-            json.dump(dict(port=self._address[1], token=self._token, tag=self._tag.hex()), stream)
+            json.dump(dict(port=self._address[1], token=self._token, tag=self._tag.hex(),
+                           mode=os.environ.get('HFMODEM_CAPTURE_MODE')), stream)
         os.replace(draft, path)
 
     def _serve(self, sock):

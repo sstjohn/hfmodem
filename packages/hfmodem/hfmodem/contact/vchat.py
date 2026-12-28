@@ -513,6 +513,11 @@ class Unsupported(HostError):
 class Occupied(Unsupported):
     """The channel was busy before the frame keyed; nothing went out."""
 
+    def __init__(self, text, *, holder=None):
+        super().__init__(text)
+        #: What the station itself heard there, in words.
+        self.holder = holder
+
 
 def vara_answer_limit(cfg, dial):
     """A refusal at every width gives no width limit."""
@@ -1543,6 +1548,9 @@ class Client:
                 result = self.kiss_socket.sendall(wire)
                 if result is not None and result != len(wire):
                     raise OSError('partial KISS write')
+        except Occupied:
+            self._kiss_submissions.remove(submission)
+            raise
         except OSError:
             self._close_kiss()
             raise
@@ -1695,6 +1703,8 @@ class Client:
             if not force and (self.busy or cleared is not None):
                 raise Occupied(f'the calling frequency stayed busy; {noun} not sent') from None
             raise Unsupported(f'{verb} accepted but never keyed') from None
+        except Occupied:
+            raise
         except Unsupported:
             if cancelled_request:
                 raise
@@ -3341,6 +3351,7 @@ class Session:
         self._beacon_expires = None
         self._beacon_last = None
         self._beacon_now = False
+        self._busy_dial = None
         self._beacon_generation = 0
         self.hopping = BeaconHop(CALLING_HZ, client.clock, wall_clock)
         self.hopping.min_minutes = beacon_min
@@ -5687,9 +5698,11 @@ class Session:
             except (ValueError, OSError) as error:
                 self._error(error)
         elif words == ['/heard']:
-            for entry in self.heard:
+            shown = [entry for entry in self.heard if self.receiving is None
+                     or entry.observation is None or entry.observation.protocol in self.receiving()]
+            for entry in shown:
                 self.say(self.listing(entry))
-            if not self.heard:
+            if not shown:
                 self.say('nothing heard yet')
         elif words == ['/slots']:
             self.list_slots()
@@ -6239,8 +6252,8 @@ class Session:
         """`bandwidth` is this call's own width in Hz, in place of the channel's.
         `via` names the digipeaters a packet call goes through, or the letters or number a SITOR call sends."""
         protocol = self.flow.wire_profile.protocol
-        if via and protocol not in ('rpr', 'sitor'):
-            raise ValueError('only a Robust Packet call goes via digipeaters')
+        if via and protocol not in ('rpr', 'packet', 'sitor'):
+            raise ValueError('only a packet call goes via digipeaters')
         call = callsign(call)
         self._dialect = dialect
         self.check_call_options(level, variant, type4)
@@ -6460,8 +6473,8 @@ class Session:
         if self.slots.engaged():
             return 'Slot monitor: resting during the contact'
         read, waiting = ([a.name for a in table if a.read is on] for on in (True, False))
-        modes = ' and '.join(mode_name(mode) for mode in self.flow.channel_plan.slot_modes)
-        return (f'Slot monitor: reading {", ".join(read)} for {modes}'
+        modes = ' and '.join(mode_name(mode) for mode in getattr(self.slots, 'modes', self.flow.channel_plan.slot_modes))
+        return (f'Slot monitor: reading {", ".join(read)} for {modes or "activity alone"}'
                 + (f'; {", ".join(waiting)} when the computer has room' if waiting else ''))
 
     def list_slots(self):
@@ -6507,8 +6520,16 @@ class Session:
         if self.flow.state is not State.MONITORING:
             raise HostError('beacon now refused: not monitoring the calling frequency')
 
+    def wait_for_clear(self, error):
+        """Say once on each dial what a beacon or broadcast waits for."""
+        self._clear_since = None
+        if self._busy_dial != self.flow.dial:
+            self._busy_dial = self.flow.dial
+            self.say(f'{self.flow.dial / 1000:.1f} is busy ({error.holder or error}); waiting for it to clear')
+
     def beacon_now(self, *, force=False):
         self.check_beacon_now()
+        self._busy_dial = None
         if (health := self.capture_health()) is not None and health['sustained_loss']:
             self.say('the computer is losing received audio; the beacon goes out anyway')
         self.semantic('beacon_scheduled', force=force)
@@ -6855,14 +6876,21 @@ class Session:
                     and not (self.flow.cancelled or self._closing or self._quitting)):
                 self._beacon_now = once
                 self.semantic('beacon_requeued')
-                self.say(f'beacon held: {error}; it goes out after {BEACON_CLEAR_S} s clear, /stop cancels')
+                if error.holder:
+                    self.wait_for_clear(error)
+                else:
+                    self.say(f'beacon held: {error}; it goes out after {BEACON_CLEAR_S} s clear, /stop cancels')
                 return
             self.semantic('beacon_failed', error=error)
+            if getattr(error, 'holder', None):
+                self.wait_for_clear(error)
+                return
             self.say(f'beacon {"held" if held else "not sent"}: {error}')
             if (not once and generation == self._beacon_generation
                     and not self.client.busy and self.beacon and 'busy' not in str(error)):
                 self._beacon_due = self.client.clock() + self.beacon * 60
         else:
+            self._busy_dial = None
             self.hopping.last_tx[band] = self.client.clock()
             if not once and self.beacon and generation == self._beacon_generation:
                 self._beacon_last = self.client.clock()

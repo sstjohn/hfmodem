@@ -218,6 +218,7 @@ class Control:
     sent_digest: bytes = b''
     received_digest: bytes | None = None
     joined: bool = False
+    wide: bool = False
 
     def pack(self) -> bytes:
         closing = self.kind in (CLOSING, CLOSED)
@@ -230,7 +231,7 @@ class Control:
         middle = (self.sent_digest + (self.received_digest or bytes(4)) if closing
                   else self.arrived.to_bytes(8, 'little'))
         return (bytes([flags, snr, self.step | self.short << 4
-                       | self.encryption << 6])
+                       | self.wide << 5 | self.encryption << 6])
                 + struct.pack('<H', self.transmission & 0xffff) + middle
                 + (self.in_order & 0xffffff).to_bytes(3, 'little')
                 + struct.pack('<H', min(self.waiting, 0xffff)))
@@ -247,7 +248,7 @@ class Control:
                    bool(options & 16), options >> 6,
                    raw[5:9] if closing else b'',
                    raw[9:13] if closing and not raw[0] & 0x80 else None,
-                   bool(raw[0] & 64))
+                   bool(raw[0] & 64), bool(options & 32))
 
 
 def pack_burst_call(caller: str, target: str, challenge: bytes, kind: int, *,

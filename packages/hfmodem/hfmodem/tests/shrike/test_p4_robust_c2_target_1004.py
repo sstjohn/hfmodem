@@ -61,8 +61,7 @@ def test_only_replay_swaps_and_proof_sources_declared_in_package_data():
     held_back = config['tool']['setuptools']['exclude-package-data']['hfmodem.shrike']
     assert set(held_back) == {f'assets/c2-{n}.swaps.z' for n in (1160, 4140, 8280, 12420, 16560, 20700)}
     assert data['hfmodem.shrike'] == ['assets/c2-*.swaps.z']
-    assert set(data['hfmodem.shrike.c2proof']) == {
-        'cml/cml_generate.c', 'cml/COPYING.LESSER', 'NOTICE.md'}
+    assert data['hfmodem.shrike.c2proof'] == ['s_random.c']
 
 
 @pytest.mark.parametrize('sl',[True,False,3,1,5,2.0,'2'])

@@ -46,6 +46,24 @@ def modem(monkeypatch):
     return m
 
 
+def test_rx_width_follows_call_acceptance_and_abort(modem):
+    from hfmodem.core import rigs, rxwidth
+    seen = []
+    modem._transport.rx_width = rxwidth.Follow(
+        rigs.RIGS['ftdx10'], lambda setting, seconds: seen.append(setting.width) or True)
+    modem.connect('W9SSJ', 'WI9YZA')
+    modem.poll()
+    assert seen == [3000]
+    modem.station.bw = '500'
+    modem.station._connected(confirm=False)
+    assert seen == [3000]
+    modem.poll()
+    assert seen == [3000, 1200]
+    modem.abort()
+    modem.poll()
+    assert seen == [3000, 1200, 4000]
+
+
 @pytest.mark.parametrize('state', [A.VaraState.DISCONNECTED, A.VaraState.LISTENING,
                                    A.VaraState.CONNECTING])
 def test_defensive_disconnect_cannot_close_next_connection(modem, state):

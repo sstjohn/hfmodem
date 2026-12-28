@@ -49,7 +49,8 @@ import time
 import unicodedata
 
 from hfmodem.contact.air import P4_WORDS
-from hfmodem.contact.overs import LADDER, Overs, PROGRESS, STREAM, is_text, readable, word
+from hfmodem.contact.overs import LADDER, Overs, PROGRESS, STATION, STREAM, is_text, readable, word
+from hfmodem.core.progress import burst_seconds, transmitting
 from hfmodem.core import console
 from hfmodem.shrike.p4turn import LADDER_MEANING, sender_reaction
 
@@ -199,6 +200,19 @@ class OnScreen(str):
 
 class Status(OnScreen):
     """The state of the work, kept on the last row of a terminal."""
+
+
+class TransferStatus(Status):
+    """An answer from the other station, kept even in a plain log."""
+
+
+class Timing(OnScreen):
+    """An invisible key or unkey for a live row."""
+
+    def __new__(cls, seconds):
+        row = super().__new__(cls)
+        row.seconds = seconds
+        return row
 
 
 def _fields(text: str) -> dict:
@@ -733,6 +747,8 @@ class View:
         self.told = set()
         self.p4 = P4Link()
         self.overs = Overs(clock)
+        self.seconds = None
+        self.keyed = False
         self.p4.carried = self.overs.mail.carried
         self.p4_said = None
         self.late = False           # a key was missed, and its reason has been said
@@ -753,6 +769,17 @@ class View:
     def _feed(self, line):
         if os.environ.get("ONAIR_VIEW") == "full":
             return (line,)
+        if (station := STATION.match(line)) and station[1] == 'tx':
+            self.seconds = burst_seconds(station[2])
+        if line.strip() == 'PTT ON' and self.seconds:
+            self.keyed = True
+            seconds, self.seconds = self.seconds, None
+            return (Timing(seconds),)
+        if line.strip() == 'PTT OFF' and self.keyed:
+            self.keyed = False
+            return (Timing(None),)
+        if line.startswith('  transfer: '):
+            return (TransferStatus('  ' + line.removeprefix('  transfer: ')),)
         if progress := PROGRESS.match(line):
             return (Status(f"  {progress[1]}\n" if progress[1] else ''),)
         if line.startswith('  result: '):
@@ -851,9 +878,13 @@ class Terminal:
         self._state = self._painted = ''
         self._due = False
         self._last = (None, 0, 0.)
+        self._key = self._ticker = None
+        self._stop = threading.Event()
 
     def write(self, text):
-        if isinstance(text, Status):
+        if isinstance(text, Timing):
+            self._timing(text.seconds)
+        elif isinstance(text, Status):
             self._keep(text)
         else:
             with self._lock:
@@ -874,6 +905,24 @@ class Terminal:
                 self._part = ''
                 self._writer.put(self._stream, lambda: self._above(part))
 
+    def _timing(self, seconds):
+        if self._live:
+            self._key = (time.monotonic(), seconds) if seconds else None
+            self._keep(self._state)
+            if seconds and self._ticker is None:
+                self._ticker = threading.Thread(target=self._tick, daemon=True)
+                self._ticker.start()
+        elif os.environ.get('HFMODEM_RUN_HEADLESS'):
+            self._writer.put(self._stream, f'  tx clock: {time.time()} {seconds or 0}\n')
+
+    def _tick(self):
+        while not self._stop.wait(.25):
+            if self._key and self._writer.idle:
+                self._writer.put(self._stream, self._refresh)
+
+    def _refresh(self):
+        return self._repaint() if self._painted != self._current() else ''
+
     def _keep(self, state):
         if not self._live:
             if not state:
@@ -881,7 +930,8 @@ class Terminal:
             step, percent = re.sub(r'\d+(?:/| of \d+ s\b).*', '', state), int((re.search(r'(\d+)%', state) or [0, 0])[1])
             before, had, at = self._last
             now = time.monotonic()
-            if step == before and abs(percent - had) < STATUS_PERCENT and now - at < STATUS_S:
+            if (not isinstance(state, TransferStatus) and step == before and abs(percent - had) < STATUS_PERCENT
+                    and now - at < STATUS_S):
                 return
             self._last = step, percent, now
             self._writer.put(self._stream, str(state))
@@ -901,8 +951,15 @@ class Terminal:
         gone = self._erase()
         return gone + text + (self._row() if gone and text.endswith('\n') else '')
 
+    def _current(self):
+        text = self._state
+        if key := self._key:
+            elapsed = transmitting(time.monotonic() - key[0], key[1])
+            text = f'TX {elapsed}' + (f' | {text}' if text else '')
+        return fitted(text, shutil.get_terminal_size().columns - 1)
+
     def _row(self):
-        self._painted = fitted(self._state, shutil.get_terminal_size().columns - 1)
+        self._painted = self._current()
         return self._painted
 
     def _repaint(self):
@@ -910,6 +967,8 @@ class Terminal:
         return self._erase() + self._row()
 
     def close(self):
+        self._stop.set()
+        self._key = None
         self.flush()
         if self._painted or self._due:
             self._writer.put(self._stream, lambda: self._erase() + (self._row() and self._painted + '\n'))

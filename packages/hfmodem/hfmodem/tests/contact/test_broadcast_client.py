@@ -1643,3 +1643,22 @@ def test_automatic_beacon_refusal_names_broadcast_hold():
     with pytest.raises(HostError, match='broadcast hold active; /all off'):
         d.session.beacon_now()
     assert d.session.broadcast.selected == d.flow.dial
+
+
+def test_a_broadcast_stopped_by_a_signal_waits_and_goes_once_it_clears():
+    from hfmodem.contact.vchat import BEACON_CLEAR_S, Occupied
+    d, busy, sent = desk(), [True, False], []
+
+    def submit(command, payload):
+        if busy.pop(0):
+            raise Occupied('a signal at 1325-1675 Hz', holder='a signal at 1325-1675 Hz')
+        sent.append(payload)
+    d.host.client.broadcast_submit = submit
+    select(d)
+    d.do('/all hello everyone')
+    wait(d, 1)
+    assert d.said.count('14105.8 is busy (a signal at 1325-1675 Hz); waiting for it to clear') == 1
+    assert not sent and d.session.broadcast.waiting == 'hello everyone'
+    assert d.session.broadcast.possibly_outstanding == 0
+    wait(d, BEACON_CLEAR_S + 1)
+    assert len(sent) == 1 and d.session.broadcast.active and d.session.broadcast.waiting is None

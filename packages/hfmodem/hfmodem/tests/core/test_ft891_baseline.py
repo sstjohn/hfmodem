@@ -86,6 +86,8 @@ def test_profile_and_flight_consumers():
                            'E': 'PSK', 'F': 'DATA-FM-N'}},
         data_widths=(50, 100, 150, 200, 250, 300, 350, 400, 450,
                      500, 800, 1200, 1400, 1700, 2000, 2400, 3000),
+        shift_prefix='', rx_filters=tuple((w, 1550 - w // 2, 1450 + w // 2, None)
+            for w in (150, 200, 250, 300, 350, 400, 450, 500, 800, 1200, 1400, 1700, 2000, 2400, 3000)),
         rf_gain_raw_max=30, physical_data_passband_verified=False,
         cat='yaesu', id='0650', name='Yaesu FT-891', cat_rts=False, cat_dtr=False,
         min_watts=5, max_watts=100, width_prefix='1', width_modes=('8', 'C'),

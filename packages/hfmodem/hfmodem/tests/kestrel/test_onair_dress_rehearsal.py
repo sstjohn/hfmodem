@@ -435,8 +435,8 @@ def test_the_rehearsal_walks_every_target_without_keying(rigctld, session):
     assert s.rc == 1, s
 
     assert s.cat == ["\\dump_caps", "M PKTUSB 2400", "m",
-                     "F 7099500", "f", "M PKTUSB 2400", "m",
-                     "F 7102000", "f", "M PKTUSB 2400", "m"], s
+                     "F 7099500", "f", "M PKTUSB 2400", "m", "f",
+                     "F 7102000", "f", "M PKTUSB 2400", "m", "f"], s
     assert s.out.count("PTT UNKNOWN (no line held)") == 2, s
 
     # The dial, not the published channel. Getting this wrong is silent and kills

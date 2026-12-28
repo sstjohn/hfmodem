@@ -135,7 +135,7 @@ def test_proof_and_descriptor_lifetime(monkeypatch, tmp_path, inherited, failure
     backend = NS(received=lambda: descriptor if inherited else None,
                  recover=lambda: actions.append('recover'), gate=lambda: gate,
                  proof=nullcontext, close=lambda: actions.append('backend-close'))
-    flow = down.Flow(NS(ptt_port='COM41', backend='none', cat_proof=cat), backend)
+    flow = down.Flow(NS(ptt_port='COM41', backend='none', vox=False, cat_proof=cat), backend)
     def settle(acquire=None):
         actions.append('settle')
         return acquire() if acquire else None
@@ -168,7 +168,7 @@ def test_cleanup_requires_a_reading_before_completion(monkeypatch, tmp_path, cap
     monkeypatch.setattr(claim, 'close', lambda *a: None)
     monkeypatch.setattr(claim, 'line_factory', lambda *a, **kw: None)
     monkeypatch.setattr(claim, 'line_proof', lambda *a: line)
-    settings = NS(ptt_port=None, backend='none', cat_proof=lambda: cat)
+    settings = NS(ptt_port=None, backend='none', vox=False, cat_proof=lambda: cat)
     backend = NS(received=lambda: object(), recover=lambda: None, gate=lambda: None,
                  proof=nullcontext, close=lambda: None)
     monkeypatch.setattr(down_posix, 'load_settings', lambda *a: (settings, ()))

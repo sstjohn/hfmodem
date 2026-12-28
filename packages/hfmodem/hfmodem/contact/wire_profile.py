@@ -144,7 +144,7 @@ class Js8WireProfile(VaraWireProfile):
 
 @dataclass(frozen=True)
 class PacketWireProfile(VaraWireProfile):
-    """Robust Packet: people at packet terminals, and the boards and nodes they call."""
+    """Packet, Robust or at 300 baud: people at packet terminals, and the boards and nodes they call."""
     name: str = 'rchat'
     protocol: str = 'rpr'
     auto_qsy: bool = False
@@ -163,6 +163,12 @@ class PacketWireProfile(VaraWireProfile):
 
     def tag(self, name, value=None):
         raise ValueError(f'a packet terminal reads no <{name}>')
+
+
+@dataclass(frozen=True)
+class HfPacketWireProfile(PacketWireProfile):
+    name: str = 'hchat'
+    protocol: str = 'packet'
 
 
 @dataclass(frozen=True)

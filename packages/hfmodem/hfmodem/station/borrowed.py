@@ -8,7 +8,7 @@ from threading import Event
 
 from hfmodem.core.band import QSY_TOLERANCE_HZ, centre_hz
 from hfmodem.core.cat import SerialTransport
-from hfmodem.core.config import clamp_power
+from hfmodem.core.config import clamp_power, spell_power
 from hfmodem.core.rig import RigError
 
 from . import power
@@ -28,12 +28,12 @@ class Found:
     def __str__(self):
         return ", ".join([*([f"{self.dial_hz / 1e3:g} kHz"] if self.dial_hz else []),
                           *([self.mode] if self.mode else []),
-                          *([f"{self.power_w:g} W"] if self.power_w is not None else [])]) or "settings it does not read"
+                          *([spell_power(self.power_w)] if self.power_w is not None else [])]) or "settings it does not read"
 
     def matches(self, now: Found) -> bool:
         return ((self.dial_hz is None or now.dial_hz is not None and abs(now.dial_hz - self.dial_hz) <= QSY_TOLERANCE_HZ)
                 and (self.mode is None or now.mode == self.mode)
-                and (self.power_w is None or now.power_w is not None and abs(now.power_w - self.power_w) <= 1))
+                and (self.power_w is None or now.power_w is not None and power.near(now.power_w, self.power_w)))
 
 
 def _mode(cat):
@@ -90,7 +90,7 @@ def put_back(rig, cfg, found: Found, *, cut: Event | None = None, say=print) -> 
 
     def back():
         lowered = "" if watts == found.power_w else (
-            f", not the {found.power_w:g} W it was found on: the station clamp is {watts:g} W")
+            f", not the {spell_power(found.power_w)} it was found on: the station clamp is {spell_power(watts)}")
         say(f"  the radio is back on {want}" + (lowered or ", as it was found"))
         return True
 

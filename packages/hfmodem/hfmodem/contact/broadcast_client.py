@@ -20,6 +20,8 @@ class BroadcastClient:
         self.result = None
         self.outcome = None
         self.waiting = None
+        #: Whether what goes out now waits for a clear channel to the last moment.
+        self.polite = False
 
     def help(self):
         for line in chat_help.explain('all'):
@@ -275,7 +277,7 @@ class BroadcastClient:
 
     def _send(self, frame, dial, generation, *, valid=lambda: True,
               before_admit=lambda: None, directed=False, force=False):
-        from .vchat import HostError
+        from .vchat import HostError, Occupied
         s, c = self.session, self.session.client
         attempted = False
         def writing():
@@ -293,7 +295,9 @@ class BroadcastClient:
                 raise InterruptedError('broadcast wait cancelled')
             if not self._valid(dial, generation) or not valid():
                 raise InterruptedError('broadcast is no longer eligible')
-            if c.pending or c.ptt or s.line_state() is not False or (c.busy is True and not force):
+            if c.busy is True and not force and not directed:
+                raise Occupied('the modem hears a signal')
+            if c.pending or c.ptt or s.line_state() is not False or c.busy is True and not force:
                 raise HostError('Channel/keying state changed; broadcast not sent')
             before_admit()
             if not self._valid(dial, generation) or not valid():
@@ -339,6 +343,14 @@ class BroadcastClient:
             self.result = str(error)
             yield from self._settle()
             s.semantic('broadcast_cancelled')
+        except Occupied as error:
+            self.possibly_outstanding -= attempted
+            s.semantic('broadcast_cancelled')
+            if self.cancelled:
+                self.outcome, self.result = 'cancelled', 'cancelled before it was sent'
+            else:
+                self.waiting = frame.info.decode('utf-8')
+                s.wait_for_clear(error)
         except (HostError, OSError) as error:
             self.outcome = 'unknown' if attempted else 'failed'
             self.result = str(error)

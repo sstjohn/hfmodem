@@ -5,7 +5,8 @@ taken from one that somebody with the same radio saved."""
 from __future__ import annotations
 
 import argparse
-from datetime import date
+from dataclasses import asdict
+from datetime import date, datetime, timezone
 import json
 import math
 import os
@@ -79,6 +80,10 @@ def results(found, today):
 
 
 def spelled(value):
+    if isinstance(value, dict):
+        return '{' + ', '.join(f'{key} = {spelled(each)}' for key, each in value.items()) + '}'
+    if isinstance(value, list) and value and isinstance(value[0], dict):
+        return '[' + ', '.join(map(spelled, value)) + ']'
     return json.dumps(value, ensure_ascii=False) if isinstance(value, (str, bool, list)) else f'{value:g}' if isinstance(value, float) else str(value)
 
 
@@ -205,13 +210,72 @@ def bench(args):
     return 0
 
 
+def drive_table(cfg):
+    return 'audio' if cfg.selected_rig == 'ft891' else 'audio.chains.' + cfg.audio_chain
+
+
+def tones(path, *options):
+    """Run the bench worker with these options; what it measured, or its exit code."""
+    from . import station as launcher
+    with tempfile.TemporaryDirectory() as directory:
+        out = Path(directory) / 'level.json'
+        command = launcher.launcher_command('bench', '--out', str(out), *options)
+        code = subprocess.run(command, env=dict(os.environ, HFMODEM_STATION=str(path))).returncode
+        if code or not out.is_file():
+            return code or 1
+        return json.loads(out.read_text(encoding='utf-8'))
+
+
+def low_power(path, cfg):
+    from hfmodem.core.config import LowPower, spell_power
+    from hfmodem.station import power
+    if cfg.rig.cat == 'none' or cfg.rig.ptt.backend == 'vox':
+        raise ValueError('Low power needs CAT to change the power setting, and keying by CAT or by a line, not VOX.')
+    lowest, strong = spell_power(cfg.lowest_power_w), spell_power(power.strong_w(cfg))
+    print(f'This measures how the power follows the audio, to send with less than {lowest}, the lowest setting used '
+          'on this radio.\n'
+          f"It sends about 10 tones, at most 22, of 2.5 seconds each: at up to {strong}, which the radio's meter needs, "
+          f'and then at {lowest} or less.\n'
+          'A dummy load is best. On an antenna it listens first, stays away from the WSPR, FT8, beacon and calling '
+          'frequencies, and asks before it moves the dial. The callsign follows in Morse as the station file says.\n'
+          "Use the band to be measured, the usual data mode and the computer's usual output volume. The result holds for "
+          'the whole band.')
+    method = 'typed'
+    if cfg.rig.ptt.backend == 'rts' and ask(
+            "Read the radio's own meters over CAT? n: type a wattmeter's readings (y/n)", 'y').lower() in ('yes', 'y'):
+        method = 'cat'
+    else:
+        print('Watch the wattmeter during each tone and type what it showed. One that reads milliwatts measures lowest.')
+    load = ask('Type load for a dummy load or clear for a clear frequency', '').lower()
+    if load not in ('load', 'clear') or ask('Transmit now? Type yes', '').lower() != 'yes':
+        print('Nothing was keyed.')
+        return 0
+    readings = operator.data_root() / 'rig-bench' / f'{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-low-power.json'
+    found = tones(path, '--low-power', method, '--readings', str(readings), '--dummy-load' if load == 'load' else '--clear-frequency')
+    if isinstance(found, int):
+        return found
+    row = LowPower(**found, date=date.today().isoformat())
+    print(f'On {row.band_m} m this radio can send from {spell_power(row.most_w)} down to {spell_power(row.least_w)} '
+          f'by quieter audio, within about {row.error_db:g} dB.\nLower than that, its carrier leakage and hum may be too '
+          'strong beside the signal.')
+    if ask('Save this measurement? (y/n)', 'y').lower() not in ('y', 'yes'):
+        return 0
+    rows = [asdict(kept) for kept in cfg.low_power if (kept.band_m, kept.output) != (row.band_m, row.output)] + [asdict(row)]
+    rows = [{key: value for key, value in kept.items() if value is not None} for kept in rows]
+    save_station(path, edited(path.read_text(encoding='utf-8'), drive_table(cfg),
+                              {'low_power': sorted(rows, key=lambda r: -r['band_m'])}))
+    print(f'Saved. Try it: hfmodem console wspr send --band {row.band_m} --power {max(row.least_w, .1):g} --execute')
+    return 0
+
+
 def drive(args):
     from hfmodem.core import config
-    from . import station as launcher
     path = operator.station_file()
     cfg = config.load(path)
     if not cfg.station.transmit:
         raise ValueError('To measure drive, enable transmission in the station file.')
+    if args.low_power:
+        return low_power(path, cfg)
     print('Set the usual data mode and operating power. Use a dummy load or a clear frequency. '
           'Check the band and identify as required. Each tone lasts two seconds. Ctrl-C stops the test.')
     method = 'panel'
@@ -224,21 +288,16 @@ def drive(args):
     if load not in ('load', 'clear') or ask('Transmit now? Type yes', '').lower() != 'yes':
         print('Nothing was keyed.')
         return 0
-    with tempfile.TemporaryDirectory() as directory:
-        out = Path(directory) / 'level.json'
-        command = launcher.launcher_command('bench', '--out', str(out), '--find-drive', method,
-                                            '--dummy-load' if load == 'load' else '--clear-frequency')
-        code = subprocess.run(command, env=dict(os.environ, HFMODEM_STATION=str(path))).returncode
-        if code or not out.is_file():
-            return code or 1
-        found = json.loads(out.read_text(encoding='utf-8'))
+    found = tones(path, '--find-drive', method, '--dummy-load' if load == 'load' else '--clear-frequency')
+    if isinstance(found, int):
+        return found
     found['tx_level_date'] = date.today().isoformat()
     measured = config.TxLevel(**found)
     print(f'Last quiet step {measured.tx_level_dbfs:.1f} dBFS at {measured.tx_level_power_w:g} W '
           f'on {measured.tx_level_band_m} m, output {measured.tx_level_volume_db:.1f} dB.')
     if ask('Save this measurement? (y/n)', 'y').lower() not in ('y', 'yes'):
         return 0
-    table = 'audio' if cfg.selected_rig == 'ft891' else 'audio.chains.' + cfg.audio_chain
+    table = drive_table(cfg)
     text = edited(path.read_text(encoding='utf-8'), table, found)
     if 'tx_drive' in cfg.resolution_sources and ask(
             'Replace the fixed tx_drive with automatic drive? (y/n)', 'n').lower() in ('y', 'yes'):
@@ -258,7 +317,8 @@ def drive(args):
 def save(args):
     _, cfg = station()
     profile = cfg.resolved_profile
-    shared = dict(identity=cfg.rig.identity, model=profile['model'], baud=profile['baud'], mode=cfg.rig.mode,
+    shared = dict(identity=cfg.rig.identity, model=profile.get('radio_model', profile['model']),
+                  baud=profile['baud'], mode=cfg.rig.mode,
                   keying=keyed_by(cfg), **{key: float(profile[key]) for key in TIMING}, filter_hz=list(cfg.rig.filter_hz))
     evidence = profile.get('calibration_evidence', '')
     shared['evidence'] = evidence if evidence.startswith(BENCHED) else 'not measured'
@@ -277,9 +337,10 @@ def load(args):
         value = raw.get(key)
         if type(value) is not kind and not (kind is float and type(value) is int):
             raise ValueError(f'{args.file} is not a radio profile: {key} is missing or not {kind.__name__}.')
-    if raw['model'] != cfg.resolved_profile['model']:
+    model = cfg.resolved_profile.get('radio_model', cfg.resolved_profile['model'])
+    if raw['model'] != model:
         raise ValueError(f'{args.file} is for {raw["identity"]} (Hamlib model {raw["model"]}), and this station has '
-                         f'{cfg.rig.identity} (model {cfg.resolved_profile["model"]}).')
+                         f'{cfg.rig.identity} (model {model}).')
     if raw['keying'] != keyed_by(cfg):
         print(f'Its times were taken with {raw["keying"].upper()} keying, and this station keys by '
               f'{keyed_by(cfg).upper()}: run console rig bench for your own.')
@@ -298,6 +359,8 @@ def parser():
     command.add_argument('--receiver', help='audio input of a second receiver that hears the radio')
     command.set_defaults(run=bench)
     command = commands.add_parser('drive', help='find the last step below ALC at operating power')
+    command.add_argument('--low-power', action='store_true',
+                         help="measure how the audio sets power below the radio's lowest setting")
     command.set_defaults(run=drive)
     command = commands.add_parser('save', help='save the profile to a file for others with this radio')
     command.add_argument('file', type=Path, help='the file to write')

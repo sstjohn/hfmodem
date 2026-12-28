@@ -20,56 +20,60 @@
 <section class="wrap overview-intro">
 <p>hfmodem is a software HF data modem.</p>
 <h1>Multimode software modem featuring <span>PACTOR-3</span></h1>
+<p>It runs on a computer connected to your radio. It carries Winlink and RadioPost mail, chat and bulletin boards, and listens to many other HF modes.</p>
 <p class="firsts">The first PACTOR-3 to run beyond its original hardware.<br>
 The first open-source PACTOR-4 monitor.<br>
 VARA mail on the air since <a href="/examples/logbook/2026-09-03-064823-ve3kpg-vara/">3 September 2026</a>.</p>
-<p>It runs on a computer that you connect to your radio. It sends and receives Winlink mail with PACTOR-1, PACTOR-3, VARA and ARDOP, and has sent and received mail over PACTOR-4 through SCS gateways. It monitors many other HF modes and transmits in several at alpha or experimental status, among them Robust Packet, MIL-STD and STANAG data, ALE, selcall and maritime DSC, RTTY, CW and synthesized voice.</p>
-<p><a href="/start/">Station setup</a> · <a href="https://github.com/sstjohn/hfmodem">Source</a> · <a href="/">Recorded contacts</a></p>
 </section>
 <section id="modes" class="wrap section">
-<div class="section-head"><p class="eyebrow">Modes</p><h2>Supported modes</h2><p>PACTOR-1, PACTOR-3, PACTOR-4, VARA and ARDOP are beta. Lanner’s RTTY/SITOR-B/NAVTEX modes, bateleur’s MIL-STD, STANAG, FSK, ALE and selcall modes, voice and CW are alpha. PACTOR-2 and all other modes are experimental. <a href="/pactor-4/">PACTOR-4 protocol and PRNG</a>.</p></div>
-<a class="guide-feature" href="/compared/"><div><h3>Mode comparison</h3><p>Carrier placement, timing and mode parameters</p></div></a>
+<div class="section-head"><p class="eyebrow">Modes</p><h2>Supported modes</h2><p>Each is beta, alpha or experimental. <a href="/status/">Status</a> says what each has been tested with, and its limits.</p></div>
+<h3>Mail and chat</h3>
 <ul class="mode-list">
-<li><a href="/pactor/">PACTOR-1</a> — narrow FSK links and Winlink mail; beta.</li>
-<li><a href="/pactor/">PACTOR-2</a> — PSK data links and P3 bridge openings; experimental.</li>
-<li><a href="/pactor/">PACTOR-3</a> — multicarrier Winlink mail; beta.</li>
-<li><a href="/pactor-4/">PACTOR-4</a> — Winlink mail through SCS gateways, with break-in, speed changes in both directions and long frames; beta.</li>
-<li><a href="/vara/">VARA-compatible Kestrel</a> — 500, 2300 and 2750 Hz Winlink mail and VARA chat; beta.</li>
-<li><a href="/ardop/">ARDOP</a> — Winlink mail and passive reception; beta. <a href="/reference/docs/protocols/ardop/22-BURST.html">Burst</a> from ARDOP 2; experimental.</li>
-<li><a href="/reference/docs/implementation/data2g/MODEM.html">Data2G</a> — Winlink mail, chat and the BBS at 500, 1200 and 2300 Hz; experimental.</li>
-<li><a href="/reference/docs/implementation/mercury/MODEM.html">Mercury</a> — Winlink mail, chat and the BBS at 500, 2300 and 2750 Hz; experimental.</li>
-<li><a href="/robust-packet/">Robust Packet / AX.25</a> — packet data with KISS, Tracker and AGWPE hosts; experimental.</li>
-<li><a href="/rtty/">RTTY</a> — ITA2 text contacts and monitoring; alpha.</li>
-<li><a href="/rtty/">SITOR-B</a> — FEC text reception; alpha.</li>
-<li><a href="/rtty/">NAVTEX</a> — maritime bulletin reception over SITOR-B; alpha.</li>
-<li><a href="/console/#voice-and-cw">CW</a> — Morse transmission, reception and supervised contacts; alpha.</li>
-<li><a href="/console/#voice-and-cw">Voice</a> — speech recognition, synthesized speech and supervised SSB contacts; alpha.</li>
-<li><a href="/stanag/">MIL-STD-188-110 serial</a> — HF data with rate and interleaver detected from the preamble; alpha.</li>
-<li><a href="/stanag/">STANAG 4285</a> — fixed-rate serial HF data; alpha.</li>
-<li><a href="/stanag/">STANAG 4529</a> — narrowband serial HF data; alpha.</li>
-<li><a href="/stanag/">STANAG 4539</a> — variable-rate serial HF data; alpha.</li>
-<li><a href="/stanag/">WBHF</a> — 188-110C appendix D waveforms at 3 kHz; alpha.</li>
-<li><a href="/stanag/">39-tone and 16-tone</a> — parallel HF data waveforms; alpha.</li>
-<li><a href="/stanag/">Binary FSK</a> — selectable-rate HF text and data; alpha.</li>
-<li><a href="/stanag/">188-110A MOD</a> — packed channel-bit monitoring; alpha.</li>
-<li><a href="/stanag/">ALE</a> — HF scanning, calls and messages; alpha.</li>
-<li><a href="/stanag/">Selcall</a> — selective calling and paging; alpha.</li>
-<li><a href="/reference/docs/protocols/bateleur/DSC.html">Maritime DSC</a> — digital selective calls on the MF and HF marine channels; experimental.</li>
-<li><a href="/reference/docs/clock.html">WWV and WWVH</a> — date and time reception, and a time signal of your own; experimental.</li>
-<li><a href="/sabir/">Sabir</a> — OFDM and narrow FSK beacons and control bursts; experimental.</li>
+<li><a href="/pactor/">PACTOR-1</a> — FSK on two tones; beta.</li>
+<li><a href="/pactor/">PACTOR-2</a> — PSK on two carriers; experimental.</li>
+<li><a href="/pactor/">PACTOR-3</a> — PSK on up to 18 carriers; beta.</li>
+<li><a href="/pactor-4/">PACTOR-4</a> — chirps, PSK and QAM on one carrier; beta.</li>
+<li><a href="/vara/">VARA</a> — OFDM at 500, 2300 and 2750 Hz; beta.</li>
+<li><a href="/ardop/">ARDOP</a> — FSK, PSK and QAM from 200 to 2000 Hz; beta.</li>
+<li><a href="/reference/docs/protocols/ardop/22-BURST.html">ARDOP Burst</a> — OFDM from 500 to 2400 Hz; experimental.</li>
+<li><a href="/reference/docs/implementation/data2g/MODEM.html">Data2G</a> — OFDM at 500, 1200 and 2300 Hz; experimental.</li>
+<li><a href="/reference/docs/implementation/mercury/MODEM.html">Mercury</a> — OFDM at 500, 2300 and 2750 Hz; experimental.</li>
+<li><a href="/reference/docs/console-radiopost.html#aether-hf">Aether HF</a> — OFDM at 500 and 2300 Hz; experimental.</li>
+<li><a href="/console/#ion-hf">Ion HF</a> — OFDM and tones in 2450 Hz; experimental.</li>
+<li><a href="/robust-packet/">Robust Packet</a> — AX.25 packet, PSK on eight carriers; experimental.</li>
+<li><a href="/reference/docs/hf-packet.html">HF packet</a> — AX.25 packet and APRS, FSK at 300 baud; experimental.</li>
+<li><a href="/sabir/">Sabir</a> — OFDM and narrow FSK, a protocol of our own; experimental.</li>
 </ul>
+<h3>Other digital modes, voice and CW</h3>
+<ul class="mode-list">
+<li><a href="/reference/docs/protocols/harrier/FT8-WSPR.html">FT8 and WSPR</a> — weak-signal contacts and beacons; experimental.</li>
+<li><a href="/reference/docs/protocols/harrier/OHFD.html">OHFD</a> — slow beacons that need no clock; experimental.</li>
+<li><a href="/reference/docs/protocols/harrier/JS8.html">JS8</a> — typed messages on an FT8-like signal; experimental.</li>
+<li><a href="/rtty/">RTTY</a> — typed contacts; alpha.</li>
+<li><a href="/reference/docs/protocols/sitor/SITOR-A.html">SITOR-A</a> — two-way radiotelex; experimental.</li>
+<li><a href="/rtty/">SITOR-B and NAVTEX</a> — radiotelex broadcasts and maritime bulletins; alpha.</li>
+<li><a href="/stanag/">MIL-STD-188-110</a> — serial, 39-tone, 16-tone and wideband-HF data in 3 kHz; alpha.</li>
+<li><a href="/stanag/">STANAG 4285, 4529 and 4539</a> — serial data; alpha.</li>
+<li><a href="/reference/docs/implementation/bateleur/S5066.html">STANAG 5066</a> — a data link over these waveforms; alpha.</li>
+<li><a href="/stanag/">Binary FSK</a> — text and data at 50 to 1200 baud; alpha.</li>
+<li><a href="/hflink/">2G ALE</a> — scanning, sounding, calls and text; alpha.</li>
+<li><a href="/hflink/">HF selcall</a> — selective calls and pages; alpha.</li>
+<li><a href="/reference/docs/protocols/bateleur/DSC.html">Maritime DSC</a> — digital selective calls on the marine channels; experimental.</li>
+<li><a href="/reference/docs/protocols/hfdl/HFDL.html">HFDL</a> — aircraft data; experimental.</li>
+<li><a href="/reference/docs/protocols/selcal/SELCAL.html">Aviation SELCAL</a> — calls to aircraft; experimental.</li>
+<li><a href="/reference/docs/clock.html">WWV and WWVH</a> — time signals, read and sent; experimental.</li>
+<li><a href="/reference/docs/beacons.html">NCDXF beacons</a> — which ones you hear, and how well; experimental.</li>
+<li><a href="/console/#voice-and-cw">Voice</a> — speech recognition and synthesis; alpha.</li>
+<li><a href="/console/#voice-and-cw">CW</a> — Morse, sent and read; alpha.</li>
+</ul>
+<a class="guide-feature" href="/compared/"><div><h3>Mode comparison</h3><p>Which mode suits a contact, with widths, speeds and coding side by side</p></div></a>
 </section>
-<section id="results" class="wrap section">
-<div class="section-head"><p class="eyebrow">Results</p><h2>Observed results</h2><p>Mail transfers and remotely received beacons. <a href="/examples/">Explore the recordings and evidence</a>.</p></div>
-<p class="pactor-status">PACTOR-3 answers a peer’s changeover with CS5 or CS4 by its graded quality, keys its own changeover on the narrow stock pulse and acknowledges each packet in its own slot. <a href="/reference/docs/pactor3-operation.html">P3 operation</a> · <a href="/reference/docs/pactor-unproto.html">Receive-only unproto</a> · <a href="/reference/docs/pactor-robust.html">Robust connect</a></p>
-<div class="modem-list">
-<article class="modem"><div><span class="index">01</span><h3>PACTOR</h3><span class="protocol">shrike · beta</span></div><div><p class="status">Mail sent and received over PACTOR-3</p><p>Winlink mail sent and received through <a href="/examples/pactor3-long/">VE3KPG</a> and K4MSU, and received through WS8EOC, over hfmodem’s PACTOR-3. Over PACTOR-1, four messages received through KB5LZK with a normal session close, and a message sent through KB5LZK and delivered. Over PACTOR-4, a message sent through the SCS gateway <a href="/examples/logbook/2026-12-13-002111-ws8eoc-pactor-4/">WS8EOC</a> and delivered, then mail sent through a second gateway and four messages received through a third.</p></div><a href="/status/#pactor" aria-label="Read PACTOR evidence">Evidence</a></article>
-<article class="modem"><div><span class="index">02</span><h3>VARA</h3><span class="protocol">kestrel · beta</span></div><div><p class="status">Mail sent and received</p><p>Winlink mail <a href="/examples/vara-receive/">received through N5TW</a> and <a href="/examples/vara-send/">delivered through NS0A</a>.</p></div><a href="/examples/#vara" aria-label="Read VARA evidence">Evidence</a></article>
-<article class="modem"><div><span class="index">03</span><h3>ARDOP</h3><span class="protocol">besra · beta</span></div><div><p class="status">Mail sent and received</p><p>hfmodem received messages through WW2MI and W6IDS. An outbound message through WW2MI reached its destination. Codec checks against ardopcf cover all 59 frame types in both directions.</p></div><a href="/status/#ardop" aria-label="Read ARDOP evidence">Evidence</a></article>
-<article class="modem"><div><span class="index">04</span><h3>Data2G</h3><span class="protocol">goshawk · experimental</span></div><div><p class="status">Mail sent</p><p>Five Winlink messages sent through KU0HN-10 on 40 m at 2300 Hz: <a href="/examples/logbook/2026-12-26-171909-ku0hn-10-data2g/">4,894 bytes</a> in one burst of 10.6 seconds, <a href="/examples/logbook/2026-12-26-172147-ku0hn-10-data2g/">33,866 bytes</a> at 1,074 bit/s, <a href="/examples/logbook/2026-12-26-181346-ku0hn-10-data2g/">33,874 bytes</a> at 1,253 bit/s, <a href="/examples/logbook/2026-12-26-191739-ku0hn-10-data2g/">4,882 bytes</a> at 1,294 bit/s, and <a href="/examples/logbook/2026-12-26-192749-ku0hn-10-data2g/">42,141 bytes</a>, the longest so far.</p></div><a href="/status/#mercury-data2g-aether-hf-and-js8" aria-label="Read Data2G evidence">Evidence</a></article>
-<article class="modem"><div><span class="index">05</span><h3>Mercury</h3><span class="protocol">osprey · experimental</span></div><div><p class="status">Mail sent</p><p>Two Winlink messages sent through KU0HN-10 on 40 m at 500 Hz: <a href="/examples/logbook/2026-12-26-174414-ku0hn-10-mercury/">4,884 bytes</a> at 281 bit/s and <a href="/examples/logbook/2026-12-26-192049-ku0hn-10-mercury/">4,893 bytes</a> at 291 bit/s.</p></div><a href="/status/#mercury-data2g-aether-hf-and-js8" aria-label="Read Mercury evidence">Evidence</a></article>
-<article class="modem"><div><span class="index">06</span><h3>sabir</h3><span class="protocol">experimental</span></div><div><p class="status">Beacon decoded at remote receivers</p><p>The hfmodem decoder recovered 40 m beacons from recordings at public receivers 103 and 302 miles away. Two transmitted gears decoded at both receivers.</p></div><a href="/status/#sabir" aria-label="Read sabir evidence">Evidence</a></article>
-</div>
-</section>
-<section id="examples" class="wrap section"><p class="eyebrow">Recorded evidence</p><h2>Hear the contact. Inspect the packets.</h2><p>PACTOR-3 mail at SL6, VARA mail at L9 and ARDOP mail transfers. Each recording states what was received and what was confirmed.</p><p><a class="action" href="/examples/">Browse the evidence →</a></p></section>
-<details class="wrap legacy-jumps"><summary>Earlier recording links</summary><p id="tab-pactor"><a href="/examples/logbook/pactor3-long/">VE3KPG · PACTOR-3</a></p><p id="evidence-pactor"><a href="/examples/logbook/pactor3-long/">VE3KPG · PACTOR-3</a></p><p id="pactor-exchange-title"><a href="/examples/logbook/pactor3-long/">VE3KPG · PACTOR-3</a></p><p id="pactor-exchange-desc"><a href="/examples/logbook/pactor3-long/">VE3KPG · PACTOR-3</a></p><p id="tab-vara"><a href="/examples/logbook/vara-send/">NS0A · VARA</a></p><p id="evidence-vara"><a href="/examples/logbook/vara-send/">NS0A · VARA</a></p><p id="vara-exchange-title"><a href="/examples/logbook/vara-send/">NS0A · VARA</a></p><p id="vara-exchange-desc"><a href="/examples/logbook/vara-send/">NS0A · VARA</a></p></details></main><footer class="wrap"><!--colophon--></footer></body></html>
+<section id="results" class="wrap section"><span id="examples"></span><span id="tab-pactor"></span><span id="evidence-pactor"></span><span id="pactor-exchange-title"></span><span id="pactor-exchange-desc"></span><span id="tab-vara"></span><span id="evidence-vara"></span><span id="vara-exchange-title"></span><span id="vara-exchange-desc"></span>
+<div class="section-head"><p class="eyebrow">Contacts</p><h2>Hear the contact. Inspect the packets.</h2></div>
+<p>The <a href="/">logbook</a> has the contacts that moved mail or chat. These three have their audio and every decoded packet:</p>
+<ul class="mode-list">
+<li><a href="/examples/logbook/pactor3-long/">PACTOR-3</a> — mail both ways with VE3KPG.</li>
+<li><a href="/examples/logbook/vara-send/">VARA</a> — mail sent through NS0A.</li>
+<li><a href="/examples/logbook/ardop-receive/">ARDOP</a> — mail received from W6IDS.</li>
+</ul>
+</section></main><footer class="wrap"><!--colophon--></footer></body></html>

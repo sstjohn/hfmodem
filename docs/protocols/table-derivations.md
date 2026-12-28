@@ -23,8 +23,6 @@ Strength is marked per fact:
 - **[designed]** — a filter of our own, computed at the point of use from a
   published waveform parameter. There is no byte claim because there are no
   bytes: nothing ships, and what the receiver runs is the design.
-- **[fixed constants]** — literal values over the emitted extent; unspecified
-  entries are identified explicitly.
 
 ---
 
@@ -139,20 +137,18 @@ those. The same pilot positions serve both bandwidths. **[reduced]**
 
 ---
 
-## 5. Fixed phase constants — `grid480`
+## 5. Phase reference — `grid480`
 
 `grid480` is the per-cell differential-phase de-rotation reference,
-`exp(j·2π·k/128)` at each cell the receiver fetches. **[fixed constants]**
+`exp(j·2π·k/128)` at each cell the receiver fetches. **[computed]**
 
 The receiver fetches **939** cells — 470 columns per sub-band, with headroom
 for the blind `c0` scan. The table specifies **786** cells: the 393 consecutive
-columns per sub-band that one alignment consults. All 786 specified values lie
-on the 128-point phase lattice and are stored as `(index, k)` integer pairs in
-`gen`. Five unrelated payloads independently agree on all 786 values, pairwise,
-across **714 recorded frames**. A BW500 SHORT burst emits only its data body.
-All 786 are also drawn values: rows 0 and 1 of the de-rotation grid
-([01](vara/01-physical-layer.md)), from the whitener's seed. The code still
-ships them as literals.
+columns per sub-band that one alignment consults. They are rows 0 and 1 of the
+de-rotation grid ([01](vara/01-physical-layer.md)): column `c` of row `b` is draw
+`1 + 411·b + c` of `Int(Rnd·129)` from the whitener's seed, 29318, modulo 128. A
+BW500 SHORT burst emits only its data body. Five unrelated payloads agree with all
+786 values across **714 recorded frames**.
 
 The remaining **153** entries are unspecified and left zero. Short bursts do
 not emit those columns, and one alignment does not read them. The recordings
@@ -335,7 +331,7 @@ Generated tables are built at the point of use:
 | `constellation` | Exact floating point — VB6 `Pi` + x87 reduction | byte-identical. All 32 pos-4 labels are observed in recordings. |
 | Acquisition markers, `pre800` | Signed Hadamard-32 rows, RM(1,5) span | byte-identical; `32·I` real Gram |
 | Pilot positions | Reduced — 36 pilots | matches the recorded cell map; count 36 |
-| `grid480` | Fixed phase constants | 786/939 on the 128-lattice; 153 unspecified |
+| `grid480` | Computed — `Int(Rnd·129)` from seed 29318 | 786/939 on the 128-lattice; 153 unspecified |
 | `symbol_pulse` | Designed — RRC at `[SCS-P4]` §11.8's roll-off, 31 taps; real-air sweep peaks there | does not ship; `gate` holds the shape and the Nyquist ISI |
 | `acq_window` | Designed — RRC at unit roll-off, 27 taps, peak at 13 of 32 | does not ship; 3/3 real markers at 0.997–0.998, Hann finds none |
 | `acq_lowpass` | Designed — `firwin(96, 400 Hz, Kaiser β 6.5)` | does not ship; first image band 76 dB down |
@@ -346,10 +342,10 @@ Generated tables are built at the point of use:
 
 Runtime C2 arrays below 4140 entries use an integer square-root column walk plus
 compact, hash-pinned index swaps; SL6–10 load generated tables, packaged in wheels or cached. Twelve of the
-thirteen runtime sizes have matching CML constructor sessions; the 1160-entry table
+thirteen runtime sizes come from seeded constructor sessions; the 1160-entry table
 is the walk with two position cycles. The replay swaps reproduce the exact target and do not claim to
 be its original swap trace. The package retains an offline constructor and verifier,
-with controls pinned to the upstream implementation; see
+with pinned controls; see
 [C2 derivation](pactor/pactor4-c2-derivation.md).
 
 The 4968-symbol direct-gather order is the existing 24-by-207 walk product.
@@ -357,29 +353,29 @@ SL6–8 point labels invert Gray coding on PSK phase. SL9 and SL10 use quadrant
 geometry, with raw signed 16-bit coordinates at scale 4096. SL10's uniform
 three-decimal coordinate rounding remains a provisional compatibility rule. Complete
 coordinate and symbol hashes pin label order, axes, dtype, rounding and scaling.
-None of these geometric generators run the stochastic CML construction during
+None of these geometric generators run the stochastic construction during
 modem startup.
 
 | Shipped binary | Category | How known |
 |---|---|---|
-| `c2-280.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
-| `c2-348.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
-| `c2-352.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
-| `c2-704.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
-| `c2-1056.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
+| `c2-280.swaps.z` | Replay swaps | Exact match with the seeded constructor; offline proof command retained; resource and canonical hashes pinned |
+| `c2-348.swaps.z` | Replay swaps | Exact match with the seeded constructor; offline proof command retained; resource and canonical hashes pinned |
+| `c2-352.swaps.z` | Replay swaps | Exact match with the seeded constructor; offline proof command retained; resource and canonical hashes pinned |
+| `c2-704.swaps.z` | Replay swaps | Exact match with the seeded constructor; offline proof command retained; resource and canonical hashes pinned |
+| `c2-1056.swaps.z` | Replay swaps | Exact match with the seeded constructor; offline proof command retained; resource and canonical hashes pinned |
 | `c2-1160.swaps.z` | Replay swaps | Same table as the walk with two position cycles, which the runtime builds; resource and canonical hashes pinned |
-| `c2-1408.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
-| `c2-1656.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
-| `c2-4140.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
-| `c2-8280.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
-| `c2-12420.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
-| `c2-16560.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
-| `c2-20700.swaps.z` | Replay swaps | Exact CML session match; offline proof command retained; resource and canonical hashes pinned |
-| `c2-4140.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled CML constructor, never checked in; recipe identity and canonical hash validated on every load |
-| `c2-8280.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled CML constructor, never checked in; recipe identity and canonical hash validated on every load |
-| `c2-12420.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled CML constructor, never checked in; recipe identity and canonical hash validated on every load |
-| `c2-16560.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled CML constructor, never checked in; recipe identity and canonical hash validated on every load |
-| `c2-20700.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled CML constructor, never checked in; recipe identity and canonical hash validated on every load |
+| `c2-1408.swaps.z` | Replay swaps | Exact match with the seeded constructor; offline proof command retained; resource and canonical hashes pinned |
+| `c2-1656.swaps.z` | Replay swaps | Exact match with the seeded constructor; offline proof command retained; resource and canonical hashes pinned |
+| `c2-4140.swaps.z` | Replay swaps | Exact match with the seeded constructor; offline proof command retained; resource and canonical hashes pinned |
+| `c2-8280.swaps.z` | Replay swaps | Exact match with the seeded constructor; offline proof command retained; resource and canonical hashes pinned |
+| `c2-12420.swaps.z` | Replay swaps | Exact match with the seeded constructor; offline proof command retained; resource and canonical hashes pinned |
+| `c2-16560.swaps.z` | Replay swaps | Exact match with the seeded constructor; offline proof command retained; resource and canonical hashes pinned |
+| `c2-20700.swaps.z` | Replay swaps | Exact match with the seeded constructor; offline proof command retained; resource and canonical hashes pinned |
+| `c2-4140.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled constructor, never checked in; recipe identity and canonical hash validated on every load |
+| `c2-8280.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled constructor, never checked in; recipe identity and canonical hash validated on every load |
+| `c2-12420.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled constructor, never checked in; recipe identity and canonical hash validated on every load |
+| `c2-16560.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled constructor, never checked in; recipe identity and canonical hash validated on every load |
+| `c2-20700.table.z` | Generated | Built by `build-native.sh` or the wheel build from the bundled constructor, never checked in; recipe identity and canonical hash validated on every load |
 | `pilot-1200.flac` | Measured | Data2G transmitter recording from which the build measures 1200 Hz pilots |
 | `set-a.flac` | Measured | Data2G transmitter recording from which the build measures 2400 Hz pilots and a point set |
 | `set-b.flac` | Measured | Data2G transmitter recording from which the build measures 2400 Hz pilots and a point set |
@@ -406,3 +402,4 @@ modem startup.
 | `frame-16.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |
 | `frame-17.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |
 | `frame-18.flac` | Measured | Mercury MFSK transmitter recording of one complete frame at 4 kHz, used to build `osprey/T1.json` |
+| `tables.json` | Generated | The Ion HF tables, written by `native/c2_tables.py --ion` when the package is built |

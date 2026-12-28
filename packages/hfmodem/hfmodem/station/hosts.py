@@ -165,22 +165,21 @@ def _build_one(name: str, p, station=None) -> Served:
     from hfmodem.core.recording import inherit_boundaries
     recording = dict(recording_boundaries=getattr(station, "recording_boundaries", None),
                      recording_positions=getattr(station, "recording_positions", None))
-    if name == "rpr":
+    if name in ("rpr", "packet"):
         if p.host not in ("kiss", "tracker", "tracker-managed", "agwpe", "mail"):
-            raise NotImplementedError(f"rpr host {p.host} is not implemented")
+            raise NotImplementedError(f"{name} host {p.host} is not implemented")
         from hfmodem.brubru.host.server import KissServer
-        link = station.lanes.get("rpr") if station is not None else None
+        link = station.lanes.get(name) if station is not None else None
         if link is None:
-            raise ValueError("rpr KISS needs a station receive lane")
+            raise ValueError(f"{name} KISS needs a station receive lane")
         if p.host in ("tracker", "tracker-managed", "agwpe", "mail"):
-            from hfmodem.brubru.host.runtime import PacketRuntime
             from hfmodem.brubru.host.connected_server import TrackerServer, AgwServer
             from hfmodem.station.contact import ContactOwner
             arbiter = getattr(getattr(link, 'station', None), 'arbiter', None)
-            runtime = PacketRuntime(
-                link, mycall=station.cfg.station.mycall or 'NOCALL',
+            runtime = link.runtime(
+                mycall=station.cfg.station.mycall or 'NOCALL',
                 full_scale_mv=p.options.get('drive_reference_mv', 3000),
-                contact=ContactOwner(arbiter, 'rpr') if arbiter is not None else None, **recording)
+                contact=ContactOwner(arbiter, name) if arbiter is not None else None, **recording)
             if p.host == 'mail':
                 return Served(name, runtime, (),
                               keys=station.rig is not None and station.arbiter is not None)
@@ -283,6 +282,8 @@ def _build_one(name: str, p, station=None) -> Served:
             # The production core begins with listening disabled. Report that
             # effective value rather than the standalone loopback's default.
             s._cfg['LISTEN'] = 'FALSE'
+            if getattr(p, 'bandwidth', ''):
+                s._cfg['ARQBW'] = p.arqbw
         if p.host == 'ardop-managed':
             from hfmodem.core.managed_host import ManagedHost
             broker = ManagedHost(s.serve_attached, secret=_managed_secret(p), port=p.port,
@@ -292,11 +293,11 @@ def _build_one(name: str, p, station=None) -> Served:
         return Served(name, s, ("control_port", "data_port"),
                       keys=link is not None and station.rig is not None
                       and station.arbiter is not None)
-    if name == "aether":
+    if name in ("aether", "ion"):
         from hfmodem.kestrel.host.server import VaraServer
-        link = station.lanes.get("aether") if station is not None else None
+        link = station.lanes.get(name) if station is not None else None
         if link is None:
-            raise ValueError("aether needs a station receive lane")
+            raise ValueError(f"{name} needs a station receive lane")
         return Served(name, VaraServer(cmd_port=p.cmd_port, data_port=p.data_port,
                                        modem_factory=link.runtime.modem_factory),
                       ("cmd_port", "data_port"), keys=station.rig is not None and station.arbiter is not None)

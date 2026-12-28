@@ -31,15 +31,17 @@ def check_station_rig(station, rig) -> None:
         if type(port) is not int or not 1 <= port <= 65535:
             raise ConfigError(f"{where}: port must be an integer in 1..65535")
     choice(rig.cat, tuple(CAT_BACKENDS), "[rig]", "cat")
-    if rig.cat == "none" and station.transmit:
-        raise ConfigError('[rig]: cat = "none" requires transmit = false')
+    if rig.cat == "none" and station.transmit and not (rig.model == "generic" and rig.ptt.backend in ("rts", "vox")):
+        raise ConfigError('[rig]: cat = "none" can transmit only with [rig] model = "generic" and '
+                          '[rig.ptt] backend "rts" or "vox"; otherwise set transmit = false')
     if not isinstance(rig.identity, str) or any(ord(c) < 32 or ord(c) == 127 for c in rig.identity):
         raise ConfigError("[rig]: identity must be text without control characters")
     for name, value in (("max_key_s", rig.max_key_s),
                         ("voice_max_key_s", rig.voice_max_key_s),
                         ("tune_max_key_s", rig.tune_max_key_s),
                         ("dial_max_age_s", rig.dial_max_age_s), ("max_watts", rig.max_watts),
-                        ("power_clamp_w", rig.power_clamp_w), ("tune_power_w", rig.tune_power_w)):
+                        ("power_clamp_w", rig.power_clamp_w), ("tune_power_w", rig.tune_power_w),
+                        ("beacon_clamp_w", rig.beacon_clamp_w)):
         if value is None and name in ("max_watts", "power_clamp_w"):
             continue
         if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:

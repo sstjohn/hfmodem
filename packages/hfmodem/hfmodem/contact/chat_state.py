@@ -107,6 +107,7 @@ class OnAir:
     until: int|None
     until_what: str
     behind: int|None
+    transmission: tuple[float, float]|None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -26,6 +26,7 @@ renderer.
 """
 from __future__ import annotations
 
+from hashlib import sha256
 import sys
 
 import numpy as np
@@ -236,6 +237,13 @@ def main() -> int:
 
     print("\nALL PASS" if ok else "\nFAILURES PRESENT")
     return 0 if ok else 1
+
+
+def test_the_pulse_is_the_published_32_values():
+    taps = p4chirp.QUASI_RRC
+    assert taps[:4].tolist() == [0.0013033, 0.00099339, 0.00015167, -0.0021225]
+    assert sha256(np.rint(taps * 1e8).astype('<i4').tobytes()).hexdigest() == (
+        'a1fb4afd3179b002fee61fc7710ff6fe058fc348f5789f317b70463260ba80d4')
 
 
 def test_main() -> None:

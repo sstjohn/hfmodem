@@ -31,7 +31,7 @@ from hfcapture import native_command
 from hfmodem.core import claim, coexist, hamlib, levels
 from hfmodem.core.recording import control_fds
 from hfmodem.core import config as station_config
-from hfmodem.core.rigs import resolve_profile
+from hfmodem.core.rigs import mode_passband, resolve_profile
 from hfmodem.core.rig import RigError
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -52,7 +52,7 @@ def launcher_command(verb, *args, profile=None):
     if not python and flight in AVAILABLE:
         profile = default_selection().RIG_PROFILE if profile is None else profile
         python = (flight in CAT_PTT_FLIGHTS and cat_ptt(profile)) or (
-            no_line(profile) and not (cat_ptt(profile) and flight in SHELL_CAT_FLIGHTS))
+            generic(profile) and not (cat_ptt(profile) and flight in SHELL_CAT_FLIGHTS))
     head = [sys.executable, str(ONAIR.with_suffix('.py'))] if python else [str(ONAIR)]
     return [*head, verb, *args]
 
@@ -65,9 +65,14 @@ def cat_ptt(profile):
     return profile.get('ptt_backend') == 'cat'
 
 
-def no_line(profile):
-    """A generic rig keyed by CAT or VOX, whose flights onair.py runs."""
-    return profile.get('audio_chain') == 'generic' and profile.get('ptt_backend') in ('cat', 'vox')
+def generic(profile):
+    """A rig with no profile of its own, whose flights onair.py runs."""
+    return profile.get('audio_chain') == 'generic'
+
+
+def without_cat(selection):
+    cfg = getattr(selection, '_STATION_CONFIG', None)
+    return cfg is not None and cfg.rig.cat == 'none'
 
 
 def station_driver(selection):
@@ -175,7 +180,7 @@ def cat(*words, joined=False, selection=None, descriptor=None):
     """
     selection = selection or default_selection()
     if cat_ptt(getattr(selection, 'RIG_PROFILE', {})):
-        arity = {'f': 0, 'm': 0, 'l': 1, 'u': 1, 'F': 1, 'M': 2, 'L': 2}
+        arity = {'f': 0, 'm': 0, 's': 0, 'z': 0, 'l': 1, 'u': 1, 'F': 1, 'M': 2, 'L': 2}
         values = []
         try:
             with driver_session(selection, descriptor=descriptor) as driver:
@@ -187,7 +192,7 @@ def cat(*words, joined=False, selection=None, descriptor=None):
                         values.append(driver._reading(reply, 'Level Value' if words[at] == 'l' else 'Func'))
                     else:
                         values.extend(line.partition(':')[2].strip() for line in reply.splitlines()
-                                      if line.partition(':')[0] in {'Frequency', 'Mode', 'Passband'})
+                                      if line.partition(':')[0] in {'Frequency', 'Mode', 'Passband', 'Split', 'XIT'})
                     at += count
         except (RigError, OSError):
             return None
@@ -601,6 +606,8 @@ def rig_settings(*, selection=None, descriptor=None):
     wrong. Names are from `rigctl -m 1036 --dump-caps`.
     """
     selection = selection or default_selection()
+    if without_cat(selection):
+        return dict(levels={}, funcs={}, unread='no CAT; the radio is as set by hand')
     if cat_ptt(getattr(selection, 'RIG_PROFILE', {})):
         try:
             with driver_session(selection, descriptor=descriptor) as driver:
@@ -674,7 +681,7 @@ def rig_settings(*, selection=None, descriptor=None):
                 rit=said.get('RIT'), xit=said.get('XIT'),
                 split=said.get('Split'), tx_vfo=said.get('TX VFO'),
                 unread='; '.join(
-                    ([] if levels and funcs else
+                    ([] if len(levels) == len(selection.RIG_LEVELS) and len(funcs) == len(selection.RIG_FUNCS) else
                      [f'{len(values)}/{len(selection.RIG_LEVELS)} levels, {len(flags)}/{len(selection.RIG_FUNCS)} funcs'])
                     + ([f'menu {", ".join(silent)} did not answer'] if silent else [])
                     + raw_unread) or None)
@@ -692,8 +699,10 @@ def prepare_radio(plan, *, descriptor=None):
     """Under the arm lease, configure data routing and verify it before keying."""
     selection = selection_for_plan(plan)
     cfg = selection._STATION_CONFIG
-    if cfg is None or selection.RIG_NAME not in _MAIL_DATA_SETTINGS:
-        raise ValueError('Guided radio preparation requires a saved FTDX10 or FT-891 station.')
+    if cfg is None:
+        raise ValueError('Guided radio preparation requires a saved station.')
+    if selection.RIG_NAME not in _MAIL_DATA_SETTINGS:
+        return prepare_any(plan, selection, descriptor=descriptor)
     settings = _MAIL_DATA_SETTINGS[selection.RIG_NAME]
     watts, warning = station_config.clamp_power(cfg.rig.power_w, cfg.rig.power_clamp_w, '[rig] power_w')
     if warning:
@@ -733,10 +742,113 @@ def prepare_radio(plan, *, descriptor=None):
     print('Data audio and RF power verified.', flush=True)
 
 
+MODE_NAMES = {'PKTUSB': 'DATA USB', 'PKTLSB': 'DATA LSB'}
+
+
+def radio_facts(profile):
+    """What Hamlib says the radio of a generic profile can do, or None where it cannot say."""
+    model = profile.get('radio_model') or profile.get('model')
+    if not model or model == hamlib.NET_RIGCTL:
+        return None
+    from . import radios
+    try:
+        return radios.facts(model)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def said_mode(mode):
+    return MODE_NAMES.get(mode, mode)
+
+
+NO_SCALE = 'Hamlib does not list the full power of this radio; [rig] max_watts in the station file gives it.'
+
+
+def set_by_hand(settings):
+    return f'Set by hand on the radio: {", ".join(settings)}.'
+
+
+def confirm_dial(plan):
+    """Have the person at a radio without CAT set it, and tell the launcher the dial they set."""
+    cfg = selection_for_plan(plan)._STATION_CONFIG
+    power = '' if cfg.declared_power_w is None else f', {cfg.declared_power_w:g} W'
+    print(f'Set the radio by hand to {plan["dial_hz"] / 1000:.3f} kHz, {said_mode(cfg.rig.mode)}{power}.', flush=True)
+    if sys.stdin is None or not sys.stdin.isatty():
+        raise ValueError('With no CAT, only you can say what frequency the radio is on, and this run has no '
+                         'terminal to ask at. Nothing was keyed.')
+    if input('Is the radio set? (y/n) ').strip().lower() not in ('y', 'yes'):
+        raise ValueError('The radio is not on the frequency of this call; nothing was keyed.')
+    from .launch import DIAL_SET
+    plan['env'][DIAL_SET] = str(plan['dial_hz'])
+
+
+def prepare_any(plan, selection, *, descriptor=None):
+    """Set what CAT can set for a data call, read it back and name the rest for the person to set.
+
+    The dial comes first: many radios keep a mode and a power for each band."""
+    if without_cat(selection):
+        return
+    cfg, dial = selection._STATION_CONFIG, plan['dial_hz']
+    mode, watts = cfg.rig.mode, None
+    if cfg.declared_power_w is not None:
+        watts, warning = station_config.clamp_power(cfg.rig.power_w, cfg.rig.power_clamp_w, '[rig] power_w')
+        if warning:
+            print(warning, flush=True)
+    wanted = [said_mode(mode)] + ([f'{watts:g} W power'] if watts is not None else [])
+    print(f'Preparing {cfg.rig.identity or "the radio"}: {" and ".join(wanted)}…', flush=True)
+
+    def write(*words):
+        try:
+            write_rig(words, selection, descriptor=descriptor)
+        except claim.ClaimError as exc:
+            raise ValueError(f'CAT claim problem: {exc}. Nothing was keyed.') from exc
+        except (RigError, subprocess.SubprocessError, OSError):
+            pass    # The readback says whether it took.
+    if plan['adjustments'].get('retune', True):
+        write('F', str(dial))
+    write('M', mode, str(mode_passband(selection.RIG_PROFILE, 3000)))
+    full = known_scale_w(selection)
+    if watts is not None and full:
+        write('L', 'RFPOWER', f'{min(1., watts / full):g}')
+    if not (cat('f', selection=selection, descriptor=descriptor) or '').isdigit():
+        raise ValueError('The radio did not give its frequency. Check that it is on, its CAT cable and its CAT speed; '
+                         'nothing was keyed.')
+    for name, read, clear in (('Split', 's', ('S', '0', 'VFOA')), ('XIT', 'z', ('Z', '0'))):
+        def on():
+            return cat(read, selection=selection, descriptor=descriptor) not in (None, '0')
+        if on():
+            write(*clear)
+            if on():
+                raise ValueError(f'{name} is on, so the radio would transmit on another frequency than this call\'s. '
+                                 'Turn it off on the radio, then call again. Nothing was keyed.')
+            print(f'{name} was on; it is now off.', flush=True)
+    by_hand = []
+    found = (cat('m', selection=selection, descriptor=descriptor) or '').split()[:1]
+    if found != [mode]:
+        by_hand.append(said_mode(mode) + (f' (it reads {said_mode(found[0])})' if found else ''))
+    if watts is not None:
+        power = rfpower_w(selection, descriptor=descriptor) if full else None
+        if power is None or abs(power - watts) > max(1, full / 50):
+            by_hand.append(f'{watts:g} W power' + ('' if power is None else f' (it reads {power:.3g} W)'))
+    print(set_by_hand(by_hand) if by_hand else 'Mode and power verified.' if watts is not None else 'Mode verified.',
+          flush=True)
+
+
 def full_scale_w(selection):
-    """The watts RFPOWER 1.0 stands for: the station file's, else the rig profile's, else 100."""
-    cfg = selection._STATION_CONFIG
-    return cfg.full_scale_w if cfg else selection.RIG_PROFILE.get('max_watts') or 100
+    """The watts RFPOWER 1.0 is read as: `known_scale_w`, else 100."""
+    return known_scale_w(selection) or 100
+
+
+def known_scale_w(selection):
+    """The watts RFPOWER 1.0 stands for: the station file's, else the rig profile's, else Hamlib's
+    figure for a generic radio. None where nothing gives it, and then no power may be written."""
+    cfg, profile = selection._STATION_CONFIG, selection.RIG_PROFILE
+    if cfg and (not generic(profile) or cfg.rig.max_watts):
+        return cfg.full_scale_w
+    known = profile.get('max_watts')
+    if not known and generic(profile) and (facts := radio_facts(profile)):
+        known = facts.watts
+    return known
 
 
 def rfpower_w(selection, *, descriptor=None):
@@ -749,7 +861,11 @@ def rfpower_w(selection, *, descriptor=None):
 
 def write_level(name, value, selection, *, descriptor=None):
     """Set one rig level under the caller's lease. Returns the rig's own words when it refused."""
-    words = ['L', name, f'{value:g}']
+    return write_rig(['L', name, f'{value:g}'], selection, descriptor=descriptor)
+
+
+def write_rig(words, selection, *, descriptor=None):
+    """One setting under the caller's lease. Returns the rig's own words when it refused."""
     result = (subprocess.CompletedProcess(words, 0, driver_command(words, selection=selection,
               descriptor=descriptor), '') if cat_ptt(selection.RIG_PROFILE) else
               native_command([*selection.RIGCTL, *words], timeout=4, descriptor=descriptor))
@@ -786,6 +902,9 @@ def hold_power(plan, *, descriptor=None):
         wanted, warning = station_config.clamp_power(wanted, clamp_w, '--power')
         if warning:
             print(warning, flush=True)
+    if generic(selection.RIG_PROFILE) and not known_scale_w(selection):
+        print(f'  !! {set_by_hand([f"{wanted:g} W power"])} {NO_SCALE}', flush=True)
+        return
     try:
         refused = write_level('RFPOWER', wanted / full_scale_w(selection), selection, descriptor=descriptor)
         if refused:
@@ -831,7 +950,8 @@ def contact_drive(mode, plan):
     readings, adjustments = plan['readings'], plan['adjustments']
     sources = adjustments.setdefault('drive_sources', {})
     try:
-        watts = float(readings.get('rfpower')) * cfg.full_scale_w
+        watts = float(readings.get('rfpower')) * (
+            full_scale_w(selection) if cfg.selected_rig == 'generic' else cfg.full_scale_w)
     except (TypeError, ValueError):
         watts = adjustments.get('power_w')
     if not watts or not math.isfinite(watts) or watts < 0:
@@ -876,6 +996,10 @@ def contact_drive(mode, plan):
 def check_rig(plan, *, descriptor=None):
     """Read what the rig is on. Nothing here writes to it."""
     selection = selection_for_plan(plan)
+    if without_cat(selection):
+        return dict(dial_hz=plan['dial_hz'], dial_off_by_hz=0, rfpower=None,
+                    codec_gain=read_codec_gain(selection=selection),
+                    **read_environment(selection=selection, descriptor=descriptor))
     dial = cat('f', selection=selection, descriptor=descriptor)
     if dial is None or not dial.isdigit():
         raise RuntimeError('rigctl read no frequency back. The CAT link is down or held; '

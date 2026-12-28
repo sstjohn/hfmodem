@@ -9,6 +9,8 @@ it decoded another.
 """
 from __future__ import annotations
 
+import hashlib
+
 import numpy as np
 import pytest
 
@@ -32,6 +34,18 @@ def test_the_walsh_scrambler_is_d514s_example():
     chips = W.walsh_block(np.array([1, 0]))[:32]
     assert list(chips) == [5, 2, 2, 5, 7, 7, 1, 5, 6, 4, 5, 0, 0, 3, 7, 4,
                            5, 7, 1, 7, 3, 6, 2, 1, 5, 0, 7, 7, 5, 0, 3, 4]
+
+
+@pytest.mark.parametrize("name, first, digest", [
+    ("FIXED_PN", "2400621461057341", "3dfd9011bbaa785da7974865630976b70cfd12fe0552c78af120f2da1517608c"),
+    ("COUNT_PN", "5522025671351565", "19ef3feb8c5681e8cb57b6e68742184fd3cf081ca805e589f661445f3c688380"),
+    ("WID_PN", "2303733014465545", "2897cce2a42d22822619c1f07f50993fc3b931dd8a03e152a6fac59bf9b2ae33"),
+])
+def test_the_preamble_scrambling_is_tables_d18_to_d20(name, first, digest):
+    values = getattr(W, name)
+    assert "".join(map(str, values[:16])) == first
+    assert values.shape == (256,)
+    assert hashlib.sha256(values.astype(np.uint8).tobytes()).hexdigest() == digest
 
 
 def test_the_shifted_mini_probe_is_table_d22c():
@@ -101,6 +115,14 @@ def test_the_count_carries_its_parity():
 def test_the_constellations_fit_the_unit_circle():
     assert W.QAM256.size == 256 and np.unique(W.QAM256).size == 256
     assert np.max(np.abs(W.QAM256)) == pytest.approx(1.0, abs=1e-5)
+
+
+def test_the_256_point_constellation_is_table_d10():
+    assert W.QAM256[[0, 2, 17, 255]].tolist() == [
+        0.959366 + 0.056433j, 0.846499 + 0.507899j, 0.056433 + 0.998304j, -0.282166 - 0.282166j]
+    millionths = np.rint(np.column_stack((W.QAM256.real, W.QAM256.imag)) * 1e6).astype("<i4")
+    assert hashlib.sha256(millionths.tobytes()).hexdigest() == (
+        "d0e909c76f110f3c91ff0fedfe731bbbaffd8454b46f49d7690df99e437f704a")
 
 
 def test_symbol_count_matches_what_is_sent():

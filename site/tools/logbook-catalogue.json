@@ -3,6 +3,1714 @@
   "scope": "W9SSJ station contacts",
   "entries": [
     {
+      "id": "2026-12-27-181243-n5tw-ardop-burst",
+      "priority": 381,
+      "local": "W9SSJ",
+      "peer": "N5TW",
+      "mode": "ARDOP Burst",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-27T18:12:43Z",
+      "band": "20 m",
+      "dial_hz": 14108500,
+      "centre_hz": 14110000,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-27-181243-n5tw-ardop-burst",
+      "evidence": [
+        "data/evidence/9f39ce3a9dbf04d8b3fcc33f55849666c1e39c56ee8608d1e3a0d2f6972ee678/arm.log",
+        "data/evidence/fc87e33a130046fb30b215ec30ed999485f577130b724d2b7764c97663e66dee/provenance.json",
+        "data/evidence/4ed2392eca6485201237b8683179638343c9b2ddad8f319683cb6d28b275c0b9/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/9f39ce3a9dbf04d8b3fcc33f55849666c1e39c56ee8608d1e3a0d2f6972ee678/arm.log",
+          "sha256": "56d9a4439d3fafda5baf8430342c5acf0a6e567c2fb8456921444aa2e7e9365d"
+        },
+        {
+          "path": "data/evidence/fc87e33a130046fb30b215ec30ed999485f577130b724d2b7764c97663e66dee/provenance.json",
+          "sha256": "dc8bdf01bdcbbd48ec1e284c4ad8fa57e9c391e8863da7662dbcbf5dda2b2746"
+        },
+        {
+          "path": "data/evidence/4ed2392eca6485201237b8683179638343c9b2ddad8f319683cb6d28b275c0b9/recording.json",
+          "sha256": "44eba33352efe011c54acda8856a78328fa668b5a65c32fb26ff71a2a59c7211"
+        }
+      ],
+      "transcript_sha256": "56d9a4439d3fafda5baf8430342c5acf0a6e567c2fb8456921444aa2e7e9365d",
+      "transcript_facts": {
+        "sent": [
+          "2LR9PUEQDK80"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-27-181243-n5tw-ardop-burst/listen-259d2beb3621ae1a4cdf2b4b9c779a44d715459a8fa8ffcb0ce774c83ef01f88.mp3",
+          "store": "audio",
+          "bytes": 2913261,
+          "sha256": "259d2beb3621ae1a4cdf2b4b9c779a44d715459a8fa8ffcb0ce774c83ef01f88"
+        }
+      ],
+      "audio_bytes": 2913261,
+      "route_bytes": 0,
+      "duration_s": 364.1,
+      "source_recording": {
+        "path": "data/evidence/aa02bd983bad74f5a54597962d1dcbc4be84f26fa5f647dfcf6aeaba8f308d18/receive-l7278-20261227T1813Z-s00000000000000000000.flac",
+        "sha256": "d86f6fa2fac48ae1948c064fcb322a2fe8236be330468c979d45ff9d979a37fa",
+        "duration_s": 364.1
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 154,
+          "text": "ARDOP 1000 Hz connection to N5TW on 20 m, dial 14108.5 kHz (centre 14110.0 kHz), through RMS Trimode 1.4.4.15 at EM10CP, with an FTDX10 at 40 W."
+        },
+        {
+          "line": 166,
+          "text": "N5TW accepted our Burst offer, and the rest of the contact ran over ARDOP Burst in the clear."
+        },
+        {
+          "line": 504,
+          "text": "2LR9PUEQDK80: 17,170 message bytes, 17,177 bytes in 69 blocks on the air, proposed with FC."
+        },
+        {
+          "line": 222,
+          "text": "N5TW accepted the message with FS Y at 18:14:15Z."
+        },
+        {
+          "line": 404,
+          "text": "N5TW acknowledged the last of the message, 17,370 bytes on the link, 4 minutes 45 seconds after we started sending it: 487 bit/s."
+        },
+        {
+          "line": 232,
+          "text": "We sent it in 12 transmissions of QPSK and 16QAM on 41 carriers, in Burst formats 1, 2, 3 and 4. Four of them repeated 5,297 bytes in all."
+        },
+        {
+          "line": 182,
+          "text": "We read N5TW at 1 to 11 dB SNR, and N5TW reported our signal at \u22123 to 9 dB."
+        },
+        {
+          "line": 510,
+          "text": "N5TW answered FF after the message body."
+        },
+        {
+          "line": 418,
+          "text": "We sent FQ at 18:19:05Z to end the mail session."
+        },
+        {
+          "line": 466,
+          "text": "The Burst link closed with all 17,472 bytes we sent acknowledged and 138 bytes received."
+        },
+        {
+          "line": 478,
+          "text": "The exchange finished and the link was closed."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 17476800,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/4ed2392eca6485201237b8683179638343c9b2ddad8f319683cb6d28b275c0b9/recording.json",
+        "recording_index_sha256": "44eba33352efe011c54acda8856a78328fa668b5a65c32fb26ff71a2a59c7211",
+        "tx_lane": "submitted-tx"
+      },
+      "bandwidth_hz": 1000,
+      "label": "1 sent \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-27-180705-w6ids-ardop-burst",
+      "priority": 380,
+      "local": "W9SSJ",
+      "peer": "W6IDS",
+      "mode": "ARDOP Burst",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-27T18:07:05Z",
+      "band": "40 m",
+      "dial_hz": 7102300,
+      "centre_hz": 7103800,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-27-180705-w6ids-ardop-burst",
+      "evidence": [
+        "data/evidence/a5195919fa37b05bbc8454db6e6fcd1202189641ddf82bad38af2875ca25275b/arm.log",
+        "data/evidence/c4936460809b9275d0cbf71757c02765629d70a0933a2312f58e074b1e0a2ee6/provenance.json",
+        "data/evidence/85a584c65540f5be25acb7f1d1bce3213fae22178c1934f4205ad1459d1e45e7/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/a5195919fa37b05bbc8454db6e6fcd1202189641ddf82bad38af2875ca25275b/arm.log",
+          "sha256": "cdf7a5c5b0f94d0e1e19e3beefd626daa3518e8e9aaf3f24dcc5ac05f83ca4b5"
+        },
+        {
+          "path": "data/evidence/c4936460809b9275d0cbf71757c02765629d70a0933a2312f58e074b1e0a2ee6/provenance.json",
+          "sha256": "bd558d6e099bb7a62da324c04ec504badabe9ae9e00a7a19b32043d7cfe48d32"
+        },
+        {
+          "path": "data/evidence/85a584c65540f5be25acb7f1d1bce3213fae22178c1934f4205ad1459d1e45e7/recording.json",
+          "sha256": "3a165cf672461efe7fd1f300cd1cde0aebea7f8042c8fbc685aefc4f7ff65cb0"
+        }
+      ],
+      "transcript_sha256": "cdf7a5c5b0f94d0e1e19e3beefd626daa3518e8e9aaf3f24dcc5ac05f83ca4b5",
+      "transcript_facts": {
+        "sent": [
+          "GV71L9IAOP0I"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-27-180705-w6ids-ardop-burst/listen-7b3db2694fef2b9e0df95909f0f607e8127aad6f31f8eacbe429cbb858eb7e97.mp3",
+          "store": "audio",
+          "bytes": 2110893,
+          "sha256": "7b3db2694fef2b9e0df95909f0f607e8127aad6f31f8eacbe429cbb858eb7e97"
+        }
+      ],
+      "audio_bytes": 2110893,
+      "route_bytes": 0,
+      "duration_s": 263.8,
+      "source_recording": {
+        "path": "data/evidence/a01b5734f23ee662abb1e64325b3fb7a7b4b4b3931c2b5d224ee0dc80ec4a28a/receive-l7278-20261227T1807Z-s00000000000000000000.flac",
+        "sha256": "399bbbecf1118efc3022037c9a7c5dd613c06a5a07e52f2357d0c88367afd257",
+        "duration_s": 263.8
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 202,
+          "text": "ARDOP 1000 Hz connection to W6IDS on 40 m, dial 7102.3 kHz (centre 7103.8 kHz), through RMS Trimode 1.4.4.15 at EM79NV, with an FTDX10 at 40 W."
+        },
+        {
+          "line": 214,
+          "text": "W6IDS accepted our Burst offer, and the rest of the contact ran over ARDOP Burst in the clear."
+        },
+        {
+          "line": 460,
+          "text": "GV71L9IAOP0I: 17,154 message bytes, 17,165 bytes in 69 blocks on the air, proposed with FC."
+        },
+        {
+          "line": 284,
+          "text": "W6IDS accepted the message with FS Y at 18:09:47Z."
+        },
+        {
+          "line": 376,
+          "text": "W6IDS acknowledged the last of the message, 17,359 bytes on the link, 2 minutes 10 seconds after we started sending it: 1,070 bit/s."
+        },
+        {
+          "line": 292,
+          "text": "We sent it in 6 transmissions of QPSK and 16QAM on 41 carriers, in Burst formats 3, 4 and 5. Each byte went out once."
+        },
+        {
+          "line": 236,
+          "text": "We read W6IDS at 4 to 9 dB SNR, and W6IDS reported our signal at 2 to 9 dB."
+        },
+        {
+          "line": 466,
+          "text": "W6IDS answered FF after the message body."
+        },
+        {
+          "line": 392,
+          "text": "We sent FQ at 18:12:01Z to end the mail session."
+        },
+        {
+          "line": 422,
+          "text": "The Burst link closed with all 17,462 bytes we sent acknowledged and 202 bytes received."
+        },
+        {
+          "line": 434,
+          "text": "The exchange finished and the link was closed."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 12662400,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/85a584c65540f5be25acb7f1d1bce3213fae22178c1934f4205ad1459d1e45e7/recording.json",
+        "recording_index_sha256": "3a165cf672461efe7fd1f300cd1cde0aebea7f8042c8fbc685aefc4f7ff65cb0",
+        "tx_lane": "submitted-tx"
+      },
+      "bandwidth_hz": 1000,
+      "label": "1 sent \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-27-180054-ns0a-ardop-burst",
+      "priority": 379,
+      "local": "W9SSJ",
+      "peer": "NS0A",
+      "mode": "ARDOP Burst",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-27T18:00:54Z",
+      "band": "40 m",
+      "dial_hz": 7100500,
+      "centre_hz": 7102000,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-27-180054-ns0a-ardop-burst",
+      "evidence": [
+        "data/evidence/a7ab93a64906ed12e2183e520e77fa0a959485edcc62f69a1c00848911689943/arm.log",
+        "data/evidence/e9d3f6b67df75c3aab93d181a9c3f4d5f88999be920566a98395192de4b0c1e1/provenance.json",
+        "data/evidence/1a5e48f8a7cca6988e374a1b603610c3f7a185fd9b5a8c7a0af4a2dda217ec35/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/a7ab93a64906ed12e2183e520e77fa0a959485edcc62f69a1c00848911689943/arm.log",
+          "sha256": "17b32848acf55117f1bf41cd25535b9964b5625080e74a92ff94a7140462e1ff"
+        },
+        {
+          "path": "data/evidence/e9d3f6b67df75c3aab93d181a9c3f4d5f88999be920566a98395192de4b0c1e1/provenance.json",
+          "sha256": "53e2a2dac68a9da4f85eede1ef97eefa8366133bd837c9df19bd507e7ff75760"
+        },
+        {
+          "path": "data/evidence/1a5e48f8a7cca6988e374a1b603610c3f7a185fd9b5a8c7a0af4a2dda217ec35/recording.json",
+          "sha256": "626962192bd7cd293d9a8f4f7559f1b4c1e3a2e858bff8f6bf1916c08e7796b1"
+        }
+      ],
+      "transcript_sha256": "17b32848acf55117f1bf41cd25535b9964b5625080e74a92ff94a7140462e1ff",
+      "transcript_facts": {
+        "sent": [
+          "HW3ZPF402PJP"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-27-180054-ns0a-ardop-burst/listen-8ab50965d9861045dc364ed3dcdd8471b66378a6affb473b5024e8b5642c0771.mp3",
+          "store": "audio",
+          "bytes": 2451693,
+          "sha256": "8ab50965d9861045dc364ed3dcdd8471b66378a6affb473b5024e8b5642c0771"
+        }
+      ],
+      "audio_bytes": 2451693,
+      "route_bytes": 0,
+      "duration_s": 306.4,
+      "source_recording": {
+        "path": "data/evidence/31251f5a324a418d54e555d8d57eba48aa60f09c361329b8e65c45dad6287c56/receive-l7278-20261227T1801Z-s00000000000000000000.flac",
+        "sha256": "3d3437dfb62407c643d23d89550d9ecde6fcf2d8ead8aa559a82780bfcb762c8",
+        "duration_s": 306.4
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 190,
+          "text": "ARDOP 1000 Hz connection to NS0A on 40 m, dial 7100.5 kHz (centre 7102.0 kHz), through RMS Trimode 1.4.4.15 at EN41WK, with an FTDX10 at 40 W."
+        },
+        {
+          "line": 202,
+          "text": "NS0A accepted our Burst offer, and the rest of the contact ran over ARDOP Burst in the clear."
+        },
+        {
+          "line": 456,
+          "text": "HW3ZPF402PJP: 17,151 message bytes, 17,164 bytes in 69 blocks on the air, proposed with FC."
+        },
+        {
+          "line": 256,
+          "text": "NS0A accepted the message with FS Y at 18:03:20Z."
+        },
+        {
+          "line": 374,
+          "text": "NS0A acknowledged the last of the message, 17,357 bytes on the link, 2 minutes 55 seconds after we started sending it: 794 bit/s."
+        },
+        {
+          "line": 266,
+          "text": "We sent it in 8 transmissions of QPSK and 16QAM on 41 carriers, in Burst formats 2, 3, 5, 6 and 14. Four of them repeated 5,474 bytes in all."
+        },
+        {
+          "line": 218,
+          "text": "We read NS0A at \u22122 to 8 dB SNR, and NS0A reported our signal at 4 to 14 dB."
+        },
+        {
+          "line": 462,
+          "text": "NS0A answered FF after the message body."
+        },
+        {
+          "line": 380,
+          "text": "We sent FQ at 18:06:18Z to end the mail session."
+        },
+        {
+          "line": 418,
+          "text": "The Burst link closed with all 17,459 bytes we sent acknowledged and 165 bytes received."
+        },
+        {
+          "line": 430,
+          "text": "The exchange finished and the link was closed."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 14707200,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/1a5e48f8a7cca6988e374a1b603610c3f7a185fd9b5a8c7a0af4a2dda217ec35/recording.json",
+        "recording_index_sha256": "626962192bd7cd293d9a8f4f7559f1b4c1e3a2e858bff8f6bf1916c08e7796b1",
+        "tx_lane": "submitted-tx"
+      },
+      "feature": "Our first mail over ARDOP Burst at 1000 Hz: 17,357 bytes to NS0A.",
+      "bandwidth_hz": 1000,
+      "label": "1 sent \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-27-175023-w6ids-ardop-burst",
+      "priority": 378,
+      "local": "W9SSJ",
+      "peer": "W6IDS",
+      "mode": "ARDOP Burst",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-27T17:50:23Z",
+      "band": "40 m",
+      "dial_hz": 7102300,
+      "centre_hz": 7103800,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-27-175023-w6ids-ardop-burst",
+      "evidence": [
+        "data/evidence/22020a18039d5e6f447a8cc72d81d943a45453fc0a0ba35b75a13508f6a533c1/arm.log",
+        "data/evidence/b71486774a9176a081e8c40cd9fc9f4badae795a730ccaf7fbe8b76852aaaeaa/provenance.json",
+        "data/evidence/2ada76068e94d7dd15a9bf24693694f113fbfb011b3acb633a972147614039f1/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/22020a18039d5e6f447a8cc72d81d943a45453fc0a0ba35b75a13508f6a533c1/arm.log",
+          "sha256": "4083a670a64243f12e83ea9866d8098e8e9060d245a2619fc29e07034cd3c301"
+        },
+        {
+          "path": "data/evidence/b71486774a9176a081e8c40cd9fc9f4badae795a730ccaf7fbe8b76852aaaeaa/provenance.json",
+          "sha256": "300ea48a8e32fdbdc8defc689f758d1dd89696ee7aa554447fa20bf027e82a22"
+        },
+        {
+          "path": "data/evidence/2ada76068e94d7dd15a9bf24693694f113fbfb011b3acb633a972147614039f1/recording.json",
+          "sha256": "cab8963a2f5958f2ec315cf9ce00a7c3c98f90454c248b1eeb33b1ae48608f03"
+        }
+      ],
+      "transcript_sha256": "4083a670a64243f12e83ea9866d8098e8e9060d245a2619fc29e07034cd3c301",
+      "transcript_facts": {
+        "sent": [
+          "U2R5CEDVXTRG"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-27-175023-w6ids-ardop-burst/listen-81737f2c3a1f8ba1e9a714a440e334d6af51a3a3a58ce7ee60e1f4577c7e95ad.mp3",
+          "store": "audio",
+          "bytes": 2576493,
+          "sha256": "81737f2c3a1f8ba1e9a714a440e334d6af51a3a3a58ce7ee60e1f4577c7e95ad"
+        }
+      ],
+      "audio_bytes": 2576493,
+      "route_bytes": 0,
+      "duration_s": 322.0,
+      "source_recording": {
+        "path": "data/evidence/6f1fd995a036da8b9f43dff8afd4a1153fadbff57b4d3830587e2bbffa009b6d/receive-l7278-20261227T1751Z-s00000000000000000000.flac",
+        "sha256": "5094be0965b40003b5f8bd52d9841506581197bccdf503a887a4d738dbec6728",
+        "duration_s": 322.0
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 222,
+          "text": "ARDOP 500 Hz connection to W6IDS on 40 m, dial 7102.3 kHz (centre 7103.8 kHz), through RMS Trimode 1.4.4.15 at EM79NV, with an FTDX10 at 40 W."
+        },
+        {
+          "line": 234,
+          "text": "W6IDS accepted our Burst offer, and the rest of the contact ran over ARDOP Burst in the clear."
+        },
+        {
+          "line": 506,
+          "text": "U2R5CEDVXTRG: 8,956 message bytes, 8,948 bytes in 36 blocks on the air, proposed with FC."
+        },
+        {
+          "line": 298,
+          "text": "W6IDS accepted the message with FS Y at 17:53:08Z."
+        },
+        {
+          "line": 422,
+          "text": "W6IDS acknowledged the last of the message, 9,076 bytes on the link, 2 minutes 58 seconds after we started sending it: 409 bit/s."
+        },
+        {
+          "line": 308,
+          "text": "We sent it in 9 transmissions of QPSK and 16QAM on 19 carriers, in Burst formats 1, 2, 4, 5 and 6. Three of them repeated 1,888 bytes in all."
+        },
+        {
+          "line": 250,
+          "text": "We read W6IDS at 8 to 12 dB SNR, and W6IDS reported our signal at 3 to 10 dB."
+        },
+        {
+          "line": 512,
+          "text": "W6IDS answered FF after the message body."
+        },
+        {
+          "line": 436,
+          "text": "We sent FQ at 17:56:13Z to end the mail session."
+        },
+        {
+          "line": 468,
+          "text": "The Burst link closed with all 9,177 bytes we sent acknowledged and 202 bytes received."
+        },
+        {
+          "line": 480,
+          "text": "The exchange finished and the link was closed."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 15456000,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/2ada76068e94d7dd15a9bf24693694f113fbfb011b3acb633a972147614039f1/recording.json",
+        "recording_index_sha256": "cab8963a2f5958f2ec315cf9ce00a7c3c98f90454c248b1eeb33b1ae48608f03",
+        "tx_lane": "submitted-tx"
+      },
+      "bandwidth_hz": 500,
+      "label": "1 sent \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-27-174429-ns0a-ardop-burst",
+      "priority": 377,
+      "local": "W9SSJ",
+      "peer": "NS0A",
+      "mode": "ARDOP Burst",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-27T17:44:29Z",
+      "band": "40 m",
+      "dial_hz": 7100500,
+      "centre_hz": 7102000,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-27-174429-ns0a-ardop-burst",
+      "evidence": [
+        "data/evidence/2fe6f7b40373081c6179b7a2b0e0cf28d9abddca982951dbd40abf4d3e0a96a2/arm.log",
+        "data/evidence/428f618ed1ac4b5ab56121fa7fc566eb9259e2e780754c4a4dd01f591a915550/provenance.json",
+        "data/evidence/e31c099fb6163fd8cc8f0baae97b2abc605053220f3d3ae165bc4bdc9757b071/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/2fe6f7b40373081c6179b7a2b0e0cf28d9abddca982951dbd40abf4d3e0a96a2/arm.log",
+          "sha256": "523236d4de28d309021618e8c51ea7de6271860cfd0904f3ec4dc1d95c26994a"
+        },
+        {
+          "path": "data/evidence/428f618ed1ac4b5ab56121fa7fc566eb9259e2e780754c4a4dd01f591a915550/provenance.json",
+          "sha256": "2fd9cd75ec35987de7d1fc8cfb27f2a806d03768c79cc92a934ca8cd3897df9f"
+        },
+        {
+          "path": "data/evidence/e31c099fb6163fd8cc8f0baae97b2abc605053220f3d3ae165bc4bdc9757b071/recording.json",
+          "sha256": "e29e644bcf1b23b30245a9a542e1fe3a8d14129e026d6236ad5db591f9298695"
+        }
+      ],
+      "transcript_sha256": "523236d4de28d309021618e8c51ea7de6271860cfd0904f3ec4dc1d95c26994a",
+      "transcript_facts": {
+        "sent": [
+          "WF8V9AVDJA1R"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-27-174429-ns0a-ardop-burst/listen-3dcb06f8e4a84c79e0b69228cb35582e71843306023890c9645a7112aa094b29.mp3",
+          "store": "audio",
+          "bytes": 2269293,
+          "sha256": "3dcb06f8e4a84c79e0b69228cb35582e71843306023890c9645a7112aa094b29"
+        }
+      ],
+      "audio_bytes": 2269293,
+      "route_bytes": 0,
+      "duration_s": 283.6,
+      "source_recording": {
+        "path": "data/evidence/5fafcaceb44e87b5e97e60dfe54f7b3e0abdd4cd544dd7b64d669730e433602b/receive-l7278-20261227T1745Z-s00000000000000000000.flac",
+        "sha256": "3c8467485ad0a4aaf89813421cc1c5ce4999f8ec43904a6e040eb1641782c7c7",
+        "duration_s": 283.6
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 198,
+          "text": "ARDOP 500 Hz connection to NS0A on 40 m, dial 7100.5 kHz (centre 7102.0 kHz), through RMS Trimode 1.4.4.15 at EN41WK, with an FTDX10 at 40 W."
+        },
+        {
+          "line": 210,
+          "text": "NS0A accepted our Burst offer, and the rest of the contact ran over ARDOP Burst in the clear."
+        },
+        {
+          "line": 448,
+          "text": "WF8V9AVDJA1R: 8,953 message bytes, 8,926 bytes in 36 blocks on the air, proposed with FC."
+        },
+        {
+          "line": 266,
+          "text": "NS0A accepted the message with FS Y at 17:46:53Z."
+        },
+        {
+          "line": 364,
+          "text": "NS0A acknowledged the last of the message, 9,053 bytes on the link, 2 minutes 42 seconds after we started sending it: 447 bit/s."
+        },
+        {
+          "line": 274,
+          "text": "We sent it in 6 transmissions of 16QAM and 64QAM on 19 carriers, in Burst formats 6, 7, 8 and 9. Four of them repeated 7,004 bytes in all."
+        },
+        {
+          "line": 226,
+          "text": "We read NS0A at 5 to 15 dB SNR, and NS0A reported our signal at 14 to 19 dB."
+        },
+        {
+          "line": 454,
+          "text": "NS0A answered FF after the message body."
+        },
+        {
+          "line": 380,
+          "text": "We sent FQ at 17:49:44Z to end the mail session."
+        },
+        {
+          "line": 410,
+          "text": "The Burst link closed with all 9,153 bytes we sent acknowledged and 165 bytes received."
+        },
+        {
+          "line": 422,
+          "text": "The exchange finished and the link was closed."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 13612800,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/e31c099fb6163fd8cc8f0baae97b2abc605053220f3d3ae165bc4bdc9757b071/recording.json",
+        "recording_index_sha256": "e29e644bcf1b23b30245a9a542e1fe3a8d14129e026d6236ad5db591f9298695",
+        "tx_lane": "submitted-tx"
+      },
+      "bandwidth_hz": 500,
+      "label": "1 sent \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-27-173811-n5tw-ardop-burst",
+      "priority": 376,
+      "local": "W9SSJ",
+      "peer": "N5TW",
+      "mode": "ARDOP Burst",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-27T17:38:11Z",
+      "band": "20 m",
+      "dial_hz": 14108500,
+      "centre_hz": 14110000,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-27-173811-n5tw-ardop-burst",
+      "evidence": [
+        "data/evidence/a6feaeac3981e6378f8547a8d78f421900cfb0afa28af0a5f91d39ea27fb1f8c/arm.log",
+        "data/evidence/1eb65d0f70e8fab59241aae5c7493008c064bd965b8eeea65d06ba08faabc750/provenance.json",
+        "data/evidence/656c49ce1304cffd78f8549d5caa7bdc914b8310244e5b618be79c78fd1e65e9/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/a6feaeac3981e6378f8547a8d78f421900cfb0afa28af0a5f91d39ea27fb1f8c/arm.log",
+          "sha256": "4a40706ba14b08246ec6d369683a13997147a80dc5d0e059499b7df36b8520ec"
+        },
+        {
+          "path": "data/evidence/1eb65d0f70e8fab59241aae5c7493008c064bd965b8eeea65d06ba08faabc750/provenance.json",
+          "sha256": "0a69c8fedcf9383d7693c10e844125afa7cc5971d09e1d752ec154b4d3973b35"
+        },
+        {
+          "path": "data/evidence/656c49ce1304cffd78f8549d5caa7bdc914b8310244e5b618be79c78fd1e65e9/recording.json",
+          "sha256": "7c071c154d852012e738ec215dff929ca740363c884b7b98c673743887a53d93"
+        }
+      ],
+      "transcript_sha256": "4a40706ba14b08246ec6d369683a13997147a80dc5d0e059499b7df36b8520ec",
+      "transcript_facts": {
+        "sent": [
+          "XG60KU36D3DZ"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-27-173811-n5tw-ardop-burst/listen-ab3b261ae771621c935f10fe67fd23d73c24d74ab818dfb78cd4df1a955df1e8.mp3",
+          "store": "audio",
+          "bytes": 2464557,
+          "sha256": "ab3b261ae771621c935f10fe67fd23d73c24d74ab818dfb78cd4df1a955df1e8"
+        }
+      ],
+      "audio_bytes": 2464557,
+      "route_bytes": 0,
+      "duration_s": 308.0,
+      "source_recording": {
+        "path": "data/evidence/4f077eb4b5b6d1f1b3f246981ccc90b0c1a8dbfa4b2f3cbd17c52df66fcde343/receive-l7278-20261227T1738Z-s00000000000000000000.flac",
+        "sha256": "2844f88e430649661a863a4fbc5aa16f9d2fff7588068dde53bc3d5374afa8e2",
+        "duration_s": 308.0
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 184,
+          "text": "ARDOP 2000 Hz connection to N5TW on 20 m, dial 14108.5 kHz (centre 14110.0 kHz), through RMS Trimode 1.4.4.15 at EM10CP, with an FTDX10 at 40 W."
+        },
+        {
+          "line": 206,
+          "text": "N5TW accepted our second Burst offer, and the rest of the contact ran over ARDOP Burst in the clear."
+        },
+        {
+          "line": 472,
+          "text": "XG60KU36D3DZ: 17,144 message bytes, 17,155 bytes in 69 blocks on the air, proposed with FC."
+        },
+        {
+          "line": 254,
+          "text": "N5TW accepted the message with FS Y at 17:40:22Z."
+        },
+        {
+          "line": 384,
+          "text": "N5TW acknowledged the last of the message, 17,348 bytes on the link, 3 minutes 31 seconds after we started sending it: 659 bit/s."
+        },
+        {
+          "line": 264,
+          "text": "We sent it in 9 transmissions of QPSK on 85 carriers, in Burst formats 0, 1 and 2. Five of them repeated 7,735 bytes in all."
+        },
+        {
+          "line": 222,
+          "text": "We read N5TW at 0 to 9 dB SNR, and N5TW reported our signal at 0 to 7 dB."
+        },
+        {
+          "line": 478,
+          "text": "N5TW answered FF after the message body."
+        },
+        {
+          "line": 398,
+          "text": "We sent FQ at 17:43:55Z to end the mail session."
+        },
+        {
+          "line": 430,
+          "text": "The Burst link closed with all 17,450 bytes we sent acknowledged and 235 bytes received."
+        },
+        {
+          "line": 442,
+          "text": "The exchange finished and the link was closed."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 14784000,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/656c49ce1304cffd78f8549d5caa7bdc914b8310244e5b618be79c78fd1e65e9/recording.json",
+        "recording_index_sha256": "7c071c154d852012e738ec215dff929ca740363c884b7b98c673743887a53d93",
+        "tx_lane": "submitted-tx"
+      },
+      "label": "1 sent \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-27-173226-w6ids-ardop-burst",
+      "priority": 375,
+      "local": "W9SSJ",
+      "peer": "W6IDS",
+      "mode": "ARDOP Burst",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-27T17:32:26Z",
+      "band": "40 m",
+      "dial_hz": 7102300,
+      "centre_hz": 7103800,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-27-173226-w6ids-ardop-burst",
+      "evidence": [
+        "data/evidence/1e758c17980973fc62892bf1eb44c6de7f21dd20287b4211d3d7b6f09de1c6db/arm.log",
+        "data/evidence/a90fd017b2c3b2c812537637a0e12ea3bd14d2b666ab58cd109ec774bbdf7a47/provenance.json",
+        "data/evidence/dcd5b7887b76e5d46d59ce583afe44e0f1c88bc9e45b668a632960c9bc182e78/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/1e758c17980973fc62892bf1eb44c6de7f21dd20287b4211d3d7b6f09de1c6db/arm.log",
+          "sha256": "cc6ca993676808e84429343a7af1244b961e2013193484b4c349b5ef529eee88"
+        },
+        {
+          "path": "data/evidence/a90fd017b2c3b2c812537637a0e12ea3bd14d2b666ab58cd109ec774bbdf7a47/provenance.json",
+          "sha256": "ee09675852e99079f65d5148c4b779623a85714af9d56f5874aabc671426cf4b"
+        },
+        {
+          "path": "data/evidence/dcd5b7887b76e5d46d59ce583afe44e0f1c88bc9e45b668a632960c9bc182e78/recording.json",
+          "sha256": "18c8ead835bab28b4b4aec1ae6a2eff7193034d5f66eac0e6cbe0df48b70eeec"
+        }
+      ],
+      "transcript_sha256": "cc6ca993676808e84429343a7af1244b961e2013193484b4c349b5ef529eee88",
+      "transcript_facts": {
+        "sent": [
+          "3J77OW5ILG0M"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-27-173226-w6ids-ardop-burst/listen-5323e4b70b86c96f0f516afd2ba10c7b5435476acf79b2b8f8df0430fc8b1385.mp3",
+          "store": "audio",
+          "bytes": 2210925,
+          "sha256": "5323e4b70b86c96f0f516afd2ba10c7b5435476acf79b2b8f8df0430fc8b1385"
+        }
+      ],
+      "audio_bytes": 2210925,
+      "route_bytes": 0,
+      "duration_s": 276.3,
+      "source_recording": {
+        "path": "data/evidence/f7c63a1252ba9f09878f9644d3c1e1d0c15fe11e1b1b5e1a798dfc1d1a09ca0f/receive-l7278-20261227T1733Z-s00000000000000000000.flac",
+        "sha256": "9cb3cc7a8bd325ee915855fdad62569823cb44bce487fdf4fd69b761e588696d",
+        "duration_s": 276.3
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 92,
+          "text": "Another ARDOP contact was closing on the frequency when we first called."
+        },
+        {
+          "line": 216,
+          "text": "ARDOP 2000 Hz connection to W6IDS on 40 m, dial 7102.3 kHz (centre 7103.8 kHz), through RMS Trimode 1.4.4.15 at EM79NV, with an FTDX10 at 40 W."
+        },
+        {
+          "line": 228,
+          "text": "W6IDS accepted our Burst offer, and the rest of the contact ran over ARDOP Burst in the clear."
+        },
+        {
+          "line": 492,
+          "text": "3J77OW5ILG0M: 17,144 message bytes, 17,159 bytes in 69 blocks on the air, proposed with FC."
+        },
+        {
+          "line": 304,
+          "text": "W6IDS accepted the message with FS Y at 17:35:00Z."
+        },
+        {
+          "line": 414,
+          "text": "W6IDS acknowledged the last of the message, 17,353 bytes on the link, 2 minutes 37 seconds after we started sending it: 883 bit/s."
+        },
+        {
+          "line": 314,
+          "text": "We sent it in 7 transmissions of QPSK and 16QAM on 85 carriers, in Burst formats 0, 2 and 4. Four of them repeated 7,896 bytes in all."
+        },
+        {
+          "line": 244,
+          "text": "We read W6IDS at 0 to 8 dB SNR, and W6IDS reported our signal at \u22122 to 11 dB."
+        },
+        {
+          "line": 498,
+          "text": "W6IDS answered FF after the message body."
+        },
+        {
+          "line": 420,
+          "text": "We sent FQ at 17:37:39Z to end the mail session."
+        },
+        {
+          "line": 452,
+          "text": "The Burst link closed with all 17,456 bytes we sent acknowledged and 238 bytes received."
+        },
+        {
+          "line": 464,
+          "text": "The exchange finished and the link was closed."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 13262400,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/dcd5b7887b76e5d46d59ce583afe44e0f1c88bc9e45b668a632960c9bc182e78/recording.json",
+        "recording_index_sha256": "18c8ead835bab28b4b4aec1ae6a2eff7193034d5f66eac0e6cbe0df48b70eeec",
+        "tx_lane": "submitted-tx"
+      },
+      "label": "1 sent \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-27-172403-ns0a-ardop-burst",
+      "priority": 374,
+      "local": "W9SSJ",
+      "peer": "NS0A",
+      "mode": "ARDOP Burst",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-27T17:24:03Z",
+      "band": "40 m",
+      "dial_hz": 7100500,
+      "centre_hz": 7102000,
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-27-172403-ns0a-ardop-burst",
+      "evidence": [
+        "data/evidence/c11f70bf2d72f9f1a4693a14818493d1e6766fc17d720a59547d61312ddf61b8/arm.log",
+        "data/evidence/4b572dcb7530dc1dc61bbbd155455d633baae08d1a01e411af49d2bb0f18a550/provenance.json",
+        "data/evidence/dbe533bbbb2c15fd01d581770fa1ff6b2c203ae8fc8bbf73cd2f39904220d02b/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/c11f70bf2d72f9f1a4693a14818493d1e6766fc17d720a59547d61312ddf61b8/arm.log",
+          "sha256": "a8c6bfb6611ce78a28115a0c7d1b97aef794fe571099418e29157766d2a2df27"
+        },
+        {
+          "path": "data/evidence/4b572dcb7530dc1dc61bbbd155455d633baae08d1a01e411af49d2bb0f18a550/provenance.json",
+          "sha256": "c4cf3759a4173c9c73724e9b49c9ba2ab5fe095456da5581c564ed3799560547"
+        },
+        {
+          "path": "data/evidence/dbe533bbbb2c15fd01d581770fa1ff6b2c203ae8fc8bbf73cd2f39904220d02b/recording.json",
+          "sha256": "4388e16cb0d45650d66e6baa1b1272f99c6296bfb55b004886348371d0e0f60b"
+        }
+      ],
+      "transcript_sha256": "a8c6bfb6611ce78a28115a0c7d1b97aef794fe571099418e29157766d2a2df27",
+      "transcript_facts": {
+        "sent": [
+          "VSR51NYK6XCM"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-27-172403-ns0a-ardop-burst/listen-13c9a4dc5a27c9b4d06875f23cf45aee97acd3468dfc780bc20ffb75195769e4.mp3",
+          "store": "audio",
+          "bytes": 2215725,
+          "sha256": "13c9a4dc5a27c9b4d06875f23cf45aee97acd3468dfc780bc20ffb75195769e4"
+        }
+      ],
+      "audio_bytes": 2215725,
+      "route_bytes": 0,
+      "duration_s": 276.9,
+      "source_recording": {
+        "path": "data/evidence/ead37bd5f90091f440661f1bf0564b3495e3b62702dd72cc3c4a2d5cbbf60444/receive-l7278-20261227T1724Z-s00000000000000000000.flac",
+        "sha256": "514634abbf781935e01ee2956f7b5cc367ebf230adf4b8ca9a5e772b9dbb5861",
+        "duration_s": 276.9
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 190,
+          "text": "ARDOP 2000 Hz connection to NS0A on 40 m, dial 7100.5 kHz (centre 7102.0 kHz), through RMS Trimode 1.4.4.15 at EN41WK, with an FTDX10 at 40 W."
+        },
+        {
+          "line": 212,
+          "text": "NS0A accepted our second Burst offer, and the rest of the contact ran over ARDOP Burst in the clear."
+        },
+        {
+          "line": 464,
+          "text": "VSR51NYK6XCM: 17,141 message bytes, 17,155 bytes in 69 blocks on the air, proposed with FC."
+        },
+        {
+          "line": 268,
+          "text": "NS0A accepted the message with FS Y at 17:26:41Z."
+        },
+        {
+          "line": 378,
+          "text": "NS0A acknowledged the last of the message, 17,348 bytes on the link, 2 minutes 30 seconds after we started sending it: 927 bit/s."
+        },
+        {
+          "line": 278,
+          "text": "We sent it in 8 transmissions of QPSK, 16QAM and 64QAM on 85 carriers, in Burst formats 1, 2, 7, 14, 15, 52, 57 and 60. Five of them repeated 5,090 bytes in all."
+        },
+        {
+          "line": 228,
+          "text": "We read NS0A at \u22125 to 9 dB SNR, and NS0A reported our signal at 2 to 21 dB."
+        },
+        {
+          "line": 470,
+          "text": "NS0A answered FF after the message body."
+        },
+        {
+          "line": 392,
+          "text": "We sent FQ at 17:29:13Z to end the mail session."
+        },
+        {
+          "line": 424,
+          "text": "The Burst link closed with all 17,450 bytes we sent acknowledged and 201 bytes received."
+        },
+        {
+          "line": 436,
+          "text": "The exchange finished and the link was closed."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 13291200,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/dbe533bbbb2c15fd01d581770fa1ff6b2c203ae8fc8bbf73cd2f39904220d02b/recording.json",
+        "recording_index_sha256": "4388e16cb0d45650d66e6baa1b1272f99c6296bfb55b004886348371d0e0f60b",
+        "tx_lane": "submitted-tx"
+      },
+      "label": "1 sent \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-27-045802-kk4oda-1-aether-hf",
+      "priority": 373,
+      "local": "W9SSJ",
+      "peer": "KK4ODA-1",
+      "mode": "Aether HF",
+      "activity": "RadioPost mail",
+      "started_utc": "2026-12-27T04:58:02Z",
+      "band": "80 m",
+      "dial_hz": 3590000,
+      "centre_hz": 3591500,
+      "decision": "admit",
+      "reason": "The RadioPost session records a delivery receipt.",
+      "session_id": "2026-12-27-045802-kk4oda-1-aether-hf",
+      "evidence": [
+        "data/evidence/f12f817c3fb214ed0574e71b6a6b3f85ddab1303209816459b5e968e3f4014ff/arm.log",
+        "data/evidence/2baf381896d52cd419dce6ee2033113fa4d6889a1e3e22d53e19737f2ea42e40/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/f12f817c3fb214ed0574e71b6a6b3f85ddab1303209816459b5e968e3f4014ff/arm.log",
+          "sha256": "4ca2c7dd642fab017a94ea9b6f01413b32559eca718a5976c9a15ec3b707c779"
+        },
+        {
+          "path": "data/evidence/2baf381896d52cd419dce6ee2033113fa4d6889a1e3e22d53e19737f2ea42e40/recording.json",
+          "sha256": "be66f97736b7fe3a74a281ede250c83420ec40dfaa0fe749f2cf44d563714c7e"
+        }
+      ],
+      "transcript_sha256": "4ca2c7dd642fab017a94ea9b6f01413b32559eca718a5976c9a15ec3b707c779",
+      "transcript_facts": {
+        "sent": [
+          "pja4a46w5hb7n2mg25va"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 1
+      },
+      "assets": [
+        {
+          "path": "2026-12-27-045802-kk4oda-1-aether-hf/listen-43cf2eb2f3adf9fb813d97c7442cfe30cc55dbce73abae812ac65aad9ce6122e.mp3",
+          "store": "audio",
+          "bytes": 6778605,
+          "sha256": "43cf2eb2f3adf9fb813d97c7442cfe30cc55dbce73abae812ac65aad9ce6122e"
+        }
+      ],
+      "audio_bytes": 6778605,
+      "route_bytes": 0,
+      "duration_s": 847.269,
+      "source_recording": {
+        "path": "data/evidence/7213906d3144c6700d8f01401a74d59e0ead7bfc06b428f246c6ce080a38279f/receive-l7278-20261227T0458Z-s00000000000000000000.flac",
+        "sha256": "f241e11a6da960a7c1d8b3c9f8fd605694050d495e1efb4e1eeafb14a4cb4d59",
+        "duration_s": 847.269
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 20,
+          "text": "Aether HF at 500 Hz with KK4ODA-1 on 80 m, dial 3590.0 kHz (centre 3591.5 kHz)."
+        },
+        {
+          "line": 518,
+          "text": "KK4ODA-1 confirmed delivery of RadioPost message pja4a46w5hb7n2mg25va at 05:12:17Z. The message held 1,206 bytes and took 1,207 bytes in RadioPost\u2019s air format."
+        },
+        {
+          "line": 532,
+          "text": "KK4ODA-1 confirmed the close."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 40668928,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/2baf381896d52cd419dce6ee2033113fa4d6889a1e3e22d53e19737f2ea42e40/recording.json",
+        "recording_index_sha256": "be66f97736b7fe3a74a281ede250c83420ec40dfaa0fe749f2cf44d563714c7e",
+        "tx_lane": "submitted-tx"
+      },
+      "bandwidth_hz": 500,
+      "label": "RadioPost \u00b7 1 sent \u00b7 gateway receipt \u00b7 link closed",
+      "completion_evidence": {
+        "source": "radiopost-receipt",
+        "message_ids": [
+          "pja4a46w5hb7n2mg25va"
+        ],
+        "gateway": "KK4ODA-1"
+      }
+    },
+    {
+      "id": "2026-12-27-022401-k7ek-10-data2g",
+      "priority": 372,
+      "local": "W9SSJ",
+      "peer": "K7EK-10",
+      "mode": "Data2G",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-27T02:24:01Z",
+      "band": "80 m",
+      "dial_hz": 3593000,
+      "centre_hz": 3594500,
+      "decision": "admit",
+      "reason": "The gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-27-022401-k7ek-10-data2g",
+      "evidence": [
+        "data/evidence/fb844bedb3fe687bc87c6ae80fe7aa0c434d8fa4d779326bddbaa902b95e6b58/arm.log",
+        "data/evidence/093157cc43f13eff2ee26d10c1a391994dd1e4ea400d2cea02d2ca7d963daea3/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/fb844bedb3fe687bc87c6ae80fe7aa0c434d8fa4d779326bddbaa902b95e6b58/arm.log",
+          "sha256": "7ab01beec95df61a744bc180fc511122a15c3b6eb2282196ffb48a4784a5d67a"
+        },
+        {
+          "path": "data/evidence/093157cc43f13eff2ee26d10c1a391994dd1e4ea400d2cea02d2ca7d963daea3/recording.json",
+          "sha256": "ff985ddfd9fd5e4390fd95b7ca5725538d389bdafd0f0d97f3262c4be82ce556"
+        }
+      ],
+      "transcript_sha256": "7ab01beec95df61a744bc180fc511122a15c3b6eb2282196ffb48a4784a5d67a",
+      "transcript_facts": {
+        "sent": [
+          "PBQO535FIKKZ"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-27-022401-k7ek-10-data2g/listen-4a52241935a874d64092f474b217522d0bc1d22e4d7ad41470c1dce6ebea0a9f.mp3",
+          "store": "audio",
+          "bytes": 2918253,
+          "sha256": "4a52241935a874d64092f474b217522d0bc1d22e4d7ad41470c1dce6ebea0a9f"
+        }
+      ],
+      "audio_bytes": 2918253,
+      "route_bytes": 0,
+      "duration_s": 364.72,
+      "source_recording": {
+        "path": "data/evidence/7d015be2edcb370f038cea5c8e6bd6af1397475217740fb3787e8407322541b6/receive-l7278-20261227T0224Z-s00000000000000000000.flac",
+        "sha256": "c9087ccf7e0efe12f482e988fba6bffd4ad189df2d97baa5d7627ab576f37f22",
+        "duration_s": 364.72
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 20,
+          "text": "Data2G at 2300 Hz with K7EK-10 on 80 m, dial 3593.0 kHz (centre 3594.5 kHz)."
+        },
+        {
+          "line": 482,
+          "text": "PBQO535FIKKZ held 4,862 message bytes and compressed to 4,798 bytes."
+        },
+        {
+          "line": 234,
+          "text": "K7EK-10 accepted the message with FS Y at 02:26:39Z."
+        },
+        {
+          "line": 380,
+          "text": "K7EK-10 answered FF at 02:29:57Z after 4,897 bytes on the link in 197.4 seconds (198 bit/s)."
+        },
+        {
+          "line": 382,
+          "text": "We sent FQ to end the mail session."
+        },
+        {
+          "line": 440,
+          "text": "K7EK-10 confirmed the close."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 17506560,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/093157cc43f13eff2ee26d10c1a391994dd1e4ea400d2cea02d2ca7d963daea3/recording.json",
+        "recording_index_sha256": "ff985ddfd9fd5e4390fd95b7ca5725538d389bdafd0f0d97f3262c4be82ce556",
+        "tx_lane": "submitted-tx"
+      },
+      "bandwidth_hz": 2300,
+      "label": "1 sent \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-27-021417-k7ek-10-data2g",
+      "priority": 371,
+      "local": "W9SSJ",
+      "peer": "K7EK-10",
+      "mode": "Data2G",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-27T02:14:17Z",
+      "band": "80 m",
+      "dial_hz": 3593000,
+      "centre_hz": 3594500,
+      "decision": "admit",
+      "reason": "The gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-27-021417-k7ek-10-data2g",
+      "evidence": [
+        "data/evidence/8773dbec5e8987063aa1f50331617cebf0e2b383139c0faaf25a1c6ef9ac7063/arm.log",
+        "data/evidence/3534f9407d8e8b8e254be664e574c284652580a6e4168ae3d0900206c2dd77fc/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/8773dbec5e8987063aa1f50331617cebf0e2b383139c0faaf25a1c6ef9ac7063/arm.log",
+          "sha256": "15761e8e4a3c4f6f80440c39a98124b0a04b9e984e177c814fc08272ad817de1"
+        },
+        {
+          "path": "data/evidence/3534f9407d8e8b8e254be664e574c284652580a6e4168ae3d0900206c2dd77fc/recording.json",
+          "sha256": "5d6b5bccaa635145206883ff8a113002098e712eb25797db71f9fce8bc8a62c9"
+        }
+      ],
+      "transcript_sha256": "15761e8e4a3c4f6f80440c39a98124b0a04b9e984e177c814fc08272ad817de1",
+      "transcript_facts": {
+        "sent": [
+          "U5L58RJFJ2Y1"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-27-021417-k7ek-10-data2g/listen-0d9a5a609fb89433fc70e081987d89852b549ff4a6b9d8063fe4066fcffc9a5e.mp3",
+          "store": "audio",
+          "bytes": 3303021,
+          "sha256": "0d9a5a609fb89433fc70e081987d89852b549ff4a6b9d8063fe4066fcffc9a5e"
+        }
+      ],
+      "audio_bytes": 3303021,
+      "route_bytes": 0,
+      "duration_s": 412.821,
+      "source_recording": {
+        "path": "data/evidence/55fd84680712d7c47e47099b3b03bb18260fcda026cf593c7ac86e04b2a39ec9/receive-l7278-20261227T0215Z-s00000000000000000000.flac",
+        "sha256": "42e57d3d92e89d92c84911a5c3d04d208616b402a6358d53c5e604a15f43700c",
+        "duration_s": 412.821
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 20,
+          "text": "Data2G at 2300 Hz with K7EK-10 on 80 m, dial 3593.0 kHz (centre 3594.5 kHz)."
+        },
+        {
+          "line": 468,
+          "text": "U5L58RJFJ2Y1 held 1,790 message bytes and compressed to 1,648 bytes."
+        },
+        {
+          "line": 328,
+          "text": "K7EK-10 accepted the message with FS Y at 02:19:30Z."
+        },
+        {
+          "line": 402,
+          "text": "K7EK-10 answered FF at 02:21:03Z after 1,721 bytes on the link in 92.3 seconds (149 bit/s)."
+        },
+        {
+          "line": 404,
+          "text": "We sent FQ to end the mail session."
+        },
+        {
+          "line": 428,
+          "text": "We confirmed the close requested by K7EK-10."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 19815424,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/3534f9407d8e8b8e254be664e574c284652580a6e4168ae3d0900206c2dd77fc/recording.json",
+        "recording_index_sha256": "5d6b5bccaa635145206883ff8a113002098e712eb25797db71f9fce8bc8a62c9",
+        "tx_lane": "submitted-tx"
+      },
+      "bandwidth_hz": 2300,
+      "label": "1 sent \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-27-015527-ku0hn-10-data2g",
+      "priority": 370,
+      "local": "W9SSJ",
+      "peer": "KU0HN-10",
+      "mode": "Data2G",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-27T01:55:27Z",
+      "band": "80 m",
+      "dial_hz": 3596000,
+      "centre_hz": 3597500,
+      "decision": "admit",
+      "reason": "The gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-27-015527-ku0hn-10-data2g",
+      "evidence": [
+        "data/evidence/04cf32289d08345863ba12ce752277ac2303b9f8d254308788f847bfea8924da/arm.log",
+        "data/evidence/531705dca0cc9d8be57e7ebaf11edba16e39bb82f7c6ae9e7bb56ce8e6c01f24/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/04cf32289d08345863ba12ce752277ac2303b9f8d254308788f847bfea8924da/arm.log",
+          "sha256": "a7b6053a9aa7d0584ea51f9b61964827bd9172b2f3e2649bff5fc3d7a48704cd"
+        },
+        {
+          "path": "data/evidence/531705dca0cc9d8be57e7ebaf11edba16e39bb82f7c6ae9e7bb56ce8e6c01f24/recording.json",
+          "sha256": "732bc3d54c9f58e9af29d8a75bec2cbc69c07448829a84c6917bda01ae509044"
+        }
+      ],
+      "transcript_sha256": "a7b6053a9aa7d0584ea51f9b61964827bd9172b2f3e2649bff5fc3d7a48704cd",
+      "transcript_facts": {
+        "sent": [
+          "PANDRON7UXDN"
+        ],
+        "received": [],
+        "close": false
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": false,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-27-015527-ku0hn-10-data2g/listen-ffb8ab433b7da892ae4ab6c7e551a235cc06668c6fbf6f8a16f34940035c5eb7.mp3",
+          "store": "audio",
+          "bytes": 4508781,
+          "sha256": "ffb8ab433b7da892ae4ab6c7e551a235cc06668c6fbf6f8a16f34940035c5eb7"
+        }
+      ],
+      "audio_bytes": 4508781,
+      "route_bytes": 0,
+      "duration_s": 563.536,
+      "source_recording": {
+        "path": "data/evidence/03d1c87cbce503176a55cd8ac37ac4b8a60038ad782bdbd833524114398d1d57/receive-l7278-20261227T0156Z-s00000000000000000000.flac",
+        "sha256": "c44e5e44295712dabd51c17a932d8dbe5576077a2fe0f6b668ed1c0561bcbd28",
+        "duration_s": 563.536
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 20,
+          "text": "Data2G at 500 Hz with KU0HN-10 on 80 m, dial 3596.0 kHz (centre 3597.5 kHz)."
+        },
+        {
+          "line": 564,
+          "text": "PANDRON7UXDN held 4,844 message bytes and compressed to 4,781 bytes."
+        },
+        {
+          "line": 334,
+          "text": "KU0HN-10 accepted the message with FS Y at 02:01:10Z."
+        },
+        {
+          "line": 462,
+          "text": "KU0HN-10 answered FF at 02:03:49Z after 4,881 bytes on the link in 158.8 seconds (246 bit/s)."
+        },
+        {
+          "line": 464,
+          "text": "We sent FQ to end the mail session."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 27049728,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/531705dca0cc9d8be57e7ebaf11edba16e39bb82f7c6ae9e7bb56ce8e6c01f24/recording.json",
+        "recording_index_sha256": "732bc3d54c9f58e9af29d8a75bec2cbc69c07448829a84c6917bda01ae509044",
+        "tx_lane": "submitted-tx"
+      },
+      "bandwidth_hz": 500,
+      "label": "1 sent"
+    },
+    {
+      "id": "2026-12-27-005003-kg9ni-2-aether-hf",
+      "priority": 369,
+      "local": "W9SSJ",
+      "peer": "KG9NI-2",
+      "mode": "Aether HF",
+      "activity": "RadioPost mail",
+      "started_utc": "2026-12-27T00:50:03Z",
+      "band": "80 m",
+      "dial_hz": 3586000,
+      "centre_hz": 3587500,
+      "decision": "admit",
+      "reason": "The RadioPost session records a complete received message.",
+      "session_id": "2026-12-27-005003-kg9ni-2-aether-hf",
+      "evidence": [
+        "data/evidence/1e136887a2c54fd4241c6cf91275b0e8d577e67b602472d8cfd15ac84fa0a824/arm.log",
+        "data/evidence/aa4c269ec083e8ea61cf36d69ecbe6a7eaec7853f63d8e5aedb4ff67c1b86410/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/1e136887a2c54fd4241c6cf91275b0e8d577e67b602472d8cfd15ac84fa0a824/arm.log",
+          "sha256": "15289ef4453964f3d45953ab025e6706817fc98b7c6737fb23498520745e0746"
+        },
+        {
+          "path": "data/evidence/aa4c269ec083e8ea61cf36d69ecbe6a7eaec7853f63d8e5aedb4ff67c1b86410/recording.json",
+          "sha256": "1f1eae85dd5047ab5da99d3ebe1091d909dbad34d83f7f55421efef4400a6243"
+        }
+      ],
+      "transcript_sha256": "15289ef4453964f3d45953ab025e6706817fc98b7c6737fb23498520745e0746",
+      "transcript_facts": {
+        "sent": [],
+        "received": [
+          "amo5cemtwqbam6davzaq"
+        ],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 0,
+        "received": 1,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-27-005003-kg9ni-2-aether-hf/listen-106ed889b8e99870dc4213d8c03cae8497b8b55cf5ffdef7a8a83ae8f61eaf24.mp3",
+          "store": "audio",
+          "bytes": 5147565,
+          "sha256": "106ed889b8e99870dc4213d8c03cae8497b8b55cf5ffdef7a8a83ae8f61eaf24"
+        }
+      ],
+      "audio_bytes": 5147565,
+      "route_bytes": 0,
+      "duration_s": 643.392,
+      "source_recording": {
+        "path": "data/evidence/9f45c5ad5b1c3392fc2d813ea6e4d82114a964db97510edd8cbc5e7b62db9576/receive-l7278-20261227T0050Z-s00000000000000000000.flac",
+        "sha256": "51a5a26f0767c510ddad54c5946504bf7ea8a7a76861ce3c33c351fd364957bd",
+        "duration_s": 643.392
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 20,
+          "text": "Aether HF at 2300 Hz with KG9NI-2 on 80 m, dial 3586.0 kHz (centre 3587.5 kHz)."
+        },
+        {
+          "line": 406,
+          "text": "We received RadioPost message amo5cemtwqbam6davzaq from KG9NI-2 at 01:00:43Z. The message held 8,012 bytes and took 3,049 bytes in RadioPost\u2019s air format."
+        },
+        {
+          "line": 434,
+          "text": "KG9NI-2 confirmed the close."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 30882816,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/aa4c269ec083e8ea61cf36d69ecbe6a7eaec7853f63d8e5aedb4ff67c1b86410/recording.json",
+        "recording_index_sha256": "1f1eae85dd5047ab5da99d3ebe1091d909dbad34d83f7f55421efef4400a6243",
+        "tx_lane": "submitted-tx"
+      },
+      "bandwidth_hz": 2300,
+      "feature": "First RadioPost message received.",
+      "label": "RadioPost \u00b7 1 received \u00b7 link closed"
+    },
+    {
+      "id": "2026-12-27-000823-kg9ni-2-aether-hf",
+      "priority": 368,
+      "local": "W9SSJ",
+      "peer": "KG9NI-2",
+      "mode": "Aether HF",
+      "activity": "RadioPost mail",
+      "started_utc": "2026-12-27T00:08:23Z",
+      "band": "80 m",
+      "dial_hz": 3596000,
+      "centre_hz": 3597500,
+      "decision": "admit",
+      "reason": "The RadioPost session records a delivery receipt.",
+      "session_id": "2026-12-27-000823-kg9ni-2-aether-hf",
+      "evidence": [
+        "data/evidence/7d60356d9553c681c7283fb135b4b02c930a7ab46f255838c8b1871caf3b2a53/arm.log",
+        "data/evidence/137eaf23d29feea3fa9d63e9a2382fb6e6155f34acc9429e03e2b5e5b5f407af/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/7d60356d9553c681c7283fb135b4b02c930a7ab46f255838c8b1871caf3b2a53/arm.log",
+          "sha256": "f80f382718a0c84c66f5547cc368dd2c3fb66d96a89114027c6e1346c9e972c4"
+        },
+        {
+          "path": "data/evidence/137eaf23d29feea3fa9d63e9a2382fb6e6155f34acc9429e03e2b5e5b5f407af/recording.json",
+          "sha256": "40ec6ee3660657c2d192e2567528de26977824632ad56cc67f72bc0738a1f657"
+        }
+      ],
+      "transcript_sha256": "f80f382718a0c84c66f5547cc368dd2c3fb66d96a89114027c6e1346c9e972c4",
+      "transcript_facts": {
+        "sent": [
+          "kzsixa7t7hcqn26avhta"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 1
+      },
+      "assets": [
+        {
+          "path": "2026-12-27-000823-kg9ni-2-aether-hf/listen-63ced893439271056c7240344d1df07460430bc7e1be23a3b1f7cc502bbcd3da.mp3",
+          "store": "audio",
+          "bytes": 1230957,
+          "sha256": "63ced893439271056c7240344d1df07460430bc7e1be23a3b1f7cc502bbcd3da"
+        }
+      ],
+      "audio_bytes": 1230957,
+      "route_bytes": 0,
+      "duration_s": 153.813,
+      "source_recording": {
+        "path": "data/evidence/ac48d53bc4b5ff6475d189cd3fc2e34df3bf76e60d802713b44054099f81e76f/receive-l7278-20261227T0008Z-s00000000000000000000.flac",
+        "sha256": "f12caacf63052739bcd201f3f64cd4bed11868fd7e9af250b6fd7bd5fcc7e26e",
+        "duration_s": 153.813
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 20,
+          "text": "Aether HF at 500 Hz with KG9NI-2 on 80 m, dial 3596.0 kHz (centre 3597.5 kHz)."
+        },
+        {
+          "line": 184,
+          "text": "KG9NI-2 confirmed delivery of RadioPost message kzsixa7t7hcqn26avhta at 00:11:07Z. The message held 167 bytes and took 154 bytes in RadioPost\u2019s air format."
+        },
+        {
+          "line": 198,
+          "text": "KG9NI-2 confirmed the close."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 7383040,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/137eaf23d29feea3fa9d63e9a2382fb6e6155f34acc9429e03e2b5e5b5f407af/recording.json",
+        "recording_index_sha256": "40ec6ee3660657c2d192e2567528de26977824632ad56cc67f72bc0738a1f657",
+        "tx_lane": "submitted-tx"
+      },
+      "bandwidth_hz": 500,
+      "feature": "First RadioPost message sent and first mail over Aether HF.",
+      "label": "RadioPost \u00b7 1 sent \u00b7 gateway receipt \u00b7 link closed",
+      "completion_evidence": {
+        "source": "radiopost-receipt",
+        "message_ids": [
+          "kzsixa7t7hcqn26avhta"
+        ],
+        "gateway": "KG9NI-2"
+      }
+    },
+    {
+      "id": "2026-12-26-194214-ku0hn-10-data2g",
+      "priority": 367,
+      "local": "W9SSJ",
+      "peer": "KU0HN-10",
+      "mode": "Data2G",
+      "activity": "Winlink mail",
+      "started_utc": "2026-12-26T19:42:14Z",
+      "band": "40 m",
+      "dial_hz": 7101300,
+      "centre_hz": 7102800,
+      "decision": "admit",
+      "reason": "The gateway accepted the message and answered FF after its body.",
+      "session_id": "2026-12-26-194214-ku0hn-10-data2g",
+      "evidence": [
+        "data/evidence/2780cca8d547d17d2eea97a42e7b1fa2004ac3219c1a99f31563767d9e59662e/arm.log",
+        "data/evidence/6103f2c971e108bdde2fdff8db57ca0b0847afa1c16e48cdff250fe9837314d9/recording.json"
+      ],
+      "evidence_pins": [
+        {
+          "path": "data/evidence/2780cca8d547d17d2eea97a42e7b1fa2004ac3219c1a99f31563767d9e59662e/arm.log",
+          "sha256": "4ef670168415af2cb9e0327b98b803117fc6f6beab4ba732e9d43d0eb8dfe5f6"
+        },
+        {
+          "path": "data/evidence/6103f2c971e108bdde2fdff8db57ca0b0847afa1c16e48cdff250fe9837314d9/recording.json",
+          "sha256": "0bf4f9c556a65dff5f60d49528313b2886873ad960045a719d08ffdb3e85696e"
+        }
+      ],
+      "transcript_sha256": "4ef670168415af2cb9e0327b98b803117fc6f6beab4ba732e9d43d0eb8dfe5f6",
+      "transcript_facts": {
+        "sent": [
+          "HPRGE8EOSYDG"
+        ],
+        "received": [],
+        "close": true
+      },
+      "transcript_lines": [],
+      "outcome": {
+        "complete": true,
+        "close": true,
+        "partial": false,
+        "synthetic": false,
+        "sent": 1,
+        "received": 0,
+        "delivered": 0
+      },
+      "assets": [
+        {
+          "path": "2026-12-26-194214-ku0hn-10-data2g/listen-17f60ed8f0e915c4e013356c3aa82124ebe964c9686210b022da1b3684a39301.mp3",
+          "store": "audio",
+          "bytes": 1776621,
+          "sha256": "17f60ed8f0e915c4e013356c3aa82124ebe964c9686210b022da1b3684a39301"
+        }
+      ],
+      "audio_bytes": 1776621,
+      "route_bytes": 0,
+      "duration_s": 222.016,
+      "source_recording": {
+        "path": "data/evidence/9d50286405248d37795ddcd0dde55f74dd9f01cbbce90a9a1c9d768f25b3bdc6/receive-l7278-20261226T1942Z-s00000000000000000000.flac",
+        "sha256": "ec1a4d23241ded4b08a4ca8b8d33564d7f46ff38a9c608c37d3f7a7d2e32ff3b",
+        "duration_s": 222.016
+      },
+      "audio_kind": "rig rx",
+      "session_summary": [
+        {
+          "line": 20,
+          "text": "Data2G at 500 Hz with KU0HN-10 on 40 m, dial 7101.3 kHz (centre 7102.8 kHz)."
+        },
+        {
+          "line": 356,
+          "text": "HPRGE8EOSYDG held 4,851 message bytes and compressed to 4,781 bytes."
+        },
+        {
+          "line": 192,
+          "text": "KU0HN-10 accepted the message with FS Y at 19:44:27Z."
+        },
+        {
+          "line": 286,
+          "text": "KU0HN-10 answered FF at 19:46:00Z after 4,881 bytes on the link in 93.1 seconds (419 bit/s)."
+        },
+        {
+          "line": 288,
+          "text": "We sent FQ to end the mail session."
+        },
+        {
+          "line": 316,
+          "text": "We confirmed the close requested by KU0HN-10."
+        }
+      ],
+      "audio_selection": {
+        "first_sample": 0,
+        "last_sample": 10656768,
+        "sample_rate": 48000,
+        "gaps": [],
+        "timing_basis": "Closed receive lane with one finalized segment on the card sample clock.",
+        "recording_index": "data/evidence/6103f2c971e108bdde2fdff8db57ca0b0847afa1c16e48cdff250fe9837314d9/recording.json",
+        "recording_index_sha256": "0bf4f9c556a65dff5f60d49528313b2886873ad960045a719d08ffdb3e85696e",
+        "tx_lane": "submitted-tx"
+      },
+      "bandwidth_hz": 500,
+      "label": "1 sent \u00b7 link closed"
+    },
+    {
       "id": "2026-12-26-192749-ku0hn-10-data2g",
       "priority": 366,
       "local": "W9SSJ",
@@ -55,10 +1763,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-26-192749-ku0hn-10-data2g/listen.mp3",
+          "path": "2026-12-26-192749-ku0hn-10-data2g/listen-55969b2046023203dee9e3bd0377f8da22403c131b6cc58b94e168377b999343.mp3",
           "store": "audio",
           "bytes": 5055213,
-          "sha256": "f20fbb91a6256e2223cf52179cc233b30674546a1c67490bba1559d1701f21bb"
+          "sha256": "55969b2046023203dee9e3bd0377f8da22403c131b6cc58b94e168377b999343"
         }
       ],
       "audio_bytes": 5055213,
@@ -165,10 +1873,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-26-192049-ku0hn-10-mercury/listen.mp3",
+          "path": "2026-12-26-192049-ku0hn-10-mercury/listen-4af52e9b212f683f4fa6db757c8edeb37217abee5367318348ce07dcf7ae3108.mp3",
           "store": "audio",
           "bytes": 2945709,
-          "sha256": "2805a6cea165441048c21079f398245f274b2037a1e83288144cbb6485af1a4e"
+          "sha256": "4af52e9b212f683f4fa6db757c8edeb37217abee5367318348ce07dcf7ae3108"
         }
       ],
       "audio_bytes": 2945709,
@@ -275,10 +1983,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-26-191739-ku0hn-10-data2g/listen.mp3",
+          "path": "2026-12-26-191739-ku0hn-10-data2g/listen-33f6a94fa063435782df1c677736f74b2b98e57471e7731b821b8ec20555f27d.mp3",
           "store": "audio",
           "bytes": 1170093,
-          "sha256": "c5536cc078af1c88a26e6cad8e6c81488008174193be33214b34dfdb712537fa"
+          "sha256": "33f6a94fa063435782df1c677736f74b2b98e57471e7731b821b8ec20555f27d"
         }
       ],
       "audio_bytes": 1170093,
@@ -385,10 +2093,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-26-181346-ku0hn-10-data2g/listen.mp3",
+          "path": "2026-12-26-181346-ku0hn-10-data2g/listen-e56ea4e9ab6f02da303d3031bd0e29e45499df78267188161f9afaef23b7b7d0.mp3",
           "store": "audio",
           "bytes": 2683821,
-          "sha256": "42ddfa485bbfadbb7cda2857c77221a68311e51d3a9fd16a60da3259d3ec3550"
+          "sha256": "e56ea4e9ab6f02da303d3031bd0e29e45499df78267188161f9afaef23b7b7d0"
         }
       ],
       "audio_bytes": 2683821,
@@ -495,10 +2203,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-26-174414-ku0hn-10-mercury/listen.mp3",
+          "path": "2026-12-26-174414-ku0hn-10-mercury/listen-13ac38076b4501b41e31dd6f1a7b57370bedafbfda7d86c9f5b774d27321179d.mp3",
           "store": "audio",
           "bytes": 1991853,
-          "sha256": "3737de4c18cdac2d109c227002fb059f22dc6f0325640dc62b2befc80e5faf84"
+          "sha256": "13ac38076b4501b41e31dd6f1a7b57370bedafbfda7d86c9f5b774d27321179d"
         }
       ],
       "audio_bytes": 1991853,
@@ -606,10 +2314,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-26-172147-ku0hn-10-data2g/listen.mp3",
+          "path": "2026-12-26-172147-ku0hn-10-data2g/listen-9ba0359bd2652399314aaac96ab2407f51743fa08b9cfc0d0cd33e313976362d.mp3",
           "store": "audio",
           "bytes": 2910189,
-          "sha256": "ba130e1d2762170988107e5c82175edfb66b24c5c1c75f95f522588b075821e8"
+          "sha256": "9ba0359bd2652399314aaac96ab2407f51743fa08b9cfc0d0cd33e313976362d"
         }
       ],
       "audio_bytes": 2910189,
@@ -716,10 +2424,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-26-171909-ku0hn-10-data2g/listen.mp3",
+          "path": "2026-12-26-171909-ku0hn-10-data2g/listen-462190f38118bf31e3da8957bd5432440e07ee2a7a63698a34c3223b070f8b42.mp3",
           "store": "audio",
           "bytes": 885741,
-          "sha256": "271c07b7516a4c536e630252a4c0ab1b16626664ec3b1db75d37e9a7f4a1a342"
+          "sha256": "462190f38118bf31e3da8957bd5432440e07ee2a7a63698a34c3223b070f8b42"
         }
       ],
       "audio_bytes": 885741,
@@ -825,8 +2533,15 @@
         "received": 0,
         "delivered": 0
       },
-      "assets": [],
-      "audio_bytes": 0,
+      "assets": [
+        {
+          "path": "2026-12-26-165215-n5tw-ardop-burst/listen-4e9690863c68db3abf514b264fe1018b21a00d828b91556c2de7ccad57aed069.mp3",
+          "store": "audio",
+          "bytes": 2312493,
+          "sha256": "4e9690863c68db3abf514b264fe1018b21a00d828b91556c2de7ccad57aed069"
+        }
+      ],
+      "audio_bytes": 2312493,
       "route_bytes": 0,
       "duration_s": 289.0,
       "source_recording": {
@@ -882,7 +2597,6 @@
         "recording_index": "data/evidence/e1d6e76c5642bc874aadb6a2009ef4a03f478f3f7e6298c7247e57b8921140b5/recording.json",
         "recording_index_sha256": "76685f6ee40509d2af248c6cfedbcf77e8476bfab74e7eb3a2131c6c31dfe49b"
       },
-      "audio_note": "The contact recording is retained; it is not offered for listening.",
       "bandwidth_hz": 500,
       "label": "1 sent \u00b7 link closed"
     },
@@ -937,8 +2651,15 @@
         "received": 0,
         "delivered": 0
       },
-      "assets": [],
-      "audio_bytes": 0,
+      "assets": [
+        {
+          "path": "2026-12-26-164218-n5tw-ardop-burst/listen-3d818b9df2f04d778f2db30066d9c6e7c0e32f05f8357695dcc517b0ada36d46.mp3",
+          "store": "audio",
+          "bytes": 3752493,
+          "sha256": "3d818b9df2f04d778f2db30066d9c6e7c0e32f05f8357695dcc517b0ada36d46"
+        }
+      ],
+      "audio_bytes": 3752493,
       "route_bytes": 0,
       "duration_s": 469.0,
       "source_recording": {
@@ -994,7 +2715,6 @@
         "recording_index": "data/evidence/68003f6a34ba164610a1df76a8140e707ca7e683811687abe642daf0c2054717/recording.json",
         "recording_index_sha256": "9a2b42922a15ffc573c7753e138e1e7488afeb4e756d7a15f92229bd2d7d29a0"
       },
-      "audio_note": "The contact recording is retained; it is not offered for listening.",
       "label": "1 sent \u00b7 link closed"
     },
     {
@@ -1050,10 +2770,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-25-225958-ns0a-ardop-burst/listen.mp3",
+          "path": "2026-12-25-225958-ns0a-ardop-burst/listen-1c87e872c34be950102e50711689f4856d23aec76a32172e2410dc4c254ec8a0.mp3",
           "store": "audio",
           "bytes": 3441261,
-          "sha256": "d34efb66fb169920da56f55f4a0e20b1c0637f3e7ffd86e2895e6bfe85267ea8"
+          "sha256": "1c87e872c34be950102e50711689f4856d23aec76a32172e2410dc4c254ec8a0"
         }
       ],
       "audio_bytes": 3441261,
@@ -1165,8 +2885,15 @@
         "received": 1,
         "delivered": 0
       },
-      "assets": [],
-      "audio_bytes": 0,
+      "assets": [
+        {
+          "path": "2026-12-25-223610-n5tw-ardop-burst/listen-63dfcc45c2b73b91d4c8602d65fe77cc65a06113e963c03a0d6aa30cae5e2c49.mp3",
+          "store": "audio",
+          "bytes": 4515693,
+          "sha256": "63dfcc45c2b73b91d4c8602d65fe77cc65a06113e963c03a0d6aa30cae5e2c49"
+        }
+      ],
+      "audio_bytes": 4515693,
       "route_bytes": 0,
       "duration_s": 564.4,
       "source_recording": {
@@ -1218,7 +2945,6 @@
         "recording_index": "data/evidence/a58ce83554d4b2b03fd640bec3d73557c62950bd034d7a393a75f3ace6009ae4/recording.json",
         "recording_index_sha256": "7662a5eb547512df308d2fda57211ec82221fca09ce5d7ef695c7145ca26bfe4"
       },
-      "audio_note": "The contact recording is retained; it is not offered for listening.",
       "label": "1 received \u00b7 link closed"
     },
     {
@@ -1274,10 +3000,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-25-221108-n5tw-ardop-burst/listen.mp3",
+          "path": "2026-12-25-221108-n5tw-ardop-burst/listen-845fa231912c7985b2c1d6201bf54c0f0f44e4bffe695a39491788d200646b73.mp3",
           "store": "audio",
           "bytes": 1825389,
-          "sha256": "80ee895555ab5e4c19401cf7ed30d65c04d8175ac07c51774e965743b4af119d"
+          "sha256": "845fa231912c7985b2c1d6201bf54c0f0f44e4bffe695a39491788d200646b73"
         }
       ],
       "audio_bytes": 1825389,
@@ -1378,8 +3104,15 @@
         "received": 0,
         "delivered": 0
       },
-      "assets": [],
-      "audio_bytes": 0,
+      "assets": [
+        {
+          "path": "2026-12-25-214103-n5tw-ardop-burst/listen-8f36ad2414b9069982a12a905b8c6f13a92778fc33280c37624347feb22154d5.mp3",
+          "store": "audio",
+          "bytes": 13709229,
+          "sha256": "8f36ad2414b9069982a12a905b8c6f13a92778fc33280c37624347feb22154d5"
+        }
+      ],
+      "audio_bytes": 13709229,
       "route_bytes": 0,
       "duration_s": 1713.6,
       "source_recording": {
@@ -1435,7 +3168,6 @@
         "recording_index": "data/evidence/863ba587d37f59afe2ba0a28164b0baec37e1c1a2a1dddf1ea6bcc5dd7bf0c9e/recording.json",
         "recording_index_sha256": "4662d2feeebb887ae50ebd16d28f2d4aa57f84bbadaa117a459d72ebd2819813"
       },
-      "audio_note": "The contact recording is retained; it is not offered for listening.",
       "label": "1 sent \u00b7 link closed"
     },
     {
@@ -1491,8 +3223,15 @@
         "received": 1,
         "delivered": 0
       },
-      "assets": [],
-      "audio_bytes": 0,
+      "assets": [
+        {
+          "path": "2026-12-25-212308-n5tw-ardop-burst/listen-20c135e3f181afefc33db1cf29f95ab0452b2378a8f703252b37e03b8a870627.mp3",
+          "store": "audio",
+          "bytes": 2994093,
+          "sha256": "20c135e3f181afefc33db1cf29f95ab0452b2378a8f703252b37e03b8a870627"
+        }
+      ],
+      "audio_bytes": 2994093,
       "route_bytes": 0,
       "duration_s": 374.2,
       "source_recording": {
@@ -1548,7 +3287,6 @@
         "recording_index": "data/evidence/02a28dfa5d333ddc9f9d993023b8a9e3ee90b59c4da0c33f41c844afbbcb23cc/recording.json",
         "recording_index_sha256": "db794b56d01e947182f2a2edfe9300e4ead7e8f966e9c7ba4b34ec9ac3b106a4"
       },
-      "audio_note": "The contact recording is retained; it is not offered for listening.",
       "label": "1 sent \u00b7 1 received \u00b7 link closed"
     },
     {
@@ -1602,8 +3340,15 @@
         "received": 0,
         "delivered": 0
       },
-      "assets": [],
-      "audio_bytes": 0,
+      "assets": [
+        {
+          "path": "2026-12-24-210035-ns0a-ardop-burst/listen-e24b040229cc69a47d64a6927e1e8799d5c635f0c0f3dfbd919c1ac4282a3c70.mp3",
+          "store": "audio",
+          "bytes": 5917293,
+          "sha256": "e24b040229cc69a47d64a6927e1e8799d5c635f0c0f3dfbd919c1ac4282a3c70"
+        }
+      ],
+      "audio_bytes": 5917293,
       "route_bytes": 0,
       "duration_s": 739.6,
       "source_recording": {
@@ -1659,7 +3404,6 @@
         "recording_index": "data/evidence/8d9bbe4dcdd0cd8bdda2ee17705d516e48df56e9b186931f5aa2aae45c46d410/recording.json",
         "recording_index_sha256": "b19de35fa2c629c1ac6085ce996ba53191110fc28e7b1fa746e9ca2f244ecf1e"
       },
-      "audio_note": "The contact recording is retained; it is not offered for listening.",
       "label": "1 sent \u00b7 link closed"
     },
     {
@@ -1713,8 +3457,15 @@
         "received": 0,
         "delivered": 0
       },
-      "assets": [],
-      "audio_bytes": 0,
+      "assets": [
+        {
+          "path": "2026-12-24-205606-ns0a-ardop-burst/listen-270319c4feb247055ff8543b38eea13dcab5a387341bce52f89dbcdfbee942d5.mp3",
+          "store": "audio",
+          "bytes": 1699629,
+          "sha256": "270319c4feb247055ff8543b38eea13dcab5a387341bce52f89dbcdfbee942d5"
+        }
+      ],
+      "audio_bytes": 1699629,
       "route_bytes": 0,
       "duration_s": 212.4,
       "source_recording": {
@@ -1770,7 +3521,6 @@
         "recording_index": "data/evidence/09253e0d18ba54ce9ff3881d4a5b500314232fcaecff8ad01c6b9c1098bed752/recording.json",
         "recording_index_sha256": "f3883cf9ecd63be8f25101d47a37f0982b5476e42c99eacd9089d2baec838cb9"
       },
-      "audio_note": "The contact recording is retained; it is not offered for listening.",
       "label": "1 sent \u00b7 link closed"
     },
     {
@@ -1826,10 +3576,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-24-203612-ns0a-ardop-burst/listen.mp3",
+          "path": "2026-12-24-203612-ns0a-ardop-burst/listen-e0f2aa6c5ea8f8620184ea6603be2e4ee8b4a3171ae7f477bcdbfe959a57c18f.mp3",
           "store": "audio",
           "bytes": 1194861,
-          "sha256": "ec3a2c6a9e37991f2c7f693334abfdce95f92d8162017f3b0b9cad2794df47da"
+          "sha256": "e0f2aa6c5ea8f8620184ea6603be2e4ee8b4a3171ae7f477bcdbfe959a57c18f"
         }
       ],
       "audio_bytes": 1194861,
@@ -1943,10 +3693,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-24-181014-ns0a-ardop-burst/listen.mp3",
+          "path": "2026-12-24-181014-ns0a-ardop-burst/listen-6a00e383c68c9f7f84135564752dee899e465c304048270bbedddca4d720b9b1.mp3",
           "store": "audio",
           "bytes": 1680429,
-          "sha256": "1346c7434c8d19634e24a63e02e1f3f1228881cb6fb936dfe3ff7faf6fa82769"
+          "sha256": "6a00e383c68c9f7f84135564752dee899e465c304048270bbedddca4d720b9b1"
         }
       ],
       "audio_bytes": 1680429,
@@ -2060,10 +3810,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-24-180757-ns0a-ardop-burst/listen.mp3",
+          "path": "2026-12-24-180757-ns0a-ardop-burst/listen-edbf65667eec0a264b912c2091f85bad47742d31dd91dc231ad8ec10c0d1f802.mp3",
           "store": "audio",
           "bytes": 648429,
-          "sha256": "abdc80f82503db911df26340d34ebb51bd2ee7490ab3328c500b3846763ce319"
+          "sha256": "edbf65667eec0a264b912c2091f85bad47742d31dd91dc231ad8ec10c0d1f802"
         }
       ],
       "audio_bytes": 648429,
@@ -2175,8 +3925,15 @@
         "received": 0,
         "delivered": 0
       },
-      "assets": [],
-      "audio_bytes": 0,
+      "assets": [
+        {
+          "path": "2026-12-24-180543-ns0a-ardop-burst/listen-f84cd89ba1ea3d4102a0a37229ba30a3d1300a71c0ce67c6cc873c11af0d786b.mp3",
+          "store": "audio",
+          "bytes": 538029,
+          "sha256": "f84cd89ba1ea3d4102a0a37229ba30a3d1300a71c0ce67c6cc873c11af0d786b"
+        }
+      ],
+      "audio_bytes": 538029,
       "route_bytes": 0,
       "duration_s": 67.2,
       "source_recording": {
@@ -2232,7 +3989,6 @@
         "recording_index": "data/evidence/9f20d7e0dc4b24b334a7ae566acd313b96ccada30be76a33b8747297aea65fd8/recording.json",
         "recording_index_sha256": "728a07b189f07cbd3743936b38fae73adc8204310d40dcac0fdc29c3aaf2cfc6"
       },
-      "audio_note": "The contact recording is retained; it is not offered for listening.",
       "label": "1 sent \u00b7 link closed"
     },
     {
@@ -2288,10 +4044,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-24-175748-n0lcr-1-ardop/listen.mp3",
+          "path": "2026-12-24-175748-n0lcr-1-ardop/listen-3a9877a1dc2adf19b207bd65be1981788a4c881b69b232cdd209676b23178d33.mp3",
           "store": "audio",
           "bytes": 2077293,
-          "sha256": "86c1fc75e0ffc2177f31e43debaf206684acaca5e83a7805aae885dfd5eab311"
+          "sha256": "3a9877a1dc2adf19b207bd65be1981788a4c881b69b232cdd209676b23178d33"
         }
       ],
       "audio_bytes": 2077293,
@@ -2396,8 +4152,15 @@
         "received": 0,
         "delivered": 0
       },
-      "assets": [],
-      "audio_bytes": 0,
+      "assets": [
+        {
+          "path": "2026-12-24-175041-w6ids-ardop-burst/listen-3d1e793c082a56ff270d8df749eb883ace7537a8d071e9102ba2c9a452024a0c.mp3",
+          "store": "audio",
+          "bytes": 1462125,
+          "sha256": "3d1e793c082a56ff270d8df749eb883ace7537a8d071e9102ba2c9a452024a0c"
+        }
+      ],
+      "audio_bytes": 1462125,
       "route_bytes": 0,
       "duration_s": 182.7,
       "source_recording": {
@@ -2453,7 +4216,6 @@
         "recording_index": "data/evidence/07456aee8a4982a31c05d0fc94f4167d3a85a2c43ce4d196c4822399c2300ec5/recording.json",
         "recording_index_sha256": "4480b97c62d45d63701161628a7954615892693048b9b404e544854fbdd29360"
       },
-      "audio_note": "The contact recording is retained; it is not offered for listening.",
       "label": "1 sent \u00b7 link closed"
     },
     {
@@ -2509,10 +4271,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-24-174843-w6ids-ardop-burst/listen.mp3",
+          "path": "2026-12-24-174843-w6ids-ardop-burst/listen-7d5d643335a4e0db181679dc6bbd830af27bfe87f00615ebc726dea061f7086b.mp3",
           "store": "audio",
           "bytes": 490989,
-          "sha256": "758fd636c6c3ae88e7cff6ccd2746522e6995bb1abef87329c037fe974034237"
+          "sha256": "7d5d643335a4e0db181679dc6bbd830af27bfe87f00615ebc726dea061f7086b"
         }
       ],
       "audio_bytes": 490989,
@@ -2627,8 +4389,15 @@
         "received": 1,
         "delivered": 0
       },
-      "assets": [],
-      "audio_bytes": 0,
+      "assets": [
+        {
+          "path": "2026-12-24-173131-n5tw-ardop-burst/listen-372d8653d807caf01bc11fa42db60e49daa00f58d959175a9422addba9e36857.mp3",
+          "store": "audio",
+          "bytes": 2778093,
+          "sha256": "372d8653d807caf01bc11fa42db60e49daa00f58d959175a9422addba9e36857"
+        }
+      ],
+      "audio_bytes": 2778093,
       "route_bytes": 0,
       "duration_s": 347.2,
       "source_recording": {
@@ -2684,7 +4453,6 @@
         "recording_index": "data/evidence/0ec15fba7627919c78fdb9b0d437dbf7ddee94d7b1ee3862b30c59e87d00b742/recording.json",
         "recording_index_sha256": "c5fcbf23b9872bc87a5bea0c843fd64efffa3f6dbc6659f4f90784d811b4861e"
       },
-      "audio_note": "The contact recording is retained; it is not offered for listening.",
       "label": "1 sent \u00b7 1 received \u00b7 link closed"
     },
     {
@@ -2738,8 +4506,15 @@
         "received": 0,
         "delivered": 0
       },
-      "assets": [],
-      "audio_bytes": 0,
+      "assets": [
+        {
+          "path": "2026-12-24-150819-n5tw-ardop-burst/listen-ea38a57dc7779494427830e41d2370e8df97c3fcd888b5362b0d250f556e9087.mp3",
+          "store": "audio",
+          "bytes": 3394029,
+          "sha256": "ea38a57dc7779494427830e41d2370e8df97c3fcd888b5362b0d250f556e9087"
+        }
+      ],
+      "audio_bytes": 3394029,
       "route_bytes": 0,
       "duration_s": 424.2,
       "source_recording": {
@@ -2795,7 +4570,6 @@
         "recording_index": "data/evidence/53d8c47e3e2562496c09987980336d8c97488ef983c3e0b4afd7e7d89e2a53b9/recording.json",
         "recording_index_sha256": "42f5d5bd6df99facd2c8c2e059f0b9a0bd81fa9846e9508a2ff558ed8185afd6"
       },
-      "audio_note": "The contact recording is retained; it is not offered for listening.",
       "label": "1 sent \u00b7 link closed"
     },
     {
@@ -2844,8 +4618,15 @@
         "received": 0,
         "delivered": 0
       },
-      "assets": [],
-      "audio_bytes": 0,
+      "assets": [
+        {
+          "path": "2026-12-24-143552-n5tw-ardop-burst/listen-6cef5cc3c7763ae6431ed00de4a110451324c40c7042fe2e3878d2fb505aaa7a.mp3",
+          "store": "audio",
+          "bytes": 2324589,
+          "sha256": "6cef5cc3c7763ae6431ed00de4a110451324c40c7042fe2e3878d2fb505aaa7a"
+        }
+      ],
+      "audio_bytes": 2324589,
       "route_bytes": 0,
       "duration_s": 290.5,
       "source_recording": {
@@ -2901,7 +4682,6 @@
         "recording_index": "data/evidence/10e3963a098ef272e073aea16d76d85fe847fbbba933463c646fb772d677ba3f/recording.json",
         "recording_index_sha256": "e9289aa3134528b1c88c3b18d4958a0c41cab14c9c9fc4c3f8988577b10fe293"
       },
-      "audio_note": "The contact recording is retained; it is not offered for listening.",
       "label": "1 sent \u00b7 link closed"
     },
     {
@@ -2950,8 +4730,15 @@
         "received": 0,
         "delivered": 0
       },
-      "assets": [],
-      "audio_bytes": 0,
+      "assets": [
+        {
+          "path": "2026-12-24-142728-n5tw-ardop-burst/listen-8444d34ed1fc78948a7de5e9f3fe9ab2579a79285552efa67329e311b97b99ca.mp3",
+          "store": "audio",
+          "bytes": 2927661,
+          "sha256": "8444d34ed1fc78948a7de5e9f3fe9ab2579a79285552efa67329e311b97b99ca"
+        }
+      ],
+      "audio_bytes": 2927661,
       "route_bytes": 0,
       "duration_s": 365.9,
       "source_recording": {
@@ -3007,7 +4794,6 @@
         "recording_index": "data/evidence/e47c4c4912104ed9a55ffada04647eac3762dd32b27e3ecbe5bddd0d2e0d2224/recording.json",
         "recording_index_sha256": "e59492f25a13a15bf12dffe21fd87b432b842d79893a4969bf9b5ab8b68894ef"
       },
-      "audio_note": "The contact recording is retained; it is not offered for listening.",
       "label": "1 sent \u00b7 link closed"
     },
     {
@@ -3056,8 +4842,15 @@
         "received": 0,
         "delivered": 0
       },
-      "assets": [],
-      "audio_bytes": 0,
+      "assets": [
+        {
+          "path": "2026-12-24-141755-n5tw-ardop-burst/listen-9d94bc8f9c2202773cbbd03b5fc9116943af03799c3cfeeca346661bfae711b4.mp3",
+          "store": "audio",
+          "bytes": 2899629,
+          "sha256": "9d94bc8f9c2202773cbbd03b5fc9116943af03799c3cfeeca346661bfae711b4"
+        }
+      ],
+      "audio_bytes": 2899629,
       "route_bytes": 0,
       "duration_s": 362.4,
       "source_recording": {
@@ -3113,7 +4906,6 @@
         "recording_index": "data/evidence/a2743b45577ec8d646fdb5958c7782fde1630d31ae8ffdf7ce6a39cb29f12571/recording.json",
         "recording_index_sha256": "bb467a9d32a449ba969f2d7c4f5f854570a4dc660d617276c467ecf32dcd587d"
       },
-      "audio_note": "The contact recording is retained; it is not offered for listening.",
       "label": "1 sent \u00b7 link closed"
     },
     {
@@ -3164,10 +4956,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-24-141407-n5tw-ardop-burst/listen.mp3",
+          "path": "2026-12-24-141407-n5tw-ardop-burst/listen-3e0a98763de586a98b2eb72b1252402071ec94c7f0f4b9b6c4e8f951f4355421.mp3",
           "store": "audio",
           "bytes": 1196589,
-          "sha256": "0986390edbdf515815861ede06be71ad143315d37fe3f13ce471dcba47e5f6a0"
+          "sha256": "3e0a98763de586a98b2eb72b1252402071ec94c7f0f4b9b6c4e8f951f4355421"
         }
       ],
       "audio_bytes": 1196589,
@@ -3276,8 +5068,15 @@
         "received": 1,
         "delivered": 0
       },
-      "assets": [],
-      "audio_bytes": 0,
+      "assets": [
+        {
+          "path": "2026-12-24-141152-n5tw-ardop-burst/listen-607613844636608ebec91b253cfdaa594b69c6655885ef082db4365cc4f16c10.mp3",
+          "store": "audio",
+          "bytes": 650925,
+          "sha256": "607613844636608ebec91b253cfdaa594b69c6655885ef082db4365cc4f16c10"
+        }
+      ],
+      "audio_bytes": 650925,
       "route_bytes": 0,
       "duration_s": 81.3,
       "source_recording": {
@@ -3333,7 +5132,6 @@
         "recording_index": "data/evidence/fc785deb9c2a1f4046e2c93a6b44e2ba2ffdc6b26396dd797c54af263455d330/recording.json",
         "recording_index_sha256": "a416746352e47ab7ed50a587b602b83fa009003b2825f24c4b4e4c1e3158193b"
       },
-      "audio_note": "The contact recording is retained; it is not offered for listening.",
       "feature": "The first ARDOP Burst contact with mail in both directions.",
       "label": "1 sent \u00b7 1 received \u00b7 link closed"
     },
@@ -3388,8 +5186,15 @@
         "received": 0,
         "delivered": 0
       },
-      "assets": [],
-      "audio_bytes": 0,
+      "assets": [
+        {
+          "path": "2026-12-24-065751-n5tw-ardop-burst/listen-ca498d678c7cfd6cdad247b366a651dbdfff4b2041886d8a33b11dc3f2d9e644.mp3",
+          "store": "audio",
+          "bytes": 3509229,
+          "sha256": "ca498d678c7cfd6cdad247b366a651dbdfff4b2041886d8a33b11dc3f2d9e644"
+        }
+      ],
+      "audio_bytes": 3509229,
       "route_bytes": 0,
       "duration_s": 438.6,
       "source_recording": {
@@ -3437,7 +5242,6 @@
         "recording_index": "data/evidence/685109122b44e48a17314e47dd2994886279b3aab3715f0c749ffee78f97ce0e/recording.json",
         "recording_index_sha256": "5f6c9ea640a329c31cb94502956636f397e5e4a7a1df1e76614401ac1c95c68a"
       },
-      "audio_note": "The contact recording is retained; it is not offered for listening.",
       "feature": "The first ARDOP Burst mail this station sent on 80 m.",
       "label": "1 sent \u00b7 link closed"
     },
@@ -3502,8 +5306,15 @@
         "received": 0,
         "delivered": 0
       },
-      "assets": [],
-      "audio_bytes": 0,
+      "assets": [
+        {
+          "path": "2026-12-24-064947-k4msu-pactor-3/listen-a9767fa494150ccd04d42cf8cff48ecf9da20dbff031f2678c75f048ea95afe2.mp3",
+          "store": "audio",
+          "bytes": 1215021,
+          "sha256": "a9767fa494150ccd04d42cf8cff48ecf9da20dbff031f2678c75f048ea95afe2"
+        }
+      ],
+      "audio_bytes": 1215021,
       "route_bytes": 0,
       "duration_s": 151.818667,
       "source_recording": {
@@ -3547,7 +5358,6 @@
         "gaps": [],
         "timing_basis": "Finalized receive lane, sample zero through the recorded end; the staged copy holds the same samples."
       },
-      "audio_note": "The contact recording is retained; it is not offered for listening.",
       "label": "1 sent"
     },
     {
@@ -3611,8 +5421,15 @@
         "received": 0,
         "delivered": 0
       },
-      "assets": [],
-      "audio_bytes": 0,
+      "assets": [
+        {
+          "path": "2026-12-24-060206-k4msu-pactor-3/listen-36c5769a4dcaab0fdd65b6e170f0f3280673b1ddc34c55769c8698cc09adf996.mp3",
+          "store": "audio",
+          "bytes": 2939565,
+          "sha256": "36c5769a4dcaab0fdd65b6e170f0f3280673b1ddc34c55769c8698cc09adf996"
+        }
+      ],
+      "audio_bytes": 2939565,
       "route_bytes": 0,
       "duration_s": 367.370667,
       "source_recording": {
@@ -3656,7 +5473,6 @@
         "gaps": [],
         "timing_basis": "Finalized receive lane, sample zero through the recorded end; the staged copy holds the same samples."
       },
-      "audio_note": "The contact recording is retained; it is not offered for listening.",
       "label": "1 sent \u00b7 link closed"
     },
     {
@@ -3720,8 +5536,15 @@
         "received": 0,
         "delivered": 0
       },
-      "assets": [],
-      "audio_bytes": 0,
+      "assets": [
+        {
+          "path": "2026-12-24-055613-k4msu-pactor-4/listen-684545fa64f1adbb0aecb1f44abcea7c8981b0ea9b353a873be83c7aab08d9bb.mp3",
+          "store": "audio",
+          "bytes": 2300013,
+          "sha256": "684545fa64f1adbb0aecb1f44abcea7c8981b0ea9b353a873be83c7aab08d9bb"
+        }
+      ],
+      "audio_bytes": 2300013,
       "route_bytes": 0,
       "duration_s": 287.44,
       "source_recording": {
@@ -3765,7 +5588,6 @@
         "gaps": [],
         "timing_basis": "Finalized receive lane, sample zero through the recorded end; the staged copy holds the same samples."
       },
-      "audio_note": "The contact recording is retained; it is not offered for listening.",
       "label": "1 sent"
     },
     {
@@ -3831,10 +5653,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-24-013427-ws8eoc-pactor-3/listen.mp3",
+          "path": "2026-12-24-013427-ws8eoc-pactor-3/listen-96e007b368fe30ccc73913ea8d5119ddfb89de0481190d68d93dbb51bef16c2e.mp3",
           "store": "audio",
           "bytes": 5000301,
-          "sha256": "f91dc5a24fd38c0df682daa537c7564194b057ebc4e8c8f75394771520671cc1"
+          "sha256": "96e007b368fe30ccc73913ea8d5119ddfb89de0481190d68d93dbb51bef16c2e"
         }
       ],
       "audio_bytes": 5000301,
@@ -3946,10 +5768,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-24-012243-ws8eoc-pactor-4/listen.mp3",
+          "path": "2026-12-24-012243-ws8eoc-pactor-4/listen-82112cf2b68f23409f5ffffd70621e97cd475b4d5fdd6608fea002c3d5cee06d.mp3",
           "store": "audio",
           "bytes": 5020461,
-          "sha256": "0c9781b8830cc63bf7b1a525e1c25ffc66e4d20c70b5ad57be62992d93b80752"
+          "sha256": "82112cf2b68f23409f5ffffd70621e97cd475b4d5fdd6608fea002c3d5cee06d"
         }
       ],
       "audio_bytes": 5020461,
@@ -4069,10 +5891,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-23-223351-k4msu-pactor-3/listen.mp3",
+          "path": "2026-12-23-223351-k4msu-pactor-3/listen-951e065c04c9e57b94f6f83052ae0f6e1b79ac3080605917d98bc133bfd4cd44.mp3",
           "store": "audio",
           "bytes": 1875501,
-          "sha256": "5d07d5f4e0961630fb1a24aa88ebc2c5cb767756552a9dea432441d3a37284de"
+          "sha256": "951e065c04c9e57b94f6f83052ae0f6e1b79ac3080605917d98bc133bfd4cd44"
         }
       ],
       "audio_bytes": 1875501,
@@ -4174,10 +5996,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-23-222717-k0si-ardop/listen.mp3",
+          "path": "2026-12-23-222717-k0si-ardop/listen-a53e6e6c2855afa86b84091a3e3b688bba86e8c9b2fb428df2cf0776e7f88065.mp3",
           "store": "audio",
           "bytes": 2789229,
-          "sha256": "b3a0febd0252ebd6c75d3f4a65cfeb242e036dc5289c22282c7c594d4dc30ff2"
+          "sha256": "a53e6e6c2855afa86b84091a3e3b688bba86e8c9b2fb428df2cf0776e7f88065"
         }
       ],
       "audio_bytes": 2789229,
@@ -4404,10 +6226,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-23-200547-ve3kpg-pactor-4/listen.mp3",
+          "path": "2026-12-23-200547-ve3kpg-pactor-4/listen-4258356eae63a936246b9c573524a9831b6a5103b984287e8e1b75d27c593679.mp3",
           "store": "audio",
           "bytes": 1080045,
-          "sha256": "48b380367a7edde97899c6eafb62e1fc05157ebf829ff300f4f0301faa075d3e"
+          "sha256": "4258356eae63a936246b9c573524a9831b6a5103b984287e8e1b75d27c593679"
         }
       ],
       "audio_bytes": 1080045,
@@ -4510,10 +6332,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-23-195641-n5tw-ardop/listen.mp3",
+          "path": "2026-12-23-195641-n5tw-ardop/listen-cf33016a24c478edd0a8d079e5c61e82b243f7658a0e314c5c948c9bd6dfe812.mp3",
           "store": "audio",
           "bytes": 3008493,
-          "sha256": "452a270cc364cc36d4b3051a2cccb6c0ab780e3e70318ec2f4e311d420c3464f"
+          "sha256": "cf33016a24c478edd0a8d079e5c61e82b243f7658a0e314c5c948c9bd6dfe812"
         }
       ],
       "audio_bytes": 3008493,
@@ -4736,10 +6558,10 @@
       },
       "assets": [
         {
-          "path": "2026-12-23-171035-k4msu-pactor-3/listen.mp3",
+          "path": "2026-12-23-171035-k4msu-pactor-3/listen-69ed7eb04b5bd064ead5a049bb967b823ee11f1b2f3d9af5c340778c71623e55.mp3",
           "store": "audio",
           "bytes": 1524717,
-          "sha256": "a0663260d7dd3b849455df498dad40c8bb5c84316a7da8bbe5aa9684136e02c3"
+          "sha256": "69ed7eb04b5bd064ead5a049bb967b823ee11f1b2f3d9af5c340778c71623e55"
         }
       ],
       "audio_bytes": 1524717,
@@ -5448,8 +7270,15 @@
           "data/evidence/27d6d50023f9ac2a54129533fd023a877d7d4c7947fb9484729dab999d3e6352/events.jsonl:684"
         ]
       },
-      "assets": [],
-      "audio_bytes": 0,
+      "assets": [
+        {
+          "path": "2026-12-23-101348-wx5oke-vara-chat/listen-5cd58e42f12477d7828cdea4368ab47116ca47fe0099643bbdd12e3a6040f72b.mp3",
+          "store": "audio",
+          "bytes": 737901,
+          "sha256": "5cd58e42f12477d7828cdea4368ab47116ca47fe0099643bbdd12e3a6040f72b"
+        }
+      ],
+      "audio_bytes": 737901,
       "route_bytes": 0,
       "duration_s": 92.18133333333333,
       "audio_kind": "rig rx",
@@ -5481,8 +7310,7 @@
       "publication_limits": [
         "Radio message bodies are retained; addressing and subject envelopes are omitted under the existing chat publication selection. Embedded email addresses are withheld. No private mailbox receipt or background log is published."
       ],
-      "label": "VARA chat \u00b7 remote text received \u00b7 peer ARQ receipt \u00b7 1 received",
-      "audio_note": "The contact recording is retained and carries the message addressing; it is not offered for listening."
+      "label": "VARA chat \u00b7 remote text received \u00b7 peer ARQ receipt \u00b7 1 received"
     },
     {
       "id": "2026-12-19-171138-n5trs-pactor-3",
@@ -5547,13 +7375,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-19-171138-n5trs-pactor-3/listen.mp3",
+          "path": "2026-12-19-171138-n5trs-pactor-3/listen-417c43becba54fdef017a3f3521d6cb6ab62c6d8cfdefa6b6377c594b274d8ba.mp3",
           "store": "audio",
-          "bytes": 2050604,
-          "sha256": "f4faae57f7367105b8d32eb5131dc6d04a5b478a96faadbc55d8a0f20ad076ad"
+          "bytes": 2050605,
+          "sha256": "417c43becba54fdef017a3f3521d6cb6ab62c6d8cfdefa6b6377c594b274d8ba"
         }
       ],
-      "audio_bytes": 2050604,
+      "audio_bytes": 2050605,
       "route_bytes": 0,
       "duration_s": 256.266667,
       "source_recording": {
@@ -5789,13 +7617,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-19-165631-kb2pcn-8-pactor-3/listen.mp3",
+          "path": "2026-12-19-165631-kb2pcn-8-pactor-3/listen-44c2af97e8cb81cfd27e603d9199d8b653bab3ab062bb95817b12edd5e5c3fbc.mp3",
           "store": "audio",
-          "bytes": 2040236,
-          "sha256": "92fbbb2bfdcd8a601a230ebf8130dd9c15f71ad8adb0a989c7342a55d0748cfa"
+          "bytes": 2040237,
+          "sha256": "44c2af97e8cb81cfd27e603d9199d8b653bab3ab062bb95817b12edd5e5c3fbc"
         }
       ],
-      "audio_bytes": 2040236,
+      "audio_bytes": 2040237,
       "route_bytes": 0,
       "duration_s": 254.973333,
       "source_recording": {
@@ -5912,13 +7740,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-19-164945-ve3kpg-pactor-3/listen.mp3",
+          "path": "2026-12-19-164945-ve3kpg-pactor-3/listen-5e327534a70d7d71fd6dd144cea36dc8ca0bd75747d625020cc18d3a3c30c93e.mp3",
           "store": "audio",
-          "bytes": 2480300,
-          "sha256": "84cb2ec77b01e4beb2a04d4bda36eeda5e4a7c8b7aae4a9ec5e3a109167e2590"
+          "bytes": 2480301,
+          "sha256": "5e327534a70d7d71fd6dd144cea36dc8ca0bd75747d625020cc18d3a3c30c93e"
         }
       ],
-      "audio_bytes": 2480300,
+      "audio_bytes": 2480301,
       "route_bytes": 0,
       "duration_s": 309.970667,
       "source_recording": {
@@ -6036,13 +7864,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-19-164507-ve3kpg-pactor-4/listen.mp3",
+          "path": "2026-12-19-164507-ve3kpg-pactor-4/listen-4749fc549a01d6a6367fea82255228ed9a37fb6e16a3071c8bf5e4aacc754981.mp3",
           "store": "audio",
-          "bytes": 1534508,
-          "sha256": "341835bdecfa82f27312ce4364af339aae0703a31cad6a18c8fcd612c5f28e7d"
+          "bytes": 1534509,
+          "sha256": "4749fc549a01d6a6367fea82255228ed9a37fb6e16a3071c8bf5e4aacc754981"
         }
       ],
-      "audio_bytes": 1534508,
+      "audio_bytes": 1534509,
       "route_bytes": 0,
       "duration_s": 191.752,
       "source_recording": {
@@ -6162,13 +7990,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-19-154229-ve3kpg-pactor-3/listen.mp3",
+          "path": "2026-12-19-154229-ve3kpg-pactor-3/listen-83d4545376676b7a0131f3441f0fdae3327c100da0db3cae43b71bce74b22c42.mp3",
           "store": "audio",
-          "bytes": 3934316,
-          "sha256": "161fdffded4aca87d3536c8862b26204ebe2d7e0f4efac269ae1a74b5b7263a2"
+          "bytes": 3934317,
+          "sha256": "83d4545376676b7a0131f3441f0fdae3327c100da0db3cae43b71bce74b22c42"
         }
       ],
-      "audio_bytes": 3934316,
+      "audio_bytes": 3934317,
       "route_bytes": 0,
       "duration_s": 491.72266666666667,
       "source_recording": {
@@ -6299,13 +8127,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-19-061537-ve3kpg-pactor-3/listen.mp3",
+          "path": "2026-12-19-061537-ve3kpg-pactor-3/listen-f93ecc1c665daa967cf8f84cced6c1b927879cb95c9f2a24d45bcac3fd8e4d3c.mp3",
           "store": "audio",
-          "bytes": 1190252,
-          "sha256": "b757ec265b0d119b34f58ba6ef9f43781a7eded4cc6f61a0f4b5e5a36e8fefa0"
+          "bytes": 1190253,
+          "sha256": "f93ecc1c665daa967cf8f84cced6c1b927879cb95c9f2a24d45bcac3fd8e4d3c"
         }
       ],
-      "audio_bytes": 1190252,
+      "audio_bytes": 1190253,
       "route_bytes": 0,
       "duration_s": 148.72266666666667,
       "source_recording": {
@@ -6432,13 +8260,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-19-045229-k4msu-pactor-4/listen.mp3",
+          "path": "2026-12-19-045229-k4msu-pactor-4/listen-09f5020ee7332fe8d37505388adcede4d923002ea3a2b3dca4bfdfa526b1fd0a.mp3",
           "store": "audio",
-          "bytes": 4524524,
-          "sha256": "aa56ae0054204a2928c653155e3eb3bd2c5469998a9aa593da0cfea63ce3004a"
+          "bytes": 4524525,
+          "sha256": "09f5020ee7332fe8d37505388adcede4d923002ea3a2b3dca4bfdfa526b1fd0a"
         }
       ],
-      "audio_bytes": 4524524,
+      "audio_bytes": 4524525,
       "route_bytes": 0,
       "duration_s": 565.4906666666667,
       "source_recording": {
@@ -6562,13 +8390,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-19-021756-ws8eoc-pactor-3/listen.mp3",
+          "path": "2026-12-19-021756-ws8eoc-pactor-3/listen-4a3ef5c2a538f5694d14e59a171b7b8f5520fdec20f902430332370a3bad0c5f.mp3",
           "store": "audio",
-          "bytes": 2514284,
-          "sha256": "7bff0b7a55e149afc44fb75b28defba4e228425134bb028db464e7259d6f251e"
+          "bytes": 2514285,
+          "sha256": "4a3ef5c2a538f5694d14e59a171b7b8f5520fdec20f902430332370a3bad0c5f"
         }
       ],
-      "audio_bytes": 2514284,
+      "audio_bytes": 2514285,
       "route_bytes": 0,
       "duration_s": 314.224,
       "source_recording": {
@@ -6690,13 +8518,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-19-020521-k4msu-pactor-3/listen.mp3",
+          "path": "2026-12-19-020521-k4msu-pactor-3/listen-9b4f1f61d897cc0d0811496029ad91ff7ee561cebcbccbcb6ecf253e7f4bae04.mp3",
           "store": "audio",
-          "bytes": 4844972,
-          "sha256": "e50a1482abc856745f9c42aad8faa19d1759b5838d646dcabbe8ab4c1293e800"
+          "bytes": 4844973,
+          "sha256": "9b4f1f61d897cc0d0811496029ad91ff7ee561cebcbccbcb6ecf253e7f4bae04"
         }
       ],
-      "audio_bytes": 4844972,
+      "audio_bytes": 4844973,
       "route_bytes": 0,
       "duration_s": 605.568,
       "source_recording": {
@@ -6820,13 +8648,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-18-174701-ws8eoc-pactor-3/listen.mp3",
+          "path": "2026-12-18-174701-ws8eoc-pactor-3/listen-8b903f53b0ceb67ac90b4f0ec16b1e623e47ff35e0d8eff4b00549b6d19e1a5d.mp3",
           "store": "audio",
-          "bytes": 1819436,
-          "sha256": "164d1a3b45a076cb8b1242635c7035fa58d5ebb209b2ff3219b2a531f314402d"
+          "bytes": 1819437,
+          "sha256": "8b903f53b0ceb67ac90b4f0ec16b1e623e47ff35e0d8eff4b00549b6d19e1a5d"
         }
       ],
-      "audio_bytes": 1819436,
+      "audio_bytes": 1819437,
       "route_bytes": 0,
       "duration_s": 227.376,
       "source_recording": {
@@ -6951,13 +8779,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-18-173938-ve3kpg-pactor-3/listen.mp3",
+          "path": "2026-12-18-173938-ve3kpg-pactor-3/listen-b54433560175cf035c3bf5da35e18dff07c7247e390c414a94384ca47c021328.mp3",
           "store": "audio",
-          "bytes": 1629932,
-          "sha256": "136bfb9e3e28d4135e4248c15862dddb6567322b014d614764fca6472a0a7371"
+          "bytes": 1629933,
+          "sha256": "b54433560175cf035c3bf5da35e18dff07c7247e390c414a94384ca47c021328"
         }
       ],
-      "audio_bytes": 1629932,
+      "audio_bytes": 1629933,
       "route_bytes": 0,
       "duration_s": 203.66933333333333,
       "source_recording": {
@@ -7082,13 +8910,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-18-170928-ws8eoc-pactor-3/listen.mp3",
+          "path": "2026-12-18-170928-ws8eoc-pactor-3/listen-6a930d26ef50ec99172bf7ce745f5d019cf8009ce90ef303facd402ee4aa9501.mp3",
           "store": "audio",
-          "bytes": 2449772,
-          "sha256": "4ed3229173d1b836b03286736cedeee0b05ca8a3e6817a6480d6161fe731aabf"
+          "bytes": 2449773,
+          "sha256": "6a930d26ef50ec99172bf7ce745f5d019cf8009ce90ef303facd402ee4aa9501"
         }
       ],
-      "audio_bytes": 2449772,
+      "audio_bytes": 2449773,
       "route_bytes": 0,
       "duration_s": 306.168,
       "source_recording": {
@@ -7213,13 +9041,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-18-165421-ve3kpg-pactor-3/listen.mp3",
+          "path": "2026-12-18-165421-ve3kpg-pactor-3/listen-f3ada8760e8317c1b7d50f59665e75e87f312321f4ce48f8e9a606171759c2a4.mp3",
           "store": "audio",
-          "bytes": 4379180,
-          "sha256": "8a301263e1c9b3158556a17c618d496e46713d3e31145892cf675c50767fbed8"
+          "bytes": 4379181,
+          "sha256": "f3ada8760e8317c1b7d50f59665e75e87f312321f4ce48f8e9a606171759c2a4"
         }
       ],
-      "audio_bytes": 4379180,
+      "audio_bytes": 4379181,
       "route_bytes": 0,
       "duration_s": 547.3226666666667,
       "source_recording": {
@@ -7342,13 +9170,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-18-164907-ws8eoc-pactor-3/listen.mp3",
+          "path": "2026-12-18-164907-ws8eoc-pactor-3/listen-f49d6843a399e759ec03e7215201d4bd6740d7dba78f2360ca5226e66ea758e6.mp3",
           "store": "audio",
-          "bytes": 770348,
-          "sha256": "865a3d83c6910030baa8c7cde69715dd301eb6a244701fbabc1d3d28c96b02bb"
+          "bytes": 770349,
+          "sha256": "f49d6843a399e759ec03e7215201d4bd6740d7dba78f2360ca5226e66ea758e6"
         }
       ],
-      "audio_bytes": 770348,
+      "audio_bytes": 770349,
       "route_bytes": 0,
       "duration_s": 96.224,
       "source_recording": {
@@ -7587,13 +9415,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-18-070544-ve3kpg-pactor-3/listen.mp3",
+          "path": "2026-12-18-070544-ve3kpg-pactor-3/listen-90a7f41f1429ce703047f3f33d4a5683c6d92481529456507a416af6b79d6a14.mp3",
           "store": "audio",
-          "bytes": 2110316,
-          "sha256": "f238a590df9582782be4004de14b1137a3e1024dd61373308213efef4caa5232"
+          "bytes": 2110317,
+          "sha256": "90a7f41f1429ce703047f3f33d4a5683c6d92481529456507a416af6b79d6a14"
         }
       ],
-      "audio_bytes": 2110316,
+      "audio_bytes": 2110317,
       "route_bytes": 0,
       "duration_s": 263.7253333333333,
       "source_recording": {
@@ -7700,13 +9528,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-18-065509-k4msu-pactor-3/listen.mp3",
+          "path": "2026-12-18-065509-k4msu-pactor-3/listen-adc4bdc7413277c3603f141a359ed74df5f29f7772e23b56ec36779458dcc33c.mp3",
           "store": "audio",
-          "bytes": 4234220,
-          "sha256": "35d641a67932d696ece120a554cae8ee30d210c519f210fa49a6babdae8df69f"
+          "bytes": 4234221,
+          "sha256": "adc4bdc7413277c3603f141a359ed74df5f29f7772e23b56ec36779458dcc33c"
         }
       ],
-      "audio_bytes": 4234220,
+      "audio_bytes": 4234221,
       "route_bytes": 0,
       "duration_s": 529.2186666666666,
       "source_recording": {
@@ -7818,13 +9646,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-18-062728-ve3kpg-pactor-3/listen.mp3",
+          "path": "2026-12-18-062728-ve3kpg-pactor-3/listen-61bdd668ecc805a802166491672bd852cc5c043f18e470bfade36b1c20328d9c.mp3",
           "store": "audio",
-          "bytes": 3779180,
-          "sha256": "1a75498b9d84846aaf5c0085121c25043f95c554680f2994719b9e54b1106763"
+          "bytes": 3779181,
+          "sha256": "61bdd668ecc805a802166491672bd852cc5c043f18e470bfade36b1c20328d9c"
         }
       ],
-      "audio_bytes": 3779180,
+      "audio_bytes": 3779181,
       "route_bytes": 0,
       "duration_s": 472.3333333333333,
       "source_recording": {
@@ -7935,13 +9763,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-18-054201-ve3kpg-pactor-4/listen.mp3",
+          "path": "2026-12-18-054201-ve3kpg-pactor-4/listen-721fcbd844c6f7cdf836b5588e59fa03331f1110f97d0c13c53021e32626ca15.mp3",
           "store": "audio",
-          "bytes": 1529708,
-          "sha256": "e83caae611df4567e9f5fb95e7ce97f838c34d03cc2c4e0d4f469ba4428c34b5"
+          "bytes": 1529709,
+          "sha256": "721fcbd844c6f7cdf836b5588e59fa03331f1110f97d0c13c53021e32626ca15"
         }
       ],
-      "audio_bytes": 1529708,
+      "audio_bytes": 1529709,
       "route_bytes": 0,
       "duration_s": 191.14133333333334,
       "source_recording": {
@@ -8049,13 +9877,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-18-022455-ve3kpg-pactor-4/listen.mp3",
+          "path": "2026-12-18-022455-ve3kpg-pactor-4/listen-b2b30f741c55444d12be2f8dae384fa84a2136a0f7f9da678f0e0cf48438c097.mp3",
           "store": "audio",
-          "bytes": 2814380,
-          "sha256": "d50e288824f43caeeeadb45f2bdd1dd926f57bcccd735c7dfb4f331e8b7c231f"
+          "bytes": 2814381,
+          "sha256": "b2b30f741c55444d12be2f8dae384fa84a2136a0f7f9da678f0e0cf48438c097"
         }
       ],
-      "audio_bytes": 2814380,
+      "audio_bytes": 2814381,
       "route_bytes": 0,
       "duration_s": 351.73066666666665,
       "source_recording": {
@@ -8158,13 +9986,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-18-015200-ve3kpg-pactor-4/listen.mp3",
+          "path": "2026-12-18-015200-ve3kpg-pactor-4/listen-cf22d0885fab62ed4576d93e292d5ca6e21580cd3dd01be91c6011997bd16c9b.mp3",
           "store": "audio",
-          "bytes": 2729708,
-          "sha256": "718d671c15e1764ddb263373861e7393f345430b9505b5c191204e63770f78cc"
+          "bytes": 2729709,
+          "sha256": "cf22d0885fab62ed4576d93e292d5ca6e21580cd3dd01be91c6011997bd16c9b"
         }
       ],
-      "audio_bytes": 2729708,
+      "audio_bytes": 2729709,
       "route_bytes": 0,
       "duration_s": 341.144,
       "source_recording": {
@@ -8262,13 +10090,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-17-184244-ws8eoc-pactor-3/listen.mp3",
+          "path": "2026-12-17-184244-ws8eoc-pactor-3/listen-aff29ee6ae42c4778f53c27dc2451f9492b50e744aa1ca9f23a9180524fcec9b.mp3",
           "store": "audio",
-          "bytes": 4616108,
-          "sha256": "0eb9bf8e8331c604d4ac324f19c63d08c3fcb3064b7f7b7eba042cd8b3ad4832"
+          "bytes": 4616109,
+          "sha256": "aff29ee6ae42c4778f53c27dc2451f9492b50e744aa1ca9f23a9180524fcec9b"
         }
       ],
-      "audio_bytes": 4616108,
+      "audio_bytes": 4616109,
       "route_bytes": 0,
       "duration_s": 576.9386666666667,
       "source_recording": {
@@ -8366,13 +10194,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-17-154609-k4msu-pactor-3/listen.mp3",
+          "path": "2026-12-17-154609-k4msu-pactor-3/listen-9d976fb9aeb08dcaea4efe17b4554b7d7cc9ef2fb2e1a2c681b536637acd1a54.mp3",
           "store": "audio",
-          "bytes": 2180204,
-          "sha256": "d330bad8719f57ae488ac83edd41057a30bf1cce7a576b482748d12a5bf669ea"
+          "bytes": 2180205,
+          "sha256": "9d976fb9aeb08dcaea4efe17b4554b7d7cc9ef2fb2e1a2c681b536637acd1a54"
         }
       ],
-      "audio_bytes": 2180204,
+      "audio_bytes": 2180205,
       "route_bytes": 0,
       "duration_s": 272.46933333333334,
       "source_recording": {
@@ -8477,13 +10305,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-17-151842-ws8eoc-pactor-3/listen.mp3",
+          "path": "2026-12-17-151842-ws8eoc-pactor-3/listen-b0410fadbdb39c59e286b5f8544f738ba4c8b47c8ce17e92a233fb2d238d9b89.mp3",
           "store": "audio",
-          "bytes": 1590380,
-          "sha256": "fef692f14f68ea1c2a73c4e469f0122c2f93b5b44d9f06e876e861fb3e9a7209"
+          "bytes": 1590381,
+          "sha256": "b0410fadbdb39c59e286b5f8544f738ba4c8b47c8ce17e92a233fb2d238d9b89"
         }
       ],
-      "audio_bytes": 1590380,
+      "audio_bytes": 1590381,
       "route_bytes": 0,
       "duration_s": 198.73333333333332,
       "source_recording": {
@@ -8584,13 +10412,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-16-204253-ve3kpg-pactor-4/listen.mp3",
+          "path": "2026-12-16-204253-ve3kpg-pactor-4/listen-c9dc19db4487269698fbf2a4415e6146da2a4bd653f769f5b8520c253f51a843.mp3",
           "store": "audio",
-          "bytes": 1554476,
-          "sha256": "d0de71c56a638a67fedc8464b0deb8d2ac69ee1b97c64325b794e6908f576011"
+          "bytes": 1554477,
+          "sha256": "c9dc19db4487269698fbf2a4415e6146da2a4bd653f769f5b8520c253f51a843"
         }
       ],
-      "audio_bytes": 1554476,
+      "audio_bytes": 1554477,
       "route_bytes": 0,
       "duration_s": 194.248,
       "source_recording": {
@@ -8668,13 +10496,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-16-153048-w6ids-ardop/listen.mp3",
+          "path": "2026-12-16-153048-w6ids-ardop/listen-f71b0ceb98f51a7bacd528db4fa1ad930abd72ba91d45dd852ff4583e079b54a.mp3",
           "store": "audio",
-          "bytes": 1491692,
-          "sha256": "e5ae5f18bf6fbf0cd0148930f28ee0dda6a5158e088cfa46159bbb839aa88dad"
+          "bytes": 1491693,
+          "sha256": "f71b0ceb98f51a7bacd528db4fa1ad930abd72ba91d45dd852ff4583e079b54a"
         }
       ],
-      "audio_bytes": 1491692,
+      "audio_bytes": 1491693,
       "route_bytes": 0,
       "duration_s": 186.4,
       "source_recording": {
@@ -8770,13 +10598,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-16-152602-ns0a-vara/listen.mp3",
+          "path": "2026-12-16-152602-ns0a-vara/listen-3c681bd26ddd53ecb50ad9526a1f250bc2fde2210d629127e07fe8a0493f258f.mp3",
           "store": "audio",
-          "bytes": 859244,
-          "sha256": "1cc58b1a5a0aab39d2f734594ff10f6e9b1f18f5253a59e9a1aeac859e3c28a9"
+          "bytes": 859245,
+          "sha256": "3c681bd26ddd53ecb50ad9526a1f250bc2fde2210d629127e07fe8a0493f258f"
         }
       ],
-      "audio_bytes": 859244,
+      "audio_bytes": 859245,
       "route_bytes": 0,
       "duration_s": 107.338667,
       "source_recording": {
@@ -8872,13 +10700,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-16-145638-ws8eoc-pactor-4/listen.mp3",
+          "path": "2026-12-16-145638-ws8eoc-pactor-4/listen-e3c085542e21db0f365486752176d942ddf9ee99f60e65739d1bc27625bba2f1.mp3",
           "store": "audio",
-          "bytes": 1454636,
-          "sha256": "1069529c0d0ad3f7c4b7bf53cfe41ad7a4c3d0ff26603ed781690dfb90e22999"
+          "bytes": 1454637,
+          "sha256": "e3c085542e21db0f365486752176d942ddf9ee99f60e65739d1bc27625bba2f1"
         }
       ],
-      "audio_bytes": 1454636,
+      "audio_bytes": 1454637,
       "route_bytes": 0,
       "duration_s": 181.757333,
       "source_recording": {
@@ -9096,13 +10924,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-16-055454-k9ajc-vara-chat/listen.mp3",
+          "path": "2026-12-16-055454-k9ajc-vara-chat/listen-63592aef1065842dafe99794986bfdd68a508b1d4d34d0b502cc378e7983e8d2.mp3",
           "store": "audio",
-          "bytes": 1154924,
-          "sha256": "74f9b448aa754083d3deae9c30248d33c9e2b8fe7d1aa997d9485cb6eb68609c"
+          "bytes": 1154925,
+          "sha256": "63592aef1065842dafe99794986bfdd68a508b1d4d34d0b502cc378e7983e8d2"
         }
       ],
-      "audio_bytes": 1154924,
+      "audio_bytes": 1154925,
       "route_bytes": 0,
       "duration_s": 144.303,
       "audio_kind": "rig rx",
@@ -9381,13 +11209,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-16-054605-k9ajc-vara-chat/listen.mp3",
+          "path": "2026-12-16-054605-k9ajc-vara-chat/listen-cc40df3767b9ea1b08370fd494726dd221e1771ea7d141da4a04fe77f2f84f18.mp3",
           "store": "audio",
-          "bytes": 1806764,
-          "sha256": "a925236d3ab7073d0741b40cb1845133e3d7173483dd29bfe91e314e3f9a1632"
+          "bytes": 1806765,
+          "sha256": "cc40df3767b9ea1b08370fd494726dd221e1771ea7d141da4a04fe77f2f84f18"
         }
       ],
-      "audio_bytes": 1806764,
+      "audio_bytes": 1806765,
       "route_bytes": 0,
       "duration_s": 225.7795,
       "audio_kind": "rig rx",
@@ -9468,13 +11296,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-16-005315-k4msu-pactor-4/listen.mp3",
+          "path": "2026-12-16-005315-k4msu-pactor-4/listen-04b49181a964b704134106757f9a40cb753a93d10598cfb774661642a2b5e197.mp3",
           "store": "audio",
-          "bytes": 1869164,
-          "sha256": "95fdd9b60a7685212a92de27f2381a430845fde6f0387dc245f4ea517b20b093"
+          "bytes": 1869165,
+          "sha256": "04b49181a964b704134106757f9a40cb753a93d10598cfb774661642a2b5e197"
         }
       ],
-      "audio_bytes": 1869164,
+      "audio_bytes": 1869165,
       "route_bytes": 0,
       "duration_s": 233.586667,
       "source_recording": {
@@ -9565,13 +11393,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-15-152957-ws8eoc-pactor-4/listen.mp3",
+          "path": "2026-12-15-152957-ws8eoc-pactor-4/listen-4e6c871660d46ce0da06e0fb83ea034c6473ee25b81b57aa204189ecaaf620fa.mp3",
           "store": "audio",
-          "bytes": 724844,
-          "sha256": "cce5cc0efb3bf1abefce77a519632c076749b6a36b9c3397b5141ffe868ae2e5"
+          "bytes": 724845,
+          "sha256": "4e6c871660d46ce0da06e0fb83ea034c6473ee25b81b57aa204189ecaaf620fa"
         }
       ],
-      "audio_bytes": 724844,
+      "audio_bytes": 724845,
       "route_bytes": 0,
       "duration_s": 90.541333,
       "source_recording": {
@@ -9645,13 +11473,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-13-002111-ws8eoc-pactor-4/listen.mp3",
+          "path": "2026-12-13-002111-ws8eoc-pactor-4/listen-22ffa1c8e965b768fb612fdda40810fc0aa96f06bf616b41e18daa48bf81a951.mp3",
           "store": "audio",
-          "bytes": 2619500,
-          "sha256": "310bbb3cc4fa733f6244d7a6fe3021fc39e2c89fe27e498c00269ee7a7983861"
+          "bytes": 2619501,
+          "sha256": "22ffa1c8e965b768fb612fdda40810fc0aa96f06bf616b41e18daa48bf81a951"
         }
       ],
-      "audio_bytes": 2619500,
+      "audio_bytes": 2619501,
       "route_bytes": 0,
       "duration_s": 327.368,
       "source_recording": {
@@ -9726,13 +11554,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-09-033014-kb5lzk-pactor-1/listen.mp3",
+          "path": "2026-12-09-033014-kb5lzk-pactor-1/listen-93187d7c2084811c949d211a20bdb494a8faa933b14002b5ed0cceee6a06d8b6.mp3",
           "store": "audio",
-          "bytes": 4191212,
-          "sha256": "85c6b6dd23fa1e5743ea314f4b5081274b27846966133fa379609522848b5ea5"
+          "bytes": 4191213,
+          "sha256": "93187d7c2084811c949d211a20bdb494a8faa933b14002b5ed0cceee6a06d8b6"
         }
       ],
-      "audio_bytes": 4191212,
+      "audio_bytes": 4191213,
       "route_bytes": 0,
       "duration_s": 523.84,
       "source_recording": {
@@ -9788,13 +11616,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-09-022945-kb5lzk-pactor-3/listen.mp3",
+          "path": "2026-12-09-022945-kb5lzk-pactor-3/listen-119ea153cb9b4ac7bd10c4c3d4cd95c8f397b11f4c52fe3577be1454d06bd061.mp3",
           "store": "audio",
-          "bytes": 2395436,
-          "sha256": "14ae75c918c75ee3b7840cd71631b74b36cd2522a9f1bc2d2394a9148d8f1983"
+          "bytes": 2395437,
+          "sha256": "119ea153cb9b4ac7bd10c4c3d4cd95c8f397b11f4c52fe3577be1454d06bd061"
         }
       ],
-      "audio_bytes": 2395436,
+      "audio_bytes": 2395437,
       "route_bytes": 0,
       "duration_s": 299.368,
       "source_recording": {
@@ -9850,13 +11678,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-09-013543-k4msu-pactor-3/listen.mp3",
+          "path": "2026-12-09-013543-k4msu-pactor-3/listen-254d5fe423ed281ab4aa5d883a8d971f4ee907c4d7d1d05aa449ab3d2d886e6a.mp3",
           "store": "audio",
-          "bytes": 1345580,
-          "sha256": "48547f39ae2446308b6ee7ab553bec07b14fd5f685dbf2f31d20a75737d73920"
+          "bytes": 1345581,
+          "sha256": "254d5fe423ed281ab4aa5d883a8d971f4ee907c4d7d1d05aa449ab3d2d886e6a"
         }
       ],
-      "audio_bytes": 1345580,
+      "audio_bytes": 1345581,
       "route_bytes": 0,
       "duration_s": 168.122667,
       "source_recording": {
@@ -9912,13 +11740,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-08-222705-k4shp-pactor-3/listen.mp3",
+          "path": "2026-12-08-222705-k4shp-pactor-3/listen-b053bb43bf8b10d90c4cd180dc48b3fd14c0807870e49266d3b70462300f783e.mp3",
           "store": "audio",
-          "bytes": 1380332,
-          "sha256": "4af0887eeb40a5d6820e9ba93403d80bf0835b687b105e6c7f2870ec44c78933"
+          "bytes": 1380333,
+          "sha256": "b053bb43bf8b10d90c4cd180dc48b3fd14c0807870e49266d3b70462300f783e"
         }
       ],
-      "audio_bytes": 1380332,
+      "audio_bytes": 1380333,
       "route_bytes": 0,
       "duration_s": 172.478083,
       "source_recording": {
@@ -9974,13 +11802,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-08-212541-k4msu-pactor-3/listen.mp3",
+          "path": "2026-12-08-212541-k4msu-pactor-3/listen-db69a63575815513fd7bca124e4826e4217fed5d5091eee99a64a0aea129f89d.mp3",
           "store": "audio",
-          "bytes": 1100204,
-          "sha256": "4ecdcbe6b37d31df61fb6e56925a602fc304ec6bb3b308de3ea225d4d5d15466"
+          "bytes": 1100205,
+          "sha256": "db69a63575815513fd7bca124e4826e4217fed5d5091eee99a64a0aea129f89d"
         }
       ],
-      "audio_bytes": 1100204,
+      "audio_bytes": 1100205,
       "route_bytes": 0,
       "duration_s": 137.466667,
       "source_recording": {
@@ -10036,13 +11864,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-08-212213-kb2pcn-8-pactor-3/listen.mp3",
+          "path": "2026-12-08-212213-kb2pcn-8-pactor-3/listen-85c426e4f1201a7a3141542927e850bd1f593ff460c3ad33515ccb1c75ac5aee.mp3",
           "store": "audio",
-          "bytes": 1345004,
-          "sha256": "353bc721a1b1e1199021639890158c3cd3930b43a2196da1b8dd4fbba347854c"
+          "bytes": 1345005,
+          "sha256": "85c426e4f1201a7a3141542927e850bd1f593ff460c3ad33515ccb1c75ac5aee"
         }
       ],
-      "audio_bytes": 1345004,
+      "audio_bytes": 1345005,
       "route_bytes": 0,
       "duration_s": 168.072,
       "source_recording": {
@@ -10096,13 +11924,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-08-151425-kb2pcn-8-pactor-3/listen.mp3",
+          "path": "2026-12-08-151425-kb2pcn-8-pactor-3/listen-9c795aa318cd7ec06b924dc25c2a425fc30b2ebb5a156c4ab7531aca7f1c22b3.mp3",
           "store": "audio",
-          "bytes": 1710764,
-          "sha256": "decee2062e538c48e5f4dfffda17095262190750fbcb3f99b6e57bccf4fab8a7"
+          "bytes": 1710765,
+          "sha256": "9c795aa318cd7ec06b924dc25c2a425fc30b2ebb5a156c4ab7531aca7f1c22b3"
         }
       ],
-      "audio_bytes": 1710764,
+      "audio_bytes": 1710765,
       "route_bytes": 0,
       "duration_s": 213.770667,
       "source_recording": {
@@ -10158,13 +11986,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-08-033246-k0si-ardop/listen.mp3",
+          "path": "2026-12-08-033246-k0si-ardop/listen-bc894cc5d6b8628d9aa794f79395fdd7343008f11b9e86df19a2840a01e7db16.mp3",
           "store": "audio",
-          "bytes": 2150828,
-          "sha256": "d7987882d331b113fccfae91430f7215f4d342fbb3d8dd8af082eb9c87743b31"
+          "bytes": 2150829,
+          "sha256": "bc894cc5d6b8628d9aa794f79395fdd7343008f11b9e86df19a2840a01e7db16"
         }
       ],
-      "audio_bytes": 2150828,
+      "audio_bytes": 2150829,
       "route_bytes": 0,
       "duration_s": 268.8,
       "source_recording": {
@@ -10218,13 +12046,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-07-234145-ws8eoc-pactor-3/listen.mp3",
+          "path": "2026-12-07-234145-ws8eoc-pactor-3/listen-3042a5a60d96e576613cf0fed3288bc93ff70cbc6db845883c5e6533d156367c.mp3",
           "store": "audio",
-          "bytes": 2180780,
-          "sha256": "8f67bc45a815e53a56cba38de2a87973272f80ae1a8e02e03414b491863a38ff"
+          "bytes": 2180781,
+          "sha256": "3042a5a60d96e576613cf0fed3288bc93ff70cbc6db845883c5e6533d156367c"
         }
       ],
-      "audio_bytes": 2180780,
+      "audio_bytes": 2180781,
       "route_bytes": 0,
       "duration_s": 272.52875,
       "source_recording": {
@@ -10280,13 +12108,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-07-210516-n5trs-pactor-3/listen.mp3",
+          "path": "2026-12-07-210516-n5trs-pactor-3/listen-f518d374e02e265960de7af629b8df6debaf6e22bde18cdf1c3dd62cd7d40a09.mp3",
           "store": "audio",
-          "bytes": 1719788,
-          "sha256": "7af9cb51ea010cb161bad92f36c2d163fc035e18ce1530f5202b84928e982ae3"
+          "bytes": 1719789,
+          "sha256": "f518d374e02e265960de7af629b8df6debaf6e22bde18cdf1c3dd62cd7d40a09"
         }
       ],
-      "audio_bytes": 1719788,
+      "audio_bytes": 1719789,
       "route_bytes": 0,
       "duration_s": 214.92,
       "source_recording": {
@@ -10340,13 +12168,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-07-190616-w6ids-ardop/listen.mp3",
+          "path": "2026-12-07-190616-w6ids-ardop/listen-fd5d8667ea34ee1d42383803f160927378e1e89ff07703f180cae3a22d73ec95.mp3",
           "store": "audio",
-          "bytes": 1981292,
-          "sha256": "d356ddc513170b37ad7b8ef85f296848f81dd359a7aefc33512000892cac3b35"
+          "bytes": 1981293,
+          "sha256": "fd5d8667ea34ee1d42383803f160927378e1e89ff07703f180cae3a22d73ec95"
         }
       ],
-      "audio_bytes": 1981292,
+      "audio_bytes": 1981293,
       "route_bytes": 0,
       "duration_s": 247.6,
       "source_recording": {
@@ -10402,13 +12230,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-07-183048-w6ids-ardop/listen.mp3",
+          "path": "2026-12-07-183048-w6ids-ardop/listen-bc8b0deeefa4bae68e1f1bdd168e30b87b29696bb08db54c64a8c92d3000e605.mp3",
           "store": "audio",
-          "bytes": 2166956,
-          "sha256": "bd9e10d96d7eb3cacc602b5f14c079e54a784e067dc07a428febbbeccd547e32"
+          "bytes": 2166957,
+          "sha256": "bc8b0deeefa4bae68e1f1bdd168e30b87b29696bb08db54c64a8c92d3000e605"
         }
       ],
-      "audio_bytes": 2166956,
+      "audio_bytes": 2166957,
       "route_bytes": 0,
       "duration_s": 270.8,
       "label": "1 sent \u00b7 1 received \u00b7 destination receipt confirmed \u00b7 close unconfirmed",
@@ -10464,13 +12292,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-07-181929-w6ids-ardop/listen.mp3",
+          "path": "2026-12-07-181929-w6ids-ardop/listen-74d4a2713c04d1de5c651c1cb405290908623d041c0ead18f77e41238dab4db7.mp3",
           "store": "audio",
-          "bytes": 1170860,
-          "sha256": "628505d21b5b0e53d66b615ec5ab0e09081e61ee91b57e18d6c2cf3a1bc35ba6"
+          "bytes": 1170861,
+          "sha256": "74d4a2713c04d1de5c651c1cb405290908623d041c0ead18f77e41238dab4db7"
         }
       ],
-      "audio_bytes": 1170860,
+      "audio_bytes": 1170861,
       "route_bytes": 0,
       "duration_s": 146.3,
       "label": "1 sent \u00b7 0 received \u00b7 destination receipt confirmed \u00b7 close unconfirmed",
@@ -10526,13 +12354,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-07-053945-k4msu-pactor-3/listen.mp3",
+          "path": "2026-12-07-053945-k4msu-pactor-3/listen-aa44827c7b3d183c9cce7527a40da7f230706495cd65b5f05d59da1285a12790.mp3",
           "store": "audio",
-          "bytes": 940268,
-          "sha256": "f2deb1fee129c76d37ed61b24f1f3543cd0b3f94baa11bb8868827d41b10a5d8"
+          "bytes": 940269,
+          "sha256": "aa44827c7b3d183c9cce7527a40da7f230706495cd65b5f05d59da1285a12790"
         }
       ],
-      "audio_bytes": 940268,
+      "audio_bytes": 940269,
       "route_bytes": 0,
       "duration_s": 117.466667,
       "label": "1 sent \u00b7 0 received \u00b7 destination receipt confirmed \u00b7 close unconfirmed",
@@ -10588,13 +12416,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-07-053456-k4msu-pactor-3/listen.mp3",
+          "path": "2026-12-07-053456-k4msu-pactor-3/listen-ce5a7256b3501bebfc4734520a112850908d78f8eb12ec63ce02cfe1c8711d50.mp3",
           "store": "audio",
-          "bytes": 1779884,
-          "sha256": "b97359ef68c246118e9c5cce157aa87d9f525171ac8875c46474eef6ee5b7776"
+          "bytes": 1779885,
+          "sha256": "ce5a7256b3501bebfc4734520a112850908d78f8eb12ec63ce02cfe1c8711d50"
         }
       ],
-      "audio_bytes": 1779884,
+      "audio_bytes": 1779885,
       "route_bytes": 0,
       "duration_s": 222.416,
       "label": "1 sent \u00b7 1 received \u00b7 destination receipt confirmed \u00b7 close unconfirmed",
@@ -10650,13 +12478,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-07-052039-k4msu-pactor-3/listen.mp3",
+          "path": "2026-12-07-052039-k4msu-pactor-3/listen-4d5a3dc0348a0b0973ec86efe6c29afc6cdd0345e5e452669bd9ec7d8f6ae352.mp3",
           "store": "audio",
-          "bytes": 4460204,
-          "sha256": "5621602c95506c3c832a81122a53416f9a00c252623b70925feede2955866d5e"
+          "bytes": 4460205,
+          "sha256": "4d5a3dc0348a0b0973ec86efe6c29afc6cdd0345e5e452669bd9ec7d8f6ae352"
         }
       ],
-      "audio_bytes": 4460204,
+      "audio_bytes": 4460205,
       "route_bytes": 0,
       "duration_s": 557.469583,
       "label": "1 sent \u00b7 1 received \u00b7 destination receipt confirmed \u00b7 close unconfirmed",
@@ -10712,13 +12540,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-07-051208-ws8eoc-pactor-3/listen.mp3",
+          "path": "2026-12-07-051208-ws8eoc-pactor-3/listen-3f9b3b0660e80a0779a26373555009a08aa639e74070d98e79cb03ecb8447b52.mp3",
           "store": "audio",
-          "bytes": 3459884,
-          "sha256": "1e4d48ca7abb13512c16587b8ab2c1915c13e1d28ad419bfe03713de08f90f04"
+          "bytes": 3459885,
+          "sha256": "3f9b3b0660e80a0779a26373555009a08aa639e74070d98e79cb03ecb8447b52"
         }
       ],
-      "audio_bytes": 3459884,
+      "audio_bytes": 3459885,
       "route_bytes": 0,
       "duration_s": 432.421333,
       "label": "1 sent \u00b7 1 received \u00b7 destination receipt confirmed \u00b7 close unconfirmed",
@@ -10772,13 +12600,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-07-050804-k4msu-pactor-3/listen.mp3",
+          "path": "2026-12-07-050804-k4msu-pactor-3/listen-ecb12ecf5c545885b8856d162e83db7d0dc67b1c766943a3ec4088557463ec90.mp3",
           "store": "audio",
-          "bytes": 1601708,
-          "sha256": "2f9b9c05c21551d7d3c41efd7fb518d992c1cd646185de063048f99cdc817760"
+          "bytes": 1601709,
+          "sha256": "ecb12ecf5c545885b8856d162e83db7d0dc67b1c766943a3ec4088557463ec90"
         }
       ],
-      "audio_bytes": 1601708,
+      "audio_bytes": 1601709,
       "route_bytes": 0,
       "duration_s": 200.142417,
       "label": "1 sent \u00b7 0 received \u00b7 destination receipt confirmed \u00b7 later mail incomplete \u00b7 close unconfirmed",
@@ -10966,13 +12794,13 @@
       ],
       "assets": [
         {
-          "path": "2026-12-05-191438-kb5lzk-pactor-3/listen.mp3",
+          "path": "2026-12-05-191438-kb5lzk-pactor-3/listen-b51a7fe1b062f65d6c1674fcd4de52905ba84587084caf3c12bf58d93ff52d85.mp3",
           "store": "audio",
-          "bytes": 2558060,
-          "sha256": "dddf37cbeb3e2360a0e2827eec2b5821416c4388de63c3e7a0c75353d6cd91a6"
+          "bytes": 2558061,
+          "sha256": "b51a7fe1b062f65d6c1674fcd4de52905ba84587084caf3c12bf58d93ff52d85"
         }
       ],
-      "audio_bytes": 2558060,
+      "audio_bytes": 2558061,
       "duration_s": 319.698667,
       "audio_kind": "rig rx",
       "audio_note": "The retained receive recording has a one-sample capture gap. Partial listening window: only the longest retained continuous receive segment, source samples 0\u201315345536 at 48000 Hz (319.699 s), is selected. Other segments are separated by capture gaps and are not concatenated; this is not the full exchange.",
@@ -11069,13 +12897,13 @@
       ],
       "assets": [
         {
-          "path": "2026-12-05-183519-ve3kpg-pactor-3/listen.mp3",
+          "path": "2026-12-05-183519-ve3kpg-pactor-3/listen-6529b79429b6fae9f3fbd0a8b0867f7d064a7c1a0a962354d7dc569e65276202.mp3",
           "store": "audio",
-          "bytes": 1025516,
-          "sha256": "d247d087ccc304c69f789312450e9fc3f9e5cdf2948fb36356d3dc319359ace7"
+          "bytes": 1025517,
+          "sha256": "6529b79429b6fae9f3fbd0a8b0867f7d064a7c1a0a962354d7dc569e65276202"
         }
       ],
-      "audio_bytes": 1025516,
+      "audio_bytes": 1025517,
       "duration_s": 128.117333,
       "source_recording": {
         "path": "data/evidence/4bf4ea6594a9a1a00066d6adc9217ad331246935e2bad353a666013f2a2aef48/stream-l7278-20261205T1835Z-s00000000000000000000.flac",
@@ -11166,13 +12994,13 @@
       ],
       "assets": [
         {
-          "path": "2026-12-05-053014-ws8eoc-pactor-3/listen.mp3",
+          "path": "2026-12-05-053014-ws8eoc-pactor-3/listen-233982b4d544904a5fca7540806c67baffc02f3766f84ab8338855f064d42ae1.mp3",
           "store": "audio",
-          "bytes": 1185452,
-          "sha256": "7a92109a01a788c9d2ef6e9480d2fc0ba12b0073b16f608f057fb9d9b2639986"
+          "bytes": 1185453,
+          "sha256": "233982b4d544904a5fca7540806c67baffc02f3766f84ab8338855f064d42ae1"
         }
       ],
-      "audio_bytes": 1185452,
+      "audio_bytes": 1185453,
       "duration_s": 148.122667,
       "source_recording": {
         "path": "data/evidence/c4c27aa96b6da1137c7bf21aafab3317317bbdf77ef23bc4a9ccc2780fe7e971/stream-l7278-20261205T0530Z-s00000000000000000000.flac",
@@ -11259,13 +13087,13 @@
       ],
       "assets": [
         {
-          "path": "2026-12-05-051806-ve3kpg-pactor-3/listen.mp3",
+          "path": "2026-12-05-051806-ve3kpg-pactor-3/listen-5318c308c1127b0ae33dfd0f56fb275d08bbb94c7ae8e32ab0310bc130ef8f96.mp3",
           "store": "audio",
-          "bytes": 1095404,
-          "sha256": "d387a5e3d62cacbecd20b44272419e814f77e2a87aee81dd3c325249c06bd17d"
+          "bytes": 1095405,
+          "sha256": "5318c308c1127b0ae33dfd0f56fb275d08bbb94c7ae8e32ab0310bc130ef8f96"
         }
       ],
-      "audio_bytes": 1095404,
+      "audio_bytes": 1095405,
       "duration_s": 136.866667,
       "source_recording": {
         "path": "data/evidence/6b8de0247ff9e55362f0bcfea9e2e729f3db03619927af47d0825e673aaa0ebe/stream-l7278-20261205T0518Z-s00000000000000000000.flac",
@@ -11443,13 +13271,13 @@
       ],
       "assets": [
         {
-          "path": "2026-12-03-140059-wm4rb-pactor-3/listen.mp3",
+          "path": "2026-12-03-140059-wm4rb-pactor-3/listen-ea1b2efd1d6a822ef8f0cb6783d44a098714f0643dd33cdaffaa914a7902ed1c.mp3",
           "store": "audio",
-          "bytes": 1550252,
-          "sha256": "7db1c01f495b05041c1c0ef93ccc1fa1a2c66fb20dcb2dfb02dd651f09b33e6c"
+          "bytes": 1550253,
+          "sha256": "ea1b2efd1d6a822ef8f0cb6783d44a098714f0643dd33cdaffaa914a7902ed1c"
         }
       ],
-      "audio_bytes": 1550252,
+      "audio_bytes": 1550253,
       "duration_s": 193.714667,
       "source_recording": {
         "path": "data/evidence/5221b8ccfdcd7784b5f678a4466b8ac484471a294af2c70e6d1125787defd1d7/stream-l7278-20261203T1401Z-s00000000000000000000.flac",
@@ -11552,13 +13380,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-03-051957-ve3kpg-pactor-3/listen.mp3",
+          "path": "2026-12-03-051957-ve3kpg-pactor-3/listen-cf38b4be070620b7847ad9870f466b577fa81e133f3a9c3f8a5fceae019778c4.mp3",
           "store": "audio",
-          "bytes": 2234732,
-          "sha256": "ee1d27a96c1629d7a080fc7cad4eceec911f77f52f9ec9315b705d64f82f2009"
+          "bytes": 2234733,
+          "sha256": "cf38b4be070620b7847ad9870f466b577fa81e133f3a9c3f8a5fceae019778c4"
         }
       ],
-      "audio_bytes": 2234732,
+      "audio_bytes": 2234733,
       "route_bytes": 0,
       "duration_s": 279.277333,
       "label": "1 sent \u00b7 1 received \u00b7 link closed",
@@ -11678,13 +13506,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-03-051106-k4msu-pactor-3/listen.mp3",
+          "path": "2026-12-03-051106-k4msu-pactor-3/listen-ada8ff704d25b4ae16eb980f0a77d4ca7e9d0fd45da491fe161d39e086bd1e4c.mp3",
           "store": "audio",
-          "bytes": 1735148,
-          "sha256": "bdbe6390e7e993b6776c509a7bccec50fd4610267605970192a4b229e4b51622"
+          "bytes": 1735149,
+          "sha256": "ada8ff704d25b4ae16eb980f0a77d4ca7e9d0fd45da491fe161d39e086bd1e4c"
         }
       ],
-      "audio_bytes": 1735148,
+      "audio_bytes": 1735149,
       "route_bytes": 0,
       "duration_s": 216.818667,
       "label": "1 sent \u00b7 1 received \u00b7 link closed",
@@ -11783,13 +13611,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-03-050749-k4msu-pactor-3/listen.mp3",
+          "path": "2026-12-03-050749-k4msu-pactor-3/listen-4c7ad1d46e206543d4714b4c9991954c2f5d459aa42344a06e36ede195a7bc52.mp3",
           "store": "audio",
-          "bytes": 1050284,
-          "sha256": "bfbed94cb2fcc9e30b31fe26f136305c065d96bd9352d5c059456a181af9e85b"
+          "bytes": 1050285,
+          "sha256": "4c7ad1d46e206543d4714b4c9991954c2f5d459aa42344a06e36ede195a7bc52"
         }
       ],
-      "audio_bytes": 1050284,
+      "audio_bytes": 1050285,
       "route_bytes": 0,
       "duration_s": 131.216,
       "label": "1 sent \u00b7 0 received \u00b7 link closed",
@@ -11876,13 +13704,13 @@
       },
       "assets": [
         {
-          "path": "2026-12-03-044137-ve3kpg-pactor-3/listen.mp3",
+          "path": "2026-12-03-044137-ve3kpg-pactor-3/listen-b9f0362a8698fb409fee5f578ba56b37079e31f4e5b2bd1096769c4623c7da70.mp3",
           "store": "audio",
-          "bytes": 980204,
-          "sha256": "b6c344a921909ff85f60337e17625f8241c8b0d46546e197f4369bcc93204997"
+          "bytes": 980205,
+          "sha256": "b9f0362a8698fb409fee5f578ba56b37079e31f4e5b2bd1096769c4623c7da70"
         }
       ],
-      "audio_bytes": 980204,
+      "audio_bytes": 980205,
       "route_bytes": 0,
       "duration_s": 122.466667,
       "label": "1 sent \u00b7 0 received \u00b7 link closed",
@@ -12117,13 +13945,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-27-061259-ws8eoc-pactor-3/listen.mp3",
+          "path": "2026-11-27-061259-ws8eoc-pactor-3/listen-6c2ca720aff52a8fe50092bd628892f614a91bc16ed615cf270c6b76285cefd2.mp3",
           "store": "audio",
-          "bytes": 2040236,
-          "sha256": "0afbd8609618066a63152c7538aca7929d78c7730c09b9a41519eb0e40ffed40"
+          "bytes": 2040237,
+          "sha256": "6c2ca720aff52a8fe50092bd628892f614a91bc16ed615cf270c6b76285cefd2"
         }
       ],
-      "audio_bytes": 2040236,
+      "audio_bytes": 2040237,
       "route_bytes": 0,
       "duration_s": 254.968,
       "label": "1 sent \u00b7 0 received \u00b7 close unconfirmed",
@@ -12196,13 +14024,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-26-204242-k4msu-pactor-3/listen.mp3",
+          "path": "2026-11-26-204242-k4msu-pactor-3/listen-83e1e44f00979af528de0ad1998771eda3a5f9e178bdc4415d36ca3c3e08d0ca.mp3",
           "store": "audio",
-          "bytes": 1040300,
-          "sha256": "c2aa3904d346cf9be927422acd0465021a54dca086f776bf28545bb1fea802d9"
+          "bytes": 1040301,
+          "sha256": "83e1e44f00979af528de0ad1998771eda3a5f9e178bdc4415d36ca3c3e08d0ca"
         }
       ],
-      "audio_bytes": 1040300,
+      "audio_bytes": 1040301,
       "route_bytes": 0,
       "duration_s": 129.965333,
       "label": "1 sent \u00b7 0 received \u00b7 close unconfirmed",
@@ -12276,13 +14104,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-26-202925-ws8eoc-pactor-3/listen.mp3",
+          "path": "2026-11-26-202925-ws8eoc-pactor-3/listen-24bbaf073e1882387b422c25a3c668a8f3669a8f8f1a639ee216b268a1fe55c6.mp3",
           "store": "audio",
-          "bytes": 990188,
-          "sha256": "076fd93873b56f586c938f2edf27f28b1be47858de22f20fed9f911a22f4b19e"
+          "bytes": 990189,
+          "sha256": "24bbaf073e1882387b422c25a3c668a8f3669a8f8f1a639ee216b268a1fe55c6"
         }
       ],
-      "audio_bytes": 990188,
+      "audio_bytes": 990189,
       "route_bytes": 0,
       "duration_s": 123.714667,
       "label": "1 sent \u00b7 0 received \u00b7 close unconfirmed",
@@ -12356,13 +14184,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-26-141621-ws8eoc-pactor-3/listen.mp3",
+          "path": "2026-11-26-141621-ws8eoc-pactor-3/listen-921a0d60f0fcb6791162764a50cd10de79035d4e6a43424ba23078e303203826.mp3",
           "store": "audio",
-          "bytes": 975020,
-          "sha256": "1130b2dffe0989026d7189f320ba686f1587803c1309c36851b20925c2909c6c"
+          "bytes": 975021,
+          "sha256": "921a0d60f0fcb6791162764a50cd10de79035d4e6a43424ba23078e303203826"
         }
       ],
-      "audio_bytes": 975020,
+      "audio_bytes": 975021,
       "route_bytes": 0,
       "duration_s": 121.816,
       "label": "1 sent \u00b7 0 received \u00b7 close unconfirmed",
@@ -12455,13 +14283,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-25-141137-k4msu-pactor-3/listen.mp3",
+          "path": "2026-11-25-141137-k4msu-pactor-3/listen-e4aeb5f2236da286da75f313a8a9d314179618c8ea4a03537269d8473728ab29.mp3",
           "store": "audio",
-          "bytes": 2574956,
-          "sha256": "a6e9f9cf0c5cd02aca1769b6751ee915b2236fe41b263ae3756697906449e600"
+          "bytes": 2574957,
+          "sha256": "e4aeb5f2236da286da75f313a8a9d314179618c8ea4a03537269d8473728ab29"
         }
       ],
-      "audio_bytes": 2574956,
+      "audio_bytes": 2574957,
       "route_bytes": 0,
       "duration_s": 321.816,
       "label": "0 sent \u00b7 1 received \u00b7 close unconfirmed",
@@ -12554,13 +14382,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-25-133239-k4msu-pactor-3/listen.mp3",
+          "path": "2026-11-25-133239-k4msu-pactor-3/listen-aee1e139bbee1d7843b41a978c17764c4a3eabddaba205a30a0ff9ca682d5d81.mp3",
           "store": "audio",
-          "bytes": 3447596,
-          "sha256": "b5ca0c7989b6e8caf4b71ae6610277fb55970d003353f6482ead5841f02ec994"
+          "bytes": 3447597,
+          "sha256": "aee1e139bbee1d7843b41a978c17764c4a3eabddaba205a30a0ff9ca682d5d81"
         }
       ],
-      "audio_bytes": 3447596,
+      "audio_bytes": 3447597,
       "route_bytes": 0,
       "duration_s": 430.877333,
       "label": "0 sent \u00b7 1 received \u00b7 close unconfirmed",
@@ -12666,13 +14494,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-25-131838-ws8eoc-pactor-1/listen.mp3",
+          "path": "2026-11-25-131838-ws8eoc-pactor-1/listen-41584a83cebd2aff860c0ce8c26392fef62ba438e60c26f4c23a8e8107a61a7c.mp3",
           "store": "audio",
-          "bytes": 2285228,
-          "sha256": "68bd023e928c9809379a6d44cca1f8470986a73eac80d5e1b6192452b0ae1f97"
+          "bytes": 2285229,
+          "sha256": "41584a83cebd2aff860c0ce8c26392fef62ba438e60c26f4c23a8e8107a61a7c"
         }
       ],
-      "audio_bytes": 2285228,
+      "audio_bytes": 2285229,
       "route_bytes": 0,
       "duration_s": 285.578667,
       "label": "0 sent \u00b7 1 received \u00b7 close unconfirmed",
@@ -12844,13 +14672,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-21-053034-k4msu-pactor-3/listen.mp3",
+          "path": "2026-11-21-053034-k4msu-pactor-3/listen-523fb64ebd28dd47d7e16ce64b9a90c23089168c89e55e4e5389dfeeae085a8c.mp3",
           "store": "audio",
-          "bytes": 1115564,
-          "sha256": "dfb8b683f25b537aa3169e0b8498de8999ca1f7c7c778e0d809bf3c97b83fab8"
+          "bytes": 1115565,
+          "sha256": "523fb64ebd28dd47d7e16ce64b9a90c23089168c89e55e4e5389dfeeae085a8c"
         }
       ],
-      "audio_bytes": 1115564,
+      "audio_bytes": 1115565,
       "route_bytes": 0,
       "duration_s": 139.370667,
       "label": "1 sent \u00b7 0 received \u00b7 close unconfirmed",
@@ -12923,13 +14751,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-21-052640-k4msu-pactor-3/listen.mp3",
+          "path": "2026-11-21-052640-k4msu-pactor-3/listen-f9e0c00384e32e340c5f777c49bfc3e1ff9eb554586f7ff3a935d19009aeb1c4.mp3",
           "store": "audio",
-          "bytes": 1250348,
-          "sha256": "0085e24f155703e60ebec9c32b8f32e033afdbf1e110a5e7994b5519a7527cb9"
+          "bytes": 1250349,
+          "sha256": "f9e0c00384e32e340c5f777c49bfc3e1ff9eb554586f7ff3a935d19009aeb1c4"
         }
       ],
-      "audio_bytes": 1250348,
+      "audio_bytes": 1250349,
       "route_bytes": 0,
       "duration_s": 156.221333,
       "label": "1 sent \u00b7 0 received \u00b7 close unconfirmed",
@@ -13002,13 +14830,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-21-051746-k4msu-pactor-3/listen.mp3",
+          "path": "2026-11-21-051746-k4msu-pactor-3/listen-c7bddc8137838fcda3e7725e67740379ef47b654d016c096571c76d2154cd2a5.mp3",
           "store": "audio",
-          "bytes": 875372,
-          "sha256": "1200b10bd9a2d929b119355c9892052a9e93d84e798ec0de0ed801f0191977cf"
+          "bytes": 875373,
+          "sha256": "c7bddc8137838fcda3e7725e67740379ef47b654d016c096571c76d2154cd2a5"
         }
       ],
-      "audio_bytes": 875372,
+      "audio_bytes": 875373,
       "route_bytes": 0,
       "duration_s": 109.365333,
       "label": "1 sent \u00b7 0 received \u00b7 close unconfirmed",
@@ -13081,13 +14909,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-21-051110-k4msu-pactor-3/listen.mp3",
+          "path": "2026-11-21-051110-k4msu-pactor-3/listen-085e37f19c171cf411a1c1f1d7c54120247fb1354bfeda08784ee1a495ff5df5.mp3",
           "store": "audio",
-          "bytes": 830252,
-          "sha256": "1c8252c56ce549601f9c88abc180d78df7c060dbb51d2be88b0f8e9c060b5e72"
+          "bytes": 830253,
+          "sha256": "085e37f19c171cf411a1c1f1d7c54120247fb1354bfeda08784ee1a495ff5df5"
         }
       ],
-      "audio_bytes": 830252,
+      "audio_bytes": 830253,
       "route_bytes": 0,
       "duration_s": 103.712,
       "label": "1 sent \u00b7 0 received \u00b7 close unconfirmed",
@@ -13160,13 +14988,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-21-045645-k4msu-pactor-3/listen.mp3",
+          "path": "2026-11-21-045645-k4msu-pactor-3/listen-47348df12bbaed25ef2fc3b2a36f77751017714f6df0a92a04ae8c4bfc3236fb.mp3",
           "store": "audio",
-          "bytes": 1705580,
-          "sha256": "471baed1f5189f42d461cb18aa074133b777b6f9d05f584ff2d3b95ecb3696c2"
+          "bytes": 1705581,
+          "sha256": "47348df12bbaed25ef2fc3b2a36f77751017714f6df0a92a04ae8c4bfc3236fb"
         }
       ],
-      "audio_bytes": 1705580,
+      "audio_bytes": 1705581,
       "route_bytes": 0,
       "duration_s": 213.122667,
       "label": "1 sent \u00b7 0 received \u00b7 close unconfirmed",
@@ -13259,13 +15087,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-21-044431-k4msu-pactor-3/listen.mp3",
+          "path": "2026-11-21-044431-k4msu-pactor-3/listen-9fe6b20fa4e4a38ba171ec07ec2453dbcf0f49af5255b7a2745e312d2759aadb.mp3",
           "store": "audio",
-          "bytes": 1675628,
-          "sha256": "4d51e0a8cb18cb7faad0719297bc4425457b4429bbf683605058e4a131b0e1c2"
+          "bytes": 1675629,
+          "sha256": "9fe6b20fa4e4a38ba171ec07ec2453dbcf0f49af5255b7a2745e312d2759aadb"
         }
       ],
-      "audio_bytes": 1675628,
+      "audio_bytes": 1675629,
       "route_bytes": 0,
       "duration_s": 209.397333,
       "label": "0 sent \u00b7 1 received \u00b7 close unconfirmed",
@@ -13428,13 +15256,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-17-063717-k4msu-pactor-3/listen.mp3",
+          "path": "2026-11-17-063717-k4msu-pactor-3/listen-c3860ab669554a91483d30d3ba199fa2340ae6e5d640790cb76cfbe08de863d0.mp3",
           "store": "audio",
-          "bytes": 1431980,
-          "sha256": "e0d0a3ce3ea640ca9dc635859bdc86a8f682dd9385e8fc12ce250d5cfbfb11ee"
+          "bytes": 1431981,
+          "sha256": "c3860ab669554a91483d30d3ba199fa2340ae6e5d640790cb76cfbe08de863d0"
         }
       ],
-      "audio_bytes": 1431980,
+      "audio_bytes": 1431981,
       "route_bytes": 0,
       "duration_s": 178.938667,
       "label": "0 sent \u00b7 1 received \u00b7 close unconfirmed",
@@ -13540,13 +15368,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-17-051315-k4msu-pactor-3/listen.mp3",
+          "path": "2026-11-17-051315-k4msu-pactor-3/listen-7cb9732b69c597e2c7049979a0c08d887b626a62840c0876950c5e82a7e18975.mp3",
           "store": "audio",
-          "bytes": 1394924,
-          "sha256": "e7f8d26401dcb6dfecfce9807fabf1a6f1cf67e63b5ea8b7d48b74087f8ff6af"
+          "bytes": 1394925,
+          "sha256": "7cb9732b69c597e2c7049979a0c08d887b626a62840c0876950c5e82a7e18975"
         }
       ],
-      "audio_bytes": 1394924,
+      "audio_bytes": 1394925,
       "route_bytes": 0,
       "duration_s": 174.312,
       "label": "0 sent \u00b7 1 received \u00b7 close unconfirmed",
@@ -13665,13 +15493,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-17-041534-ws8eoc-pactor-3/listen.mp3",
+          "path": "2026-11-17-041534-ws8eoc-pactor-3/listen-614ab6ad6975be2c65832d7dc2d86d1ca4f753e435f42f48c48ddb5a70fece72.mp3",
           "store": "audio",
-          "bytes": 1844972,
-          "sha256": "4308738a2358992e25d97c875da774ae8299f4fe4ef27b30a76977077387c703"
+          "bytes": 1844973,
+          "sha256": "614ab6ad6975be2c65832d7dc2d86d1ca4f753e435f42f48c48ddb5a70fece72"
         }
       ],
-      "audio_bytes": 1844972,
+      "audio_bytes": 1844973,
       "route_bytes": 0,
       "duration_s": 230.568,
       "label": "0 sent \u00b7 2 received \u00b7 close unconfirmed",
@@ -13764,13 +15592,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-16-223432-ws8eoc-pactor-3/listen.mp3",
+          "path": "2026-11-16-223432-ws8eoc-pactor-3/listen-a08b3bcaaa3bcb53905b79e25cc1e4369d32aa60c738463454c96d86c9ffa3a0.mp3",
           "store": "audio",
-          "bytes": 1504940,
-          "sha256": "5900e25737cc8cb6ac391bbd29e70aa572d3256dc1813ee6bf0dff887648d749"
+          "bytes": 1504941,
+          "sha256": "a08b3bcaaa3bcb53905b79e25cc1e4369d32aa60c738463454c96d86c9ffa3a0"
         }
       ],
-      "audio_bytes": 1504940,
+      "audio_bytes": 1504941,
       "route_bytes": 0,
       "duration_s": 188.061333,
       "label": "0 sent \u00b7 1 received \u00b7 close unconfirmed",
@@ -13933,13 +15761,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-14-155747-ws8eoc-pactor-3/listen.mp3",
+          "path": "2026-11-14-155747-ws8eoc-pactor-3/listen-c5f9b1334c951830f2b27c799625d0f74c587facde4c7135f09588d8f4317dac.mp3",
           "store": "audio",
-          "bytes": 1954988,
-          "sha256": "a5cc9772684c76f9b86d17f5dfb083486bd94e35b8c77b3333dbe124c22a9821"
+          "bytes": 1954989,
+          "sha256": "c5f9b1334c951830f2b27c799625d0f74c587facde4c7135f09588d8f4317dac"
         }
       ],
-      "audio_bytes": 1954988,
+      "audio_bytes": 1954989,
       "route_bytes": 0,
       "duration_s": 244.317333,
       "label": "0 sent \u00b7 1 received \u00b7 close unconfirmed",
@@ -14032,13 +15860,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-14-153036-k4msu-pactor-3/listen.mp3",
+          "path": "2026-11-14-153036-k4msu-pactor-3/listen-3fad1e7751e8a011bba3f00892bf59da0dee7f7852423e95d94da6acb9d22d10.mp3",
           "store": "audio",
-          "bytes": 2615084,
-          "sha256": "72c243213680b2def978664fb06a8e3bd28bb297a3e1ab3cfa9e16b6a2f5ddb8"
+          "bytes": 2615085,
+          "sha256": "3fad1e7751e8a011bba3f00892bf59da0dee7f7852423e95d94da6acb9d22d10"
         }
       ],
-      "audio_bytes": 2615084,
+      "audio_bytes": 2615085,
       "route_bytes": 0,
       "duration_s": 326.824,
       "label": "0 sent \u00b7 1 received \u00b7 close unconfirmed",
@@ -14119,13 +15947,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-14-152707-k4msu-pactor-3/listen.mp3",
+          "path": "2026-11-14-152707-k4msu-pactor-3/listen-ff7b23938a7d3e5eb8e2d6f057a5c34d0689e92bc90d194b49c037d01aec44e3.mp3",
           "store": "audio",
-          "bytes": 1140332,
-          "sha256": "85b12f8653def5ed95286b84d471715fa48c578a1b4d8ba92026cedbb9c4426e"
+          "bytes": 1140333,
+          "sha256": "ff7b23938a7d3e5eb8e2d6f057a5c34d0689e92bc90d194b49c037d01aec44e3"
         }
       ],
-      "audio_bytes": 1140332,
+      "audio_bytes": 1140333,
       "route_bytes": 0,
       "duration_s": 142.477333,
       "label": "0 sent \u00b7 1 received \u00b7 close unconfirmed",
@@ -14214,13 +16042,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-14-054208-ws8eoc-pactor-3/listen.mp3",
+          "path": "2026-11-14-054208-ws8eoc-pactor-3/listen-74966b8beaaaf7f6f5454d96c7f4b8802f5a4c1a7a56c4ce4fc5502f9fcfc8df.mp3",
           "store": "audio",
-          "bytes": 1532012,
-          "sha256": "7c24cbed1745d328dc83ee0ac5e76ef618a64dbac07b23ed13df53121807c436"
+          "bytes": 1532013,
+          "sha256": "74966b8beaaaf7f6f5454d96c7f4b8802f5a4c1a7a56c4ce4fc5502f9fcfc8df"
         }
       ],
-      "audio_bytes": 1532012,
+      "audio_bytes": 1532013,
       "route_bytes": 0,
       "duration_s": 191.445333,
       "label": "0 sent \u00b7 1 received \u00b7 close unconfirmed",
@@ -14267,13 +16095,13 @@
       ],
       "assets": [
         {
-          "path": "2026-11-08-211743-ve2ims-vara-chat/listen.mp3",
+          "path": "2026-11-08-211743-ve2ims-vara-chat/listen-384919bcbb4199ae91efd1fa81b2ab9f7c4557101a5a9b742632aa8898ec8a7e.mp3",
           "store": "audio",
-          "bytes": 999020,
-          "sha256": "cdcfc517a7680151a7c4271d8c909feb02d47841e7cda625328ac66d88e39dbd"
+          "bytes": 999021,
+          "sha256": "384919bcbb4199ae91efd1fa81b2ab9f7c4557101a5a9b742632aa8898ec8a7e"
         }
       ],
-      "audio_bytes": 999020,
+      "audio_bytes": 999021,
       "route_bytes": 0,
       "duration_s": 124.810667,
       "outcome": {
@@ -14439,13 +16267,13 @@
       },
       "assets": [
         {
-          "path": "2026-11-07-174400-ws8eoc-pactor-3/listen.mp3",
+          "path": "2026-11-07-174400-ws8eoc-pactor-3/listen-e4af7c5dd8db792d93f3bc6b7ccafe7b0cf492bf93610eac043e022e7c6e9c0c.mp3",
           "store": "audio",
-          "bytes": 1190252,
-          "sha256": "26893d53d3f6b90cbbeee6bff81f9c55f8285a866b5158f008a3f4a67a84966f"
+          "bytes": 1190253,
+          "sha256": "e4af7c5dd8db792d93f3bc6b7ccafe7b0cf492bf93610eac043e022e7c6e9c0c"
         }
       ],
-      "audio_bytes": 1190252,
+      "audio_bytes": 1190253,
       "route_bytes": 0,
       "duration_s": 148.714667,
       "label": "1 sent \u00b7 0 received \u00b7 close unconfirmed",
@@ -110304,11 +112132,101 @@
       "entry": "2026-12-26-192749-ku0hn-10-data2g",
       "decision": "admit",
       "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/2780cca8d547d17d2eea97a42e7b1fa2004ac3219c1a99f31563767d9e59662e/arm.log",
+      "entry": "2026-12-26-194214-ku0hn-10-data2g",
+      "decision": "admit",
+      "reason": "The gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/7d60356d9553c681c7283fb135b4b02c930a7ab46f255838c8b1871caf3b2a53/arm.log",
+      "entry": "2026-12-27-000823-kg9ni-2-aether-hf",
+      "decision": "admit",
+      "reason": "The RadioPost session records a delivery receipt."
+    },
+    {
+      "source": "data/evidence/1e136887a2c54fd4241c6cf91275b0e8d577e67b602472d8cfd15ac84fa0a824/arm.log",
+      "entry": "2026-12-27-005003-kg9ni-2-aether-hf",
+      "decision": "admit",
+      "reason": "The RadioPost session records a complete received message."
+    },
+    {
+      "source": "data/evidence/04cf32289d08345863ba12ce752277ac2303b9f8d254308788f847bfea8924da/arm.log",
+      "entry": "2026-12-27-015527-ku0hn-10-data2g",
+      "decision": "admit",
+      "reason": "The gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/8773dbec5e8987063aa1f50331617cebf0e2b383139c0faaf25a1c6ef9ac7063/arm.log",
+      "entry": "2026-12-27-021417-k7ek-10-data2g",
+      "decision": "admit",
+      "reason": "The gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/fb844bedb3fe687bc87c6ae80fe7aa0c434d8fa4d779326bddbaa902b95e6b58/arm.log",
+      "entry": "2026-12-27-022401-k7ek-10-data2g",
+      "decision": "admit",
+      "reason": "The gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/f12f817c3fb214ed0574e71b6a6b3f85ddab1303209816459b5e968e3f4014ff/arm.log",
+      "entry": "2026-12-27-045802-kk4oda-1-aether-hf",
+      "decision": "admit",
+      "reason": "The RadioPost session records a delivery receipt."
+    },
+    {
+      "source": "data/evidence/c11f70bf2d72f9f1a4693a14818493d1e6766fc17d720a59547d61312ddf61b8/arm.log",
+      "entry": "2026-12-27-172403-ns0a-ardop-burst",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/1e758c17980973fc62892bf1eb44c6de7f21dd20287b4211d3d7b6f09de1c6db/arm.log",
+      "entry": "2026-12-27-173226-w6ids-ardop-burst",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/a6feaeac3981e6378f8547a8d78f421900cfb0afa28af0a5f91d39ea27fb1f8c/arm.log",
+      "entry": "2026-12-27-173811-n5tw-ardop-burst",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/2fe6f7b40373081c6179b7a2b0e0cf28d9abddca982951dbd40abf4d3e0a96a2/arm.log",
+      "entry": "2026-12-27-174429-ns0a-ardop-burst",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/22020a18039d5e6f447a8cc72d81d943a45453fc0a0ba35b75a13508f6a533c1/arm.log",
+      "entry": "2026-12-27-175023-w6ids-ardop-burst",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/a7ab93a64906ed12e2183e520e77fa0a959485edcc62f69a1c00848911689943/arm.log",
+      "entry": "2026-12-27-180054-ns0a-ardop-burst",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/a5195919fa37b05bbc8454db6e6fcd1202189641ddf82bad38af2875ca25275b/arm.log",
+      "entry": "2026-12-27-180705-w6ids-ardop-burst",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
+    },
+    {
+      "source": "data/evidence/9f39ce3a9dbf04d8b3fcc33f55849666c1e39c56ee8608d1e3a0d2f6972ee678/arm.log",
+      "entry": "2026-12-27-181243-n5tw-ardop-burst",
+      "decision": "admit",
+      "reason": "The original transcript confirms the completed send; the gateway accepted the message and answered FF after its body."
     }
   ],
   "inventory": {
     "original_run_files": 6293,
-    "distinct_candidates": 6608,
+    "distinct_candidates": 6623,
     "scope": "Retained original on-air transcripts, gateway audit, P3 census and VARA chat contact census; identity and completion checked against retained provenance, capture metadata and private destination-mail evidence. No live station operation.",
     "recent_census": {
       "from_utc": "2026-12-03T00:00:00Z",

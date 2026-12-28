@@ -85,7 +85,7 @@ def proved(since):
     """Whether a cleanup since then read the transmitter as off."""
     try:
         row = json.loads((claim.state_dir() / 'cleanup.json').read_text(encoding='utf-8'))
-        return row['at'] >= since and (row['line'] == 'low' or row['cat'] == 'ok')
+        return row['at'] >= since and (row['line'] in ('low', 'vox') or row['cat'] == 'ok')
     except (OSError, ValueError, KeyError, TypeError):
         return False
 

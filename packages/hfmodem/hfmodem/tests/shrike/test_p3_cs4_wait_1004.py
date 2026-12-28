@@ -244,16 +244,53 @@ def test_reader_before_tick_ack_at_95_releases_before_expiry():
     assert host.arq.transfer_unconfirmed is None
 
 
-@pytest.mark.parametrize('method', ['on_host_disconnect', 'on_host_abort'])
-def test_explicit_end_after_old_bound_retains_without_credit(method):
+@pytest.mark.parametrize('ends', [('on_host_disconnect', 'on_host_disconnect'), ('on_host_abort',),
+                                  ('on_host_disconnect', 'on_host_abort')])
+def test_explicit_end_after_old_bound_retains_without_credit(ends):
     host, seam, _ = waiting()
     host.tick(elapsed_ticks=9)
     before = held(host, seam)
-    getattr(host.arq, method)()
+    for method in ends:
+        assert host.arq.state == arq.State.CONNECTED and held(host, seam) == before
+        getattr(host.arq, method)()
     retained = assert_retained(host, seam, before)
     control(host, 2)
     assert host.arq.transfer_unconfirmed is retained
     assert tuple(seam.frames) == before[7]
+
+
+def test_a_disconnect_in_the_wait_sends_the_rest_and_then_the_goodbye():
+    host, seam, _ = waiting()
+    a, before = host.arq, held(host, seam)
+    a.on_host_disconnect()
+    assert held(host, seam) == before and a._mail_cs4_wait == 0
+    host.tick()
+    assert tuple(seam.frames) == rekeyed(before, 0)
+    control(host, 2)
+    for _ in range(len(before[2])):
+        if a.state != arq.State.CONNECTED:
+            break
+        host.tick()
+        control(host, 1 + (a.tx_seq & 1))
+    assert a.state == arq.State.DISCONNECTING
+    assert b''.join(payload for _, _, payload in seam.frames[len(before[7]):]) == before[2]
+    _, status, payload = seam.frames[-1]
+    assert status & spec.STATUS_QRT and not payload
+    control(host, 1 + (a.tx_seq & 1))
+    assert a.state == arq.State.DISCONNECTED and a.transfer_unconfirmed is None
+
+
+def test_a_disconnect_in_a_wait_never_answered_ends_at_its_limit():
+    host, seam, _ = waiting()
+    before = held(host, seam)
+    host.tick(elapsed_ticks=9)
+    host.arq.on_host_disconnect()
+    host.tick(elapsed_ticks=86)
+    assert host.arq.state == arq.State.CONNECTED and host.arq._mail_cs4_wait == 95
+    resent = len(seam.frames) - len(before[7])
+    host.tick()
+    assert_retained(host, seam, before, resent)
+    assert not any(status & spec.STATUS_QRT for _, status, _ in seam.frames)
 
 
 def test_new_contact_clears_wait_and_does_not_replay_retained_history():

@@ -14,7 +14,7 @@ from hfmodem.core.resample import FirDecimator
 from . import words
 from .coding import prepare_graphs
 from .frames import Data, encode_call
-from .link import Session
+from .link import Burst, Session
 from .modem import WAVEFORMS
 from .profile import CONTROL, KEYDOWN, LADDERS, MODES, RATE
 from .receiver import detect_pattern
@@ -26,7 +26,8 @@ class MercuryRuntime:
     version = failure = attached = None
     told = transmitting = False
 
-    def __init__(self, emit, *, contact, limit=KEYDOWN, advice=None, waves=WAVEFORMS):
+    def __init__(self, emit, *, contact, limit=KEYDOWN, advice=None, waves=WAVEFORMS, marked=False):
+        self.marked, self.opening = marked, None
         self.emit, self.contact, self.advice = emit, contact, advice
         self.state = Session(waves, limit=limit)
         # A burst is recognized only once it is complete, and energy alone may be noise.
@@ -165,7 +166,7 @@ class MercuryRuntime:
             self._turn(burst)
             self._publish()
         try:
-            audio = burst.render(state.waves)
+            audio = burst.render(state.waves, marked=self.marked)
             latest = None if math.isinf(burst.latest) else round(burst.latest*CARD)
             width = getattr(state, "bandwidth", state.width) if state.seed else state.width
             if state.state == "cq":
@@ -256,6 +257,9 @@ class MercuryRuntime:
         if (state.state, state.last) == was:
             return
         if not result.seed:
+            if self.marked and raw[0] >> 5 == 6 and state.state in ("answering", "linked"):
+                # The long tone call alone outlasts the console's receive history.
+                self.opening = self._samples[-MODES[name].samples-3200:], Burst(name, (raw,))
             closed = words.disconnects(raw)
             what = "disconnect" if closed else words.accepts(state) if raw[1] & 128 else f"call from {state.source}"
             self._tell("rx", words.heard(name, what, db), at)
@@ -286,6 +290,7 @@ class MercuryRuntime:
     def _release(self):
         if self.active:
             return
+        self.opening = None
         self.contact.release_if(lambda: not self.active, peer_closed=self.state.peer_closed)
         self.state.peer_closed = None
 

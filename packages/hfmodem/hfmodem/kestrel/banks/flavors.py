@@ -18,7 +18,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .bank import (BANDWIDTHS, CQ_SLOT, GRID480_ROWS, PHASES, UNKNOWN_PHASE, WHITENER_SEED, _freeze, _integer, _plain,
+from .bank import (BANDWIDTHS, CQ_SLOT, PHASES, UNKNOWN_PHASE, WHITENER_SEED, _freeze, _integer, _plain,
                    builtin_psk, generate_other, layouts, phase_array, range_text, ranges)
 
 GENERATOR_FLAVORS = ('vb6-rnd', 'xara-keygen-v1')
@@ -310,7 +310,7 @@ def builtin_generator():
              phase=dict(ofdm=WHITENER_SEED, psk=WHITENER_SEED, order='row-major'), post=[])
     drawn = expand('vb6-rnd', g, draw=()).psk.astype(np.int64)
     rows, res = builtin_psk()
-    add = [0] * GRID480_ROWS + [c for c, _ in tg._GRID_LAW.values()]
+    add = [c for c, _ in tg._GRID_LAW.values()]
     known = []
     for row, c in enumerate(add):
         cols = np.flatnonzero(res[row])

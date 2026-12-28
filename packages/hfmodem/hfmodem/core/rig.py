@@ -21,7 +21,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from hfmodem.core import audio_copy, band, posix, rigs
+from hfmodem.core import audio_copy, band, hamlib, posix, rigs
 from hfmodem.core.operations import LeaseTimeout, OperationGate, leased
 from hfmodem.core.ptt import KEY_BACKSTOP_S, VOX_DEVICE, Ptt, PttError
 from hfmodem.core.regulatory import Control, Emission, NotPermitted, Profile
@@ -360,10 +360,19 @@ class Rig:
     def receiver_free(self) -> bool:
         """No dial pin, key or outstanding CAT release."""
         with self._lock:
-            last = self.attempts.get(self._seq)
-            return (not self.keyed and not self.retired and not self._dial_pins
-                    and (last is None or last.accounted and last.off is not None
-                         and last.off.state == "accepted"))
+            return not self._dial_pins and self._filter_free()
+
+    @property
+    def filter_free(self) -> bool:
+        """A dial pin fixes frequency but permits a receive filter change."""
+        with self._lock:
+            return self._filter_free()
+
+    def _filter_free(self):
+        last = self.attempts.get(self._seq)
+        return (not self.keyed and not self.retired
+                and (last is None or last.accounted and last.off is not None
+                     and last.off.state == "accepted"))
 
     @property
     def retired(self) -> bool:
@@ -486,6 +495,9 @@ class Rig:
             if not self.identity_advisory or isinstance(exc, IdentityMismatch):
                 raise
             got = ""
+        if got == hamlib.NET_NAME and self.model == "generic":
+            notes.append("warning: rigctld names another rigctld and not the radio; identity unverified.")
+            got = self.identity or got
         unreadable = not got or (self.identity_advisory and got == "?")
         if self.identity and unreadable and self.identity_advisory:
             notes.append("warning: rig model via rigctld is unreadable; identity unverified.")
@@ -834,7 +846,9 @@ class Rig:
             settle_s: float = 0.0, responding: bool = False,
             sample_now=None, deadline_index=None, attended: bool = False,
             open: bool = False, key_limit_s: float | None = None,
-            key_kind: str = "voice") -> KeyToken:
+            key_kind: str = "voice", beacon_limit_s: float | None = None) -> KeyToken:
+        """Key for `duration_s`, at most `max_key_s`. `beacon_limit_s` takes its place for
+        a mode whose every transmission is longer, and is that mode's own length."""
         if key_kind not in ("voice", "tune"):
             raise ValueError("key_kind must be voice or tune")
         cap = getattr(self, f"{key_kind}_max_key_s") if attended else self.max_key_s
@@ -842,6 +856,12 @@ class Rig:
             if type(key_limit_s) not in (int, float) or not math.isfinite(key_limit_s) or key_limit_s <= 0:
                 raise ValueError("key_limit_s must be finite and positive")
             cap = min(cap, key_limit_s)
+        if beacon_limit_s is not None:
+            if type(beacon_limit_s) not in (int, float) or not math.isfinite(beacon_limit_s) or beacon_limit_s <= 0:
+                raise ValueError("beacon_limit_s must be finite and positive")
+            if open or duration_s is None or attended:
+                raise ValueError("beacon_limit_s is for a transmission of known length")
+            cap = float(beacon_limit_s)
         if duration_s is None and not open:
             raise TypeError("finite key requires duration_s")
         if not self.transmit:
@@ -873,7 +893,7 @@ class Rig:
                     deadline = cap + _WATCHDOG_SLACK_S if attended else None
                 else:
                     deadline = self._deadline(duration_s, settle_s,
-                        limit_s=cap + _WATCHDOG_SLACK_S if attended else None)
+                        limit_s=cap + _WATCHDOG_SLACK_S if attended else beacon_limit_s)
                 self._key_lease = self._borrow_key(cap + _WATCHDOG_SLACK_S if deadline is None else deadline)
                 try:
                     self._windows_tx_admission(armed=True)

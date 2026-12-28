@@ -20,9 +20,25 @@ def mode_root(name):
     return data_root() / 'working' / name
 
 
-MODES = ('pactor', 'vara', 'ardop', 'rpr', 'mercury', 'data2g', 'aether')
-WIDTHS = {'vara': (500, 2300, 2750), 'ardop': (200, 500, 1000, 2000), 'rpr': (500,),
-          'mercury': (500, 2300, 2750), 'data2g': (500, 1200, 2300), 'aether': (500, 2300)}
+MODES = ('pactor', 'vara', 'ardop', 'rpr', 'mercury', 'data2g', 'aether', 'ion')
+WIDTHS = {'vara': (500, 2300, 2750), 'ardop': (200, 500, 1000, 2000, 2400), 'rpr': (500,),
+          'mercury': (500, 2300, 2750), 'data2g': (500, 1200, 2300), 'aether': (500, 2300),
+          'ion': (2450,)}
+
+
+class BandList(argparse.Action):
+    """An option that takes bands spelled with commas, spaces or both."""
+
+    def __init__(self, *args, bands, every=False, **kw):
+        super().__init__(*args, **kw)
+        self.bands, self.every = bands, every
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        from hfmodem.contact.beacon_hop import band_list
+        try:
+            setattr(namespace, self.dest, band_list(values, self.bands, self.every))
+        except ValueError as error:
+            raise argparse.ArgumentError(self, str(error)) from None
 
 
 def read_roster(path):

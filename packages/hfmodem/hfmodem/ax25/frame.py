@@ -25,6 +25,12 @@ def address(call: str, *, last: bool = False, flag: bool = False) -> bytes:
         0x60 | ssid << 1 | int(flag) << 7 | int(last)])
 
 
+def callsign(raw: bytes) -> str:
+    name = ''.join(chr(c >> 1) for c in raw[:6]).rstrip()
+    ssid = raw[6] >> 1 & 15
+    return f'{name}-{ssid}' if ssid else name
+
+
 def validate_address(raw: bytes) -> None:
     if len(raw) != 7:
         raise ValueError("an address must have seven bytes")

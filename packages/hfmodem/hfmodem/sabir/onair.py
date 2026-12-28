@@ -25,6 +25,8 @@ from hfmodem.core.busy import FULL_BAND, is_busy, level_range, receiver_fault
 from hfmodem.core.claim import ADMISSION_TIMEOUT
 from hfmodem.core.devices import find_device, list_devices
 from hfmodem.core.ptt import PttError, arming_refusal
+from hfmodem.core.dialcheck import hold_dial
+from hfmodem.core.rig import RigError
 from hfmodem.core.rigs import RIGS
 from hfmodem.sabir import offair, radio
 from hfmodem.sabir.floor import beacon as wspr
@@ -371,6 +373,11 @@ def _keyed(args, burst: Burst, dial: int, rules: regulatory.Profile, admission, 
             return 1
         print("  --force: transmitting over an occupant")
 
+    try:
+        hold_dial(dial, rig.get_freq, rig.qsy)
+    except RigError as exc:
+        print(exc)
+        return 2
     try:
         rig.arm()
     except PttError as exc:

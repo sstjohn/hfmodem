@@ -41,10 +41,12 @@ FORMS = {
     'vara-2750': _wide('VARA 2750', 'vara', 2750, '2750'),
     'aether-500': _wide('Aether HF 500', 'aether', 500, '500'),
     'aether-2300': _wide('Aether HF 2300', 'aether', 2300, '2300'),
+    'ion-2450': _wide('Ion HF 2450', 'ion', 2450, '2450'),
     'ardop-200': _wide('ARDOP 200', 'ardop', 200, '200'),
     'ardop-500': _wide('ARDOP 500', 'ardop', 500, '500'),
     'ardop-1000': _wide('ARDOP 1000', 'ardop', 1000, '1000'),
     'ardop-2000': _wide('ARDOP 2000', 'ardop', 2000, '2000'),
+    'ardop-2400': _wide('ARDOP 2400', 'ardop', 2400, '2400'),
     'mercury-500': _wide('Mercury 500', 'mercury', 500, '500'),
     'mercury-2300': _wide('Mercury 2300', 'mercury', 2300, '2300'),
     'mercury-2750': _wide('Mercury 2750', 'mercury', 2750, '2750'),
@@ -53,6 +55,7 @@ FORMS = {
     'data2g-2300': _wide('Data2G 2300', 'data2g', 2300, '2300'),
     'js8': TransmitForm('JS8', 'js8', 50, (-95, 315)),
     'rpr-500': _wide('Robust Packet', 'rpr', 500, '500'),
+    'packet-500': _wide('HF packet', 'packet', 500, '500'),
     # A block of three signals; some one-signal controls reach 505.
     'sitor': TransmitForm('SITOR-A', 'sitor', 500, (-65, 465)),
 }
@@ -114,9 +117,11 @@ def placement(channel, form, dial_hz):
     return warnings
 
 
-def modem_caps(channel, *, vara_bandwidth=None):
+def modem_caps(channel, *, vara_bandwidth=None, ardop_bandwidth=2000):
     from .chat_channels import MODES
-    caps = {name: next((cap for form, cap in reversed(mode.ceilings) if fits(channel, FORMS[form])), None)
+    caps = {name: next((cap for form, cap in reversed(mode.ceilings)
+                        if fits(channel, FORMS[form])
+                        and (name != 'ardop' or FORMS[form].nominal_hz <= ardop_bandwidth)), None)
             for name, mode in MODES.items()}
     if vara_bandwidth is not None:
         caps['vara'] = f'BW{vara_bandwidth}'

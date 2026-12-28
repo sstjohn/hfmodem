@@ -104,6 +104,7 @@ class PtcLink:
     unproto_mode = '1'
     #: The MYLevel `setup` leaves; a call capped below it restores it once its link ends.
     mylevel = 3
+    rx_width = None
     #: The baud of the unproto the PTC last heard, where the station's own PTC says.
     heard_baud = staticmethod(lambda: None)
     #: The longest unproto job the station's own PTC keys, in seconds; None with no known limit.
@@ -191,8 +192,12 @@ class PtcLink:
             self.entry = self.station.entry_watch = EntryWatch(automatic, variant)
         try:
             self.disconnect_reason = None
+            if self.rx_width:
+                self.rx_width.call('pactor', level)
             self._ask(f'C {_OPERATOR[variant]}{peer}')
         except PtcError:
+            if self.rx_width:
+                self.rx_width.restore('pactor')
             self._cancel_entry()
             self._uncap()
             raise
@@ -285,6 +290,8 @@ class PtcLink:
                 self.not_sent = self.not_sent or 'aborted'
 
     def _ended(self):
+        if self.rx_width:
+            self.rx_width.restore('pactor')
         self._cancel_entry()
         self._tearing_down = True
         self._redialing = self._frozen = False

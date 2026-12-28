@@ -149,6 +149,8 @@ class _HostIO:
             return
         self.modem._incoming_pending_at = None
         self.transport.connected(caller, called, bw)
+        # The same receive step can still owe an immediate confirmation.
+        self.modem._rx_bandwidth = bw
         self.modem.peer_closed = None
         self.modem._connected = True
         self.modem._intent_active = True
@@ -313,6 +315,7 @@ class VaraHostModem(ModemCore):
         self._incoming_pending_at = None
         self._chat = False
         self._connected = False
+        self._rx_bandwidth = None
         self.peer_closed = None
         self._closing = False
         self._close_discards = False
@@ -393,6 +396,9 @@ class VaraHostModem(ModemCore):
 
     def _replace_station(self, *, calling=False, preserve_data=False, reason='replacement'):
         old = self.station
+        self._rx_bandwidth = None
+        if not calling and (width := getattr(self._transport, 'rx_width', None)):
+            width.restore('vara')
         contact_ended(old, reason)
         if self.incoming_pending:
             self.attempt_caller = old.caller if old.caller not in ('', CALLER_UNKNOWN) else None
@@ -966,6 +972,11 @@ class VaraHostModem(ModemCore):
             return
         return _completion.then(_completion.with_context(self._lock, _tx_block_1), _tx_after_4)
 
+    def _accepted_width(self, bandwidth):
+        if width := getattr(self._transport, 'rx_width', None):
+            from hfmodem.core.rxwidth import vara_gap
+            width.connected('vara', bandwidth, vara_gap(self.station))
+
     def poll_registration(self):
         due = self._registration_due
         if due is not None and self.observer is not None and self._clock() >= due:
@@ -1134,6 +1145,8 @@ class VaraHostModem(ModemCore):
                             pending_cq = None
                             self._cq_pending = False
                         self._replace_station(calling=True, preserve_data=True)
+                        if width := getattr(self._transport, 'rx_width', None):
+                            width.call('vara', self.bandwidth)
                         self._intent_active = True
                         def _tx_resume_21(_tx_value_22):
                             return _tx_after_20()
@@ -1224,6 +1237,10 @@ class VaraHostModem(ModemCore):
                         if (not self._closing and not self._intent_active and self._events.empty()
                                 and self.station.state in (VaraState.DISCONNECTED, VaraState.LISTENING)):
                             self._admission_closing = False
+                        if self._rx_bandwidth is not None:
+                            bw, self._rx_bandwidth = self._rx_bandwidth, None
+                            if self.station.state == VaraState.CONNECTED and not self._closing:
+                                self._accepted_width(bw)
                         depth = self.station.pending_bytes
                         if depth != self._buffer:
                             self._buffer = depth

@@ -61,6 +61,7 @@ def test_main_warns_before_run():
 def test_p1_lead_at_session_start(tmp_path, monkeypatch, lead_ms, options, uses_p1):
     monkeypatch.delenv('HFMODEM_STATION', raising=False)
     monkeypatch.setenv('HFMODEM_RIG', 'generic')
+    monkeypatch.setattr(onair, '_CAPTURE_ROOTS', {})
     monkeypatch.setitem(onair.RIGS['generic'], 'settle', lead_ms / 1000)
     args = onair.build_parser().parse_args([
         '--mycall', 'W1TEST', '--outdir', str(tmp_path / 'call'), *options])

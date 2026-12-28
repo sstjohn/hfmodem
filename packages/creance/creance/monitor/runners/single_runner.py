@@ -103,6 +103,10 @@ class Packet:
         if protocol == 'rpr':
             from hfmodem.brubru.rx import Receiver
             self.rate = 9600
+        elif protocol == 'packet':
+            from functools import partial
+            from hfmodem.brubru import fsk
+            Receiver, self.rate = partial(fsk.Receiver, centre or fsk.CENTRE), fsk.RATE
         elif protocol == 'ale':
             from hfmodem.bateleur.ale.fsk import DualReceiver as Receiver
             self.rate = 8000
@@ -114,28 +118,36 @@ class Packet:
             from functools import partial
             from hfmodem.peregrine import pdu, phy
             Receiver, self.rate = partial(phy.Receiver, pdu.whole), phy.FS
-        elif protocol == 'air-selcal':
+        elif protocol in ('air-selcal', 'selcal'):
             from hfmodem.peregrine.selcal import FS as rate, Receiver
             self.rate = rate
         else:
             from hfmodem.bateleur.selcall.fsk import Receiver
             self.rate = 8000
         self.rx, self.decimator = Receiver(), FirDecimator(FS, self.rate)
+        if protocol in ('rpr', 'packet'):
+            from hfmodem.ax25.heard import Repeats
+            self.repeats = Repeats()
+
+    def frame(self, at, raw, **more):
+        """An AX.25 frame as an event: the frame itself, and any APRS report in it."""
+        from hfmodem.ax25 import heard
+        one = heard.read(raw)
+        return one, dict(raw=raw.hex(), repeat=self.repeats(raw, at), **one.facts(), **more)
 
     def records(self, rows):
         for r in rows:
             if self.protocol == 'rpr':
-                from hfmodem.ax25.frame import parse
-                for frame in r.frames:
-                    decoded = parse(frame)
-                    def callsign(address):
-                        call = ''.join(chr(b >> 1) for b in address[:6]).strip()
-                        ssid = (address[6] >> 1) & 15
-                        return call + (f'-{ssid}' if ssid else '')
-                    yield record(r.ref / self.rate, 'RPR', 'FRAME', text=readable(decoded.info),
-                                 detail=f'for {callsign(decoded.addresses[0])}; '
-                                        f'{len(frame)} B; hex {frame.hex()}', grade='confirmed',
-                                 station=callsign(decoded.addresses[1]), role='sender', centre_hz=r.centre)
+                for raw in r.frames:
+                    one, more = self.frame(r.ref / self.rate, raw)
+                    yield record(r.ref / self.rate, 'RPR', 'FRAME', text=readable(one.frame.info),
+                                 detail=f'for {one.to}; {len(raw)} B; hex {raw.hex()}', grade='confirmed',
+                                 station=one.sender, role='sender', centre_hz=r.centre, monitor=more)
+            elif self.protocol == 'packet':
+                for raw in r.frames:
+                    one, more = self.frame(r.ref / self.rate, raw, form=r.form, repaired=r.repaired)
+                    yield record(r.ref / self.rate, 'PACKET', 'FRAME', text=one.words(), grade='confirmed',
+                                 station=one.sender, role='sender', centre_hz=r.centre, monitor=more)
             elif self.protocol == 'selcall':
                 c = r.call
                 if c:
@@ -159,8 +171,8 @@ class Packet:
                 for line in host.describe(burst):
                     yield record(r.start / self.rate, 'HFDL', type(burst).__name__.upper(), detail=line,
                                  grade='confirmed', offset_hz=r.freq_hz)
-            elif self.protocol == 'air-selcal':
-                yield record(r.start / self.rate, 'AIR-SELCAL', 'CALL', detail=' or '.join((r.code, *r.others)),
+            elif self.protocol in ('air-selcal', 'selcal'):
+                yield record(r.start / self.rate, self.protocol.upper(), 'CALL', detail=' or '.join((r.code, *r.others)),
                              grade='tentative' if r.others else 'confirmed', offset_hz=r.offset_hz)
             else:
                 from hfmodem.bateleur.ale.fsk import Received
@@ -175,13 +187,222 @@ class Packet:
 
     def push(self, x):
         x = self.decimator.push(x)
-        rows = self.rx.feed(x) if self.protocol == 'rpr' else self.rx.push(x)
+        rows = self.rx.feed(x) if self.protocol in ('rpr', 'packet') else self.rx.push(x)
         return list(self.records(rows))
 
     def flush(self):
         out = self.push(np.zeros(3 * FS))
         finish = getattr(self.rx, 'finish', None) or getattr(self.rx, 'flush', None)
         return out + (list(self.records(finish())) if finish else [])
+
+
+class Data2G:
+    RATE = 8000
+
+    def __init__(self):
+        from hfmodem.core.resample import FirDecimator
+        from hfmodem.goshawk.station_runtime import Receiver
+        self.rx = Receiver()
+        self.decimator = FirDecimator(FS, self.RATE)
+        self.samples = 0
+
+    @staticmethod
+    def public(r):
+        from hfmodem.goshawk import messages, modes
+        from hfmodem.goshawk.framing import address
+        h = r.header
+        if h.call is not None:
+            data, check, _ = r.read(0, payload_bytes=20)
+            width = h.mode.check if h.mode.frames else 24
+            if check != messages.CALL_MASK % (1 << width):
+                return
+            call = messages.Call.parse(data)
+            bits = 3 if not h.mode.frames else 5 if h.mode.band == 500 else 6
+            if h.call == address(call.called, bits):
+                return 'CONNECT', call.caller, f'for {call.called}'
+            return
+        got = messages.read_control(r, 0, 0)
+        if not got or got[0].kind != 1:
+            return
+        ext = got[0].ext
+        if 13 in ext or 16 in ext:
+            data = ext.get(13, ext.get(16))
+            station = messages.unpack(int.from_bytes(data[:8], 'big'), 64)
+            if 16 in ext:
+                return 'ID', station, ''
+            if data[8] < len(modes.WIDTHS):
+                return 'CQ', station, f'{modes.WIDTHS[data[8]]} Hz'
+        reply = ext.get(10, b'')
+        if len(reply) == 8 and reply[0] == 2 and reply[3] < len(modes.WIDTHS):
+            return 'ACCEPT', '', f'{modes.WIDTHS[reply[3]]} Hz'
+        if len(reply) == 5 and reply[0] == 3:
+            return 'REFUSE', '', f'reason {reply[3]}'
+
+    def push(self, x):
+        y = self.decimator.push(x)
+        self.samples += len(y)
+        out = []
+        for r in self.rx.feed(y):
+            try:
+                said = self.public(r)
+            except ValueError:
+                continue
+            if said:
+                kind, station, detail = said
+                start = self.samples - self.rx.length + self.rx.start.at
+                out.append(record(start / self.RATE, 'DATA2G', kind, station=station,
+                                  role='sender' if station else '', offset_hz=r.offset,
+                                  grade='confirmed', detail=f'{detail} {r.snr:+.1f} dB'.strip()))
+        return out
+
+    def flush(self):
+        return self.push(np.zeros(FS // 5))
+
+
+class Mercury:
+    """Search the three public calling waveforms over the last burst length."""
+    def __init__(self):
+        from hfmodem.core.resample import FirDecimator
+        from hfmodem.osprey.modem import WAVEFORMS
+        from hfmodem.osprey.profile import CONTROL, NARROW, RATE, WIDE
+        self.rate = RATE
+        self.decimator = FirDecimator(FS, RATE)
+        self.waves = [WAVEFORMS[name] for name in (CONTROL, WIDE, NARROW)]
+        self.step = round(.3 * RATE)
+        self.keep = max(w.mode.samples for w in self.waves) + self.step
+        self.buf = np.empty(0)
+        self.samples = self.due = 0
+
+    @staticmethod
+    def public(raw):
+        from hfmodem.osprey import frames
+        flag, session = raw[:2]
+        if raw[:3] == bytes([0, 4, 0]) and not any(raw[7:]):
+            return 'DISCONNECT', '', f'session {raw[3]}'
+        width = frames.WIDTHS[flag & 3]
+        if not width or flag & 12:
+            return
+        if flag >> 5 == 5:
+            return 'CQ', frames.decode_call(raw[1:14]), f'{width} Hz'
+        if flag >> 5 == 6 and session & 127:
+            if session & 128:
+                return 'ACCEPT', '', f'session {session & 127}, {width} Hz'
+            return 'CONNECT', frames.decode_call(raw[4:14]), (
+                f'for address {raw[2:4].hex()}, session {session}, {width} Hz')
+
+    def scan(self):
+        self.due = self.samples + self.step
+        for wave in self.waves:
+            window = self.buf[-(wave.mode.samples + self.step):]
+            r = wave.receive(window)
+            if r is None:
+                continue
+            try:
+                said = self.public(r.payload)
+            except ValueError:
+                continue
+            if said:
+                kind, station, detail = said
+                start = self.samples - len(window) + r.start
+                self.buf = window[r.end:]
+                return [record(start / self.rate, 'MERCURY', kind, station=station,
+                               role='sender' if station else '', offset_hz=r.frequency,
+                               grade='confirmed', detail=f'{detail}, {wave.mode.name} {r.snr:+.1f} dB')]
+        return []
+
+    def push(self, x):
+        y = self.decimator.push(x)
+        self.samples += len(y)
+        self.buf = np.concatenate((self.buf, y))[-self.keep:]
+        return self.scan() if self.samples >= self.due else []
+
+    def flush(self):
+        return self.scan()
+
+
+class Aether:
+    def __init__(self):
+        from hfmodem.kite.receiver import Receiver
+        self.rx = Receiver(FS)
+
+    def records(self, frames):
+        from hfmodem.kite import draft, link
+        for f in frames:
+            station = ''
+            try:
+                c = link.read(f)
+                for field in ('call', 'caller', 'source'):
+                    if field in c.fields:
+                        station = c.fields.pop(field)
+                        break
+                kind, detail = c.kind, str(c).removeprefix(c.kind).strip()
+                if kind in ('DATA', 'DATAGRAM'):
+                    detail += ' ' + readable(c.body)
+            except ValueError:
+                kind, detail = 'FRAME', f'{len(f.payload)} bytes, hex {f.payload.hex()}'
+            yield record(max(0, f.start) / draft.RATE, 'AETHER', kind, station=station,
+                         role='sender' if station else '', grade='confirmed', offset_hz=f.offset_hz,
+                         detail=f'{f.kind} {f.snr_db:+.1f} dB {detail}'.rstrip())
+
+    def push(self, x):
+        return list(self.records(self.rx.feed(x)))
+
+    def flush(self):
+        return list(self.records(self.rx.flush()))
+
+
+class Ion:
+    def __init__(self):
+        from hfmodem.kahu.receiver import Receiver
+        self.rx = Receiver()
+
+    @staticmethod
+    def describe(burst):
+        from hfmodem.kahu import link
+        tiny = link.read_user(burst.user).tiny
+        if tiny is not None:
+            if tiny == 2:
+                answer = link.read_answer(burst.extra)
+                return 'ACCEPT', '', f'reports {answer.snr_db:+d} dB'
+            if tiny in link.ACK_REPORTS:
+                return 'ACK', '', ''
+            kind = {link.POLL: 'POLL', link.TURN: 'TURN', link.IDLE: 'IDLE',
+                    link.DISCONNECT: 'DISCONNECT', link.DISCONNECT_ACK: 'DISCONNECT_ACK'}
+            return kind[tiny], '', ''
+        frames = [link.read(raw) for raw in burst.frames if raw is not None]
+        if not frames:
+            return
+        first = frames[0]
+        if first.kind == link.REQUEST:
+            caller, called, _ = link.read_call(first)
+            return 'CONNECT', caller, f'for {called}'
+        if first.kind == link.FULL_ACK:
+            return 'ACK', '', 'full'
+        size = sum(len(frame.payload) for frame in frames)
+        count = len(burst.frames)
+        return 'DATA', '', f'{len(frames)} of {count} frame{"s" if count != 1 else ""}, {size} bytes'
+
+    def push(self, x):
+        from hfmodem.kahu import draft
+        rows = []
+        for burst in self.rx.feed(x):
+            if burst.partial:
+                continue
+            try:
+                said = self.describe(burst)
+            except ValueError:
+                continue
+            if said:
+                kind, station, detail = said
+                signal = f'level {burst.level}, {burst.snr_db:+.1f} dB SNR'
+                rows.append(record(max(0, burst.start_s), 'ION', kind, station=station,
+                                   role='sender' if station else '', grade='confirmed',
+                                   offset_hz=burst.freq_hz - draft.CENTRE_HZ,
+                                   detail=f'{detail}, {signal}' if detail else signal))
+        return rows
+
+    def flush(self):
+        return self.push(np.zeros(FS // 2))
 
 
 class Sabir:
@@ -291,8 +512,8 @@ class TimeSignal:
         return []
 
 
-class Slots:
-    """FT8 and WSPR, whose slots are told by the clock and not by the signal.
+class SlotClock:
+    """Place slotted signals by the clock.
 
     `origin` is the Unix time of the first sample. Without it the audio is live, and the time
     of a sample is the earliest its count and any recent arrival allow: a block is often
@@ -301,14 +522,11 @@ class Slots:
     RATE = 12000
     RECENT = 150
 
-    def __init__(self, mode, origin=None):
+    def __init__(self, origin):
         from hfmodem.core.resample import FirDecimator
-        from hfmodem.harrier.slot import MODES, Listener
-        self.listener = Listener(MODES[mode], self.RATE)
         self.decimator = FirDecimator(FS, self.RATE, cutoff=4500)
         self.origin, self.arrivals = origin, deque(maxlen=self.RECENT)
         self.samples = 0
-        self.told = None
 
     def begun(self):
         if self.origin is not None:
@@ -316,19 +534,38 @@ class Slots:
         self.arrivals.append(time.time() - self.samples / FS)
         return min(self.arrivals)
 
-    def records(self, heard, begun):
-        for h in heard:
-            drift = f', drift {h.drift_hz:+.1f} Hz' if h.drift_hz else ''
-            yield record(max(h.slot - begun, 0), h.mode.upper(), 'MESSAGE', text=h.message,
-                         station=h.call, role='sender' if h.call else '',
-                         detail=f'{h.snr_db:+.0f} dB, {h.dt_s:+.1f} s{drift}',
-                         grade='confirmed' if h.sure else 'tentative', centre_hz=h.offset_hz,
-                         monitor=dict(slot=h.slot, grid=h.grid, snr_db=h.snr_db))
-
     def push(self, x):
         self.samples += len(x)
         begun = self.begun()
-        heard = self.listener.push(self.decimator.push(x), begun + self.samples / FS)
+        return self.listen(self.decimator.push(x), begun, begun + self.samples / FS)
+
+    def origin_at_end(self):
+        return self.origin if self.origin is not None else min(self.arrivals, default=0)
+
+
+class Slots(SlotClock):
+    """FT8 and WSPR, whose slots are told by the clock, and OHFD, which has none."""
+
+    def __init__(self, mode, origin=None, centre=None):
+        from hfmodem.harrier.slot import MODES, Anytime, Listener
+        super().__init__(origin)
+        self.listener = (Listener(MODES[mode], self.RATE) if mode in MODES else
+                         Anytime(self.RATE, **({'centre_hz': centre} if centre else {})))
+        self.told = None
+
+    def records(self, heard, begun):
+        for h in heard:
+            late = '' if h.dt_s is None else f', {h.dt_s:+.1f} s'
+            drift = f', drift {h.drift_hz:+.1f} Hz' if h.drift_hz else ''
+            yield record(max(h.slot - begun, 0), h.mode.upper(), 'MESSAGE', text=h.message,
+                         station=h.call, role='sender' if h.call else '',
+                         detail=f'{h.snr_db:+.0f} dB{late}{drift}',
+                         grade='confirmed' if h.sure else 'tentative', centre_hz=h.offset_hz,
+                         monitor=dict(slot=h.slot, grid=h.grid, snr_db=h.snr_db, dt_s=h.dt_s, drift_hz=h.drift_hz,
+                                      power_dbm=h.power_dbm, timed=h.timed))
+
+    def listen(self, audio, begun, now):
+        heard = self.listener.push(audio, now)
         return [*self.records(heard, begun), *self.remarks()]
 
     def remarks(self):
@@ -341,8 +578,50 @@ class Slots:
                          detail=f'{clock_remark(off)}; {advice}')
 
     def flush(self):
-        begun = self.origin if self.origin is not None else min(self.arrivals, default=0)
-        return list(self.records(self.listener.flush(), begun))
+        return list(self.records(self.listener.flush(), self.origin_at_end()))
+
+
+class Js8(SlotClock):
+    def __init__(self, origin):
+        from hfmodem.harrier import js8
+        super().__init__(origin)
+        self.speeds = tuple(js8.SPEEDS.values())
+        self.parts = {s.name: js8.Assembler(s.signal.slot_s, s.signal.spacing_hz) for s in self.speeds}
+        self.done = {}
+        self.keep = round((max(s.signal.slot_s for s in self.speeds) + 2) * self.RATE)
+        self.audio = np.empty(0)
+
+    def listen(self, audio, begun, now, final=False):
+        from hfmodem.harrier import js8
+        self.audio = np.concatenate((self.audio, audio))[-self.keep:]
+        out = []
+        for speed in self.speeds:
+            signal = speed.signal
+            step = signal.slot_s
+            slot = int((now + .001) // step) - (0 if final else 1)
+            parts = self.parts[speed.name]
+            messages = []
+            if slot > self.done.get(speed.name, slot - 1):
+                self.done[speed.name] = slot
+                at = slot * step
+                start = len(self.audio) - round((now - at) * self.RATE)
+                if len(self.audio) - max(0, start) >= .6 * signal.duration_s * self.RATE:
+                    for d in js8.decode(speed, self.audio, self.RATE, start=start):
+                        messages += parts.hear(at + d.dt_s, d.hz, d.snr_db, d.payload, d.flags, d.frame)
+                messages += parts.expire(at)
+            if final:
+                messages += parts.expire(float('inf'))
+            for m in messages:
+                out.append(record(max(0, m.begun - begun), 'JS8', 'MESSAGE',
+                                  station=m.call, role='sender' if m.call else '',
+                                  text=str(m).removeprefix(f'{m.call}: '), centre_hz=m.hz,
+                                  detail=f'{speed.name} {m.snr_db:+.0f} dB',
+                                  grade='confirmed' if m.whole else 'tentative'))
+        return out
+
+    def flush(self):
+        begun = self.origin_at_end()
+        return self.listen([], begun, begun + self.samples / FS, final=True)
 
 
 def parser():
@@ -360,10 +639,20 @@ def parser():
 def receiver(args):
     if args.standard:
         return Serial(args)
-    if args.protocol in ('rpr', 'ale', 'selcall', 'hfdl', 'air-selcal'):
+    if args.protocol in ('rpr', 'ale', 'selcall', 'hfdl', 'air-selcal', 'selcal'):
         return Packet(args.protocol)
-    if args.protocol == 'dsc':
-        return Packet('dsc', args.audio_centre)
+    if args.protocol in ('dsc', 'packet'):
+        return Packet(args.protocol, args.audio_centre)
+    if args.protocol == 'data2g':
+        return Data2G()
+    if args.protocol == 'mercury':
+        return Mercury()
+    if args.protocol == 'aether':
+        return Aether()
+    if args.protocol == 'ion':
+        return Ion()
+    if args.protocol == 'js8':
+        return Js8(args.origin)
     if args.protocol == 'sabir':
         return Sabir()
     if args.protocol == 'mod110':
@@ -376,13 +665,20 @@ def receiver(args):
         return RsidReader(FS)
     if args.protocol == 'wwv':
         return TimeSignal()
-    if args.protocol in ('ft8', 'wspr'):
-        return Slots(args.protocol, args.origin)
+    if args.protocol in ('ft8', 'wspr', 'ohfd'):
+        return Slots(args.protocol, args.origin, args.audio_centre)
     raise ValueError(f'No passive receiver for {args.protocol}')
 
 
 def main(argv=None):
-    rx = receiver(parser().parse_args(argv))
+    args = parser().parse_args(argv)
+    if args.protocol == 'ion':
+        from hfmodem.kahu import tables
+        try:
+            tables.load()
+        except (OSError, RuntimeError, ValueError) as error:
+            raise SystemExit(str(error)) from error
+    rx = receiver(args)
     def emit(rows):
         for row in rows:
             print(json.dumps(row), flush=True)

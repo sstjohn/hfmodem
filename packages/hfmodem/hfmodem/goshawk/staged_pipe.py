@@ -42,6 +42,7 @@ class HeldSession(Session):
             return burst(*args, **kwargs)
 
         link.burst = held_burst
+        link._data_mode = lambda ctl, limit: self.held
 
 
 class PipeOwner(SessionPipe):

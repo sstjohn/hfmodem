@@ -9,7 +9,7 @@ Comparisons skip when those tables are absent.
 
 Each table is compared byte-for-byte over what a receiver reads: every record's
 interleaver permutations, the whitener over the longest information block, the
-record-3 pilot cells, and `grid480`'s 786 recovered cells on the 128-point phase
+record-3 pilot cells, and `grid480`'s 786 cells on the 128-point phase
 lattice. The PACTOR-III interleaver comparison runs where the archived tables are
 present and skips by name elsewhere.
 """
@@ -129,9 +129,16 @@ def _fetched_indices() -> np.ndarray:
                             for i in varahf500.grid480_index(sub, ncol)}))
 
 
+def test_grid480_is_the_first_two_drawn_rows():
+    import hashlib
+
+    assert hashlib.sha256(vara._grid480_k().astype("<i4").tobytes()).hexdigest() == (
+        "5b6c255f0aad08ea2ebd7aa06d8d9b8f68fa6a67b51732f61a02e5c4ce72a9f6")
+
+
 def test_grid480_generator_is_786_cells_on_the_lattice():
-    """The generator zero-fills every cell the corpus could not recover, so what it
-    lights is exactly the 786 measured integers, each an exact 128-point phasor.
+    """The generator lights the 786 cells a SHORT burst's data body reads, each an
+    exact 128-point phasor, and leaves the rest zero.
 
     The fetch set tracks the demod window, not a snapshot of it: sub0 and sub1
     read disjoint period-469 and period-471 grid480 blocks (the moduli in
@@ -294,7 +301,7 @@ def test_every_shipped_binary_is_filed_and_sourced():
 def test_symbol_pulse_is_generated_and_only_named_c2_replay_data_ships():
     """Generated pulse plus the explicitly approved replay data inventory.
 
-    Offline CML source and LGPL license are text; every binary other than the
+    The offline constructor's source is text; every binary other than the
     named C2 replay resources remains a regression. Export gates pin their bytes.
     `.table.z` files are build-native.sh's output, ignored by git.
     """
@@ -310,7 +317,7 @@ def test_symbol_pulse_is_generated_and_only_named_c2_replay_data_ships():
     data = sorted(p.relative_to(shrike_pkg).as_posix()
                   for p in shrike_pkg.rglob("*")
                   if p.is_file() and p.suffix not in (".py", ".md", ".c", ".h")
-                  and p.name != "COPYING.LESSER" and not p.name.endswith(".table.z") and "__pycache__" not in p.parts)
+                  and not p.name.endswith(".table.z") and "__pycache__" not in p.parts)
     expected = sorted(f"assets/c2-{n}.swaps.z" for n in
                       (280,348,352,704,1056,1160,1408,1656,4140,8280,12420,16560,20700))
     assert data == expected, f"unexpected shrike binary inventory: {data}"
@@ -434,7 +441,7 @@ def test_grid_rows_are_lattice_integers_long_enough_for_their_levels():
     for b in range(13):
         row = vara.grid_row(b)
         assert row.min() >= 0 and row.max() < 128
-    cells = dict(vara._GRID480_CELLS)
+    cells = dict(vara._grid480_k().tolist())
     assert vara.grid_row(0).tolist() == [cells[i] for i in range(393)] + [109]
     assert vara.grid_row(1).tolist() == [cells[471 + i] for i in range(393)] + [82]
     assert vara.grid_row(10)[:3].tolist() == [81, 86, 18]

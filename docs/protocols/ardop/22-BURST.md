@@ -29,15 +29,22 @@ Turned off, besra is the legacy ARDOP modem and neither offers nor answers Burst
 | `1000MAX`, `500MAX` | up to that width | the width of the legacy link, or of the call |
 | `200MAX`, any `FORCED` | as set | none |
 
-At 2400 Hz `CONNECTED` still says 2000.
+The usual ceiling is 2000 Hz. Set `bandwidth = 2400` in `[protocols.ardop]` or use
+`--bw 2400` on `console ardop fly` or `console chat`. The legacy call is still at
+2000 Hz. The Burst offer leaves the limited bit clear. Either end can set it to
+keep the stream at 2000 Hz. At 2400 Hz `CONNECTED` still says 2000, then `BW 2400`
+gives the agreed width. Chat and mail show `ARDOP Burst at 2400 Hz`.
 
 ## Two ways in
 
 - **`ARQCALL`** connects as legacy ARDOP. The caller normally offers Burst
   for about 19.2 seconds at 2000 or 2400 Hz, listening for five seconds after
   a short discovery frame before sending a long offer. At 500 or 1000 Hz both
-  offers use the long form and take up to 22 seconds in all. If no answer comes,
-  the link carries on as legacy ARDOP. The host's first data waits for that.
+  offers use the long form and take up to 22 seconds in all. In a mail call the
+  gateway speaks first, but not before the caller's first IDLE. If the caller still
+  has nothing to send, it makes one more offer in that place. It takes about 6
+  seconds at 2000 or 2400 Hz and 11 below. If no answer comes, the link carries on
+  as legacy ARDOP. The host's first data waits for that.
   A legacy turn from the other station ends the offer at once. Answering a legacy
   caller adds no delay.
 - **`BURSTCALL <call> [<repeats>]`** opens with a Burst call, sent up to 30 times and 5 if
@@ -60,6 +67,7 @@ STATUS BURST-SELECTION NOT ANSWERED     the link stays legacy
 STATUS BURST-SELECTION BURST <id>       agreed
 BW <hz>                                 the stream's width: 500, 1000, 2000 or 2400
 STATUS BURST-STREAM CONNECTED <id>
+STATUS <call> ended the link            the other station aborted it
 STATUS BURST-STREAM CLOSED ACK=<bytes> RX=<bytes>
 ```
 
@@ -158,40 +166,134 @@ A transmission whose words could not be read is reported at no more than 1 dB ab
 format needs. One whose words were sound but empty is reported at least 4 dB below that need.
 Either report is marked as not measured on data.
 
-## Format 42 at 2000 and 2400 Hz
+## Data formats
 
-At these widths format 42 is one word of 697 bytes in 32 tones, 28.9 seconds long. At 500 Hz
-the same number is a slow carrier format, and at 1000 Hz it does not exist. A station whose
-Burst dates from before field-test 614 does not hear the tones and does not answer, and
-nothing it sends says which version it has.
+Any station can read all of the formats in this table. besra sends these:
 
-The carrier formats are faster, and some need less signal, so a steady or slowly fading path
-has no use for format 42. It is for a path that fades several times a second, where carriers
-stop however strong the signal is. besra sends it when
+| Width | Carrier formats | Tone formats |
+|---|---|---|
+| 500 Hz | 1 to 14, 24, 42 | 33 to 37, 39 to 41 |
+| 1000 Hz | 1 to 15, 24 | 33 to 37, 39 to 41 |
+| 2000 and 2400 Hz | 0 to 2, 4 to 15, 19, 24 | 32 to 37, 39 to 42 |
 
-- a carrier transmission was lost whole, and after it a sturdier one of at most 10 seconds (one
-  loss right after a whole transmission counts as a passing fade; if the first loss went
-  unanswered, the second format is one that reads at 0 dB),
-- the best report of the contact is 3 dB or more, and
-- the transmitter may stay keyed that long.
+- Short formats 50 to 52 and 54 to 63 go out at 2000 and 2400 Hz, once the other
+  station has said that it takes them.
+- Wide formats 25 to 31 need an [option at both ends](#wide-data).
+- Format 3 carries 400 bytes or more, or data sent again after a loss.
+- At 500 Hz, one transmission in format 42 that goes unanswered ends its use on that link.
 
-After one word in format 42 that arrives it tries carriers again, and after each further
-failure of carriers it sends twice as many words before the next try, up to eight. It asks for
-answers in tones meanwhile.
+Data is received in every format at every width.
 
-Until one of its words has been confirmed, a format 42 transmission that gets no answer is the
-last of that contact. If the other station's poll crosses it, one more is sent. An older
-station so costs one transmission of 29 seconds and its reply wait, at most two, on a path
-where two others have already failed.
+## Tone formats
 
-A station's transmitter keys for 24 seconds at the default `[rig] max_key_s = 30`, which rules
-format 42 out, and besra sends its other formats instead. Set `max_key_s = 42` or more to
-send it. besra puts one word in a transmission: 28.886 seconds, or up to 33.4 with an answer in
-front. Two words, which another station may send, last 57.772 seconds. The standalone modem
-only receives the format.
+When a path fades several times a second, a sequence of tones can still carry data after
+the carriers have stopped getting through. Formats 32 to 37 and 39 to 41 exist at every
+session width. Format 38 carries control words. At 2000 and 2400 Hz, format 42 carries
+697 bytes in 32 tones. At 500 Hz the same number denotes a slow carrier format, and at
+1000 Hz there is no format 42.
 
-The rate for the first data comes from the level at which the call was heard, also on a
-one-sided path. After a loss, small transmissions follow the same rules as large ones.
+| Data formats | Start of the word | Seconds per transmission |
+|---|---|---:|
+| 33 to 36 | Carrier heading | 16.1 |
+| 37 | Long carrier heading | 24.5 |
+| 32 | Carrier heading | 24.9 |
+| 39 to 41 and wide format 42 | Synchronising tones | 28.9 |
+
+The default `[rig] max_key_s = 30` allows about 24 seconds of transmission. That leaves
+room for formats 33 to 36, which carry 188 to 330 bytes at 500 Hz, 289 to 502 at 1000 Hz
+and 391 to 674 at the two wider settings. A setting of 42 seconds allows even a 28.9-second
+word with an answer in front. besra sends one tone word at a time. It can receive two
+consecutive words of format 42 lasting 57.772 seconds.
+
+besra starts on carriers. It discounts one loss immediately after a complete
+success. When it counts a whole transmission as lost, it tries a sturdier
+carrier format, aiming for at most 10 seconds. Tones follow a loss in two cases.
+
+- The transmission, its retry and the polls after each all went unanswered. Any
+  reply ends this case, and the next data goes on carriers.
+- The path is known to fade fast. The sender takes this from the last long call or
+  long control word (formats 21 and 23) that it read.
+
+To judge the fading, it averages the power across the carriers in each symbol
+and compares symbols two apart (95 ms). The path counts as fast if the mean
+absolute difference exceeds half the mean power. Shorter frames of at least 24
+symbols are measured the same way. Fast fading in one of them, or a tone word that
+got through after a silence, makes a sender ask for its next answer in format 23.
+The receiver leaves the level out of its answer after fast fading, because the
+carrier tracker counts these rapid changes as noise.
+
+The sender needs a level estimate for tones. It uses the latest reported
+level with 3 dB to spare. Only when it measures fast fading itself can it keep
+a better estimate through a poor carrier report. At 500 and 1000 Hz it subtracts
+about 6 and 3 dB from carrier reports to compare them with tone reports, which
+count the noise in 2000 Hz. A reply with no level after a loss slows the carrier
+retry without changing the last estimate for tones.
+
+The first tone word is format 39. If the key limit or the passband has no room for
+it, the sender starts with a carrier-headed tone format. After 39 has got through,
+it picks the most bytes per second among 39 to 42. Three words in a row in one of
+them, or one in 42, earn a trial of the fastest format from 32 to 37 that needs at
+most 3 dB more. If that is read, all tone formats compete.
+
+While sending tones the station keys its own polls in tones and asks for answers in
+them. After six confirmed words it tries carriers again. A failed probe can extend
+the next run to 12 words and then 24. On a path known to fade fast, a report too
+weak for a comfortable choice leaves the tone format that needs the least signal, and
+three tone words lost in a row bring carriers back. Otherwise one lost word does.
+
+Stations from before field test 614 understand the earlier tone formats but miss wide
+format 42. Until the peer confirms a word in that format, silence after it rules out
+only that format for the rest of the contact. A poll that crosses it allows one more try.
+
+The level at which the call was heard sets the initial rate, even on a one-sided path.
+After a loss, small transmissions follow the same rules as large ones.
+
+### When tones helped
+
+In a receiver test at 500, 1000 and 2000 Hz, carriers led on steady paths and at 0.1
+and 1 Hz Doppler spread. At 2 Hz the closest result was effectively a tie at 2000 Hz
+and −3 dB, with format 32 at 14.82 bytes/s and carrier format 15 at 14.79. The table
+shows the results at 4 Hz where tones pulled ahead.
+
+| Width | Signal over noise in 2000 Hz | Best carrier, bytes/s | Faster tone formats, bytes/s |
+|---|---:|---:|---|
+| 1000 Hz | −3 dB | 19 at 8.0 | 40 at 13.9, 32 at 11.8, 39 at 10.3 |
+| 2000 Hz | −3 dB | 19 at 11.0 | 39 at 13.0, 40 at 11.6 |
+| 2000 Hz | +4 dB | 15 at 26.6 | 34 at 29.9 |
+
+Each rate counts bytes read in three frames at equal mean transmit power, allowing
+1.5 seconds per turn. The test used −3, +4, +12 and +20 dB, with two Watterson paths
+0.5 ms apart at 0.1 Hz and 2 ms apart at 1, 2 and 4 Hz. The best carrier could still
+win at 4 Hz, so the sender waits for actual losses before switching.
+
+The power check was tested on 512 groups at each spread and signal level, with
+32 seeds, formats 4, 6, 23 and 24 and all four widths. At +12 dB in 2000 Hz it
+flagged no groups at 0, 0.1, 0.5 or 1 Hz spread, 22 at 2 Hz, 481 at 4 Hz and
+505 at 6 Hz. At −10 and −14 dB it flagged none at any of those spreads.
+The fading paths were 2 ms apart.
+
+### Transfer times
+
+Seconds from the agreement on Burst to the last byte, between two besra stations.
+The fading paths have two rays 2 ms apart and noise 1100, and begin to fade once
+the link is up. Each figure is the mean of three channel seeds, except 5000 bytes
+at 500 Hz and 4 Hz spread, which is seed 1 alone. A steady path has the noise
+shown, against a transmitted peak of 30,000.
+
+| Path | Bytes | 500 Hz | 1000 Hz | 2000 Hz | 2400 Hz |
+|---|---:|---:|---:|---:|---:|
+| Steady, noise 300 | 900 | 6.1 | 3.6 | 1.8 | 1.7 |
+| | 5000 | 26.6 | 11.9 | 5.2 | 4.6 |
+| Steady, noise 18,000 | 900 | 15.6 | 15.4 | 10.7 | 11.9 |
+| | 5000 | 73.9 | 55.6 | 46.3 | 46.1 |
+| Steady, noise 48,000 | 900 | 71.2 | 61.3 | 66.4 | 60.7 |
+| | 5000 | 262.4 | 316.9 | 254.9 | 258.2 |
+| 0.5 Hz spread | 900 | 30.0 | 3.6 | 5.3 | 5.2 |
+| | 5000 | 26.6 | 20.8 | 27.9 | 36.7 |
+| 1 Hz spread | 900 | 26.2 | 8.4 | 4.5 | 4.7 |
+| | 5000 | 57.2 | 40.3 | 23.8 | 20.7 |
+| 4 Hz spread | 900 | 197.2 | 130.0 | 74.5 | 56.6 |
+| | 5000 | 702.5 | 437.4 | 187.4 | 190.8 |
 
 ## Stations known to have Burst
 
@@ -212,22 +314,111 @@ The call starts with the usual ARDOP connection. If Burst is unavailable, the st
 disconnects and keeps the mail in the outbox. The option needs at least 500 Hz. Add
 `--try-burst-more` to make five offers before it closes.
 
+Mail and chat open with the usual ARDOP call and offer Burst once linked.
+`hfmodem console ardop fly GATEWAY --burst-call` opens with a Burst call instead, as
+`BURSTCALL` does, up to five times. If none is answered, the call ends there.
+
+## Wide data
+
+Formats 25 through 31 keep the session heading and put data on 115 carriers
+(2695 Hz). They can save time on a good path. They compete with ordinary formats
+on bytes delivered per second, including the turn and the cost of the last
+partly filled word. A faster ordinary format can still win.
+
+Both stations need `--recognize --wide`, or `recognize = true` under `[station]`
+with ARDOP in `mark` and `wide = true` under `[protocols.ardop]`. Wide is off by
+default. At 2000 and 2400 Hz a station using recognition puts the
+[phase mark](../sabir/UPGRADE.md#the-mark) on the Burst call or offer and its
+answer. The fixed 511-chip code has no payload bits. Each end that wants wide
+data checks the first second of the decoded opening against its own rendering.
+A score of 5 or more lets it signal acceptance in the next stream control.
+
+In control byte 2, counting from zero, bits 0–2 give the control step. The stock
+wide flag in bit 3 cannot establish consent. Bit 4 offers short words and bits 6–7
+carry the encryption mode. Bit 5 (`0x20`) carries wide acceptance. A sender needs
+both the mark on this link and the peer's acceptance. A missed mark leaves
+ordinary data in use. No entry in the station list qualifies a peer, and no
+chat or mail bytes are involved. The 500 and 1000 Hz sessions never offer it.
+
+### Transmitted widths
+
+Each OFDM symbol starts with a raised-cosine transition from a cyclic extension
+of its predecessor. The transition takes 18 guard samples, 24 at 2400 Hz.
+The 115-carrier formats use 16 samples and a centred 241-tap bandpass filter.
+The last pilot fades out after the receiver's FFT window. The short spread offer uses
+eight guard samples for its transitions. Timing is unchanged.
+
+These are the largest centred widths in Hz across the formats in each row.
+The first measure leaves at most −26 dB of the total power outside the span,
+both sides together. The second includes every frequency where density exceeds
+−26 dB relative to its peak. Both use Welch spectra with a 600-sample Hann
+window at 12 kHz, 30 Hz noise bandwidth and 1 Hz bins. Each format used eight
+frames with the same words and crest reduction before and after shaping.
+
+| Session and data | Total before | Total after | Density before | Density after | Declared |
+|---|---:|---:|---:|---:|---:|
+| 500 | 1684 | 690 | 1012 | 836 | 860 |
+| 1000 | 1778 | 1076 | 1688 | 1352 | 1380 |
+| 2000 | 2286 | 2030 | 2998 | 2374 | 2420 |
+| 2400 | 2554 | 2394 | 3240 | 2708 | 2740 |
+| 2000, wide | 2774 | 2696 | 3470 | 2782 | 2790 |
+| 2400, wide | 2780 | 2696 | 3502 | 2784 | 2790 |
+
+The station declares the measured span rounded out for the format family, centred
+at dial plus 1500 Hz. A joined transmission takes the larger span. Short discovery
+declares 2760 Hz. If it does not fit, the caller uses the long offer. The
+`part97` profile excludes widths over 2800 Hz and checks placement. The
+`unregulated` profile removes those checks. Both respect the rig's optional
+`tx_passband_hz` audio limits. For example, 250–2750 Hz admits ordinary 2000 Hz
+Burst but excludes 2400 Hz and wide data.
+
+### Reading levels and delivery
+
+The receiver needed these signal levels in dB over white noise in the session
+carriers to read at least two of three words, averaged over six seeds.
+
+| Session | 25 | 26 | 27 | 28 | 29 | 30 | 31 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 2000 | 6.7 | 8.2 | 9.7 | 11.3 | 13.8 | 15.6 | 17.5 |
+| 2400 | 6.0 | 7.5 | 9.0 | 10.5 | 13.0 | 14.8 | 16.7 |
+
+The paired sweep compared formats 5 and 13 at all widths and 25–31 at both
+wide settings. It used the same noise and Watterson paths before and after
+shaping, with two equal Rayleigh paths 2 ms apart and 0.6 Hz Gaussian spread.
+The search step was 0.039 dB. Only pairs with two readings entered the means.
+At 0.6 Hz, format 13 never reached the threshold by 35 dB and format 31
+missed it twice in six trials at each width, with and without shaping.
+Repeating those two formats at 0.15 Hz gave readings for all pairs except
+five of six for format 13 at 500 Hz. The largest increase in any measured
+mean was 0.052 dB, for format 13 at 2400 Hz and 0.15 Hz spread.
+
+Delivered bytes per second for a direct Burst call, from the first check with
+both streams open to receipt of all 18,000 bytes, including retries. Both ends
+used recognition. Each row is one simulated path, with noise RMS 1100, channel
+seed 1 and opening seed 5. The fading runs used 0.5 Hz spread.
+
+| Path | 2000 | 2400 | 2000 with wide | 2400 with wide |
+|---|---:|---:|---:|---:|
+| Steady | 714 | 711 | 833 | 826 |
+| Fading from the call | 365 | 581 | 365 | 581 |
+| Fading from the first data | 500 | 581 | 347 | 564 |
+
+On the steady path wide used format 29. Fading during the call cost one mark
+at 2000 Hz and led to ordinary format 8 at 2400 Hz. Fading after the call
+cost repeats of the first wide transmission.
+
+Run `python -m hfmodem.tests.besra.burst_measure spectrum` in the test environment.
+Replace `spectrum` with `levels` or `rates` for the two receiver measurements.
+
 ## Limits
 
-- Contacts on the air have used 500 and 2000 Hz. Sessions at 1000 and 2400 Hz are tested
-  between two besra stations over simulated audio.
-- A legacy station cannot say that it has no Burst, so each call to one spends the offer
-  time above before data moves.
-- Encryption needs an installed payload cipher; besra has none of its own.
-- Formats 25 to 37 and 39 to 41 are received and never sent. Formats 25 to 31 have data
-  rows wider than the session; the others are tone formats.
-- No keying is longer than 24 seconds unless `max_key_s` admits more, so that a 30-second
-  watchdog does not cut it.
-- The symbols have square edges. In a rendered 2400 Hz transmission 99% of the power lies
-  between 300 and 2700 Hz, and the -26 dB skirts reach from about 0 to 3100 Hz.
-- Burst listens to the whole capture in the session's own process.
-- The station's own chat and calls go up to `2000MAX`. 2400 Hz needs a host that sets
-  `ARQBW 2400MAX`.
+- Contacts on the air have used 500 and 2000 Hz. The 1000 and 2400 Hz links,
+  wide data and the shaped edges have only been checked in simulation.
+- A legacy station cannot decline Burst explicitly. Waiting for its answer
+  still delays the first data.
+- Fast fading can hide a mark or make a wide transmission slower than an ordinary one.
+- besra has no built-in payload cipher.
+- The modem still processes the whole capture in the session process.
 
 ## What has been checked
 
@@ -240,10 +431,13 @@ The first two rows are contacts on the air; the others are simulated audio.
 | Contacts at 500, 1000, 2000 and 2400 Hz, with data both ways and a normal close | besra alone | [T] |
 | Contacts between two besra stations with noise and lost transmissions | besra alone | [T] |
 | Calls and answers at every width between a station with Burst on and one with it off | The same contact with both off | [T] |
+| Data transfers at 500 and 2000 Hz with 5 Hz Doppler spread and a 24-second key limit | The same transfers with carrier data only | [T] |
+| The formats sent at every width over a sweep of signal, size, losses and fading | The table under [data formats](#data-formats) | [T] |
 | Format 42 frames at 2000 and 2400 Hz | The reference frames in `burst_vectors.json` | [T] |
 | Contacts at 2000 and 2400 Hz on a path fading at 8 Hz, with a peer that hears format 42 and one that does not | besra alone | [T] |
 | Encrypted contacts, lost transmissions included, with a stand-in cipher | besra alone | [T] |
 | The words keyed without a cipher, and when | The same script on a link without the plug-in point | [T] |
 | Frames of every kind read mistuned and through noise | besra's own transmitter | [T] |
 
-`test_burst.py`, `test_burst_frames.py` and `test_burst_cipher.py` hold the simulated checks.
+`test_burst.py`, `test_burst_choices.py`, `test_burst_frames.py`, `test_burst_wide.py`, `test_burst_edges.py`,
+`test_burst_offers.py` and `test_burst_cipher.py` hold the simulated checks.

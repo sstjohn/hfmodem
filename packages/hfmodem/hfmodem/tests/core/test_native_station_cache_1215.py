@@ -8,8 +8,16 @@ import pytest
 
 from hfmodem.core import native_capabilities
 from hfmodem.shrike import p4c2generated, p4longdecode, p4longnative
+from hfmodem.tests import native
 
 SIZES = (4140, 8280, 12420, 16560, 20700)
+
+
+@pytest.fixture
+def kernels():
+    native.dsp()
+    native.p4long()
+    native.tablefit()
 
 
 @pytest.fixture
@@ -30,7 +38,7 @@ def cold_cache(tmp_path, monkeypatch, no_packaged_c2):
         p4longdecode._order.cache_clear()
 
 
-def test_cold_cache_admits_real_native_kernels_once(cold_cache, monkeypatch):
+def test_cold_cache_admits_real_native_kernels_once(kernels, cold_cache, monkeypatch):
     # Recheck the loader as well as the probe: a previously warmed backend must
     # not mask the same eager-table failure during first import.
     backend = p4longnative._load()
@@ -56,7 +64,7 @@ def test_cold_cache_admits_real_native_kernels_once(cold_cache, monkeypatch):
 
 @pytest.mark.parametrize('warm_sizes,max_level', [(SIZES, 10), (SIZES[:1], 6)])
 def test_cache_report_and_warning_follow_available_sizes(
-        cold_cache, monkeypatch, warm_sizes, max_level):
+        kernels, cold_cache, monkeypatch, warm_sizes, max_level):
     checked = []
 
     def cached(size):
@@ -82,7 +90,7 @@ def test_cache_report_and_warning_follow_available_sizes(
 
 
 def test_damaged_packaged_table_falls_back_to_the_cache_and_is_reported(
-        no_packaged_c2, tmp_path, monkeypatch):
+        kernels, no_packaged_c2, tmp_path, monkeypatch):
     p4c2generated.package(no_packaged_c2)
     # package() leaves every table in the cache this run uses, so that is the one to fall back to.
     with monkeypatch.context() as cold:
@@ -115,7 +123,7 @@ def test_report_is_quiet_and_missing_kernels_still_block(cold_cache, monkeypatch
     assert not caught
 
 
-def test_cold_cache_native_job_only_loads_member_orders(cold_cache):
+def test_cold_cache_native_job_only_loads_member_orders(kernels, cold_cache):
     backend = p4longnative._load()
     assert backend is not None
     members = [p4longdecode.LongMember(

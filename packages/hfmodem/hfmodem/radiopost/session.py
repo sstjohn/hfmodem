@@ -10,6 +10,7 @@ import os
 import sqlite3
 import time
 
+from hfmodem.core import cbor
 from .errors import Code, RadioPostError, code_name, malformed
 from .identity import (RECEIVE, SEND, station_call, base_call, callsign, check_statement,
                        check_time, lowercase, statement)
@@ -58,6 +59,10 @@ class Session:
         self._out = bytearray()
         self._heard = None
         self._expected = {}
+        self.written = 0
+        self._sending = []
+        self._message_end = 0
+        self.arriving = None
         self._complete, self._failed = [], []
         self._session = None
         self._handlers = {kind: getattr(self, '_on_' + kind.name.lower(), None) for kind in Pdu}
@@ -73,6 +78,8 @@ class Session:
         if self.done or self.failure or not data:
             return b''
         self._heard = self.monotonic()
+        if self.arriving and self.arriving[1] == self.arriving[2]:
+            self.arriving = None
         self._frames.feed(data)
         try:
             while not self.done and (pdu := self._frames.next()) is not None:
@@ -114,6 +121,9 @@ class Session:
 
     def _turn(self):
         out = bytes(self._out)
+        if self._sending and self._sending[-1][1] > self.written:
+            self._message_end = self.written + len(out)
+        self.written += len(out)
         self._out.clear()
         return out
 
@@ -160,6 +170,8 @@ class Session:
             raise malformed('a piece out of its place')
         self.store.keep_piece(source, msg.id, total, held, msg.data)
         expected[2] = held + len(msg.data)
+        subject = next((entry[3] for entry in getattr(self, 'waiting', ()) if entry[1] == msg.id), '')
+        self.arriving = subject or id_text(msg.id), expected[2], total
         if expected[2] < total:
             return
         del self._expected[msg.id]
@@ -178,6 +190,7 @@ class Session:
         self._stored(source, msg.id)
         self._complete.append(msg.id)
         self.received.append(message)
+        self.arriving = message.subject or message.id, total, total
         self._note(f'received {message.id} from {message.sender}')
 
     def _stored(self, source, content_id):
@@ -192,10 +205,23 @@ class Session:
             self._send(Pdu.RECEIPT, complete=self._complete or None, failed=self._failed or None)
         self._complete, self._failed = [], []
 
-    def _send_message(self, content_id, air, offset, serial=None):
+    def _send_message(self, item, offset, serial=None):
+        air = item.air
+        # The only field after data in our canonical MSG is the optional serial (key 5).
+        tail = 0 if serial is None else 1 + len(cbor.encode(serial))
         for start in range(offset, len(air), PIECE):
-            self._send(Pdu.MSG, id=content_id, offset=start, total=len(air),
-                       data=air[start:start + PIECE], serial=serial)
+            piece = air[start:start + PIECE]
+            self._send(Pdu.MSG, id=item.id, offset=start, total=len(air), data=piece, serial=serial)
+            end = self.written + len(self._out) - tail
+            self._sending.append((end - len(piece), end, item.message.subject or item.message.id, start, len(air)))
+
+    def sending(self, confirmed):
+        """The air form at this link position, excluding framing and including resumed bytes."""
+        if confirmed > self._message_end:
+            return None
+        for first, end, title, offset, size in reversed(self._sending):
+            if confirmed >= first:
+                return title, offset + min(end, confirmed) - first, size
 
     @staticmethod
     def _resume(offset, air):
@@ -391,7 +417,7 @@ class Caller(Session):
             if self.peer is not None and not item.message.addressed_to(self.peer.address):
                 self._note(f'{item.message.id} is not for {self.peer.address}; it stays queued')
                 continue
-            self._send_message(content_id, item.air, self._resume(offset, item.air))
+            self._send_message(item, self._resume(offset, item.air))
             self._pending.add(content_id)
         self._receipt()
         wanted = [entry for entry in self.waiting if entry[1] in self._expected
@@ -552,7 +578,7 @@ class Answerer(Session):
         partials = dict(hello.partials or ())
         for item in mail:
             if item.id in partials or len(item.air) <= hello.auto:
-                self._send_message(item.id, item.air, self._resume(partials.get(item.id, 0), item.air), item.serial)
+                self._send_message(item, self._resume(partials.get(item.id, 0), item.air), item.serial)
         self._send(Pdu.DONE)
         self.stage = 'receiving'
 
@@ -586,7 +612,7 @@ class Answerer(Session):
         chosen = [item for item in self._waiting.values()
                   if item.serial in (request.send or ()) or item.id in (request.ids or ())]
         for item in chosen:
-            self._send_message(item.id, item.air, 0, item.serial)
+            self._send_message(item, 0, item.serial)
         if request.files:
             self._send(Pdu.NOTICE, text='No attachments are held here.')
         self._send(Pdu.DONE)

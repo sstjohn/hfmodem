@@ -81,7 +81,7 @@ def asked(text):
 
 
 def way(one, dialect=None):
-    """A directory entry as a way to call. ARDOP's width is the modem's own to settle."""
+    """A directory entry as a way to call."""
     width = one['bw_hz'] if one['bw_hz'] in widths(one['mode']) else None
     board = 'terminal' if one['bbs'] and one['kind'] == 'mail' else None
     return Way(one['mode'], one['dial_hz'], width, dialect or one['dialect'] or board)

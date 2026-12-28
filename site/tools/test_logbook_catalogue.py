@@ -16,40 +16,46 @@ class CatalogueTests(unittest.TestCase):
     def setUp(self):
         self.data = json.loads(catalogue.CATALOGUE.read_text())
 
+    def assert_matched_asset(self, entry):
+        self.assertEqual(len(entry['assets']), 1)
+        asset = entry['assets'][0]
+        self.assertEqual(asset['path'], f"{entry['id']}/listen-{asset['sha256']}.mp3")
+        self.assertEqual(asset['bytes'], entry['audio_bytes'])
+
     def test_december_19_contacts_keep_their_reviewed_facts(self):
         import logbook_pages as pages
         for (entry_id, peer, mode, band, dial, centre, started, session, facts, outcome,
              last_sample, audio_bytes, expected) in (
             ('2026-12-19-020521-k4msu-pactor-3', 'K4MSU', 'PACTOR-3', '80 m', 3593500, 3595000, '2026-12-19T02:05:21Z',
              '33d415ed-3b1a-4411-b3c2-23cb55f0b9f0', {'sent': ['5SQAHFLS2H9S'], 'received': [], 'close': True}, {'complete': True, 'close': True, 'partial': True, 'synthetic': False, 'sent': 1, 'received': 0, 'delivered': 1},
-             29067264, 4844972, ['Mail: 1 sent · destination receipt confirmed · link closed', '5SQAHFLS2H9S', '4,188 bytes in 17 blocks', '02:06:54Z', 'VS0JY3CA4NP3', '436 of its 4,654 compressed bytes', '02:15:50Z']),
+             29067264, 4844973, ['Mail: 1 sent · destination receipt confirmed · link closed', '5SQAHFLS2H9S', '4,188 bytes in 17 blocks', '02:06:54Z', 'VS0JY3CA4NP3', '436 of its 4,654 compressed bytes', '02:15:50Z']),
             ('2026-12-19-021756-ws8eoc-pactor-3', 'WS8EOC', 'PACTOR-3', '80 m', 3595000, 3596500, '2026-12-19T02:17:56Z',
              '79c31c64-aaf8-4bab-9899-a8c0ef6f8fd2', {'sent': ['40TC0WV3Y8JY'], 'received': ['VS0JY3CA4NP3'], 'close': True}, {'complete': True, 'close': True, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 1, 'delivered': 1},
-             15082752, 2514284, ['Mail: 1 sent · 1 received · destination receipt confirmed · link closed', '40TC0WV3Y8JY', '4,187 bytes in 17 blocks', '02:19:27Z', 'VS0JY3CA4NP3', '12,489 message bytes', '4,654 compressed bytes in 19 B2F blocks', 'EOT 0xC4', '02:23:15Z', '02:23:30Z', 'final P3 terminal acknowledgment']),
+             15082752, 2514285, ['Mail: 1 sent · 1 received · destination receipt confirmed · link closed', '40TC0WV3Y8JY', '4,187 bytes in 17 blocks', '02:19:27Z', 'VS0JY3CA4NP3', '12,489 message bytes', '4,654 compressed bytes in 19 B2F blocks', 'EOT 0xC4', '02:23:15Z', '02:23:30Z', 'final P3 terminal acknowledgment']),
             ('2026-12-19-045229-k4msu-pactor-4', 'K4MSU', 'PACTOR-4', '80 m', 3593500, 3595000, '2026-12-19T04:52:29Z',
              'a82fda02-8791-4481-9e00-dee81d4ccc59', {'sent': ['QQYYRMG3UIWN'], 'received': [], 'close': False}, {'complete': True, 'close': False, 'partial': True, 'synthetic': False, 'sent': 1, 'received': 0, 'delivered': 1, 'link': 'dropped'},
-             27143552, 4524524, ['Mail: 1 sent · destination receipt confirmed · link dropped', 'QQYYRMG3UIWN', '4,192 bytes in 17 blocks', '04:55:04Z', 'UF8GU0GJ2Y72', '499 of its 4,658 compressed bytes', '05:02:22Z', 'No confirmed radio close is claimed']),
+             27143552, 4524525, ['Mail: 1 sent · destination receipt confirmed · link dropped', 'QQYYRMG3UIWN', '4,192 bytes in 17 blocks', '04:55:04Z', 'UF8GU0GJ2Y72', '499 of its 4,658 compressed bytes', '05:02:22Z', 'No confirmed radio close is claimed']),
             ('2026-12-19-061537-ve3kpg-pactor-3', 'VE3KPG', 'PACTOR-3', '40 m', 7089500, 7091000, '2026-12-19T06:15:37Z',
              '3c9f6152-89e5-4451-a685-c934414c6e7e', {'sent': ['SKD7O4VP8WOT'], 'received': ['UF8GU0GJ2Y72'], 'close': True}, {'complete': True, 'close': True, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 1, 'delivered': 1},
-             7138688, 1190252, ['Mail: 1 sent · 1 received · destination receipt confirmed · link closed', 'SKD7O4VP8WOT', '4,195 bytes in 17 blocks', '06:16:42Z', 'FS !499', 'UF8GU0GJ2Y72', '4,159 compressed bytes', 'EOT 0x61', '12,488-byte message', 'byte-identical', 'final P3 terminal acknowledgment', 'RMS Trimode 1.4.4.10']),
+             7138688, 1190253, ['Mail: 1 sent · 1 received · destination receipt confirmed · link closed', 'SKD7O4VP8WOT', '4,195 bytes in 17 blocks', '06:16:42Z', 'FS !499', 'UF8GU0GJ2Y72', '4,159 compressed bytes', 'EOT 0x61', '12,488-byte message', 'byte-identical', 'final P3 terminal acknowledgment', 'RMS Trimode 1.4.4.10']),
             ('2026-12-19-154229-ve3kpg-pactor-3', 'VE3KPG', 'PACTOR-3', '40 m', 7089500, 7091000, '2026-12-19T15:42:29Z',
              'f7a44d53-496a-45c8-8937-d07f46f80541', {'sent': ['DMC0CUGDHNP2'], 'received': ['CLHEKHZCRG7N', 'UF8GU0GJ2Y72'], 'close': False}, {'complete': True, 'close': False, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 2, 'delivered': 1},
-             23602688, 3934316, ['Mail: 1 sent · 2 received · destination receipt confirmed', 'DMC0CUGDHNP2', '4,790 bytes in 20 blocks', '15:44:12Z', 'FS ++', 'UF8GU0GJ2Y72', 'EOT 0x19', 'CLHEKHZCRG7N', 'EOT 0x3F', 'byte-identical', 'transfer unconfirmed', 'RMS Trimode 1.4.4.10']),
+             23602688, 3934317, ['Mail: 1 sent · 2 received · destination receipt confirmed', 'DMC0CUGDHNP2', '4,790 bytes in 20 blocks', '15:44:12Z', 'FS ++', 'UF8GU0GJ2Y72', 'EOT 0x19', 'CLHEKHZCRG7N', 'EOT 0x3F', 'byte-identical', 'transfer unconfirmed', 'RMS Trimode 1.4.4.10']),
             ('2026-12-19-164507-ve3kpg-pactor-4', 'VE3KPG', 'PACTOR-4', '40 m', 7089500, 7091000, '2026-12-19T16:45:07Z',
              'b2855f3e-b792-45f1-8115-911357884684', {'sent': ['PTGZVBTHTU4R'], 'received': [], 'close': False}, {'complete': True, 'close': False, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 0, 'delivered': 1, 'link': 'dropped'},
-             9204096, 1534508, ['Mail: 1 sent · destination receipt confirmed · link dropped', 'PTGZVBTHTU4R', '4,790 bytes in 20 blocks', '16:46:42Z', 'sent FF after the body', 'No confirmed radio close is claimed', 'RMS Trimode 1.4.4.10']),
+             9204096, 1534509, ['Mail: 1 sent · destination receipt confirmed · link dropped', 'PTGZVBTHTU4R', '4,790 bytes in 20 blocks', '16:46:42Z', 'sent FF after the body', 'No confirmed radio close is claimed', 'RMS Trimode 1.4.4.10']),
             ('2026-12-19-164945-ve3kpg-pactor-3', 'VE3KPG', 'PACTOR-3', '40 m', 7089500, 7091000, '2026-12-19T16:49:45Z',
              '618a3951-7ea6-42b6-a641-7367fbb24161', {'sent': ['4XO6EL1V8NEM'], 'received': [], 'close': True}, {'complete': True, 'close': True, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 0, 'delivered': 1},
-             14878592, 2480300, ['Mail: 1 sent · destination receipt confirmed · link closed', '4XO6EL1V8NEM', '17,144 bytes in 69 blocks', '16:51:27Z', 'sent FF after the body', 'final P3 terminal acknowledgment', 'RMS Trimode 1.4.4.10']),
+             14878592, 2480301, ['Mail: 1 sent · destination receipt confirmed · link closed', '4XO6EL1V8NEM', '17,144 bytes in 69 blocks', '16:51:27Z', 'sent FF after the body', 'final P3 terminal acknowledgment', 'RMS Trimode 1.4.4.10']),
             ('2026-12-19-165631-kb2pcn-8-pactor-3', 'KB2PCN-8', 'PACTOR-3', '20 m', 14108000, 14109500, '2026-12-19T16:56:31Z',
              '54955cf6-9461-47d4-9b34-928d798be0ef', {'sent': ['MX35E0NMHZA5'], 'received': [], 'close': True}, {'complete': True, 'close': True, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 0, 'delivered': 1},
-             12238720, 2040236, ['Mail: 1 sent · destination receipt confirmed · link closed', 'MX35E0NMHZA5', '1,644 bytes in 7 blocks', '16:58:59Z', 'sent FF after the body', 'RMS Trimode 1.4.4.0']),
+             12238720, 2040237, ['Mail: 1 sent · destination receipt confirmed · link closed', 'MX35E0NMHZA5', '1,644 bytes in 7 blocks', '16:58:59Z', 'sent FF after the body', 'RMS Trimode 1.4.4.0']),
             ('2026-12-19-170642-ve1yz-pactor-3', 'VE1YZ', 'PACTOR-3', '20 m', 14112500, 14114000, '2026-12-19T17:06:42Z',
              '9dceaddb-4901-489c-9b49-33206a44fe3e', {'sent': ['PNNU2EYKSIPU'], 'received': [], 'close': True}, {'complete': True, 'close': True, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 0, 'delivered': 1},
              12209792, 2035436, ['Mail: 1 sent · destination receipt confirmed · link closed', 'PNNU2EYKSIPU', '1,644 bytes in 7 blocks', '17:08:30Z', 'sent FF after the body', 'RMS Trimode 1.4.4.11']),
             ('2026-12-19-171138-n5trs-pactor-3', 'N5TRS', 'PACTOR-3', '20 m', 14101700, 14103200, '2026-12-19T17:11:38Z',
              '3909f614-028c-4c99-9e38-9f06f8e53e89', {'sent': ['UEU93PZVSR4A'], 'received': [], 'close': False}, {'complete': True, 'close': False, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 0, 'delivered': 1},
-             12300800, 2050604, ['Mail: 1 sent · destination receipt confirmed', 'UEU93PZVSR4A', '1,644 bytes in 7 blocks', '17:13:28Z', 'No far-end FF was recorded', 'No confirmed radio close is claimed']),
+             12300800, 2050605, ['Mail: 1 sent · destination receipt confirmed', 'UEU93PZVSR4A', '1,644 bytes in 7 blocks', '17:13:28Z', 'No far-end FF was recorded', 'No confirmed radio close is claimed']),
         ):
             entry = next(e for e in self.data['entries'] if e['id'] == entry_id)
             self.assertEqual((entry['local'], entry['peer'], entry['mode'], entry['band'],
@@ -140,26 +146,26 @@ class CatalogueTests(unittest.TestCase):
     def test_december_24_contacts_keep_what_each_record_shows(self):
         import logbook_pages as pages
         for entry_id, mode, band, dial, sent, received, close, last, listen, speed in (
-            ('2026-12-24-055613-k4msu-pactor-4', 'PACTOR-4', '80 m', 3593500, 'QWZG5CCERH9H', 0, False, 13797120, False, None),
-            ('2026-12-24-060206-k4msu-pactor-3', 'PACTOR-3', '80 m', 3593500, '2FDLZ67LV2CV', 0, True, 17633792, False, None),
-            ('2026-12-24-064947-k4msu-pactor-3', 'PACTOR-3', '80 m', 3593500, '9IQ92MFD1TV5', 0, False, 7287296, False, None),
-            ('2026-12-24-065751-n5tw-ardop-burst', 'ARDOP Burst', '80 m', 3594500, 'LH1OBJOBL1DF', 0, True, 21052800, False, None),
-            ('2026-12-24-141152-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, 'OHKAZ3JFKKOV', 1, True, 3902400, False, '437 bit/s'),
+            ('2026-12-24-055613-k4msu-pactor-4', 'PACTOR-4', '80 m', 3593500, 'QWZG5CCERH9H', 0, False, 13797120, True, None),
+            ('2026-12-24-060206-k4msu-pactor-3', 'PACTOR-3', '80 m', 3593500, '2FDLZ67LV2CV', 0, True, 17633792, True, None),
+            ('2026-12-24-064947-k4msu-pactor-3', 'PACTOR-3', '80 m', 3593500, '9IQ92MFD1TV5', 0, False, 7287296, True, None),
+            ('2026-12-24-065751-n5tw-ardop-burst', 'ARDOP Burst', '80 m', 3594500, 'LH1OBJOBL1DF', 0, True, 21052800, True, None),
+            ('2026-12-24-141152-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, 'OHKAZ3JFKKOV', 1, True, 3902400, True, '437 bit/s'),
             ('2026-12-24-141407-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, 'UFC9Z1WZ4HOV', 0, True, 7176000, True, '331 bit/s'),
-            ('2026-12-24-141755-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, '8JIBH3WMFU7S', 0, True, 17395200, False, '609 bit/s'),
-            ('2026-12-24-142728-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, '8YA49FFXPSYW', 0, True, 17563200, False, '809 bit/s'),
-            ('2026-12-24-143552-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, 'RQ84YOZWSBIE', 0, True, 13944000, False, '1,330 bit/s'),
-            ('2026-12-24-150819-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, '58Y1OSE9027C', 0, True, 20361600, False, '786 bit/s'),
-            ('2026-12-24-173131-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, 'I5RYTIN2DP5V', 1, True, 16665600, False, '502 bit/s'),
+            ('2026-12-24-141755-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, '8JIBH3WMFU7S', 0, True, 17395200, True, '609 bit/s'),
+            ('2026-12-24-142728-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, '8YA49FFXPSYW', 0, True, 17563200, True, '809 bit/s'),
+            ('2026-12-24-143552-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, 'RQ84YOZWSBIE', 0, True, 13944000, True, '1,330 bit/s'),
+            ('2026-12-24-150819-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, '58Y1OSE9027C', 0, True, 20361600, True, '786 bit/s'),
+            ('2026-12-24-173131-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, 'I5RYTIN2DP5V', 1, True, 16665600, True, '502 bit/s'),
             ('2026-12-24-174843-w6ids-ardop-burst', 'ARDOP Burst', '40 m', 7102300, 'R5TIDI0SBTXO', 0, True, 2942400, True, '1,110 bit/s'),
-            ('2026-12-24-175041-w6ids-ardop-burst', 'ARDOP Burst', '40 m', 7102300, 'FKXD8MXKOPKP', 0, True, 8769600, False, '580 bit/s'),
+            ('2026-12-24-175041-w6ids-ardop-burst', 'ARDOP Burst', '40 m', 7102300, 'FKXD8MXKOPKP', 0, True, 8769600, True, '580 bit/s'),
             ('2026-12-24-175748-n0lcr-1-ardop', 'ARDOP', '40 m', 7112000, '30PHFPDGZFEI', 0, True, 12460800, True, '102 bit/s'),
-            ('2026-12-24-180543-ns0a-ardop-burst', 'ARDOP Burst', '40 m', 7100500, 'BUZMLPS1CQUX', 0, True, 3225600, False, '1,619 bit/s'),
+            ('2026-12-24-180543-ns0a-ardop-burst', 'ARDOP Burst', '40 m', 7100500, 'BUZMLPS1CQUX', 0, True, 3225600, True, '1,619 bit/s'),
             ('2026-12-24-180757-ns0a-ardop-burst', 'ARDOP Burst', '40 m', 7100500, 'L1J389ZCKHT1', 0, True, 3888000, True, '2,025 bit/s'),
             ('2026-12-24-181014-ns0a-ardop-burst', 'ARDOP Burst', '40 m', 7100500, 'JFWLYMZ0972P', 0, True, 10080000, True, '1,504 bit/s'),
             ('2026-12-24-203612-ns0a-ardop-burst', 'ARDOP Burst', '80 m', 3585000, 'U19XJCG9IS6T', 0, True, 7166400, True, '289 bit/s'),
-            ('2026-12-24-205606-ns0a-ardop-burst', 'ARDOP Burst', '80 m', 3585000, 'UUR3NOD2ZG1Q', 0, True, 10195200, False, '1,195 bit/s'),
-            ('2026-12-24-210035-ns0a-ardop-burst', 'ARDOP Burst', '80 m', 3585000, 'LKK94K3VOA02', 0, True, 35500800, False, '554 bit/s'),
+            ('2026-12-24-205606-ns0a-ardop-burst', 'ARDOP Burst', '80 m', 3585000, 'UUR3NOD2ZG1Q', 0, True, 10195200, True, '1,195 bit/s'),
+            ('2026-12-24-210035-ns0a-ardop-burst', 'ARDOP Burst', '80 m', 3585000, 'LKK94K3VOA02', 0, True, 35500800, True, '554 bit/s'),
         ):
             with self.subTest(entry=entry_id):
                 entry = next(e for e in self.data['entries'] if e['id'] == entry_id)
@@ -183,10 +189,10 @@ class CatalogueTests(unittest.TestCase):
     def test_december_25_contacts_keep_what_each_record_shows(self):
         import logbook_pages as pages
         for entry_id, band, dial, sent, received, close, last, listen, speed, outcome in (
-            ('2026-12-25-212308-n5tw-ardop-burst', '20 m', 14108500, ['ZF2VJSL2M0WG'], ['R422WQPS8GSN'], True, 17961600, False, '977 bit/s', '1 sent · 1 received · link closed'),
-            ('2026-12-25-214103-n5tw-ardop-burst', '20 m', 14108500, ['OE9LRTQ2O55A'], [], True, 82252800, False, '203 bit/s', '1 sent · link closed'),
+            ('2026-12-25-212308-n5tw-ardop-burst', '20 m', 14108500, ['ZF2VJSL2M0WG'], ['R422WQPS8GSN'], True, 17961600, True, '977 bit/s', '1 sent · 1 received · link closed'),
+            ('2026-12-25-214103-n5tw-ardop-burst', '20 m', 14108500, ['OE9LRTQ2O55A'], [], True, 82252800, True, '203 bit/s', '1 sent · link closed'),
             ('2026-12-25-221108-n5tw-ardop-burst', '20 m', 14108500, [], ['WUCPJMBQQRQI'], False, 10948800, True, '1,793 bit/s', '1 received'),
-            ('2026-12-25-223610-n5tw-ardop-burst', '20 m', 14108500, [], ['WUCPJMBQQRQI'], True, 27091200, False, '723 bit/s', '1 received · link closed'),
+            ('2026-12-25-223610-n5tw-ardop-burst', '20 m', 14108500, [], ['WUCPJMBQQRQI'], True, 27091200, True, '723 bit/s', '1 received · link closed'),
             ('2026-12-25-225958-ns0a-ardop-burst', '40 m', 7100500, ['00R2ZJPVDK16'], [], True, 20644800, True, '906 bit/s', '1 sent · link closed'),
         ):
             with self.subTest(entry=entry_id):
@@ -204,11 +210,11 @@ class CatalogueTests(unittest.TestCase):
                 for forbidden in ('/'+'Users/', 'operator-data'):
                     self.assertNotIn(forbidden, json.dumps(entry))
 
-    def test_december_26_contacts_keep_what_each_record_shows(self):
+    def test_december_26_and_27_contacts_keep_what_each_record_shows(self):
         import logbook_pages as pages
         for entry_id, mode, band, dial, width, sent, last, listen, speed in (
-            ('2026-12-26-164218-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, None, 'AYFN71DI4ZSU', 22512000, False, '863 bit/s'),
-            ('2026-12-26-165215-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, 500, 'X2W37KKWZ8TD', 13872000, False, '419 bit/s'),
+            ('2026-12-26-164218-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, None, 'AYFN71DI4ZSU', 22512000, True, '863 bit/s'),
+            ('2026-12-26-165215-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, 500, 'X2W37KKWZ8TD', 13872000, True, '419 bit/s'),
             ('2026-12-26-171909-ku0hn-10-data2g', 'Data2G', '40 m', 7101300, 2300, 'I0ZJNNCUPUI1', 5311232, True, '1,891 bit/s'),
             ('2026-12-26-172147-ku0hn-10-data2g', 'Data2G', '40 m', 7101300, 2300, 'WOT4THN5O40B', 17457920, True, '1,074 bit/s'),
             ('2026-12-26-174414-ku0hn-10-mercury', 'Mercury', '40 m', 7101300, 500, '1TQET61K30U5', 11947520, True, '281 bit/s'),
@@ -216,6 +222,14 @@ class CatalogueTests(unittest.TestCase):
             ('2026-12-26-191739-ku0hn-10-data2g', 'Data2G', '40 m', 7101300, 2300, '4QGKG6TDBGWG', 7016960, True, '1,294 bit/s'),
             ('2026-12-26-192049-ku0hn-10-mercury', 'Mercury', '40 m', 7101300, 500, 'LHFHMA2OVULV', 17671424, True, '291 bit/s'),
             ('2026-12-26-192749-ku0hn-10-data2g', 'Data2G', '40 m', 7101300, 2300, 'E1CLCRI5TEX5', 30328320, True, '605 bit/s'),
+            ('2026-12-27-172403-ns0a-ardop-burst', 'ARDOP Burst', '40 m', 7100500, None, 'VSR51NYK6XCM', 13291200, True, '927 bit/s'),
+            ('2026-12-27-173226-w6ids-ardop-burst', 'ARDOP Burst', '40 m', 7102300, None, '3J77OW5ILG0M', 13262400, True, '883 bit/s'),
+            ('2026-12-27-173811-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, None, 'XG60KU36D3DZ', 14784000, True, '659 bit/s'),
+            ('2026-12-27-174429-ns0a-ardop-burst', 'ARDOP Burst', '40 m', 7100500, 500, 'WF8V9AVDJA1R', 13612800, True, '447 bit/s'),
+            ('2026-12-27-175023-w6ids-ardop-burst', 'ARDOP Burst', '40 m', 7102300, 500, 'U2R5CEDVXTRG', 15456000, True, '409 bit/s'),
+            ('2026-12-27-180054-ns0a-ardop-burst', 'ARDOP Burst', '40 m', 7100500, 1000, 'HW3ZPF402PJP', 14707200, True, '794 bit/s'),
+            ('2026-12-27-180705-w6ids-ardop-burst', 'ARDOP Burst', '40 m', 7102300, 1000, 'GV71L9IAOP0I', 12662400, True, '1,070 bit/s'),
+            ('2026-12-27-181243-n5tw-ardop-burst', 'ARDOP Burst', '20 m', 14108500, 1000, '2LR9PUEQDK80', 17476800, True, '487 bit/s'),
         ):
             with self.subTest(entry=entry_id):
                 closed = '181346' not in entry_id
@@ -231,10 +245,10 @@ class CatalogueTests(unittest.TestCase):
                 for forbidden in ('/'+'Users/', 'operator-data'):
                     self.assertNotIn(forbidden, json.dumps(entry))
 
-    def test_data2g_and_mercury_are_modes_with_their_own_filter_and_mark(self):
+    def test_link_modes_have_their_own_filter_and_mark(self):
         import logbook_pages as pages
         self.assertEqual(catalogue.protocol_name('ARDOP Burst'), 'ARDOP')
-        for mode in ('Data2G', 'Mercury'):
+        for mode in ('Data2G', 'Mercury', 'Aether HF'):
             with self.subTest(mode=mode):
                 self.assertEqual((catalogue.link_protocol(mode), catalogue.protocol_name(mode)), (mode, mode))
                 rows = [dict(mode=mode)]
@@ -263,19 +277,19 @@ class CatalogueTests(unittest.TestCase):
              33777152, 5630060, ['Mail: 1 sent · 1 received', 'U9DCYXIZC5W0', 'DIHBEY6IC3P3', 'Fwd: lorem test 2', '3,923 bytes in 16 blocks', '11,751 message bytes', '4,330 compressed bytes in 18 B2F blocks', 'EOT 0x28', '16:02:38Z', '16:11:35Z', 'twelve repeated Z27 words', 'QRT not confirmed in 30 s', 'No confirmed radio close is claimed']),
             ('2026-12-18-164907-ws8eoc-pactor-3', 'WS8EOC', 'PACTOR-3', '40 m', 7100000, 7101500, '2026-12-18T16:49:07Z',
              'ed011169-e149-40cc-ac7c-17886da3d1e3', {'sent': ['3LPXYQKGR8NK'], 'received': [], 'close': True}, {'complete': True, 'close': True, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 0, 'delivered': 1},
-             4618752, 770348, ['Mail: 1 sent · destination receipt confirmed · link closed', '3LPXYQKGR8NK', '11,617 message bytes', '4,198 bytes in 17 blocks', '16:50:06Z', 'SL3 and SL4', 'DIHBEY6IC3P3', 'we answered FS -', '16:51:04Z', 'reply to the message reached Winlink', 'final P3 terminal acknowledgment']),
+             4618752, 770349, ['Mail: 1 sent · destination receipt confirmed · link closed', '3LPXYQKGR8NK', '11,617 message bytes', '4,198 bytes in 17 blocks', '16:50:06Z', 'SL3 and SL4', 'DIHBEY6IC3P3', 'we answered FS -', '16:51:04Z', 'reply to the message reached Winlink', 'final P3 terminal acknowledgment']),
             ('2026-12-18-165421-ve3kpg-pactor-3', 'VE3KPG', 'PACTOR-3', '40 m', 7089500, 7091000, '2026-12-18T16:54:21Z',
              'e14a3b26-a504-4451-afbb-c80709f14cb9', {'sent': ['SERBWH92YGPL'], 'received': ['1IHYYWZWUUJN'], 'close': False}, {'complete': True, 'close': False, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 1, 'delivered': 1},
-             26271488, 4379180, ['Mail: 1 sent · 1 received', 'SERBWH92YGPL', '4,198 bytes in 17 blocks', '16:55:56Z', '1IHYYWZWUUJN', '12,516 message bytes', '4,672 compressed bytes in 19 B2F blocks', 'EOT 0xDE', '16:59:13Z', '17:03:31Z', '17:03:49Z', 'NAK', 'no far-end FF and no confirmed radio close']),
+             26271488, 4379181, ['Mail: 1 sent · 1 received', 'SERBWH92YGPL', '4,198 bytes in 17 blocks', '16:55:56Z', '1IHYYWZWUUJN', '12,516 message bytes', '4,672 compressed bytes in 19 B2F blocks', 'EOT 0xDE', '16:59:13Z', '17:03:31Z', '17:03:49Z', 'NAK', 'no far-end FF and no confirmed radio close']),
             ('2026-12-18-170928-ws8eoc-pactor-3', 'WS8EOC', 'PACTOR-3', '40 m', 7100000, 7101500, '2026-12-18T17:09:28Z',
              '90a1b5b3-52eb-4322-9d3c-2caf2725ad2c', {'sent': ['MXDD667NBZQ8'], 'received': ['QZMEY4U51KKR'], 'close': False}, {'complete': True, 'close': False, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 1, 'delivered': 1},
-             14696064, 2449772, ['Mail: 1 sent · 1 received', 'MXDD667NBZQ8', '17:10:39Z', 'QZMEY4U51KKR', '12,500 message bytes', '4,670 compressed bytes in 19 B2F blocks', 'EOT 0xD5', 'arrived 11 times', '17:14:54Z', 'no confirmed radio close is claimed', 'confirms the earlier VE3KPG 16:54Z send was delivered']),
+             14696064, 2449773, ['Mail: 1 sent · 1 received', 'MXDD667NBZQ8', '17:10:39Z', 'QZMEY4U51KKR', '12,500 message bytes', '4,670 compressed bytes in 19 B2F blocks', 'EOT 0xD5', 'arrived 11 times', '17:14:54Z', 'no confirmed radio close is claimed', 'confirms the earlier VE3KPG 16:54Z send was delivered']),
             ('2026-12-18-173938-ve3kpg-pactor-3', 'VE3KPG', 'PACTOR-3', '40 m', 7089500, 7091000, '2026-12-18T17:39:38Z',
              '862bb0a9-b01b-4824-b34c-5cbaf73683ca', {'sent': ['46RDXIREVRK2'], 'received': ['F21R2LA82JSQ'], 'close': False}, {'complete': True, 'close': False, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 1, 'delivered': 1},
-             9776128, 1629932, ['Mail: 1 sent · 1 received', '46RDXIREVRK2', '4,194 bytes in 17 blocks', '17:40:53Z', 'answered one of our P3 break-ins with CS5, so the turn reopened at SL5', 'F21R2LA82JSQ', '12,488 message bytes', '4,658 compressed bytes in 19 B2F blocks', 'EOT 0x06', 'about 62 seconds', '17:43:21Z', 'no confirmed radio close were recorded']),
+             9776128, 1629933, ['Mail: 1 sent · 1 received', '46RDXIREVRK2', '4,194 bytes in 17 blocks', '17:40:53Z', 'answered one of our P3 break-ins with CS5, so the turn reopened at SL5', 'F21R2LA82JSQ', '12,488 message bytes', '4,658 compressed bytes in 19 B2F blocks', 'EOT 0x06', 'about 62 seconds', '17:43:21Z', 'no confirmed radio close were recorded']),
             ('2026-12-18-174701-ws8eoc-pactor-3', 'WS8EOC', 'PACTOR-3', '40 m', 7100000, 7101500, '2026-12-18T17:47:01Z',
              '18495233-ac75-4848-b5cb-b0b0444b5257', {'sent': ['7IQ9UDAU188S'], 'received': ['VNMCH5IJTC09'], 'close': True}, {'complete': True, 'close': True, 'partial': False, 'synthetic': False, 'sent': 1, 'received': 1, 'delivered': 1},
-             10914048, 1819436, ['Mail: 1 sent · 1 received · destination receipt confirmed · link closed', '7IQ9UDAU188S', '4,189 bytes in 17 blocks', '17:48:07Z', 'VNMCH5IJTC09', '12,484 message bytes', '4,658 compressed bytes in 19 B2F blocks', 'EOT 0x0C', 'about 65 seconds', '17:51:08Z', 'cycle 83', 'final P3 terminal acknowledgment']),
+             10914048, 1819437, ['Mail: 1 sent · 1 received · destination receipt confirmed · link closed', '7IQ9UDAU188S', '4,189 bytes in 17 blocks', '17:48:07Z', 'VNMCH5IJTC09', '12,484 message bytes', '4,658 compressed bytes in 19 B2F blocks', 'EOT 0x0C', 'about 65 seconds', '17:51:08Z', 'cycle 83', 'final P3 terminal acknowledgment']),
         ):
             entry = next(e for e in self.data['entries'] if e['id'] == entry_id)
             self.assertEqual((entry['local'], entry['peer'], entry['mode'], entry['band'],
@@ -315,7 +329,7 @@ class CatalogueTests(unittest.TestCase):
         self.assertEqual(entry['session_id'], 'd1bbb086-c388-4ea2-a986-2636ec39b38d')
         self.assertEqual(entry['audio_selection']['last_sample'], 12658816)
         self.assertAlmostEqual(entry['duration_s'], 12658816/48000, places=6)
-        self.assertEqual(entry['audio_bytes'], 2110316)
+        self.assertEqual(entry['audio_bytes'], 2110317)
         page = pages.shell(entry, pages.manifest_for(entry))
         for expected in ('Mail: 1 received', 'Robust call', 'PACTOR-2 into PACTOR-3',
                          'HUTT7X0LATTE', 'Fwd: lorem test 2', '11,751 message bytes',
@@ -344,7 +358,7 @@ class CatalogueTests(unittest.TestCase):
         self.assertEqual(entry['session_id'], 'f1fcc146-2046-4897-a326-1e3d5ae6dc94')
         self.assertEqual(entry['audio_selection']['last_sample'], 25402496)
         self.assertAlmostEqual(entry['duration_s'], 25402496/48000, places=6)
-        self.assertEqual(entry['audio_bytes'], 4234220)
+        self.assertEqual(entry['audio_bytes'], 4234221)
         page = pages.shell(entry, pages.manifest_for(entry))
         for expected in ('Mail: 1 sent', 'Robust call', 'PACTOR-2 into PACTOR-3',
                          'UELVVKGGW7PW', 'FS Y accepted at 06:57:06Z',
@@ -380,7 +394,7 @@ class CatalogueTests(unittest.TestCase):
         self.assertEqual(entry['session_id'], '748ef0f3-50ed-41bc-8ce4-bd5b374744ad')
         self.assertEqual(entry['audio_selection']['last_sample'], 22672000)
         self.assertAlmostEqual(entry['duration_s'], 22672000/48000, places=6)
-        self.assertEqual(entry['audio_bytes'], 3779180)
+        self.assertEqual(entry['audio_bytes'], 3779181)
         page = pages.shell(entry, pages.manifest_for(entry))
         for expected in ('Mail: 1 sent · link dropped', 'Robust call', 'PACTOR-2 into PACTOR-3',
                          'D4M4X9HGJKP5', '06:29:09Z', '3,637 bytes in 15 blocks',
@@ -412,8 +426,8 @@ class CatalogueTests(unittest.TestCase):
         self.assertEqual(entry['session_id'], '8afc33fd-d029-47a6-b5a1-d8c22afbc399')
         self.assertEqual(entry['audio_selection']['last_sample'], 9174784)
         self.assertAlmostEqual(entry['duration_s'], 9174784/48000, places=6)
-        self.assertEqual(entry['audio_bytes'], 1529708)
-        self.assertEqual(entry['assets'][0]['path'], entry['id']+'/listen.mp3')
+        self.assertEqual(entry['audio_bytes'], 1529709)
+        self.assert_matched_asset(entry)
         self.assertTrue(all(pin['path'].startswith('data/evidence/') for pin in entry['evidence_pins']))
         page = pages.shell(entry, pages.manifest_for(entry))
         for expected in ('Mail: 1 sent', 'EX4DKMF7YHBJ',
@@ -443,8 +457,8 @@ class CatalogueTests(unittest.TestCase):
                                                synthetic=False, sent=0, received=2, delivered=0))
         self.assertTrue(catalogue.admissible(entry))
         self.assertEqual(entry['transcript_lines'], [])
-        self.assertEqual(entry['audio_bytes'], 2814380)
-        self.assertEqual(entry['assets'][0]['path'], entry['id']+'/listen.mp3')
+        self.assertEqual(entry['audio_bytes'], 2814381)
+        self.assert_matched_asset(entry)
         self.assertEqual(entry['assets'][0]['store'], 'audio')
         self.assertEqual(entry['session_id'], 'eeca59dc-f5e2-4a52-a187-cdab6714d7b8')
         self.assertEqual(entry['transcript_sha256'],
@@ -482,8 +496,8 @@ class CatalogueTests(unittest.TestCase):
                                                synthetic=False, sent=0, received=1, delivered=0))
         self.assertTrue(catalogue.admissible(entry))
         self.assertEqual(entry['transcript_lines'], [])
-        self.assertEqual(entry['audio_bytes'], 2729708)
-        self.assertEqual(entry['assets'][0]['path'], entry['id']+'/listen.mp3')
+        self.assertEqual(entry['audio_bytes'], 2729709)
+        self.assert_matched_asset(entry)
         self.assertEqual(entry['assets'][0]['store'], 'audio')
         self.assertEqual(entry['session_id'], 'c1ea17c2-40a9-48d4-9521-6ecc35b7ed5a')
         self.assertEqual(entry['transcript_sha256'],
@@ -518,8 +532,8 @@ class CatalogueTests(unittest.TestCase):
                                                synthetic=False, sent=1, received=0, delivered=0))
         self.assertTrue(catalogue.admissible(entry))
         self.assertEqual(entry['transcript_lines'], [])
-        self.assertEqual(entry['audio_bytes'], 4616108)
-        self.assertEqual(entry['assets'][0]['path'], entry['id']+'/listen.mp3')
+        self.assertEqual(entry['audio_bytes'], 4616109)
+        self.assert_matched_asset(entry)
         self.assertEqual(entry['assets'][0]['store'], 'audio')
         self.assertTrue(all(pin['path'].startswith('data/evidence/') for pin in entry['evidence_pins']))
         self.assertEqual(entry['audio_selection']['last_sample'], 27693056)
@@ -548,8 +562,8 @@ class CatalogueTests(unittest.TestCase):
                                                synthetic=False, sent=0, received=2, delivered=0))
         self.assertTrue(catalogue.admissible(entry))
         self.assertEqual(entry['transcript_lines'], [])
-        self.assertEqual(entry['audio_bytes'], 2180204)
-        self.assertEqual(entry['assets'][0]['path'], entry['id']+'/listen.mp3')
+        self.assertEqual(entry['audio_bytes'], 2180205)
+        self.assert_matched_asset(entry)
         self.assertEqual(entry['assets'][0]['store'], 'audio')
         self.assertTrue(all(pin['path'].startswith('data/evidence/') for pin in entry['evidence_pins']))
         self.assertEqual(entry['audio_selection']['last_sample'], 13078528)
@@ -578,8 +592,8 @@ class CatalogueTests(unittest.TestCase):
                                                synthetic=False, sent=0, received=1, delivered=0))
         self.assertTrue(catalogue.admissible(entry))
         self.assertEqual(entry['transcript_lines'], [])
-        self.assertEqual(entry['audio_bytes'], 1590380)
-        self.assertEqual(entry['assets'][0]['path'], entry['id']+'/listen.mp3')
+        self.assertEqual(entry['audio_bytes'], 1590381)
+        self.assert_matched_asset(entry)
         self.assertEqual(entry['assets'][0]['store'], 'audio')
         self.assertTrue(all(pin['path'].startswith('data/evidence/') for pin in entry['evidence_pins']))
         self.assertEqual(entry['audio_selection']['last_sample'], 9539200)
@@ -607,8 +621,8 @@ class CatalogueTests(unittest.TestCase):
                                                synthetic=False, sent=0, received=1, delivered=0))
         self.assertTrue(catalogue.admissible(entry))
         self.assertEqual(entry['transcript_lines'], [])
-        self.assertEqual(entry['audio_bytes'], 1554476)
-        self.assertEqual(entry['assets'][0]['path'], entry['id']+'/listen.mp3')
+        self.assertEqual(entry['audio_bytes'], 1554477)
+        self.assert_matched_asset(entry)
         self.assertEqual(entry['assets'][0]['store'], 'audio')
         self.assertTrue(all(pin['path'].startswith('data/evidence/') for pin in entry['evidence_pins']))
         page = pages.shell(entry, pages.manifest_for(entry))
@@ -622,9 +636,9 @@ class CatalogueTests(unittest.TestCase):
     def test_winlink_wednesday_checkins_keep_transfer_and_close_evidence_separate(self):
         import logbook_pages as pages
         expected = {
-            '2026-12-16-145638-ws8eoc-pactor-4': ('WS8EOC', 'PACTOR-4', '80 m', 3595000, 'KNPT6ZUVN219', False, 1454636),
-            '2026-12-16-152602-ns0a-vara': ('NS0A', 'VARA', '40 m', 7100500, '1SZTG6UBGVVU', False, 859244),
-            '2026-12-16-153048-w6ids-ardop': ('W6IDS', 'ARDOP', '40 m', 7102300, '4ZVQTCWEV83D', True, 1491692),
+            '2026-12-16-145638-ws8eoc-pactor-4': ('WS8EOC', 'PACTOR-4', '80 m', 3595000, 'KNPT6ZUVN219', False, 1454637),
+            '2026-12-16-152602-ns0a-vara': ('NS0A', 'VARA', '40 m', 7100500, '1SZTG6UBGVVU', False, 859245),
+            '2026-12-16-153048-w6ids-ardop': ('W6IDS', 'ARDOP', '40 m', 7102300, '4ZVQTCWEV83D', True, 1491693),
         }
         entries = {e['id']: e for e in self.data['entries'] if e['id'] in expected}
         self.assertEqual(entries.keys(), expected.keys())
@@ -641,7 +655,7 @@ class CatalogueTests(unittest.TestCase):
                 self.assertEqual(entry['transcript_lines'], [])
                 self.assertNotIn('content', entry)
                 self.assertEqual(entry['audio_bytes'], audio_bytes)
-                self.assertEqual(entry['assets'][0]['path'], entry_id+'/listen.mp3')
+                self.assert_matched_asset(entry)
                 self.assertEqual(entry['assets'][0]['store'], 'audio')
                 self.assertEqual(entry['assets'][0]['bytes'], audio_bytes)
                 self.assertTrue(all(pin['path'].startswith('data/evidence/') for pin in entry['evidence_pins']))
@@ -682,7 +696,7 @@ class CatalogueTests(unittest.TestCase):
             self.assertEqual(window['sample_rate'], 48000)
             self.assertAlmostEqual(entry['duration_s'], (last-first)/48000, places=6)
             self.assertEqual((entry['band'], entry['dial_hz'], entry['bandwidth_hz']), ('80 m', 3595000, 500))
-            self.assertEqual(entry['assets'][0]['path'], entry['id']+'/listen.mp3')
+            self.assert_matched_asset(entry)
             text = '\n'.join(line['text'] for line in entry['transcript_lines'])
             self.assertIn('<QSYF>000003594250</QSYF>', text)
             for forbidden in ('@', '/Users', 'operator-data', '<SBJ:', '<TO:', '<RE:', '<FRM:'):
@@ -835,7 +849,10 @@ class CatalogueTests(unittest.TestCase):
                 self.assertEqual(len(entry['assets']), 1)
                 asset = entry['assets'][0]
                 self.assertEqual(asset['store'], 'audio')
-                self.assertEqual(asset['path'], entry['id'] + '/listen.mp3')
+                if entry['id'] == '2026-11-08-211743-ve2ims-vara-chat':
+                    self.assert_matched_asset(entry)
+                else:
+                    self.assertEqual(asset['path'], entry['id'] + '/listen.mp3')
                 self.assertGreater(asset['bytes'], 0)
                 self.assertRegex(asset['sha256'], r'^[0-9a-f]{64}$')
                 window = entry['audio_selection']
@@ -1018,7 +1035,10 @@ class CatalogueTests(unittest.TestCase):
                     self.assertEqual(len(entry['assets']), 1)
                     asset = entry['assets'][0]
                     self.assertEqual(asset['store'], 'audio')
-                    self.assertEqual(asset['path'], identity + '/listen.mp3')
+                    if identity == '2026-12-04-045806-k4msu-pactor-3':
+                        self.assertEqual(asset['path'], identity + '/listen.mp3')
+                    else:
+                        self.assert_matched_asset(entry)
                     self.assertGreater(asset['bytes'], 0)
                     self.assertRegex(asset['sha256'], r'^[0-9a-f]{64}$')
                 if close:
@@ -1052,7 +1072,7 @@ class CatalogueTests(unittest.TestCase):
                 self.assertEqual(entry['outcome']['delivered'], 1)
                 self.assertEqual(entry['transcript_lines'], [])
                 self.assertNotIn('content', entry)
-                self.assertEqual([a['path'] for a in entry['assets']], [entry_id + '/listen.mp3'])
+                self.assert_matched_asset(entry)
 
     def test_december_eight_admits_the_k0si_exchange(self):
         entry = next(e for e in self.data['entries'] if e['id'] == '2026-12-08-033246-k0si-ardop')
@@ -1194,6 +1214,10 @@ class CatalogueTests(unittest.TestCase):
         self.assertNotIn('station API', text)
         self.assertIn('/logbook/mode/pactor-3/', text)
         self.assertIn('/logbook/band/40-m/', text)
+        self.assertIn('/logbook/mode/aether-hf/', text)
+        self.assertIn('/logbook/activity/radiopost-mail/', text)
+        self.assertIn('name="activity" value="RadioPost mail"', text)
+        self.assertIn('name="activity" value="Winlink mail"', text)
         self.assertTrue({'modes','results','run','operate','chat'}.issubset(Links(text).ids))
         start=(catalogue.ROOT/'site/start/index.html').read_text()
         self.assertTrue({'winlink','console','chat'}.issubset(Links(start).ids))
@@ -1352,20 +1376,17 @@ class CatalogueTests(unittest.TestCase):
         text = logbook_pages.home((catalogue.ROOT/'site/index.html').read_text(), rows)
         for obsolete in ['name="release"', '/logbook/release/', 'Release', '0.7.2', 'through release']:
             self.assertNotIn(obsolete, text)
-        import tempfile
-        from pathlib import Path
-        with tempfile.TemporaryDirectory() as tmp:
-            for e in self.data['entries']:
-                if not catalogue.admissible(e):
-                    continue
-                detail = logbook_pages.shell(e, logbook_pages.manifest_for(e))
-                self.assertNotIn('Release ', detail)
-                self.assertNotIn('software:', detail)
+        for e in self.data['entries']:
+            if not catalogue.admissible(e):
+                continue
+            detail = logbook_pages.shell(e, logbook_pages.manifest_for(e))
+            self.assertNotIn('Release ', detail)
+            self.assertNotIn('software:', detail)
 
     def test_every_mode_uses_template_without_public_gap_disclosures(self):
         import logbook_pages
         import recorded_exchange as exchange
-        for mode in ('PACTOR-1','PACTOR-3','PACTOR-4','VARA','ARDOP','ARDOP Burst','Data2G','Mercury','Voice'):
+        for mode in ('PACTOR-1','PACTOR-3','PACTOR-4','VARA','ARDOP','ARDOP Burst','Data2G','Mercury','Aether HF','Voice'):
             entry=(self.voice_fixture() if mode=='Voice' else
                    next(e for e in self.data['entries'] if e['mode']==mode and catalogue.admissible(e)))
             manifest=logbook_pages.manifest_for(entry)
@@ -1380,7 +1401,6 @@ class CatalogueTests(unittest.TestCase):
 
     def test_contact_field_contains_every_contact_and_rows_are_single_stops(self):
         import logbook_pages
-        from test_build import Links
         rows=logbook_pages.public_rows()
         field=logbook_pages.contact_field(rows)
         self.assertEqual(field.count('<title>'),len(rows))
@@ -1438,7 +1458,6 @@ class CatalogueTests(unittest.TestCase):
             catalogue.validate(dict(entries=[dict(self.data['entries'][0],band='20 m',dial_hz=21_100_000)]),verify_assets=False)
 
     def test_overview_figures_put_21_mhz_in_15_m_and_show_only_the_modems(self):
-        import re
         import logbook_pages
         rows=logbook_pages.public_rows()
         self.assertIn('15 m',{r['band'] for r in rows})
@@ -1455,12 +1474,12 @@ class CatalogueTests(unittest.TestCase):
         self.assertEqual(logbook_pages.hour_dial(rows).count('<g transform'),len(logbook_pages.overview(rows)))
         shown={r['mode'] for r in logbook_pages.overview(rows)}
         self.assertNotIn('Voice',shown)
-        self.assertTrue(all(m.startswith(('PACTOR','VARA','ARDOP','Data2G','Mercury','Sabir')) for m in shown))
+        self.assertTrue(all(m.startswith(('PACTOR','VARA','ARDOP','Data2G','Mercury','Aether HF','Sabir')) for m in shown))
         extra=[dict(rows[0],id=f'x-{m}',mode=m) for m in ('PACTOR-2','PACTOR-4','Sabir','ALE','RTTY')]
         self.assertEqual({r['mode'] for r in logbook_pages.overview(extra)},{'PACTOR-2','PACTOR-4','Sabir'})
 
     def test_station_figures_and_traces_follow_the_catalogue(self):
-        import math, re
+        import math
         import logbook_pages
         import recorded_exchange as exchange
         rows=logbook_pages.public_rows()
@@ -1629,7 +1648,6 @@ class CatalogueTests(unittest.TestCase):
         import logbook_pages
         import tempfile
         from pathlib import Path
-        from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:
             output=Path(tmp)
             future=output/'examples/logbook/future-contact'

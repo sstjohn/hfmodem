@@ -89,18 +89,26 @@ def load_audio(path, *, start=None, stop=None):
     return x, rate
 
 
-def waterfall(x, out):
+def waterfall_rows(x):
     """Fixed dBFS scale, bounded FFT batches; first row is centered at t=0."""
     window = np.hanning(NFFT)
     padded = np.pad(x, (NFFT // 2, NFFT // 2))
     count = max(1, math.ceil(len(x) / HOP))
-    tiles = []
     for first in range(0, count, TILE_ROWS):
         positions = np.arange(first, min(first + TILE_ROWS, count)) * HOP
         blocks = padded[positions[:, None] + np.arange(NFFT)]
         amplitude = np.abs(np.fft.rfft(blocks * window, axis=1))[:, :BINS] * 2 / window.sum()
         db = 20 * np.log10(np.maximum(amplitude, 1e-12))
         pixels = np.clip((db + 100) * 255 / 100, 0, 255).astype(np.uint8)
+        yield pixels
+
+
+def waterfall(x, out):
+    tiles = []
+    count = 0
+    for pixels in waterfall_rows(x):
+        first = count
+        count += len(pixels)
         name = f'waterfall-{first // TILE_ROWS:05d}.bin'
         (out / name).write_bytes(pixels.tobytes())
         tiles.append({'file': name, 'first': first, 'rows': len(pixels)})
@@ -313,7 +321,9 @@ def source_fingerprint():
     files += list((TREE / 'packages/hfmodem/hfmodem/besra').rglob('*.py'))
     files += list((TREE / 'packages/hfmodem/hfmodem/goshawk').rglob('*.py'))
     files += list((TREE / 'packages/hfmodem/hfmodem/osprey').rglob('*.py'))
-    files += [HERE / 'ardop_view.py', HERE / 'burst_view.py', HERE / 'goshawk_view.py', HERE / 'osprey_view.py',
+    files += list((TREE / 'packages/hfmodem/hfmodem/kite').rglob('*.py'))
+    files += [HERE / 'kite_view.py', TREE / 'packages/hfmodem/hfmodem/radiopost/wire.py',
+              HERE / 'ardop_view.py', HERE / 'burst_view.py', HERE / 'goshawk_view.py', HERE / 'osprey_view.py',
               HERE / 'link_view.py', HERE / 'capture_senders.py', TREE / 'packages/hfmodem/hfmodem/monitor/cw.py',
               TREE / 'tools/rehear/besra.py', TREE / 'packages/hfmodem/hfmodem/station/sessionlog.py']
     files += list((TREE / 'packages/hfmodem/hfmodem/core').glob('*.py'))
@@ -347,8 +357,8 @@ def publish(out, final, manifest):
 
 def build(book, entry, out_root, recording=None, bw=None):
     protocol=entry['protocol']
-    if protocol not in ('vara','pactor','ardop','data2g','mercury'):
-        raise ValueError('The viewer supports VARA, PACTOR, ARDOP, Data2G and Mercury QSOs.')
+    if protocol not in ('vara','pactor','ardop','data2g','mercury','aether'):
+        raise ValueError('The viewer supports VARA, PACTOR, ARDOP, Aether HF, Data2G and Mercury QSOs.')
     replay_fn=replay
     timing_fn=vara_timing.intervals
     if protocol=='pactor':
@@ -386,7 +396,7 @@ def build(book, entry, out_root, recording=None, bw=None):
     ref = next((r for r in (rec or {}).get('lanes', {}).values()
                 if (root / r['source']).with_suffix('.wav') == path.with_suffix('.wav')), {})
     selected_bounds = selection.bounds if selection else None
-    bandwidth = bw or (selection.state.get('bandwidth_hz') if selection else None) or entry.get('bw_hz') or (2400 if protocol=='pactor' else 2000 if protocol=='ardop' else 2300 if protocol in ('data2g','mercury') else None)
+    bandwidth = bw or (selection.state.get('bandwidth_hz') if selection else None) or entry.get('bw_hz') or (2400 if protocol=='pactor' else 2000 if protocol=='ardop' else 2300 if protocol in ('data2g','mercury','aether') else None)
     if protocol=='vara' and bandwidth not in (500, 2300, 2750):
         raise ValueError('Recording bandwidth is unknown; supply --bw 500, 2300 or 2750.')
     digest, files = source_fingerprint()
@@ -419,6 +429,10 @@ def build(book, entry, out_root, recording=None, bw=None):
         log=selection.log if selection else ardop_view.sessionlog.read(transcript) if transcript else None
         replay_fn=partial(ardop_view.replay,log=log)
         timing_fn=partial(ardop_view.intervals,log=log)
+    if protocol=='aether':
+        import kite_view
+        replay_fn=kite_view.replay
+        timing_fn=kite_view.intervals
     if protocol=='data2g':
         import goshawk_view
         replay_fn=goshawk_view.replay
@@ -471,7 +485,7 @@ def build(book, entry, out_root, recording=None, bw=None):
         options['unavailable'] = [s.get('url') for s in unavailable_sources]
     primary = replay_fn
     index = path.parent.parent / 'recording.json'
-    if protocol in ('ardop', 'data2g', 'mercury') and selected['kind'] == 'rig rx' and index.is_file():
+    if protocol in ('ardop', 'data2g', 'mercury', 'aether') and selected['kind'] == 'rig rx' and index.is_file():
         from capture_senders import submitted_audio
         from hfhost.recordings import stored
         capture = json.loads(index.read_text())
@@ -731,7 +745,7 @@ def build(book, entry, out_root, recording=None, bw=None):
     except FileNotFoundError:
         head = None
     commit = head.stdout.strip() if head and head.returncode == 0 else None
-    manifest = {'schema': SCHEMA, 'arm': arm, 'call': entry['call'], 'protocol': {'data2g': 'Data2G', 'mercury': 'Mercury'}.get(protocol, protocol.upper()),
+    manifest = {'schema': SCHEMA, 'arm': arm, 'call': entry['call'], 'protocol': {'data2g': 'Data2G', 'mercury': 'Mercury', 'aether': 'Aether HF'}.get(protocol, protocol.upper()),
                 'started_utc': entry['started_utc'], 'created_utc': datetime.now(timezone.utc).isoformat(),
                 'recording': {'segments': selected.get('segments'), 'url': selected['url'], 'kind': selected['kind'], 'sha256': source_hash,
                               'source_rate': source_rate, 'channel': 0,
@@ -753,7 +767,7 @@ def build(book, entry, out_root, recording=None, bw=None):
                     'note': 'Original-session overs and replayed CRC-valid data frames are different counts; replay may be incomplete.'},
                 'decoder': {'commit': commit, 'source_sha256': digest, 'files': files, 'loaded': loaded},
                 'byte_schema': 1, 'events': 'events.json', 'waterfall': wf, 'sources': sources,
-                'limits': [('ARDOP: measured PSK/QAM symbols; FSK tone maps. Header candidates and bodyless controls are not CRC-verified data. Combining is labelled; symbols describe this transmission.' if protocol=='ardop' else 'Data2G: a burst counts as read when its content passes its CRC; one with only its heading read says so. Combining is labelled.' if protocol=='data2g' else 'Mercury: every frame counts as read when it passes its CRC. Tone patterns answer without a CRC and are matched to the link.' if protocol=='mercury' else 'Constellations: tone QPSK and OFDM; base index/MFSK/control packets have measured tone maps, spectra and envelopes.' if protocol=='vara' else 'PACTOR: P1 tone/control views and P3 phase constellations; P2 single-copy CRC decodes have differential PSK constellations. P4 spread control-word and robust-field constellations and normal-short BPSK bodies are decoded from audio; other P4 families retain measured signal views. P4 normal-short body geometry does not resolve SL5 versus SL6. P3 combining is explicitly labelled; plotted points describe only one transmission.'),
+                'limits': [('ARDOP: measured PSK/QAM symbols; FSK tone maps. Header candidates and bodyless controls are not CRC-verified data. Combining is labelled; symbols describe this transmission.' if protocol=='ardop' else 'Aether HF: frames pass the CRC. Stream bytes appear when the receiver can put them in order and decompress them.' if protocol=='aether' else 'Data2G: a burst counts as read when its content passes its CRC; one with only its heading read says so. Combining is labelled.' if protocol=='data2g' else 'Mercury: every frame counts as read when it passes its CRC. Tone patterns answer without a CRC and are matched to the link.' if protocol=='mercury' else 'Constellations: tone QPSK and OFDM; base index/MFSK/control packets have measured tone maps, spectra and envelopes.' if protocol=='vara' else 'PACTOR: P1 tone/control views and P3 phase constellations; P2 single-copy CRC decodes have differential PSK constellations. P4 spread control-word and robust-field constellations and normal-short BPSK bodies are decoded from audio; other P4 families retain measured signal views. P4 normal-short body geometry does not resolve SL5 versus SL6. P3 combining is explicitly labelled; plotted points describe only one transmission.'),
                            timing_note,
                            'A connected QSO has two participants. Its recovered local transmit schedule identifies local and peer frames; recording prelude and unaligned observations remain outside that assignment.',
                            'PTT, scanner and classifier evidence is grouped under physical packets; individual decoded frames within an over remain selectable.',

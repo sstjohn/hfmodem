@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 
 from . import protocol as P
+from ...core.dialcheck import hold_dial
 from ...core.rigs import RIGS
 from .modem_core import LoopbackModem
 from .server import HostServer
@@ -65,6 +66,7 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--bandwidth", type=int, default=500,
                     choices=(200, 500, 1000, 2000, 2400),
                     help="session bandwidth (Hz); 2400 is 2000 with wider Burst")
+    config.add_recognition(ap, upgrade=False)
     ap.add_argument("--burst", action=argparse.BooleanOptionalAction, default=True,
                     help="offer and answer ARDOP Burst (default: on)")
     ap.add_argument("--modem", choices=("loopback", "besra"), default="loopback",
@@ -114,6 +116,9 @@ def parser() -> argparse.ArgumentParser:
                          "exchange instead of serving the host ports")
     mg.add_argument("--burst-only", action="store_true",
                     help="exchange mail only over Burst. Close the link if Burst is unavailable.")
+    mg.add_argument("--burst-call", action="store_true",
+                    help="open with a Burst call and no legacy ARDOP connection. Default: the usual call, "
+                         "with Burst offered once linked")
     mg.add_argument("--try-burst-more", action="store_true",
                     help="offer Burst up to five times on this call")
     mg.add_argument("--transmit", action="store_true",
@@ -175,6 +180,11 @@ def main() -> int:
     if args.burst_only and not (args.call and args.burst and args.bandwidth >= 500
                                 and (args.radio or args.modem == "besra")):
         ap.error("--burst-only needs --call, Burst enabled, 500 Hz or wider and --radio or --modem besra")
+    if args.burst_call and not (args.call and args.burst and args.bandwidth >= 500
+                                and (args.radio or args.modem == "besra")):
+        ap.error("--burst-call needs --call, Burst enabled, 500 Hz or wider and --radio or --modem besra")
+    if args.burst_call and (args.burst_only or args.try_burst_more):
+        ap.error("--burst-call sends no offers; leave out --burst-only and --try-burst-more")
     if args.bandwidth == 2400 and not (args.burst and (args.radio or args.modem == "besra")):
         ap.error("--bandwidth 2400 requires a besra modem with Burst on")
     from hfmodem.core.recording import resolve_recording
@@ -258,6 +268,7 @@ def _serve(args, identity=None) -> int:
     elif args.modem == "besra":
         from ..sim.echo import besra_with_echo_peer
         modem = besra_with_echo_peer(args.peer_call, bandwidth=args.bandwidth, burst=args.burst)
+        _burst_settings(modem, args)
     else:
         modem = LoopbackModem(bandwidth=args.bandwidth)
 
@@ -265,6 +276,9 @@ def _serve(args, identity=None) -> int:
     id_owed = (args.call and args.transmit and link is not None
                and identity.closing_required("ardop", optional=args.cwid_optional))
     try:
+        rig = getattr(link, 'rig', None)
+        if (asked := getattr(rig, 'asked_hz', None)) is not None:
+            hold_dial(asked, rig.get_freq, rig.qsy, error=SystemExit)
         if args.call:
             if not args.radio:
                 # kestrel_connect prints the same banner for its --dry-run: a
@@ -351,6 +365,9 @@ def _mail_observer(*, burst_only=False, known=False):
             if not burst_only:
                 super().modem_connected(remote, bw)
 
+        def modem_width(self, hz: int) -> None:
+            print(f"  ARDOP Burst at {hz} Hz", flush=True)
+
         def modem_disconnected(self) -> None:
             print("  link down", flush=True)
 
@@ -424,7 +441,12 @@ def _run_mail(args, modem) -> int:
               f"as {session.sid}", flush=True)
         if not leaving.requested:
             options = {name: True for name in ('burst_only', 'try_burst_more') if getattr(args, name, False)}
-            modem.connect(args.call.upper(), **options)
+            if getattr(args, 'burst_call', False):
+                modem.burst_connect(args.call.upper())
+            else:
+                if getattr(args, 'burst', True) and args.bandwidth >= 500:
+                    print(f"  Calling {args.call.upper()}; Burst will be offered once linked", flush=True)
+                modem.connect(args.call.upper(), **options)
         while (limit.left() > 0 and not modem.connected
                and not obs.no_link.is_set() and not obs.no_burst.is_set() and not leaving.requested):
             time.sleep(0.2)
@@ -468,6 +490,8 @@ def _run_mail(args, modem) -> int:
         elif modem.connected:
             ended = limit.reason
             print(limit.report(), flush=True)
+        elif getattr(modem, 'ended', None) == 'peer_abort':
+            ended = f"{args.call.upper()} ended the link mid-exchange"
         else:
             ended = "the link went down mid-exchange"
         closing = modem.connected and not obs.no_burst.is_set()
@@ -503,6 +527,19 @@ def _run_mail(args, modem) -> int:
             raise
 
 
+def _burst_settings(modem, args, dial=None):
+    path = os.environ.get(config.STATION_ENV)
+    if path:
+        cfg = config.with_recognition(config.load(path, rig_name=getattr(args, 'radio', None)), args)
+        if getattr(args, 'radio', None):
+            modem.burst_limits(cfg, lambda: dial)
+        modem.marked = cfg.station.recognize and 'ardop' in cfg.station.mark
+        modem.wide = getattr(cfg.protocols.get('ardop'), 'wide', False)
+    else:
+        modem.marked = bool(getattr(args, 'recognize', False))
+        modem.wide = bool(getattr(args, 'wide', False))
+
+
 def _radio_modem(args, *, descriptor=None):
     """A threaded BesraModem bound to a real rig via RadioLink. Tunes the rig if a
     dial/channel is given and starts the receive stream."""
@@ -522,6 +559,7 @@ def _radio_modem(args, *, descriptor=None):
                        burst=args.burst)
     modem.burst_known = Known.for_station()
     dial = center_to_dial(args.channel) if args.channel is not None else args.dial
+    _burst_settings(modem, args, dial)
     rig = (Rig.named(args.radio, args.serial, rigctl=args.rigctl,
                      rigctld=args.rigctld, ptt_device=args.ptt_device,
                      line_ptt=args.line_ptt, descriptor=descriptor)
@@ -597,6 +635,7 @@ def _radio_modem(args, *, descriptor=None):
                 f"QSY FAILED: asked {dial} Hz, rig reports "
                 f"{got if got is not None else 'nothing readable'} "
                 f"-- not keying")
+        rig.asked_hz = dial
         # Mode AFTER frequency: the FT-891 keeps a mode per band, so a band
         # jump can restore whatever the new band was last left in.
         rig.set_mode(RIGS[args.radio]["mode"], mode_passband(RIGS[args.radio], FILTER_HZ))

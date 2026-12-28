@@ -3,7 +3,7 @@
 """usage: hfmodem console COMMAND [options]   (tools/console in a source checkout)
 
 COMMAND --help lists every option.
-MODE is pactor, vara, ardop, rpr, mercury, data2g or aether.
+MODE is pactor, vara, ardop, rpr, mercury, data2g, aether or ion.
 With --dry-run a command prints its plan and sends nothing; put --execute in its
 place to send. Chat takes --dry-run too, and sends without --execute.
 
@@ -19,8 +19,11 @@ Listen
                            listen through a remote KiwiSDR receiver
   monitor --wav FILE       decode a recording
   monitor --arm NAME       decode the recording of one of our own calls
-  pactor|vara|ardop|rpr monitor
-                           decode one mode only; monitor pactor is the same
+  MODE monitor             decode one mode only; monitor pactor is the same
+  beacon monitor           which NCDXF beacons are heard on 20 m, and how well
+  beacon monitor --hop     the same on 20, 17, 15, 12 and 10 m in turn
+  wspr monitor --hop       another band every two minutes, by the schedule
+                           other WSPR stations use
   monitor --list-modes     the other modes: rtty, cw, ale, navtex, wwv and more
   pactor collect --preview
                            rank the busiest PACTOR channels
@@ -40,6 +43,18 @@ Chat
   ft8 qso --band 40        FT8 contacts by typing; you pick whom to work
   ft8|wspr send --band 40 --dry-run
                            send one call in its time slot; --times N for more
+  wspr send --hop 80,40,20 --tx 40,20 --dry-run
+                           WSPR on another band for each slot; --tx names those
+                           to send on if not all
+  packet position          send this station's APRS position on 30 m, after
+                           showing it
+  packet status TEXT       send one line of APRS status
+  packet message CALL TEXT
+                           send an APRS message until it is acknowledged
+  packet beacon --every 30 --dry-run
+                           send it every 30 minutes until stopped
+  ohfd send --band 20 --speed 60 --dry-run
+                           send a slow beacon, which needs no clock
   voice fly --dial 14.285 --cq --dry-run
                            speech or CW contact; Enter sends each over
   voice test               the same through speakers and microphone, no radio
@@ -82,6 +97,7 @@ Send and receive mail
   plan new --goal both --band 80 40
                            rank whom to call, and why; --go also calls them
   plan show|run FILE       show a plan and its results, or carry it on
+  rp peers                 list RadioPost gateways and their channels
   rp key|credential|trust  this station's RadioPost account
   rp distrust DOMAIN       stop accepting a post office's accounts
   rp issue ADDRESS CALL KEY
@@ -109,7 +125,8 @@ Stations and past calls
   fingerprints             what past calls show about each station's timing
 
 Radio and station
-  rig drive                measure drive at operating power
+  rig drive                measure drive at operating power, or --low-power
+                           the radio's lowest setting
   rig bench                time your radio on a dummy load; saves its profile
   rig save|load FILE       share a radio's profile, or use one somebody shared
   MODE rig                 read the rig's settings
@@ -193,6 +210,8 @@ def first_words():
 def summary(rows):
     """A section's commands: the first word alone where several share it, except for a mode's own."""
     pairs = [command.split()[:2] for command, _ in rows]
+    covered = [[name, *rest] for first, *rest in pairs if '|' in first for name in first.split('|')]
+    pairs = [pair for pair in pairs if pair not in covered]
     shared = {first: {tuple(p) for p in pairs if p[0] == first} for first, *_ in pairs}
     return ', '.join(dict.fromkeys(
         ' '.join(pair) if pair[0] in ('MODE', *modes.KNOWN) or len(shared[pair[0]]) == 1 and '|' not in pair[-1]
@@ -256,6 +275,8 @@ def fly_arguments(parser, mode, own, flight):
     """Everything that shapes one arm: the substrate's flags, then the mode's own."""
     from hfmodem.core.rfgain import add_choice
     add_choice(flight)
+    from hfmodem.core import rxwidth
+    rxwidth.add_choice(flight)
     flight.add_argument('--level', default='current', choices=tuple(mode.levels),
                         help='transmit power and drive preset for this arm (default %(default)s)')
     choice = flight.add_mutually_exclusive_group(required=True)
@@ -502,21 +523,32 @@ def monitor_parser(mode=None):
                        const='per-track', help="only each track's own decoders, which miss some frames "
                                               'the whole-band ones find')
     parser.set_defaults(dispatch='both')
+    if mode == 'wwv':
+        parser.add_argument('--hear', nargs='?', const='', metavar='NAME',
+                            help='play AM voice on the default output or the one named')
     parser.add_argument('--list-modes', action='store_true', help='list passive monitor commands')
     if mode:
         parser.add_argument('peer', nargs='?', help='saved callsign or full peer channel ID')
         parser.add_argument('--peer', dest='peer_option', help='same as the optional peer argument')
-        parser.add_argument('--band', type=int, metavar='M', help='select a peer channel on this band')
+        parser.add_argument('--band', type=int, metavar='M', help='select a peer channel on this band'
+                            + (', or the usual packet frequency there' if mode == 'packet' else ''))
         parser.add_argument('--mode', metavar='NAME', help='receive waveform setting; see --list-modes')
         parser.add_argument('--framing', default='SYNC', metavar='SYNC|8N1|7E1',
                             help='Bateleur character framing (default: raw synchronous bytes)')
         parser.add_argument('--bit-order', choices=('lsb', 'msb'), default='lsb',
                             help='bit order of each received character (default %(default)s)')
         parser.add_argument('--audio-centre', type=float, metavar='HZ',
-                            help='CW audio tone (default: 700 Hz) or DSC centre (default: 1700 Hz)')
+                            help='CW audio tone (default: 700 Hz), or the middle of the DSC tones '
+                                 '(default: 1700 Hz), packet tones (default: 1500 Hz) or OHFD band '
+                                 '(default: 2600 Hz)')
         from consolelib import harrier
         if mode in harrier.REPORTED:
             harrier.add_choice(parser)
+        if mode == 'wspr':
+            harrier.add_hopping_monitor(parser)
+            harrier.wsprnet.add_choice(parser)
+        if mode == 'ohfd':
+            harrier.ohfd_org.add_choice(parser)
         parser.set_defaults(monitor_mode=mode, dispatch='whole-band')
     return parser
 
@@ -526,7 +558,7 @@ def mode_first(argv):
     from consolelib import monitor_modes
 
     def named(words):
-        return bool(words) and (words[0] == 'voice' or monitor_modes.known(words[0]))
+        return bool(words) and (words[0] in ('voice', 'beacon') or monitor_modes.known(words[0]))
 
     words = argv[1:]
     rest = words if named(words) else monitor_parser().parse_known_args(words)[1]
@@ -545,7 +577,7 @@ def peers_parser():
     commands = parser.add_subparsers(dest='action', help='refresh updates the lists first')
     refresh = commands.add_parser(
         'refresh', help='bring in the stations on the air now and say what moved',
-        description=f'Read the stations on the air now from {RADAR}, and which have a BBS from {HUBS}. Your own fields stay, and a '
+        description=f'Read gateways from {RADAR} and radiopost.org, and which have a BBS from {HUBS}. Your own fields stay, and a '
                     'station that is no longer listed is kept as inactive.')
     refresh.add_argument('modes', nargs='*', metavar='MODE',
                          help=f'{", ".join(modes.KNOWN)}; default all of them')
@@ -719,6 +751,9 @@ def run(argv):
             capability.check('voice', 'voice')
             from consolelib import voice
             return voice.run(argv[1:])
+        if argv[0] == 'beacon' and argv[1:]:
+            from consolelib import beacons
+            return beacons.run(argv[1:])
         if len(argv) >= 2 and argv[1] == 'monitor':
             from consolelib import monitor, monitor_modes
             mode = monitor_modes.canonical(argv[0])
@@ -726,12 +761,21 @@ def run(argv):
             if args.peer and args.peer_option:
                 raise ValueError('Give a peer once, as an argument or --peer.')
             args.peer = args.peer or args.peer_option
+            if getattr(args, 'hop', None) is not None:
+                from consolelib import harrier
+                return harrier.monitor_hopping(args, vars(monitor_parser(mode).parse_args([])))
+            if getattr(args, 'hop_order', None):
+                raise ValueError('--hop-order goes with --hop.')
             args.console_argv = argv
             return monitor.report(args)
-        if argv[0] in ('ft8', 'wspr'):
+        if argv[0] in ('ft8', 'wspr', 'ohfd'):
             from consolelib import harrier
             capability.flight(argv[0], harrier.parser(argv[0]).parse_args(argv[1:]))
             return harrier.run(argv[0], argv[1:])
+        if argv[0] == 'packet':
+            from consolelib import packet
+            capability.flight('packet', packet.parser().parse_args(argv[1:]))
+            return packet.run(argv[1:])
         if argv[:2] == ['rtty', 'qso']:
             from consolelib import rtty
             capability.flight('rtty qso', rtty.parser().parse_args(argv[2:]))
@@ -748,6 +792,11 @@ def run(argv):
             from consolelib import chat
             capability.flight('pactor chat', chat.parser('pactor').parse_args(argv[2:]))
             return chat.run(argv[2:], protocol='pactor')
+        if argv[:2] == ['ion', 'chat']:
+            from consolelib import chat
+            words = [*argv[2:], '--modes', 'ion']
+            capability.flight('chat', chat.parser(None).parse_args(words))
+            return chat.run(words, protocol=None)
         if argv[:2] == ['vara', 'txcal']:
             from consolelib import txcal
             args = txcal.parser().parse_args(argv[2:])
@@ -842,8 +891,7 @@ def main(argv=None):
         # A page's Stop is a SIGINT, which a console started in the background was told to ignore.
         signal.signal(signal.SIGINT, signal.default_int_handler)
     argv = list(sys.argv[1:] if argv is None else argv)
-    # Editing and listing mail are local file operations, with no hardware lease,
-    # and a RadioPost call goes through a modem that already holds the station.
+    # RadioPost reserves hardware only after it finds a gateway to tune.
     if argv[:1] not in (['wl'], ['rp']) or argv[1:3] == ['mail', 'listen']:
         claim.hardware.reserve()
     try:

@@ -18,6 +18,7 @@ import math
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from hfhost.config import ConfigError
@@ -128,6 +129,15 @@ def cat_driver(cfg: StationConfig):
     return None
 
 
+#: How a console chat's lanes meet their host: it attaches to each in process, but for the private PTC.
+CHAT_HOSTS = {'pactor': dict(host='ptc', pty='', answers_alone=False)}
+
+
+def chat_protocol(cfg, name):
+    from hfmodem.core.config import ProtocolConfig
+    return replace(cfg.protocols.get(name, ProtocolConfig()), enabled=True, **CHAT_HOSTS.get(name, dict(host='')))
+
+
 def chat_config(cfg: StationConfig, dial: int, rigctld: str | None = None, *, protocols=('vara', 'pactor'),
                 ptt_device=None, tx_device=None, rx_device=None, expect_model=None) -> StationConfig:
     """The station file as a console chat owns it: the chat's protocols alone, on `dial`.
@@ -137,14 +147,8 @@ def chat_config(cfg: StationConfig, dial: int, rigctld: str | None = None, *, pr
     owner unless the rig keys over CAT, and the devices and model it named are
     the ones this station opens and checks.
     """
-    from dataclasses import replace
     from hfmodem.core.band import DIAL_OFFSET_HZ
-    from hfmodem.core.config import ProtocolConfig
-    hosts = {'vara': dict(host=''), 'pactor': dict(host='ptc', pty='', answers_alone=False), 'ardop': dict(host=''),
-             'mercury': dict(host=''), 'data2g': dict(host=''), 'aether': dict(host=''),
-             'js8': dict(host=''), 'rpr': dict(host=''), 'sitor': dict(host='')}
-    chosen = {name: replace(cfg.protocols.get(name, ProtocolConfig()), enabled=True, **hosts[name])
-              for name in protocols}
+    chosen = {name: chat_protocol(cfg, name) for name in protocols}
     protocols = {name: replace(protocol, enabled=False) for name, protocol in cfg.protocols.items()} | chosen
     rig = replace(cfg.rig, centre_hz=dial + DIAL_OFFSET_HZ)
     if rigctld:
@@ -207,6 +211,14 @@ class Station:
     #: Takes the chat CQs and beacons the lanes decode, when they are to be reported.
     overheard = None
     rf_gain_choice = _receiver = None
+    rx_width_choice = rx_width = None
+    #: Start a rigctld where none answers, and end it with the station.
+    starts_rigctld = False
+    #: Whether whoever has the station sets the transmit level, which then does not follow the output volume.
+    level_held = False
+    #: What the audio and the identification report in their own terms, kept for the recording's
+    #: `station.log`. None prints them.
+    details = None
     _dial_asked, _dial_said = -math.inf, False
     DIAL_EVERY_S = 10
 
@@ -242,7 +254,7 @@ class Station:
         self.is_ready = False
         self.failed = self._unavailable()
         self.reason = ""
-        #: The rigctld a quiet session started itself.
+        #: Only a daemon started here is ours to end.
         self._rigctld = None
         #: Where a line for the operator goes.
         self.tell = print
@@ -277,6 +289,8 @@ class Station:
         #: console: appended by the keying and link threads, drained by the console's own.
         self.transmissions = deque(maxlen=256)
         self.lanes: dict[str, object] = {}
+        #: Held while the lanes are polled; one leaves only between polls.
+        self._polling = threading.Lock()
         self.hosts: dict = {}
         self._stop = threading.Event()
         self.reconnect = None
@@ -387,11 +401,15 @@ class Station:
                                   max_key_s=cfg.rig.max_key_s, centre_hz=cfg.rig.centre_hz)
             self.rig.arm(prove_ptt=False)
             return self.rig
-        if quiet.on() and cat_backend(cfg.rig.cat) == 'rigctld':
-            self._rigctld = self._serve_quietly(cfg)
         self._driver = cat_driver(cfg)
         if self._driver is None:
             return None
+        if cat_backend(cfg.rig.cat) == 'rigctld' and (
+                quiet.on() or self.starts_rigctld and cfg.rig.ptt.backend != 'cat'):
+            try:
+                self._rigctld = self._serve_quietly(cfg)
+            except OSError as exc:
+                raise RigError(str(exc)) from exc
         try:
             if cfg.rig.ptt.backend == "cat":
                 self._driver.claim_fd = self.claim or 9
@@ -447,9 +465,11 @@ class Station:
         return hamlib.serve_receive_only(cfg.rig.host, cfg.rig.port, cfg.resolved_profile, claim_fd=self.claim)
 
     def _end_rigctld(self, grace=None):
-        daemon, self._rigctld = self._rigctld, None
+        daemon = self._rigctld
         if daemon is not None:
-            native._end(daemon, grace)
+            if native._end(daemon, grace) is False:
+                raise RigError(f'rigctld pid {daemon.pid} did not stop')
+            self._rigctld = None
 
     def _cat_went_silent(self):
         # With the radio silent it can take most of a minute over SIGTERM, and it never keys.
@@ -577,19 +597,63 @@ class Station:
             if warning := p1_settle_warning(self.cfg.rig.ptt.settle_s, self.cfg.settle_setting):
                 print(warning, flush=True)
         for name in self.enabled:
-            cls = LINKS.get(name)
-            if cls is None:
-                continue
-            link = cls(self)
-            self.lanes[name] = link
-            self.audio.subscribe(link.lane)
-            # Session owners begin before external hosts can admit commands.
-            if hasattr(link, "start"):
-                link.start()
+            if name in LINKS:
+                self._build_lane(name)
         if self.arbiter is not None:
             self.arbiter.active_protocols = lambda: tuple(
                 name for name, lane in self.lanes.items() if getattr(lane, "active", False))
         return self.lanes
+
+    def _build_lane(self, name):
+        from hfmodem.station.link import LINKS
+        link = LINKS[name](self)
+        self.lanes = {**self.lanes, name: link}
+        self.audio.subscribe(link.lane)
+        # Session owners begin before external hosts can admit commands.
+        if hasattr(link, "start"):
+            link.start()
+
+    def add_lane(self, name):
+        """Start a chat's `name` lane on a running station, and its host where it has one."""
+        from hfmodem.station import hosts
+        from hfmodem.station.link import LINKS
+        protocol = chat_protocol(self.cfg, name)
+        LINKS[name].validate_options(protocol.options)
+        self.cfg = replace(self.cfg, protocols={**self.cfg.protocols, name: protocol})
+        if self.arbiter is not None:
+            self.arbiter.disabled.discard(name)
+        try:
+            self._build_lane(name)
+            if protocol.host:
+                failed = []
+                hosts.build(replace(self.cfg, protocols={name: protocol}), station=self, failed=failed, retain=self.hosts)
+                if failed:
+                    raise RuntimeError(failed[0]['why'])
+        except Exception:
+            self.drop_lane(name)
+            raise
+
+    def drop_lane(self, name):
+        """End `name`'s lane with its host, threads and processes, while the others carry on."""
+        from hfmodem.station import hosts
+        self.cfg = replace(self.cfg, protocols={
+            **self.cfg.protocols, name: replace(self.cfg.protocols[name], enabled=False)})
+        with self._polling:
+            lane = self.lanes.get(name)
+            self.lanes = {other: link for other, link in self.lanes.items() if other != name}
+        if lane is None:
+            return
+        self.audio.drop_lane(lane.lane)
+        try:
+            if (served := self.hosts.pop(name, None)) is not None:
+                hosts.stop_all({name: served})
+        finally:
+            try:
+                if hasattr(lane, "stop"):
+                    lane.stop()
+            finally:
+                if hasattr(lane, "release_dial_pin"):
+                    lane.release_dial_pin()
 
     def _unavailable(self):
         return [{"name": name, "why": "served from cutover " +
@@ -600,8 +664,8 @@ class Station:
     @property
     def enabled(self) -> list[str]:
         return [n for n, p in self.cfg.protocols.items()
-                if p.enabled and n in {"bateleur", "ale", "selcall", "dsc", "rpr", "ardop", "vara", "pactor",
-                                          "mercury", "data2g", "aether", "js8", "hfdl", "air-selcal", "sitor"}]
+                if p.enabled and n in {"bateleur", "ale", "selcall", "dsc", "rpr", "packet", "ardop", "vara", "pactor",
+                                           "mercury", "data2g", "aether", "ion", "js8", "hfdl", "air-selcal", "sitor"}]
 
     def describe(self) -> str:
         cfg = self.cfg
@@ -745,6 +809,7 @@ class Station:
                 self._check_own_cancelled()
                 self.build_arbiter()
                 from hfmodem.station import receiver, reconnect
+                self.rx_width = receiver.attach_width(self)
                 self._receiver = receiver.attach(self)
                 self.reconnect = reconnect.attach(self)
                 if self._stop.is_set():
@@ -935,6 +1000,9 @@ class Station:
         if self.arbiter is not None:
             close("arbiter", lambda: self.arbiter.close(
                 timeout=self.cfg.rig.max_key_s + self.cfg.rig.ptt.settle_s + 5))
+        if self.rx_width is not None:
+            close("RX width", self.rx_width.restore)
+            self.rx_width = None
         if self._receiver is not None and not failures:
             close("RF gain", self._receiver.close)
         self._receiver = None
@@ -968,6 +1036,9 @@ class Station:
                 close("callback trace", lambda: trace.save(self.capture.directory / "callback-trace.npz"),
                       thread_report=False)
         if self.capture is not None:
+            if self.details:
+                close("station log", lambda: (self.capture.directory / "station.log").write_text(
+                    "\n".join(self.details) + "\n", encoding="utf-8"))
             close("capture", self.capture.close)
             self.capture = None
         self.sessions.persist_stopping()
@@ -1059,7 +1130,7 @@ class Station:
             self.audio.breathe()
             if (getattr(self.rig, "asynchronous", False)
                     or self.overheard is not None and self.replay is None
-                    or self._receiver is not None or self._automatic_drive()):
+                    or self._receiver is not None or self.rx_width is not None or self._automatic_drive()):
                 dial = threading.Thread(target=self._refresh_idle_dial, args=(done,),
                                         name="station-dial", daemon=True)
                 dial.start()
@@ -1081,7 +1152,7 @@ class Station:
                 dial.join()
 
     def _automatic_drive(self):
-        return (self.arbiter is not None and self.replay is None and self.cfg.automatic_drive
+        return (self.arbiter is not None and self.replay is None and self.cfg.automatic_drive and not self.level_held
                 and not quiet.on())
 
     def _refresh_drive(self):
@@ -1107,6 +1178,8 @@ class Station:
                     if not self._receiver.safe():
                         continue
                 if self._idle():
+                    if self.rx_width is not None and self.rx_width.pending:
+                        self.rx_width.restore()
                     if time.monotonic() >= next_volume and self._automatic_drive():
                         self._refresh_drive()
                         next_volume = time.monotonic() + 3
@@ -1333,7 +1406,7 @@ class Station:
                                        outcome='sent' if confirmed else 'unconfirmed'))
         self._report_advisories()   # its PTT ON and OFF ahead of its record
         for line in self._ident_events.lines():
-            print(line, flush=True)
+            print(line, flush=True) if self.details is None else self.details.append(line)
 
     def _report_advisories(self) -> None:
         try:
@@ -1343,7 +1416,10 @@ class Station:
                         line = advisories.popleft()
                     except IndexError:
                         break       # the lanes and the ID errand both report
-                    print(line, flush=True)
+                    if advisories is getattr(self.audio, "notices", None) and self.details is not None:
+                        self.details.append(line)
+                    else:
+                        print(line, flush=True)
         except OSError:
             pass    # an advisory line the transcript cannot take never stops the station
 
@@ -1376,18 +1452,19 @@ class Station:
         if self.capture is not None:
             self.capture.drain()
             held.mark("capture drain")
-        for name, lane in self.lanes.items():
-            if self._stop.is_set():
-                break
-            poll = getattr(lane, "poll", None)
-            if poll is not None:
-                sync_pin = getattr(lane, "sync_dial_pin", None)
-                if sync_pin is not None:
-                    sync_pin()
-                poll()
-                if sync_pin is not None:
-                    sync_pin()
-                held.mark(f"{name} lane")
+        with self._polling:
+            for name, lane in self.lanes.items():
+                if self._stop.is_set():
+                    break
+                poll = getattr(lane, "poll", None)
+                if poll is not None:
+                    sync_pin = getattr(lane, "sync_dial_pin", None)
+                    if sync_pin is not None:
+                        sync_pin()
+                    poll()
+                    if sync_pin is not None:
+                        sync_pin()
+                    held.mark(f"{name} lane")
         contact = getattr(self.lanes.get("pactor"), "active", False)
         if contact:
             # One line a second at most: a contact can hold every tick.

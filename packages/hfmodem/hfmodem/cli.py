@@ -3,7 +3,7 @@
 
 """One command, several verbs.
 
-    hfmodem winlink  [pactor|vara|ardop]
+    hfmodem winlink  [pactor|vara|ardop|rpr|data2g|mercury|aether|ion] [PEER]
                                         guided Winlink mail call
     hfmodem console  ...                the operator console
     hfmodem report   [NUMBER]           pack a contact that went wrong into one
@@ -13,6 +13,7 @@
     hfmodem config   FILE               load a station file and print what it means
     hfmodem rig      FILE [--arm]       talk to the radio; --arm proves the PTT line
     hfmodem rig      FILE --preflight   measure the station before a session
+    hfmodem rig      --wav FILE         estimate passband from recorded band noise
     hfmodem station  FILE               run the station; `station stop FILE` ends it
     hfmodem down     [FILE]             stop rig users and prove cleanup
     hfmodem mail     ...                a Winlink exchange over a station modem
@@ -24,7 +25,7 @@
                                         and set it when told to
     hfmodem wwv      [FILE] [--wav F]   send a WWV-style time signal, or write
                                         it to a file
-    hfmodem harrier  encode|decode      FT8, WSPR and JS8 messages to WAV files and back
+    hfmodem harrier  encode|decode      FT8, WSPR, JS8 and OHFD messages to WAV files and back
     hfmodem version
     hfmodem bbs local --config FILE     open the shared BBS without a radio; `bbs doors`
                                         installs games, `bbs messages` manages mail
@@ -118,6 +119,17 @@ def cmd_config(args) -> int:
 
 
 def cmd_rig(args) -> int:
+    if getattr(args, 'wav', None):
+        from hfmodem.core.passband import measure
+        if args.arm or args.preflight:
+            raise ConfigError('--wav is offline. Omit --arm and --preflight.')
+        try:
+            for drop, (lo, hi) in measure(args.wav).items():
+                print(f'-{drop} dB  {lo:.0f}–{hi:.0f} Hz  width {hi-lo:.0f} Hz  centre {(lo+hi)/2:.0f} Hz')
+        except (OSError, ValueError, EOFError) as error:
+            raise ConfigError(f'{args.wav}: {error}') from error
+        return 0
+
     from hfmodem.core import claim
     from hfmodem.core.rigs import CAT_BACKENDS
 
@@ -244,6 +256,7 @@ def cmd_station(args) -> int:
         if reports is not None:
             from hfmodem.station.overheard import Overheard
             station.overheard = Overheard(reports.offer)
+        station.rx_width_choice = getattr(args, "rx_width", None)
         station.rf_gain_choice = getattr(args, 'rf_gain', None)
         station.service = service
         service.station = station
@@ -365,7 +378,7 @@ def build_parser() -> argparse.ArgumentParser:
     console = sub.add_parser('console', help='operator console: setup, peers, calls and monitors', add_help=False)
     console.add_argument('args', nargs=argparse.REMAINDER)
     console.set_defaults(fn=lambda args: __import__('hfmodem.operator.bootstrap', fromlist=['console']).console(args.args))
-    winlink = sub.add_parser('winlink', help='guided PACTOR, VARA or ARDOP Winlink mail session', add_help=False)
+    winlink = sub.add_parser('winlink', help='guided Winlink mail session', add_help=False)
     winlink.add_argument('args', nargs=argparse.REMAINDER)
     winlink.set_defaults(fn=lambda args: __import__('hfmodem.operator.bootstrap', fromlist=['winlink']).winlink(args.args))
 
@@ -375,7 +388,7 @@ def build_parser() -> argparse.ArgumentParser:
     report.set_defaults(fn=lambda args: cmd_report(args.args))
 
     pat = sub.add_parser('pat', help='Winlink mail with Pat over one owned station modem')
-    pat.add_argument('protocol', choices=('pactor', 'vara', 'ardop', 'mercury', 'data2g', 'aether'))
+    pat.add_argument('protocol', choices=('pactor', 'vara', 'ardop', 'mercury', 'data2g', 'aether', 'ion'))
     pat.add_argument('gateway')
     pat.add_argument('--station', type=Path)
     pat.add_argument('--mbox', type=Path, required=True)
@@ -413,15 +426,16 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--wav", type=Path, help="write the audio here and key nothing")
     w.set_defaults(fn=cmd_wwv)
 
-    h = sub.add_parser("harrier", help="FT8, WSPR and JS8 messages to WAV files and back")
+    h = sub.add_parser("harrier", help="FT8, WSPR, JS8 and OHFD messages to WAV files and back")
     verbs = h.add_subparsers(dest="action", required=True)
     enc = verbs.add_parser("encode", help="write one slot with a message in it, and a JSON beside it")
-    enc.add_argument("--mode", choices=("ft8", "wspr", "js8"), required=True)
+    enc.add_argument("--mode", choices=("ft8", "wspr", "js8", "ohfd"), required=True)
     enc.add_argument("--message", metavar="TEXT", help="the message to pack")
     enc.add_argument("--bits", metavar="HEX",
                      help="the packed message as a number; with --message, they must agree")
-    enc.add_argument("--freq", type=float, default=1500.0, metavar="HZ",
-                     help="audio frequency: FT8's lowest tone, or the middle of WSPR's four")
+    enc.add_argument("--freq", type=float, metavar="HZ",
+                     help="audio frequency: the lowest tone, or the middle of WSPR's four "
+                          "(default 1500, or 2600 for OHFD)")
     enc.add_argument("--start-offset", type=float, default=0.0, metavar="S",
                      help="seconds the transmission starts after its usual place in the slot")
     enc.add_argument("--rate", type=int, default=12000)
@@ -429,14 +443,15 @@ def build_parser() -> argparse.ArgumentParser:
     enc.add_argument("--grid", default="", help="JS8: that station's locator")
     enc.add_argument("--out", type=Path, required=True, metavar="WAV")
     dec = verbs.add_parser("decode", help="read a slot from a WAV and list what was heard")
-    dec.add_argument("--mode", choices=("ft8", "wspr", "js8"), required=True)
+    dec.add_argument("--mode", choices=("ft8", "wspr", "js8", "ohfd"), required=True)
     dec.add_argument("wav", type=Path)
     dec.add_argument("--slot-start", type=float, default=0.0, metavar="S",
                      help="where the slot begins in the file, in seconds")
     dec.add_argument("--out", type=Path, metavar="JSON", help="default: standard output")
     for verb in (enc, dec):
-        verb.add_argument("--speed", choices=("slow", "normal", "fast", "turbo", "ultra"),
-                          default="normal", help="JS8: how fast (default %(default)s)")
+        verb.add_argument("--speed", choices=("slow", "normal", "fast", "turbo", "ultra", "30", "60", "120"),
+                          help="JS8: how fast, slow to ultra (default normal); OHFD: 30, 60 or 120 "
+                               "seconds (default 60), and decoding reads all three")
     h.set_defaults(fn=cmd_harrier)
 
     c = sub.add_parser("config", help="load a station file and print what it means")
@@ -444,7 +459,9 @@ def build_parser() -> argparse.ArgumentParser:
     c.set_defaults(fn=cmd_config)
 
     r = sub.add_parser("rig", help="talk to the radio")
-    r.add_argument("file", type=Path)
+    source = r.add_mutually_exclusive_group(required=True)
+    source.add_argument("file", type=Path, nargs="?")
+    source.add_argument("--wav", type=Path, help="estimate passband from recorded band noise offline")
     r.add_argument("--arm", action="store_true",
                    help="prove the PTT line — keys the radio for ~0.2 s with no "
                         "modulation, so nothing identifiable (or audible) goes out")
@@ -470,6 +487,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_recognition(s, upgrade=False)
     from hfmodem.core import rfgain
     rfgain.add_choice(s)
+    from hfmodem.core import rxwidth
+    rxwidth.add_choice(s)
     s.set_defaults(fn=cmd_station)
 
     m = sub.add_parser(
@@ -511,6 +530,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "capability letters. Defaults to [station] client_sid")
     m.add_argument("--out", default="logs/mail",
                    help="where received messages are written")
+    add_recognition(m, upgrade=False)
     m.set_defaults(fn=cmd_mail)
 
     al = sub.add_parser(

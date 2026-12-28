@@ -96,6 +96,7 @@ class _Driver:
         self._holder = None
         self._depth = 0
         self._intervals = {}
+        self._window_end = None
 
     @property
     def source(self):
@@ -119,7 +120,7 @@ class _Driver:
         self.open()
 
     @contextmanager
-    def hold(self, deadline_index=None):
+    def hold(self, deadline_index=None, *, wait=True):
         owner = threading.get_ident()
         admitted = False
         with self.operations.lease():
@@ -135,6 +136,8 @@ class _Driver:
                     if self._holder is None and self._active_deadline is None:
                         self._holder, self._depth = owner, 1
                         admitted = True
+                        break
+                    if not wait:
                         break
                     if deadline_index is not None:
                         budget = (deadline_index - now) / SAMPLE_RATE
@@ -153,6 +156,31 @@ class _Driver:
                         if not self._depth:
                             self._holder = None
                             self._condition.notify_all()
+
+    @contextmanager
+    def receiver_window(self, seconds):
+        """Try the whole receiver change before starting its first setter."""
+        with self.hold(wait=False) as held:
+            if not held:
+                yield False
+                return
+            deadline = time.monotonic() + seconds
+            try:
+                self._check(deadline, False)
+            except RigError:
+                yield False
+                return
+            self._window_end = deadline
+            try:
+                yield True
+            finally:
+                self._window_end = None
+
+    def _deadline(self, timeout):
+        end = time.monotonic() + timeout
+        if self._window_end is not None and self._holder == threading.get_ident():
+            return min(end, self._window_end)
+        return end
 
     def _check(self, deadline, arming):
         with self._condition:
@@ -336,7 +364,7 @@ class SerialTransport(_Driver):
             raise RigError('invalid CAT reply prefix')
         if _read_after is not None and (prefix is None or _read_after != prefix + ';'):
             raise RigError('invalid CAT setter readback')
-        request = _Request(command, prefix, time.monotonic() + min(timeout, EXCHANGE_S),
+        request = _Request(command, prefix, self._deadline(min(timeout, EXCHANGE_S)),
                            read_after=_read_after, arming=_arming, aside=_aside)
         with self._condition:
             self._check(request.deadline, _arming)
@@ -974,7 +1002,7 @@ class RigctldCat(_Driver):
     def command(self, line, *, _arming=False):
         if not line or any(c in line for c in '\n\r\0'):
             raise RigError('expected one rigctld command')
-        deadline = time.monotonic() + EXCHANGE_S
+        deadline = self._deadline(EXCHANGE_S)
         disposable = line.startswith('\\get_conf ')
         setup_complete = False
         with self._executing(deadline, _arming):

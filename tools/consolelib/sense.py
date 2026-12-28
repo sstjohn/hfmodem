@@ -193,6 +193,18 @@ def rx_level(*, device=None, opened=lambda: None, descriptor=None):
         if descriptor is not None and not overflow and os.environ.get('HFMODEM_RF_GAIN', 'off') != 'off':
             from .rfgain import before_call
             audio = before_call(audio, stream, descriptor)
+    if descriptor is not None and (bandwidth := os.environ.get('HFMODEM_ARQ_WIDTH')):
+        from hfmodem.core import hamlib, rxwidth
+        from hfmodem.core.cat import RigctldCat
+        from . import station
+        profile = station.resolve_selection(allow_missing=True).RIG_PROFILE
+        cat = RigctldCat(port=hamlib.rigctld_port(), profile=profile)
+        try:
+            width = rxwidth.Follow(profile, lambda setting, seconds:
+                                   rxwidth.apply(cat, profile, setting, seconds))
+            width.call('ardop', bandwidth)
+        finally:
+            cat.close()
     state, line = rx_verdict(audio, 48000)
     print('  ' + line, flush=True)
     return {'live': 0, 'silent': 2, 'quiet': 3}.get(state, 1)

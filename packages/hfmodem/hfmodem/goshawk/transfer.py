@@ -35,6 +35,9 @@ def pace(rec):
     return m.k/(m.samples(2)-m.samples(1))
 
 
+OFDM_BY_PACE = sorted((m for m in MODES.values() if m.frames), key=lambda m: (pace(m.rec), -m.width))
+
+
 def slower(rec, limit, longest):
     """The next slower mode of the same band, or `rec` when it is the slowest."""
     return max((r for r, m in MODES.items() if m.band == MODES[rec].band and pace(r) < pace(rec)
@@ -55,6 +58,11 @@ class Piece:
     compressed: bool
     version: int = 0
 
+    @property
+    def decoded(self):
+        # Padding belongs to the peer's dictionary, but not to a new cut.
+        return self.raw if self.compressed else self.payload
+
 
 def _piece(data, size, compress, history):
     if compress and len(data) > size:
@@ -65,8 +73,8 @@ def _piece(data, size, compress, history):
                 break
             if len(result) <= size:
                 return Piece(raw, result.ljust(size, b'\0'), True)
-    raw = bytes(data[:size]).ljust(size, b'\0')
-    return Piece(raw, raw, False)
+    raw = bytes(data[:size])
+    return Piece(raw, raw.ljust(size, b'\0'), False)
 
 
 class Transfer:
@@ -108,7 +116,7 @@ class Transfer:
     def pending_payload(self):
         # A piece can start halfway through a record or contain padding.
         reader = copy(self.confirmed)
-        count = sum(len(reader.feed(piece.raw)) for piece in self.pending.values())
+        count = sum(len(reader.feed(piece.decoded)) for piece in self.pending.values())
         return count, reader.left
 
     def withdraw(self):
@@ -130,7 +138,7 @@ class Transfer:
         elif self.pending:
             self.stalls += 1
         for _ in range(count):
-            self.waiting -= len(self.confirmed.feed(self.pending.pop(self.base).raw))
+            self.waiting -= len(self.confirmed.feed(self.pending.pop(self.base).decoded))
             self.base += 1
         delivered = {self.base+1+int(i) for i in np.flatnonzero(unpack(ctl.ext.get(4, b'')))}
         self.progress = bool(count or (delivered-self.delivered) & self.pending.keys())
@@ -239,6 +247,30 @@ class Transfer:
         self.epoch = (self.epoch+1) % 256
         self.restart = self.sent, bytes([self.base % 128, self.epoch])
 
+    def _data_mode(self, ctl, limit):
+        requested = MODES[self.speed]
+        if not requested.frames or len(self.queue) > requested.size:
+            return self.speed
+        length = len(self.queue) + sum(len(p.raw) for p in self.pending.values())
+        if length > requested.size:
+            return self.speed
+        pair = ctl.kind == 3
+        budget = min(limit, requested.samples(1, double=pair))
+        # A resend carries versions. A new cut carries the sequence, queue end and epoch.
+        control = len(ctl.payload(1)) + 3
+        for m in OFDM_BY_PACE:
+            if pace(m.rec) >= pace(self.speed):
+                break
+            if m.width > WIDTHS[self.limit] or length > m.size:
+                continue
+            retry = self.pending and m.rec == self.previous_mode and self.stalls < 8
+            if retry and (self.queue or len(self.pending) > 1):
+                continue
+            size = control if retry else control + 2 + 4*bool(self.pending or self.restart)
+            if size <= 4*m.size and m.samples(1, ceil(size/m.size), pair) <= budget:
+                return m.rec
+        return self.speed
+
     def burst(self, poll=None, longest=None):
         full = self.sent-self.acted >= 7
         if full:
@@ -248,17 +280,8 @@ class Transfer:
             self.sent += 1
         # A different "acts on" can give the same resends different sequence numbers.
         sending = not full and poll is None and bool(self.pending or self.queue)
-        if (sending and self.pending and not self.repeat and not self.restart
-                and (self.speed != self.previous_mode or self.stalls >= 8)):
-            self._recut()
-        rec = self.previous_mode if self.pending else self.speed
-        if not sending:
-            rec = self.quiet if poll is None else poll
-        m = MODES[rec]
         pair = self.double and sending
         ext = {}
-        if self.restart:
-            ext[2] = self.restart[1]
         if self.held:
             ext[4] = bitmap(i-self.expect-1 for i in self.held)
         if self.chat:
@@ -270,12 +293,23 @@ class Transfer:
         kind = 2 if poll is not None else 3 if pair else 0
         ctl = Control(self.sent % 8, self.peer % 8, self.expect % 128, self.repeat, 0,
                       self.wanted, self.request_size, kind, ext)
+        limit = min(self.longest, longest if longest is not None else self.longest)*8000
+        if not sending:
+            rec = self.quiet if poll is None else poll
+        elif self.pending and (self.repeat or self.restart):
+            rec = self.previous_mode
+        else:
+            rec = self._data_mode(ctl, limit)
+            if self.pending and (rec != self.previous_mode or self.stalls >= 8):
+                self._recut()
+        if self.restart:
+            ext[2] = self.restart[1]
+        m = MODES[rec]
         size = m.size if m.frames else 20
         capacity = size*(4 if m.frames else 1)
-        limit = min(self.longest, longest if longest is not None else self.longest)*8000
         target = burst_target(m, self.duration) if sending else 0
         previous = [s for s in self.pending if s not in self.delivered]
-        history = (self.confirmed.history+b''.join(p.raw for p in self.pending.values()))[-4096:]
+        history = (self.confirmed.history+b''.join(p.decoded for p in self.pending.values()))[-4096:]
         payloads, retries, compressed = [], [], []
         for j in range(min(63, target)):
             resend = j < len(previous)
@@ -313,7 +347,7 @@ class Transfer:
             else:
                 self.pending[seq] = piece
                 del self.queue[:len(piece.raw)]
-                history = (history+piece.raw)[-4096:]
+                history = (history+piece.decoded)[-4096:]
             payloads.append(Block(piece.payload, mask(self.key, self.direction, seq, self.epoch, piece.compressed),
                                   piece.version))
         if payloads:

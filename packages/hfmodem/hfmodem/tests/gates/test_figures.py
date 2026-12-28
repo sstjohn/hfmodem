@@ -5,8 +5,7 @@
 
 Five generated pages in `docs/viz/` — the cross-protocol comparison and one description
 each of PACTOR-III, VARA HF, ARDOP and sabir — state measurements.
-An off-air constellation, two received spectra, four rate ladders, a transmit
-kernel, a carrier raster, a speed-level table: a figure that states a measurement
+A received spectrum, a rate ladder, a speed-level table: a figure that states a measurement
 is a claim. `docs/viz/tools/build.py --check` regenerates each page's generated block
 from the shipped recordings and the constants the modems import, and reports drift
 rather than repairing it. Running it here is what stops a page ageing quietly while
@@ -36,7 +35,6 @@ from __future__ import annotations
 import re
 import hashlib
 import json
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -70,7 +68,6 @@ def _hits(page: Path, rule: re.Pattern[str]) -> list[str]:
             if rule.search(line)]
 
 
-@pytest.mark.skipif(shutil.which("flac") is None, reason="the build decodes the recordings with flac")
 def test_the_figures_match_the_tree_they_were_drawn_from():
     done = subprocess.run([sys.executable, str(BUILD), "--check"],
                           capture_output=True, text=True, cwd=REPO)
@@ -78,38 +75,6 @@ def test_the_figures_match_the_tree_they_were_drawn_from():
         f"{done.stdout}{done.stderr}"
         "\na page no longer matches what the tree produces; "
         "run `python docs/viz/tools/build.py` and read the diff before committing it")
-
-
-def test_comparison_constellations_preserve_recorded_decisions():
-    """Regeneration must not turn measured exports into a synthetic point cloud."""
-    page = (REPO / "docs/viz/flock-compared.html").read_text(encoding="utf-8")
-    figures = json.loads(re.search(r"^const FIG = (.*);$", page, re.M)[1])
-    constellations = figures["constellations"]
-    for key, route, filename in [
-        ("pactor3", "pactor3-send", "symbols-source0-symbols-pactor-00071.json"),
-        ("vara", "vara-send", "symbols-source0-symbols-00057.json"),
-        ("ardop", "ardop-send", "symbols-ardop-604005-64.json"),
-    ]:
-        raw = (REPO / "site/examples" / route / "data" / filename).read_bytes()
-        recorded = json.loads(raw)
-        plotted = constellations[key]
-        assert plotted["asset_sha256"] == hashlib.sha256(raw).hexdigest()
-        assert plotted["points"] == [list(p) for p in zip(recorded["i"], recorded["q"])]
-        assert plotted["ideal"] == recorded["ideal"]
-        assert plotted["normalization"] == recorded["normalization"]
-    assert "phase-only" in constellations["pactor3"]["normalization"]
-    assert constellations["pactor3"]["payload_bytes"] == 0
-    assert constellations["vara"]["payload_bytes"] == 425
-    assert constellations["ardop"]["quality"] == 89
-    ofdm = constellations["vara-ofdm"]
-    provenance = json.loads((REPO / "site/recordings/vara-ofdm-k5dat-0930.json").read_text(encoding="utf-8"))
-    assert ofdm["source_sha256"] == provenance["audio_file_sha256"]
-    assert ofdm["pcm_s16le_sha256"] == provenance["pcm_s16le_sha256"]
-    assert ofdm["packet_sha256"] == provenance["packet_sha256"]
-    assert ofdm["point_count"] == 1584 and ofdm["carriers"] == 11
-    assert ofdm["frame_bytes"] == 197 and ofdm["payload_bytes"] == 194
-    assert ofdm["decoded_bytes"] == 197
-    assert ofdm["bytes_label"] == "decoded frame bytes (including control/CRC)"
 
 
 def test_pactor4_graphics_match_the_implementation():

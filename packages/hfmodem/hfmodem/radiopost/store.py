@@ -117,6 +117,15 @@ class Store:
         self._set('credential', credential.raw)
         return credential
 
+    @property
+    def application(self):
+        """The account last asked for: its post office's base URL and the ID given for it."""
+        kept = self._get('application')
+        return tuple(kept.decode().split('\n')) if kept else None
+
+    def keep_application(self, office, application):
+        self._set('application', f'{office}\n{application}'.encode())
+
     def gateway_holds(self, gateway, held=None):
         """Whether `gateway` keeps our present credential, so its hash is enough."""
         name, credential = f'held by {gateway.upper()}', self.credential

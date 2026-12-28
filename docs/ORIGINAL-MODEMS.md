@@ -47,7 +47,7 @@ so set `[rig] max_key_s = 35` for it.
 
 A program that stops, hangs, or keeps transmitting loses the transmitter. The station ends
 it, says so, and starts it again; after five failures in ten minutes it waits for
-`/restart mercury` or `/restart data2g`. The other modes go on meanwhile, and they start
+`/monitor mercury on` or `/monitor data2g on`. The other modes go on meanwhile, and they start
 without a program that is missing.
 
 When the other station disappears, Mercury goes on trying for five to seven minutes, and

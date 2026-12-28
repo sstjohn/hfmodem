@@ -145,6 +145,15 @@ def drive_for_target(target_dbfs: float, volume_db: float) -> float:
     return 10 ** (min(0., target_dbfs - volume_db) / 20)
 
 
+def dithered(audio: np.ndarray, drive: float) -> np.ndarray:
+    """`audio`, of unit peak, with the dither that a 16-bit card needs to play it at a low `drive`:
+    what the steps would add as false tones is then an even noise 93 dB under full scale."""
+    import numpy as np
+
+    noise = np.random.default_rng().random((2, len(audio)), dtype=np.float32)
+    return np.asarray(audio, np.float32) + (noise[0] - noise[1]) / np.float32(32768 * drive)
+
+
 def at_drive(audio: np.ndarray, drive: float = TX_DRIVE) -> np.ndarray:
     """Every burst out at the same peak, whatever the protocol composed in.
 

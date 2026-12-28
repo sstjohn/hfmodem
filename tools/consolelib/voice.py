@@ -31,6 +31,8 @@ def parser():
         if name in ('fly', 'monitor'):
             from hfmodem.core.rfgain import add_choice
             add_choice(sub)
+            sub.add_argument('--hear', nargs='?', const='', metavar='NAME',
+                             help='play clean SSB voice on the default output or the one named')
         if name in ('fly', 'test', 'monitor'):
             from hfmodem.core.recording import add_recording_argument
             add_recording_argument(sub)
@@ -202,7 +204,8 @@ def session_power(cat, cfg):
 
 
 def radio(session, dial):
-    from hfmodem.core.rig import Cat, Rig
+    from hfmodem.core.dialcheck import hold_station_dial
+    from hfmodem.core.rig import Cat, Rig, RigError
     from hfmodem.core import keying
     from hfmodem.core.ftdx10 import filter_commands
     from hfmodem.core.regulatory import Control
@@ -236,8 +239,16 @@ def radio(session, dial):
     # Arming reads the line back low, which only an open one can answer. No proof keying.
     line.open()
     report = session.rig.arm(prove_ptt=False)
+    def ask(line):
+        """A setting that Hamlib does not have for every radio."""
+        try:
+            cat.command(line)
+        except RigError as refused:
+            if cfg.selected_rig != 'generic':
+                raise
+            print(f'warning: {line.lstrip("L ")} is not set by CAT on this radio; check it by hand ({refused})', flush=True)
     if not cat_keying:
-        cat.command('\\set_vfo VFOA')
+        ask('\\set_vfo VFOA')
     # Tune before setting mode/filter/routing: crossing a band can recall the
     # radio's saved settings. Rig.tune takes a centre; this CLI takes the dial.
     session.rig.tune(dial + 1500)
@@ -253,14 +264,35 @@ def radio(session, dial):
         write_raw(cat, 'XT0;')
     else:
         cat.set_mode('PKTUSB' if cat_keying and cfg.selected_rig != 'generic' else voice_mode(cfg, dial), 3000)
-    cat.command(f'L AGC {cfg.voice.voice_agc}')
+    hold_station_dial(session.rig, dial)     # The mode change can have moved it.
+    ask(f'L AGC {cfg.voice.voice_agc}')
     watts = session_power(cat, cfg)
-    if watts is not None:
-        cat.command(f'L RFPOWER {watts / cfg.full_scale_w:g}')
+    scale = cfg.full_scale_w
+    if watts is not None and cfg.selected_rig == 'generic' and not cfg.rig.max_watts:
+        from .station import radio_facts
+        scale = getattr(radio_facts(cfg.resolved_profile), 'watts', None)
+    if watts is not None and not scale:
+        print(f'warning: set {watts:g} W on the radio by hand. [rig] max_watts, its full power, lets CAT set it.', flush=True)
+        session.tx_power_w = watts
+    elif watts is not None:
+        ask(f'L RFPOWER {watts / scale:g}')
         session.tx_power_w = watts
     session.radio_check = lambda: verify(session)
     readback = session.radio_check()
     session.event('rig_ready', report=str(report), notes=notes, readback=readback)
+
+
+def listening(tap, receiver):
+    at = 0
+
+    def receive(samples, own, contact):
+        nonlocal at
+        if receiver is not None:
+            receiver(samples, own, contact)
+        tap(at, None if own else samples)
+        at += len(samples)
+
+    return receive
 
 
 def run(argv):
@@ -271,6 +303,8 @@ def run(argv):
     from hfmodem.core.band import AMATEUR_HF_BANDS
     from hfmodem.core.rig import unkey_on_signal
     args = parser().parse_args(argv)
+    if getattr(args, 'hear', None) is not None and (args.waveform != 'voice' or getattr(args, 'wav', None)):
+        raise ValueError('--hear needs live SSB voice')
     cfg = settings(args)
     if args.action == 'channel':
         if args.waveform != 'voice' or args.dial is not None or args.input or args.output or args.preview_output:
@@ -449,8 +483,14 @@ def run(argv):
                                               session=session, record=plan).start(held, choice)
                         if gain:
                             session.receiver = gain.voice
-                            if live:
-                                held.callback(session.finish_playback, cancelled=True)
+                    if args.hear is not None:
+                        from . import hear
+                        inputs = {plan['input'], cfg.audio.input or plan['input']}
+                        outputs = {plan['output'], cfg.audio.output or plan['output']}
+                        tap = held.enter_context(hear.listen(args.hear, inputs, outputs, clean=True))
+                        session.receiver = listening(tap, session.receiver)
+                    if live and (gain or args.hear is not None):
+                        held.callback(session.finish_playback, cancelled=True)
                 session.start_audio()
                 if live and gain:
                     gain.ready.wait(2.5)

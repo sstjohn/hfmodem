@@ -17,7 +17,7 @@ class LostAudio:
 
     def __init__(self, station, *, clock=time.monotonic):
         self._station, self._clock = station, clock
-        self._first = self._said = self._totals()
+        self._first, self._said = self._totals(), self._totals()
         self._again_at = clock()
 
     def _totals(self):
@@ -30,6 +30,8 @@ class LostAudio:
             return None
         totals, parts = self._totals(), []
         for name, total in totals.items():
+            if total < self._said.get(name, 0):
+                self._said[name] = self._first[name] = 0        # the lane was started anew
             new = total - self._said.get(name, 0)
             if new < self.LEAST_N:
                 totals[name] = total - new

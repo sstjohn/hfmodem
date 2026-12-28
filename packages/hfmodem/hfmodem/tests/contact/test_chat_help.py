@@ -88,7 +88,7 @@ def test_every_form_of_the_shared_session_is_understood(trip, form):
 
 
 @pytest.mark.parametrize('form', ['/advertise statuz', '/mode morse', '/channel nowhere', '/home here',
-                                  '/restart morse'])
+                                  '/monitor morse on', '/monitor vara'])
 def test_a_wrong_form_of_the_shared_session_is_refused(trip, form):
     assert refused(trip[0], form)
 

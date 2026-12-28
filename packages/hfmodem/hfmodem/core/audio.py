@@ -103,9 +103,10 @@ from hfhost.waits import join, wait_until
 
 CARD_RATE_HZ = rates.CARD_RATE_HZ
 
-# A one-hour run on the FTDX10's USB codec under heavy load saw at most 0.777 ms
-# excess over a 2.667 ms block across 1.35 million callbacks; allow about 13 times that.
-CALLBACK_JITTER_ALLOWANCE_S = 0.010
+# Ordinary scheduling pauses of 30 ms reach a station computer and cost a burst a
+# fragment its mode repeats. Only a card that has stopped may end the burst, and
+# nothing stays keyed over silence longer than this.
+CALLBACK_JITTER_ALLOWANCE_S = 0.25
 BLOCKSIZE = 128
 LATENCY = "low"
 #: The capture ring asked of ALSA. On the FTDX10's codec "low" leaves 10.7 ms
@@ -152,6 +153,12 @@ def _latch_reason(latched: int) -> str:
 #: module exists to make loud. It takes about 15 ms in practice.
 STARTUP_DEADLINE_S = 2.0
 
+
+def settling_s(blocksize: int) -> float:
+    """How long the ADC and DAC offset may take to measure, a restart in the middle included."""
+    return 2 * _LAT_MEDIAN_N * blocksize / CARD_RATE_HZ
+
+
 #: WASAPI callbacks silent this long mean the stream is gone. Short dropouts
 #: arrive as xrun flags; this catches a device that stops without saying so.
 CALLBACKS_STOPPED_S = 0.25
@@ -177,6 +184,10 @@ class BurstInvalidated(Exception):
     what the protocol composed, so it is abandoned rather than reported as sent —
     ARQ exists to retry.
     """
+
+
+class BurstDamaged(BurstInvalidated):
+    """The card paused or ran dry under a burst that was already going out."""
 
 
 #: Output streams left running between bursts, by (device, channels), and empty
@@ -564,6 +575,10 @@ class _RemovableLane:
 def _subscribe(audio, lane, removable):
     audio._lanes.append(_RemovableLane(lane) if removable else lane)
     return lane
+
+
+def _drop_lane(audio, lane):
+    audio._lanes = [item for item in audio._lanes if item is not lane]
 
 
 def _unsubscribe(audio, lane, timeout):
@@ -1144,6 +1159,10 @@ class StationAudio:
         self.samples = 0
         self.holdback = 0
         self.underruns = 0
+        #: How late the last burst armed with `gaps_ok` ended, in seconds, or None if it had no gap.
+        self.tx_lost_s = None
+        self._gaps_ok = self._gapped = False
+        self._due = 0.0
         self.overflows = 0
         #: Captured and timestamped by the converter, never handed to Python.
         #: `overflows` is the driver's opinion and it does not cover this.
@@ -1222,6 +1241,10 @@ class StationAudio:
     def unsubscribe(self, lane: Lane, *, timeout=None) -> None:
         """Remove an opted-in subscription after its active callbacks finish."""
         _unsubscribe(self, lane, timeout)
+
+    def drop_lane(self, lane: Lane) -> None:
+        """Remove a decoder's lane; a callback under way may deliver to it once more."""
+        _drop_lane(self, lane)
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -1309,7 +1332,8 @@ class StationAudio:
             self.close()
             raise AudioError(f"WASAPI {self.policy.mode} stream start failed: {exc}") from exc
 
-        deadline = time.monotonic() + STARTUP_DEADLINE_S
+        allowed = STARTUP_DEADLINE_S + settling_s(self.blocksize)
+        deadline = time.monotonic() + allowed
         while self.samples == 0 or (self.output_device is not None and self.lat is None):
             if self.failure is not None:
                 self.close()
@@ -1318,7 +1342,7 @@ class StationAudio:
                 self.close()
                 raise AudioError(
                     f"the stream on {self.input_device!r}/{self.output_device!r} "
-                    f"started but delivered nothing usable in {STARTUP_DEADLINE_S} s. "
+                    f"started but delivered nothing usable in {allowed:.1f} s. "
                     "Transmitting now would be calling into a channel we cannot hear.")
             time.sleep(0.002)
 
@@ -1373,7 +1397,7 @@ class StationAudio:
         self._stream, _ = open_stream(functools.partial(self._make_stream, sd),
                                       self.input_device, self.blocksize)
         self._stream.start()
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + timeout + settling_s(self.blocksize)
         while self.lat is None and self.failure is None:
             if time.monotonic() > deadline:
                 raise AudioError("the sound card came back but delivered nothing usable")
@@ -1745,7 +1769,10 @@ class StationAudio:
                 # `at` and the tail after the last sample are not part of the
                 # emission, and invalidating a burst that went out intact is
                 # the wrong direction to be wrong.
-                self._tx_invalid = "an output underrun while the burst was in flight"
+                if self._gaps_ok:
+                    self._gapped = True
+                else:
+                    self._tx_invalid = "an output underrun while the burst was in flight"
             stream = self._tx_stream
             if stream is not None and stream.emitted and not stream.drained:
                 self._tx_invalid = "an output underrun while the stream was in flight"
@@ -2024,7 +2051,7 @@ class StationAudio:
             latency = reported[1] if isinstance(reported, tuple) else reported
         timeout = self.blocksize / CARD_RATE_HZ + latency + CALLBACK_JITTER_ALLOWANCE_S
         if time.monotonic() - self._callback_at > timeout:
-            raise BurstInvalidated("output callbacks stopped")
+            raise BurstDamaged("output callbacks stopped")
 
     def _frames(self) -> int:
         """Frames the card has delivered. `samples` is that count as of the last
@@ -2053,7 +2080,7 @@ class StationAudio:
     # -- transmit ----------------------------------------------------------
 
     @leased
-    def arm_burst(self, audio: np.ndarray, at: int) -> int:
+    def arm_burst(self, audio: np.ndarray, at: int, *, gaps_ok: bool = False) -> int:
         """Schedule `audio` so its first sample reaches the DAC as capture index
         `at` reaches the ADC. Returns the DAC capture index actually used;
         the on-air index is that index plus `tx_latency_n`.
@@ -2066,6 +2093,9 @@ class StationAudio:
 
         The card takes the burst whole from one atomic slot, so a callback
         landing mid-arm emits either the previous burst or this one.
+
+        With `gaps_ok` an underrun leaves the burst valid and is told in `tx_lost_s`: what
+        follows the gap goes out whole, and late by its length.
         """
         if self._wasapi:
             self.alive()
@@ -2079,6 +2109,8 @@ class StationAudio:
             self._tx_invalid = None
             self._reserved = False
             self._consumed = self._emitted = 0
+            self._gaps_ok, self._gapped, self.tx_lost_s = gaps_ok, False, None
+            self._due = self.dac_time(at - lead) if gaps_ok else 0.0
             self._burst, self._burst_generation = (buf, at), self._generation
             return at
 
@@ -2171,6 +2203,9 @@ class StationAudio:
             invalid, self._tx_invalid = self._tx_invalid, None
             if stuck:
                 invalid = invalid or "the audio reader stopped keeping the books"
+            if self._gapped and burst is not None:
+                self.tx_lost_s = max(0.0, self.dac_time(burst[1] - (self.lat or 0)) - self._due)
+            self._gaps_ok = self._gapped = False
             reserved = self._reserved
             if self._reserved and burst is not None and not stuck:
                 self.check_callbacks()
@@ -2190,7 +2225,7 @@ class StationAudio:
         for lane in self._lanes:
             lane.flush_to(end)
         if invalid:
-            raise BurstInvalidated(f"{invalid} — what went out is not what was composed.")
+            raise BurstDamaged(f"{invalid} — what went out is not what was composed.")
         return end
 
 
@@ -2228,6 +2263,7 @@ class ReplayAudio:
         self._stream_output = []
         self.tx_latency_n = 0
         self.underruns = self.overflows = 0
+        self.tx_lost_s, self.air_lost = None, 0
         self._lanes: list[Lane] = []
         self._i = 0
         self._reserved = False
@@ -2240,6 +2276,9 @@ class ReplayAudio:
 
     def unsubscribe(self, lane: Lane, *, timeout=None) -> None:
         _unsubscribe(self, lane, timeout)
+
+    def drop_lane(self, lane: Lane) -> None:
+        _drop_lane(self, lane)
 
     def open(self) -> None:
         return None
@@ -2361,7 +2400,7 @@ class ReplayAudio:
     # burst is kept rather than dropped, and the lanes are still advanced past it,
     # because half-duplex is a property of the protocol rather than of the card.
 
-    def arm_burst(self, audio: np.ndarray, at: int, *, strict_at=False) -> int:
+    def arm_burst(self, audio: np.ndarray, at: int, *, strict_at=False, gaps_ok=False) -> int:
         with self._lock:
             if strict_at and at < self.samples:
                 raise BurstInvalidated("requested burst index has passed")

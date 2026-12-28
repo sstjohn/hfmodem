@@ -207,8 +207,11 @@ class Posix(Processes):
 
     def __init__(self, settings, audio, client):
         self.settings, self.audio, self.client = settings, audio, client
-        super().__init__(os.getpid(), settings and str(settings.profile['model']))
+        # A model number alone cannot identify our daemon on a delegated backend.
+        model = str(settings.profile['model']) if settings and settings.backend != 'rigctld' else None
+        super().__init__(os.getpid(), model)
         self.issued = {}
+        self.reported_delegates = set()
         self.inherited = self.released = False
         self.cleanup = self.descriptor = None
         self.signals = {}
@@ -259,7 +262,10 @@ class Posix(Processes):
         for pid in delegates:
             if pid not in rows or 'rigctld' not in rows[pid][2]:
                 raise claim.ClaimError(f'delegated CAT listener unidentified: pid {pid}')
-            print(f'delegated rigctld pid {pid} on {settings.host}:{settings.port}', flush=True)
+            identity = pid, identities[pid]
+            if identity not in self.reported_delegates:
+                print(f'delegated rigctld pid {pid} on {settings.host}:{settings.port}', flush=True)
+                self.reported_delegates.add(identity)
         stations = {pid for pid, row in rows.items() if station(row[2])} | listeners(settings.station_port)
         protected = {pid for pid in rows if any(within(pid, s, rows) for s in stations)}
         device_pids = device_holders(devices, deadline) - delegates
@@ -320,6 +326,9 @@ class Posix(Processes):
                 raise claim.ClaimError('claim publisher pid reused; refusing cleanup')
             raise Refusal(f'pid {published.pid} ({published.command}) holds the claim; '
                           'interrupt it and run down again', 7)
+        if not self.inherited and published:
+            # The publisher is gone. Only its nonce-matched listeners belong to this cleanup.
+            delegates -= matched
         targets, unknown = [], []
         for pid in sorted(candidates - delegates - protected):
             if pid in ancestors:

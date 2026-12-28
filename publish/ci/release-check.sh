@@ -104,6 +104,13 @@ if hasattr(p4c2generated, "packaged"):
         p4c2.validate(p4c2.permutation(size), size)
     assert not os.path.exists(os.environ["HFMODEM_C2_CACHE"])
     print("PACTOR-4 SL6-10 tables:", ladder["packaged"])
+
+from importlib.util import find_spec
+if find_spec("hfmodem.kahu"):
+    import json
+    from hfmodem.kahu import tables
+    if hasattr(tables, "PACKAGED"):
+        assert tables._verified(json.loads(tables.PACKAGED.read_bytes())) == tables.load()
 PY
 )
 
@@ -172,6 +179,7 @@ case "$command" in
         [[ $# -eq 1 ]] || usage
         "$PYTHON" -m pip install -c publish/ci/constraints.txt numpy
         "$PYTHON" packages/hfmodem/native/c2_tables.py --package "$1" --timeout 1800
+        "$PYTHON" packages/hfmodem/native/c2_tables.py --ion "$1/ion.json"
         ;;
     build)
         [[ $# -le 1 ]] || usage

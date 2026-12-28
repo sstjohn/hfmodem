@@ -6,7 +6,7 @@ import {addView} from './views.mjs';
 
 const SOURCES = ['our receiver', 'PSKReporter', 'WSPRnet', 'Reverse Beacon Network'];
 const AGES = [[1, 'Last hour'], [3, 'Last 3 hours'], [24, 'Last day'], [168, 'Last 7 days'], [720, 'Last 30 days']];
-const MODE_NAMES = {pactor: 'PACTOR', vara: 'VARA', ardop: 'ARDOP', rpr: 'Robust Packet'};
+const MODE_NAMES = {pactor: 'PACTOR', vara: 'VARA', ardop: 'ARDOP', rpr: 'Robust Packet', packet: 'HF packet'};
 const EVIDENCE = {
   heard: 'recent reports', calls: 'past calls', quiet: 'listeners did not report us', none: ''};
 const TASKS = {
@@ -33,6 +33,14 @@ export function filtered(rows, {band, hours, source, way, plan}, now = Date.now(
     && (plan ? r.plan === plan : now - Date.parse(r.at) <= hours * 3600e3))
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 }
+
+/** The APRS stations heard within so many hours, each with how far it has faded: 0 just heard, 1 about to go. */
+export function onMap(stations, hours, now = Date.now()) {
+  return stations.map(s => ({...s, faded: Math.max(0, now / 1000 - s.at) / (hours * 3600)})).filter(s => s.faded <= 1);
+}
+
+const POINTS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+export const away = s => s.miles === null ? '' : `${miles(s.miles)} ${POINTS[Math.round(s.bearing / 45) % 8]} (${s.bearing}\u00b0)`;
 
 /** What is known of one band. Listeners who report nothing are evidence; no sounding is none. */
 export function bandWord(band, soundings, {hours, plan}, now = Date.now()) {
@@ -101,18 +109,19 @@ class Findings {
     this.kind = pick('Kind', [['', 'All'], ['mail', 'Mail gateways'], ['bbs', 'BBSs'], ['chat', 'Chat stations']], {onchange: change});
     this.search = el('input', {type: 'search', placeholder: 'Callsign', ariaLabel: 'Callsign', oninput: change});
     this.only = box('Stations to call', {checked: false, onchange: change});
+    this.aprs = []; this.withAprs = box('APRS stations', {checked: true, onchange: change});
     this.reopened = el('p', {className: 'reopened', hidden: true});
     this.canvas = el('div', {className: 'map', role: 'img', ariaLabel: 'Map of the soundings; the tables below have the same facts'});
     this.legend = el('p', {className: 'key'},
-      el('i', {className: 'us'}), 'heard us ', el('i', {className: 'them'}), 'we heard ', el('i', {className: 'peer'}), 'could be called');
-    this.bands = el('div', {className: 'scroll'}); this.heard = el('div', {className: 'scroll'}); this.callable = el('div', {className: 'scroll callable'});
+      el('i', {className: 'us'}), 'heard us ', el('i', {className: 'them'}), 'we heard ', el('i', {className: 'peer'}), 'could be called ', el('i', {className: 'aprs'}), 'APRS');
+    this.bands = el('div', {className: 'scroll'}); this.heard = el('div', {className: 'scroll'}); this.callable = el('div', {className: 'scroll callable'}); this.reports = el('div', {className: 'scroll'});
     this.callHead = el('h2', {}, 'Stations to call');
     this.element = el('div', {className: 'findings'},
-      el('div', {className: 'filters'}, this.band, this.age, this.source, this.way, this.only),
+      el('div', {className: 'filters'}, this.band, this.age, this.source, this.way, this.only, this.withAprs),
       this.reopened, this.canvas, this.legend,
       setup.station.lat === null && el('p', {className: 'warn'},
         'Set grid under [station] in the station file to see paths and distances.'),
-      el('h2', {}, 'Bands'), this.bands, el('h2', {}, 'Heard'), this.heard,
+      el('h2', {}, 'Bands'), this.bands, el('h2', {}, 'Heard'), this.heard, el('h2', {}, 'APRS stations heard'), this.reports,
       this.callHead, el('div', {className: 'filters'}, this.search, this.mode, this.kind), this.callable);
   }
 
@@ -128,6 +137,7 @@ class Findings {
       const home = this.setup.station;
       this.map = L.map(this.canvas, {minZoom: 1, maxZoom: 7, zoomSnap: .5, attributionControl: false, worldCopyJump: false})
         .setView(home.lat === null ? [25, -40] : [home.lat, home.lon], 3);
+      this.placed = L.layerGroup().addTo(this.map);
       this.peerDots = L.layerGroup().addTo(this.map);
       this.paths = L.layerGroup().addTo(this.map);
       this.spots = L.layerGroup().addTo(this.map);
@@ -145,9 +155,15 @@ class Findings {
   }
 
   async refresh() {
-    const [found, listed] = await Promise.all([get('map'), get('peers')]);
-    Object.assign(this, found, listed);
+    const [found, listed, heard] = await Promise.all([get('map'), get('peers'), get('aprs')]);
+    Object.assign(this, found, listed, heard);
     this.draw(true);
+  }
+
+  /** Fresh APRS reports, with the view left where it is. */
+  async listen() {
+    Object.assign(this, await get('aprs'));
+    this.drawAprs();
   }
 
   reopen(plan) {
@@ -206,11 +222,37 @@ class Findings {
       }
       if (home.lat !== null) L.circleMarker([home.lat, home.lon], {radius: 5, className: 'home'}).bindTooltip(() =>
         el('span', {}, el('b', {}, home.call || 'This station'), ` ${home.grid}`)).addTo(this.spots);
+      if (fit && reach.length < 2 && this.withAprs.querySelector('input').checked)
+        reach.push(...onMap(this.aprs, this.filter.hours).map(s => [s.lat, s.lon]));
       if (fit && reach.length > 1) this.map.fitBounds(L.latLngBounds(reach).pad(.15), {maxZoom: 5});
     }
     this.drawBands();
     this.drawHeard(rows);
     this.drawPeers(peers);
+    this.drawAprs();
+  }
+
+  drawAprs() {
+    const on = this.withAprs.querySelector('input').checked, stations = on ? onMap(this.aprs, this.filter.hours) : [];
+    const mode = s => MODE_NAMES[s.mode] ?? s.mode, said = s => [s.what, s.weather, s.text].filter(Boolean).join(', ');
+    if (this.map) {
+      this.placed.clearLayers();
+      for (const s of stations.toReversed()) {
+        const opacity = 1 - .65 * s.faded, [tall, wide] = s.box;
+        if (tall) L.rectangle([[s.lat - tall / 2, s.lon - wide / 2], [s.lat + tall / 2, s.lon + wide / 2]],
+          {className: 'aprs-area', opacity, weight: 1, interactive: false}).addTo(this.placed);
+        if (s.trail.length > 1) L.polyline(s.trail, {className: 'aprs-trail', opacity, weight: 2, interactive: false}).addTo(this.placed);
+        const about = () => el('div', {className: 'about'}, el('b', {}, s.call), ` ${away(s)}`, el('br'), said(s), el('br'),
+          el('small', {}, `${mode(s)}, ${when(s.at * 1000)}${s.path ? `, via ${s.path}` : ''}`));
+        L.marker([s.lat, s.lon], {opacity, alt: s.call, icon: L.divIcon({className: 'aprs-mark', iconSize: [12, 12], html: el('span', {}, s.call)})})
+          .bindTooltip(about).bindPopup(about, {maxWidth: 270}).addTo(this.placed);
+      }
+    }
+    this.reports.replaceChildren(stations.length ? table(['Station', 'Report', 'Distance', 'Time', 'Mode'], stations.slice(0, ROWS).map(s =>
+      el('tr', {}, el('th', {scope: 'row'}, s.call), el('td', {}, said(s), el('small', {}, s.position + (s.box[0] ? ', an area' : ''))),
+        el('td', {}, away(s)), el('td', {}, when(s.at * 1000)), el('td', {}, mode(s), s.path && el('small', {}, `via ${s.path}`)))))
+      : el('p', {className: 'muted'}, on ? 'Reports heard by the packet monitor, chat and beacons appear here.' : 'APRS stations are hidden.'),
+      more(stations.length));
   }
 
   drawBands() {
@@ -275,8 +317,9 @@ class RunBar {
   }
 }
 
-/** `vara-chat` as "VARA chat", and `hear-ft8` as "FT8". */
-export const signalName = name => name.replace('hear-', '').toUpperCase().replace('-CHAT', ' chat');
+/** `vara-chat` as "VARA chat", and `hear-ft8` as "FT8"; the beacons are a plain word. */
+export const signalName = name => name === 'hear-beacons' ? 'beacons'
+  : name.replace('hear-', '').toUpperCase().replace('-CHAT', ' chat');
 const stepName = s => s.do === 'sound' ? `${s.signal.startsWith('hear-') ? 'Listen for' : 'Sound with'} ${signalName(s.signal)} on ${s.band_m} m`
   : `Call ${s.call ?? ''} on ${s.band_m} m, ${MODE_NAMES[s.mode] ?? s.mode}`;
 
@@ -568,11 +611,12 @@ export async function mount(setup) {
   };
   let leave = null;
   (async function follow() {
-    for (;;) {
+    for (let turn = 1;; turn++) {
       await new Promise(done => setTimeout(done, 2000));
       if (document.hidden || panels.every(panel => panel.hidden)) { leave?.(); leave = null; continue; }
       leave ??= watch.follow(output);
       await poll();
+      if (turn % 15 === 0) await findings.listen().catch(() => {});
     }
   })();
 }

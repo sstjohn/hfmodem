@@ -57,6 +57,7 @@ class Frame:
     end: float = 0.
     done: bool = False
     faint: bool = False         # its heading was not certain, and it counts only if it reads
+    fading: bool = False
 
     @property
     def good(self) -> int:
@@ -236,6 +237,10 @@ class _Reader:
         cells = carriers_of(mix(x, self.hz, origin), self.fmt.carriers, rows,
                             min(self.at - origin, len(x)) - rows * SYMBOL)
         power = np.mean(np.abs(cells) ** 2, axis=1)
+        if not self.fmt.tone and rows >= 24:
+            # Two symbols are 95 ms apart. A weak steady signal has little
+            # variation across that interval once the carriers are averaged.
+            self.frame.fading = np.mean(np.abs(power[2:] - power[:-2])) > .5 * power.mean()
         if not np.isnan(snr):
             self.ratio = self._ratio(snr)
         # At the least ratio there was nothing but noise.

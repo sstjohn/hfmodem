@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 
-from . import coexist, paths, posix, winclaim
+from . import coexist, hamlib, paths, posix, winclaim
 
 fcntl = posix.module("fcntl")
 pwd = posix.module("pwd")
@@ -904,7 +904,7 @@ def serial_port(value):
 
 
 def serial_nodes(path, *, platform=None):
-    if serial_port(path) is None:
+    if serial_port(path) is None or hamlib.networked(path):
         return ()
     if os.name == "nt":
         from .serialline import device_name
@@ -1023,6 +1023,44 @@ def line_factory(port, *, line=None):
     return open_line
 
 
+def _retire_orphan_daemon(fd, published):
+    """Only end a tuning daemon left alone on the dead publisher's claim."""
+    from . import native
+    rows = holders(fd, deadline=time.monotonic() + 5)
+    if len(rows) != 1:
+        return
+    row = rows[0]
+    if row.fd != 9 or row.offset != published.nonce:
+        return
+    try:
+        words = _command(row.pid).split()
+    except ClaimError:
+        if _exited(row.pid):
+            return
+        raise
+    if (any(Path(word).name == "rigctld" for word in words[:2])
+            and "--set-conf=ptt_type=None" in words and holder(fd) == published):
+        child = native.NativeChild(row.pid, row.started, None, None, None)
+        if not native.end_bounded(child, 5):
+            raise ClaimBusy(f"rig claimed: rigctld pid {row.pid} did not stop")
+
+
+def _lock_claim(fd, *, recover):
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            try:
+                previous = holder(fd)
+            except ClaimError:
+                raise ClaimBusy("rig claimed: holder unknown") from None
+        if not recover or not _exited(previous.pid):
+            raise ClaimBusy(f"rig claimed: {previous}")
+        _retire_orphan_daemon(fd, previous)
+        recover = False
+
+
 def acquire(kind, operation, *, prove_line=False, cleanup=None, devices=None,
             ptt_factory=None, fd=None, pid=None, publish=True, **device_options):
     """Acquire exclusively; cleanup may retain the previous arm's publication.
@@ -1056,14 +1094,7 @@ def acquire(kind, operation, *, prove_line=False, cleanup=None, devices=None,
             if ClaimDescriptor(claim_fd).offset() != 0:
                 raise ClaimError("acquisition requires a fresh claim descriptor")
             coexist.checkpoint("before_claim_lock")
-            try:
-                fcntl.flock(claim_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                try:
-                    description = str(holder(claim_fd))
-                except ClaimError:
-                    description = "holder unknown"
-                raise ClaimBusy(f"rig claimed: {description}") from None
+            _lock_claim(claim_fd, recover=cleanup is None)
         locked = True
         _check_inode(claim_fd, claim_path())
         _event("claim_acquired", claim_fd)

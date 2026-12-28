@@ -176,7 +176,7 @@ def recover(entry, manifest, events, text, log_sha256, root):
                      if (r := read_line(line)) and r.get('event') == 'completed' and r.get('protocol') == protocol}
             if not station and names != {rec['source']}:
                 return
-        elif protocol in ('ARDOP', 'Data2G', 'Mercury'):
+        elif protocol in ('ARDOP', 'Data2G', 'Mercury', 'Aether HF'):
             # The capture index explicitly lists each submitted waveform span.
             # No thresholding of PCM or wall-clock TX-time guessing is used.
             from capture_senders import transmit_spans

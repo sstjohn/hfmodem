@@ -31,7 +31,8 @@ from ..core.devices import find_device
 from ..core.ptt import PttError
 from ..core.occupied import FILTER_HZ
 from ..core.rigs import RIGS, mode_passband
-from .ota import Rig, _play, center_to_dial, ptt_device, explicit_ptt_port, GATEWAYS, NO_KEYING_LINE
+from .ota import (GATEWAYS, NO_KEYING_LINE, Rig, _play, center_to_dial, explicit_ptt_port,
+                  hold_ota_dial, ptt_device)
 
 
 def build_parser():
@@ -114,6 +115,7 @@ def _run(args, dial, admission):
               f"({args.count} x {dur:.1f}s connect, {args.gap}s gap ~= "
               f"{args.count*(dur+args.gap):.0f}s total). Watch a KiwiSDR on "
               f"{centre/1e6:.4f} MHz.")
+        hold_ota_dial(rig, dial)
         rig.arm()
         admission.opened()
         for i in range(1, args.count + 1):

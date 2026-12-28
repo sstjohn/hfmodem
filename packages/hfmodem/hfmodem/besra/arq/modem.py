@@ -57,6 +57,7 @@ PING_INTERVAL_S = 2.0
 
 
 from hfmodem.core import mark
+from hfmodem.core.regulatory import NotPermitted, centred
 from hfmodem.core.recording import contact_established, contact_ended
 from hfhost.waits import join
 from hfmodem.core.hostio import report_over
@@ -138,6 +139,9 @@ class BesraModem(ModemCore):
         self.burst_known = None
         #: Whether ConReq and ConAck carry the mark of `core.mark`.
         self.marked = False
+        self.wide = False
+        self.tx_passband_hz = None
+        self._profile = None
         self._burst = None
         self._start_threaded = threaded    # host server drives live; sim drives passively
         self._mycall = ""
@@ -204,6 +208,29 @@ class BesraModem(ModemCore):
         self._holds = 0
         self._id_refusal = None
         self._holds_lock = threading.Lock()
+
+    def burst_limits(self, cfg, dial):
+        self.tx_passband_hz = cfg.resolved_profile.get('tx_passband_hz')
+        self._profile, self._dial = cfg.profile, dial
+        self._control, self._power = cfg.control, cfg.declared_power_w
+
+    def permits_burst(self, hz: int) -> bool:
+        if self.tx_passband_hz is not None:
+            lo, hi = self.tx_passband_hz
+            if lo > 1500 - hz / 2 or hi < 1500 + hz / 2:
+                return False
+        if self._profile is None:
+            return True
+        if hz > self._profile.max_bandwidth_hz:
+            return False
+        dial = self._dial()
+        if dial is not None:
+            try:
+                self._profile.check(centred(dial, hz, technique='ardop', power_w=self._power),
+                                    control=self._control, responding=self.connected)
+            except NotPermitted:
+                return False
+        return True
 
     # -- ModemCore lifecycle ----------------------------------------------
 
@@ -634,7 +661,7 @@ class BesraModem(ModemCore):
         if not self.automatic_id and self._cwid == 'FALSE':
             return
         identity = self._identity
-        if reason == 'peer_disc':
+        if reason in ('peer_disc', 'peer_abort'):
             # END precedes the caller's immediate ID. The supplied Windows
             # implementation schedules its own final ID five seconds later.
             # Physical channel/timing qualification remains a separate gate;
@@ -886,7 +913,7 @@ class BesraModem(ModemCore):
                 and self._clock - self._unidentified_since >= ID_INTERVAL_S)
 
     def _emit_samples(self, samples, *, label='', payload_bytes=None, attempt=None, position=None,
-                      identifies=None):
+                      identifies=None, form=''):
         if self.quiet:
             return 0.0
         if self.transmit_held:
@@ -903,7 +930,7 @@ class BesraModem(ModemCore):
                          stream.repeated, stream.new_from, stream.sent, attempt, stream.again)
             else:
                 log.info("payload %d bytes at %d", payload_bytes, position)
-        log.info("TX %s %.2fs", label, len(samples) / SAMPLE_RATE)
+        log.info("TX %s %.2fs%s", label, len(samples) / SAMPLE_RATE, form and f" {form}")
         self.emitting = dict(packet_kind=label, payload_bytes=payload_bytes, attempt=attempt)
         obs = self._observer
         generation = self._generation

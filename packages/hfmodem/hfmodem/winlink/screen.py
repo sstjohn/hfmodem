@@ -19,6 +19,7 @@ import threading
 import time
 from typing import NamedTuple
 
+from ..core.progress import amount
 from ..core import console
 from ..core.session_transcript import one_line
 from .progress import MailMeter
@@ -34,10 +35,6 @@ SETTLED = {'duplicate': 'the other station already had it', 'rejected': 'refused
 
 def quantity(n, what):
     return f'{n} {what}' + ('' if n == 1 else 's')
-
-
-def duration(seconds):
-    return f'{max(seconds, 1):.0f} s' if seconds < 90 else f'{seconds / 60:.0f} min'
 
 
 #: Their close can be read just before the link counts our last bytes.
@@ -60,8 +57,8 @@ class MailScreen:
     callbacks. `offset` is the difference between link and session positions."""
 
     def __init__(self, client, confirmed, in_flight=lambda: 0, *, ahead=lambda: 0, clock=time.monotonic,
-                 stream=True, offset=0):
-        self.client, self._confirmed, self._reached = client, confirmed, 0
+                 stream=True, offset=0, display_confirmed=None):
+        self.client, self._confirmed, self._reached = client, display_confirmed or confirmed, 0
         self.meter = MailMeter(client, self._reach)
         self.in_flight, self.ahead, self.clock = in_flight, ahead, clock
         self.keyed = self.sent = self.came = 0
@@ -70,7 +67,8 @@ class MailScreen:
         self._said, self._said_at = None, 0.
         self._stop = threading.Event()
         self._thread = None
-        client.session.link_confirmed = self._reach if confirmed is not None else None
+        # A finer display count must not change what the session accepts as delivery.
+        client.session.link_confirmed = self._reach if confirmed and not display_confirmed else confirmed
         self._accepted, self._taken = set(), set()
         self._stream, self._offset = stream, offset
         self._last = self._closed_at = None
@@ -127,6 +125,17 @@ class MailScreen:
         order = [m.mid for m in self.client.traffic.incoming if m.received]
         return one_line(named[order.index(mid)] if mid in order and order.index(mid) < len(named) else '') or one_line(mid)
 
+    def sending(self, position):
+        for mid, first, last, *_ in self.client.traffic.outgoing:
+            if first <= position <= last and first < last:
+                return self.title(mid), position - first, last - first
+
+    @property
+    def arriving(self):
+        for m in reversed(self.client.traffic.incoming):
+            if m.received:
+                return self.title(m.mid), m.received, m.size
+
     def _rate(self, key, done, now):
         """Bytes a second for `key` over the last minute, or None until some have gone."""
         if key != self._rate_of:
@@ -139,10 +148,8 @@ class MailScreen:
 
     def _moving(self, verb, key, which, done, size, note, now):
         rate = self._rate(key, done, now)
-        parts = [f'{verb} {which}: {done}/{size} bytes {note}, {100 * done // max(size, 1)}%']
-        if rate:
-            parts += [f'{60 * rate:.0f} B/min', f'{duration((size - done) / rate)} left']
-        return State(verb, ', '.join(parts), key, done, size)
+        text = amount(done, size, note, rate, separator='/')
+        return State(verb, f'{verb} {which}: {text}', key, done, size)
 
     def describe(self, now=None):
         """The state of the work in one line."""
@@ -199,7 +206,7 @@ class MailScreen:
     def tick(self):
         now = self.clock()
         text = self.describe(now)
-        settled = text.split(' B/min')[0].rsplit(', ', 1)[0]     # less the rate and the time left
+        settled = text.split(' bit/s')[0].rsplit(', ', 1)[0]     # less the rate and the time left
         if settled == self._said and now - self._said_at < REFRESH_S or text == self._given:
             return
         stream = sys.stdout
@@ -256,7 +263,7 @@ class MailScreen:
         """Whether the link may still confirm the rest of a message they closed after."""
         session = self.client.session
         session.confirm()
-        if self._confirmed is None or not any(m.turn == 'FQ' and not m.confirmed for m in session.proposals):
+        if session.link_confirmed is None or not any(m.turn == 'FQ' and not m.confirmed for m in session.proposals):
             return False
         now = self.clock()
         self._closed_at = now if self._closed_at is None else self._closed_at

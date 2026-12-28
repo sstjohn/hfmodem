@@ -97,7 +97,11 @@ class _Rig:
         return True
 
     def set_freq(self, hz):
+        self.dial = hz
         return True
+
+    def get_freq(self):
+        return str(self.dial)
 
     def arm(self):
         pass
@@ -420,7 +424,9 @@ def ladder_rig(monkeypatch, events, *, interrupt=True):
     rig = ota.Rig(1036, os.devnull, 38400, ptt_port=os.devnull)
     rig.set_mode = lambda *_a: True
     rig.get_mode = lambda: ota.RadioMode("PKTUSB", 2400)
-    rig.set_freq = lambda _hz: True
+    dial = []
+    rig.set_freq = lambda hz: dial.append(hz) or True
+    rig.get_freq = lambda: str(dial[-1])
     rig._close = lambda: events.append("close")
     return rig, deadmen
 

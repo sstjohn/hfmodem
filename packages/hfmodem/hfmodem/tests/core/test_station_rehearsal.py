@@ -640,7 +640,7 @@ def test_a_live_pump_stall_is_a_timing_miss(bench, monkeypatch):
     def delayed(self, n0, n, lag):
         if self.out and self.out[-1].any() and not getattr(self, "_delayed", False):
             self._delayed = True
-            time.sleep(0.1)
+            time.sleep(0.4)
         return capture(self, n0, n, lag)
 
     monkeypatch.setattr(FakeCard, "_capture", delayed)

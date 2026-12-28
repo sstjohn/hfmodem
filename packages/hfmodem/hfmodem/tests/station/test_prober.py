@@ -16,6 +16,7 @@ from hfmodem.contact.choose import bits
 from hfmodem.contact.peer import Book, Peer
 from hfmodem.contact.talk import HOLD_S, MOVE_S, PAUSE_S, Talk, Way
 from hfmodem.core import mark
+from hfmodem.core.config import MARK_MODES
 from hfmodem.contact.vchat import AGAIN_S, HostError, Session as ChatSession
 from hfmodem.core.regulatory import Control, profile
 from hfmodem.sabir import sounding
@@ -622,7 +623,7 @@ def test_a_marked_opening_is_known_and_an_unmarked_one_is_not(mode, calling, for
     for marked in (True, False):
         here, there, air = pair(there_hz=7_103_200, snr_db=(6, 6))
         prober, known = there.roam.prober, []
-        prober.marks, prober.marked = openings.MODES, known.append
+        prober.marks, prober.marked = MARK_MODES, known.append
         rate, bursts = openings.bursts(mode, *(('K6XYZ', 'W1AW') if calling else ('W1AW', 'K6XYZ')), calling)
         burst = bursts[form % len(bursts)]
         burst = mark.put(burst, rate) if marked else np.asarray(burst, float)
@@ -636,7 +637,7 @@ def test_a_marked_opening_is_known_and_an_unmarked_one_is_not(mode, calling, for
 def opened_with_a_mark():
     here, there, air = pair(there_hz=7_103_200, snr_db=(6, 6))
     prober, known = there.roam.prober, []
-    prober.marks, prober.marked = openings.MODES, known.append
+    prober.marks, prober.marked = MARK_MODES, known.append
     rate, bursts = openings.bursts('ardop', 'W1AW', 'K6XYZ', False)
     burst = mark.put(bursts[0], rate)
     here.pending, here.sent_hz = resample_poly(burst, FS // rate, 1) / burst.std(), here.dial_hz
@@ -680,7 +681,7 @@ def test_a_search_for_the_mark_outlives_the_process_that_ran_it():
 def test_a_station_does_not_find_its_own_mark():
     here, there, air = pair(there_hz=7_103_200, snr_db=(6, 6))
     prober, known = there.roam.prober, []
-    prober.marks, prober.marked = openings.MODES, known.append
+    prober.marks, prober.marked = MARK_MODES, known.append
     rate, bursts = openings.bursts('ardop', 'K6XYZ', 'W1AW', True)
     burst = mark.put(bursts[1], rate)
     here.pending, here.sent_hz = resample_poly(burst, FS // rate, 1) / burst.std(), here.dial_hz
@@ -1708,3 +1709,78 @@ def test_a_busy_modem_cannot_extend_the_callback_window():
     there.seconds += FOLLOW_S
     there.roam._follow()
     assert held.awaited() is None
+
+
+@pytest.mark.parametrize('mode, width', [
+    ('mercury', 500), ('mercury', 2300), ('mercury', 2750),
+    ('data2g', 500), ('data2g', 1200), ('data2g', 2300),
+    ('aether', 500), ('aether', 2300), ('ion', 2450)])
+def test_probe_call_uses_the_widest_form_that_fits_at_both_ends(mode, width):
+    dial = 7_103_200
+    saved = Way(mode, dial, 2750 if mode == 'mercury' else None)
+    here, there, _ = pair(there_hz=dial, there_modes=(mode,), ways=[saved])
+    here.roam.move(home_channel(dial, width=2750))
+    there.roam.move(home_channel(dial, width=width))
+    probe = wire.Probe(wire.ANSWER, 'K6XYZ', 'W1AW', bits([mode]), width_hz=there.roam.prober._width())
+    assert here.driver._answered(dial, wire.Probe.unpack(probe.pack()), sounding.Path(10, 0, 1))
+    assert placed(here) == [(mode, dial)]
+    assert here.roam.stacks[mode].session.calls[-1][2]['bandwidth'] == width
+
+
+@pytest.mark.parametrize('local, remote', [(2400, 2500), (2500, 2400)])
+def test_ion_needs_room_at_both_ends(local, remote):
+    here, _, _ = pair()
+    dial = here.dial_hz
+    here.roam.move(home_channel(dial, width=local))
+    probe = wire.Probe(wire.ANSWER, 'K6XYZ', 'W1AW', bits(['ion']), width_hz=remote)
+    assert not here.driver._answered(dial, probe, sounding.Path(10, 0, 1))
+    assert not placed(here)
+    session = writing(here, snr=-10)
+    session.client.peer.modems = bits(['vara', 'ion'])
+    assert here.driver._better(session) is None
+
+
+@pytest.mark.parametrize('old, new', [('vara', 'ion'), ('ion', 'vara')])
+def test_a_named_move_carries_the_next_line_once(old, new):
+    dial = 7_103_200
+    here, there, air = pair(there_hz=dial, there_modes=(old, new))
+    for station in (here, there):
+        station.roam.move(home_channel(dial, width=2450))
+    before = linked(here, old)
+    here.driver.command(f'/move {new}')
+    assert before.calls == [('bye', None)]
+    before.contact = None
+    here.driver.command('a line while changing')
+    assert air.run(30, until=lambda: placed(here))
+    assert placed(here) == [(new, dial)]
+    assert f'Moving to {new.upper()}...' in there.said
+    here.roam.stacks[new].session.client.connected = True
+    after = linked(here, new)
+    assert after.calls[1:] == ['a line while changing']
+    assert not here.driver.held and not here.driver.kept
+
+
+@pytest.mark.parametrize('offered, width', [(('vara',), 2450), (('vara', 'ion'), 2300)])
+def test_a_named_ion_move_needs_a_peer_that_can_answer_it(offered, width):
+    dial = 7_103_200
+    here, there, air = pair(there_hz=dial, there_modes=offered)
+    there.roam.move(home_channel(dial, width=width))
+    before = linked(here, 'vara')
+    here.driver.command('/move ion')
+    before.contact = None
+    assert air.run(30, until=lambda: placed(here))
+    assert placed(here) == [('vara', dial)]
+
+
+@pytest.mark.parametrize('old, new', [('vara', 'data2g'), ('data2g', 'vara')])
+def test_the_message_saving_uses_both_modems_rates(monkeypatch, old, new):
+    here, _, _ = pair()
+    session = linked(here, old)
+    session.client.peer.modems = bits([old, new])
+    session.client.snr, here.driver._caller = 12, True
+    for mode, rate in [(old, 5), (new, 50)]:
+        row = (rate,) * len(choosing.MARGINS)
+        table = dict.fromkeys(choosing.FADING, (row, row))
+        monkeypatch.setitem(choosing.MODEMS, mode, replace(choosing.MODEMS[mode], text_rate=table))
+    assert here.driver._better(session, 30) is None
+    assert here.driver._better(session, 600) == new

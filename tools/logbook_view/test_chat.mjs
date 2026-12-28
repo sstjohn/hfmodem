@@ -36,6 +36,9 @@ test('the status line counts its seconds between one update and the next', () =>
     until: 130, until_what: 'giving up in', behind: null};
   const t = talk(chat, linked, {kind: 'air', status});
   assert.equal(airLine(t.air, 104), 'N1TEST on 7104.250 | our turn | quiet | last heard 4 s ago +24 dB');
+  const sending = {text: ['N1TEST', '120 of 500 bytes confirmed, 24%'], air: 'transmitting', transmission: [100, 24.6]};
+  assert.equal(airLine(sending, 106), 'N1TEST | transmitting 6 of 24.6 s | 120 of 500 bytes confirmed, 24%');
+  assert.match(airLine(sending, 113), /13 of 24.6 s/);
   assert.equal(airLine(t.air, 120), 'N1TEST on 7104.250 | our turn | quiet | nothing heard for 20 s | giving up in 10 s');
   assert.equal(airLine({...status, heard_unread: 'answer not read', behind: 7}, 104),
     'N1TEST on 7104.250 | our turn | quiet | last heard 4 s ago +24 dB, answer not read | 7 s behind');

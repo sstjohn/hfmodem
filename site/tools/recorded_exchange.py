@@ -141,13 +141,28 @@ def spectrum(entry, manifest, *, source=None):
     if not waterfall:
         return None
     power = waterfall_raster(source, waterfall)
-    step = max(1, round(TRACE_CELL_S / waterfall['hop_s']))
-    cells = max(1, -int(-manifest['duration_s'] // TRACE_CELL_S))
-    bins = int(SPECTRUM_HZ / waterfall['hz_per_bin']) // SPECTRUM_ROWS * SPECTRUM_ROWS
+    return strip_pixels(strip_power(power, manifest['duration_s'], waterfall['hop_s'], waterfall['hz_per_bin']))
+
+
+def strip_power(power, duration, hop, hz_per_bin):
+    import numpy
+    step = max(1, round(TRACE_CELL_S / hop))
+    cells = max(1, -int(-duration // TRACE_CELL_S))
+    bins = int(SPECTRUM_HZ / hz_per_bin) // SPECTRUM_ROWS * SPECTRUM_ROWS
     padded = numpy.zeros((cells * step, bins), numpy.uint8)
     padded[:min(len(power), cells * step)] = power[:cells * step, :bins]
-    image = padded.reshape(cells, step, SPECTRUM_ROWS, -1).max(axis=1).mean(axis=2).T[::-1]
-    low, high = numpy.percentile(image[image > 0] if image.any() else image, (35, 99.9))
+    return padded.reshape(cells, step, SPECTRUM_ROWS, -1).max(axis=1).mean(axis=2).T[::-1]
+
+
+def display_range(image):
+    import numpy
+    values = image[image > 0]
+    return tuple(map(float, numpy.percentile(values, (35, 99.9)))) if len(values) else (0., 1.)
+
+
+def strip_pixels(image, reference=None):
+    import numpy
+    low, high = display_range(image if reference is None else reference)
     return (numpy.clip((image - low) / max(1, high - low), 0, 1) ** 1.3 * 31).astype(numpy.uint8) * 8  # 32 levels keep the files small
 
 
@@ -229,16 +244,25 @@ def gaps(entry, manifest=None):
     return list({json.dumps(g, sort_keys=True):g for g in result}.values())
 
 
+def listening_asset(entry):
+    return next((a for a in entry['assets'] if a.get('store') == 'audio'
+                 and a['path'].endswith('.mp3')), None)
+
+
 def manifest_for(entry):
     path = staged(entry)
     if path:
         manifest = json.loads((path/'manifest.json').read_text())
         if not entry.get('replay'):
-            asset = next((a for a in entry['assets'] if a.get('store')=='audio' and a['path'].endswith('.mp3')), None)
+            asset = listening_asset(entry)
             audio = config.audio_url(asset['path']) if asset else None
             manifest['recording']['url'] = audio
-            if asset:
-                manifest['recording']['listening_sha256'] = asset.get('sha256')
+            recording = manifest['recording']
+            if recording.get('transmit_mix'):
+                if not asset or asset['sha256'] != recording['listening_sha256']:
+                    raise ValueError('Matched listening pin changed: ' + entry['id'])
+            elif asset:
+                recording['listening_sha256'] = asset.get('sha256')
                 note='Signal measurements use original lossless PCM. Listening uses an MP3 derivative on the same recording clock; its file hash is separate.'
                 if note not in manifest['limits']:
                     manifest['limits'].append(note)
@@ -253,8 +277,8 @@ def manifest_for(entry):
 
 def empty_manifest(entry):
     source = entry.get('source_recording', {})
-    audio = next((config.audio_url(a['path']) for a in entry['assets']
-                  if a.get('store')=='audio' and a['path'].endswith('.mp3')), None)
+    asset = listening_asset(entry)
+    audio = config.audio_url(asset['path']) if asset else None
     return dict(schema=1, arm=entry['id'], call=entry['peer'], caller=entry['local'], called=entry['peer'],
                 protocol=catalogue.protocol_name(entry['mode']),
                 started_utc=entry['started_utc'], duration_s=entry.get('duration_s', 0), bw_hz=0,
@@ -284,6 +308,8 @@ def render(entry, manifest, *, replay_base, supplement='', banner=''):
     esc = lambda v: html.escape(str(v), quote=True)
     outcome = catalogue.public_outcome(entry)
     summary=('Mail: ' if outcome and entry.get('activity')=='Winlink mail' else '')+outcome
+    if entry.get('feature') and entry.get('activity') == 'RadioPost mail':
+        summary += ' · ' + entry['feature']
     dial_hz = manifest['session'].get('dial_hz')
     dial = f' · {dial_hz / 1000:.3f} kHz' if dial_hz else ''
     source = staged(entry)
@@ -338,6 +364,8 @@ def render(entry, manifest, *, replay_base, supplement='', banner=''):
               'replay-base':replay_base, 'public-outcome':outcome,
               'live-received':entry.get('outcome', {}).get('received', 0), 'entry-heading':heading,
               'entry-transcript':transcript, 'entry-supplement':(transcript if facts_only else '')+table+supplement,
+              'recording-note': ('While W9SSJ transmits, this is the audio sent to the radio, at a matched level.'
+                                 if manifest.get('recording', {}).get('transmit_mix') else ''),
               'audio-description':('Speech and radio noise.' if entry['mode']=='Voice' else 'Modem tones and radio noise.')}
     action = 'Play audio' if has_audio else 'Playback'
     jumps = f'<a href="#transport">{action}</a><a href="#evidence-tables">Data tables</a>'
@@ -467,7 +495,7 @@ def apply_contact_senders(events, manifest, entry, text='', log_sha256=None):
             if manifest.get(role) == entry['local'] and manifest.get(other) == entry['peer']:
                 manifest['local_role'] = role
                 break
-    if protocol not in ('PACTOR', 'VARA', 'ARDOP', 'Data2G', 'Mercury') or manifest.get('local_role') not in ('caller', 'called'):
+    if protocol not in ('PACTOR', 'VARA', 'ARDOP', 'Data2G', 'Mercury', 'Aether HF') or manifest.get('local_role') not in ('caller', 'called'):
         return None
     # Without an aligned schedule, retain only joins actually supported by the
     # pinned original log. Missing keying is never evidence of peer silence.
@@ -520,7 +548,7 @@ def apply_contact_senders(events, manifest, entry, text='', log_sha256=None):
 
 def apply_capture_senders(events, manifest, entry, source_root):
     """Attribute rig-receive frames from the capture's submitted-transmit lane."""
-    if (entry['mode'] not in ('ARDOP', 'ARDOP Burst', 'Data2G', 'Mercury', 'PACTOR-1', 'PACTOR-3', 'PACTOR-4') or manifest.get('sender_attribution')
+    if (entry['mode'] not in ('ARDOP', 'ARDOP Burst', 'Data2G', 'Mercury', 'Aether HF', 'PACTOR-1', 'PACTOR-3', 'PACTOR-4') or manifest.get('sender_attribution')
             or manifest.get('recording', {}).get('kind') != 'rig rx'
             or not any(e.get('direction') == 'observed' for e in events)):
         return None
@@ -541,7 +569,7 @@ def apply_capture_senders(events, manifest, entry, source_root):
     if not summary or not summary['aligned']:
         return summary
     manifest['sender_attribution'] = summary
-    if manifest['protocol'] in ('ARDOP', 'Data2G', 'Mercury'):
+    if manifest['protocol'] in ('ARDOP', 'Data2G', 'Mercury', 'Aether HF'):
         manifest['comparison']['replayed_rx_frames'] = sum(
             e.get('frame_type') == 'data' and e.get('status', '').startswith('CRC pass') and e['direction'] == 'rx'
             for e in events)
@@ -605,8 +633,8 @@ def bundle(raw, target, entry, *, clock_binding=None, live=None):
         tile['file'] = Path(old).with_suffix('.json').name
         dump(data/tile['file'], dict(raster_base64=base64.b64encode((raw/old).read_bytes()).decode()))
     # Match the original PCM clock with its already pinned listening derivative.
-    audio = next((config.audio_url(a['path']) for a in entry['assets']
-                  if a.get('store')=='audio' and a['path'].endswith('.mp3')), None)
+    asset = listening_asset(entry)
+    audio = config.audio_url(asset['path']) if asset else None
     if entry.get('replay') and entry['mode']=='VARA':
         asset = next(a for a in entry['assets'] if Path(a['path']).name==Path(entry['source_recording']['path']).name)
         audio = './audio/'+Path(asset['path']).name
@@ -848,7 +876,7 @@ def build_one(entry, source_root, output):
     if entry['mode']=='Voice':
         measured_audio(entry,path,target)
         return
-    protocol = catalogue.link_protocol(entry['mode']).lower()
+    protocol = catalogue.link_protocol(entry['mode']).split()[0].lower()
     decode_path = recording_clock(path)
     kind = 'sdr witness' if entry.get('audio_kind')=='remote witness' else entry.get('audio_kind','rig rx')
     text = transcript.read_text(errors='replace') if transcript else ''
@@ -861,7 +889,7 @@ def build_one(entry, source_root, output):
         return
     item = dict(id=entry['id'], protocol=protocol, call=entry['peer'], started_utc=entry['started_utc'],
                 local_role=entry.get('local_role', 'caller'), audio=[dict(kind=kind, url='/file/'+str(decode_path))], transcript='/file/'+str(transcript) if transcript else None,
-                bw_hz=bw if protocol=='vara' else 2400 if protocol=='pactor' else entry.get('bandwidth_hz', 2300 if protocol in ('data2g','mercury') else 2000),
+                bw_hz=bw if protocol=='vara' else 2400 if protocol=='pactor' else entry.get('bandwidth_hz', 2300 if protocol in ('data2g','mercury','aether') else 2000),
                 dial_hz=entry.get('dial_hz'), centre_hz=entry.get('centre_hz'), band_m=int(entry['band'].split()[0]),
                 reached=['connect'], mail=entry['outcome'], summary=entry['label'])
     if protocol=='vara' and entry.get('replay'):
@@ -898,7 +926,7 @@ def main():
     parser.add_argument('--catalogue', type=Path, help='Read-only curation snapshot; never updates the catalogue')
     parser.add_argument('--output', type=Path, default=cache_root())
     parser.add_argument('--entry', action='append')
-    parser.add_argument('--mode', choices=('VARA','PACTOR-1','PACTOR-3','PACTOR-4','ARDOP','ARDOP Burst','Data2G','Mercury','Voice'))
+    parser.add_argument('--mode', choices=('VARA','PACTOR-1','PACTOR-3','PACTOR-4','ARDOP','ARDOP Burst','Data2G','Mercury','Aether HF','Voice'))
     parser.add_argument('--site-output', type=Path, help='Refresh the preview after representatives and each ten entries')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--overwrite', action='store_true')

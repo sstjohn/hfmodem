@@ -612,14 +612,24 @@ def test_delegated_daemon_not_signalled_or_serial_queried(cleanup, monkeypatch, 
     monkeypatch.delenv('RIGCTLD_PORT', raising=False)
     if override is not None:
         monkeypatch.setenv('RIGCTLD_PORT', override)
-    result = cleanup({'rows': {'303': [1, 'rigctld -m 1036']},
+    result = cleanup({'rows': {'303': [1, 'rigctld -m 1036'], '304': [1, 'rigctld -m 1036 -t 14500']},
                     'rig_port': expected, 'listeners': {str(expected): [303]}},
                     backend='rigctld', rig_port=station_port)
     assert result.returncode == 0, result.stdout + result.stderr
     log = cleanup.journal.read_text()
     assert 'TERM' not in log
     assert 'CAT TCP readback' in log and 'CAT serial' not in log
-    assert f'delegated rigctld pid 303 on 127.0.0.1:{expected}' in result.stdout
+    assert result.stdout.count(f'delegated rigctld pid 303 on 127.0.0.1:{expected}') == 1
+
+
+@pytest.mark.parametrize('inherited', [False, True])
+def test_delegated_claim_inheritor_only_ends_after_its_owner_exits(cleanup, inherited):
+    result = cleanup({'held': not inherited, 'holders': [303], 'resist': True,
+                      'rows': {'303': [1, 'rigctld -P NONE -m 1042']},
+                      'listeners': {'4532': [303]}}, backend='rigctld', inherited=inherited)
+    assert result.returncode == 0, result.stdout
+    assert result.stdout.count('delegated rigctld pid 303') == 1
+    assert ('TERM 303' in cleanup.journal.read_text()) == (not inherited)
 
 
 @pytest.mark.parametrize('survive', [False, True])

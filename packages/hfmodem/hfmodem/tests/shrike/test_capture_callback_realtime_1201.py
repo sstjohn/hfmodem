@@ -13,6 +13,7 @@ import pytest
 
 from hfmodem.core import audio_io, recording, wav
 from hfmodem.shrike import onair
+from hfmodem.tests.native import dsp
 from hfmodem.tests.station.recording_support import flush
 
 BLOCK, FS = 128, 48000
@@ -61,6 +62,7 @@ def live_factory(monkeypatch, tmp_path):
 
 
 def test_callback_has_no_lane_calls_or_extra_numpy_functions(live_factory, monkeypatch):
+    dsp()
     live = live_factory('guard')
     live.positions()
     flush(live._rec)

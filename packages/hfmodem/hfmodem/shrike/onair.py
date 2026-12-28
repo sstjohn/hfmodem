@@ -27055,6 +27055,7 @@ def run(args) -> int:
     hardware = args.transmit or args.preflight or args.tune or args.listen_only
     admission = _Admission() if hardware else None
     args._cat_owner = None
+    args._rx_width = None
     args._id_only_rig = None
     try:
         try:
@@ -27068,6 +27069,11 @@ def run(args) -> int:
             return _run(args, admission=admission)
         finally:
             try:
+                if args._rx_width is not None:
+                    rig, width = args._rx_width
+                    if not rig._down.is_set():
+                        rig.stop()
+                    width.restore()
                 if args._id_only_rig is not None:
                     args._id_only_rig.stop()
                 if args._cat_owner is not None:
@@ -27315,7 +27321,7 @@ def _run(args, *, admission=None) -> int:
                              "the dial this would key on is unknown -- not keying. "
                              "CAT contention is the usual cause; nothing else may "
                              "hold the port while a transmit tool is starting.")
-        audio_copy.dial_hz = dial
+        audio_copy.dial_hz = rig.asked_hz = dial
         # Mode AFTER frequency: the FT-891 keeps a mode per band, so a jump from
         # 80 m to 40 m can restore whatever that band was last left in.
         from ..core.rxreadiness import verify_receiver_startup
@@ -27329,7 +27335,8 @@ def _run(args, *, admission=None) -> int:
                 print(f"!! CAT receiver mode read unavailable: {exc}; calibration provisional", flush=True)
         elif not getattr(args, "rx_assessment", None):
             verify_receiver_startup(rig, expected_mode=r["mode"], model=r["model"],
-                                    pactor1_only=args.pactor1_only, output_dir=outdir)
+                                    pactor1_only=args.pactor1_only, output_dir=outdir,
+                                    advisory=args.rig == "generic")
         print(f"rig dial {dial} Hz  (signal centre ~{dial + int(spec.CENTER_FREQ_HZ)} Hz)"
               f"  TX drive {args.tx_drive:.2f} peak, PTT settle "
               f"{RIGS[args.rig].get('settle', 0.10):.2f}s, "
@@ -27342,7 +27349,19 @@ def _run(args, *, admission=None) -> int:
               f"{'LSB' if args.p1_ack_lsb else 'MSB'}-first; which codeword goes "
               f"out is the protocol's alternation, not a setting", flush=True)
         if not args.listen_only:
+            if args.answer:
+                ota.hold_ota_dial(rig, dial)
             rig.arm()
+            from ..core import keying, rxwidth
+            if (not (args.preflight or args.tune or getattr(args, 'id_only', False))
+                    and rxwidth.enabled(keying.station(), getattr(args, 'rx_width', None))):
+                profile = RIGS[name]
+                width = rxwidth.Follow(profile, lambda setting, seconds:
+                                       rig.receive_filter(profile, setting, seconds))
+                if profile.get('rx_filters'):
+                    args._rx_width = rig, width
+                narrow = any(getattr(args, flag, False) for flag in ('pactor1_only', 'pactor2_only', 'p2_mail'))
+                width.call('pactor', '1' if narrow else '')
     elif not args.listen_only:
         print("dry run -- rig not keyed; TX rendered to WAV, RX from --reply-wav\n")
 
@@ -28259,6 +28278,8 @@ def _drive_session(args, *, tx, host, sessrx, live, rig, dx, reply, outdir,
                 return code
         elif called is None:
             print(f"connecting {args.mycall} -> {dx} ...")
+            if (asked := getattr(rig, 'asked_hz', None)) is not None:
+                ota.hold_ota_dial(rig, asked)
         if power is not None:
             # BEFORE the call and not from `connect_burst`, which is the seam
             # that keys it: a level written a pipe write in front of the carrier
@@ -30079,6 +30100,8 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=lambda prog: argparse.HelpFormatter(prog, max_help_position=36, width=100))
 
     station = p.add_argument_group("station and rig")
+    from ..core import rxwidth
+    rxwidth.add_choice(station)
     station.add_argument("--mycall", default="N0CALL", help="digital caller identity")
     station.add_argument("--idcall", help="CW station callsign, independent of --mycall; "
                          "default: IDCALL, [station] idcall, then --mycall")

@@ -4,9 +4,9 @@
 
 A wheel carries SL6-10, generated when it was built, and needs nothing more. A
 source checkout prewarms with ``python -m hfmodem.shrike.p4c2generated``.
-Construction needs a C compiler and can take minutes. No permutation or
-correction-swap resource is an input. Table identity includes constructor source
-and the complete ordered recipe; partial runs never publish a table.
+Construction needs a C compiler. No permutation or correction-swap resource is an
+input. Table identity includes constructor source and the complete ordered
+recipe; partial runs never publish a table.
 """
 from contextlib import contextmanager
 from functools import cache
@@ -23,7 +23,7 @@ import zlib
 
 import numpy as np
 
-from .c2proof.__main__ import HERE, RECIPES, compile_c, run_generator, values
+from .c2proof.__main__ import RECIPES, SOURCE, compile_c, run_generator, values
 
 PROPOSALS = {
     2484: (2086673504, 2933968110),
@@ -34,7 +34,7 @@ PROPOSALS = {
     20700: (34201459, 49674980, 180811634),
 }
 DEFAULT_SIZES = (4140, 8280, 12420, 16560, 20700)
-PACKAGED = HERE.parent / 'assets'
+PACKAGED = Path(__file__).resolve().with_name('assets')
 UNUSABLE = (OSError, ValueError, KeyError, TypeError, AttributeError)
 NO_COMPILER = 3
 
@@ -77,8 +77,7 @@ def _lock(path):
 def _identity(size):
     seed, calls = RECIPES[size]
     return dict(seed=seed, calls=[list(c) for c in calls],
-                source_sha256=sha256((HERE / 'cml/cml_generate.c').read_bytes()).hexdigest(),
-                method='cached', format=1)
+                source_sha256=sha256(SOURCE.read_bytes()).hexdigest(), format=1)
 
 
 def _validate(record, size, identity):
@@ -183,22 +182,34 @@ def generate(size, *, overwrite=False, timeout=None):
         if target.exists() and not overwrite:
             return _validate(json.loads(target.read_text()), size, identity)
         with tempfile.TemporaryDirectory(prefix='generate-', dir=directory) as temp:
-            binary = Path(temp) / ('cml_generate.exe' if os.name == 'nt' else 'cml_generate')
+            binary = Path(temp) / ('s_random.exe' if os.name == 'nt' else 's_random')
             try:
-                compile_c(os.environ.get('CC', 'cc'), HERE / 'cml/cml_generate.c', binary)
+                compile_c(os.environ.get('CC', 'cc'), binary)
             except (OSError, subprocess.CalledProcessError) as error:
                 raise NoCompiler(f'C2 generation needs a working C compiler (cc, or CC): {error}') from error
-            result, stages, seconds = run_generator(
-                binary, 'cached', identity['seed'], identity['calls'], 0, timeout=timeout)
-            if result.returncode:
-                raise RuntimeError(f'C2 generation failed: {stages}')
-            record = dict(identity=identity, stages=stages, seconds=seconds,
-                          sha256=sha256(result.stdout).hexdigest(), u16le=result.stdout.hex())
+            raw, stages = run_generator(binary, identity['seed'], identity['calls'], timeout=timeout)
+            record = dict(identity=identity, stages=stages,
+                          sha256=sha256(raw).hexdigest(), u16le=raw.hex())
             order = _validate(record, size, identity)
             pending = Path(temp) / 'complete.json'
             pending.write_text(json.dumps(record, sort_keys=True) + '\n')
             os.replace(pending, target)
             return order
+
+
+def prepare():
+    """Build the SL6-10 tables this install lacks, before a call would be held to SL5."""
+    if all(map(cached, DEFAULT_SIZES)):
+        return
+    print('Building the PACTOR-4 speed tables. This happens once and takes about 15 seconds.',
+          file=sys.stderr, flush=True)
+    try:
+        for size in DEFAULT_SIZES:
+            if not cached(size):
+                generate(size, overwrite=True, timeout=120)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        print(f'PACTOR-4 is limited to SL5: {error}\nTo build the tables, run: '
+              f'{sys.executable} -m hfmodem.shrike.p4c2generated', file=sys.stderr, flush=True)
 
 
 def permutation(size):

@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 
 """Offline installed-wheel smoke for chat assets and optional Textual imports."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -13,7 +14,9 @@ import zipfile
 
 import pytest
 
+from hfmodem.kahu import tables
 from hfmodem.tests import hermetic
+from hfmodem.tests.kahu.conftest import pexit_compiler as pexit_compiler
 
 REPO = Path(__file__).resolve().parents[5]
 pytestmark = pytest.mark.wheel
@@ -52,7 +55,7 @@ session.sys = SimpleNamespace(platform='linux')
     assert 'offline pip inspected' not in result.stderr
 
 
-def test_installed_chat_wheel_without_textual(tmp_path):
+def test_installed_chat_wheel_without_textual(tmp_path, pexit_compiler):
     if subprocess.run([sys._base_executable, '-c', 'import setuptools'], capture_output=True).returncode:
         pytest.skip(f'{sys._base_executable} has no setuptools to build the wheel with')
     source = tmp_path / 'source'
@@ -82,6 +85,8 @@ def test_installed_chat_wheel_without_textual(tmp_path):
     env['HFMODEM_PURE'] = '1'
     # The build validates its C2 tables with numpy, which the base interpreter need not have.
     env['PYTHONPATH'] = os.pathsep.join(filter(None, [env.get('PYTHONPATH'), sysconfig.get_paths()['purelib']]))
+    # The guard refuses the build's compiler, so it packs these from the user cache.
+    ion = tables.load()
     # setuptools-rust, loaded by every setuptools build, probes for a Rust toolchain.
     hermetic.guard.admit(['rustc'], env)
     result = subprocess.run([sys._base_executable, '-c', OFFLINE_PIP, 'wheel', '--no-index',
@@ -95,6 +100,7 @@ def test_installed_chat_wheel_without_textual(tmp_path):
             REPO / 'tools/logbook_view/chat.mjs').read_bytes()
         metadata = wheel.read(next(name for name in wheel.namelist() if name.endswith('.dist-info/METADATA'))).decode()
         assert 'Provides-Extra: tui' in metadata
+        assert json.loads(wheel.read('hfmodem/kahu/assets/tables.json')) == ion
         assert any('textual' in line and 'extra == "tui"' in line for line in metadata.splitlines())
     installed = tmp_path / 'installed'
     result = subprocess.run([sys.executable, '-c', OFFLINE_PIP, 'install', '--no-index', '--no-deps',

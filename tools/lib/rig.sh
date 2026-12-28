@@ -306,17 +306,18 @@ rx_level() {
 
 claim_daemon_start() {
   [ "${RIG_CAT_PTT:-0}" != 1 ] || return 0
-  local log="$1" result pid started reply deadline
+  local log="$1" result pid started reply deadline owner_started
   case "${RIGCTLD_BIND:-}" in
     ''|127.0.0.1) ;;
     *) printf 'RIGCTLD_BIND must be 127.0.0.1 or unset\n' >&2; return 1 ;;
   esac
   if [ -n "${RIGCTLD_PID:-}" ] && claim_processes alive "$RIGCTLD_PID"; then return 0; fi
-  claim_processes daemon-starting || return
+  owner_started=$(claim_processes daemon-starting) || return
   local -a argv=(rigctld -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" ${CAT_LINES:+"$CAT_LINES"}
                  --set-conf=ptt_type=None -t "$RIGCTLD_PORT")
   if [ -n "${RIGCTLD_BIND:-}" ]; then argv+=(-T "$RIGCTLD_BIND"); fi
-  claim_spawn --long-lived --device "$CAT_PORT" -- "${argv[@]}" \
+  HFMODEM_OWNER_PID=$$ HFMODEM_OWNER_STARTED="$owner_started" \
+    claim_spawn --long-lived --device "$CAT_PORT" -- "${argv[@]}" \
       >"$log" 2>&1 || return
   result=$(sed -n 's/^CLAIM NATIVE /CLAIM NATIVE /p' "$log" | tail -1)
   read -r _ _ pid started <<< "$result"

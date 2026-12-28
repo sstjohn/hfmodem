@@ -682,6 +682,7 @@ def profile(name, burst=False, mylevel=3):
         'mercury': Profile('hfmodem-Mercury', (500, 2300, 2750)),
         'data2g': Profile('hfmodem-Data2G', (500, 1200, 2300), ('BUSY',)),
         'aether': Profile('hfmodem-Aether', (500, 2300)),
+        'ion': Profile('hfmodem-Ion', (2450,)),
         'pactor': Profile('hfmodem-PACTOR', (500, 2400) if mylevel > 2 else (500,)),
         'ardop': Profile('hfmodem-ARDOP', (200, 500, 1000, 2000) + ((2400,) if burst else ()), ('CWID',)),
     }.get(name)

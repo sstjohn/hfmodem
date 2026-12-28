@@ -348,16 +348,10 @@ def phase_array(data, name, label):
 # --------------------------------------------------------------------------- #
 def builtin_psk():
     """The PSK phase rows the built-in bank keys from, and their resolutions:
-    the measured grid480 cells and tails in rows 0 and 1, the drawn rows 2 to
-    12 after them, each as long as a level keys it and unknown beyond."""
+    each drawn row as long as a level keys it and unknown beyond."""
     from hfmodem.kestrel.rx import tablegen as tg
     rows, cols, _ = PHASES['psk']
     a, res = np.full((rows, cols), UNKNOWN_PHASE, np.uint8), np.zeros((rows, cols), np.uint8)
-    cells = np.array(tg._GRID480_CELLS)
-    a.reshape(-1)[cells[:, 0]], res.reshape(-1)[cells[:, 0]] = cells[:, 1], 128
-    for row, tail in tg._GRID480_TAIL.items():
-        col = int(np.flatnonzero(res[row])[-1]) + 1
-        a[row, col], res[row, col] = tail, 128
     for row in tg._GRID_LAW:
         values = tg._drawn_row(row)
         a[row, :len(values)], res[row, :len(values)] = values, 128
@@ -718,7 +712,7 @@ class _Builtin(Bank):
     def grid480_keyed(self):
         from hfmodem.kestrel.rx import tablegen as tg
         keyed = np.zeros((GRID480_ROWS, PHASES['psk'][1]), bool)
-        keyed.reshape(-1)[np.array(tg._GRID480_CELLS)[:, 0]] = True
+        keyed[:, :tg.GRID480_COLS] = True
         return readonly(keyed, bool)
 
     @cached_property

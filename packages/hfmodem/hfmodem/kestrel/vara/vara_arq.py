@@ -6979,7 +6979,8 @@ class VaraStationHandshake:
         x = np.asarray(x, dtype=np.float64)
         power = self._cached_power(x, self._band, self._grid)
         pairs = VF.control_bursts(self.caller, self.bw, frame)[1]
-        score, at = _frame_fit(power, pairs, self._band, self._peer_shift)
+        score, at = _frame_fit(power, pairs[1:], self._band, self._peer_shift)
+        at -= MK.HOP
         if score < _BURST_MATCH:
             at = self._soft_read(power, pairs)
         return at is not None and not self._lit_behind(x, at + _POLL_MIN)
@@ -8549,8 +8550,9 @@ class VaraStationHandshake:
     def _peer_control_frame(self, x) -> int | None:
         """Which of the peer's control frames, 0 or 1, this burst carries, by its
         tail, or None while the tail is not yet whole. The preamble has already
-        said it is one of them."""
-        theirs = [VF.control_bursts(self.caller, self.bw, f)[self.role != "responder"]
+        said it is one of them, without its leading symbol, which our echo guard
+        can cut  [see _ACK_MATCH]."""
+        theirs = [VF.control_bursts(self.caller, self.bw, f)[self.role != "responder"][1:]
                   for f in (0, 1)]
         scores = [_burst_match(np.asarray(x, dtype=np.float64), t, self._band,
                                self._peer_shift, self._grid) for t in theirs]

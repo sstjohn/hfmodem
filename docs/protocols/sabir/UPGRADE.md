@@ -2,9 +2,10 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # How hfmodem stations know each other and change modem
 
-Two hfmodem stations that connect in ARDOP or VARA can tell that both run hfmodem.
+Two hfmodem stations can recognize each other on ARDOP, VARA, Mercury, Data2G,
+Aether HF and Ion HF.
 They can then measure the path with [channel probes](SOUNDING.md) and talk through the
-modem that suits it. Any other program connects as it always did.
+modem that suits it.
 
 Each half is turned on by itself, in station.toml under `[station]` or by a flag:
 
@@ -24,10 +25,9 @@ This page gives what is sent, so that another program can do the same.
 ## The mark
 
 The connect burst is sent with its phase swung by up to 0.1 radian along a fixed code,
-which moves about 1% of its power off the tones. Length, edges and tones stay as they
-were, the envelope to within 0.2% apart from the first and last few samples, and nothing
-is added to the time on the air. The peak of the audio rises by 0.11 dB in the ARDOP
-answer and by at most 0.08 dB in the others.
+which moves about 1% of its power off the tones. The frame bits, length and timing
+stay the same. The peak of the audio rises by 0.11 dB in the ARDOP answer and
+by at most 0.08 dB in the ARDOP call and VARA bursts measured below.
 
 - **Code.** 511 chips from a nine-bit shift register, all ones at the start. Each step
   sends bit 0, one as −1 and zero as +1, then shifts right by one and puts the
@@ -43,11 +43,18 @@ answer and by at most 0.08 dB in the others.
 | --- | --- | --- |
 | ARDOP | ConReq from the caller, first ConAck and its repeats from the answerer | Yes |
 | VARA | Connect request from the caller, its first and its shorter repeated form; from the answerer the connect response, or the shorter one a chat station sends | No |
+| Mercury | Call and acceptance on DATAC16, MFSK or MFSK_N32, including repeats | No |
+| Data2G | CONNECT and its acceptance, including repeats on OFDM or tones | No |
+| Aether HF | CONNECT_REQ on OFDM, tones or both, and ACCEPT on OFDM or tones, including repeats | No |
+| Ion HF | Request and its short answer (kind 2), including repeats on R0 or R1 | No |
 | PACTOR | None | No |
 
-A mode is on by default once a receiver other than hfmodem's has read its marked bursts
-as well as plain ones, as ardopcf has for ARDOP. `mark = ["vara", "ardop"]` under
-`[station]` turns VARA on, at both ends.
+Recognition is off by default. With `recognize = true`, the station marks and checks
+only ARDOP unless you change `mark`. The independent receiver ardopcf read marked
+ARDOP bursts as well as plain ones. `mark = ["vara", "ardop"]` under
+`[station]` selects those two built-in modems. The other names are `"mercury"`,
+`"data2g"`, `"aether"` and `"ion"`. Mercury counts its 100 ms silent lead in the
+code. Aether HF runs the code continuously across a two-frame call.
 
 The caller's own confirming ConAck is sent plain, since it is otherwise the same burst as
 the answerer's, and a receiver that hears its own transmitter could take one for the
@@ -58,13 +65,18 @@ as such.
 
 ## Finding it
 
-Once the link is up, the receiver has read the connect burst and so knows every sample
-of it. It renders the burst again without the mark, finds it in the audio of the last
-25 s, up to 30 Hz off frequency, and divides it out. What remains is the path, which
+Once the link is up, the receiver renders the decoded burst again without the mark.
+It uses the waveform it read. When only the Aether HF tones came through, it tries
+both a tone call and one with OFDM ahead of the tones. Mercury keeps the receiver's
+own window because its longest call takes over 26 s. The other modes use the last
+25 s of audio. The receiver finds the burst up to 30 Hz off frequency and divides
+it out. What remains is the path, which
 varies slowly in time and between tones, and the mark, which follows the code. The
 score is the match with the code, less the path, over the spread of the matches
 with other places in the code. Without a mark it has mean 0 and a spread of about 1.
-A score above 5 is a find. `core/mark.py` has the arithmetic.
+A score above 5 is a find. For bursts longer than two seconds, the receiver
+aligns each section separately, adds the scores and divides by the square root
+of the number of sections. `core/mark.py` has the arithmetic.
 
 The search runs in a process of its own at low priority, after the link is made. No
 modem waits for it.
@@ -80,9 +92,11 @@ modem waits for it.
    then calls as usual. A fresh mark alone cannot trigger a change in this talk.
    A probe answer enables changes again. A busy frequency leaves the record intact.
 
-A mail gateway is never probed: only `console talk` and `/move` act on a mark, and mail
-sessions neither look for one nor use the list of stations. No probe is sent by a
-station that has a link up.
+Mail never sends channel probes or consults this list. No station sends a channel
+probe while a link is up. [ARDOP Burst](../ardop/22-BURST.md#wide-data) also uses
+the mark on its own calls, offers and answers at 2000 and 2400 Hz. A station with
+wide data enabled checks those marks during the opening, including on a mail link.
+That decision lasts only for the link.
 
 ## Changing modem during a contact
 
@@ -172,12 +186,47 @@ station there, or not running at both ends, is left out.
 
 The station that was called does not change modem for a long message of its own. PACTOR-4
 and ARDOP Burst are reached inside PACTOR and ARDOP and need no change of
-modem. Mercury, Data2G, Aether HF, JS8 and Robust Packet have bits in the probe and are
-chosen only by name.
+modem. The same [turn and text tables](SOUNDING.md#choice-of-modem) apply
+to a move in either direction.
+
+| Choice | Modems |
+| --- | --- |
+| Automatically by probe or by name | VARA, PACTOR, ARDOP, Mercury, Data2G, Aether HF, Ion HF |
+| By name only | JS8, Robust Packet, SITOR-A |
+
+For example, `/move ion` asks for Ion HF on the same dial. Its call needs
+2450 Hz. An answer offering only 2300 Hz leaves the talk on the old modem.
+`/move vara` asks to return to VARA. Lines typed during either change go
+on the next link.
 
 ## Measurements
 
-These figures come from simulated channels and recordings.
+For Mercury, Data2G, Aether HF and Ion HF, `pytest -s tools/tests/test_mark_openings.py`
+reports paired decoding thresholds and mark scores. Each trial uses the same noise
+with and without the mark. The fading test adds a second path 1 ms late and
+0.5 Hz off frequency at 45% of the direct path's amplitude.
+
+The table gives the lowest score in four trials with the mark on. The answers of
+Aether HF and Ion HF shown are their shortest, 0.4 s and 1.1 s.
+
+| Burst | Steady 0 dB | Steady 12 dB | Fading 0 dB | Fading 12 dB |
+| --- | --- | --- | --- | --- |
+| Mercury answer, DATAC16 | 13.0 | 49.5 | 11.9 | 46.3 |
+| Data2G answer, 1200 Hz | 7.8 | 36.4 | 6.6 | 15.6 |
+| Aether HF answer, 500 Hz | 3.3 | 12.7 | 2.9 | 9.0 |
+| Ion HF call, R1 | 12.8 | 50.9 | 4.6 | 5.8 |
+| Ion HF answer, R0 | 7.6 | 33.7 | 3.6 | 6.3 |
+| Ion HF answer, R1 | 7.3 | 25.2 | 1.5 | 1.9 |
+
+The mark is not found in Ion HF's R1 answer on a fading path. The called station still
+finds it in the call. The mark costs at most 0.2 dB of threshold in any of the four.
+
+For playback, `python tools/mark_openings.py pairs --snr -6` writes plain and marked
+calls and answers as 48 kHz mono WAV files at −6 dB in 3 kHz. Use `--mode mercury`
+to select one modem and `--caller` and `--called` to set the callsigns. Each pair
+shares its noise and gain.
+
+The figures below come from simulated channels and recordings.
 The commands are in `tools/mark_campaign.py`. Moderate is two paths 1 ms apart
 with 0.5 Hz of fading, poor 2 ms and 1 Hz. S/N is in 3 kHz.
 

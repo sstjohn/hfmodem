@@ -1,16 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""The Winlink stations on the air now, brought into each mode's station list.
+"""Winlink and RadioPost gateways, brought into each mode's station list.
 
 Two sources list the same channels. rmsradar.ku0hn.radio serves the Winlink
 gateway status feed as one JSON file for every mode; winlink.org exports a CSV
 for one mode at a time. A channel is one callsign, centre frequency and
 bandwidth, and a channel in either source is listed. Where both have it,
 winlink.org's mode, hours, grid and town stand, and the later status report
-gives the age.
+gives the age. RadioPost lists USB dials and the time to scan the channels.
 
 Some gateways listed under VARA or ARDOP run another modem, and only the feed's
-service code says so. Mercury, Data2G and Aether HF have lists of their own, from their codes. The feed's codes therefore decide for every source, and for
+service code says so. Mercury, Data2G, Aether HF and Ion HF have lists of their
+own, from their codes. The feed's codes therefore decide for every source, and for
 the list already saved: such a channel is not listed, and a saved one is marked
 `inactive_since` with its `service_code`.
 
@@ -27,6 +28,7 @@ to the operator and stays as it was.
 """
 from __future__ import annotations
 
+from collections import Counter
 import csv
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPException
@@ -47,6 +49,7 @@ RADAR_URL = 'https://rmsradar.ku0hn.radio/api/gateways'
 HUBS_URL = 'https://www.tprfn.net/tprfn-hub-profiles'
 SPOTS_URL = 'https://retrieve.pskreporter.info/query'
 RADAR, WINLINK = 'rmsradar.ku0hn.radio', 'winlink.org'
+RADIOPOST = 'radiopost.org'
 HUBS, SPOTS, OWN = 'tprfn.net', 'pskreporter.info', 'this station'
 AGENT = 'station-list/1.0'
 #: The hub list changes a few times a year.
@@ -60,9 +63,9 @@ TIMEOUT_S = 60
 LARGEST = 32_000_000
 #: The mode names of the winlink.org page, which begin the mode of every row.
 NAMES = {'pactor': 'Pactor', 'vara': 'VARA', 'ardop': 'ARDOP', 'rpr': 'Robust Packet',
-         'mercury': 'Mercury', 'data2g': 'Data2G', 'aether': 'Aether HF'}
+         'mercury': 'Mercury', 'data2g': 'Data2G', 'aether': 'Aether HF', 'ion': 'Ion HF'}
 #: The service codes of the modes Winlink lists under another's name.
-CODES = {'mercury': 'MERCURY', 'data2g': 'DATA2G', 'aether': 'AETHER'}
+CODES = {'mercury': 'MERCURY', 'data2g': 'DATA2G', 'aether': 'AETHER', 'ion': 'ION'}
 LISTED = ('advertised_mode', 'bw_hz', 'hours', 'grid', 'qth')
 
 BANDS = {160: (1_800_000, 2_000_000), 80: (3_500_000, 4_000_000),
@@ -81,10 +84,12 @@ def width(mode, advertised):
     gateway is listed as VARA 2750 and a plain one does not answer a 2750 call."""
     if mode == 'rpr':
         return 500
+    if mode == 'ion':
+        return 2450
     if mode in CODES:
-        return 500 if advertised.endswith(' 500') else 2300
-    match = re.search(r'\b(2750|2300|2000|1000|500|200)\b', advertised)
-    if match:
+        return next((bw for bw in operator.WIDTHS[mode] if advertised.endswith(f' {bw}')), 2300)
+    match = re.search(r'\b(2750|2400|2300|2000|1000|500|200)\b', advertised)
+    if match and (match[1] != '2400' or mode == 'ardop'):
         return int(match[1])
     return 2300 if mode == 'vara' and advertised.upper() in ('VARA', 'VARA HF') else None
 
@@ -129,7 +134,8 @@ def from_radar(text, mode):
     def advertised(row):
         if mode not in CODES:
             return row['raw_mode']
-        return NAMES[mode] + (' 500' if re.search(r'\b500\b', row['raw_mode']) else '')
+        narrow = mode != 'ion' and re.search(r'\b500\b', row['raw_mode'])
+        return NAMES[mode] + (' 500' if narrow else '')
     try:
         return [channel(mode, station['callsign'], int(row['center_frequency_hz']), advertised(row),
                         hours=row.get('operating_hours') or '', grid=row.get('gridsquare') or '',
@@ -138,6 +144,48 @@ def from_radar(text, mode):
                 if row['service_code'] == code]
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         raise ValueError(f'the reply is not a station list ({type(error).__name__})') from error
+
+
+def get_radiopost():
+    return get(f'https://{RADIOPOST}/data/directory.json')
+
+
+def from_radiopost(text):
+    rows = {mode: [] for mode in CODES}
+    try:
+        for station in json.loads(text)['gateways']:
+            for row in station['channels']:
+                mode = row['modem']
+                if mode not in rows or row.get('mode', 'USB') != 'USB':
+                    continue
+                bw, dial = row['bandwidth_hz'], row['dial_hz']
+                if type(dial) is not int or type(bw) is not int or bw not in operator.WIDTHS[mode]:
+                    continue
+                peer = channel(mode, station['callsign'], dial + DIAL_OFFSET_HZ, f'{NAMES[mode]} {bw}',
+                               grid=station.get('grid') or '', qth=station.get('place') or '',
+                               hours=station.get('hours') or '')
+                if peer:
+                    scan = row.get('scan_s')
+                    if type(scan) in (int, float) and 0 < scan < float('inf'):
+                        peer['scan_s'] = scan
+                    rows[mode].append(peer)
+    except (KeyError, AttributeError, TypeError, RecursionError) as error:
+        raise ValueError('invalid RadioPost directory') from error
+    if not any(rows.values()):
+        raise ValueError('no supported HF channels')
+    return rows
+
+
+def service(peer):
+    sources = peer.get('sources', ())
+    if RADIOPOST in sources:
+        return 'Winlink + RadioPost' if len(sources) > 1 else 'RadioPost'
+    return 'Winlink' if from_listing(peer) else ''
+
+
+def services(peers):
+    counts = Counter(service(p) for p in peers if not p.get('inactive_since'))
+    return ', '.join(f'{n} {name}' for name, n in sorted(counts.items()) if name)
 
 
 def other_modems(text, mode):
@@ -150,7 +198,7 @@ def other_modems(text, mode):
     for station in json.loads(text):
         for row in station['channels']:
             peer = channel(mode, station['callsign'], int(row['center_frequency_hz']), row['raw_mode'])
-            if peer and row['service_code'] == 'PUBLIC':
+            if peer and row['service_code'] == CODES.get(mode, 'PUBLIC'):
                 own.add(key(mode, peer))
             elif peer:
                 other[peer['call'], peer['centre_hz']] = row['service_code']
@@ -263,7 +311,7 @@ def combine(mode, sources):
     return found
 
 
-def merge(mode, peers, found, *, complete, now):
+def merge(mode, peers, found, *, complete, now, post_complete=True):
     """The new list in the operator's order, and the calls added, changed and gone.
 
     A saved channel is matched by what it is, not by its ID, so a channel the
@@ -274,16 +322,27 @@ def merge(mode, peers, found, *, complete, now):
     for peer in peers:
         listed = found.get(key(mode, peer))
         if listed is None:
+            if not post_complete and RADIOPOST in peer.get('sources', ()):
+                continue
             if complete and from_listing(peer) and not peer.get('inactive_since'):
                 peer['inactive_since'] = now
                 said['gone'].append(peer['call'])
             continue
         fresh.pop(key(mode, peer), None)
         listed = {field: value for field, value in listed.items() if value not in ('', None)}
+        previous = service(peer), peer.get('scan_s')
+        if RADIOPOST in peer.get('sources', ()):
+            if post_complete:
+                peer.pop('scan_s', None)
+            elif RADIOPOST not in listed['sources']:
+                listed['sources'].append(RADIOPOST)
+        if not complete and RADIOPOST in listed['sources']:
+            listed['sources'] += [name for name in peer.get('sources', ()) if name not in listed['sources']]
         peer.pop('service_code', None)
         if peer.pop('inactive_since', None):
             said['added'].append(peer['call'])
-        elif any(field in listed and peer.get(field) != listed[field] for field in LISTED):
+        elif (any(field in listed and peer.get(field) != listed[field] for field in LISTED)
+              or mode in CODES and previous != (service(listed), listed.get('scan_s', peer.get('scan_s')))):
             said['changed'].append(peer['call'])
         if peer['id'] != ident(peer['call'], peer['band_m'], peer['centre_hz'], peer.get('bw_hz')):
             listed['id'] = peer['id']
@@ -434,7 +493,7 @@ def export(mode, peers):
     rows.writerow(('Timestamp', 'Callsign', 'BaseCallsign', 'GridSquare', 'Frequency', 'Mode',
                    'Hours', 'Sysop', 'QTH'))
     for peer in peers:
-        if from_listing(peer) and not peer.get('inactive_since'):
+        if from_listing(peer) and service(peer) != 'RadioPost' and not peer.get('inactive_since'):
             rows.writerow((peer.get('reported_utc', ''), peer['call'], peer['call'].split('-')[0],
                            peer.get('grid', ''), f'{peer["centre_hz"] / 1000:,.3f} KHz',
                            peer.get('advertised_mode') or peer.get('advertised', ''),
@@ -457,7 +516,7 @@ def refresh(names=modes.KNOWN, *, winlink=False, spots=False, csv_path=None):
     from hfmodem.core import config
     station = config.load(operator.station_file()).station if operator.station_file().is_file() else None
     now = datetime.now(timezone.utc)
-    if winlink or csv_path:
+    if csv_path:
         # winlink.org has no service codes, so it cannot name these.
         names = [name for name in names if name not in CODES]
     asked = [str(csv_path)] if csv_path else [RADAR, WINLINK] if winlink else [RADAR]
@@ -475,6 +534,8 @@ def refresh(names=modes.KNOWN, *, winlink=False, spots=False, csv_path=None):
             return None
         downloaded[name] = when
         return found
+    post = (extra(RADIOPOST, 'radiopost-directory.json', get_radiopost, from_radiopost)
+            if set(names) & CODES.keys() else None)
     boards = (extra(HUBS, 'tprfn-hubs.html', get_hubs, from_hubs, HUBS_CACHE_S)
               if {'vara', 'ardop'} & set(names) and not csv_path else None)
     heard, own_boards = from_own_chat() if {'vara', 'pactor'} & set(names) and not csv_path else ([], set())
@@ -482,7 +543,8 @@ def refresh(names=modes.KNOWN, *, winlink=False, spots=False, csv_path=None):
         heard += extra(SPOTS, 'pskreporter-chat.xml', get_spots, from_spots) or []
     for mode in names:
         sources, times, notes = {}, [], []
-        for name in asked:
+        feeds = [RADAR] if mode in CODES else asked
+        for name in feeds:
             if name in failed:
                 continue
 
@@ -504,6 +566,9 @@ def refresh(names=modes.KNOWN, *, winlink=False, spots=False, csv_path=None):
                 continue
             times.append(when or now)
             downloaded[name] = min(when, downloaded.get(name, when)) if when else None
+        if post and post.get(mode):
+            sources = {RADIOPOST: post[mode], **sources}
+            times.append(downloaded[RADIOPOST])
         if not sources:
             lines.append(f'{mode.upper():7} unchanged' + ''.join(f'; {note}' for note in notes))
             continue
@@ -514,12 +579,14 @@ def refresh(names=modes.KNOWN, *, winlink=False, spots=False, csv_path=None):
         if codes is None and mode in ('vara', 'ardop'):
             notes.append("other modems' gateways may be among them until `console peers refresh` reads the service codes")
         other = other_modems(codes or '[]', mode)
-        found = combine(mode, {name: [row for row in rows if not other(row)] for name, rows in sources.items()})
+        found = combine(mode, {name: [row for row in rows if name == RADIOPOST or not other(row)]
+                               for name, rows in sources.items()})
         # A list half the size of the saved one is a partial reply sooner than
         # half the stations closing, so it adds and corrects but retires nothing.
         partial = len(before) >= 20 and len(found) * 2 < len(before)
         peers, said = merge(mode, saved['peers'], found, now=now.isoformat(timespec='seconds'),
-                            complete=len(sources) == len(asked) and not partial)
+                            complete=all(name in sources for name in feeds) and not partial,
+                            post_complete=post is not None)
         for peer in peers:
             if from_listing(peer) and (code := other(peer)):
                 peer['service_code'] = code
@@ -538,6 +605,8 @@ def refresh(names=modes.KNOWN, *, winlink=False, spots=False, csv_path=None):
         operator.write_roster(target, saved)
         export(mode, peers)
         updated += 1
+        if mode in CODES and (summary := services(peers)):
+            notes.append(summary)
         notes = ['a short reply, so no station was marked gone'] * partial + notes
         lines.append(f'{mode.upper():7} {sum(not peer.get("inactive_since") for peer in peers)} active channels: '
                      + ', '.join(f'{len(said[what])} {what}{calls(said[what])}'

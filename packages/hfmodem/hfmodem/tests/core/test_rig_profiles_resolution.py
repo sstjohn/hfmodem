@@ -382,6 +382,12 @@ def test_profile_completeness(name):
 
 def test_existing_profiles_equal_base_snapshot():
     snapshot = runpy.run_path(str(Path(__file__).with_name("fixtures") / "rig_profiles_base.py"))["PROFILES"]
+    for name, prefix in (('ft891', ''), ('ftdx10', '0')):
+        profile = snapshot[name]
+        profile['shift_prefix'] = prefix
+        profile['rx_filters'] = tuple(
+            (w, 1550 - w // 2, 1450 + w // 2, None if name == 'ft891' else 3000 if w <= 3000 else 12000)
+            for w in profile['data_widths'] if w > 100)
     def freeze(value):
         if callable(value):
             return {sample: value(sample) for sample in

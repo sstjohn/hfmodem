@@ -6,9 +6,11 @@ from __future__ import annotations
 from functools import lru_cache
 
 import numpy as np
+from scipy.signal import firwin
 
 from .code import REFERENCE, interleaver, stream_code
-from .formats import (BODY, CENTRE_BIN, GUARD, LONG_MASK, SYMBOL, Format, grid)
+from .formats import (BODY, CENTRE_BIN, GUARD, LONG_MASK, SAMPLE_RATE, SYMBOL,
+                      WIDE_CARRIERS, Format, grid)
 
 _M32 = 0xffffffff
 _LEVELS = {
@@ -181,6 +183,32 @@ def crest_error(cells: np.ndarray, ratio: float) -> np.ndarray:
     return clipped * np.vdot(clean, cells) / scale
 
 
+# Keep the FFT window intact. The preceding symbol continues cyclically into
+# the start of the prefix, including across heading and group boundaries.
+def crossfade(audio: np.ndarray, body: int = BODY, guard: int = GUARD, length: int = 18) -> None:
+    rows = audio.reshape(-1, body + guard)
+    rise = .5 - .5 * np.cos(np.pi * (np.arange(length) + .5) / length)
+    rows[:, :length] *= rise
+    rows[1:, :length] += rows[:-1, guard:guard + length] * (1 - rise)
+    rows[-1, -length:] *= 1 - rise
+
+
+@lru_cache(maxsize=1)
+def _wide_filter():
+    # The outer bins are just 64 Hz inside a 2800 Hz passband.
+    edge = WIDE_CARRIERS * SAMPLE_RATE / (2 * BODY) + 24
+    return firwin(241, [1500 - edge, 1500 + edge], fs=SAMPLE_RATE,
+                  pass_zero=False, window=('kaiser', 3.5))
+
+
+def transitions(audio: np.ndarray, fmt: Format) -> np.ndarray:
+    if fmt.data_carriers == WIDE_CARRIERS:
+        crossfade(audio, length=16)
+        return np.convolve(audio, _wide_filter(), 'same')
+    crossfade(audio, length=24 if fmt.width == 2400 else 18)
+    return audio
+
+
 def render(fmt: Format, session: int, value: int, words: list[np.ndarray], *,
            shape: bool = False) -> np.ndarray:
     code = stream_code(fmt.k, fmt.n)
@@ -192,6 +220,8 @@ def render(fmt: Format, session: int, value: int, words: list[np.ndarray], *,
         audio = symbols(cells)
         parts.append(crest_limit(cells, audio, ratio) if shape else audio)
     if fmt.tone:
+        if shape and parts:
+            crossfade(parts[0])
         return np.concatenate([*parts, _tone_groups(fmt, codewords)])
     first, at = fmt.head_symbols, 0
     for size in fmt.groups(len(codewords)):
@@ -199,4 +229,5 @@ def render(fmt: Format, session: int, value: int, words: list[np.ndarray], *,
         audio = symbols(cells)
         parts.append(crest_limit(cells, audio, ratio) if shape else audio)
         first, at = first + len(cells), at + size
-    return np.concatenate(parts)
+    audio = np.concatenate(parts)
+    return transitions(audio, fmt) if shape else audio

@@ -29,7 +29,8 @@ class Attachment:
 class PacketRuntime:
     def __init__(self, link, *, mycall='NOCALL', full_scale_mv=3000, contact=None,
                  clock=time.monotonic, recording_boundaries=None, recording_positions=None,
-                 authority=None, fence=None):
+                 authority=None, fence=None, mode='rpr', timing=()):
+        """`timing` is what the modem's speed asks of the connection, by its attributes."""
         if not full_scale_mv > 0:
             raise ValueError('Tracker drive reference must be positive')
         self.link, self.clock = link, clock
@@ -37,7 +38,9 @@ class PacketRuntime:
         self.recording_positions = recording_positions
         inherit_boundaries(self, link)
         self.full_scale_mv = full_scale_mv
-        self.engine = inherit_boundaries(Connection(mycall, self._transmit, clock=clock), self)
+        self.engine = inherit_boundaries(Connection(mycall, self._transmit, clock=clock, mode=mode), self)
+        for name, value in dict(timing).items():
+            setattr(self.engine, name, value)
         self.contact = contact
         self.authority, self.fence = authority, fence
         self._incoming_epoch = None
@@ -61,10 +64,10 @@ class PacketRuntime:
 
     def start(self):
         if self.link.host is not None or self.link.packet_engine is not None:
-            raise ValueError('RPR lane already has a host owner')
+            raise ValueError('packet lane already has a host owner')
         self.link.host = self
         self.link.packet_engine = self
-        self._thread = threading.Thread(target=self._run, name='rpr-ax25-owner', daemon=True)
+        self._thread = threading.Thread(target=self._run, name=f'{self.engine.mode}-ax25-owner', daemon=True)
         self._thread.start()
 
     def _call(self, fn):

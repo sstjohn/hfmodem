@@ -105,11 +105,26 @@ def test_enter_caps_every_modem_and_keeps_all_lanes_live(listener):
                                  'pactor': ['CONTYPE 0', 'MYLEVEL 1'],
                                  'ardop': ['LISTEN FALSE', 'ARQBW 500MAX'],
                                  'mercury': ['LISTEN OFF', 'BW500'], 'data2g': ['LISTEN OFF', 'BW500'],
+                                 'ion': ['LISTEN OFF'],
                                  'js8': ['LISTEN FALSE'], 'rpr': ['LISTEN OFF', 'BW500'],
+                                 'packet': ['LISTEN OFF', 'BW500'],
                                  'sitor': ['LISTEN FALSE']}
     assert set(listener.resets) == set(MODES)
     assert not listener.station.arbiter.parked
     assert set(listener.station.lanes) == set(MODES)
+
+
+def test_ardop_2400_is_explicit_and_the_agreed_width_is_shown(listener):
+    from hfmodem.contact.chat_channels import widths
+    assert widths('ardop') == (200, 500, 1000, 2000, 2400)
+    from hfmodem.core.config import ProtocolConfig
+    listener.station.cfg.protocols = {'ardop': ProtocolConfig(bandwidth='2400MAX')}
+    listener.enter(builtin('pchat40'))
+    assert listener.commands['ardop'][-1] == 'ARQBW 2400MAX'
+    listener._line('ardop', 'BW 2000')
+    assert listener.warnings[-1] == 'ARDOP Burst at 2000 Hz'
+    listener.enter(builtin('vchat40'))
+    assert listener.commands['ardop'][-1] == 'ARQBW 500MAX'
 
 
 def test_a_wide_channel_lifts_the_level_a_narrow_one_set(listener):
@@ -118,7 +133,8 @@ def test_a_wide_channel_lifts_the_level_a_narrow_one_set(listener):
     assert listener.enter(builtin('pchat40')) == ()
     assert listener.commands['pactor'][-1] == 'MYLEVEL 4'
     assert listener.caps == {'vara': 'BW2300', 'pactor': 4, 'ardop': '2000MAX', 'mercury': 'BW2300',
-                             'data2g': 'BW1200', 'aether': 'BW500', 'js8': 50, 'rpr': 'BW500', 'sitor': 500}
+                             'data2g': 'BW1200', 'aether': 'BW500', 'ion': None, 'js8': 50, 'rpr': 'BW500',
+                             'packet': 'BW500', 'sitor': 500}
 
 
 @pytest.mark.parametrize('dial, control, power, limit', [

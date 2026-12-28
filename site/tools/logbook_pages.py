@@ -78,6 +78,7 @@ def build_entries(output, write_page, entries=None):
     return rows
 
 PAGE_SIZE = 24
+FACETS = {'mode': 'Mode', 'band': 'Band', 'activity': 'Activity'}
 
 
 def public_rows(entries=None):
@@ -87,7 +88,7 @@ def public_rows(entries=None):
             manifest=manifest_for(e)
             row=catalogue.public_entry(e,manifest)
             source=next((s for s in [manifest['recording'],*manifest.get('sources',[])] if s.get('url')),manifest['recording'])
-            row['audio']=(f"/examples/{e['replay']}/"+source['url'].removeprefix('./')) if e.get('replay') else next((config.audio_url(a['path']) for a in e['assets'] if a.get('store')=='audio' and a['path'].endswith('.mp3')), None)
+            row['audio']=(f"/examples/{e['replay']}/"+source['url'].removeprefix('./')) if e.get('replay') else manifest['recording'].get('url')
             row['audioKind']=source['kind'] if e.get('replay') else ('remote witness' if 'witness' in e.get('source_recording',{}).get('path','') else 'rig rx')
             row['previewHref']=f"/examples/logbook/{e['id']}/spectrum.png" if (manifest.get('waterfall') or manifest.get('spectrum_strip')) and exchange.staged(e) else None
             row['frames'],row['verified']=exchange.frames(e)
@@ -107,8 +108,8 @@ def facet(name, title, rows):
         f'<label><input type="checkbox" name="{name}" value="{escape(v)}">{escape(v)}</label>' for v in options)+'</div></details>'
 
 
-GLYPHS = {'PACTOR-1':'○','PACTOR-3':'●','PACTOR-4':'◉','VARA':'■','ARDOP':'▲','ARDOP Burst':'△','Data2G':'▼','Mercury':'◇','Sabir':'◆','Voice':'×'}
-MODEMS = ('PACTOR', 'VARA', 'ARDOP', 'Data2G', 'Mercury', 'Sabir')
+GLYPHS = {'PACTOR-1':'○','PACTOR-3':'●','PACTOR-4':'◉','VARA':'■','ARDOP':'▲','ARDOP Burst':'△','Data2G':'▼','Mercury':'◇','Aether HF':'□','Sabir':'◆','Voice':'×'}
+MODEMS = ('PACTOR', 'VARA', 'ARDOP', 'Data2G', 'Mercury', 'Aether HF', 'Sabir')
 SHAPES = {'PACTOR-1':'<circle class="point" r="3"/>',
           'PACTOR-3':'<circle class="point solid" r="3"/>',
           'PACTOR-4':'<circle class="point" r="3.5"/><circle class="point solid" r="1.5"/>',
@@ -117,6 +118,7 @@ SHAPES = {'PACTOR-1':'<circle class="point" r="3"/>',
           'ARDOP Burst':'<path class="point" d="M0 -3 L3 3 H-3 Z"/>',
           'Data2G':'<path class="point solid" d="M0 3 L3 -3 H-3 Z"/>',
           'Mercury':'<path class="point" d="M0 -4 L4 0 L0 4 L-4 0 Z"/>',
+          'Aether HF':'<rect class="point" x="-3" y="-3" width="6" height="6"/>',
           'Sabir':'<path class="point solid" d="M0 -4 L4 0 L0 4 L-4 0 Z"/>',
           'Voice':'<path class="point" d="M-3 -3 L3 3 M-3 3 L3 -3"/>'}
 
@@ -139,7 +141,7 @@ def compact_outcome(value):
     value = re.sub(r'(\d+) (?:messages? )?sent', r'↑\1', value)
     value = re.sub(r'(\d+) (?:messages? )?received', r'↓\1', value)
     for full, short in (
-        ('destination receipt confirmed', 'receipt✓'),
+        ('destination receipt confirmed', 'receipt✓'), (' · gateway receipt', '✓'),
         ('link closed', 'closed'), ('link dropped', 'dropped'), ('No mail moved', 'no mail'),
         ('VARA chat', 'chat'), ('text both ways', 'text↑↓'),
         ('text received', 'text↓'), ('our text acknowledged', 'text↑'),
@@ -342,8 +344,8 @@ def home(template, rows, all_rows=None, *, facet_name='', facet_value='', page=1
     pages = max(1, (len(rows)+PAGE_SIZE-1)//PAGE_SIZE)
     page = max(1, min(page, pages))
     subset = rows[(page-1)*PAGE_SIZE:page*PAGE_SIZE]
-    controls = '<form class="ledger-filters" id="ledger-filters" hidden>'+''.join(facet(key,title,all_rows) for key,title in [('mode','Mode'),('band','Band')])+'''<div class="peer-filter"><label for="peer">Peer callsign / SSID</label><input id="peer" name="peer" type="search" placeholder="Search callsign"><label class="base-peer"><input name="base" type="checkbox">Group base calls</label></div><label>Order <select name="sort"><option value="newest">Date, newest first</option><option value="oldest">Date, oldest first</option></select></label><button type="reset">Clear</button></form>'''
-    static_links = '<nav class="static-facets" aria-label="Browse contacts without filters"><a href="/">All contacts</a>'+''.join(f'<a href="/logbook/{key}/{slug(v)}/">{escape(v)}</a>' for key in ['mode','band'] for v in sorted({r[key] for r in all_rows}))+'</nav>'
+    controls = '<form class="ledger-filters" id="ledger-filters" hidden>'+''.join(facet(key,title,all_rows) for key,title in FACETS.items())+'''<div class="peer-filter"><label for="peer">Peer callsign / SSID</label><input id="peer" name="peer" type="search" placeholder="Search callsign"><label class="base-peer"><input name="base" type="checkbox">Group base calls</label></div><label>Order <select name="sort"><option value="newest">Date, newest first</option><option value="oldest">Date, oldest first</option></select></label><button type="reset">Clear</button></form>'''
+    static_links = '<nav class="static-facets" aria-label="Browse contacts without filters"><a href="/">All contacts</a>'+''.join(f'<a href="/logbook/{key}/{slug(v)}/">{escape(v)}</a>' for key in FACETS for v in sorted({r[key] for r in all_rows}))+'</nav>'
     pagination = '<nav class="ledger-pages" aria-label="Contact pages">'+''.join(
         f'<a href="{index_page_url(prefix,n)}"'+(' aria-current="page"' if n==page else '')+f'>{n}</a>' for n in range(1,pages+1))+'</nav>'
     count=f"{len(rows)} recorded contacts · {len({r['peer'] for r in rows})} stations"
@@ -360,7 +362,7 @@ def build_indexes(output, write_page, rows):
         shutil.rmtree(output/'logbook')
     template = (ROOT/'site/index.html').read_text()
     variants=[('', '', rows, '/')]
-    for key in ('mode','band'):
+    for key in FACETS:
         for value in sorted({r[key] for r in rows}):
             variants.append((key,value,[r for r in rows if r[key]==value],f'/logbook/{key}/{slug(value)}/'))
     for key,value,records,prefix in variants:
@@ -385,7 +387,7 @@ def metadata():
                   f"{row['mode']} contact with {row['peer']} on {row['band']}. View the W9SSJ station logbook's session facts and mail outcome.")
         result[f"examples/logbook/{row['id']}/index.html"] = (f"W9SSJ ↔ {row['peer']} · {row['mode']} · {started} UTC", detail)
     variants=[('',rows,'logbook/')]
-    for key in ('mode','band'):
+    for key in FACETS:
         for value in sorted({r[key] for r in rows}):
             variants.append((value,[r for r in rows if r[key]==value],f'logbook/{key}/{slug(value)}/'))
     for value,records,prefix in variants:

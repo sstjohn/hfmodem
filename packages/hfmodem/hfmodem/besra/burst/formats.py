@@ -9,6 +9,8 @@ from functools import lru_cache
 
 import numpy as np
 
+from hfmodem.core import occupied
+
 SAMPLE_RATE = 12000
 BODY = 512
 GUARD = 60
@@ -137,10 +139,19 @@ class Format:
 
     @property
     def occupied(self) -> float:
-        """The width of what is sent, in Hz."""
+        """Carrier bandwidth for signal reports, in Hz."""
         if self.tone:
             return self.tones * SAMPLE_RATE / self.tone_body
         return self.data_carriers * SAMPLE_RATE / BODY
+
+    @property
+    def emission_hz(self) -> int:
+        if self.data_carriers == WIDE_CARRIERS:
+            return occupied.BURST_WIDE_HZ
+        if self.synced:
+            return (occupied.BURST_TONE_HZ if self.id == 42
+                    else occupied.BURST_SYNC_HZ[self.width])
+        return occupied.BURST_OFDM_HZ[self.width]
 
     @property
     def modulation(self) -> str:

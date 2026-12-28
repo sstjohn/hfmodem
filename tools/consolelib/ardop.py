@@ -27,6 +27,7 @@ import argparse
 from pathlib import Path
 import re
 
+from hfmodem.core.config import add_recognition
 from hfmodem.winlink import limit
 
 from . import vara
@@ -36,7 +37,7 @@ from .roster import retrieved_utc
 from .station import launcher_command, winlink_password
 
 from .mail import send_flags
-BANDWIDTHS = (200, 500, 1000, 2000)
+BANDWIDTHS = (200, 500, 1000, 2000, 2400)
 
 # The rig's own setting on every ARDOP arm on record. Nothing here asks the radio
 # for watts, so it stands as the ceiling a preset may name.
@@ -77,7 +78,7 @@ def widths(args):
 
 def width_rank(peer, bw):
     """The listed width fits best, a narrower one is taken, a wider one is not asked."""
-    if peer['bw_hz'] == bw:
+    if peer['bw_hz'] == bw or bw == 2400 and peer['bw_hz'] == 2000:
         return 0
     return 1 if bw < peer['bw_hz'] else None
 
@@ -100,6 +101,9 @@ def arguments(air):
                      help='offer Burst up to five times on this call')
     air.add_argument('--burst-only', action='store_true',
                      help='exchange mail only over Burst. Close the link if the gateway does not answer the offers.')
+    air.add_argument('--burst-call', action='store_true',
+                     help='open with a Burst call, up to five times, and no legacy ARDOP connection. '
+                          'Default: the usual call, with Burst offered once linked')
     air.add_argument('--bw', type=int, choices=BANDWIDTHS,
                      help='the width this arm calls at; default the width the channel '
                           'is listed at')
@@ -115,6 +119,7 @@ def campaign_arguments(many):
 
 
 def varied(air):
+    add_recognition(air, upgrade=False)
     air.add_argument('--mail-timeout', type=limit.seconds, default=limit.MAIL_LIMIT_S, metavar='S', help=limit.HELP)
     air.add_argument('--mail-password-file', metavar='PATH',
                      help='a credential to put on the line; otherwise it goes into the '
@@ -130,6 +135,9 @@ def head(mode, peer, args, name):
 def flags(peer, level, args, directory, send):
     words = ['--mail-fetch', '--mail-timeout', str(args.mail_timeout),
              '--mail-sid', args.client_sid, '--mail-out', str(mode_root('ardop') / 'mail')]
+    for name in ('recognize', 'wide'):
+        if (value := getattr(args, name, None)) is not None:
+            words.append(f'--{"" if value else "no-"}{name}')
     if getattr(args, 'burst_only', False):
         if width(args, peer) < 500:
             raise ValueError('--burst-only needs a bandwidth of at least 500 Hz')
@@ -138,6 +146,12 @@ def flags(peer, level, args, directory, send):
         if width(args, peer) < 500:
             raise ValueError('--try-burst-more needs a bandwidth of at least 500 Hz')
         words.append('--try-burst-more')
+    if getattr(args, 'burst_call', False):
+        if width(args, peer) < 500:
+            raise ValueError('--burst-call needs a bandwidth of at least 500 Hz')
+        if getattr(args, 'burst_only', False) or getattr(args, 'try_burst_more', False):
+            raise ValueError('--burst-call sends no offers; leave out --burst-only and --try-burst-more')
+        words.append('--burst-call')
     if send:
         words += send_flags(send)
     password = (str(Path(args.mail_password_file).expanduser().resolve())

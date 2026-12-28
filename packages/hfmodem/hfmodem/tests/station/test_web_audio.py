@@ -449,3 +449,80 @@ def test_an_ardop_mail_call_is_copied(monkeypatch):
     assert n0 == 0 and samples is got[0] and len(samples) == 4800
     made['finished_callback']()
     assert audio_copy.offered is None
+
+
+@pytest.mark.parametrize('mode', ['wwv', 'monitor'])
+def test_each_browser_can_choose_am_without_changing_the_waterfall(station, monkeypatch, mode):
+    monkeypatch.setenv('HFMODEM_CAPTURE_MODE', mode)
+    card = Card(1500.)
+    card.air = tone(1500) * (1 + tone(600, level=.6))
+    browsers = []
+    try:
+        for choice in ({}, {'am': True}, {'am': False}):
+            browsers.append(Browser(station, sound=True, rows=True, **choice))
+        for browser, hz in zip(browsers, [600 if mode == 'wwv' else 1500, 600, 1500]):
+            while not (state := browser.state('on'))['am']:
+                pass
+            assert state['wwv'] == (mode == 'wwv')
+            _, _, _, row = browser.next('row')
+            assert abs(np.argmax(np.frombuffer(row, np.uint8)) * RATE / 2048 - 1500) < 4
+            samples = heard(b''.join(browser.next('sound')[-1] for _ in range(8)))
+            peak = np.argmax(abs(np.fft.rfft(samples))) * RATE / len(samples)
+            assert peak == pytest.approx(hz, abs=5)
+        card.air = np.zeros(FS, np.float32)
+        while (state := browsers[0].state('on'))['am']:
+            pass
+        assert state['wwv'] == (mode == 'wwv')
+    finally:
+        for browser in browsers:
+            browser.close()
+        card.close()
+
+
+def test_am_restarts_on_a_gap_and_never_changes_raw_samples_or_rows():
+    normal, both = Picture(4, False), Picture(4, False)
+    for start in (0, 90000):
+        air = pcm(tone(1500, .5) * (1 + tone(600, .5, .5)))
+        args = start, air, None, False
+        expected = list(normal.messages(*args, sound=True, rows=True))
+        got = list(both.messages(*args, sound=True, rows=True, voice=True))
+        assert [(k, b) for k, b in got if k != 'voice'] == expected
+        voice, = [heard(b[KIND.size:]) for k, b in got if k == 'voice']
+        assert abs(voice[:640]).max() < .001
+        assert np.std(voice[-1600:]) == pytest.approx(.175 / 2**.5, rel=.03)
+
+
+@pytest.mark.parametrize('hears_us', [False, True])
+def test_clean_voice_is_muted_even_on_a_radio_that_hears_its_transmission(hears_us):
+    raw, both = Picture(4, hears_us), Picture(4, hears_us)
+    clean = {}
+    for step in range(15):
+        sending = 5 <= step < 10
+        args = step * 4800, pcm(tone(1550, .1)), pcm(tone(700, .1)) if sending else None, sending
+        expected = list(raw.messages(*args, sound=True, rows=True))
+        got = list(both.messages(*args, sound=True, rows=True, clean=True))
+        assert [(k, b) for k, b in got if k != 'clean'] == expected
+        for k, b in got:
+            if k == 'clean':
+                clean[step] = heard(b[KIND.size:])
+    assert set(range(15)) - clean.keys() == set(range(5, 12))
+    for n in (0, 12):
+        assert abs(clean[n][:640]).max() < .001
+        assert clean[n+1].std() > .03
+
+
+def test_only_the_browser_asking_for_clean_voice_loses_the_whistle(station, card):
+    browsers = [Browser(station, sound=True, clean=choice) for choice in (True, False)]
+    try:
+        for browser, clean in zip(browsers, (True, False)):
+            blocks = []
+            while sum(map(len, blocks)) < RATE:
+                blocks.append(browser.next('sound')[-1])
+            level = heard(b''.join(blocks))[-1600:].std()
+            if clean:
+                assert level < .01
+            else:
+                assert level == pytest.approx(.1 / 2**.5, rel=.05)
+    finally:
+        for browser in browsers:
+            browser.close()

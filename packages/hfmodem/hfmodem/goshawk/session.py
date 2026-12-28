@@ -39,7 +39,7 @@ class Session:
         self.listen = self.chat = self.compress = False
         self.attended = False
         self.automatic_id = True
-        self.link = self.call = self.closed = None
+        self.link = self.call = self.closed = self.opening = None
         self.closing = False
         #: The peer is about to close by itself, as a gateway does after a mail exchange.
         self.peer_closes = False
@@ -76,7 +76,7 @@ class Session:
             self.notify('over', orderly, self.waiting)
             self.notify('disconnected')
         self._schedule()
-        self.call = self.link = None
+        self.call = self.link = self.opening = None
         self.closing = False
         self.pending = ()
         self.expiry = inf
@@ -96,6 +96,8 @@ class Session:
             raise ValueError('Station is busy')
         self.call = call
         self.peer_closes = False
+        self.attempts = tuple(MODES[r] for r in (9 if self.limit else 31, 3, 3, 1)
+                              if MODES[r].samples(0) <= self.longest*8000)
         self.tries = 0
         self._schedule('call', now)
 
@@ -212,6 +214,7 @@ class Session:
             if self.link:
                 self._end()
             self.notify('pending')
+            self.opening = call.burst(m)
             self._open(call, 1, min(self.limit, call.limit), call.turn, now, rx, call.demands)
         self._respond(now, reply)
         return True
@@ -243,6 +246,7 @@ class Session:
                 self._end()
             else:
                 self._tell('rx', words.heard(rx, ctl, 0))
+                self.opening = message(rx.header.mode, 10, value)
                 self._open(self.call, 0, value[3], value[4], now, rx, value[7])
                 self._schedule('send', now+.2)
         else:
@@ -393,17 +397,16 @@ class Session:
             self.due = self.last_rx+PEER_CLOSES_S
             return ()
         if self.action == 'call':
-            attempts = [9 if self.limit else 31, 3, 3, 3, 1, 1]
-            while self.tries < len(attempts):
-                m = MODES[attempts[self.tries]]
+            if self.attempts and self.tries < 12:
                 if self.tries:
                     self._tell('rx', 'no answer')
+                burst = self.call.burst(self.attempts[self.tries % len(self.attempts)])
                 self.tries += 1
-                if m.samples(0) <= self.longest*8000:
-                    burst = self.call.burst(m)
-                    self.last_tx = now+burst.header.samples/8000
-                    self.due = self.last_tx+self.turn/10+2.5+self.random.uniform(3, 5)
-                    return (burst,)
+                air = burst.header.samples/8000
+                self.last_tx = now+air
+                # Vary the phase against a scanning receiver and leave room for a like reply.
+                self.due = max(now+self.random.uniform(11, 14), self.last_tx+self.turn/10+air)
+                return (burst,)
             self._end()
             return ()
         if not link:

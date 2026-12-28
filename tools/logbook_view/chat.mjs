@@ -5,8 +5,8 @@ import {mountGames} from './games.mjs';
 
 const TAGS = /^(\s*(<(\w+)>[^<]*<\/\3>|<[^<>]*>))+\s*$/;
 export const MODES = {
-  vara: 'VARA', pactor: 'PACTOR', ardop: 'ARDOP', mercury: 'Mercury', data2g: 'Data2G', aether: 'Aether HF',
-  js8: 'JS8', rpr: 'Robust Packet', sitor: 'SITOR-A'};
+  vara: 'VARA', pactor: 'PACTOR', ardop: 'ARDOP', mercury: 'Mercury', data2g: 'Data2G', aether: 'Aether HF', ion: 'Ion HF',
+  js8: 'JS8', rpr: 'Robust Packet', packet: 'HF packet', sitor: 'SITOR-A'};
 /** One side's shot at Battleship. The board shows the rest, so placing ships and shots on their way are not repeated here. */
 const SHOT = /^(\S+) [a-j]\d+: (miss|hit|sunk)/, ON_BOARD = /^\/battleship ([a-j]\d+|place .*)$|^ +your fleet +your shots\n|^Battleship: (place your ships|your turn)|^[a-j]\d+ goes out with your next answer$/;
 const FATE = {sent: 'sent, not acknowledged yet', delivered: 'delivered', unconfirmed: 'not confirmed'};
@@ -175,7 +175,12 @@ export const kHz = hz => hz ? `${(hz / 1000).toFixed(3)} kHz` : 'frequency not r
 /** The chat's status line as of `now`, in seconds; the same words as the terminal's. */
 export function airLine(air, now) {
   if (!air?.text) return '';
-  const parts = [...air.text, air.air];
+  const parts = [...air.text];
+  if (air.transmission) {
+    const [start, seconds] = air.transmission;
+    const elapsed = Math.floor(Math.min(seconds, Math.max(0, now - start)));
+    parts.splice(1, 0, `${air.air} ${elapsed} of ${seconds.toFixed(1)} s`);
+  } else parts.push(air.air);
   const ago = air.heard_at == null ? null : Math.max(0, Math.round(now - air.heard_at));
   if (ago != null) {
     const level = air.heard_db == null ? '' : ` ${air.heard_db < 0 ? '' : '+'}${air.heard_db} dB`;

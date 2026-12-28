@@ -15,7 +15,7 @@ from .contacts import moment
 
 #: The receiver that hears each mode. A report's own word for its mode only ever picks from here.
 MONITORS = {'pactor': 'pactor', 'vara': 'vara', 'ardop': 'ardop', 'rtty': 'rtty', 'sitor': 'sitor-b',
-            'sabir': 'sabir', 'rpr': 'rpr', 'ale': 'ale', 'cw': 'cw'}
+            'sabir': 'sabir', 'rpr': 'rpr', 'packet': 'packet', 'ale': 'ale', 'cw': 'cw'}
 #: The replay needs a station to name its folders; this one owns no radio and may not transmit.
 STATION = '''schema = 1
 [station]

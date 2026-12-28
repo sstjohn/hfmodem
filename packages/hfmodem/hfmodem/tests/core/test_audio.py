@@ -150,6 +150,22 @@ def station(monkeypatch, *, channels=1, output_device="fake-out", **kw
     return sa, made
 
 
+def test_dropping_a_lane_leaves_the_card_and_the_other_lanes_running(monkeypatch):
+    sa, made = station(monkeypatch)
+    monkeypatch.setattr(FakeStream, "start", lambda self: self.run(audio._LAT_MEDIAN_N))
+    going, staying = sa.subscribe(audio.StreamLane(48000)), sa.subscribe(audio.StreamLane(48000))
+    sa.open()
+    try:
+        sa.drop_lane(going)
+        assert sa._lanes == [staying]
+        assert not sa.away and sa._stream is not None
+        before = sa.samples
+        made["s"].run(4)
+        assert sa.samples > before
+    finally:
+        sa.close()
+
+
 @pytest.mark.parametrize("output_device", [None, "fake-out"])
 def test_station_opens_requested_channels(monkeypatch, output_device):
     sa, made = station(monkeypatch, channels=2, output_device=output_device)
@@ -820,6 +836,27 @@ def test_an_underrun_during_a_burst_invalidates_it(monkeypatch):
         sa.finish_burst()
 
 
+def test_a_burst_that_may_have_gaps_goes_out_whole_and_tells_how_late_it_ended(monkeypatch):
+    sa, _ = station(monkeypatch)
+    s = sa._stream = FakeStream(sa._callback, lat=1152)
+    s.run(audio._LAT_MEDIAN_N)
+    sent = np.arange(1, 4801, dtype=np.float32) / 4800
+    at = sa.arm_burst(sent, at=sa.samples, gaps_ok=True)
+    s.out_history.clear()
+    while sa.samples < at + 2400:
+        s.run(1)
+    s.t += .024                         # the card waited this long for us
+    s.run(1, status=_Status(underflow=True))
+    while not sa.burst_done():
+        s.run(1)
+    sa.finish_burst()
+    assert sa.tx_lost_s == pytest.approx(.024, abs=.001)
+    out = np.concatenate(s.out_history)
+    assert np.array_equal(out[out > 0], sent)
+    sa.arm_burst(sent, at=sa.samples)
+    assert sa.tx_lost_s is None
+
+
 def test_an_underrun_outside_the_emitted_range_does_not_invalidate(monkeypatch):
     sa, _ = station(monkeypatch)
     s = FakeStream(sa._callback, lat=1152)
@@ -1122,6 +1159,29 @@ def test_a_stream_that_delivers_nothing_is_fatal_and_says_why(monkeypatch):
     sa = StationAudio(input_device="dead", output_device="dead")
     with pytest.raises(AudioError, match="cannot hear"):
         sa.open()
+
+
+def test_a_stream_of_long_blocks_has_the_time_its_offset_takes_to_measure(monkeypatch):
+    """The offset is a median over callbacks: at 2400 samples a block, 3.2 s of them."""
+    import threading
+    pace = 0.004
+    monkeypatch.setattr(audio, "STARTUP_DEADLINE_S", pace * 10)
+
+    def deliver(self):
+        def run():
+            for _ in range(audio._LAT_MEDIAN_N):
+                time.sleep(pace)
+                self.run(1)
+        threading.Thread(target=run, daemon=True).start()
+
+    sa, _ = station(monkeypatch)
+    sa.blocksize = 2400
+    monkeypatch.setattr(FakeStream, "start", deliver)
+    sa.open()
+    try:
+        assert sa.lat == 1152
+    finally:
+        sa.close()
 
 
 # --- replay -----------------------------------------------------------------
@@ -1604,6 +1664,12 @@ def test_audio_source_walk_requires_completed_adjacent_pytest_provenance(tmp_pat
     assert set(_python_sources(tmp_path)) == {fixture, instrument}
 
 
+#: `--hear` plays what the receiver hears on headphones or a speaker, never a transmission. It
+#: refuses the radio's sound card, and any output it cannot tell from it, before it opens the
+#: stream and while it plays (`tools/consolelib/test_hear.py`). One stream is all it may open.
+LISTENING = "tools/consolelib/hear.py"
+
+
 def test_only_core_audio_hands_a_transmission_to_a_sound_card():
     """One transmit call, and `sd.play` is only one of the ways of not being it.
 
@@ -1657,8 +1723,8 @@ def test_only_core_audio_hands_a_transmission_to_a_sound_card():
             # exemption is by content -- see `_transmit_path`.
             if src.name == one.name and _transmit_path(text) == blessed:
                 continue
-            hits += [f"{rel}:{node.lineno}"
-                     for node in ast.walk(tree) if _hands_audio_out(node)]
+            found = [f"{rel}:{node.lineno}" for node in ast.walk(tree) if _hands_audio_out(node)]
+            hits += found[rel == LISTENING:]
     assert not hits, (
         "a blocking output stream is a transmission, and there is one of those in "
         "this project: `core.audio.play_drained`, which is what "

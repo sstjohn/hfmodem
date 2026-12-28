@@ -79,6 +79,7 @@ class Burst:
     call: str = ''
     double: bool = False
     id_call: str = ''
+    acceptance: bool = False
 
     @property
     def header(self):

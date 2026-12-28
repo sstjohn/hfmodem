@@ -162,13 +162,15 @@ def load():
 
 def link_protocol(mode):
     """The protocol family that reads a contact's recording."""
+    if mode == 'Aether HF':
+        return mode
     return mode.split('-')[0].split()[0]
 
 
 def protocol_name(mode):
     """That family as a contact page writes it."""
     family = link_protocol(mode)
-    return family if family in ('Data2G', 'Mercury') else family.upper()
+    return family if family in ('Data2G', 'Mercury', 'Aether HF') else family.upper()
 
 
 def public_outcome(entry):
@@ -188,7 +190,11 @@ def public_outcome(entry):
                   if outcome.get(key, 0) > 0]
     else:
         facts += [f'{outcome[key]} {key}' for key in ('sent', 'received') if outcome.get(key, 0) > 0]
-        if outcome.get('delivered', 0) > 0:
+        if entry.get('activity') == 'RadioPost mail':
+            facts.insert(0, 'RadioPost')
+            if outcome.get('delivered'):
+                facts.append('gateway receipt')
+        elif outcome.get('delivered', 0) > 0:
             facts.append(f'{outcome["delivered"]} delivered' if outcome['delivered'] > 1
                          else 'destination receipt confirmed')
         if entry.get('mode') == 'Voice' and outcome.get('complete') is True:
@@ -210,6 +216,6 @@ def public_entry(entry, manifest):
                 activity=entry['activity'], startedUtc=entry['started_utc'], band=entry['band'],
                 dialHz=session.get('dial_hz'), centreHz=session.get('centre_hz'),
                 durationSeconds=manifest['duration_s'], outcome=public_outcome(entry),
-                outcomeFacts=dict(kind='mail' if entry['activity']=='Winlink mail' else 'text' if entry['activity']=='VARA chat' else 'qso', complete=True, close='acknowledged' if entry['outcome']['close'] else 'unconfirmed', **{k:entry['outcome'][k] for k in ('sent','received','delivered') if k in entry['outcome']}),
+                outcomeFacts=dict(kind='mail' if entry['activity'] in ('Winlink mail', 'RadioPost mail') else 'text' if entry['activity']=='VARA chat' else 'qso', complete=True, close='acknowledged' if entry['outcome']['close'] else 'unconfirmed', **{k:entry['outcome'][k] for k in ('sent','received','delivered') if k in entry['outcome']}),
                 inspectorHref=f"/examples/logbook/{entry['id']}/",
                 listenHref=f"/examples/logbook/{entry['id']}/#transport", priority=entry['priority'])

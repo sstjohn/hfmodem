@@ -83,6 +83,12 @@ def capture_root(cfg=None):
     return Path(where).expanduser()
 
 
+def home():
+    """Where the station file says we are."""
+    cfg = rigsource.station_config()
+    return cfg.station.place if cfg else None
+
+
 def holder(mode):
     """The arm that is flying under `mode`'s lock: the newest one with no end yet."""
     for directory in sorted(Path(mode.arms).glob('*/provenance.json'),
@@ -156,6 +162,7 @@ def open_source(args, descriptor=None):
     cfg = rigsource.station_config()
     device = args.device or rigsource.input_device(cfg)
     source, dial = rigsource.source(device, freq_hz=freq_hz, dial_hz=args.dial, descriptor=descriptor)
+    source.mode = getattr(args, 'monitor_mode', None)
     return source, dial.hz, device, dict(kind='rig', dial_source=dial.source,
                                          rig_mode=dial.mode, tuned_hz=freq_hz)
 
@@ -186,9 +193,10 @@ def validate(args):
                          '--freq and an arm carries its dial in its provenance.')
     if args.dial is not None and args.freq is not None:
         raise ValueError('--freq sets the dial and --dial names it; give one.')
-    if getattr(args, 'pskreporter', False):
-        if args.wav or args.arm or args.kiwi or args.dial is not None:
-            raise ValueError('--pskreporter tells what your own radio hears now, on the dial it reads.')
+    if args.wav or args.arm or args.kiwi or args.dial is not None:
+        for name in ('pskreporter', 'wsprnet', 'ohfd_org'):
+            if getattr(args, name, False):
+                raise ValueError(f'--{name.replace("_", "-")} tells what your own radio hears now, on the dial it reads.')
     if args.exhaustive and not args.wav:
         raise ValueError('--exhaustive reads a recording with no clock to keep; give --wav.')
     if args.device and (args.wav or args.arm or args.kiwi):
@@ -213,10 +221,10 @@ class Lines:
 
     `copy` is a file that gets every line too: an offline pass's transcript."""
 
-    def __init__(self, clock, copy=None):
+    def __init__(self, clock, copy=None, home=None):
         from .pchat import View
         self.pchat = View()
-        self.clock, self.copy = clock, copy
+        self.clock, self.copy, self.home = clock, copy, home
         self.shown, self.opened, self.pending = {}, {}, {}
 
     def say(self, t, wall, label, body, tentative=False):
@@ -238,6 +246,8 @@ class Lines:
             return 'ours', self.relabelled(d), tentative
         if d.monitor and d.monitor.get('unproto'):
             return self.pchat.spell(d)
+        if d.modem in ('packet', 'rpr') and d.monitor:
+            return self.frame(d)
         if d.modem == TRACKER:
             return self.track(d)
         if d.text is not None or d.protocol == 'CW':
@@ -248,6 +258,13 @@ class Lines:
                  '' if tentative else d.grade, d.detail,
                  ' / '.join(' '.join(line.split()) for line in d.text_lines or ())]
         return d.protocol.lower(), '  '.join(p for p in parts if p), tentative
+
+    def frame(self, d):
+        """An AX.25 frame: once, however many digipeaters sent it on."""
+        from hfmodem.ax25 import heard
+        if d.monitor.get('repeat'):
+            return None
+        return d.protocol.lower(), f"{d.station:<9} {heard.read(bytes.fromhex(d.monitor['raw'])).words(self.home)}", False
 
     def ended(self, d):
         first = self.opened.setdefault(d.track, d.t)
@@ -680,6 +697,7 @@ def report(args):
             if name == 'stanag':
                 hint = "  --mode '4285 1200L' (default); choose another standard explicitly"
             print(f'hfmodem console {name} monitor{hint}')
+        print('hfmodem console beacon monitor')
         print('Aliases: ' + ', '.join(f'{a}={n}' for a, n in monitor_modes.ALIASES.items()))
         return 0
     chosen = getattr(args, 'monitor_mode', None)
@@ -703,6 +721,8 @@ def report(args):
             raise ValueError('Single-mode monitoring runs one receiver set over the rig audio; '
                              'omit --per-track. Use `console monitor` for track discovery.')
         specs = monitor_modes.selected(args, specs)
+    elif args.dispatch != 'per-track':
+        specs += [monitor_modes.single(name, specs) for name in monitor_modes.MULTIMODE]
     if args.exhaustive:
         specs = [replace(s, args=(*s.args, '--exhaustive')) if s.name in EXHAUSTIVE else s
                  for s in specs]
@@ -740,7 +760,7 @@ def report(args):
         live = not (args.wav or args.arm)
         directory = attached.root('analysis')
         origin = source.started() if args.arm else origin_of(then)
-        if args.wav and origin is None and {'ft8', 'wspr'} & {s.name for s in specs}:
+        if args.wav and origin is None and any(s.name in monitor_modes.SLOTTED for s in specs):
             origin = opened(own)
             print('# this recording has no times in it: '
                   + ('its slots are placed by when it was opened, to a second or two' if origin is not None
@@ -750,7 +770,7 @@ def report(args):
                  (lambda t, wall: origin + t) if origin is not None else (lambda t, wall: None))
         transcript = (held.enter_context(io.TextIOWrapper(attached_writer.reserve('transcript.txt').open()))
                       if args.exhaustive else None)
-        lines = Lines(clock, transcript)
+        lines = Lines(clock, transcript, home())
         against = Against(then) if args.exhaustive and then else None
         events = Events(directory / 'events.jsonl', **({'ownership': attached_events} if attached_events else {}))
         def close_events():
@@ -767,11 +787,23 @@ def report(args):
         playing = Listening(directory, lambda line: lines.say(tapped.heard_s, clock(tapped.heard_s, time.time()),
                                                               'game', line))
         if chosen in harrier.REPORTED and ours_live:
-            dialled = harrier.Monitored(held.enter_context(harrier.offering(
-                args.pskreporter, rigsource.station_config())), dial_hz)
+            cfg = rigsource.station_config()
+            dialled = harrier.Monitored(
+                held.enter_context(harrier.offering(args.pskreporter, cfg)), dial_hz,
+                offer_wsprnet=held.enter_context(harrier.offering_wsprnet(getattr(args, 'wsprnet', False), cfg)),
+                directory=held.enter_context(harrier.on_ohfd_org(getattr(args, 'ohfd_org', False), cfg)),
+                listening=lambda: bool(switches.on), centre_hz=args.audio_centre)
         dial = (Cat(dial_hz, descriptor, dialled and dialled.read) if ours_live
                 else (lambda: dial_hz))
         taps = [Channel(lines, dial, classify=not chosen, switches=switches)]
+        if getattr(args, 'hear', None) is not None:
+            from . import hear
+            cfg = rigsource.station_config()
+            inputs = {rigsource.input_device(cfg)}
+            if device is not None:
+                inputs.add(device)
+            output = cfg.audio.output if cfg and cfg.selected_rig == station.RIG_NAME else station.AUDIO_OUT
+            taps.append(held.enter_context(hear.listen(args.hear, inputs, output)))
         gain = None
         if ours_live:
             from . import rfgain
@@ -822,6 +854,9 @@ def report(args):
             new = against(d) if against else False
             events(d, **({'in_live_run': not new} if against and against.counts(d) else {}))
             lines(d, new)
+            if described['kind'] == 'rig' and (d.monitor or {}).get('aprs') and not d.monitor.get('repeat'):
+                from hfmodem.ax25 import heard
+                heard.read(bytes.fromhex(d.monitor['raw'])).keep(d.modem)
             playing(d)
             if dialled:
                 dialled.heard(d)

@@ -186,8 +186,9 @@ def test_python_session_child_destination_is_neutral_and_transcript_is_retained(
     monkeypatch.setattr(launch, 'stop_child', lambda: None)
     monkeypatch.setattr(launch.signal, 'signal', lambda *a: None)
     monkeypatch.setattr(launch.atexit, 'register', lambda *a: None)
+    tuned = []
     cat = NS(model=lambda: 'synthetic', set_mode=lambda *a: ('PKTUSB', 2400),
-             qsy=lambda *a: None, line_held=True, ptt_is_down=lambda: True,
+             qsy=tuned.append, rig=NS(freq=lambda: tuned[-1]), line_held=True, ptt_is_down=lambda: True,
              shutdown=lambda: None, unkey=lambda *a: None)
     monkeypatch.setattr(launch, 'Cat', lambda *a, **kw: cat)
     monkeypatch.setattr(launch, 'listen', lambda *a, **kw: NS(
@@ -749,8 +750,9 @@ def test_session_sense_keeps_resolved_policy_when_station_becomes_unreadable(
     monkeypatch.setattr(launch.atexit, 'register', lambda *a: None)
     monkeypatch.setattr(launch.cwid, 'audio', lambda *a, **kw: np.zeros(8, np.float32))
     monkeypatch.setattr(launch, 'receiver_fault', lambda *a, **kw: None)
+    tuned = []
     cat = NS(model=lambda: 'synthetic', set_mode=lambda *a: ('PKTUSB', 2400),
-             qsy=lambda *a: None, line_held=True, ptt_is_down=lambda: True,
+             qsy=tuned.append, rig=NS(freq=lambda: tuned[-1]), line_held=True, ptt_is_down=lambda: True,
              shutdown=lambda: None)
     monkeypatch.setattr(launch, 'Cat', lambda *a, **kw: cat)
     audio = np.random.default_rng(12).normal(0, .01, (4 * launch.FS, 1)).astype(np.float32)

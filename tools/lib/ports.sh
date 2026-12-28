@@ -234,6 +234,7 @@ CLAIM_ADMITTED=0
 CLAIM_FAILED=0
 CLAIM_MUTEX=0
 CLAIM_CHILDREN=
+RIGCTLD_PID=
 CLAIM_LAUNCH=0
 CLAIM_PARENT=0
 CLAIM_ATTEMPTED=0
@@ -482,6 +483,8 @@ claim_exit() {
       CLAIM_FAILED=1
       [ "$rc" -ne 0 ] || rc=1
     fi
+    # Keep our TCP delegate available through down's CAT readback.
+    if [ -n "$RIGCTLD_PID" ]; then claim_processes end "$RIGCTLD_PID" || cleanup_rc=$?; fi
     if [ "$cleanup_rc" -ne 0 ]; then CLAIM_FAILED=1; rc=1; fi
     if declare -F witness_stop >/dev/null; then witness_stop || true; fi
     claim_close || rc=1
@@ -663,6 +666,7 @@ try:
         down.record_cat_backend(claim.ClaimDescriptor(9), args[0])
     elif mode == 'daemon-starting':
         down.clear_daemon_stop()
+        print(claim.process_started(processes.root))
     else:
         inventory()
 except Exception as exc:

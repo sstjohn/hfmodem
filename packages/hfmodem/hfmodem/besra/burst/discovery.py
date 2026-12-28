@@ -13,6 +13,7 @@ from .acquire import Correlator, erlang_threshold, running_mean
 from .code import DotNetRandom, discovery_code
 from .demod import analytic, interpolate, mix, tone_llr
 from .formats import SAMPLE_RATE
+from .waveform import crossfade
 from .wire import _crc
 
 SPREAD, TONES, PENDING = 30, 21, 55
@@ -79,7 +80,7 @@ def coded_bits(mode: int, word: bytes) -> np.ndarray:
     return out
 
 
-def render(mode: int, word: bytes) -> np.ndarray:
+def render(mode: int, word: bytes, *, shape: bool = True) -> np.ndarray:
     bits = coded_bits(mode, word)
     if mode == SPREAD:
         known, value, row, carrier = _grid()
@@ -89,6 +90,8 @@ def render(mode: int, word: bytes) -> np.ndarray:
         n = np.arange(_TONE)
         wave = np.sqrt(2 / 7) * (cells @ np.exp(2j * np.pi * _BINS[:, None] * n / _TONE)).real
         body = np.concatenate((wave[:, -_PREFIX:], wave), axis=1).ravel()
+        if shape:
+            crossfade(body, _TONE, _PREFIX, 8)
     else:
         length, per = _FSK[mode]
         padded = np.pad(bits, (0, -512 % per)).reshape(-1, per)

@@ -52,10 +52,10 @@ def test_streaming_bw500_keeps_its_bank(ends):
     assert [f.frame_bytes for over in overs for f in over.frames if f.crc_ok] == [frame]
 
 
-@pytest.mark.parametrize('source', ('rows', 'grid', 'measured', 'chain'))
+@pytest.mark.parametrize('source', ('rows', 'chain'))
 def test_sentinels_trip_after_warmup(ends, source):
-    attempts = dict(rows=lambda: vars(tg)['_GRID_LAW'][2], grid=lambda: vars(tg)['_GRID480_CELLS'][0],
-                    measured=lambda: vars(tg)['_GRID480_TAIL'][0], chain=lambda: tg.permutation(8, 12600710))
+    attempts = dict(rows=lambda: vars(tg)['_GRID_LAW'][2],
+                    chain=lambda: tg.permutation(8, 12600710))
     attempts[source]()
     with strict_sources(), banks.using(ends[0]), pytest.raises(LegacyRead):
         attempts[source]()

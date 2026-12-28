@@ -370,8 +370,8 @@ h2 {
   grid-template-columns:minmax(0,1fr) 270px;
   gap:48px;
 }
-#run .workbench > div > p {
-  margin:1.5rem 0 0;
+.workbench > div > p {
+  margin:1.5rem 0;
 }
 .code-head {
   display:flex;

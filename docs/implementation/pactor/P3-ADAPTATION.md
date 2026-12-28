@@ -246,6 +246,10 @@ names no counter, since a peer holding the field can fail the copies after it,
 so it re-keys the exact field, as a request does on a field carrying QRT,
 which a later CS5 would otherwise re-cut.
 
+A host's first disconnect leaves the wait running, and the goodbye follows once
+the retained field is settled. A second disconnect or an abort ends the wait at
+once with the field unconfirmed, as its limit does.
+
 Replays of three recorded logins (WS8EOC, VE3KPG) keep the 36-byte login frame
 through a repeated CS6 and retransmit the same counter at the granted length.
 

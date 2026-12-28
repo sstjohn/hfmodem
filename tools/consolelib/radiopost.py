@@ -2,14 +2,19 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """RadioPost mail: the station's account, its queue and inbox, and calls."""
 import argparse
+import base64
 from datetime import datetime, timezone
+import json
 import mimetypes
 from pathlib import Path
 import time
+import urllib.error
+import urllib.request
 
+from hfmodem.core import config
 from hfmodem.radiopost.errors import RadioPostError
 from hfmodem.radiopost.identity import (GATEWAY, RECEIVE, SEND, DeviceKey, OfficeKey, base_call, callsign,
-                                        issue, key_id)
+                                        issue, key_id, lowercase)
 from hfmodem.radiopost.message import (EMERGENCY, HELD, PRIORITY, ROUTINE, Message, display_body, id_bytes,
                                        id_text)
 from hfmodem.radiopost.session import AUTO, Caller
@@ -19,6 +24,7 @@ from hfmodem.winlink.message import Attachment
 from . import mail
 from .operator import data_root, station_file
 
+POST_OFFICE = 'https://po.radiopost.org/rp/v1'
 PRIORITIES = dict(routine=ROUTINE, priority=PRIORITY, emergency=EMERGENCY)
 
 
@@ -193,12 +199,44 @@ def modem(args):
         bandwidth=str(args.bw or 500))
 
 
+def gateways(mode=None, band=None):
+    from .directory import stations
+    from .gateways import RADIOPOST
+    return [one for one in stations(mode=mode, band=band)
+            if not one.get('inactive_since') and RADIOPOST in one.get('sources', ())]
+
+
+def gateway_call(peer, args):
+    import console
+    from . import claim, modes
+    mode = modes.resolve(peer['mode'])
+    words = ['fly', peer['id'], '--radiopost', '--sense', '--execute' if args.execute else '--dry-run']
+    if args.bw:
+        words += ['--bw', str(args.bw)]
+    flight = console.parser_for(mode).parse_args(words)
+    flight.console_argv = [mode.name, *words]
+    if args.auto != AUTO or args.want:
+        for value in args.want:
+            id_bytes(value)
+        flight.post_receive = dict(auto=args.auto, want=args.want)
+    claim.hardware.reserve()
+    return console.dispatch(mode, flight)
+
+
 def fly(held, args):
     from hfhost.client import AttachError
     from hfhost.link import open_link
     from hfhost.transcript import Transcript
     from hfmodem.radiopost.link import call
     credential = account(held)
+    if args.host is None and args.mode not in ('vara', 'ardop'):
+        matches = [peer for peer in gateways(args.mode, args.band) if peer['call'] == args.call.upper()]
+        for peer in matches:
+            if args.bw in (None, peer['bw_hz']):
+                return gateway_call(peer, args)
+        if matches or args.band or args.mode in ('mercury', 'data2g', 'ion'):
+            raise ValueError(f'No matching RadioPost channel for {args.call}. Run console peers refresh.')
+    args.host = args.host or '127.0.0.1'
     mycall, config = modem(args)
     if base_call(mycall) != base_call(credential.operator):
         print(f'warning: the station is {mycall}, and the credential is for {credential.operator}')
@@ -222,7 +260,7 @@ def fly(held, args):
         except AttachError as error:
             raise ValueError(f'No {config.name} modem answers at {args.host}:{config.cmd_port}; '
                              'start the station first.') from error
-        call(link, session)
+        call(link, session, say=lambda text: print(text, flush=True))
     finally:
         link.close()
     report(session)
@@ -263,6 +301,55 @@ def keep_credential(held, written):
     show_credential(credential)
 
 
+def ask(url, body=None):
+    request = urllib.request.Request(url, headers={'Content-Type': 'application/json'} if body else {},
+                                     data=json.dumps(body).encode() if body else None)
+    try:
+        with urllib.request.urlopen(request, timeout=30) as reply:
+            return json.load(reply)
+    except urllib.error.HTTPError as error:
+        try:
+            said = json.load(error)
+        except ValueError:
+            said = {}
+        why = mail.printable(str(said.get('detail') or said.get('title') or error.reason))
+        raise ValueError(f'The post office refused: {said.get("code", error.code)}, {why}') from None
+
+
+def apply(held, args):
+    """Ask a post office for an account (RP-5 §6.7), or ask how that stands."""
+    if args.address:
+        if not (args.name and args.contact):
+            raise ValueError('An application needs --name, as on the licence, and --contact, an e-mail address.')
+        address, office = lowercase(args.address), args.office.rstrip('/')
+        operator = base_call(callsign(args.operator or config.load(station_file()).station.mycall))
+        body = dict(address=address, operator=operator, name=args.name, contact=args.contact,
+                    device=unpadded(held.device.public),
+                    signature=unpadded(held.device.sign_application(address, operator, office)))
+        print(f'To: {office}\nAddress: {address}\nCallsign: {operator}\nName: {args.name}\nContact: {args.contact}')
+        if not args.execute:
+            print('Nothing sent. Add --execute to apply.')
+            return
+        answer = ask(f'{office}/applications', body)
+        held.keep_application(office, answer['application'])
+    elif held.application:
+        office, application = held.application
+        answer = ask(f'{office}/applications/{application}')
+    else:
+        raise ValueError('No application has been made from this station.')
+    status = mail.printable(str(answer['status']))
+    print(f'Application: {status}' + (f', until {when(answer["expires"])}' if 'expires' in answer else ''))
+    if answer.get('text'):
+        print(mail.printable(answer['text']))
+    if 'credential' in answer:
+        raw = answer['credential']
+        keep_credential(held, base64.urlsafe_b64decode(raw + '=' * (-len(raw) % 4)).hex())
+
+
+def unpadded(data):
+    return base64.urlsafe_b64encode(data).decode().rstrip('=')
+
+
 def issue_credential(held, args):
     """A private post office, for stations that exchange mail only by radio."""
     address, operator = args.address, callsign(args.operator)
@@ -282,10 +369,18 @@ def issue_credential(held, args):
 def build_parser():
     parser = argparse.ArgumentParser(prog='console rp', description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
+    sub.add_parser('peers', help='list saved RadioPost gateways')
     sub.add_parser('key', help="this station's public key, for a post office to sign")
     credential = sub.add_parser('credential', help='show or keep the credential a post office issued')
     credential.add_argument('value', nargs='?', metavar='HEX|FILE',
                             help='what the post office returned, or a file that holds it; without it, show the one kept')
+    ask_for = sub.add_parser('apply', help='ask a post office for an account; with no arguments, ask how that stands')
+    ask_for.add_argument('address', nargs='?', help='the address wanted, such as n0call@radiopost.org')
+    ask_for.add_argument('--name', help='your name as on your licence')
+    ask_for.add_argument('--contact', metavar='EMAIL', help='where the post office may write about the application')
+    ask_for.add_argument('--operator', metavar='CALL', help="your callsign; default the station's")
+    ask_for.add_argument('--office', default=POST_OFFICE, metavar='URL', help='default %(default)s')
+    ask_for.add_argument('--execute', action='store_true', help='send it; without this it is only shown')
     trust = sub.add_parser('trust', help='accept accounts of a post office; with no arguments, list those trusted')
     trust.add_argument('domain', nargs='?', help='the domain in its addresses')
     trust.add_argument('key', nargs='?', metavar='KEYHEX', help='its public key')
@@ -317,12 +412,13 @@ def build_parser():
         command.add_argument('--file', nargs='+', action='extend', default=[], metavar='PATH', help='attach files')
         command.add_argument('--priority', choices=PRIORITIES, default='routine',
                              help='how soon it should go (default %(default)s)')
-    flight = box.add_parser('call', help='call a station through the running VARA, ARDOP or Aether HF modem')
+    flight = box.add_parser('call', help='tune a listed gateway or call through a running modem')
     flight.add_argument('call', metavar='CALL', help='the station to call')
-    flight.add_argument('--mode', choices=('vara', 'ardop', 'aether'),
-                        help='the modem to call through; otherwise the first one the station runs')
-    flight.add_argument('--bw', type=int, metavar='HZ', help='bandwidth (default 500)')
-    flight.add_argument('--host', default='127.0.0.1', help="the modem's host address")
+    flight.add_argument('--mode', choices=('vara', 'ardop', 'aether', 'mercury', 'data2g', 'ion'),
+                        help='the mode to call in')
+    flight.add_argument('--band', type=int, help='choose a listed gateway channel on this band in metres')
+    flight.add_argument('--bw', type=int, metavar='HZ', help='bandwidth (default listed width or 500)')
+    flight.add_argument('--host', help='use this running modem host instead of tuning a listed channel')
     flight.add_argument('--gateway', action='store_true', help='CALL is a RadioPost gateway, not another station')
     flight.add_argument('--auto', type=int, default=AUTO, metavar='BYTES',
                         help=f'fetch waiting messages up to this size (default {AUTO})')
@@ -336,6 +432,11 @@ def run(argv):
     if argv[:2] == ['mail', 'listen']:
         return listen(argv[2:])
     args = build_parser().parse_args(argv)
+    if args.action == 'peers':
+        from .bbs import post_list
+        peers = gateways()
+        print('\n'.join(post_list(peers)) if peers else 'No RadioPost gateways. Run console peers refresh.')
+        return 0
     held = store()
     try:
         return _run(held, args) or 0
@@ -351,6 +452,8 @@ def _run(held, args):
             keep_credential(held, args.value)
         else:
             show_credential(account(held))
+    elif args.action == 'apply':
+        apply(held, args)
     elif args.action == 'trust':
         if args.key:
             public = hexadecimal(args.key, 32)

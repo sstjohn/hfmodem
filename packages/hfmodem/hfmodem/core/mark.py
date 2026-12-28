@@ -13,7 +13,7 @@ from functools import lru_cache
 import numpy as np
 from scipy.fft import fft, ifft
 from scipy.linalg import LinAlgError, cho_factor, cho_solve
-from scipy.signal import fftconvolve, firwin, hilbert
+from scipy.signal import fftconvolve, firwin, hilbert, resample_poly
 
 CHIP_HZ = 50
 #: Peak phase swing in radians.
@@ -59,12 +59,15 @@ def put(audio, rate, depth=DEPTH):
 
 
 @lru_cache(maxsize=8)
-def _codes(count):
+def _codes(count, first=0):
     """The mark over `count` blocks, then the same from every fourth other place in the code."""
-    return np.array([swing(count * _BLOCK, _RATE, start).reshape(-1, _BLOCK).mean(1) for start in (0, *range(4, 508, 4))])
+    return np.array([swing(count * _BLOCK, _RATE, first + start).reshape(-1, _BLOCK).mean(1)
+                     for start in range(0, 508, 4)])
 
 
 def _baseband(audio, rate):
+    if rate == 8000:
+        audio, rate = resample_poly(audio, 3, 2), 12000
     step = rate // _RATE
     if rate != step * _RATE:
         raise ValueError(f'{rate} is not a multiple of {_RATE}')
@@ -74,7 +77,7 @@ def _baseband(audio, rate):
     return fftconvolve(mixed, taps, 'same')[::step].astype(np.complex64)
 
 
-def _align(heard, sent):
+def _align(heard, sent, *, complete=False):
     """(how strongly, first sample, Hz off) `sent` lies in `heard`."""
     size = 1 << int(np.ceil(np.log2(len(heard) + len(sent))))
     spectrum = fft(heard, size)
@@ -82,9 +85,10 @@ def _align(heard, sent):
     # A whole number of bins off is a rotation of the spectrum.
     step = max(1, int(.5 * size / len(sent)))
     reach = int(_OFF_HZ * size / _RATE)
+    stop = len(heard) - len(sent) + 1 if complete else len(heard)
     best = 0., 0, 0.
     for bins in range(-reach, reach + 1, step):
-        there = np.abs(ifft(spectrum * np.roll(wanted, bins)))[:len(heard)]
+        there = np.abs(ifft(spectrum * np.roll(wanted, bins)))[:stop]
         at = int(there.argmax())
         if there[at] > best[0]:
             best = there[at], at, bins * _RATE / size
@@ -105,19 +109,46 @@ def look_any(heard, bursts, rate, sent_rate):
     fits = []
     for sent in bursts:
         sent = _baseband(sent, sent_rate)
-        strength, at, hz = _align(heard, sent)
-        fits.append((strength / np.sqrt(np.sum(np.abs(sent) ** 2) + 1e-30), at, hz, sent))
-    _, at, hz, sent = max(fits, key=lambda fit: fit[0])
-    sent = sent[:len(heard) - at]
-    if len(sent) < _RATE // 2:
+        # The tone calls can last 26 s. Locate a single known form by its first two seconds.
+        head = sent[:2 * _RATE] if len(bursts) == 1 else sent
+        strength, at, hz = _align(heard, head)
+        fits.append((strength / np.sqrt(np.sum(np.abs(head) ** 2) + 1e-30), at, hz, sent))
+    strength, at, hz, sent = max(fits, key=lambda fit: fit[0])
+    if not strength:
         return 0.
-    seen = heard[at:at + len(sent)] * np.exp(-2j * np.pi * hz * np.arange(len(sent)) / _RATE)
+    sent = sent[:len(heard) - at]
+    # Aether HF answers on OFDM in 435 ms.
+    if len(sent) < round(.4 * _RATE):
+        return 0.
+    if len(sent) <= 2 * _RATE:
+        return _score(heard[at:at + len(sent)], sent, hz, 0)
+
+    # Bound the path covariance matrix and follow clock error and drift between sections.
+    chip = _RATE // CHIP_HZ
+    parts = (len(sent) + 2 * _RATE - 1) // (2 * _RATE)
+    size = len(sent) // (parts * chip) * chip
+    scores = []
+    for i in range(parts):
+        start = i * size
+        piece = sent[start:start + size]
+        left = max(0, at + start - 2 * chip)
+        window = heard[left:at + start + size + 2 * chip]
+        strength, offset, hz = _align(window, piece, complete=True)
+        if strength:
+            scores.append(_score(window[offset:offset + size], piece, hz, start // chip))
+    return sum(scores) / np.sqrt(max(1, len(scores)))
+
+
+def _score(seen, sent, hz, first):
+    seen = seen * np.exp(-2j * np.pi * hz * np.arange(len(sent)) / _RATE)
     whole = len(sent) // _BLOCK * _BLOCK
 
     def blocks(x):
         return x[:whole].reshape(-1, _BLOCK).sum(1)
     weight = blocks(np.abs(sent) ** 2)
     tone = blocks(np.imag(np.gradient(sent) * sent.conj())) * _RATE / (2 * np.pi * (weight + 1e-30))
+    if not weight.any():
+        return 0.
     level = np.sqrt(weight / weight.mean() + 1e-9)
     turn = blocks(seen * sent.conj()) / (level * weight.mean())
     t = np.arange(len(turn)) * _BLOCK / _RATE
@@ -141,7 +172,9 @@ def look_any(heard, bursts, rate, sent_rate):
                 likely, factor = how, held
                 path = (1 - noise) * power * level * (alike @ (level * flat))
     # A swing along a code adds a quarter turn of the path, up and down with the chips.
-    codes = _codes(len(turn))
+    if factor is None:
+        return 0.
+    codes = _codes(len(turn), first)
     ways = cho_solve(factor, 1j * codes.T * path[:, None])
     found = (ways.conj().T @ turn).real
     depth = found[0] / np.vdot(1j * codes[0] * path, ways[:, 0]).real

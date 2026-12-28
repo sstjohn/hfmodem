@@ -3,8 +3,6 @@
 from pathlib import Path
 import tempfile
 import unittest
-from urllib.error import URLError
-import subprocess
 import build
 import published_paths
 

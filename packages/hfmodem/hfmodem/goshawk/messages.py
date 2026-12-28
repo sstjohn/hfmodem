@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Addresses, session messages and burst control."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from math import ceil
 from zlib import crc32
 
@@ -89,7 +89,7 @@ class Call:
     def answer(self, mode, limit, turn=10, reason=0, detail=0, demands=0):
         value = (b'\x03'+two(self.nonce)+bytes([reason, detail]) if reason else
                  b'\x02'+two(self.nonce)+bytes([min(limit, self.limit), turn, 0, 0, demands]))
-        return message(mode, 10, value)
+        return replace(message(mode, 10, value), acceptance=not reason)
 
 
 def bitmap(positions, width=64):

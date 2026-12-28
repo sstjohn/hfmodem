@@ -897,3 +897,45 @@ def test_offset_contact(hz, db, caller):
     for log, message in zip(events, reversed(data)):
         assert b''.join(e[1] for e in log if e[0] == 'data_received') == message
         assert ('over', True, 0) in log
+
+
+@pytest.mark.parametrize('limit,longest,modes', [
+    (0, 30, [31, 3, 3, 1]), (2, 6, [9, 3, 3]), (1, 2, [9]),
+])
+def test_call_spans_two_scan_rounds_with_the_available_modes(limit, longest, modes):
+    from hfmodem.station.listener_chat import Bridge
+
+    caller = Session(longest)
+    caller.limit = limit
+    caller.random = Random(2026)
+    caller.connect(CALLER, PEER, 0)
+    starts = []
+    for i in range(12):
+        starts.append(caller.due)
+        tx, = caller.tick(caller.due)
+        assert tx.mode.rec == modes[i % len(modes)]
+        assert tx.header.samples <= longest*8000
+        assert caller.due >= caller.last_tx + tx.header.samples/8000
+    assert starts[-1] >= 2*54
+    assert all(11 <= gap <= 14 for gap in np.diff(starts))
+    assert 132 <= caller.due <= 168
+    assert Bridge('data2g', CALLER).factory().connect_timeout_s > caller.due
+    assert not caller.tick(caller.due) and not caller.active
+
+
+@pytest.mark.parametrize('stop', ['abort', 'disconnect', 'answer'])
+def test_no_more_calls_after_stop_or_late_answer(stop):
+    a, b, _ = pair()
+    for _ in range(10):
+        a.tick(a.due)
+    if stop == 'answer':
+        send(a, b)
+        send(b, a)
+        assert a.link and a.action == 'send'
+    else:
+        due = a.due
+        if stop == 'abort':
+            a.abort()
+        else:
+            a.disconnect(a.last_tx)
+        assert not a.tick(due) and not a.active

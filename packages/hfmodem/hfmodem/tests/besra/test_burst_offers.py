@@ -157,7 +157,7 @@ def test_known_stations_get_at_least_the_ordinary_reply_time(tmp_path, width):
     known.keep('K7ABC')
     listed = windows()
     assert requested == pytest.approx(listed)
-    assert len(ordinary) == 2 and len(listed) == 5
+    assert len(ordinary) == 3 and len(listed) == 5
     assert listed[0] == pytest.approx(ordinary[0])
     if width >= 2000:
         assert min(listed[1::2]) >= ordinary[1] - 1e-6
@@ -230,3 +230,84 @@ def test_a_station_known_to_have_burst_is_not_asked_whether_it_has_it(capsys, kn
     said = capsys.readouterr().out
     assert ('used Burst with us before' in said) is known
     assert ('Waiting to learn' in said) is not known
+
+
+def _mail_call(width, *, burst=True, **options):
+    """A caller with nothing to say first, and a gateway whose greeting waits for its turn."""
+    air, a, b, ao, bo = pair(width, burst=(True, burst), air=OfferAir(**options))
+    offers, emit = [], a._burst._send_offer
+
+    def send(now):
+        offers.append(a._burst._offer)
+        emit(now)
+
+    a._burst._send_offer = send
+    a.connect('K7ABC')
+    assert run_until(air, lambda: a.connected and b.connected, 30)
+    b.transmit(b'greeting')
+    return air, a, b, ao, bo, offers
+
+
+@pytest.mark.parametrize('lost', ['BurstProbe', 'BurstAck'])
+@pytest.mark.parametrize('width', [500, 1000, 2000, 2400])
+def test_a_mail_call_repeats_one_offer_after_two_were_lost(width, lost):
+    air, a, b, ao, bo, offers = _mail_call(width, lose=lost, count=2)
+    assert run_until(air, lambda: bytes(ao.rx) == b'greeting', 90)
+    assert on_burst(ao) and on_burst(bo)
+    assert len(offers) == 3 and offers[0] == offers[1] == offers[2]
+    a.transmit(b'mail')
+    assert run_until(air, lambda: bytes(bo.rx) == b'mail' and not a.queued, 60)
+    finish(air, a, a, b)
+
+
+@pytest.mark.parametrize('width', [500, 1000, 2000, 2400])
+def test_a_gateway_without_burst_waits_for_one_more_offer_at_most(width):
+    air, a, b, ao, bo, offers = _mail_call(width, burst=False)
+    assert run_until(air, lambda: bytes(ao.rx) == b'greeting', 120)
+    probes = air.times('BurstProbe')
+    assert len(offers) == len(probes) == 3 and not on_burst(ao)
+    idle = air.times('IDLE')[0][0]
+    ordinary = 22 if width < 2000 else 19.2
+    last_at, length = probes[2]
+    assert last_at - probes[0][0] == pytest.approx(ordinary, abs=.3)
+    assert 2 * length + 2 <= idle - last_at < (12 if width < 2000 else 6.5)
+    a.transmit(b'mail')
+    assert run_until(air, lambda: bytes(bo.rx) == b'mail' and not a.queued, 60)
+    finish(air, a, a, b)
+
+
+@pytest.mark.parametrize('width', [1000, 2000])
+def test_our_own_data_is_not_held_for_a_third_offer(width):
+    air, a, b, ao, bo = pair(width, burst=(True, False), air=OfferAir())
+    a.connect('K7ABC')
+    assert run_until(air, lambda: a.connected and b.connected, 30)
+    exchange(air, a, b, ao, bo, b'mail', b'greeting')
+    assert len(air.times('BurstProbe')) == 2
+    finish(air, a, a, b)
+
+
+@pytest.mark.parametrize('width,late', [(2000, 12.), (2000, 14.), (2400, 13.), (1000, 16.), (500, 14.)])
+def test_an_answer_that_crosses_the_last_offer_is_not_keyed_over(monkeypatch, width, late):
+    air, a, b, ao, bo, offers = _mail_call(width, lose='BurstProbe', count=1)
+    accept = b._burst._accept
+    monkeypatch.setattr(b._burst, '_accept', lambda offer, form, delay, life:
+                        accept(offer, form, delay + late, life))
+    keyed = []
+    for modem, other in ((a, b), (b, a)):
+        def key(samples, modem=modem, other=other, send=modem.audio_out):
+            keyed.append(air._busy(other, air.at, air.at + 1))
+            send(samples)
+        modem.audio_out = key
+    assert run_until(air, lambda: bytes(ao.rx) == b'greeting', 150)
+    assert not any(keyed) and len(offers) <= 3
+    finish(air, a, a, b)
+
+
+def test_a_turn_the_gateway_takes_first_ends_the_offers():
+    from hfmodem.besra.arq.session import BREAK
+
+    air, a, b, ao, bo, offers = _mail_call(2000, burst=False)
+    assert run_until(air, lambda: len(offers) == 2, 25)
+    a._session.on_receive(BREAK, b'', a._session._session, True)
+    air.run(air.clock + 25)
+    assert len(offers) == 2 and 'BURST-SELECTION NOT ANSWERED' in ao.status

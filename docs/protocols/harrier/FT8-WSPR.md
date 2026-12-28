@@ -43,18 +43,11 @@ to give its locator, sent in turn, so use `--times 2` or more.
 second slot of it and WSPR one in five, or as `--every` says. The stations heard
 in the slots between are listed. Ctrl-C stops at once, also in the middle of a transmission.
 
-What the station file has to say:
+The station file needs `[station] transmit = true`, `mycall` and `grid`. WSPR holds the
+transmitter on for 111 seconds, so the radio's own time-out timer has to allow two minutes.
 
-- `[station] transmit = true`, `mycall` and `grid`.
-- `[rig] max_key_s = 140` for WSPR, which holds the transmitter on for 111 seconds. The
-  default 30 is enough for FT8. The setting is the limit for every mode. The radio's own
-  time-out timer has to allow two minutes as well.
-- `[rig] power_w` for WSPR, set to the power the radio is really at, because the message states
-  it. `--power W` instead sets the radio and the message together. WSPR has steps of 0, 3
-  and 7 in dBm, and the nearest is sent.
-
-FT8 and WSPR transmit at full power throughout. Turn the radio down if it is not rated for
-that.
+Another program can hold up the audio for a moment. The transmission then goes on,
+and so does the series, and the screen says how much was lost.
 
 Before the station is taken, the computer's clock is checked against a time server. If it is off, the
 transmission still starts at the right time, and the difference is printed; `hfmodem
@@ -62,9 +55,67 @@ clock --set` puts the clock right from WWV. `--time-server` names another
 server, and `--time-server none` skips the check. With no answer the transmission goes
 ahead by the computer's clock, and says so.
 
-Your callsign goes out in every one of these messages, so no Morse identification follows. A
-message that carries it only as a hash does not count, and the
+Your callsign goes out in every one of these messages, so no Morse identification follows.
+Where an FT8 message carries it only as a hash or was cut short, the
 [Morse one](../../IDENTIFICATION.md) follows as the station file says.
+
+## Band hopping
+
+```sh
+hfmodem console wspr monitor --hop
+hfmodem console wspr monitor --hop 80 40 30 20
+hfmodem console wspr send --hop 80 40 30 20 --tx 40 20 --dry-run
+```
+
+`--hop` spends each two-minute slot on another band, by the
+[schedule that WSJT-X uses](https://wsjt.sourceforge.io/wsjtx-doc/wsjtx-main-2.7.0.html):
+
+| Minute, and 20 and 40 later | 00 | 02 | 04 | 06 | 08 | 10 | 12 | 14 | 16 | 18 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Band, m | 160 | 80 | 60 | 40 | 30 | 20 | 17 | 15 | 12 | 10 |
+
+`--hop` names the bands to listen on, and `--tx` those of them to send on, with commas or spaces. Without `--tx`,
+`send` uses all the bands named. `--hop all` listens on all ten, and `send` then needs `--tx`,
+which can also be `all`. `--dry-run` shows both lists and the first twenty minutes.
+
+A run sends in one slot of five at most, or as `--every N` says from 3 up, and shares the slots
+evenly between the bands. It never sends in two slots in a row, or on a band's slot in two cycles in a
+row, so each band is listened to as well. It goes on until Ctrl-C, or for `--times N`
+transmissions. The antenna has to suit every band you send on. If the radio
+refuses a transmission or cuts it short, that band is only listened to from then on.
+
+The slots of bands you leave out go to the bands where stations more than 3000 km away were heard
+in the last three hours, and then to those that suit the height of the sun at your locator.
+
+`--hop-order opposite` keeps off the band of the schedule, and `--hop-order mixed` sends with
+the schedule and listens opposite it. The default is `with`: in WSPRnet's reports of
+four days in December 2026, a band's own slot had 22 to 68% more receivers, and the same
+receivers reported 1.2 to 2 times as many signals from beyond 5000 km in it.
+
+## Power
+
+`--power W` sets the radio, puts that power in the WSPR message, and sets the radio back
+afterwards. Without it, WSPR uses `[rig] power_w` or 5 W, whichever is less. To send WSPR with
+more than 5 W, raise `[rig] beacon_clamp_w`. `power_clamp_w` holds for it as well.
+
+Many radios go no lower than 5 W. hfmodem goes on from there by lowering the audio: below ALC,
+1 dB less audio is 1 dB less power. How much power a level of audio gives is measured once:
+
+1. Tune to the band and set the data mode and output volume you always use.
+2. Connect a dummy load. An antenna works too.
+3. Run `hfmodem console rig drive --low-power` and follow it.
+4. Send: `hfmodem console wspr send --band 20 --power 0.1 --execute`
+
+Repeat it on each band. It sends about ten tones of 2.5 seconds, away from the frequencies of WSPR, FT8 and
+other weak signals. If the dial is there, or the frequency is in use, it asks before it moves to another
+in the band, and goes back afterwards. On an antenna your callsign follows in Morse.
+
+The tones go out at up to 25 W, or `power_clamp_w` if less, where the radio's own meter is good, and then at the lowest setting, where ALC must begin at the level this predicts. The result
+says how many dB the power may be off, and how low the radio can go: down to a thousandth of full
+power, where carrier leakage and hum start to matter, or as far as a wattmeter showed if you type its
+readings. Every reading is kept in a file that the console names. The output volume is read before each transmission and allowed for, and nothing is sent
+if it cannot be read, as on Windows. A radio with finer settings, such as a QRP one, uses
+those first.
 
 ## FT8 contacts
 
@@ -115,6 +166,19 @@ reports were sent.
 Messages marked `?`, and callsigns that came only as a hash, are left out. The monitor
 reports what your own radio hears, on the dial read from it, and leaves out a message if
 the dial moved while it was arriving.
+
+## Telling WSPRnet who is heard
+
+With [`[wsprnet] report = true`](../../CONFIG.md#wsprnet) in the station file, or
+`--wsprnet` for one run, `wspr monitor`, `wspr send` and WSPR sounding publish the WSPR
+stations heard on [WSPRnet](https://www.wsprnet.org). FT8 and OHFD do not go there.
+
+The console says so when it begins, once if the site doesn't take the reports, and at the
+end how many were sent.
+
+Messages marked `?` are left out, and so is everything heard while a `CLOCK` line says the
+clock looks off. A callsign sent as a hash is reported once its full form has been heard in the
+same run.
 
 ## Messages to WAV files and back
 

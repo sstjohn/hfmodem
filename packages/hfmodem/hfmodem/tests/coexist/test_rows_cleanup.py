@@ -696,14 +696,16 @@ os.close(fd)
 def _console_source(run, point, *, modem=MODEM):
     (run.root / 'tap-audio').touch()
     return f'''
-import io, json
+import io, json, sys
 from contextlib import nullcontext
 from types import SimpleNamespace as NS
+from unittest.mock import patch
 from consolelib import arm, claim as console_claim
 point = {point!r}
 root = Path(os.environ['HFMODEM_STATE_DIR'])
 selection = NS(CAT_PORT=os.environ['CAT_PORT'], PTT_PORT=os.environ['PTT_PORT'],
-               AUDIO_IN='fake audio', AUDIO_OUT='fake audio', _STATION_CONFIG=NS(rig=NS(cat='none')))
+               AUDIO_IN='fake audio', AUDIO_OUT='fake audio',
+               _STATION_CONFIG=NS(rig=NS(cat='none', mode='PKTUSB'), declared_power_w=None))
 console_claim.station.resolve_selection = lambda **kw: selection
 console_claim.release = lambda *a, **kw: None
 console_claim.spacing_note = lambda *a: None
@@ -713,6 +715,14 @@ arm.spelled = lambda *a: 'fake flight'
 arm.passthrough_note = lambda *a: None
 arm.station.spell_environment = lambda *a, **kw: []
 arm.station.selection_for_plan = lambda *a: selection
+confirm_dial = arm.station.confirm_dial
+class Terminal(io.StringIO):
+    def isatty(self):
+        return True
+def answered(plan):
+    with patch.object(sys, 'stdin', Terminal('y\\n')):
+        confirm_dial(plan)
+arm.station.confirm_dial = answered
 arm.residency.label = lambda *a: 'fake'
 arm.residency.evidence = lambda *a: dict(modules=[])
 arm.verdict = lambda *a: dict(reached=[], line='fake result')
@@ -769,7 +779,7 @@ def write(path, text, *args, **kw):
         coexist.checkpoint('console_point')
     return write_text(path, text, *args, **kw)
 Path.write_text = write
-plan = dict(directory=str(root / 'flight'), call='N0CALL', band_m=40,
+plan = dict(directory=str(root / 'flight'), call='N0CALL', band_m=40, dial_hz=7_100_000,
             codec_gain_working_point=0, delivery=None, arm='fake', env=dict(os.environ),
             adjustments=dict(prepare_radio=True, kiwi=False, tap_tail_s=0),
             command=[sys.executable, '-c', {modem!r}])

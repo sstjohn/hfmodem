@@ -9,7 +9,7 @@ import pytest
 
 from hfmodem.cli import main
 from hfmodem.harrier import js8_words
-from hfmodem.harrier.slot import FT8, MODES, WSPR, Listener, clock_remark, decode, pack, render
+from hfmodem.harrier.slot import FT8, MODES, WSPR, Anytime, Listener, clock_remark, decode, pack, render
 
 
 def encode(path, mode, *more):
@@ -162,9 +162,11 @@ def test_many_stations_late_together_put_the_clock_in_doubt():
     texts = [f"CQ K1AB{c} FN42" for c in "ABCDEF"]
     audio = stream(FT8, [texts, texts])
     listener = Listener(FT8, 12000)
+    heard = []
     for at in range(0, len(audio), 12000):
-        listener.push(audio[at:at + 12000], 1200 + at / 12000 + 1 + 1.5)
+        heard += listener.push(audio[at:at + 12000], 1200 + at / 12000 + 1 + 1.5)
     assert listener.clock_off_s == pytest.approx(1.5, abs=0.1)
+    assert heard and not any(h.timed for h in heard)
     assert "1.5 s late" in clock_remark(1.5) and "fast" in clock_remark(1.5)
 
 
@@ -188,3 +190,36 @@ def test_a_js8_line_goes_out_in_slots_and_comes_back_whole(tmp_path, capsys, mon
     assert [f["slot_s"] for f in got["frames"]] == [10.0 * n for n in range(len(got["frames"]))]
     assert "console data init" in err
     js8_words.words.cache_clear()
+
+
+@pytest.mark.parametrize("speed", [None, "30", "120"])
+def test_an_ohfd_file_carries_its_message_there_and_back(tmp_path, speed):
+    path, text = tmp_path / "beacon.wav", "K1ABC-7 FN42AB 23dBm #3 tag=HELLO"
+    chosen = ["--speed", speed] if speed else []
+    code, side = encode(path, "ohfd", "--message", text, "--start-offset", "2.5", *chosen)
+    assert code == 0 and side["mode"] == f"ohfd{speed or 60}" and len(side["tones"]) == 172
+    assert int(side["bits"], 16) == pack(MODES[side["mode"]], text) and side["frequency_hz"] == 2600
+    [row] = read(path, "ohfd")["decodes"]
+    assert (row["message"], row["bits"], row["speed"]) == (text, side["bits"], int(speed or 60))
+    assert row["began_s"] == pytest.approx(2.5, abs=0.05) and row["frequency_hz"] == pytest.approx(2600, abs=0.4)
+
+
+@pytest.mark.parametrize("mode,more", [("ohfd", ["--speed", "fast"]), ("js8", ["--speed", "60", "--call", "K1ABC"]),
+                                       ("ohfd", ["--start-offset", "-1"])])
+def test_each_mode_has_its_own_speeds_and_ohfd_no_slot_to_begin_before(tmp_path, capsys, mode, more):
+    assert encode(tmp_path / "x.wav", mode, "--message", "K1ABC", *more)[0] == 2
+    assert more[0] in capsys.readouterr().err
+
+
+def test_an_ohfd_listener_knows_when_each_began_and_reads_every_speed():
+    audio = np.random.default_rng(4).normal(0, 0.1, 190 * 12000)
+    for name, text, at in (("ohfd30", "K1ABC", 3), ("ohfd120", "W1AW", 41.3), ("ohfd60", "G4ABC", 90)):
+        x = render(MODES[name], pack(MODES[name], text), 2560 + at / 2, 12000).audio
+        audio[round(at * 12000):round(at * 12000) + len(x)] += 0.1 * x
+    listener, heard = Anytime(12000, dial_hz=14085000), []
+    for at in range(0, len(audio), 1200):
+        heard += listener.push(audio[at:at + 1200], 5000 + (at + 1200) / 12000)
+    heard += listener.flush()
+    assert [(h.mode, h.message) for h in heard] == [("ohfd30", "K1ABC"), ("ohfd60", "G4ABC"), ("ohfd120", "W1AW")]
+    assert [h.slot - 5000 for h in heard] == pytest.approx([3, 90, 41.3], abs=0.05)
+    assert heard[0].frequency_hz == pytest.approx(14087561.5, abs=0.5) and heard[0].band_m == 20

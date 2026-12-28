@@ -3,8 +3,8 @@
 # Winlink Modem Host Interface
 
 The Winlink Modem Host Interface (WMHI) is a proposed common interface between mail programs and
-software modems. hfmodem offers WMHI 1.1 for VARA, ARDOP with Burst, PACTOR, Mercury, Data2G and
-Aether HF. It is experimental: the interface is a draft, and hfmodem follows it as it changes.
+software modems. hfmodem offers WMHI 1.1 for VARA, ARDOP with Burst, PACTOR, Mercury, Data2G,
+Aether HF and Ion HF. It is experimental: the interface is a draft, and hfmodem follows it as it changes.
 
 ## Turn it on
 
@@ -40,6 +40,7 @@ attached, and comes back when it leaves.
 | Mercury | `hfmodem-Mercury` | 500, 2300, 2750 | |
 | Data2G | `hfmodem-Data2G` | 500, 1200, 2300 | `BUSY` |
 | Aether HF | `hfmodem-Aether` | 500, 2300 | |
+| Ion HF | `hfmodem-Ion` | 2450 | |
 
 `KEYING` is always `MODEM`: the station keys the radio.
 
@@ -51,7 +52,7 @@ connects to the data port. `DATAREADY` says that connection is taken. Then it ca
 
 ```text
 > CAPABILITIES
-< CAPABILITIES WMHI=1.1 PROFILE=HF NAME=hfmodem-Mercury VER=0.10.1 KEYING=MODEM BW=500,2300,2750
+< CAPABILITIES WMHI=1.1 PROFILE=HF NAME=hfmodem-Mercury VER=0.10.2 KEYING=MODEM BW=500,2300,2750
 > MYCALL N0CALL
 < OK
 > BW2300
@@ -118,13 +119,13 @@ with WmhiClient(8500) as modem:
 - **Encryption.** WMHI has no command for it. A link follows the station's `answer_cipher_modes`
   and the installed payload cipher.
 - **Compression.** `COMPRESSION` is accepted and changes nothing. VARA and PACTOR compress text, Mercury,
-  Data2G and Aether HF compress for themselves, and ARDOP does not compress.
+  Data2G and Aether HF compress for themselves, and ARDOP and Ion HF do not compress.
 - **The time to connect.** `CONNECTING` is 120000 for every mode. A call still going two seconds
   before that is ended.
 
 ## Limits
 
-`RETRIES`, `PTTREADY`, `CHAT ON` and `CONNECT` with `VIA` are answered `WRONG`. Mercury, Aether HF,
+`RETRIES`, `PTTREADY`, `CHAT ON` and `CONNECT` with `VIA` are answered `WRONG`. Mercury, Aether HF, Ion HF,
 PACTOR and ARDOP do not report a busy channel. Managed hosts do not offer WMHI, so PACTOR has it on
 macOS and Linux. The Mercury and ARDOP sessions checked were over simulated audio, and the PACTOR
 sessions over a simulated link.

@@ -9,6 +9,7 @@ import threading
 import numpy as np
 from scipy.signal import firwin, fftconvolve
 
+from hfmodem.core import mark
 from hfmodem.core.levels import Overload
 from hfmodem.core.resample import FirDecimator
 from . import words
@@ -63,12 +64,14 @@ def _limit(wave, mode):
     return signal.real
 
 
-def modulate(burst):
+def modulate(burst, *, marked=False):
     wave = burst.render()
     if burst.mode.frames:
         wave = _limit(wave, burst.mode)
     else:
         wave = fftconvolve(wave, _passband(burst.mode.width), mode='same')
+    if marked and (burst.call or burst.acceptance):
+        wave = mark.put(wave, 8000)
     # The nearest float32 to .85 is slightly above the station ceiling.
     peak = np.nextafter(np.float32(.85), np.float32(0))
     return (peak*wave/abs(wave).max()).astype('f')
@@ -170,7 +173,8 @@ class StationModem:
     default_compression = 'OFF'
     supports_frame_force = True
 
-    def __init__(self, air, *, authority=None, fence=None):
+    def __init__(self, air, *, authority=None, fence=None, marked=False):
+        self.marked = marked
         self.air = air
         self.binding = dict(authority=authority, fence=fence)
         self.session = Session(air.longest, self._notify, self._claim)
@@ -390,7 +394,7 @@ class StationModem:
                 self._notify('snr', rx.snr)
 
     def _send(self, bursts):
-        wave = np.concatenate([modulate(b) for b in bursts])
+        wave = np.concatenate([modulate(b, marked=self.marked) for b in bursts])
         if self.stopped:
             return
         if len(wave) > self.air.longest*8000:

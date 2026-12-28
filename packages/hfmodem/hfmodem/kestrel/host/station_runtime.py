@@ -47,6 +47,7 @@ class StationTransport(VaraIO):
     station_ptt = True
     def __init__(self, link):
         self.link = link
+        self.rx_width = getattr(link.station, 'rx_width', None)
         from hfmodem.station.contact import ContactOwner
         from hfmodem.station.link import marks_openings
         self.contact = ContactOwner(link.station.arbiter, 'vara')

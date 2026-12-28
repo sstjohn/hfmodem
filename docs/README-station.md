@@ -112,7 +112,7 @@ A keying line that cannot be confirmed low at release leaves the service
 not stop, the service unkeys and exits instead.
 
 `service.ready` is true only when all requested lanes and hosts are ready.
-Station lanes cover PACTOR, VARA, ARDOP, Mercury, Data2G, Aether HF, bateleur, ALE, selcall, maritime DSC,
+Station lanes cover PACTOR, VARA, ARDOP, Mercury, Data2G, Aether HF, Ion HF, bateleur, ALE, selcall, maritime DSC,
 HFDL, aviation SELCAL, SITOR-A and Robust Packet. Sabir runs from its own host server; enabled here, it is listed as failed.
 Failed lanes or hosts appear in `service.failed` and leave readiness false. Host
 choices and limits are in the [compatibility guide](HOST-COMPATIBILITY.md).

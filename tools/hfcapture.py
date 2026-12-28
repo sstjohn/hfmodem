@@ -543,7 +543,7 @@ def start_rigctld(model: int, device: str, baud: int | None = None, *, claim_fd,
         cmd += ["-s", str(baud)]
     if bind := hamlib.rigctld_bind():
         cmd += ['-T', bind]
-    proc = spawn_native(cmd, claim_fd=claim_fd, long_lived=True, device=device)
+    proc = spawn_native(cmd, claim_fd=claim_fd, long_lived=True, device=device, owned=True)
     children.append((proc, drain_native(proc, log)))
     for _ in range(20):
         time.sleep(0.25)
