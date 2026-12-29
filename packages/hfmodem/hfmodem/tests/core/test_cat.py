@@ -1449,13 +1449,14 @@ def test_g90_power_is_scaled_to_its_twenty_watts():
 
 def test_generic_power_needs_explicit_scaling():
     driver = RigctldCat(profile='generic')
+    driver.command = lambda line: 'RPRT -11'
     with pytest.raises(RigError, match='power scaling unknown'):
         driver.set_power(5)
     driver = RigctldCat(profile='generic', max_watts=20)
     sent = []
     driver.command = sent.append
     driver.set_power(5)
-    assert sent == ['L RFPOWER 0.25']
+    assert sent == ['f', 'm', 'L RFPOWER 0.25']
     assert resolve_rig('generic') == 'generic'
     row = RIGS['generic']
     assert row['model'] == 0 and row['cat'] == 'rigctld'
@@ -1672,3 +1673,16 @@ def test_malformed_sentinel_does_not_resume_normal_traffic():
         assert 'PC;' not in fake.log
         assert 'VS;' not in fake.log
         assert driver.poisoned
+
+
+@pytest.mark.parametrize('bad', ['0', '-1', 'RPRT -11', '4294966296', ''])
+def test_unavailable_elecraft_scale_never_writes_the_listed_level(bad):
+    driver = RigctldCat(profile=dict(RIGS['generic'], model=2029), max_watts=10)
+    sent = []
+    def command(line):
+        sent.append(line)
+        return {'f': '7100000', 'm': 'USB', '\\power2mW 1.0 7100000 USB': bad}[line]
+    driver.command = command
+    with pytest.raises(RigError, match='power scaling unknown'):
+        driver.set_power(10)
+    assert sent == ['f', 'm', '\\power2mW 1.0 7100000 USB']

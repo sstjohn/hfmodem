@@ -2,7 +2,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ) -->
 # PACTOR-2 mail
 
-`hfmodem console pactor ... --p2-mail` runs Winlink mail with PACTOR-2 as the
+`hfmodem console pactor ... --p2-mail` runs Winlink or RadioPost mail with PACTOR-2 as the
 highest generation. It is experimental.
 
 The [protocol manual](https://www.rigpix.com/textandimaging/scs_ptcii_v4_manual.pdf),

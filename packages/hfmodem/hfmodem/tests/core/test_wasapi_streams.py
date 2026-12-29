@@ -274,3 +274,33 @@ def test_host_selected_buffering_takes_the_negotiated_host_buffer_maximum(backen
         assert sa.arm_stream(sa.samples, 2048).at == sa.samples + sa.loop_lat + 2 * 960
     finally:
         sa.close()
+
+
+@pytest.mark.parametrize('mode,convert', [('exclusive', False), ('shared', False), ('shared', True)])
+def test_saved_format_refusal_names_the_sound_step_without_retry(backend, mode, convert):
+    state, made, settings = backend
+    state.fail = RuntimeError('Error opening _StreamBase: Invalid sample rate', -9997)
+    with pytest.raises(audio.AudioError, match=f'Windows refused.*{mode}.*48000.*hfmodem console setup'):
+        card(wasapi_mode=mode, wasapi_auto_convert=convert).open()
+    assert settings == [dict(exclusive=mode == 'exclusive', auto_convert=convert)]
+    assert len(made) == 1
+
+
+def test_busy_hresult_under_invalid_device_is_not_a_format_refusal(backend, monkeypatch):
+    state, made, settings = backend
+    state.fail = RuntimeError('Invalid device', -9996)
+    library = SimpleNamespace(Pa_GetLastHostErrorInfo=lambda: SimpleNamespace(errorCode=-2004287478))
+    monkeypatch.setattr(sys.modules['sounddevice'], '_lib', library)
+    with pytest.raises(ValueError, match='busy.*Close other'):
+        audio.choose_wasapi(0, 1)
+    assert len(made) == len(settings) == 1
+
+
+def test_setup_checks_both_native_formats_before_accepting_shared(backend, monkeypatch):
+    _, made, settings = backend
+    native = dict(input=dict(rate=48000, channels=1), output=dict(rate=44100, channels=2),
+                  host_buffer_frames=[480, 480])
+    monkeypatch.setattr(audio, 'native_stream_format', lambda *a, **kw: native)
+    assert audio.choose_wasapi(0, 1) == audio.StreamPolicy('shared', True)
+    assert len(made) == len(settings) == 3
+    assert all(stream.closed and stream.starts == 0 for stream in made)

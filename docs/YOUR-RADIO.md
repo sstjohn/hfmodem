@@ -23,6 +23,10 @@ list. It then:
 - asks what keys the radio;
 - asks for the sound card, your callsign and licence, and writes the station file.
 
+On Windows, choose the radio's receive and transmit devices. Setup opens
+them together and saves the [sound mode](CONFIG.md#windows-sound-modes).
+To repeat that check alone, run `hfmodem console setup` again.
+
 Setup sends no key command. It holds the RTS and DTR lines of the CAT port low while it reads the
 dial, and writes that in the station file, so a radio that keys from one of them stays in receive:
 

@@ -3,4 +3,4 @@
 
 """hfhost — the host side of the VARA-style two-socket TCP modem interface."""
 
-__version__ = "0.10.3"
+__version__ = "0.10.4"

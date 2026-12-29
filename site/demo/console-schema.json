@@ -1,12 +1,12 @@
 {
   "kind": "argparse metadata snapshot",
-  "revision": "0.10.3",
+  "revision": "0.10.4",
   "sources": {
-    "tools/console.py": "50c74d50b137c12b71ebeac7a09b4abaef398564dfe89c7023e9f6dc5ccef6ce",
-    "tools/consolelib/modes.py": "510c3ced1265c0ac9425917c042b8875773bc6b3d37c5e25945994b0b7bbd90c",
-    "tools/consolelib/pactor.py": "dbc68162b9c7d3c634792dccd1096bd0a627087e19f66e27a13cc61a9ac62295",
-    "tools/consolelib/vara.py": "002c7b5ed9eea1d09ad27606c81832cc2ac18ef4fc6e940c15d4d95c3062429b",
-    "tools/consolelib/ardop.py": "5d5068da56c0c9c371bed251d1ab4c14ebfd8245d5f65837623fc0135455b2b6",
+    "tools/console.py": "661a00cb2a6f7daa36dc5bd44a3143e9441f211305fff36e0d52eb55afb8a7d3",
+    "tools/consolelib/modes.py": "a82d52e0b0cb4a202bd9d9eddee20c6489a2558bb92d2b30712c77450ca34aca",
+    "tools/consolelib/pactor.py": "24819aeb901d4d440c703a730835fcda26fc418d33b0c05ccdbae2e2e748daaf",
+    "tools/consolelib/vara.py": "9df35ac1864de7d7de9243e37b194f1e93fa41fc6011168ff8056faada7c5ec5",
+    "tools/consolelib/ardop.py": "82e4a4cbc661936e51fd70fda6f3496aaed14ba465c597dca3fdc1a0b81f7d95",
     "tools/consolelib/monitor_modes.py": "f67b95796ef00671864956e04619ec2f149dfd558d7fdbc5da6a4cf66cc225b6",
     "tools/consolelib/hflink.py": "72d0818d13233cdd07343a9c93600ff38463f7eede6db6c764bd3078a6f1d1da",
     "tools/consolelib/rtty.py": "8aeaf87dd01d10513bf269d7f755b220c3d09f03a3c6666489691340aae89cf5",
@@ -13958,7 +13958,7 @@
         "mail",
         "listen"
       ],
-      "description": "answer stations that call with mail, beside chat",
+      "description": "answer Winlink callers beside chat",
       "fields": [
         {
           "key": "rf_gain",
@@ -15077,7 +15077,7 @@
           ],
           "required": false,
           "metavar": null,
-          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "help": "the mail system: wl is Winlink, rp is RadioPost. Otherwise use the only system listed for this channel, then [station] mail_system. RadioPost sends queued messages and fetches waiting mail.",
           "group": "flight"
         },
         {
@@ -15094,7 +15094,7 @@
           "choices": null,
           "required": false,
           "metavar": "FILE|delivery|long|noise[:SIZE]|outbox|again",
-          "help": "a message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
+          "help": "a Winlink message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
           "group": "flight"
         },
         {
@@ -15111,7 +15111,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "list waiting CMS mail and defer every proposal",
+          "help": "list waiting Winlink CMS mail and defer every proposal",
           "group": "flight"
         },
         {
@@ -15128,7 +15128,7 @@
           "choices": null,
           "required": false,
           "metavar": "MID",
-          "help": "pull only these MIDs or unique prefixes; defer the rest",
+          "help": "pull only these Winlink MIDs or unique prefixes; defer the rest",
           "group": "flight"
         },
         {
@@ -15145,7 +15145,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "choose messages at each proposal batch; timeout defers all",
+          "help": "choose Winlink messages at each proposal batch; timeout defers all",
           "group": "flight"
         },
         {
@@ -15179,7 +15179,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "client name and version to announce; defaults to [station] client_sid",
+          "help": "Winlink client name and version to announce; defaults to [station] client_sid",
           "group": "flight"
         },
         {
@@ -15390,7 +15390,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "PACTOR-3 mail: robust call, long cycles, confirmed close; fetches, and uploads with --send. The default; a station listed with PACTOR-1 or PACTOR-2 only gets that mail preset unless this is named",
+          "help": "PACTOR-3 mail: robust call, long cycles, confirmed close. The default; a station listed with PACTOR-1 or PACTOR-2 only gets that mail preset unless this is named",
           "group": "mail and presets"
         },
         {
@@ -17474,7 +17474,7 @@
           ],
           "required": false,
           "metavar": null,
-          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "help": "the mail system: wl is Winlink, rp is RadioPost. Otherwise use the only system listed for this channel, then [station] mail_system. RadioPost sends queued messages and fetches waiting mail.",
           "group": "flight"
         },
         {
@@ -17491,7 +17491,7 @@
           "choices": null,
           "required": false,
           "metavar": "FILE|delivery|long|noise[:SIZE]|outbox|again",
-          "help": "a message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
+          "help": "a Winlink message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
           "group": "flight"
         },
         {
@@ -17508,7 +17508,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "list waiting CMS mail and defer every proposal",
+          "help": "list waiting Winlink CMS mail and defer every proposal",
           "group": "flight"
         },
         {
@@ -17525,7 +17525,7 @@
           "choices": null,
           "required": false,
           "metavar": "MID",
-          "help": "pull only these MIDs or unique prefixes; defer the rest",
+          "help": "pull only these Winlink MIDs or unique prefixes; defer the rest",
           "group": "flight"
         },
         {
@@ -17542,7 +17542,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "choose messages at each proposal batch; timeout defers all",
+          "help": "choose Winlink messages at each proposal batch; timeout defers all",
           "group": "flight"
         },
         {
@@ -17576,7 +17576,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "client name and version to announce; defaults to [station] client_sid",
+          "help": "Winlink client name and version to announce; defaults to [station] client_sid",
           "group": "flight"
         },
         {
@@ -17777,7 +17777,7 @@
           ],
           "required": false,
           "metavar": null,
-          "help": "tx sends to the gateway; rx only receives from it (default %(default)s)",
+          "help": "tx sends and receives, rx only receives (default %(default)s)",
           "group": "VARA link"
         },
         {
@@ -17899,7 +17899,7 @@
           "choices": null,
           "required": false,
           "metavar": "PATH",
-          "help": "a credential to put on the line; otherwise it goes into the arm's environment and never into the transcript",
+          "help": "a Winlink password file; otherwise it goes into the arm's environment and never into the transcript",
           "group": "transmit and credentials"
         },
         {
@@ -17983,6 +17983,29 @@
           "group": "positional arguments"
         },
         {
+          "key": "bw",
+          "dest": "bw",
+          "flags": [
+            "--bw"
+          ],
+          "nargs": null,
+          "type": "int",
+          "action": "_StoreAction",
+          "default": null,
+          "const": null,
+          "choices": [
+            200,
+            500,
+            1000,
+            2000,
+            2400
+          ],
+          "required": false,
+          "metavar": null,
+          "help": "the width this arm calls at; default the width the channel is listed at",
+          "group": "options"
+        },
+        {
           "key": "try_burst_more",
           "dest": "try_burst_more",
           "flags": [
@@ -18031,29 +18054,6 @@
           "required": false,
           "metavar": null,
           "help": "open with a Burst call, up to five times, and no legacy ARDOP connection. Default: the usual call, with Burst offered once linked",
-          "group": "options"
-        },
-        {
-          "key": "bw",
-          "dest": "bw",
-          "flags": [
-            "--bw"
-          ],
-          "nargs": null,
-          "type": "int",
-          "action": "_StoreAction",
-          "default": null,
-          "const": null,
-          "choices": [
-            200,
-            500,
-            1000,
-            2000,
-            2400
-          ],
-          "required": false,
-          "metavar": null,
-          "help": "the width this arm calls at; default the width the channel is listed at",
           "group": "options"
         },
         {
@@ -18123,7 +18123,7 @@
           "choices": null,
           "required": false,
           "metavar": "PATH",
-          "help": "a credential to put on the line; otherwise it goes into the arm's environment and never into the transcript",
+          "help": "a Winlink password file; otherwise it goes into the arm's environment and never into the transcript",
           "group": "options"
         },
         {
@@ -18375,7 +18375,7 @@
           ],
           "required": false,
           "metavar": null,
-          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "help": "the mail system: wl is Winlink, rp is RadioPost. Otherwise use the only system listed for this channel, then [station] mail_system. RadioPost sends queued messages and fetches waiting mail.",
           "group": "flight"
         },
         {
@@ -18392,7 +18392,7 @@
           "choices": null,
           "required": false,
           "metavar": "FILE|delivery|long|noise[:SIZE]|outbox|again",
-          "help": "a message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
+          "help": "a Winlink message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
           "group": "flight"
         },
         {
@@ -18409,7 +18409,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "list waiting CMS mail and defer every proposal",
+          "help": "list waiting Winlink CMS mail and defer every proposal",
           "group": "flight"
         },
         {
@@ -18426,7 +18426,7 @@
           "choices": null,
           "required": false,
           "metavar": "MID",
-          "help": "pull only these MIDs or unique prefixes; defer the rest",
+          "help": "pull only these Winlink MIDs or unique prefixes; defer the rest",
           "group": "flight"
         },
         {
@@ -18443,7 +18443,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "choose messages at each proposal batch; timeout defers all",
+          "help": "choose Winlink messages at each proposal batch; timeout defers all",
           "group": "flight"
         },
         {
@@ -18477,7 +18477,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "client name and version to announce; defaults to [station] client_sid",
+          "help": "Winlink client name and version to announce; defaults to [station] client_sid",
           "group": "flight"
         },
         {
@@ -19009,7 +19009,7 @@
           ],
           "required": false,
           "metavar": null,
-          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "help": "the mail system: wl is Winlink, rp is RadioPost. Otherwise use the only system listed for this channel, then [station] mail_system. RadioPost sends queued messages and fetches waiting mail.",
           "group": "flight"
         },
         {
@@ -19026,7 +19026,7 @@
           "choices": null,
           "required": false,
           "metavar": "FILE|delivery|long|noise[:SIZE]|outbox|again",
-          "help": "a message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
+          "help": "a Winlink message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
           "group": "flight"
         },
         {
@@ -19043,7 +19043,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "list waiting CMS mail and defer every proposal",
+          "help": "list waiting Winlink CMS mail and defer every proposal",
           "group": "flight"
         },
         {
@@ -19060,7 +19060,7 @@
           "choices": null,
           "required": false,
           "metavar": "MID",
-          "help": "pull only these MIDs or unique prefixes; defer the rest",
+          "help": "pull only these Winlink MIDs or unique prefixes; defer the rest",
           "group": "flight"
         },
         {
@@ -19077,7 +19077,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "choose messages at each proposal batch; timeout defers all",
+          "help": "choose Winlink messages at each proposal batch; timeout defers all",
           "group": "flight"
         },
         {
@@ -19111,7 +19111,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "client name and version to announce; defaults to [station] client_sid",
+          "help": "Winlink client name and version to announce; defaults to [station] client_sid",
           "group": "flight"
         },
         {
@@ -19664,7 +19664,7 @@
           ],
           "required": false,
           "metavar": null,
-          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "help": "the mail system: wl is Winlink, rp is RadioPost. Otherwise use the only system listed for this channel, then [station] mail_system. RadioPost sends queued messages and fetches waiting mail.",
           "group": "flight"
         },
         {
@@ -19681,7 +19681,7 @@
           "choices": null,
           "required": false,
           "metavar": "FILE|delivery|long|noise[:SIZE]|outbox|again",
-          "help": "a message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
+          "help": "a Winlink message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
           "group": "flight"
         },
         {
@@ -19698,7 +19698,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "list waiting CMS mail and defer every proposal",
+          "help": "list waiting Winlink CMS mail and defer every proposal",
           "group": "flight"
         },
         {
@@ -19715,7 +19715,7 @@
           "choices": null,
           "required": false,
           "metavar": "MID",
-          "help": "pull only these MIDs or unique prefixes; defer the rest",
+          "help": "pull only these Winlink MIDs or unique prefixes; defer the rest",
           "group": "flight"
         },
         {
@@ -19732,7 +19732,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "choose messages at each proposal batch; timeout defers all",
+          "help": "choose Winlink messages at each proposal batch; timeout defers all",
           "group": "flight"
         },
         {
@@ -19766,7 +19766,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "client name and version to announce; defaults to [station] client_sid",
+          "help": "Winlink client name and version to announce; defaults to [station] client_sid",
           "group": "flight"
         },
         {
@@ -20319,7 +20319,7 @@
           ],
           "required": false,
           "metavar": null,
-          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "help": "the mail system: wl is Winlink, rp is RadioPost. Otherwise use the only system listed for this channel, then [station] mail_system. RadioPost sends queued messages and fetches waiting mail.",
           "group": "flight"
         },
         {
@@ -20336,7 +20336,7 @@
           "choices": null,
           "required": false,
           "metavar": "FILE|delivery|long|noise[:SIZE]|outbox|again",
-          "help": "a message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
+          "help": "a Winlink message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
           "group": "flight"
         },
         {
@@ -20353,7 +20353,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "list waiting CMS mail and defer every proposal",
+          "help": "list waiting Winlink CMS mail and defer every proposal",
           "group": "flight"
         },
         {
@@ -20370,7 +20370,7 @@
           "choices": null,
           "required": false,
           "metavar": "MID",
-          "help": "pull only these MIDs or unique prefixes; defer the rest",
+          "help": "pull only these Winlink MIDs or unique prefixes; defer the rest",
           "group": "flight"
         },
         {
@@ -20387,7 +20387,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "choose messages at each proposal batch; timeout defers all",
+          "help": "choose Winlink messages at each proposal batch; timeout defers all",
           "group": "flight"
         },
         {
@@ -20421,7 +20421,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "client name and version to announce; defaults to [station] client_sid",
+          "help": "Winlink client name and version to announce; defaults to [station] client_sid",
           "group": "flight"
         },
         {
@@ -20973,7 +20973,7 @@
           ],
           "required": false,
           "metavar": null,
-          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "help": "the mail system: wl is Winlink, rp is RadioPost. Otherwise use the only system listed for this channel, then [station] mail_system. RadioPost sends queued messages and fetches waiting mail.",
           "group": "flight"
         },
         {
@@ -20990,7 +20990,7 @@
           "choices": null,
           "required": false,
           "metavar": "FILE|delivery|long|noise[:SIZE]|outbox|again",
-          "help": "a message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
+          "help": "a Winlink message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
           "group": "flight"
         },
         {
@@ -21007,7 +21007,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "list waiting CMS mail and defer every proposal",
+          "help": "list waiting Winlink CMS mail and defer every proposal",
           "group": "flight"
         },
         {
@@ -21024,7 +21024,7 @@
           "choices": null,
           "required": false,
           "metavar": "MID",
-          "help": "pull only these MIDs or unique prefixes; defer the rest",
+          "help": "pull only these Winlink MIDs or unique prefixes; defer the rest",
           "group": "flight"
         },
         {
@@ -21041,7 +21041,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "choose messages at each proposal batch; timeout defers all",
+          "help": "choose Winlink messages at each proposal batch; timeout defers all",
           "group": "flight"
         },
         {
@@ -21075,7 +21075,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "client name and version to announce; defaults to [station] client_sid",
+          "help": "Winlink client name and version to announce; defaults to [station] client_sid",
           "group": "flight"
         },
         {
@@ -21626,7 +21626,7 @@
           ],
           "required": false,
           "metavar": null,
-          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "help": "the mail system: wl is Winlink, rp is RadioPost. Otherwise use the only system listed for this channel, then [station] mail_system. RadioPost sends queued messages and fetches waiting mail.",
           "group": "flight"
         },
         {
@@ -21643,7 +21643,7 @@
           "choices": null,
           "required": false,
           "metavar": "FILE|delivery|long|noise[:SIZE]|outbox|again",
-          "help": "a message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
+          "help": "a Winlink message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
           "group": "flight"
         },
         {
@@ -21660,7 +21660,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "list waiting CMS mail and defer every proposal",
+          "help": "list waiting Winlink CMS mail and defer every proposal",
           "group": "flight"
         },
         {
@@ -21677,7 +21677,7 @@
           "choices": null,
           "required": false,
           "metavar": "MID",
-          "help": "pull only these MIDs or unique prefixes; defer the rest",
+          "help": "pull only these Winlink MIDs or unique prefixes; defer the rest",
           "group": "flight"
         },
         {
@@ -21694,7 +21694,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "choose messages at each proposal batch; timeout defers all",
+          "help": "choose Winlink messages at each proposal batch; timeout defers all",
           "group": "flight"
         },
         {
@@ -21728,7 +21728,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "client name and version to announce; defaults to [station] client_sid",
+          "help": "Winlink client name and version to announce; defaults to [station] client_sid",
           "group": "flight"
         },
         {
@@ -22427,7 +22427,7 @@
           ],
           "required": false,
           "metavar": null,
-          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "help": "the mail system: wl is Winlink, rp is RadioPost. Otherwise use the only system listed for this channel, then [station] mail_system. RadioPost sends queued messages and fetches waiting mail.",
           "group": "flight"
         },
         {
@@ -22444,7 +22444,7 @@
           "choices": null,
           "required": false,
           "metavar": "FILE|delivery|long|noise[:SIZE]|outbox|again",
-          "help": "a message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
+          "help": "a Winlink message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
           "group": "flight"
         },
         {
@@ -22461,7 +22461,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "list waiting CMS mail and defer every proposal",
+          "help": "list waiting Winlink CMS mail and defer every proposal",
           "group": "flight"
         },
         {
@@ -22478,7 +22478,7 @@
           "choices": null,
           "required": false,
           "metavar": "MID",
-          "help": "pull only these MIDs or unique prefixes; defer the rest",
+          "help": "pull only these Winlink MIDs or unique prefixes; defer the rest",
           "group": "flight"
         },
         {
@@ -22495,7 +22495,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "choose messages at each proposal batch; timeout defers all",
+          "help": "choose Winlink messages at each proposal batch; timeout defers all",
           "group": "flight"
         },
         {
@@ -22529,7 +22529,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "client name and version to announce; defaults to [station] client_sid",
+          "help": "Winlink client name and version to announce; defaults to [station] client_sid",
           "group": "flight"
         },
         {
@@ -22740,7 +22740,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "PACTOR-3 mail: robust call, long cycles, confirmed close; fetches, and uploads with --send. The default; a station listed with PACTOR-1 or PACTOR-2 only gets that mail preset unless this is named",
+          "help": "PACTOR-3 mail: robust call, long cycles, confirmed close. The default; a station listed with PACTOR-1 or PACTOR-2 only gets that mail preset unless this is named",
           "group": "mail and presets"
         },
         {
@@ -25005,7 +25005,7 @@
           ],
           "required": false,
           "metavar": null,
-          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "help": "the mail system: wl is Winlink, rp is RadioPost. Otherwise use the only system listed for this channel, then [station] mail_system. RadioPost sends queued messages and fetches waiting mail.",
           "group": "flight"
         },
         {
@@ -25022,7 +25022,7 @@
           "choices": null,
           "required": false,
           "metavar": "FILE|delivery|long|noise[:SIZE]|outbox|again",
-          "help": "a message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
+          "help": "a Winlink message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
           "group": "flight"
         },
         {
@@ -25039,7 +25039,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "list waiting CMS mail and defer every proposal",
+          "help": "list waiting Winlink CMS mail and defer every proposal",
           "group": "flight"
         },
         {
@@ -25056,7 +25056,7 @@
           "choices": null,
           "required": false,
           "metavar": "MID",
-          "help": "pull only these MIDs or unique prefixes; defer the rest",
+          "help": "pull only these Winlink MIDs or unique prefixes; defer the rest",
           "group": "flight"
         },
         {
@@ -25073,7 +25073,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "choose messages at each proposal batch; timeout defers all",
+          "help": "choose Winlink messages at each proposal batch; timeout defers all",
           "group": "flight"
         },
         {
@@ -25107,7 +25107,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "client name and version to announce; defaults to [station] client_sid",
+          "help": "Winlink client name and version to announce; defaults to [station] client_sid",
           "group": "flight"
         },
         {
@@ -25308,7 +25308,7 @@
           ],
           "required": false,
           "metavar": null,
-          "help": "tx sends to the gateway; rx only receives from it (default %(default)s)",
+          "help": "tx sends and receives, rx only receives (default %(default)s)",
           "group": "VARA link"
         },
         {
@@ -25430,7 +25430,7 @@
           "choices": null,
           "required": false,
           "metavar": "PATH",
-          "help": "a credential to put on the line; otherwise it goes into the arm's environment and never into the transcript",
+          "help": "a Winlink password file; otherwise it goes into the arm's environment and never into the transcript",
           "group": "transmit and credentials"
         },
         {
@@ -25522,6 +25522,57 @@
           "group": "options"
         },
         {
+          "key": "try_burst_more",
+          "dest": "try_burst_more",
+          "flags": [
+            "--try-burst-more"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "offer Burst up to five times on this call",
+          "group": "options"
+        },
+        {
+          "key": "burst_only",
+          "dest": "burst_only",
+          "flags": [
+            "--burst-only"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "exchange mail only over Burst. Close the link if the gateway does not answer the offers.",
+          "group": "options"
+        },
+        {
+          "key": "burst_call",
+          "dest": "burst_call",
+          "flags": [
+            "--burst-call"
+          ],
+          "nargs": 0,
+          "type": "str",
+          "action": "_StoreTrueAction",
+          "default": false,
+          "const": true,
+          "choices": null,
+          "required": false,
+          "metavar": null,
+          "help": "open with a Burst call, up to five times, and no legacy ARDOP connection. Default: the usual call, with Burst offered once linked",
+          "group": "options"
+        },
+        {
           "key": "recognize",
           "dest": "recognize",
           "flags": [
@@ -25588,7 +25639,7 @@
           "choices": null,
           "required": false,
           "metavar": "PATH",
-          "help": "a credential to put on the line; otherwise it goes into the arm's environment and never into the transcript",
+          "help": "a Winlink password file; otherwise it goes into the arm's environment and never into the transcript",
           "group": "options"
         },
         {
@@ -26036,7 +26087,7 @@
           ],
           "required": false,
           "metavar": null,
-          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "help": "the mail system: wl is Winlink, rp is RadioPost. Otherwise use the only system listed for this channel, then [station] mail_system. RadioPost sends queued messages and fetches waiting mail.",
           "group": "flight"
         },
         {
@@ -26053,7 +26104,7 @@
           "choices": null,
           "required": false,
           "metavar": "FILE|delivery|long|noise[:SIZE]|outbox|again",
-          "help": "a message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
+          "help": "a Winlink message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
           "group": "flight"
         },
         {
@@ -26070,7 +26121,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "list waiting CMS mail and defer every proposal",
+          "help": "list waiting Winlink CMS mail and defer every proposal",
           "group": "flight"
         },
         {
@@ -26087,7 +26138,7 @@
           "choices": null,
           "required": false,
           "metavar": "MID",
-          "help": "pull only these MIDs or unique prefixes; defer the rest",
+          "help": "pull only these Winlink MIDs or unique prefixes; defer the rest",
           "group": "flight"
         },
         {
@@ -26104,7 +26155,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "choose messages at each proposal batch; timeout defers all",
+          "help": "choose Winlink messages at each proposal batch; timeout defers all",
           "group": "flight"
         },
         {
@@ -26138,7 +26189,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "client name and version to announce; defaults to [station] client_sid",
+          "help": "Winlink client name and version to announce; defaults to [station] client_sid",
           "group": "flight"
         },
         {
@@ -26851,7 +26902,7 @@
           ],
           "required": false,
           "metavar": null,
-          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "help": "the mail system: wl is Winlink, rp is RadioPost. Otherwise use the only system listed for this channel, then [station] mail_system. RadioPost sends queued messages and fetches waiting mail.",
           "group": "flight"
         },
         {
@@ -26868,7 +26919,7 @@
           "choices": null,
           "required": false,
           "metavar": "FILE|delivery|long|noise[:SIZE]|outbox|again",
-          "help": "a message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
+          "help": "a Winlink message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
           "group": "flight"
         },
         {
@@ -26885,7 +26936,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "list waiting CMS mail and defer every proposal",
+          "help": "list waiting Winlink CMS mail and defer every proposal",
           "group": "flight"
         },
         {
@@ -26902,7 +26953,7 @@
           "choices": null,
           "required": false,
           "metavar": "MID",
-          "help": "pull only these MIDs or unique prefixes; defer the rest",
+          "help": "pull only these Winlink MIDs or unique prefixes; defer the rest",
           "group": "flight"
         },
         {
@@ -26919,7 +26970,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "choose messages at each proposal batch; timeout defers all",
+          "help": "choose Winlink messages at each proposal batch; timeout defers all",
           "group": "flight"
         },
         {
@@ -26953,7 +27004,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "client name and version to announce; defaults to [station] client_sid",
+          "help": "Winlink client name and version to announce; defaults to [station] client_sid",
           "group": "flight"
         },
         {
@@ -27687,7 +27738,7 @@
           ],
           "required": false,
           "metavar": null,
-          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "help": "the mail system: wl is Winlink, rp is RadioPost. Otherwise use the only system listed for this channel, then [station] mail_system. RadioPost sends queued messages and fetches waiting mail.",
           "group": "flight"
         },
         {
@@ -27704,7 +27755,7 @@
           "choices": null,
           "required": false,
           "metavar": "FILE|delivery|long|noise[:SIZE]|outbox|again",
-          "help": "a message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
+          "help": "a Winlink message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
           "group": "flight"
         },
         {
@@ -27721,7 +27772,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "list waiting CMS mail and defer every proposal",
+          "help": "list waiting Winlink CMS mail and defer every proposal",
           "group": "flight"
         },
         {
@@ -27738,7 +27789,7 @@
           "choices": null,
           "required": false,
           "metavar": "MID",
-          "help": "pull only these MIDs or unique prefixes; defer the rest",
+          "help": "pull only these Winlink MIDs or unique prefixes; defer the rest",
           "group": "flight"
         },
         {
@@ -27755,7 +27806,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "choose messages at each proposal batch; timeout defers all",
+          "help": "choose Winlink messages at each proposal batch; timeout defers all",
           "group": "flight"
         },
         {
@@ -27789,7 +27840,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "client name and version to announce; defaults to [station] client_sid",
+          "help": "Winlink client name and version to announce; defaults to [station] client_sid",
           "group": "flight"
         },
         {
@@ -28523,7 +28574,7 @@
           ],
           "required": false,
           "metavar": null,
-          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "help": "the mail system: wl is Winlink, rp is RadioPost. Otherwise use the only system listed for this channel, then [station] mail_system. RadioPost sends queued messages and fetches waiting mail.",
           "group": "flight"
         },
         {
@@ -28540,7 +28591,7 @@
           "choices": null,
           "required": false,
           "metavar": "FILE|delivery|long|noise[:SIZE]|outbox|again",
-          "help": "a message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
+          "help": "a Winlink message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
           "group": "flight"
         },
         {
@@ -28557,7 +28608,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "list waiting CMS mail and defer every proposal",
+          "help": "list waiting Winlink CMS mail and defer every proposal",
           "group": "flight"
         },
         {
@@ -28574,7 +28625,7 @@
           "choices": null,
           "required": false,
           "metavar": "MID",
-          "help": "pull only these MIDs or unique prefixes; defer the rest",
+          "help": "pull only these Winlink MIDs or unique prefixes; defer the rest",
           "group": "flight"
         },
         {
@@ -28591,7 +28642,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "choose messages at each proposal batch; timeout defers all",
+          "help": "choose Winlink messages at each proposal batch; timeout defers all",
           "group": "flight"
         },
         {
@@ -28625,7 +28676,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "client name and version to announce; defaults to [station] client_sid",
+          "help": "Winlink client name and version to announce; defaults to [station] client_sid",
           "group": "flight"
         },
         {
@@ -29358,7 +29409,7 @@
           ],
           "required": false,
           "metavar": null,
-          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "help": "the mail system: wl is Winlink, rp is RadioPost. Otherwise use the only system listed for this channel, then [station] mail_system. RadioPost sends queued messages and fetches waiting mail.",
           "group": "flight"
         },
         {
@@ -29375,7 +29426,7 @@
           "choices": null,
           "required": false,
           "metavar": "FILE|delivery|long|noise[:SIZE]|outbox|again",
-          "help": "a message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
+          "help": "a Winlink message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
           "group": "flight"
         },
         {
@@ -29392,7 +29443,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "list waiting CMS mail and defer every proposal",
+          "help": "list waiting Winlink CMS mail and defer every proposal",
           "group": "flight"
         },
         {
@@ -29409,7 +29460,7 @@
           "choices": null,
           "required": false,
           "metavar": "MID",
-          "help": "pull only these MIDs or unique prefixes; defer the rest",
+          "help": "pull only these Winlink MIDs or unique prefixes; defer the rest",
           "group": "flight"
         },
         {
@@ -29426,7 +29477,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "choose messages at each proposal batch; timeout defers all",
+          "help": "choose Winlink messages at each proposal batch; timeout defers all",
           "group": "flight"
         },
         {
@@ -29460,7 +29511,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "client name and version to announce; defaults to [station] client_sid",
+          "help": "Winlink client name and version to announce; defaults to [station] client_sid",
           "group": "flight"
         },
         {
@@ -30192,7 +30243,7 @@
           ],
           "required": false,
           "metavar": null,
-          "help": "the mail system: wl is Winlink, rp is RadioPost; default the only one the mode carries or the station is listed for, else [station] mail_system",
+          "help": "the mail system: wl is Winlink, rp is RadioPost. Otherwise use the only system listed for this channel, then [station] mail_system. RadioPost sends queued messages and fetches waiting mail.",
           "group": "flight"
         },
         {
@@ -30209,7 +30260,7 @@
           "choices": null,
           "required": false,
           "metavar": "FILE|delivery|long|noise[:SIZE]|outbox|again",
-          "help": "a message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
+          "help": "a Winlink message to send; `delivery` sends a test message addressed out of Winlink, its subject naming this gateway and mode; `long` sends lorem text (about 11.6 KB raw, 4.1 KB compressed) so the link can step up; `noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the delivery test, whose body gives the file's name, size and SHA-256; SIZE is bytes or KiB with a k suffix (default 4k, at most 64k); `outbox` offers all queued messages, oldest first. `again` retries the last unfinished mail with the same IDs. Accepted messages move to sent/ only after the mail session completes. Default: fetch all waiting mail and close cleanly; a VARA tx flight sends `delivery`.",
           "group": "flight"
         },
         {
@@ -30226,7 +30277,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "list waiting CMS mail and defer every proposal",
+          "help": "list waiting Winlink CMS mail and defer every proposal",
           "group": "flight"
         },
         {
@@ -30243,7 +30294,7 @@
           "choices": null,
           "required": false,
           "metavar": "MID",
-          "help": "pull only these MIDs or unique prefixes; defer the rest",
+          "help": "pull only these Winlink MIDs or unique prefixes; defer the rest",
           "group": "flight"
         },
         {
@@ -30260,7 +30311,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "choose messages at each proposal batch; timeout defers all",
+          "help": "choose Winlink messages at each proposal batch; timeout defers all",
           "group": "flight"
         },
         {
@@ -30294,7 +30345,7 @@
           "choices": null,
           "required": false,
           "metavar": null,
-          "help": "client name and version to announce; defaults to [station] client_sid",
+          "help": "Winlink client name and version to announce; defaults to [station] client_sid",
           "group": "flight"
         },
         {
@@ -30543,7 +30594,7 @@
           ],
           "required": true,
           "metavar": null,
-          "help": "what the plan is for: send or receive mail or both, chat, reach every station, or sound the bands",
+          "help": "what the plan is for: send or receive Winlink mail or both, chat, reach every station, or sound the bands",
           "group": "options"
         },
         {
@@ -31545,11 +31596,13 @@
           "default": null,
           "const": null,
           "choices": [
+            "pactor",
             "vara",
             "ardop",
-            "aether",
+            "rpr",
             "mercury",
             "data2g",
+            "aether",
             "ion"
           ],
           "required": false,

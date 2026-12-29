@@ -118,3 +118,15 @@ def test_a_tune_power_above_the_clamp_is_said(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(onair.ota, "_play", lambda *a, **k: None)
     onair.tune_carrier(Rig(), None, 0.01, 0.1)
     assert "warning: the TUNE carrier asks 40 W, above the 25 W station clamp" in capsys.readouterr().out
+
+
+def test_phase_and_tune_use_the_scale_found_after_tuning(monkeypatch):
+    rig = Rig(baseline="0.5")
+    rig.power_limits = onair.config.PowerLimits(110, 25, 10, True)
+    power = onair._PhasePower(rig, p1=10, p3=None)
+    power.select(onair.Protocol.PACTOR1, "the call")
+    power.restore()
+    monkeypatch.setattr(onair.ota, "_play", lambda *a, **k: None)
+    onair.tune_carrier(rig, None, 0.01, 0.1)
+    assert rig.levels == pytest.approx([10 / 110, 10 / 110, 25 / 110])
+    assert rig.oneshots == pytest.approx([25 / 110])

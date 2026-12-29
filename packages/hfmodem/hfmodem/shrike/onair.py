@@ -17322,7 +17322,7 @@ def tune_carrier(rig, out_dev, seconds: float, drive: float, *, max_key_s=20.0, 
     low soundcard drive -- because on a data interface the audio level sets the
     output, so lowering only RFPOWER would not do it. RFPOWER is restored after.
     """
-    limits = rig.power_limits if getattr(rig, "asynchronous", False) else config.power_limits()
+    limits = getattr(rig, "power_limits", None) or config.power_limits()
     if not limits.tune_carrier:
         print("  TUNE: nothing keyed -- this rig's tuner does not search on a carrier "
               "(rig profile tune_carrier = false); start a tuning cycle at the rig", flush=True)
@@ -17388,8 +17388,7 @@ class _PhasePower:
         self.rig = rig
         # The level is linear in watts over the rig's full scale -- 0.6 reads back
         # as 60 W on a 100 W rig -- so a watts figure is a level.
-        self.scale, self.clamp = (rig.power_limits if getattr(rig, "asynchronous", False)
-                                  else config.power_limits())[:2]
+        self.scale, self.clamp = (getattr(rig, "power_limits", None) or config.power_limits())[:2]
         self.levels = {Protocol.PACTOR1: None if p1 is None else p1 / self.scale,
                        Protocol.PACTOR2: None if p3 is None else p3 / self.scale,
                        Protocol.PACTOR3: None if p3 is None else p3 / self.scale}
@@ -21225,7 +21224,7 @@ def _unkeyed_goodbye(link) -> str:
 
 
 def _mail_arm(args) -> bool:
-    """Whether this arm is carrying Winlink mail, which is a different arm."""
+    """Whether this arm is carrying mail, which is a different arm."""
     return bool(args.mail_send or args.mail_fetch)
 
 
@@ -21240,7 +21239,7 @@ def _mail_send_callback(host):
 def _pactor_mail(session, host, identity, *, clock=time.monotonic):
     station = config.mail_station()
     send_payload = _mail_send_callback(host)
-    if station.id_in_mail:
+    if station.id_in_mail and hasattr(session, 'identify_on_turns'):
         prefix = None
 
         def send(blob):
@@ -21479,7 +21478,7 @@ def _mail_app_turns(host, mail, *, wait_greeting: bool = False) -> None:
     A calling session emits its first text only after the greeting prompt;
     receiving a banner fragment or SID alone must not release this gate.
     """
-    host.app_turns(allow_breakin=not wait_greeting or bool(mail.session.sent_text))
+    host.app_turns(allow_breakin=not wait_greeting or bool(getattr(mail.session, 'sent_text', True)))
 
 
 def _hold_mail_turns(host, mail, *, wait_greeting: bool = False) -> None:
@@ -21487,7 +21486,10 @@ def _hold_mail_turns(host, mail, *, wait_greeting: bool = False) -> None:
     if host.arq.counters_lost:
         # A greeting with a hole in it can never yield the SID; failing now
         # beats the 120 s mail clock.
-        mail.session.source_lost("a packet was never received")
+        if hasattr(mail.session, 'source_lost'):
+            mail.session.source_lost("a packet was never received")
+        else:
+            mail.session._fail("a packet was never received")
     _mail_app_turns(host, mail, wait_greeting=wait_greeting)
 
 
@@ -22622,7 +22624,7 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
         return (lead if getattr(live, 'transmit', None) is None
                 else getattr(live, 'key_notice', 0))
     if mail:
-        machine.allow_breakin = bool(mail.session.sent_text)
+        machine.allow_breakin = bool(getattr(mail.session, 'sent_text', True))
     if probe.emissions and not getattr(probe, 'peer_breakin', False):
         for entry in probe.emissions:
             if any(e.stream_sample == entry['audio_start'] for e in receiver.emissions):
@@ -23660,7 +23662,7 @@ def _run_p4_link(tx, live, raster, *, role="iss"):
             # P4 mail never interrupts a greeting for queued setup bytes.
             # The turn machine separately requires actual remaining output
             # and a peer offer/idle or a confirmed receive posture.
-            machine.allow_breakin = bool(mail.session.sent_text)
+            machine.allow_breakin = bool(getattr(mail.session, 'sent_text', True))
             if (_p4_mail_progress(mail, machine, max(live.pos, int(live.sample_now())),
                                   drained=_p4_drained(machine.outbox))
                     and probe.stopped is None):
@@ -27235,7 +27237,7 @@ def _run(args, *, admission=None) -> int:
         setattr(args, flag[2:].replace("-", "_"), watts)
         if warning:
             print(warning, flush=True)
-        if not 0.0 < watts <= scale:
+        if not 0.0 < watts or (name != "generic" and watts > scale):
             raise SystemExit(f"{flag} {watts} is not in (0, {scale:.0f}] W")
         if not args.transmit:
             # There is no CAT connection in a dry run -- the rig object is what
@@ -27406,6 +27408,18 @@ def _run(args, *, admission=None) -> int:
               f"{'LSB' if args.p1_ack_lsb else 'MSB'}-first; which codeword goes "
               f"out is the protocol's alternation, not a setting", flush=True)
         if not args.listen_only:
+            if name == "generic" and (args.tune or args.p1_watts or args.p3_watts):
+                from ..core.cat import power_scale
+                from ..core.keying import station
+                cfg = station()
+                command = rig.driver.command if cat_profile else rig.power_command
+                scale = power_scale(profile, command, saved=cfg.rig.max_watts if cfg else None)
+                if not scale:
+                    raise SystemExit("Full power is unknown. Check CAT and [rig] max_watts. Nothing was keyed.")
+                rig.power_limits = config.power_limits()._replace(full_scale_w=scale)
+                for watts in (args.p1_watts, args.p3_watts, rig.power_limits.tune_w if args.tune else None):
+                    if watts and watts > scale:
+                        raise SystemExit(f"{watts:g} W exceeds the radio's {scale:g} W full power.")
             if args.answer:
                 ota.hold_ota_dial(rig, dial)
             rig.arm()
@@ -27784,39 +27798,19 @@ def _run(args, *, admission=None) -> int:
               f"(--link-retries), and that is the one that signs a session off "
               f"with a QRT.", flush=True)
 
-    # Winlink mail rides the held link: a B2F session attached as the host's
-    # application, fed by `deliver` and answering through the ARQ, with
-    # `app_turns` working the changeover per cycle. The exchange's turn order
-    # past the greeting follows the published FBB protocol, and a live session
-    # has run the whole of it -- over ARDOP, not over this transport. WW2MI's CMS
-    # on 2026-08-19 proposed a message, was answered FS, sent the SOH/STX/EOT
-    # blocks and closed clean; the message parsed and was written out. See
-    # `winlink/client.py`, which is where that turn order lives. What this flag
-    # exists to change is the PACTOR half: on this transport the exchange has
-    # reached a break-in field and no further (`tests/shrike/test_holdbudget.py`).
     mail = None
     if _mail_arm(args):
-        from ..winlink import B2FSession, MailScreen, load_outbound
-        from ..winlink.receive import session_options
-        outbox = [load_outbound(p, args.mycall, to=args.mail_to,
-                                subject=args.mail_subject)
-                  for p in (args.mail_send or [])]
-        # Empty invitations cannot distinguish a delayed FS from a stalled
-        # proposal, even after free text. Let B2F detect refusals and the
-        # existing link limits bound a stall.
-        mail = _pactor_mail(
-            B2FSession(args.mycall, role="calling", target=args.dxcall,
-                       password=args.mail_password, outbox=outbox,
-                       grid=config.grid(),
-                       client_sid=config.client_sid(args.mail_sid),
-                       **session_options(args)),
-            host, identity)
+        from ..winlink.receive import calling_session
+        mail = _pactor_mail(calling_session(args, args.dxcall, grid=config.grid()), host, identity)
         from .p3progress import MailProgress
         mail.progress = MailProgress(mail, host.arq,
                                      getattr(args, 'p3_mail_progress_seconds', 120.))
         host.app = mail
-        MailScreen(mail, lambda: host.arq.payload_ledger.reached, lambda: host.arq.keyed_bytes).start()
-        print(f"mail: announcing as {mail.session.sid}", flush=True)
+        mail.start_screen(lambda: host.arq.payload_ledger.reached, lambda: host.arq.keyed_bytes)
+        if getattr(args, 'mail_radiopost', False):
+            print(f'RadioPost: {mail.session.operator} calls {mail.session.called}', flush=True)
+        else:
+            print(f"mail: announcing as {mail.session.sid}", flush=True)
         if getattr(args, "mail_wait_greeting", False):
             print("mail: --mail-wait-greeting: ACK the greeting; defer automatic "
                   "break-in until the mail client has a reply", flush=True)
@@ -30061,10 +30055,9 @@ def _drive_session(args, *, tx, host, sessrx, live, rig, dx, reply, outdir,
             # not the outcome of an experiment about inbound P3 progression.
             print('verdict: ' + tx.timing_trial.verdict(), flush=True)
         if mail is not None:
-            from ..winlink import say_written, summarize, write_inbox
-            mail.screen.finish()
-            print(summarize(mail.session), flush=True)
-            say_written(write_inbox(mail.session, args.mail_out))
+            mail.finish(args.mail_out)
+            if getattr(args, 'mail_radiopost', False) and (mail.session.failure or not mail.session.done):
+                code = code or 1
         if host.arq.transfer_unconfirmed is not None:
             print('verdict: transfer unconfirmed', flush=True)
     return code
@@ -30760,7 +30753,8 @@ def main() -> int:
     _p4_entry_defaults(args)
     _p3_mail_defaults(args)
     args._typed_argv = _redact_argv(typed)
-    args.mail_password = config.mail_password(args.mail_password, args.mail_password_file)
+    from hfmodem.winlink.receive import prepare_mail
+    prepare_mail(p, args)
     return run(args)
 
 

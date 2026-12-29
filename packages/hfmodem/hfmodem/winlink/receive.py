@@ -137,7 +137,30 @@ class ReceivePolicy:
 
 
 def add_receive_argument(parser):
-    parser.add_argument('--mail-receive', default='', help='shared Winlink receive policy (JSON)')
+    parser.add_argument('--mail-receive', default='', help='mail receive policy (JSON)')
+    parser.add_argument('--mail-radiopost', action='store_true', help='exchange mail with a RadioPost gateway')
+
+
+def prepare_mail(parser, args):
+    from ..core import config
+    if args.mail_radiopost:
+        if args.mail_send:
+            parser.error('--mail-send is for Winlink messages')
+        args.mail_fetch = True
+    else:
+        args.mail_password = config.mail_password(args.mail_password, args.mail_password_file)
+
+
+def calling_session(args, target, **options):
+    if getattr(args, 'mail_radiopost', False):
+        from ..radiopost.session import gateway
+        return gateway(args.mycall, target, args.mail_receive)
+    from ..core import config
+    from . import B2FSession, load_outbound
+    outbox = [load_outbound(p, args.mycall, to=args.mail_to, subject=args.mail_subject)
+              for p in args.mail_send or ()]
+    return B2FSession(args.mycall, role='calling', target=target, password=args.mail_password, outbox=outbox,
+                      client_sid=config.client_sid(args.mail_sid), **options, **session_options(args))
 
 
 def session_options(args):

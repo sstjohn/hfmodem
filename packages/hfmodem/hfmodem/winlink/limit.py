@@ -79,7 +79,8 @@ class MailLimit:
 
     @property
     def peer(self) -> str:
-        return self.meter.client.session.target or 'the peer'
+        session = self.meter.client.session
+        return getattr(session, 'called', None) or session.target or 'the peer'
 
     @property
     def reason(self) -> str:

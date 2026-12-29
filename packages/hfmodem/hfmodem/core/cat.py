@@ -7,11 +7,13 @@ from collections import deque
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import cache
 import logging
 import math
 import os
 import re
 import socket
+import sys
 import threading
 import time
 from typing import ContextManager, Protocol
@@ -33,6 +35,50 @@ EMERGENCY_S = 0.4
 STRAY_S = 0.05
 REPLY_LIMIT = 4096
 SAMPLE_RATE = 48000
+
+
+@cache
+def _scale_notice(saved, live):
+    print(f'The station file says {saved:g} W at full power. Hamlib reports {live:g} W. '
+          f'Using {max(saved, live):g} W.', file=sys.stderr, flush=True)
+
+
+def power_scale(profile, command, *, saved=None, listed=None):
+    """Watts at RFPOWER 1.0, on the current band. Call only with the radio unkeyed."""
+    saved = saved or profile.get('max_watts')
+    if profile.get('audio_chain') != 'generic':
+        return saved
+    model = profile.get('radio_model') or profile.get('model')
+    own = next((row['max_watts'] for row in RIGS.values()
+                if model and row['model'] == model and row.get('max_watts')), None)
+    if own:
+        return saved or own
+    if command is None:
+        return saved or (listed() if listed else None)
+
+    def ask(line, field):
+        reply = command(line) or ''
+        if ':' in reply:
+            return RigctldCat._reading(reply, field)
+        return reply.strip().partition('\n')[0]
+
+    try:
+        dial = ask('f', 'Frequency')
+        mode = ask('m', 'Mode')
+        if not dial.isdecimal() or int(dial) <= 0 or not re.fullmatch(r'[\w-]+', mode, re.ASCII):
+            raise ValueError
+        mw = ask(f'\\power2mW 1.0 {dial} {mode}', 'Power mW')
+        if not mw.isdecimal() or not 0 < int(mw) <= 2**31 - 1:
+            raise ValueError
+        live = int(mw) / 1000
+    except (RigError, OSError, ValueError):
+        # These drivers can exceed their listed HF power even on USB.
+        if model in (1020, 1029, 1041, 2029, 2043, 2044, 2045, 2047):
+            return None
+        return saved or (listed() if listed else None)
+    if saved and saved != live:
+        _scale_notice(saved, live)
+    return max(saved or 0, live)
 
 
 class QueryRefused(RigError):
@@ -220,8 +266,7 @@ class _Driver:
                 self._active_deadline = None
                 self._condition.notify_all()
 
-    def _power(self, watts):
-        maximum = self.profile.get('max_watts')
+    def _power(self, watts, maximum):
         if maximum is None:
             raise RigError('power scaling unknown for this rig')
         if (not isinstance(watts, (float, int)) or isinstance(watts, bool)
@@ -890,7 +935,7 @@ class YaesuCat(SerialTransport):
         return state
 
     def set_power(self, watts):
-        self._power(watts)
+        self._power(watts, self.profile.get('max_watts'))
         if watts != int(watts):
             raise RigError('Yaesu power requires whole watts')
         self.write(f'PC{int(watts):03d};')
@@ -1158,7 +1203,7 @@ class RigctldCat(_Driver):
         return state
 
     def set_power(self, watts):
-        maximum = self._power(watts)
+        maximum = self._power(watts, power_scale(self.profile, self.command))
         self.command(f'L RFPOWER {watts / maximum:g}')
 
     def read(self, command, prefix):

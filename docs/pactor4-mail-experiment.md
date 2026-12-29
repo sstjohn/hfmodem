@@ -29,7 +29,7 @@ timeout 20 s, hold 16 cycles, answers 0.925 s after a short packet's onset and
 Data goes as SL3 robust longs after the v13/v60 ladder (`--p4-data long`,
 `--p4-long-level 3`); arms `chain-a` and `chain-b` send body data
 instead. It selects p4-bench, long cycles, QRM guard off and the mail client,
-which fetches waiting mail and uploads only what `--send` names. The link has
+which [exchanges Winlink or RadioPost mail](CONSOLE.md#which-mail-system-a-call-uses). The link has
 no fixed time limit unless `--p4-link-timeout` sets one. Once the gateway has
 been read on PACTOR-4, the link ends after more than MAXError silent cycles,
 default 70, a long counting as three: 71 shorts or 24 longs, 90 s. A gateway

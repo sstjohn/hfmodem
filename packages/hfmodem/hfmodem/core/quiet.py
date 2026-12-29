@@ -24,7 +24,7 @@ _YAESU_ASK = r'(?:FA|MD0|MD1|SH0|NA0|RG0|GT0|RF0|IS0|PC|ID|VS|AC)'
 _SERIAL = re.compile(rf'(?:(?:{_YAESU}|{_YAESU_ASK}|FB|AI0?|TX0?|[RXF]T|(?:GT|PA|RA|RG|NR|BC|NB)0|CO00);)+')
 _RIGCTLD = re.compile(
     r'[fmvst]|q|(?:[lu]|\\get_(?:level|func)) \w+|\\get_(?:freq|mode|vfo|split_vfo|ptt)|\\get_conf \w+'
-    r'|\\dump_caps|\\set_cache \d+|T 0|\\set_ptt 0'
+    r'|\\power2mW 1\.0 \d+ [\w-]+|\\dump_caps|\\set_cache \d+|T 0|\\set_ptt 0'
     r'|(?:F|\\set_freq) \d+|(?:M|\\set_mode) [\w-]+ \d+|(?:V|\\set_vfo) VFO[AB]'
     r'|(?:L|\\set_level) (?:RF|RFPOWER|AGC|PREAMP|ATT) [\d.]+(?:e-?\d+)?'
     rf'|\\send_(?:raw(?: ;| 0)|cmd) (?:{_YAESU}|{_YAESU_ASK});', re.ASCII)

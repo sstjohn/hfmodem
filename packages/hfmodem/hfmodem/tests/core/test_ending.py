@@ -7,7 +7,7 @@ from hfmodem import cli
 from hfmodem.core import ending, software
 from hfmodem.operator import bootstrap
 
-LIVE = ['0.10.3', '0.11.0', '0.11.9', '0.11.0.dev3', '0.11.0rc1']
+LIVE = ['0.10.4', '0.11.0', '0.11.9', '0.11.0.dev3', '0.11.0rc1']
 GONE = ['0.12.0', '0.12.0.dev1', '0.12.0rc1', '0.20.0', '1.0.0']
 
 

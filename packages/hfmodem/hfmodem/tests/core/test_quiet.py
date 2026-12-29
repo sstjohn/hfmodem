@@ -106,7 +106,7 @@ def test_what_a_retune_needs_still_goes():
                     'TX0;TX;', 'ID;', 'VS;', 'IS0;', 'RF0;', *filter_commands()):
         quiet.check_serial(command)
     for line in ('f', 'F 14105000', 'm', 'M PKTUSB 3000', 'M PKTUSB 0', 't', 'T 0', 'l RFPOWER', 'L RFPOWER 0.05',
-                 'L RFPOWER 1e-05', '\\dump_caps', '\\set_cache 0', '\\get_conf ptt_type', '\\send_raw ; RF0;',
+                 'L RFPOWER 1e-05', '\\power2mW 1.0 14105000 PKTUSB', '\\dump_caps', '\\set_cache 0', '\\get_conf ptt_type', '\\send_raw ; RF0;',
                  *('\\send_raw 0 ' + command for command in filter_commands())):
         quiet.check_rigctld(line)
 

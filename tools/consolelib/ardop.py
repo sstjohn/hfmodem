@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""The ARDOP profile: one Winlink exchange over one held link, `onair.sh ardop-mail`.
+"""The ARDOP profile: one mail exchange over one held link, `onair.sh ardop-mail`.
 
-besra's `run_server` owns the radio and the B2F session together, and `onair.sh`
+besra's `run_server` owns the radio and the mail session together, and `onair.sh`
 gates the channel at the width the line names before it starts. The line is the
 one every ARDOP arm on record was pasted as -- `ardop-mail GW CENTRE BW
 --mail-fetch --mail-timeout S` -- so the console builds that and adds only what
@@ -30,7 +30,7 @@ import re
 from hfmodem.core.config import add_recognition
 from hfmodem.winlink import limit
 
-from . import vara
+from . import mailsystem, vara
 from .modes import CLEARED, Mode, Readout, highest, spoken
 from .operator import mode_root
 from .roster import retrieved_utc
@@ -97,13 +97,6 @@ def channel_arms(args, peer):
 
 
 def arguments(air):
-    air.add_argument('--try-burst-more', action='store_true',
-                     help='offer Burst up to five times on this call')
-    air.add_argument('--burst-only', action='store_true',
-                     help='exchange mail only over Burst. Close the link if the gateway does not answer the offers.')
-    air.add_argument('--burst-call', action='store_true',
-                     help='open with a Burst call, up to five times, and no legacy ARDOP connection. '
-                          'Default: the usual call, with Burst offered once linked')
     air.add_argument('--bw', type=int, choices=BANDWIDTHS,
                      help='the width this arm calls at; default the width the channel '
                           'is listed at')
@@ -119,10 +112,17 @@ def campaign_arguments(many):
 
 
 def varied(air):
+    air.add_argument('--try-burst-more', action='store_true',
+                     help='offer Burst up to five times on this call')
+    air.add_argument('--burst-only', action='store_true',
+                     help='exchange mail only over Burst. Close the link if the gateway does not answer the offers.')
+    air.add_argument('--burst-call', action='store_true',
+                     help='open with a Burst call, up to five times, and no legacy ARDOP connection. '
+                          'Default: the usual call, with Burst offered once linked')
     add_recognition(air, upgrade=False)
     air.add_argument('--mail-timeout', type=limit.seconds, default=limit.MAIL_LIMIT_S, metavar='S', help=limit.HELP)
     air.add_argument('--mail-password-file', metavar='PATH',
-                     help='a credential to put on the line; otherwise it goes into the '
+                     help='a Winlink password file; otherwise it goes into the '
                           "arm's environment and never into the transcript")
 
 
@@ -133,8 +133,11 @@ def head(mode, peer, args, name):
 
 
 def flags(peer, level, args, directory, send):
-    words = ['--mail-fetch', '--mail-timeout', str(args.mail_timeout),
-             '--mail-sid', args.client_sid, '--mail-out', str(mode_root('ardop') / 'mail')]
+    if getattr(args, 'mail_system', None) == 'rp':
+        words = mailsystem.post_flags(args) + ['--mail-timeout', str(args.mail_timeout)]
+    else:
+        words = ['--mail-fetch', '--mail-timeout', str(args.mail_timeout),
+                 '--mail-sid', args.client_sid, '--mail-out', str(mode_root('ardop') / 'mail')]
     for name in ('recognize', 'wide'):
         if (value := getattr(args, name, None)) is not None:
             words.append(f'--{"" if value else "no-"}{name}')
@@ -154,8 +157,7 @@ def flags(peer, level, args, directory, send):
         words.append('--burst-call')
     if send:
         words += send_flags(send)
-    password = (str(Path(args.mail_password_file).expanduser().resolve())
-                if args.mail_password_file else None)
+    password = mailsystem.password_file(args)
     if password:
         words += ['--mail-password-file', password]
     return words, dict(bw_hz=width(args, peer), listed_bw_hz=peer['bw_hz'],

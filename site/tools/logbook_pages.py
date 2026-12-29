@@ -378,7 +378,7 @@ def metadata():
     rows = public_rows()
     result = {
         'about/index.html': ('About hfmodem · HF modes and recorded results', 'HF data modes, recorded contacts and measured results from the W9SSJ station.'),
-        'start/index.html': ('Start with hfmodem · setup and operation', 'Install hfmodem, set up a station, receive Winlink mail and find the operator guides.'),
+        'start/index.html': ('Start with hfmodem · setup and operation', 'Install hfmodem, set up a station, exchange Winlink and RadioPost mail and find the operator guides.'),
     }
     for row in rows:
         started = row['startedUtc'].replace('T', ' ').removesuffix('Z')

@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""The station's B2F byte pipe on the connected-packet owner thread."""
+"""The station's mail byte pipe on the connected-packet owner thread."""
 from collections import deque
 import time
 
 from hfmodem.ax25.connected import DISC, DM, FRMR, REJ, RNR, RR, SABM, UA, State, callsign
 from hfmodem.ax25.frame import parse
 from hfmodem.core import console, goodbye
-from hfmodem.winlink import (MAIL_LIMIT_S, MailClient, MailLimit, MailMeter, MailScreen, say_written, summarize,
-                             write_inbox)
+from hfmodem.winlink import B2FSession, MAIL_LIMIT_S, MailClient, MailLimit, MailMeter
 
 
 #: How long a stopped call waits for the far end's answer to its disconnect.
@@ -103,22 +102,25 @@ def run_exchange(runtime, session, gateway, *, timeout=MAIL_LIMIT_S, stopped=lam
     """Connect, exchange, close and retire before releasing the station lane."""
     attachment = runtime.attach('mail', session=session)
     host = attachment.host
-    outbound = len(session._out)
+    winlink = isinstance(session, B2FSession)
+    outbound = len(session._out) if winlink else 0
     limit = MailLimit(MailMeter(host.client, lambda: runtime.engine.delivered), timeout,
                       heard=lambda: runtime.engine.frames_heard)
     ended = 'the run was cut short before the link was decided'
     engine = runtime.engine
-    screen = MailScreen(host.client, lambda: engine.delivered,
-                        lambda: sum(len(frame.payload) for frame in tuple(engine.offered))).start()
+    host.client.start_screen(lambda: engine.delivered,
+                             lambda: sum(len(frame.payload) for frame in tuple(engine.offered)))
     ok = left = linked = False
 
     def status():
         return runtime._call(lambda: (host.connected, host.down, session.done,
-                                      session.failure, len(session.sent_mids)))
+                                      session.failure, len(session.sent_mids) if winlink else 0))
 
     try:
-        print(f'mail: {session.mycall.upper()} -> {gateway.upper()} — connecting '
-              f'as {session.sid}', flush=True)
+        if winlink:
+            print(f'mail: {session.mycall.upper()} -> {gateway.upper()} — connecting as {session.sid}', flush=True)
+        else:
+            print(f'RadioPost: {session.operator} calls {gateway}', flush=True)
         ready()
         runtime._call(lambda: runtime.engine.connect(gateway.upper()))
         while True:
@@ -202,12 +204,9 @@ def run_exchange(runtime, session, gateway, *, timeout=MAIL_LIMIT_S, stopped=lam
                 print('mail: exchange complete — closing' if ok else
                       'mail: exchange failed — ' + ended, flush=True)
                 print(f'session ended: {ended}', flush=True)
-                screen.finish()
                 if left:
                     print(goodbye.NOT_LINKED if not linked else goodbye.CLOSED
                           if host.reason in ('peer confirmed disconnect', 'peer disconnect')
                           else goodbye.unconfirmed(STOP_CLOSE_S), flush=True)
-                print(summarize(session), flush=True)
-                if outdir is not None:
-                    say_written(write_inbox(session, outdir))
+                host.client.finish(outdir)
     return 0 if ok else 1

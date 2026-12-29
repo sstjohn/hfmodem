@@ -34,7 +34,7 @@ transmit   = false
 
 id_interval_s = 540             # configured identification interval
 id_reminder   = false           # show chat and mail ID reminders on screen
-id_in_mail    = false           # identify with PACTOR and VARA mail offers
+id_in_mail    = false           # identify with PACTOR and VARA Winlink offers
 id_mode       = "mode"          # mode | cw | none
 closing_cwid  = true            # VARA chat closing CW; distinct CW identity keeps it on
 
@@ -53,7 +53,7 @@ client_sid = "HFM-0.2"
 # Relative paths are based at this file; omitted/empty uses ~/radio/outbox.
 # mail_dir = "~/radio/outbox"
 
-# The mail system `fly` uses, in a mode that carries both, for a station listed for both
+# The mail system `fly` and `campaign` use for a station listed for both
 # Winlink ("wl") and RadioPost ("rp"), or for neither. --mail on the command line wins.
 # mail_system = "wl"
 

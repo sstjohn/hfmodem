@@ -85,23 +85,23 @@ Send and receive mail
   wl mail reply|forward MID
                            answer or pass on a message
   wl mail listen --band 40
-                           answer stations that call with mail, beside chat
+                           answer Winlink callers beside chat
   wl mail held status|list|refused
                            mail held here for other stations
   wl mail held headers|pause|release|delete MID
                            look at a held message, or say what becomes of it
   MODE fly CALL --band 40 --sense --dry-run
-                           call one gateway; vara also needs --bw 2300,
+                           call one gateway at its listed width,
                            pactor is PACTOR-3 unless you add --p4-mail;
                            --mail SYSTEM is wl or rp
-  MODE fly CALL --sense --send outbox --dry-run
-                           the same, and send the queue
+  MODE fly CALL --sense --mail wl --send outbox --dry-run
+                           send the Winlink queue and fetch mail
   MODE campaign --band 80 --cycles 3 --sense --dry-run
                            call each gateway on a band until it answers
   campaign --band 80 --sense --dry-run --with pactor --with vara --bw 2300
                            one campaign in several modes
   plan new --goal both --band 80 40
-                           rank whom to call, and why; --go also calls them
+                           rank Winlink gateways; --go also calls them
   plan show|run FILE       show a plan and its results, or carry it on
   rp peers                 list RadioPost gateways and their channels
   rp key|credential|trust  this station's RadioPost account
@@ -307,7 +307,7 @@ def fly_arguments(parser, mode, own, flight):
                             'default: IDCALL, [station] idcall, then digital mycall')
     mailsystem.add_choice(flight)
     flight.add_argument('--send', metavar='FILE|delivery|long|noise[:SIZE]|outbox|again',
-                        help='a message to send; `delivery` sends a test message addressed out of Winlink, '
+                        help='a Winlink message to send; `delivery` sends a test message addressed out of Winlink, '
                              'its subject naming this gateway and mode; `long` sends lorem text '
                              '(about 11.6 KB raw, 4.1 KB compressed) so the link can step up; '
                              '`noise:SIZE` attaches SIZE random bytes, which B2F cannot compress, to the '
@@ -319,7 +319,7 @@ def fly_arguments(parser, mode, own, flight):
     from consolelib.mail import receive_arguments
     receive_arguments(flight)
     flight.add_argument('--mail-sid', dest='client_sid', default='',
-                        help='client name and version to announce; defaults to [station] client_sid')
+                        help='Winlink client name and version to announce; defaults to [station] client_sid')
 
     recording = parser.add_argument_group('witness and recording')
     from hfmodem.core.recording import add_recording_argument

@@ -30,6 +30,8 @@ from pathlib import Path
 import re
 from typing import Callable, Mapping, Sequence
 
+from hfmodem.core.config import MAIL_SYSTEMS
+
 KNOWN = ('pactor', 'vara', 'ardop', 'rpr', 'mercury', 'data2g', 'aether', 'ion')
 #: Everything that holds the rig's card under a lock of its own. The RTTY
 #: terminal is one and is not a campaign mode, which `multimode` takes every
@@ -207,7 +209,7 @@ class Mode:
     records: Callable | None = None             # (mode) -> its arm records, in CORE's spelling
     readout: Callable | None = None             # (mode, record, text) -> Readout
     ladder: Sequence[str] = ()                  # the report's rungs, lowest first; see `rungs`
-    mail: Sequence[str] = ('wl',)               # the mail systems it carries, of `config.MAIL_SYSTEMS`
+    mail: Sequence[str] = tuple(MAIL_SYSTEMS)      # the mail systems it carries, of `config.MAIL_SYSTEMS`
     mails: Callable | None = None               # (args) -> whether this arm carries mail; None is always
     # `resolve` names these when a command runs, never when a module loads.
     roster: Path | None = None                  # peers.json: channels, spacing, gain points

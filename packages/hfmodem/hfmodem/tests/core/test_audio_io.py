@@ -231,7 +231,7 @@ def test_a_latch_silences_the_block_that_calls_for_it_and_every_one_after(make, 
     io.arm(np.ones(10 * BLOCK, np.float32), 0, 1)
     stamps = {"flag": lambda k: (k, k, k + 1),
               "non-finite": lambda k: (k, float("nan") if k == 2 else k, k + 1),
-              "backstep": lambda k: (k if k != 2 else -1, k, k + 1)}[cause]
+              "backstep": lambda k: (k, k if k != 2 else -1, k + 1)}[cause]
     played, popped = _run(io, 5, stamps=stamps,
                           flags=lambda k: audio_io.INPUT_OVERFLOW * (k == 2 and cause == "flag"))
     assert played[:2 * BLOCK].all() and not played[2 * BLOCK:].any()

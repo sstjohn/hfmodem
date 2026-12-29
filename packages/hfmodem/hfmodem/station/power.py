@@ -9,9 +9,10 @@ import math
 import time
 
 from hfmodem.core import volume
+from hfmodem.core.cat import RigctldCat, power_scale
 from hfmodem.core.config import LowPower, clamp_power, spell_power
 from hfmodem.core.rig import RigError
-from hfmodem.core.rigs import CAT_BACKENDS
+from hfmodem.core.rigs import CAT_BACKENDS, RIGS
 
 #: The lowest peak of a tone in dBFS that 16 bits carry well: with dither, its noise is
 #: then 24 dB down in the radio's passband.
@@ -30,21 +31,22 @@ def near(watts: float, wanted: float) -> bool:
 def read(rig, cfg) -> float | None:
     """What the rig is set to, or None when it does not say. The caller holds the CAT."""
     try:
+        if CAT_BACKENDS[cfg.rig.cat] == 'guard':
+            return None
         if CAT_BACKENDS[cfg.rig.cat] == 'serial':
             value = float(rig.cat.read('PC;', 'PC'))
         else:
-            values = [line.strip() for line in rig.cat.command('l RFPOWER').splitlines()
-                      if line.strip() and ':' not in line and not line.startswith('RPRT ')]
-            if len(values) != 1:
+            scale = power_scale(cfg.resolved_profile or RIGS[cfg.selected_rig], rig.cat.command, saved=cfg.rig.max_watts)
+            if scale is None:
                 return None
-            value = float(values[0]) * cfg.full_scale_w
+            value = float(RigctldCat._reading(rig.cat.command('l RFPOWER'), 'Level Value')) * scale
         return value if math.isfinite(value) and value >= 0 else None
     except (RigError, ValueError):
         return None
 
 
 @contextmanager
-def _cat(rig):
+def cat_lease(rig):
     """The CAT, once whatever else is using it is done. False if that takes too long."""
     ends = time.monotonic() + CAT_S
     with rig.operations.lease():
@@ -60,7 +62,7 @@ def found(rig, cfg) -> float | None:
     """What the rig is set to now, for `Station.borrow` to put back."""
     if rig.cat is None:
         return None
-    with _cat(rig) as held:
+    with cat_lease(rig) as held:
         return read(rig, cfg) if held else None
 
 
@@ -88,7 +90,7 @@ def hold(rig, cfg, watts: float | None = None, *, say=print) -> float | None:
         if watts is not None:
             say(f'warning: there is no CAT to set the power with; set the radio to {spell_power(watts)} yourself')
         return None
-    with _cat(rig) as held:
+    with cat_lease(rig) as held:
         if not held:
             say('warning: the CAT is busy, so the power setting is not known')
             return None
@@ -141,7 +143,7 @@ def measured(cfg, watts: float, band_m: int | None) -> LowPower:
 def lower(rig, cfg, *, say=print) -> float:
     """Set the radio to its lowest setting, which low power starts from; what it reads."""
     now = None
-    with _cat(rig) as held:
+    with cat_lease(rig) as held:
         if held:
             now = _write(rig, cfg, cfg.lowest_power_w, say)
     if now is None or not near(now, cfg.lowest_power_w):

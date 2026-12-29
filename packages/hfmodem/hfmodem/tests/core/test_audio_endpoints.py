@@ -131,10 +131,11 @@ def test_malformed_selection_never_becomes_a_name(value):
         a.resolve_endpoint(value, 'in', endpoints=[])
 
 
-def test_windows_find_device_refuses_legacy_and_resolves_persisted_identity(monkeypatch):
+@pytest.mark.parametrize('mix_rate', [48000, 44100])
+def test_windows_find_device_refuses_legacy_and_resolves_persisted_identity(monkeypatch, mix_rate):
     a = api()
     monkeypatch.setattr(devices.sys, 'platform', 'win32')
-    monkeypatch.setattr(a, 'enumerate_endpoints', lambda: [endpoint(index=12)])
+    monkeypatch.setattr(a, 'enumerate_endpoints', lambda: [endpoint(index=12, rate=mix_rate)])
     assert devices.find_device(endpoint().selector(), 'in') == 12
     with pytest.raises(SystemExit, match='migrat'):
         devices.find_device('Fixture codec', 'in')

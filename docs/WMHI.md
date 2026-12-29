@@ -99,7 +99,7 @@ connects to the data port. `DATAREADY` says that connection is taken. Then it ca
 
 ```text
 > CAPABILITIES
-< CAPABILITIES WMHI=1.1 PROFILE=HF NAME=hfmodem-Mercury VER=0.10.3 KEYING=MODEM BW=500,2300,2750
+< CAPABILITIES WMHI=1.1 PROFILE=HF NAME=hfmodem-Mercury VER=0.10.4 KEYING=MODEM BW=500,2300,2750
 > MYCALL N0CALL
 < OK
 > BW2300

@@ -41,7 +41,7 @@ def stations(*, now=None, band=None, mode=None):
     `sources`, `reported_utc`) with these added or filled in:
 
     `mode`      a name in `contact.chat_channels.MODES`
-    `kind`      mail (a Winlink gateway), chat, or what the operator wrote
+    `kind`      mail (a gateway), chat, or what the operator wrote
     `bbs`       the callsign its BBS answers to, or None
     `miles`     infinite where the grid is not known
     `talked_utc` when this station last talked with it there, or None

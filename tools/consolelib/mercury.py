@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""The Mercury profile: one Winlink exchange on the station's own Mercury modem.
+"""The Mercury profile: one mail exchange on the station's own Mercury modem.
 
 `consolelib.data2g` and `consolelib.aether` are the same profile over Data2G and
 Aether HF. The launcher starts a private station with the one mode in it, which owns
@@ -9,13 +9,11 @@ entry says. Mercury and Data2G then use the narrower of the two ends' widths; an
 Aether HF link is as wide as the call.
 """
 from contextlib import nullcontext
-import json
-from pathlib import Path
 
 from hfmodem.winlink import limit
 from logbook_view import link
 
-from . import ardop, vara
+from . import ardop, mailsystem, vara
 from .gateways import BANDS
 from .mail import send_flags
 from .modes import Mode
@@ -49,14 +47,12 @@ def profile(name):
         words = ['--mail-fetch', '--mail-timeout', str(timeout), '--mail-sid', args.client_sid,
                  '--mail-out', str(mode_root(name) / 'mail')]
         if getattr(args, 'mail_system', 'wl') == 'rp':
-            words = ['--mail-radiopost', '--mail-timeout', str(timeout)]
-            if getattr(args, 'post_receive', None):
-                words += ['--mail-receive', json.dumps(args.post_receive)]
+            words = mailsystem.post_flags(args) + ['--mail-timeout', str(timeout)]
         elif send:
             words += send_flags(send)
         if scan and name == 'aether':
             words += ['--mail-scan', str(scan)]
-        password = str(Path(args.mail_password_file).expanduser().resolve()) if args.mail_password_file else None
+        password = mailsystem.password_file(args)
         if password:
             words += ['--mail-password-file', password]
         width = ardop.width(args, peer)
@@ -77,7 +73,7 @@ def profile(name):
                 campaign_arguments=campaign_arguments, milestones=link.MILESTONES[name], head=ardop.head, ready=ready,
                 channel_rank=ardop.channel_rank, channel_arms=ardop.channel_arms, verdict=ardop.verdict,
                 disposition=vara.disposition, assess=ardop.assess, dwell_floor_s=vara.WINDOW_S,
-                outcome=vara.outcome, readout=ardop.readout, mail=('wl', 'rp'))
+                outcome=vara.outcome, readout=ardop.readout)
 
 
 PROFILE = profile('mercury')

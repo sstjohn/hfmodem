@@ -10,9 +10,9 @@ hfmodem console pactor fly VE3KPG --band 40 --sense --dry-run
 hfmodem console pactor fly VE3KPG --band 40 --sense --send message.b2f --dry-run
 ```
 
-A call fetches mail in PACTOR-3 with long cycles and a confirmed close.
+A [Winlink or RadioPost call](CONSOLE.md#which-mail-system-a-call-uses) uses PACTOR-3 with long cycles and a confirmed close.
 `--p3-mail` names the same call; `--p4-mail` makes it in PACTOR-4. `--send PATH`
-also offers an outbound message. The line above the command says which call it
+offers a Winlink message. The line above the command says which call it
 is. Check credentials and the resolved command in the preview.
 
 A station listed with PACTOR-1 or PACTOR-2 only is called with the mail preset

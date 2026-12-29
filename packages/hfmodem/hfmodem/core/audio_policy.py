@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Explicit WASAPI admission; never retry a different endpoint or mode."""
+"""WASAPI stream admission and format refusals."""
 from dataclasses import dataclass
 import math
 import sys
+
+
+class FormatRefused(ValueError):
+    """Only a format refusal allows setup to try the next mode."""
 
 
 @dataclass(frozen=True)
@@ -18,6 +22,32 @@ class StreamPolicy:
             raise ValueError('wasapi_auto_convert must be a boolean')
         if self.auto_convert and self.mode != 'shared':
             raise ValueError('WASAPI conversion requires explicit shared mode')
+
+    @property
+    def label(self):
+        return f'WASAPI {self.mode}' + (' with conversion' if self.auto_convert else '')
+
+    def open_error(self, sd, exc):
+        code = exc.args[1] if len(exc.args) > 1 else None
+        host = None
+        if len(exc.args) > 2 and isinstance(exc.args[2], tuple):
+            host = exc.args[2][1] & 0xffffffff
+        elif code == -9996 and hasattr(getattr(sd, '_lib', None), 'Pa_GetLastHostErrorInfo'):
+            # WASAPI reports Initialize failures as paInvalidDevice. sounddevice
+            # includes the HRESULT only for paUnanticipatedHostError.
+            host = sd._lib.Pa_GetLastHostErrorInfo().errorCode & 0xffffffff
+        detail = str(exc)
+        # AUDCLNT_E_DEVICE_IN_USE or paDeviceUnavailable.
+        if (host == 0x8889000A or code == -9985 or 'AUDCLNT_E_DEVICE_IN_USE' in detail
+                or 'busy' in detail.lower()):
+            return ValueError(f'{self.label} endpoint busy. Close other sound programs and try again. {exc}')
+        # PortAudio groups refused WASAPI formats under paInvalidSampleRate.
+        if (isinstance(exc, FormatRefused) or code in (-9998, -9997, -9994)
+                or host in (0x88890008, 0x8889000E)
+                or 'AUDCLNT_E_UNSUPPORTED_FORMAT' in detail or 'AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED' in detail
+                or 'Invalid sample rate' in detail or '[PaErrorCode -9997]' in detail):
+            return FormatRefused(f'Windows refused the {self.label} format at 48000 Hz. {exc}')
+        return ValueError(f'{self.label} stream open failed: {exc}')
 
     def settings(self, sd, input_device, output_device, rate):
         devices = [input_device] + ([] if output_device is None else [output_device])
@@ -38,8 +68,8 @@ class StreamPolicy:
             for device in info:
                 actual = device['default_samplerate']
                 if actual != rate:
-                    raise ValueError(f'WASAPI shared endpoint reports {actual:g} Hz; requested '
-                                     f'{rate:g} Hz; conversion requires wasapi_auto_convert=true')
+                    raise FormatRefused(f'Windows reports {actual:g} Hz for a shared endpoint. '
+                                        f'WASAPI shared at {rate:g} Hz needs conversion.')
         try:
             return sd.WasapiSettings(exclusive=self.mode == 'exclusive',
                                      auto_convert=self.auto_convert)
@@ -54,11 +84,11 @@ class StreamPolicy:
             if fmt is None or self.auto_convert:
                 continue
             if fmt['rate'] != rate:
-                raise ValueError(f"negotiated native {direction} rate {fmt['rate']} Hz; "
-                                 f"requested {rate} Hz; conversion refused")
+                raise FormatRefused(f"negotiated native {direction} rate {fmt['rate']} Hz, "
+                                    f"requested {rate} Hz without conversion")
             if self.mode == 'shared' and fmt['channels'] != channels:
-                raise ValueError(f"negotiated native {direction} channels differ; "
-                                 "shared conversion requires wasapi_auto_convert=true")
+                raise FormatRefused(f"negotiated native {direction} channels differ. "
+                                    "Shared mode needs conversion.")
 
 
 def validate_buffer(blocksize, latency):
@@ -76,7 +106,7 @@ def negotiated(stream, *, rate, channels, blocksize, duplex):
                   latency_s=pair(stream.latency) if duplex else [stream.latency, None])
     if (actual['rate'] != rate or actual['channels'] != [channels, channels]
             or actual['dtype'] != ['float32', 'float32'] or actual['blocksize'] != blocksize):
-        raise ValueError(f'negotiated client format differs from requested profile: {actual}')
+        raise FormatRefused(f'negotiated client format differs from requested profile: {actual}')
     # Check before start, while admission still owns cleanup. These values feed
     # sample offsets and capture holdback as well as the persisted telemetry.
     latencies = actual['latency_s'] if duplex else actual['latency_s'][:1]

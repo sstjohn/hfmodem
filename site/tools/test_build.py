@@ -665,6 +665,11 @@ class SiteBuild(unittest.TestCase):
             self.assertIn('hfmodem wl mail', console)
             self.assertIn('python3 -m pip install hfmodem', console)
             self.assertIn('Start this mail call?', console)
+            start = (root / 'start/index.html').read_text()
+            for route in ('mail', 'radiopost'):
+                self.assertIn(f'href="/{route}/"', start)
+                self.assertIn(f'href="../{route}/', console)
+            self.assertIn('hfmodem rp mail', (root / 'radiopost/index.html').read_text())
             self.assertIn('hfmodem console setup --replace', console)
             self.assertIn('hfmodem wl mail --inbox', console)
             self.assertIn('Send a text message and receive mail', console)

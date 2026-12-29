@@ -14,9 +14,9 @@ key with a credential. Signing needs the `operator` extra:
 `pip install 'hfmodem[operator]'`.
 
 ```sh
-tools/console rp key
-tools/console rp credential HEX
-tools/console rp trust example.org KEYHEX
+hfmodem rp key
+hfmodem rp credential HEX
+hfmodem rp trust example.org KEYHEX
 ```
 
 `rp key` prints the public key to give to the post office. `rp credential` keeps
@@ -26,8 +26,8 @@ whose accounts this station accepts; both stations need the other's.
 To ask a post office for an account over the Internet:
 
 ```sh
-tools/console rp apply n0call@radiopost.org --name 'Name On Licence' --contact EMAIL --execute
-tools/console rp apply
+hfmodem rp apply n0call@radiopost.org --name 'Name On Licence' --contact EMAIL --execute
+hfmodem rp apply
 ```
 
 Its operators check the licence and decide. The second command asks how the
@@ -37,7 +37,7 @@ Stations that only ever meet on the air can run a post office themselves. One of
 them issues every credential:
 
 ```sh
-tools/console rp issue ana@club.example N0CALL KEYHEX --days 365
+hfmodem rp issue ana@club.example N0CALL KEYHEX --days 365
 ```
 
 It prints the two commands to run at the other station. The keys are in
@@ -46,19 +46,19 @@ It prints the two commands to run at the other station. The keys are in
 ## Mail
 
 ```sh
-tools/console rp mail new --to ana@club.example --subject 'Net tonight' --file map.png
-tools/console rp mail list
-tools/console rp mail inbox
-tools/console rp mail read ID --save DIR
-tools/console rp mail reply ID
+hfmodem rp mail new --to ana@club.example --subject 'Net tonight' --file map.png
+hfmodem rp mail list
+hfmodem rp mail inbox
+hfmodem rp mail read ID --save DIR
+hfmodem rp mail reply ID
 ```
 
 These work offline, with the editor and pager of `console wl mail`. An ID may be
 shortened to its first letters.
 
 ```sh
-tools/console rp mail call N0CALL-5 --mode vara
-tools/console rp mail call N0CALL-5 --mode vara --execute
+hfmodem rp mail call N0CALL-5 --mode vara
+hfmodem rp mail call N0CALL-5 --mode vara --execute
 ```
 
 The first prints the plan. `--execute` calls through the running modem that
@@ -68,21 +68,23 @@ sent; the rest stay queued. `--gateway` calls a RadioPost gateway instead, which
 takes mail for everyone. Messages over `--auto` bytes are listed, not fetched;
 `--want ID` fetches them.
 
-For a listed gateway, let the console choose the channel:
+For a listed gateway, let the console choose the channel. Use
+[`fly` or `campaign` with `--mail rp`](CONSOLE.md#which-mail-system-a-call-uses)
+to choose the modem and call one channel or work through a band.
 
 ```sh
-tools/console peers refresh
-tools/console rp peers
-tools/console rp mail call KK4ODA-1
+hfmodem console peers refresh
+hfmodem rp peers
+hfmodem rp mail call KK4ODA-1
 ```
 
 Add `--band 40` to pick a band or `--execute` to tune, listen and call.
-The listed scan time sets a minimum wait. Aether HF repeats unanswered
-calls for at least that long. Use `--host 127.0.0.1` to stay on the running
+Aether HF repeats unanswered calls for at least the listed scan time.
+Use `--host 127.0.0.1` to stay on the running
 modem's current frequency. To choose a channel by ID:
 
 ```sh
-tools/console aether fly N0CALL-1-40m-7102500-2300 --mail rp --sense --dry-run
+hfmodem console aether fly N0CALL-1-40m-7102500-2300 --mail rp --sense --dry-run
 ```
 
 When a link breaks, messages already receipted are done. The next call sends the
@@ -92,8 +94,8 @@ for a week.
 ## Answering
 
 ```sh
-tools/console rp mail listen --band 40
-tools/console chat --radiopost
+hfmodem rp mail listen --band 40
+hfmodem console chat --radiopost
 ```
 
 Both answer RadioPost callers beside chat, over VARA, ARDOP, PACTOR and Aether HF. The call
@@ -110,10 +112,8 @@ hfmodem follows the draft of 2026-12-22 (revision 74ede348c, link protocol 13).
 
 `console chat` and the answering station receive it beside the other
 modes; `/call CALL aether` calls with it, and
-[`console aether fly`](CONSOLE.md#mercury-data2g-aether-hf-and-ion-hf-winlink) exchanges mail with
-a Winlink gateway. With `--mail rp`,
-`console aether fly`, `console data2g fly`, `console mercury fly` and `console ion fly` call a RadioPost
-gateway instead and exchange the queued mail. For other programs, enable
+[`console aether fly`](CONSOLE.md#mercury-data2g-aether-hf-and-ion-hf-mail) calls
+Winlink and RadioPost gateways. For other programs, enable
 [`[protocols.aether]`](../examples/station.toml), which takes VARA's host commands.
 Then `rp mail call N0CALL-5 --mode aether` uses it too.
 `python -m hfmodem.kite FILE.wav` prints the frames in a recording.

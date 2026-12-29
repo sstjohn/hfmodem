@@ -323,7 +323,57 @@ def test_a_timestamp_backstep_cannot_become_loss_on_rebound(stream, clock):
     for i in range(500):
         s.tick(100.006 + i * 128 / 48000)
     assert sa.lost == sa.estimated_lost == 0
-    assert 'backstep' in sa.telemetry()['fault']['reason']
+    report = sa.telemetry()
+    if clock == 'currentTime':
+        assert 'backstep' in report['fault']['reason']
+    else:
+        assert report['timing_valid'] and report['fault'] is None
+        assert report['stamp_backsteps'] == dict(adc=int(clock.startswith('input')),
+                                                 dac=int(clock.startswith('output')))
+
+
+@pytest.mark.parametrize('python', [False, True])
+@pytest.mark.parametrize('underflow', [False, True])
+def test_padding_steps_during_a_burst_do_not_hide_an_underflow(stream, monkeypatch, python, underflow):
+    if python:
+        monkeypatch.setattr(audio_io, 'AudioIo', None)
+    sa, _ = stream()
+    burst = np.full(128 * (600 if underflow else 480), .25, np.float32)
+    at = sa.arm_burst(burst, at=sa.samples)
+    first = at - sa.loop_lat
+    data = np.zeros((128, 1), np.float32)
+    out = np.empty_like(data)
+    for i in range(1, 502):
+        now = 100. + i * 128 / 48000
+        t = audio_io.Times(now - .010 - .010 * (i % 2), now,
+                           now + .014 - .010 * (i % 3 == 0))
+        n0, adc, dac = sa.samples, sa._last[0], sa._dac[0]
+        sa._callback(data, out, 128, t, SimpleNamespace(output_underflow=underflow and i == 501))
+        if underflow and i == 501:
+            assert not out.any()
+            break
+        assert sa.samples == n0 + 128 and sa._last[0] > adc and sa._dac[0] > dac
+        np.testing.assert_allclose(out, .25 if first <= n0 < first + len(burst) else 0., atol=1e-7)
+    report = sa.telemetry()
+    assert report['stamp_backsteps'] == dict(adc=251, dac=167)
+    assert sa.lost == sa.estimated_lost == 0
+    if underflow:
+        assert report['fault']['reason'] == 'output underflow'
+        assert report['fault']['sample'] == 501 * 128 + sa.loop_lat
+        assert report['xruns']['output_underflow'] == 1
+    else:
+        assert report['timing_valid'] and report['fault'] is None
+        assert sa.finish_burst() == at + len(burst)
+
+
+@pytest.mark.parametrize('index', range(3))
+def test_nonfinite_stamps_still_latch(stream, index):
+    sa, _ = stream()
+    times = [99.993, 100.003, 100.017]
+    times[index] = float('nan')
+    data = np.zeros((128, 1), np.float32)
+    sa._callback(data, np.ones_like(data), 128, audio_io.Times(*times), SimpleNamespace())
+    assert 'non-finite' in str(sa.fault())
 
 
 def test_a_sustained_timestamp_gap_invalidates_without_claiming_measured_loss(stream, caplog):

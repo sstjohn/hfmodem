@@ -211,7 +211,7 @@ def gateway_call(peer, args):
     from . import claim, modes
     mode = modes.resolve(peer['mode'])
     words = ['fly', peer['id'], '--mail', 'rp', '--sense', '--execute' if args.execute else '--dry-run']
-    if args.bw:
+    if args.bw and mode.name not in ('pactor', 'rpr'):
         words += ['--bw', str(args.bw)]
     flight = console.parser_for(mode).parse_args(words)
     flight.console_argv = [mode.name, *words]
@@ -229,12 +229,12 @@ def fly(held, args):
     from hfhost.transcript import Transcript
     from hfmodem.radiopost.link import call
     credential = account(held)
-    if args.host is None and args.mode not in ('vara', 'ardop'):
+    if args.host is None and (args.mode not in ('vara', 'ardop') or args.gateway or args.band):
         matches = [peer for peer in gateways(args.mode, args.band) if peer['call'] == args.call.upper()]
         for peer in matches:
-            if args.bw in (None, peer['bw_hz']):
+            if args.bw in (None, peer.get('bw_hz')):
                 return gateway_call(peer, args)
-        if matches or args.band or args.mode in ('mercury', 'data2g', 'ion'):
+        if matches or args.band or args.mode in ('mercury', 'data2g', 'ion', 'pactor', 'rpr'):
             raise ValueError(f'No matching RadioPost channel for {args.call}. Run console peers refresh.')
     args.host = args.host or '127.0.0.1'
     mycall, config = modem(args)
@@ -415,7 +415,8 @@ def build_parser():
                              help='how soon it should go (default %(default)s)')
     flight = box.add_parser('call', help='tune a listed gateway or call through a running modem')
     flight.add_argument('call', metavar='CALL', help='the station to call')
-    flight.add_argument('--mode', choices=('vara', 'ardop', 'aether', 'mercury', 'data2g', 'ion'),
+    from .modes import KNOWN
+    flight.add_argument('--mode', choices=KNOWN,
                         help='the mode to call in')
     flight.add_argument('--band', type=int, help='choose a listed gateway channel on this band in metres')
     flight.add_argument('--bw', type=int, metavar='HZ', help='bandwidth (default listed width or 500)')

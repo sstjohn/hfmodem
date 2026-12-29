@@ -40,7 +40,7 @@ transfers, independent decodes and simulation results.
 
 ## Running hfmodem
 
-Start with the [Winlink quickstart](CONSOLE.md#install-and-receive-winlink-mail)
+Start with the [Winlink and RadioPost quickstart](CONSOLE.md#install-and-exchange-mail)
 or [VARA chat quickstart](CONSOLE.md#vara-chat-quickstart)
 on macOS or Linux. To set up your radio, see
 [Use your own radio](YOUR-RADIO.md).

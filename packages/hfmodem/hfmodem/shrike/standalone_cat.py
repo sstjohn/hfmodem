@@ -191,7 +191,7 @@ class CatRig:
             from ..core.hamlib import rigctld_port
             factory = GenericCat
             endpoint = (cfg.rig.host if cfg else "127.0.0.1", cfg.rig.port if cfg else rigctld_port())
-        driver_profile = dict(profile, max_watts=cfg.full_scale_w) if cfg and args.rig == "generic" else profile
+        driver_profile = dict(profile, max_watts=cfg.rig.max_watts) if cfg and args.rig == "generic" else profile
         self.driver = driver or factory(*endpoint, profile=driver_profile,
             profile_name=args.rig, baud=args.baud or profile["baud"], claim_fd=descriptor,
             max_key_s=args.max_key, voice_max_key_s=voice, tune_max_key_s=tune,
@@ -318,7 +318,10 @@ class CatRig:
             self.pin.__exit__(None, None, None)
             self.pin = None
         try:
-            self.driver.set_power(level * self.power_limits.full_scale_w)
+            if self.profile.get("audio_chain") == "generic":
+                self.driver.command(f"L RFPOWER {level:g}")
+            else:
+                self.driver.set_power(level * self.power_limits.full_scale_w)
             return True
         except RigError as exc:
             self.check_alive()
@@ -333,7 +336,8 @@ class CatRig:
         if self.pin is not None:
             return self.power_readback or ""
         try:
-            return self.driver.command("l RFPOWER").strip()
+            from ..core.cat import RigctldCat
+            return RigctldCat._reading(self.driver.command("l RFPOWER"), "Level Value")
         except RigError as exc:
             self.check_alive()
             warn(f"CAT power read unavailable: {exc}")

@@ -995,7 +995,7 @@ class ProgressWatch:
         if session is None:
             return
         self._advance("mail_stage", session.stage.replace(" ", "-"))
-        self._advance("mail_sent", len(session.sent_mids))
+        self._advance("mail_sent", len(session.sent if hasattr(session, "sent") else session.sent_mids))
         self._advance("mail_done", int(session.done))
 
     def delivered(self, payload: bytes) -> None:
@@ -2487,26 +2487,20 @@ def attach_mail(args, hs: VaraStationHandshake, io, *, identity=None):
     """
     if not (args.mail_send or args.mail_fetch):
         return None, None
-    from hfmodem.winlink.receive import session_options
-    from hfmodem.winlink import B2FSession, MailClient, MailScreen, load_outbound
-    outbox = [load_outbound(p, args.mycall, to=args.mail_to,
-                            subject=args.mail_subject)
-              for p in (args.mail_send or [])]
-    session = B2FSession(args.mycall, role="calling", target=args.gateway,
-                         password=args.mail_password, outbox=outbox,
-                         grid=config.grid(), comment=False,
-                         client_sid=config.client_sid(args.mail_sid),
-                         **session_options(args))
+    from hfmodem.winlink.receive import calling_session
+    from hfmodem.winlink import B2FSession, MailClient
+    session = calling_session(args, args.gateway, grid=config.grid(), comment=False)
     station = config.mail_station()
-    if station.id_in_mail:
+    if isinstance(session, B2FSession) and station.id_in_mail:
         identity = identity or identification.resolve(args.mycall, getattr(args, "idcall", None))
         session.identify_on_turns(identity.cw_call, interval=station.id_interval_s, clock=time.monotonic,
                                   confirmed=lambda: hs.payload_ledger.confirmed)
     mail = MailClient(session, hs.send, hs.clean_tx_buffer, hs.withdraw_tx_buffer,
                       reminder_s=config.mail_reminder_s(station))
     io.client = mail
-    MailScreen(mail, lambda: hs.payload_ledger.confirmed, lambda: hs.keyed_bytes).start()
-    print(f"mail: announcing as {session.sid}", flush=True)
+    mail.start_screen(lambda: hs.payload_ledger.confirmed, lambda: hs.keyed_bytes)
+    print(f"mail: announcing as {session.sid}" if isinstance(session, B2FSession) else
+          f"RadioPost: {session.operator} calls {session.called}", flush=True)
     return mail, session
 
 
@@ -3021,7 +3015,8 @@ def main() -> int:
     if args.max_link_setups < 1:
         ap.error("--max-link-setups must be at least 1")
     args.amplitude = config.tx_drive(args.amplitude)
-    args.mail_password = config.mail_password(args.mail_password, args.mail_password_file)
+    from hfmodem.winlink.receive import prepare_mail
+    prepare_mail(ap, args)
     try:
         peer_bank = table_bank.start(args.table_bank, path=os.environ.get(config.STATION_ENV),
                                      peer=args.gateway)
@@ -3066,7 +3061,7 @@ def main() -> int:
             except (OSError, MessageError) as e:
                 print(f"MAIL REFUSED before anything keys: --mail-send {p}: {e}")
                 return PREKEY_REFUSED
-    if modes := unspeakable(args.gateways, args.gateway, args.freq, args.bw):
+    if not args.mail_radiopost and (modes := unspeakable(args.gateways, args.gateway, args.freq, args.bw)):
         where = (f"at {args.freq + 1.5:.1f} kHz centre" if args.freq
                  else "on every listed channel")
         print(f"  {args.gateway.upper()} listens {where} only as "
@@ -3395,11 +3390,8 @@ def _run_session(args, identity, *, bank, admission=None, rig=None) -> int:
               f"is not {args.gateway.upper()} and is not on the panel "
               f"(nearest {a.best_call} at {a.best_tones}).", flush=True)
     if mail is not None:
-        from hfmodem.winlink import say_written, summarize, write_inbox
-        mail.screen.finish()
-        print(summarize(session), flush=True)
-        say_written(write_inbox(session, args.mail_out))
-        sent_all = len(session.sent_mids) == len(args.mail_send or [])
+        mail.finish(args.mail_out)
+        sent_all = args.mail_radiopost or len(session.sent_mids) == len(args.mail_send or [])
         return 0 if ok and done and not session.failure and sent_all else 1
     return 0 if ok else 1
 

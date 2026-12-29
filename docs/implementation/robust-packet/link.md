@@ -11,7 +11,7 @@ The modem transports the supplied frame unchanged, including non-UI frames
 used as offline vectors. The KISS client owns link control when the station
 selects the KISS host. Tracker and AGWPE hosts provide connected AX.25 sessions,
 acknowledgements and retries; the attached application provides mail transport.
-The `mail` host runs hfmodem's own Winlink client instead, and the chat host carries
+The `mail` host runs hfmodem's Winlink or RadioPost client instead, and the chat host carries
 plain text for the console and the BBS.
 
 A connection answers its own call and any aliases, and keeps the address the caller

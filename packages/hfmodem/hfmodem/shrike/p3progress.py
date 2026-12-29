@@ -42,9 +42,11 @@ class MailProgress:
             return
         if b2_progress:
             a._reset_empty_turn_recovery()
-        state = session._state
+        state = getattr(session, '_state', None)
         banner = state == _GREETING and (source or self.phase == _GREETING)
         phase = state if state in (_WAIT_FS, _THEIR_TURN) or banner else None
+        if state is None and not session.done:
+            phase = session.stage
         if phase is None:
             self.phase = self.watermark = self.deadline = None
             return

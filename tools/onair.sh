@@ -986,45 +986,10 @@ gate_rx_level() {
   esac
 }
 
-# WHAT THE TRANSMITTER IS SET TO. A silence at 5 W and one at 100 W are different
-# results, so the session record carries it.
-#
-# It has to come over CAT. The witness tap cannot supply it: measured the same
-# night, the monitor reads rms 0.3157 at 5 W and 0.3163 at 50 W, because it
-# watches the modulation stage and not the output.
-#
-# Over the daemon when one is up, over the port when none is — rigctld owns the
-# CAT port for as long as it runs. Hamlib converts to watts, because 0.05 means
-# 5 W on this rig and something else on the next one, and a launcher does not get
-# to assume a scale it can ask for.
-#
-# Asked before the gate rather than after it: RFPOWER does not change while a
-# verb waits for the channel, and over the port it is two `rigctl` opens of a
-# 38400-baud adapter — 0.5 s that used to fall between the channel clearing and
-# key-down.
+# Read the setting before the gate, while the radio is unkeyed.
 rig_power() {
-  if [ "${RIG_CAT_PTT:-0}" = 1 ]; then cat_owner power; return; fi
-  took daemon
-  local dial="$1" level watts
-  level="$(printf '\\get_level RFPOWER\nq\n' | nc -w 3 127.0.0.1 "$RIGCTLD_PORT" 2>/dev/null | sed -n 1p || true)"
-  case "$level" in ''|*[!0-9.]*)
-    level="$(claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" ${CAT_LINES:+"$CAT_LINES"} l RFPOWER 2>/dev/null | sed -n 1p || true)" ;;
-  esac
-  case "$level" in ''|*[!0-9.]*)
-    echo "  TX power: CAT did not answer; power setting unavailable"
-    return 0 ;;
-  esac
-  watts="$(printf '\\power2mW %s %s %s\nq\n' "$level" "$dial" "$RIG_MODE" \
-             | nc -w 3 127.0.0.1 "$RIGCTLD_PORT" 2>/dev/null | sed -n 1p || true)"
-  case "$watts" in ''|*[!0-9]*)
-    watts="$(claim_native rigctl -P NONE -m "$MODEL" -r "$CAT_PORT" -s "$BAUD" ${CAT_LINES:+"$CAT_LINES"} 2 "$level" "$dial" "$RIG_MODE" \
-               2>/dev/null | sed -n 1p || true)" ;;
-  esac
-  case "$watts" in
-    ''|*[!0-9]*) printf '  TX power: RFPOWER %s (setting)\n' "$level" ;;
-    *)           printf '  TX power: RFPOWER %s -> %d.%01d W setting\n' "$level" \
-                        "$((watts / 1000))" "$((watts % 1000 / 100))" ;;
-  esac
+  if [ "${RIG_CAT_PTT:-0}" != 1 ]; then took daemon; fi
+  cat_owner power "$1"
 }
 
 # THE CAT PORT CHANGES HANDS ONCE, AND THE LAUNCHER PROVES IT RATHER THAN
@@ -1255,7 +1220,7 @@ pactor)  # shrike opens the CAT port ITSELF, so the daemon must let go of it, an
   pactor_args=("${KEY_ARGS[@]+"${KEY_ARGS[@]}"}")
   while [ "${#pactor_args[@]}" -gt 0 ]; do
     mail_word_count "${pactor_args[@]}"
-    case "${pactor_args[0]}" in --mail-fetch|--mail-send|--mail-send=*) pactor_hold=0 ;; esac
+    case "${pactor_args[0]}" in --mail-fetch|--mail-radiopost|--mail-send|--mail-send=*) pactor_hold=0 ;; esac
     pactor_args=("${pactor_args[@]:$MAIL_WORD_COUNT}")
   done
   # --serial/--ptt-port are the arm gate's demand: without them shrike refuses

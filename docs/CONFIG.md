@@ -4,7 +4,7 @@
 
 To set up a radio, run `hfmodem wl mail`; it starts the guided setup when no
 station is saved, and finds your radio by maker and model. Use `hfmodem console setup --replace` to change
-the saved settings. The [operator quickstart](CONSOLE.md#install-and-receive-winlink-mail)
+the saved settings. The [operator quickstart](CONSOLE.md#install-and-exchange-mail)
 covers installation and the first call. This page describes manual configuration.
 
 Select the radio with `HFMODEM_RIG=ftdx10` or `--rig ftdx10` where offered;
@@ -71,6 +71,10 @@ in `[audio.chains.x6100_usb]`, and leave out `[rig] cat` and `[rig.ptt] backend`
 which the profile sets. Use it for receive: set
 `[station] transmit = false`. Its provisional 0.145 s
 PTT settle is longer than PACTOR's answer turnaround allows.
+
+On Windows, run `hfmodem console setup` to recheck the saved sound devices.
+Flights keep the saved mode. If setup changes it or changes conversion, run
+`hfmodem console rig bench` again for the new timing.
 
 Measure drive, gain and timing at each installation. Missing
 calibration can use provisional settings and warns accordingly.
@@ -260,7 +264,7 @@ under `[rig.profiles.NAME]` for that rig. Both audio edges of each Burst
 transmission must fit, even with `regulatory = "unregulated"`. The receive
 filter setting does not set these limits.
 
-Robust Packet and [HF packet](hf-packet.md) also accept `host = "mail"`, hfmodem's own Winlink client with no
+Robust Packet and [HF packet](hf-packet.md) also accept `host = "mail"`, hfmodem's own mail client with no
 endpoint, `host = "tracker"` on a POSIX PTY and `host = "agwpe"` on a TCP `port`.
 These hosts provide connected AX.25 sessions. The KISS host leaves link control to
 its client.
@@ -371,7 +375,7 @@ measure antenna gain.
 | `[station] upgrade` | false | Change to a better modem with a station known to run hfmodem, by itself or when that station asks; `--upgrade` and `--no-upgrade` win |
 | `[station] mark` | `["ardop"]` | With `recognize` on, the built-in modems that send and look for the mark on connect bursts. Choose from `"ardop"`, `"vara"`, `"mercury"`, `"data2g"`, `"aether"` and `"ion"`. An empty list marks none. |
 | `[station] mail_dir` | `~/radio/outbox` | Outgoing Winlink mail |
-| `[station] mail_system` | none | `"wl"` or `"rp"`: the mail system `fly` uses in a mode that carries both, for a station listed for both Winlink and RadioPost, or for neither. `--mail` wins. |
+| `[station] mail_system` | none | `"wl"` or `"rp"`: the mail system `fly` and `campaign` use for a station listed for both Winlink and RadioPost, or for neither. `--mail` wins. |
 | `[station] id_in_mail` | false | Send `; TARGET DE CALL` with the next PACTOR or VARA mail offer after `id_interval_s` |
 | `[station] name`, `qth` | empty | VARA chat profile |
 | `[rig] cat` | the rig profile's | `yaesu`, `civ`, `rigctld`, `none`, `x6100_pc` or `x6100_base` |
@@ -388,7 +392,7 @@ measure antenna gain.
 | `[audio.chains.<chain>] p3_drive`, `p4_drive` | `tx_drive` | Drive in PACTOR-3, PACTOR-4 |
 | `[audio.chains.<chain>] p1_drive` | 0.6 | PACTOR-1 drive as a share of the drive above |
 | `[audio] blocksize` | 128 | Frames the sound card hands over at a time. Above 512 the PTT lead in PACTOR can be shorter than `settle_s`, and SITOR-A can take two to three times as long |
-| `[audio] wasapi_mode`, `wasapi_auto_convert` | `exclusive`, false | Windows audio |
+| `[audio] wasapi_mode`, `wasapi_auto_convert` | `"exclusive"`, `false` | [Windows setup](#windows-sound-modes) saves `"exclusive"` or `"shared"` for both directions. Only shared mode allows conversion. A chain can override both settings. |
 | `[recording] policy` | `everything` | `off`, `contacts` or `everything` |
 | `[beacon] min_interval_min` | 15 | Least minutes between automatic beacons on a band |
 | `[pskreporter] report` | false | [Publish who is heard](#pskreporter) |
@@ -615,3 +619,35 @@ setting's *name* rather than its value — 0.04 is also the FT-891's PTT settle 
 filter constant, and 1500 is also five modulators' audio passband centre. Different
 facts that share a number, and a gate that conflates them is a gate people switch
 off.
+
+## Windows sound modes
+
+Setup opens the two endpoints together without starting playback. It saves
+the first mode that accepts the station format, in this order.
+
+1. WASAPI exclusive at 48 kHz.
+2. Shared at 48 kHz without conversion.
+3. Shared at 48 kHz with Windows rate or channel conversion.
+
+If an endpoint is busy, close the program using it and try again. Setup leaves
+the file alone. A flight uses only the saved mode. If Windows refuses that
+format, run `hfmodem console setup`. PortAudio can report “Invalid sample rate”
+for a refusal of any part of the format.
+
+A change of mode or conversion clears the old bench timing. Run
+`hfmodem console rig bench` again on a dummy load. Measure any separate
+`tx_latency_ms` correction again for the new mode.
+
+The defaults are exclusive access and no conversion. For shared access
+without conversion, use these settings in `[audio]` or `[audio.chains.NAME]`.
+
+```toml
+wasapi_mode = "shared"          # default: "exclusive"
+wasapi_auto_convert = false    # true requires shared mode
+blocksize = 128                 # also 256, 512, or 0 for host-selected buffers
+latency = "low"                # or "high"
+```
+
+A chain inherits the common settings unless it supplies its own. Set
+`wasapi_auto_convert = true` only in shared mode. The station always
+requests 48000 Hz.

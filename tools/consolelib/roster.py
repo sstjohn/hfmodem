@@ -191,6 +191,9 @@ def peer_for(mode, name, band, args=None):
     ranked = [(fit, p) for fit, p in ranked if p.get('kind') != 'chat'] or ranked
     # A call means the channels it has now; a full ID still names one that is gone.
     ranked = [(fit, p) for fit, p in ranked if not p.get('inactive_since')] or ranked
+    if system := getattr(args, 'mail', None):
+        from .gateways import systems
+        ranked = [(fit, p) for fit, p in ranked if system in systems(p)] or ranked
     best = min((fit for fit, _ in ranked), default=None)
     matches = [p for fit, p in ranked if fit == best]
     if len(matches) != 1:
@@ -559,7 +562,7 @@ def ago(then, now):
 
 def provenance(mode, now=None):
     """Where a mode's list is, where it came from, and how old it is."""
-    from .gateways import CODES, services
+    from .gateways import services
     now = now or datetime.now(timezone.utc)
     listing = load(mode)
     if not listing['peers']:
@@ -570,7 +573,7 @@ def provenance(mode, now=None):
             + (f', {gone} inactive' if gone else '')
             + f', from {listing.get("source") or "a saved list"}, '
             + (f'{ago(when, now)} old' if when else 'of unknown age') + f': {mode.roster}')
-    if mode.name in CODES and (summary := services(listing['peers'])):
+    if summary := services(listing['peers']):
         said += '\n  ' + summary
     if listing.get('copied_from'):
         said += f'\n  copied from {listing["copied_from"]}'

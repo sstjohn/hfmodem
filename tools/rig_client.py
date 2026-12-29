@@ -223,16 +223,30 @@ class Rig:
 
         return rxwidth.Follow(profile, change, self.log, centre=centre)
 
-    def power_w(self, watts: float | None = None, scale_w: float = 100.0) -> float | None:
-        """RFPOWER in watts, 1.0 being `scale_w`, read back after setting it to `watts`
-        when given; None when the rig does not answer. The readback is the verdict on
-        the write, so a refused set shows there."""
-        if watts is not None:
-            self._cmd(f"L RFPOWER {watts / scale_w:g}\n", want=64)
-        try:
-            return float(self._cmd("l RFPOWER\n", want=64).split()[0]) * scale_w
-        except (OSError, ValueError, IndexError):
-            return None
+    def power_w(self, watts: float | None = None, scale_w: float | None = None, *, profile=None) -> float | None:
+        """Set or read the power on the current band, between key-downs."""
+        from hfmodem.core.cat import RigctldCat, power_scale
+
+        def command(line):
+            if self.cat is not None:
+                return self.cat.command(line)
+            return self._cmd(line + "\n", want=64)
+
+        with self._lock:
+            if self.keyed:
+                return None
+            if profile is None:
+                from hfmodem.core.rigs import resolve_profile
+                profile = resolve_profile()[1]
+            scale_w = power_scale(profile, command, saved=scale_w)
+            if not scale_w:
+                return None
+            try:
+                if watts is not None:
+                    command(f"L RFPOWER {watts / scale_w:g}")
+                return float(RigctldCat._reading(command("l RFPOWER"), "Level Value")) * scale_w
+            except (OSError, RigError, ValueError):
+                return None
 
     # -- PTT -------------------------------------------------------------------
     @property

@@ -177,7 +177,7 @@ def collector_claim(cfg, descriptor):
     yield
 
 
-def session_power(cat, cfg):
+def session_power(cat, cfg, scale=None):
     """The watts this session sets: `power_w` held to the clamp, or the clamp itself when
     no power is configured and the rig reads above it. None leaves the rig as it is."""
     from hfmodem.core.config import clamp_power
@@ -191,7 +191,12 @@ def session_power(cat, cfg):
     if rig.power_clamp_w is None:
         return None
     try:
-        found = float(cat.command('l RFPOWER').splitlines()[1]) * cfg.full_scale_w
+        from hfmodem.core.cat import RigctldCat, power_scale
+        if scale is None:
+            scale = power_scale(cfg.resolved_profile, cat.command, saved=rig.max_watts)
+        if not scale:
+            raise RigError('power scaling unknown')
+        found = float(RigctldCat._reading(cat.command('l RFPOWER'), 'Level Value')) * scale
     except (IndexError, ValueError, RigError):
         print(f'warning: RFPOWER did not read, so the {rig.power_clamp_w:g} W station clamp is unchecked',
               flush=True)
@@ -266,17 +271,16 @@ def radio(session, dial):
         cat.set_mode('PKTUSB' if cat_keying and cfg.selected_rig != 'generic' else voice_mode(cfg, dial, side), 3000)
     hold_station_dial(session.rig, dial)     # The mode change can have moved it.
     ask(f'L AGC {cfg.voice.voice_agc}')
-    watts = session_power(cat, cfg)
-    scale = cfg.full_scale_w
-    if watts is not None and cfg.selected_rig == 'generic' and not cfg.rig.max_watts:
+    if cfg.rig.power_w is not None or cfg.rig.power_clamp_w is not None:
+        from hfmodem.core.cat import power_scale
         from .station import radio_facts
-        scale = getattr(radio_facts(cfg.resolved_profile), 'watts', None)
-    if watts is not None and not scale:
-        print(f'warning: set {watts:g} W on the radio by hand. [rig] max_watts, its full power, lets CAT set it.', flush=True)
-        session.tx_power_w = watts
-    elif watts is not None:
-        ask(f'L RFPOWER {watts / scale:g}')
-        session.tx_power_w = watts
+        scale = power_scale(cfg.resolved_profile, cat.command, saved=cfg.rig.max_watts,
+                            listed=lambda: getattr(radio_facts(cfg.resolved_profile), 'watts', None))
+        if not scale:
+            print('warning: full power is unknown. Check the power on the radio.', flush=True)
+        elif (watts := session_power(cat, cfg, scale)) is not None:
+            ask(f'L RFPOWER {watts / scale:g}')
+            session.tx_power_w = watts
     session.radio_check = lambda: verify(session)
     readback = session.radio_check()
     session.event('rig_ready', report=str(report), notes=notes, readback=readback)

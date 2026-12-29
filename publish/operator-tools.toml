@@ -12,6 +12,7 @@ paths = [
   "tools/logbook_view/games.css",
   "tools/logbook_view/games.mjs",
   "tools/consolelib/txcal.py",
+  "tools/consolelib/cat_owner.py",
   "tools/consolelib/chat.py",
   "tools/consolelib/voice.py",
   "tools/kestrel_host.py",

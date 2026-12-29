@@ -97,7 +97,7 @@ import numpy as np
 from hfmodem.core import audio_copy, audio_io, gil, levels, quiet, rates, resample, vox
 from hfmodem.core.audio_telemetry import Distribution
 from hfmodem.core.wasapi_stream import native_stream_format
-from hfmodem.core.audio_policy import StreamPolicy, negotiated, validate_buffer
+from hfmodem.core.audio_policy import FormatRefused, StreamPolicy, negotiated, validate_buffer
 from hfmodem.core.operations import LeaseTimeout, OperationGate, leased
 from hfhost.waits import join, wait_until
 
@@ -130,7 +130,7 @@ _XRUNS = dict(input_overflow=audio_io.INPUT_OVERFLOW, output_underflow=audio_io.
               input_underflow=audio_io.INPUT_UNDERFLOW, output_overflow=audio_io.OUTPUT_OVERFLOW)
 _LATCH_REASONS = tuple((bit, name.replace("_", " ")) for name, bit in _XRUNS.items()) + (
     (audio_io.NON_FINITE, "non-finite audio timestamp"),
-    (audio_io.BACKSTEP, "audio timestamp backstep"),
+    (audio_io.BACKSTEP, "audio callback clock backstep"),
     (audio_io.MUTED, "the output was muted"))
 
 
@@ -1098,6 +1098,32 @@ def open_stream(make, device, blocksize: int, fs: int = CARD_RATE_HZ):
     return stream, delivery
 
 
+def choose_wasapi(input_device, output_device, *, blocksize=BLOCKSIZE, latency=LATENCY):
+    """Open and inspect the duplex station stream without starting it."""
+    import sounddevice as sd
+
+    validate_buffer(blocksize, latency)
+    for policy in (StreamPolicy(), StreamPolicy("shared"), StreamPolicy("shared", True)):
+        card = StationAudio(input_device=input_device, output_device=output_device,
+                            blocksize=blocksize, latency=latency,
+                            wasapi_mode=policy.mode, wasapi_auto_convert=policy.auto_convert)
+        try:
+            settings = policy.settings(sd, input_device, output_device, CARD_RATE_HZ)
+            card._open_wasapi(sd, settings)
+            return policy
+        except FormatRefused:
+            if policy.auto_convert:
+                raise
+        finally:
+            card.close()
+
+
+def _wasapi_failure(error):
+    if isinstance(error, FormatRefused):
+        return AudioError(f"{error} Run hfmodem console setup to check sound again.")
+    return AudioError(str(error))
+
+
 class StationAudio:
     """The card. One stream, one clock, N lanes.
 
@@ -1133,6 +1159,7 @@ class StationAudio:
         self._started_at = time.monotonic()
         self._watched: float | None = None
         self._stamps = None
+        self._backsteps = dict(adc=0, dac=0)
         self._callback_frames = {}
         self._xruns = dict(input_overflow=0, output_underflow=0,
                            input_underflow=0, output_overflow=0)
@@ -1262,18 +1289,13 @@ class StationAudio:
         self._own_cycles = 0
         self._current = None
         self._step_counted = (-10**12, 0)
-        options = {}
-
-        def make(latency):
-            return self._make_stream(sd, latency, **options)
         try:
             settings = self.policy.settings(sd, self.input_device, self.output_device, CARD_RATE_HZ)
             self._wasapi = settings is not None
             if self._wasapi:
                 validate_buffer(self.blocksize, self._requested["latency"])
-                options.update(extra_settings=settings, finished_callback=self._finished)
         except ValueError as exc:
-            raise AudioError(str(exc)) from exc
+            raise _wasapi_failure(exc) from exc
         # What exists now lives as long as the station. Frozen, it drops out of
         # every later collection, and a collection can land on the callback: a
         # full pass over the unfrozen heap held the interpreter 7-18 ms against
@@ -1282,14 +1304,14 @@ class StationAudio:
         self.freeze()
         if self._wasapi:
             try:
-                self._stream = make(self._requested["latency"])
-                self._admit_wasapi(sd)
-            except Exception as exc:
+                self._open_wasapi(sd, settings)
+            except ValueError as exc:
                 self.close()
-                raise AudioError(f"WASAPI {self.policy.mode} stream open failed: {exc}") from exc
+                raise _wasapi_failure(exc) from exc
             in_lat = input_latency(self._stream.latency)
         else:
-            self._stream, in_lat = open_stream(make, self.input_device, self.blocksize)
+            self._stream, in_lat = open_stream(functools.partial(self._make_stream, sd),
+                                              self.input_device, self.blocksize)
         if in_lat != input_latency(self._stream.latency):
             logging.getLogger(__name__).info(
                 "capture ring: input latency %.1f ms, %.1f ms on \"low\" and in the "
@@ -1412,6 +1434,14 @@ class StationAudio:
         if self.failure is not None:
             raise self._failure()
         self.away = False
+
+    def _open_wasapi(self, sd, settings) -> None:
+        try:
+            self._stream = self._make_stream(sd, self._requested["latency"],
+                                             extra_settings=settings, finished_callback=self._finished)
+            self._admit_wasapi(sd)
+        except Exception as exc:
+            raise self.policy.open_error(sd, exc) from exc
 
     def _admit_wasapi(self, sd) -> None:
         duplex = self.output_device is not None
@@ -1657,6 +1687,8 @@ class StationAudio:
                       t.outputBufferDacTime if duplex else t.currentTime)
             if all(map(math.isfinite, stamps)) and self._stamps is not None:
                 self._distributions["callback_interval_s"].add(entered - self._watched)
+                self._backsteps["adc"] += t.inputBufferAdcTime < self._stamps[1]
+                self._backsteps["dac"] += duplex and t.outputBufferDacTime < self._stamps[2]
             self._stamps = stamps
         self._watched = entered
         if latched:
@@ -1678,7 +1710,7 @@ class StationAudio:
         fault = self.fault()
         return dict(
             schema=1, requested=self._requested, negotiated=self._negotiated,
-            blocksize=self.blocksize, xruns=self._xruns.copy(),
+            blocksize=self.blocksize, xruns=self._xruns.copy(), stamp_backsteps=self._backsteps.copy(),
             callback_frames={str(n): count for n, count in self._callback_frames.copy().items()},
             latency={name: dist.report() for name, dist in self._distributions.items()},
             timing_valid=fault is None,
@@ -1826,7 +1858,10 @@ class StationAudio:
             lost = rates.lost_step(ahead, self._ahead, self.blocksize, CARD_RATE_HZ)
             lost_at = n0
         else:
-            lost, lost_at = self._floor_loss.update(ahead, n0, frames)
+            # Padding can move either way by a whole period. Only the callback
+            # clock can show a sustained gap against the delivered frame count.
+            clock = t.currentTime - n0 / CARD_RATE_HZ if self._wasapi else ahead
+            lost, lost_at = self._floor_loss.update(clock, n0, frames)
         if lost and self._wasapi:
             # Silence before anything that can wait, the log line included.
             self.estimated_lost += lost
@@ -1863,6 +1898,15 @@ class StationAudio:
                     lane.fault(lost_at, "timestamp loss")
         self._ahead = ahead
 
+        raw_adc = adc_time
+        if self._wasapi and self._last is not None:
+            # Keep the capture clock on delivered samples between callbacks.
+            # Follow slow drift without jumping on a change of input padding.
+            held, frame = self._last
+            elapsed = (n0 - frame) / CARD_RATE_HZ
+            drift = elapsed * rates.FloorLoss.DRIFT_PPM * 1e-6
+            expected = held + elapsed
+            adc_time = min(expected + drift, max(expected - drift, adc_time))
         self._last = (adc_time, n0)
         if duplex:
             dac = dac_time
@@ -1889,8 +1933,8 @@ class StationAudio:
         # than callback-entry time and its load-dependent delivery jitter.
         # It is only an estimate when timestamp_limitation is set: changing
         # capture age can bias that raw stamp even with an exact converter.
-        if not self._fit or adc_time - self._fit[-1][0] >= 1.0:
-            self._fit.append(self._last)
+        if not self._fit or raw_adc - self._fit[-1][0] >= 1.0:
+            self._fit.append((raw_adc, n0))
 
         # float32 at card rate, as the card delivered it. Converting to int16
         # was a 32768x scale error against `resample.from_card`, which takes
@@ -1972,9 +2016,8 @@ class StationAudio:
         """Where the capture is, interpolated from the last block's ADC timestamp.
 
         With converter stamps this avoids callback-entry delivery jitter (3 ms
-        rms — a whole PACTOR bit). When `timestamp_limitation` is set, the raw
-        anchor supplies only an estimate; neither nominal lat nor tx_latency_n
-        corrects its unknown capture age.
+        rms — a whole PACTOR bit). On WASAPI the anchor follows delivered
+        frames with a drift allowance. Its capture age remains unknown.
         """
         if self._last is None:
             return 0.0

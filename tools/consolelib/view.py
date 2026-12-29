@@ -61,7 +61,7 @@ LOG_ONLY = re.compile(STAMP + r"(?:" + r"|".join((
     r"codec (?:input|in |out )", r"tap gain ", r"rig (?:reads|meters:|identified|dial|FTDX)", r"other functions on:",
     r"receive and transmit are on the dial", r"VFO \d", r"menu:", r"RFPOWER reads", r"dial [\d.]+(?:,| verified)",
     r"(?:VFO-A|AGC \S+|IPO|\S+-U|width \d+|roofing filter \d+|IF shift \S+ Hz) verified", r"the launcher loads ",
-    r"TX witness:", r"CAT_PORT=", r"Recording: ", r"tree: ", r"CLAIM (?:INHERITED|PENDING|ADMITTED|CLOSED|MUTEX)",
+    r"TX witness:", r"CAT_PORT=", r"Recording: ", r"tree: ", r"CLAIM (?:ACQUIRED|INHERITED|PENDING|ADMITTED|CLOSED|RELEASED|MUTEX)",
     r"CAT (?:/dev|COM|ok|note:)", r"rigctld?[ :]", r"delegated rigctld", r"before the gate:", r"judging ", r"argv:",
     r"resolved args:", r"power set to", r"tuned ", r"TX drive ", r"besra on ", r"recording (?:everything|receive audio)",
     r"recorded \d+s of", r"captures:", r"session stream:", r"witness: ", r"pid \d+ -- SIG", r"occupancy (?:check|decision)",
@@ -737,10 +737,115 @@ class P4Link:
         return reason
 
 
+_UNSAFE = re.compile(
+    r"NOT CONFIRMED|(?:PTT|unkey|CAT|keying line).*unconfirmed|may (?:still )?be (?:keyed|transmitting)|"
+    r"still (?:keyed|HIGH)|reads HIGH|PTT LINE (?:high|held)|transmitter may be stuck|unkey it|"
+    r"cannot prove PTT|RF (?:state )?unknown|CAT failed|PTT OFF (?:failed|NOT ACCEPTED)", re.I)
+_CAT_RECEIPT = re.compile(STAMP + r'PTT (?:ON|OFF) -> CAT.*; RF unknown\)?$')
+_OPEN = re.compile(r"stream open failed|error opening .*stream|cannot bind '|no '.+' input|"
+                   r"invalid sample rate|device unavailable|error querying device|"
+                   r"windows refused the|windows reports .* shared endpoint|endpoint busy", re.I)
+_TIMING = re.compile(r"(?:WASAPI transmit timing is nominal: offset|transmit timing is nominal: ADC->DAC)")
+_KEYED = re.compile(STAMP + r'(?:PTT ON(?: -> |$)|mail: (?:remote SID |peer sent: FS ))')
+_EXCEPTION = re.compile(r'[\w.]+(?:Error|Exception):')
+
+
+class Operation:
+    """One command's launcher output, after the claim reader and transcript."""
+
+    def __init__(self):
+        from .capability import WARNING
+        self.notice = WARNING
+        self.detail = self.quiet = self.failure = ''
+        self.keyed = self.admitted = self.unsafe = self.refused = False
+        self.trace = self.unkeyed = self.launched = False
+        self.full = os.environ.get('ONAIR_VIEW') == 'full'
+
+    def keep(self, line):
+        text = line.strip()
+        if text == self.notice:
+            return False
+        if text == 'CLAIM ADMITTED':
+            self.admitted = True
+        if text in ('CLEANUP COMPLETE', 'keying line handed back — reads LOW (PTT down)'):
+            self.unkeyed = True
+        if _KEYED.match(line):
+            self.keyed = True
+            self.unkeyed = False
+        if _UNSAFE.search(text) and not _CAT_RECEIPT.match(line):
+            self.unsafe = True
+            return True
+        if text.startswith(('result: ', 'mail: ', 'transfer: ')):
+            return True
+        if _TIMING.search(text):
+            return self.full
+        if text.startswith('receiver rms ') and ' -> QUIET:' in text:
+            self.quiet = text.partition(':')[0]
+            return self.full
+        if text.startswith('Traceback (most recent call last):'):
+            self.trace = True
+            return self.full
+        if self.trace:
+            if line.startswith(' '):
+                return self.full
+            self.trace = False
+        reason = text.removeprefix('!! ').strip()
+        if reason.startswith('CLAIM NOT ADMITTED'):
+            self.refused = True
+            if reason.startswith('CLAIM NOT ADMITTED: ') and not reason.startswith('CLAIM NOT ADMITTED: launcher exited'):
+                self.detail = self.detail or reason.partition(': ')[2]
+            return self.full
+        if (reason.startswith(('bench stopped: ', 'REFUSED: ', 'CLAIM REFUSED', 'channel in use',
+                               'TUNE DID NOT TAKE', 'no audio from ', 'the receive level cannot carry'))
+                or _OPEN.search(reason) or _EXCEPTION.match(reason)):
+            self.detail = self.detail or reason.removeprefix('bench stopped: ').removeprefix('REFUSED: ')
+            return self.full
+        return self.full or not text.startswith(('transcript: ', 'PTT is CAT on ', 'CAT none / PTT ', 'codec gain reads '))
+
+    def bench_line(self, line):
+        if not self.keep(line):
+            return False
+        if self.full or problem(line) or self.unsafe and _UNSAFE.search(line):
+            return True
+        return line.strip() and not LOG_ONLY.match(line) and not line.startswith('\033[1m== ')
+
+    def stopped(self, what, code):
+        detail = self.detail or self.quiet or f'Exit code {code}'
+        if _OPEN.search(detail):
+            why = 'could not open the sound card'
+            step = ('Run hfmodem console setup to check it again.' if detail.startswith('Windows re')
+                    else 'Close the other programs that use it and try again.' if 'endpoint busy' in detail
+                    else 'Set the input and output to 48 kHz and try again.' if '-9997' in detail
+                    else 'Check the selected input and output and close other audio programs.')
+        elif detail.startswith('channel in use') or not self.keyed and code in (3, 4) and what == 'Mail call':
+            why, step = 'found the channel busy', 'Wait for a clear channel and try again.'
+        elif self.keyed and ('time limit' in detail or 'cut short' in detail):
+            why, step = 'stopped during transmission', 'Check the keying connection before trying again.'
+        elif self.refused and not self.admitted and not self.detail:
+            why, step = 'could not start', 'Check the session log and the radio connection.'
+            detail = f'The launcher exited without confirming startup (exit code {code}).'
+        elif self.quiet and not self.detail:
+            why, step = 'could not hear the receiver', 'Open the squelch and check the receive volume.'
+        else:
+            why, step = 'stopped', 'Check the session log before trying again.'
+        if self.unsafe or not self.unkeyed and (self.admitted or self.keyed):
+            sent = 'The radio keyed.' if self.keyed else 'Transmission status unknown.'
+            step = 'Check the radio now and unkey it if needed.'
+        elif self.keyed:
+            sent = ('The radio is now unkeyed.' if why == 'stopped during transmission'
+                    else 'The radio keyed and is now unkeyed.')
+        elif self.unkeyed:
+            sent = 'Nothing was transmitted. The radio is unkeyed.'
+        else:
+            sent = 'This command did not key the radio. Nothing was transmitted.'
+        return f'{what} {why}. {sent} {step}\n  {detail[:120]}'
+
+
 class View:
     """One arm's terminal. `feed` a line, take the lines to print; `close` at EOF."""
 
-    def __init__(self, clock=time.time, *, results=None):
+    def __init__(self, clock=time.time, *, results=None, operation=None):
+        self.operation = operation
         self.results = results
         self.said = Counter()
         self.latest = {}
@@ -767,8 +872,14 @@ class View:
         return self._guard(self._feed, line)
 
     def _feed(self, line):
+        if self.operation and not self.operation.keep(line):
+            return ()
         if os.environ.get("ONAIR_VIEW") == "full":
             return (line,)
+        if self.operation and self.operation.unsafe and _UNSAFE.search(line):
+            return (line,)
+        if self.operation and line.strip() == 'RIT/XIT/split did not read':
+            return (OnScreen('Could not check the frequency offsets or split operation.\n'),)
         if (station := STATION.match(line)) and station[1] == 'tx':
             self.seconds = burst_seconds(station[2])
         if line.strip() == 'PTT ON' and self.seconds:
@@ -866,7 +977,8 @@ class Terminal:
     again it gets every line, and of the states only the newest.
     """
 
-    def __init__(self, out, writer=None):
+    def __init__(self, out, writer=None, *, mail=False):
+        self._mail = mail
         self.out = out
         self._writer = writer or console.Console()
         self._stream = console.ConsoleStream(self._writer, out)
@@ -891,6 +1003,9 @@ class Terminal:
                 self._part += text
                 whole, end, self._part = self._part.rpartition('\n')
                 if end:
+                    if (self._mail and '\n' not in whole and not _UNSAFE.search(whole)
+                            and whole.strip().startswith(('Winlink password: ', 'TX witness: ', 'NO TAP: '))):
+                        return len(text)
                     self._writer.put(self._stream, lambda: self._above(whole + end))
         return len(text)
 
@@ -996,11 +1111,11 @@ def fitted(state, width):
 
 
 @contextmanager
-def terminal():
+def terminal(*, mail=False):
     """Give what is printed inside to a `Terminal`."""
     saved = sys.stdout, sys.stderr
     writer = console.Console()
-    out, err = Terminal(saved[0], writer), Terminal(saved[1], writer)
+    out, err = Terminal(saved[0], writer, mail=mail), Terminal(saved[1], writer)
     sys.stdout, sys.stderr = out, err
     try:
         yield out

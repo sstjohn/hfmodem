@@ -11,7 +11,7 @@ Host support:
 | ARDOP | Command/data TCP, managed TCP | Calling and answering; legacy Trimode CONNECT syntax; [Burst](protocols/ardop/22-BURST.md) |
 | Mercury | Command/data TCP | Calling and answering, chat, CQ; see [the modem](implementation/mercury/MODEM.md) |
 | Data2G, Aether HF, Ion HF | Command/data TCP | VARA's commands; [Data2G](implementation/data2g/MODEM.md), [Aether HF](console-radiopost.md#aether-hf), [Ion HF](CONSOLE.md#ion-hf) |
-| Robust Packet | KISS TCP, Tracker serial, AGWPE TCP, managed Tracker | Raw frames through KISS; connected AX.25 through Tracker and AGWPE; `host = "mail"` runs hfmodem's own Winlink client in process |
+| Robust Packet | KISS TCP, Tracker serial, AGWPE TCP, managed Tracker | Raw frames through KISS; connected AX.25 through Tracker and AGWPE; `host = "mail"` runs hfmodem's Winlink or RadioPost client in process |
 | Bateleur | Command/data TCP, STANAG 5066 node TCP | [Host interface](implementation/bateleur/HOST-API.md), [S5066 node](implementation/bateleur/S5066.md) |
 | ALE | Text TCP | [ALE host](implementation/bateleur/ALE-HOST.md) |
 | Selcall | Text TCP | [Calls and pages](protocols/bateleur/SELCALL.md) on a held channel |

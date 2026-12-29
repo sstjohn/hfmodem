@@ -7,7 +7,7 @@ writes a JSON file. It opens no port, radio or audio device. The file is the
 whole agreement: `executor` calls only the stations in it, and the operator may
 reorder, delete or edit its steps before running it or between runs.
 
-    goal      send, receive, both, chat, reach or sound
+    goal      send, receive or both for Winlink mail, chat, reach or sound
     limits    minutes, tries at each station over all bands and modes, the power every step uses, and
               how often mail that may have gone is offered again
     words     each mode's own `console MODE campaign` words, used for every call
@@ -71,7 +71,7 @@ def parser():
     make = top.add_subparsers(dest='action', required=True)
     new = make.add_parser('new', help='write a plan and show it', allow_abbrev=False)
     new.add_argument('--goal', choices=tuple(GOALS), required=True,
-                     help='what the plan is for: send or receive mail or both, chat, reach every station, '
+                     help='what the plan is for: send or receive Winlink mail or both, chat, reach every station, '
                           'or sound the bands')
     new.add_argument('--band', type=int, nargs='+', required=True, help='the bands it may use')
     new.add_argument('--minutes', type=positive, default=60.0,

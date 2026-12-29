@@ -3,12 +3,12 @@
 # Console and operator tools
 
 The console provides per-mode monitoring, including receive-only PACTOR chat
-for P1 broadcasts and RUP beacons, bounded Winlink
-attempts and campaigns, Kestrel chat with VARA chat peers, supervised voice and CW,
+for P1 broadcasts and RUP beacons, Winlink and RadioPost
+mail calls and campaigns, Kestrel chat with VARA chat peers, supervised voice and CW,
 ALE/HFLINK, HF selcall, and a logbook with audio replay. The project remains an experimental prerelease for developers only. Successful live-radio
 mail exchanges are established; the [status guide](STATUS.md) describes each mode.
 
-## Install and receive Winlink mail
+## Install and exchange mail
 
 Use Python 3.13 on macOS or Linux; Windows support is experimental.
 Connect the radio's CAT and audio: one USB cable on many radios, such as the FTDX10, or CAT and an
@@ -20,7 +20,7 @@ Open Terminal and paste this block:
 python3.13 -m venv ~/hfmodem-env
 . ~/hfmodem-env/bin/activate
 python3 -m pip install hfmodem
-hfmodem wl mail
+hfmodem console setup
 ```
 
 A virtual environment also works on Linux distributions that protect their system
@@ -32,18 +32,28 @@ tools through Homebrew or apt, with your consent. Homebrew supplies `hamlib` and
 `libportaudio2`, `flac` and `netcat-openbsd`. If Linux audio discovery reports missing
 PortAudio, install `libportaudio2` and rerun.
 
-When no station is saved, `hfmodem wl mail` starts guided setup. Choose the
+Choose the
 FTDX10, the FT-891 or another radio by its maker and model, enter
 your callsign, select your regulatory profile and US licence class where applicable,
 and check the CAT/PTT and audio devices. Grid is optional; press Enter to skip it. A
 single detected USB audio card can be selected automatically; a laptop's built-in
-microphone is never chosen for you. Confirm whether to enable later calls. Setup only
-writes configuration and does not access the radio. Use the radio's Enhanced serial
+microphone is never chosen for you. Confirm whether to enable later calls.
+
+On Windows, setup checks the input and output together and saves the first
+[WASAPI mode](CONFIG.md#windows-sound-modes) that opens.
+If Windows later refuses the format, run `hfmodem console setup` to repeat
+just the sound check. Close any program holding the sound card first. If
+setup clears the old timing, run `hfmodem console rig bench` again on a dummy load.
+
+Use the radio's Enhanced serial
 interface for CAT and its separate Standard interface for RTS PTT. Set CAT speed to
 38400 baud, which the current launcher expects. Set the rig's own PTT menu to match
 `[rig.ptt] line = "rts"` (default) or `"dtr"`.
 
-Next choose the mail modem:
+For [RadioPost](console-radiopost.md), set up your account and call a listed gateway
+with `hfmodem rp mail call CALL`. Leave off `--execute` to preview the call.
+
+For [Winlink](console-mail.md), run `hfmodem wl mail` and choose the modem.
 
 - **PACTOR** (the default) is steady when signals are weak or fading.
 - **VARA HF** is fast when signals are good.
@@ -155,7 +165,7 @@ for manual settings and audio calibration.
 
 ## Send a message and read received mail
 
-The guided mail task menu can send ordinary text; no B2F file is needed.
+The guided Winlink mail task menu can send ordinary text; no B2F file is needed.
 You can also supply the message directly:
 
 ```sh
@@ -177,14 +187,15 @@ list` shows the queue; `inbox`, `read`, `reply` and `forward` handle received ma
 `--check` lists waiting mail, `--fetch MID` takes only the named messages and
 `--choose` asks at each batch.
 
-`hfmodem rp mail` shows the inbox and queue of [RadioPost](console-radiopost.md), ordinary
-email between stations, and takes the same commands. It works over VARA, ARDOP, Mercury,
-Data2G, Aether HF and Ion HF, and answers PACTOR callers too.
+`hfmodem rp mail` shows the [RadioPost](console-radiopost.md) inbox and queue.
+A RadioPost call offers queued messages and fetches waiting mail. On VARA,
+`--direction rx` collects mail without offering the queue.
 
 ### Which mail system a call uses
 
-PACTOR, VARA, ARDOP and Robust Packet carry Winlink with `fly` and `campaign`. Mercury, Data2G,
-Aether HF and Ion HF carry both systems: add `--mail wl` for Winlink or `--mail rp` for RadioPost.
+On PACTOR, VARA, ARDOP (classic or Burst), Robust Packet, Mercury, Data2G,
+Aether HF and Ion HF, use `--mail wl` for Winlink or `--mail rp` for RadioPost
+with `fly` or `campaign`.
 Without it, a station listed for one system is called with that one. For a station listed for
 both, or one you listed yourself, put your choice under `[station]` in the station file:
 
@@ -192,7 +203,8 @@ both, or one you listed yourself, put your choice under `[station]` in the stati
 mail_system = "rp"
 ```
 
-The plan names the system and why it was chosen.
+The plan names the system and why it was chosen. If nothing decides, the console
+warns and uses Winlink through 0.11. From 0.12 it refuses the call.
 
 ### How long a mail call may take
 
@@ -259,6 +271,11 @@ ARDOP Burst 2000 Hz  probably   1.3 times the speed it needs
 | maybe | some runs were in time, or the mode takes over half the memory |
 | no | no run was in time |
 
+The check leaves out the first exchange in each mode. The PACTOR checks assume
+40 ms for the transmitter to settle and 32 ms of notice for the sound card.
+PACTOR-3 reads a short packet at speed level 6 and a long one at level 4.
+On long cycles the receiver tries levels up to 4 before answering.
+
 The speed counts both the answers in a contact and the listening between them. The last
 lines say whether the computer can listen in every mode at once, as chat does, and which
 modes to leave out if not: [Multimode chat](#multimode-chat) shows how.
@@ -275,18 +292,17 @@ hfmodem console ardop peers --refresh    # one mode, then its list
 hfmodem console peers                    # where each list is, its source and its age
 ```
 
-A refresh reads the stations on the air now from rmsradar.ku0hn.radio, which
+Each channel shows Winlink, RadioPost or both. A refresh reads the
+[RadioPost directory](https://radiopost.org/data/directory.json) and rmsradar.ku0hn.radio, which
 carries the Winlink gateway status feed. `--winlink` also downloads the list that
 winlink.org serves, and `--csv FILE` reads one saved from there instead. A channel
-in either source is listed; where they differ, winlink.org's mode, bandwidth,
-hours and town stand. Active means that the station reported to Winlink in the
+in either Winlink source is listed. Where they differ, winlink.org's mode, bandwidth,
+hours and town stand. An active Winlink station reported in the
 last 48 hours, and `peers` shows how long ago. Gateways for other modems, which
 Winlink lists under other service codes, are left out.
 
-Refresh also reads the [RadioPost directory](https://radiopost.org/data/directory.json).
-If it is unavailable, saved RadioPost listings stay. Mercury, Data2G, Aether HF
-and Ion HF channels show Winlink, RadioPost or both on one row. `console bbs`
-and `console rp peers` show RadioPost gateways.
+If the RadioPost directory is unavailable, saved RadioPost listings stay.
+`console bbs` and `console rp peers` show RadioPost gateways.
 
 `offset_hz`, `last_result`, notes and any other field you add stay, and so do your
 channel IDs and their order. A station that no source lists is kept as inactive:
@@ -624,10 +640,10 @@ and [P4 opening](pactor4-entry.md). The [traffic key](implementation/pactor/cons
 explains prepared, cancelled and committed TX and unread receive loss.
 For passive P1/RUP reception use [PACTOR chat monitoring](pactor-unproto.md).
 
-## Robust Packet Winlink
+## Robust Packet mail
 
-RPR runs our Winlink client in the station process over brubru's connected
-AX.25 link. Set `HFMODEM_STATION` to the operator's station file and
+RPR runs the selected mail client in the station process over brubru's connected
+AX.25 link. Set `HFMODEM_STATION` to the station file. For Winlink, set
 `WINLINK_PASSWORD` or `--mail-password-file PATH` to the Winlink credential.
 The station file owns identity, rig, audio, licence, `transmit` and power limits.
 The launcher enables only RPR with `host = "mail"` in its private station copy;
@@ -661,9 +677,9 @@ channel is centre 3589.0 kHz, dial 3587.5 kHz, listed 02–13 UTC; its 20 m chan
 centre 14110.0 kHz, dial 14108.5 kHz, listed 14–01 UTC. Hours are as advertised.
 
 RPR is slow: level 0 is 200 bit/s. `--mail-timeout` counts
-[from the last frame heard](#how-long-a-mail-call-may-take). Console arms fetch by default;
+[from the last frame heard](#how-long-a-mail-call-may-take). Winlink calls fetch by default.
 `--send FILE` or `--send delivery` also offers a message. The launcher accepts the
-same mail flags as ARDOP: repeatable `--mail-send FILE`, `--mail-fetch`,
+same mail flags as ARDOP, including `--mail-radiopost`, repeatable `--mail-send FILE`, `--mail-fetch`,
 `--mail-to`, `--mail-subject`, `--mail-sid`, `--mail-out` and `--mail-timeout`.
 For example:
 
@@ -671,8 +687,8 @@ For example:
 tools/onair.sh rpr-mail W9OTR 3598500 --mail-fetch
 ```
 
-Watch for transmit events, a frame from the gateway, `CONNECTED GW`,
-`mail: remote SID` and `mail: exchange complete`. `mail: exchange failed`
+Watch for transmit events, a frame from the gateway, `CONNECTED GW` and
+`mail: exchange complete`. Winlink also prints `mail: remote SID`. `mail: exchange failed`
 indicates a failed exchange. Check ALC and reduce audio drive if the transmitter
 is compressing. `--power W` inherits the station clamp.
 The station sends its closing CW ID at 1500 Hz audio before releasing the radio,
@@ -689,7 +705,7 @@ The launcher prints its session directory under
 `$HFMODEM_DATA_DIR/captures/onair-MMDD-HHMM/rpr-XXXXXX/`: `station.toml` is the private
 station configuration, `capture-*/recording.json` indexes the station capture, whose
 `receive-*.flac` segments sit in directories beside it, and `tx_events.jsonl` is the
-transmit journal. Received messages are written to `mail/` as `.b2f` files by
+transmit journal. Received Winlink messages are written to `mail/` as `.b2f` files by
 default; `--mail-out DIR` selects another directory. The launcher transcript lands in
 the operator data directory as `onair-MMDD-HHMM/NAME.log`, beside the other
 launchers' transcripts. Witness recordings use the same session directory. The
@@ -711,7 +727,7 @@ service and borrow the radio from it when it has it. See
 
 ## Receive width
 
-Use `--rx-width follow` on `winlink`, `fly`, `chat` or `station` for one session.
+Use `--rx-width follow` on `wl mail`, `fly`, `chat` or `station` for one session.
 Use `--rx-width fixed` to override `[rig] rx_width = "follow"`. Fixed is the default.
 
 Follow selects the narrowest nominal DATA filter covering the call, its signal
@@ -827,10 +843,9 @@ Textual sessions Ctrl-C immediately invokes the launcher's emergency panic/unkey
 handler; Ctrl-Q waits for ordered teardown.
 After a hard exit (second panic or deadman), the terminal may need `reset`.
 
-## Mercury, Data2G, Aether HF and Ion HF Winlink
+## Mercury, Data2G, Aether HF and Ion HF mail
 
-`fly` carries Winlink mail over Mercury, Data2G, Aether HF and Ion HF as it does over VARA, ARDOP
-and PACTOR, with the same mail client, password, inbox and outbox. Once:
+Refresh the station lists before your first call.
 
 ```sh
 hfmodem console peers refresh     # the gateways
@@ -843,13 +858,13 @@ exceeds the rig’s keying limit, the console reports the required `max_key_s` s
 [Aether HF](console-radiopost.md#aether-hf) calls at 500 or 2300 Hz.
 [Ion HF](#ion-hf) always calls at 2450 Hz.
 
-Each command sends a queued message and collects incoming mail.
+Choose a listed gateway for the mail system you want to use.
 
 ```sh
-hfmodem console mercury fly GATEWAY --band 80 --sense --send outbox --execute
-hfmodem console data2g fly GATEWAY --band 40 --sense --send outbox --execute
-hfmodem console aether fly GATEWAY --band 40 --sense --send outbox --execute
-hfmodem console ion fly GATEWAY --band 40 --sense --send outbox --execute
+hfmodem console mercury fly GATEWAY --band 80 --sense --mail wl --send outbox --execute
+hfmodem console data2g fly GATEWAY --band 40 --sense --mail rp --execute
+hfmodem console aether fly GATEWAY --band 40 --sense --mail rp --execute
+hfmodem console ion fly GATEWAY --band 40 --sense --mail wl --send outbox --execute
 ```
 
 `--dry-run` in place of `--execute` shows the call without making it. The call goes
@@ -991,7 +1006,7 @@ hfmodem console setup --transmit
 
 Setup asks for your radio, callsign, licence, CAT/PTT ports and audio devices.
 Enter your grid for beacons. It saves configuration without transmitting and
-checks the required system tools. If Winlink setup is already saved, reuse it;
+checks the required system tools. Reuse a saved station file and
 add `--replace` only to change it. A saved receive-only station needs setup
 with `--replace --transmit` before chat can transmit.
 
@@ -1432,10 +1447,10 @@ without a credential refuses before the radio opens. The password is kept out
 of command-line values and saved transcripts. Never commit credential files.
 
 For a delivery test or an existing B2F file, use the advanced console flight
-options. A VARA TX flight defaults to a delivery-test message. Set its recipient in
+options. A Winlink VARA TX flight defaults to a delivery-test message. Set its recipient in
 `operator.toml` under the selected data directory, or export
 `HFMODEM_DELIVERY_TO`. `--send delivery` selects the same feature for other
-mail-capable flight paths; `--send FILE` sends an explicitly supplied B2F file.
+Winlink calls. `--send FILE` sends an explicitly supplied B2F file.
 `--send long` sends a long delivery test: the same header and site link around
 about 11.6 KB of lorem text (4.1 KB compressed), so the link can step up.
 `--send noise:16k` sends the delivery test with an attached file of random
@@ -1534,7 +1549,7 @@ the same ID.
 ```text
   result: sent "Net report" (TEST00000001), 332 bytes
   result: stays in the outbox "Weather" (TEST00000002): accepted, and none of its 262 bytes were keyed
-  send again: tools/console vara fly K1ABC --band 40 --send again --execute
+  send again: tools/console vara fly K1ABC --band 40 --mail wl --send again --execute
 ```
 
 In a file or a pipe the state is a line of its own, written as the work moves on. The arm

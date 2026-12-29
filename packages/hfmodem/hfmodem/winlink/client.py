@@ -159,6 +159,23 @@ class MailClient:
         self.traffic = Traffic()
         self._watch()
 
+    def start_screen(self, confirmed, *args, **kwargs):
+        if isinstance(self.session, B2FSession):
+            from .screen import MailScreen
+            MailScreen(self, confirmed, *args, **kwargs).start()
+
+    def finish(self, outdir):
+        session = self.session
+        if isinstance(session, B2FSession):
+            self.screen.finish()
+            print(summarize(session), flush=True)
+            if outdir is not None:
+                say_written(write_inbox(session, outdir))
+        else:
+            session.store.close()
+            print(f'  result: RadioPost, {len(session.sent)} sent, {len(session.received)} received'
+                  + (f' — {session.failure}' if session.failure else ''), flush=True)
+
     def connected(self):
         self.linked = True
         if self._reminder_s > 0:
@@ -207,7 +224,8 @@ class MailClient:
         with self._lock:
             if self.error_pending:
                 self.session.error_ended()
-            self._queue(self.session.empty_turn())
+            if isinstance(self.session, B2FSession):
+                self._queue(self.session.empty_turn())
             self._watch()
         self._drain()
 

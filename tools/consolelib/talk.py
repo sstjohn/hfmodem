@@ -141,7 +141,8 @@ def place(call, found, one, args, now):
     for said in one['warnings'] if one else ():
         print(f'warning: {said}')
     if one and one['kind'] == 'mail' and not one['bbs']:
-        print('warning: this is a Winlink gateway and expects mail; `console wl mail` sends it')
+        service = gateways.service(one) or 'mail'
+        print(f'warning: this {service} gateway expects mail. Use console {one["mode"]} fly {one["id"]} --sense.')
     if not (args.now or args.dry_run):
         try:
             answer = input('Enter calls, q stops: ')

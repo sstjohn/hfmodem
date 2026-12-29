@@ -959,10 +959,14 @@ class Launcher:
         self.require_cat_unkey()
         self.pending('daemon')
         if self.cat_keying:
-            from . import station
+            from hfmodem.core.rig import RigError
+            from . import cat_owner, station
             selection = station.resolve_selection(self.name)
-            watts = station.rfpower_w(selection, descriptor=self.descriptor)
-            print(f'  TX power: {watts} W setting', flush=True)
+            try:
+                with station.driver_session(selection, descriptor=self.descriptor) as driver:
+                    cat_owner.report_power(selection, driver)
+            except (RigError, ValueError, OSError):
+                print('  TX power: CAT did not answer; power setting unavailable', flush=True)
             return
         if self.cfg and self.cfg.rig.cat == 'none':
             print('  TX power: as set by hand; no CAT to read it', flush=True)
@@ -971,11 +975,14 @@ class Launcher:
         if not re.fullmatch(r'[0-9.]+', level):
             print('  TX power: CAT did not answer; power setting unavailable', flush=True)
             return
-        mode = self.profile.get('mode', 'PKTUSB')
-        watts = self.query(f'\\power2mW {level} {dial} {mode}\nq\n', r'[0-9]+', '2', level, dial, mode)
-        if watts.isdigit():
-            value = int(watts)
-            print(f'  TX power: RFPOWER {level} -> {value // 1000}.{value % 1000 // 100} W setting', flush=True)
+        from hfmodem.core.cat import power_scale
+
+        def ask(line):
+            return self.query(line + '\nq\n', r'[\w.-]+', *line.lstrip('\\').split())
+
+        scale = power_scale(self.profile, ask, saved=self.cfg.rig.max_watts if self.cfg else None)
+        if scale:
+            print(f'  TX power: RFPOWER {level} -> {float(level) * scale:.1f} W setting', flush=True)
         else:
             print(f'  TX power: RFPOWER {level} (setting)', flush=True)
 
@@ -1717,7 +1724,7 @@ class Launcher:
                 if answer:
                     command += ['--answer', seconds]
                 else:
-                    hold = '0' if any(group[0] in {'--mail-fetch', '--mail-send'}
+                    hold = '0' if any(group[0] in {'--mail-fetch', '--mail-radiopost', '--mail-send'}
                                       or group[0].startswith('--mail-send=')
                                       for group in mail_words(extra)) else '12'
                     command += ['--retries', '20', '--max-cycles', '48', '--hold', hold]

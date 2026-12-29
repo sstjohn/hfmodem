@@ -87,6 +87,7 @@ DOCUMENTS = [('STATUS.md', 'status', 'Status'),
              ('YOUR-RADIO.md', 'your-radio', 'Use your own radio'),
              ('WMHI.md', 'wmhi', 'Winlink Modem Host Interface'),
              ('console-mail.md', 'mail', 'Winlink mail'),
+             ('console-radiopost.md', 'radiopost', 'RadioPost mail'),
              ('CHAT-CHESS.md', 'chess', 'Chess in hfmodem chat'),
              ('CHAT-BATTLESHIP.md', 'battleship', 'Battleship in hfmodem chat'),
              ('BBS.md', 'bbs', 'Classic bulletin board'),
@@ -221,8 +222,8 @@ METADATA = {
         'One Winlink message sent to NS0A over VARA BW2300 on 40 m, September 27, 2026, '
         'with destination receipt; the session reached L9 both ways.'),
     'console/index.html': (
-        'hfmodem console: monitoring, Winlink, chat, ALE and logbook',
-        'The hfmodem operator console: per-mode monitoring, PACTOR, VARA and ARDOP Winlink, '
+        'hfmodem console: monitoring, mail, chat, ALE and logbook',
+        'The hfmodem operator console: per-mode monitoring, Winlink and RadioPost mail, '
         'VARA chat, voice and CW, ALE, selcall and a replay logbook.'),
     'monitor/index.html': (
         'Passive HF monitoring with the hfmodem console',
@@ -241,6 +242,9 @@ METADATA = {
     'mail/index.html': (
         'Winlink mail · hfmodem',
         'Listen for peer mail, check the inbox and resume interrupted Winlink transfers from the console.'),
+    'radiopost/index.html': (
+        'RadioPost mail · hfmodem',
+        'Set up a RadioPost account, exchange mail with a gateway and answer stations that call you.'),
     'chess/index.html': (
         'Chess in hfmodem chat · hfmodem',
         'Invite a station running hfmodem or VarAC and play chess on the board or in a terminal.'),

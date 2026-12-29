@@ -137,7 +137,7 @@ class _Transaction:
 HEADERS = {'T': 'set_ptt', 'f': 'get_freq', 'F': 'set_freq', 'm': 'get_mode',
            'M': 'set_mode', 'l': 'get_level', 'L': 'set_level', 'u': 'get_func',
            'U': 'set_func', '\\dump_caps': 'dump_caps', '\\get_conf': 'get_conf',
-           '\\send_raw': 'send_raw', '\\set_cache': 'set_cache'}
+           '\\power2mW': 'power2mW', '\\send_raw': 'send_raw', '\\set_cache': 'set_cache'}
 RPRT = re.compile(rb'(?:^|\n)(?:Reply: )?RPRT (-?\d+)\r?\n')
 
 

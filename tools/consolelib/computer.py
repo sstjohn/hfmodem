@@ -23,6 +23,7 @@ from typing import Callable
 import numpy as np
 
 from hfmodem.contact.slots import SHED_LOAD
+from hfmodem.core.audio import BLOCKSIZE, arm_notice
 from hfmodem.core.rates import CARD_RATE_HZ as RATE
 from hfmodem.core.resample import for_card
 
@@ -84,77 +85,181 @@ def heard(audio, rate, before=.4, after=0.):
     return (.1 * audio / np.abs(audio).max() + noise(len(audio))).astype(np.float32)
 
 
-def _pactor_session(protocol):
-    from hfmodem.shrike import onair
+class _PacketStream:
+    """One generated packet. Charge work to the samples available when it began."""
+
+    # A 24 ms duplex delay, plus the card's scheduling notice.
+    _blk = BLOCKSIZE
+    key_notice = round(.024 * RATE) + arm_notice(_blk)
+    settle = .040
+    holdback = 0
+    armed_at = keyed_at = None
+
+    def __init__(self, audio, watch):
+        from hfmodem.shrike import onair
+        self.clamp_late = partial(onair._LiveInput.clamp_late, self)
+        self.audio, self.watch = audio, watch
+        self.pos = self.samples = 0
+        watch.scene()
+        self.started = watch.clock()
+
+    def sample_now(self):
+        return self.samples
+
+    def wait_until(self, at):
+        self.samples = max(self.samples, at)
+        return 0.
+
+    def read(self, count):
+        return self.take_until(self.pos + count)
+
+    def read_ready(self):
+        return self.take_until(self.samples)
+
+    def _charge(self):
+        now = self.watch.clock()
+        self.watch.work.append((self.pos / RATE, now - self.started))
+        self.started = now
+
+    def take_until(self, at):
+        self.wait_until(at)
+        start = self.pos
+        if self.samples > start and self.keyed_at is None:
+            self._charge()
+        self.pos = self.samples
+        return self.audio[start:self.pos]
+
+    def arm(self, audio, *, at, **options):
+        self.armed_at = at
+
+    def transmit(self, audio, *, at, settle, **options):
+        self._charge()
+        first = at if self.armed_at is None else min(at, self.armed_at)
+        self.watch.answer((first - self.key_notice) / RATE)
+        self.armed_at = None
+        self.keyed_at = at - round(settle * RATE)
+        self.keyed_s = settle + len(audio) / RATE
+        return at, at + len(audio)
+
+    def flush_to(self, at):
+        self.pos = self.samples = at
+
+
+def _pactor(watch, protocol, packet, *, level=1, long=False):
+    from hfmodem.shrike import onair, p3frame, pactor2, placement, rxfront
     from hfmodem.shrike.arq import IRS
     from hfmodem.shrike.ptc import PtcHost
-    quiet = SimpleNamespace(attach=lambda host: None, send_cs=lambda *a, **k: None,
-                            send_p1_cs=lambda *a, **k: None, p3_slot_keyed=lambda: None)
-    host = PtcHost(peer=quiet, mycall=CALLS[0])
+    from hfmodem.shrike.spec import Protocol
+
+    # RadioTx hands every burst to the in-memory stream, including the armed reply.
+    tx = onair.RadioTx(SimpleNamespace(ptt=None, key_failure=lambda: None), transmit=True,
+                       record_audio=False, outdir=None, settle=_PacketStream.settle)
+    host = PtcHost(peer=tx, mycall=CALLS[0])
     host.arq.on_host_listen(True)
     host.arq.role, host.arq.dxcall = IRS, CALLS[1]
     host.arq._enter_connected()
     host.protocol = protocol
-    return onair._SessionRx(host)
+    host.arq.cycle_long = long
+    host.arq.speed_level = level
+    rx = tx.sessrx = onair._SessionRx(host)
+    start = RATE // 10
+    audio = heard(packet, RATE, start / RATE, .2)
+    call = SimpleNamespace(variant='Normal', inverted=False)
+    grid = onair._called_grid(start, call, tx.settle, offset_n=round(onair.TX_OFFSET_S * RATE))
+    grid.follow(protocol)
+    grid.regear(long)
+    slot = grid.ticks - 1
+    tx.aim(grid, slot)
+    # The preceding packet fixed the phase one cycle before this one.
+    previous = start - grid.cycle_n
+    if protocol == Protocol.PACTOR3:
+        tx.defer_p3_cs = True
+        tx.p3_control_waveform = 'current'
+        phase = previous + (placement.protocol_config().pulse().size - 1) // 2
+        tx.reply_clock = onair.ReplyClock(entry_phase=phase)
+        rx.sync.packet_level = level
+        frame = rxfront.Event(phase / RATE, 'packet', '', protocol=protocol,
+                              packet=(level, 0x20, b'', True), cycle_long=long)
+        rx._note_p3_frame(frame, phase + p3frame.DATA_OFFSET * rxfront.SPS)
+    elif protocol == Protocol.PACTOR2:
+        grid.note_p2_packet(previous + pactor2.pulse_lead())
 
-
-def _pactor(protocol, packets, reply, watch, tracked=lambda rx, audio: rx.deep_scan):
-    """Each packet comes twice: found the first time, and timed the second."""
-    rx = _pactor_session(protocol)
-    for audio, budget in packets:
-        audio = heard(audio, RATE)
-        rx.new_cycle()
-        rx.deep_scan(audio)
-        rx.new_cycle()
-        read = tracked(rx, audio)
-        watch.scene()
-        watch.do(0, read, audio)
-        watch.do(0, reply)
-        watch.answer(budget)
+    host.arq.begin_receive_opportunity()
+    rx.new_cycle()
+    slot = onair._p3_place_reply(grid, tx, slot)
+    boundary = tx.aim(grid, slot)
+    settle = round(tx.settle * RATE)
+    tx.live = live = _PacketStream(audio, watch)
+    with onair._receive_gc():
+        tx.arm_p3_reply()
+        read = onair._read_hold(
+            live, grid, tx, host, rx, slot, boundary, tx.key_instant(grid, slot), audio[:0], 0,
+            settle, prefix=audio[:0], prefix_at=0, flowing=True, quiet=False, listen=False,
+            args=SimpleNamespace(replay=True), h=1, final_listen=False)
+        if protocol == Protocol.PACTOR3:
+            window = onair._regrid(live, grid, tx, host, rx, read.slot, read.whole, read.seg_start,
+                                   settle, long_crc=read.long_crc)
+            onair._p3_qualify_presence(rx, grid, tx, window.audio, window.origin, long_crc=window.crc_reply)
+            host.arq.settle_peer_presence(elapsed_ticks=grid.ticks)
+            host.tick(elapsed_ticks=grid.ticks, cycle_ticks=grid.ticks)
+            tx.emit_pending_cs()
+    if not rx.frame_seen or live.keyed_at is None:
+        raise RuntimeError(f'{protocol} did not read and answer its packet')
 
 
 def pactor1(watch):
-    from hfmodem.shrike import onair, pactor1
+    from hfmodem.shrike import pactor1
     from hfmodem.shrike.spec import Protocol
-    packets = [(pactor1.packet_signal(b'the quick', baud), onair.PREKEY_RESERVE_S) for baud in (100, 200)]
-    _pactor(Protocol.PACTOR1, packets, partial(pactor1.control_signal, 0), watch)
+    for baud in (100, 200):
+        _pactor(watch, Protocol.PACTOR1, pactor1.packet_signal(b'the quick', baud, lead_s=0))
 
 
 def pactor2(watch):
-    from hfmodem.shrike import onair, p2rx, pactor2
+    from hfmodem.shrike import pactor2
     from hfmodem.shrike.spec import Protocol
-    packets = []
-    for path, count in ((pactor2.PATHS[0], onair.P2_PACKET_N), (pactor2.PATHS_LONG[-1], onair.P2_LONG_PACKET_N)):
-        audio = pactor2.data_burst(pactor2.packet_field(bytes(path.crc_bytes - 3), 0, path), path)
-        packets.append((audio, pactor2.cs_slot(path) - count / RATE - onair.P3_PTT_CLEAR_S))
-
-    def tracked(rx, audio):
-        phase = round((p2rx.decode_expected_burst(audio)[0] - p2rx.MARKER_PHASE_LAG_S) * RATE)
-        return partial(rx._scan, readers=[rx._p2_packet],
-                       p2_phase_reach=(phase - onair.P2_IRS_REACH_N, phase + onair.P2_IRS_REACH_N))
-    _pactor(Protocol.PACTOR2, packets, partial(pactor2.control_signal, 0), watch, tracked)
+    for path in (pactor2.PATHS[0], pactor2.PATHS_LONG[-1]):
+        field = pactor2.packet_field(bytes(path.crc_bytes - 3), 0, path)
+        _pactor(watch, Protocol.PACTOR2, pactor2.data_burst(field, path),
+                level=path.level + 1, long=path in pactor2.PATHS_LONG)
 
 
 def pactor3(watch):
     from hfmodem.shrike import onair, placement
     from hfmodem.shrike.spec import SPEED_LEVELS, Protocol
-    top = SPEED_LEVELS[6]
-    packets = []
-    for size, long, answer in ((top.payload_short, False, onair.P3_ANSWER_S),
-                               (top.payload_long, True, onair.P3_LONG_ANSWER_S)):
-        audio = placement.link_packet(6, bytes(size), 0x21, long_cycle=long)
-        packets.append((audio, answer - len(audio) / RATE - onair.P3_PTT_CLEAR_S))
-    _pactor(Protocol.PACTOR3, packets, partial(placement.control_signal, 0), watch)
+    for long, level in ((False, max(SPEED_LEVELS)), (True, max(onair._SessionRx.P3_LONG_RESERVE_S))):
+        speed = SPEED_LEVELS[level]
+        data = bytes(speed.payload_long if long else speed.payload_short)
+        packet = placement.link_packet(level, data, 0x21, long_cycle=long)
+        _pactor(watch, Protocol.PACTOR3, packet, level=level, long=long)
 
 
 def pactor4(watch):
-    from hfmodem.shrike import p4longrates, p4longtx, p4rx, p4turn
+    from hfmodem.shrike import onair, p4longrates, p4longtx, p4oracle, p4turn
+    from hfmodem.shrike.p4budget import LongDeadline
+    from hfmodem.shrike.p4receiver import Clock, Expect, P4Receiver
+
     top = max(p4longrates.LEVELS)
-    audio = p4longtx.long_packet(bytes(p4longrates.geometry(top).data_bytes), 0, speedlevel=top)
-    end = len(audio) / RATE
-    z = watch.do(0, p4rx.audio_to_baseband, heard(audio, RATE, .1, .1), RATE)
-    watch.do(end, p4longrates.decode_body, z, first_training_start=2880 + 2548, speedlevels=(top,))
-    watch.answer(p4turn.LONG_ANSWER_S)
+    packet = p4longtx.long_packet(bytes(p4longrates.geometry(top).data_bytes), 0, speedlevel=top)
+    audio = heard(packet, RATE, .1, .1)
+    onset = RATE // 10
+    rx = P4Receiver(RATE, admitted=True)
+    rx.enable_hold()
+    rx.clock = Clock(Expect.PACKET, onset, .33, p4turn.CYCLE[p4turn.Kind.LONG], 0.)
+    lead = onair._prekey_lead(_PacketStream, round(_PacketStream.settle * RATE))
+    deadline = LongDeadline(RATE, onset, lambda: 0, lead_s=lead / RATE, answer_s=p4turn.LONG_ANSWER_S,
+                            notice_s=_PacketStream.key_notice / RATE)
+    watch.scene()
+    early = onset + round(.845 * RATE)
+    watch.do(early / RATE, rx.read_partial, audio[:early], 0, deadline=early)
+    watch.do(early / RATE, rx.read_window, audio[:early], 0, whole=True)
+    for seconds, read in ((p4oracle.LONG_HEAD_S, rx.prepare_long_head), (3.230, rx.prepare_sf8)):
+        end = onset + round(seconds * RATE)
+        watch.do(end / RATE, read, audio[:end], 0)
+    end = onset + round(3.300 * RATE)
+    records = watch.do(end / RATE, rx.read_window, audio[:end], 0, whole=True)
+    if not any(r.observation.frame is not None for r in records):
+        raise RuntimeError('PACTOR-4 did not read its packet')
+    watch.answer(deadline.work.sample_deadline / RATE)
 
 
 def vara(width, watch):
@@ -474,6 +579,7 @@ def load(listeners, clock):
 def measure(row, idle, clock):
     """How many times faster than it needs to be the computer is, in each of several runs,
     or in one that is far too slow."""
+    row.exchange(Stopwatch(clock))
     began, found = clock(), []
     while len(found) < 2 or len(found) < RUNS and clock() - began < LONG_S:
         watch = Stopwatch(clock)

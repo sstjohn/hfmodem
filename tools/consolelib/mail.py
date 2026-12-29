@@ -409,8 +409,13 @@ def _retire(record, peer):
 #: What the operator is told of a message that went out without the gateway's word that it arrived.
 UNCONFIRMED = ('The gateway did not confirm your message. {} resends the same message, '
                "so it can't arrive twice")
-#: And of one that did not go out.
-UNSENT = 'Your message was not sent. {} sends it'
+
+
+def unsent(record):
+    queued = record.get('outbox') or []
+    if len(queued) > 1:
+        return 'Your messages were not sent. They are still in the outbox.'
+    return 'Your message was not sent.' + (' It is still in the outbox.' if queued else '')
 
 
 def _records():
@@ -619,6 +624,14 @@ def pending(record):
 
 def may_have_arrived(record):
     """Whether this call may have delivered a message that the gateway did not confirm."""
+    from . import operator, outcomes
+    # The client can print "stage closed" even when the radio never keyed.
+    if record.get('ended_utc') and not (record.get('verdict') or {}).get('keyed'):
+        text = outcomes.transcript(record, operator.data_root())
+        mode = record.get('protocol') or record['arm'].split('-', 1)[0]
+        if (text and not outcomes.WE_OFFERED.search(text)
+                and outcomes.read_text(record, outcomes.written(record)[0], text, mode, ())['tried'] is False):
+            return False
     return any(row['fate'] in ('unconfirmed', 'unknown') for _, row in _carried(record, _offers(record)))
 
 
@@ -837,9 +850,9 @@ def edit_message(args, original=None):
 
 def receive_arguments(parser):
     group = parser.add_mutually_exclusive_group()
-    group.add_argument('--check', action='store_true', help='list waiting CMS mail and defer every proposal')
-    group.add_argument('--fetch', nargs='+', metavar='MID', help='pull only these MIDs or unique prefixes; defer the rest')
-    group.add_argument('--choose', action='store_true', help='choose messages at each proposal batch; timeout defers all')
+    group.add_argument('--check', action='store_true', help='list waiting Winlink CMS mail and defer every proposal')
+    group.add_argument('--fetch', nargs='+', metavar='MID', help='pull only these Winlink MIDs or unique prefixes; defer the rest')
+    group.add_argument('--choose', action='store_true', help='choose Winlink messages at each proposal batch; timeout defers all')
     parser.add_argument('--choose-timeout', type=float, default=60, metavar='SECONDS',
                         help='operator wait, 0 < seconds <= 60; shortened for smaller session budgets')
 

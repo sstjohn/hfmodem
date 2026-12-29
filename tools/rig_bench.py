@@ -24,7 +24,7 @@ from hfcapture import device_claim, device_opened
 from hfmodem.contact import watering
 from hfmodem.core import band, busy, config, cwid, keying, volume
 from hfmodem.core.audio import AudioError, StationAudio, StreamLane
-from hfmodem.core.cat import RigctldCat
+from hfmodem.core.cat import RigctldCat, power_scale
 from hfmodem.core.identification import identifies
 from hfmodem.core.ptt import PttError
 from hfmodem.core.rates import CARD_RATE_HZ
@@ -44,7 +44,6 @@ TONE_LEVEL = .1
 #: Longer than the hold and the audio already on its way to the card.
 TONE_S = 1.2
 NOISE_S = 5.
-LOWEST = .05
 #: Low power: how long the meter settles before it is read, and how long the reading may take.
 METER_S = 1.
 READ_S = 1.5
@@ -252,6 +251,9 @@ def linear(tones, floor_w=0.):
 class Bench:
     def __init__(self, cfg, audio, keyer, radio, *, receiver=None, say=print, dummy_load=False):
         self.cfg, self.audio, self.keyer, self.radio, self.say = cfg, audio, keyer, radio, say
+        self.scale = power_scale(cfg.resolved_profile, radio.command, saved=cfg.rig.max_watts)
+        if self.scale is None:
+            raise RigError('The full power of this radio is unknown. Check CAT and [rig] max_watts.')
         self.ear = Ear(audio)
         self.receiver = Ear(receiver) if receiver is not None else None
         self.vox = cfg.rig.ptt.backend == 'vox'
@@ -443,16 +445,20 @@ class Bench:
             time.sleep(1.5)
         return None
 
-    def conditions(self):
+    def operating_power(self):
         try:
-            watts = self.level('RFPOWER') * self.cfg.full_scale_w
-            dial = self.radio.freq()
+            watts = self.level('RFPOWER') * self.scale
         except (StopIteration, ValueError):
-            raise RigError('Check the operating power and dial.') from None
-        expected = self.cfg.declared_power_w
-        if not 0 < watts <= self.cfg.full_scale_w or (
-                expected is not None and abs(expected - watts) > .5):
+            raise RigError('Check the operating power.') from None
+        if not 0 < watts <= self.scale:
             raise RigError(f'Check the operating power. The radio reads {watts:g} W.')
+        clamp = self.cfg.rig.power_clamp_w
+        if clamp and watts > clamp + .5:
+            raise RigError(f'The radio reads {watts:g} W. Lower it to the station clamp of {clamp:g} W or less.')
+        return watts
+
+    def conditions(self):
+        watts, dial = self.operating_power(), self.radio.freq()
         metres = next((m for lo, hi, m in band.AMATEUR_HF_BANDS if lo * 1e6 <= dial <= hi * 1e6), None)
         db = volume.output_db(self.cfg.audio.output)
         if db is None:
@@ -464,6 +470,9 @@ class Bench:
     def calibrate(self, by_cat):
         before = self.conditions()
         watts, dial, metres, db = before
+        expected = self.cfg.declared_power_w
+        if expected is not None and abs(expected - watts) > .5:
+            self.say(f'The station file says {expected:g} W. Measuring drive at the {watts:g} W the radio reads.')
         self.say(f'{dial} Hz, {watts:g} W, output {db:.1f} dB')
 
         drive = self.find_drive(None if by_cat else lambda drive: panel_alc(self.say))
@@ -476,7 +485,7 @@ class Bench:
 
     def watts(self):
         """The radio's own power meter, in watts, or None where it has none."""
-        for name, scale in (('RFPOWER_METER_WATTS', 1.), ('RFPOWER_METER', self.cfg.full_scale_w)):
+        for name, scale in (('RFPOWER_METER_WATTS', 1.), ('RFPOWER_METER', self.scale)):
             try:
                 return max(0., self.level(name) * scale)
             except (RigError, StopIteration, ValueError):
@@ -532,8 +541,8 @@ class Bench:
             self.put_back(before)
 
     def _set(self, watts):
-        self.radio.command(f'L RFPOWER {watts / self.cfg.full_scale_w:g}')
-        self.setting = self.level('RFPOWER') * self.cfg.full_scale_w
+        self.radio.command(f'L RFPOWER {watts / self.scale:g}')
+        self.setting = self.level('RFPOWER') * self.scale
         if not power.near(self.setting, watts):
             raise RigError(f'the radio reads {config.spell_power(self.setting)} after being set to '
                            f'{config.spell_power(watts)}')
@@ -608,10 +617,10 @@ class Bench:
         silent = self._tone(None, typed)
         self.idle_w, self.quiet_alc = silent['watts'], silent.get('alc')
         #: A meter shows its lowest mark for everything under it, so a reading near that measures nothing.
-        floor_w = 0. if typed else METER_OF_FULL * self.cfg.full_scale_w
+        floor_w = 0. if typed else METER_OF_FULL * self.scale
         self.least_shown = max(1.8 * self.idle_w, 2 * floor_w)
         self.say(f'   no tone      {spell(self.idle_w)}')
-        if self.idle_w > .1 * self.cfg.full_scale_w or typed and self.idle_w > .01 * strong:
+        if self.idle_w > .1 * self.scale or typed and self.idle_w > .01 * strong:
             raise RigError(f'{spell(self.idle_w)} with no tone. Check that no other sound reaches the radio')
         known = self.cfg.tx_level
         start = self.volume_db + QUIET_DBFS if known is None else known.target(strong) - 4 * STEP_DB
@@ -641,7 +650,7 @@ class Bench:
         if error > MOST_ERROR_DB:
             raise RigError(f'the result could be {error:.1f} dB out, too far to name a power by. Run it again and type '
                            'the readings of a wattmeter')
-        least = self.cfg.full_scale_w * CLEAN_SHARE
+        least = self.scale * CLEAN_SHARE
         if typed is not None:
             least = min(.8 * lowest, self._further(max(least, 100 * self.idle_w), gain, typed))
         self.say(f'{spell(least)} is {db(least) - gain:.1f} dBFS, within {error:.1f} dB')
@@ -694,14 +703,23 @@ class Bench:
         found = {}
         self.say('listening to the receiver')
         found['passband'] = passband(self.ear.listen(NOISE_S))
-        power = None
+        before = None
         try:
-            power = self.level('RFPOWER')
-            self.radio.command(f'L RFPOWER {min(LOWEST, power):g}')
-            self.say(f'RF power setting {power:.0%} lowered to {self.level("RFPOWER"):.0%} for the bench')
-        except (RigError, StopIteration, OSError) as exc:
-            self.say(f'the radio did not take a power setting ({exc}); the one on its panel stands')
-        try:
+            try:
+                before = self.level('RFPOWER')
+                lowest = self.cfg.lowest_power_w / self.scale
+                target = min(lowest, before) if before else lowest
+                self.radio.command(f'L RFPOWER {target:g}')
+                now = self.level('RFPOWER')
+            except (RigError, StopIteration, OSError) as exc:
+                if before == 0:
+                    raise RigError('The radio was at zero power. Set a low power and try again.') from exc
+                self.say(f'the radio did not take a power setting ({exc}); the one on its panel stands')
+            else:
+                if not now > 0:
+                    raise RigError('The radio is at zero power. Set a low power and try again.')
+                self.say(f'RF power was {config.spell_power(before * self.scale)}. '
+                         f'Using {config.spell_power(now * self.scale)} for the bench.')
             self.say(f'keying {KEYINGS} times to time the receiver')
             muted, back = self.switching()
             found.update(mute=spread(muted), receive=spread(back))
@@ -709,8 +727,8 @@ class Bench:
             up, down = self.emission()
             found.update(rf=spread(up), rf_end=spread(down), second_receiver=self.receiver is not None)
         finally:
-            if power is not None:
-                self.put_back(power)
+            if before is not None:
+                self.put_back(before)
         found['command'] = spread(self.latency)
         return found
 
@@ -744,7 +762,8 @@ def measure(cfg, *, receiver=None, claim_fd=None, say=print, find_drive=None, lo
     if not cfg.station.transmit:
         raise RigError('this station file does not permit transmission: set [station] transmit = true')
     audio = StationAudio(input_device=_device(cfg.audio.input, 'in'), output_device=_device(cfg.audio.output, 'out'),
-                         gain=cfg.audio.input_gain, blocksize=cfg.audio.blocksize, latency=cfg.audio.latency)
+                         gain=cfg.audio.input_gain, blocksize=cfg.audio.blocksize, latency=cfg.audio.latency,
+                         wasapi_mode=cfg.audio.wasapi_mode, wasapi_auto_convert=cfg.audio.wasapi_auto_convert)
     second = None
     by_cat = cfg.rig.ptt.backend == 'cat'
     with after(audio.close, say), after(lambda: second and second.close(), say):
@@ -761,13 +780,14 @@ def measure(cfg, *, receiver=None, claim_fd=None, say=print, find_drive=None, lo
             with after(tuner.close, say):
                 if not by_cat:
                     tuner.open()
-                bench = Bench(cfg, audio, keyer, keyer.driver if by_cat else tuner, receiver=second, say=say,
+                radio = keyer.driver if by_cat else tuner
+                bench = Bench(cfg, audio, keyer, radio, receiver=second, say=say,
                               dummy_load=dummy_load)
                 if low_power is not None:
                     with bench.placed(power.strong_w(cfg)):
                         return kept_low_power(bench, low_power, readings, say)
                 if find_drive is not None:
-                    with bench.placed(cfg.declared_power_w or cfg.full_scale_w):
+                    with bench.placed(bench.operating_power()):
                         return bench.calibrate(find_drive == 'cat')
                 return bench.run()
 

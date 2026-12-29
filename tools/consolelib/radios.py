@@ -9,6 +9,7 @@ from typing import NamedTuple
 
 from hfcapture import native_command
 from hfmodem.core import hamlib
+from hfmodem.core.cat import power_scale
 from hfmodem.core.rigs import RIGS
 
 SPEEDS = (38400, 19200, 115200, 9600, 57600, 4800)
@@ -108,11 +109,11 @@ def facts(model):
     watts = [float(high) / (1000 if milli else 1) for low, modes, high, milli in ranges
              if int(low) < 30_000_000 and 'USB' in modes.split()]
     # A radio with a profile of its own has its power there; Hamlib lists 100 W for the 20 W G90.
-    own = next((rig['max_watts'] for rig in RIGS.values() if rig['model'] == model and rig.get('max_watts')), None)
+    full = power_scale(dict(RIGS['generic'], model=model), None, listed=lambda: max(watts, default=None))
     return Facts(network=line('Port type') == 'Network link', speeds=speeds,
                  mode='PKTUSB' if 'PKTUSB' in line('Mode list').split() else 'USB',
                  cat_ptt=can('PTT'), name=line('Model name'), sets_dial=can('Frequency'), sets_mode=can('Mode'),
-                 sets_power=bool(re.search(r'\bRFPOWER\b', line('Set level'))), watts=own or max(watts, default=None))
+                 sets_power=bool(re.search(r'\bRFPOWER\b', line('Set level'))), watts=full)
 
 
 def read_dial(model, port, baud=None, conf=''):

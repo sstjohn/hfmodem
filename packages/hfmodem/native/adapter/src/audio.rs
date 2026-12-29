@@ -188,14 +188,13 @@ struct Io {
     /// The generation of a burst that finished in a block the rings had no
     /// room for, until a block that reaches Python can say so.
     unsaid: UnsafeCell<u64>,
-    /// Status bits that silence the output for good, and whether timestamps
-    /// that are not finite or step back do too.
+    /// Status bits that silence the output for good, and whether to check the clock.
     latch_mask: AtomicU32,
     latch_stamps: AtomicBool,
     /// Why the output went silent, or 0, and the frame the silence began on.
     latched: AtomicU32,
     silent_from: AtomicI64,
-    stamps: UnsafeCell<Option<[f64; 3]>>,
+    last_current: UnsafeCell<Option<f64>>,
     /// When the last callback was entered, as f64 bits on `now`'s clock.
     entered: AtomicU64,
     epoch: (Instant, f64),
@@ -206,7 +205,7 @@ struct Io {
     waiters: Mutex<Vec<Box<Thread>>>,
 }
 
-// SAFETY: `playing`, `retiring`, `unsaid` and `stamps` belong to whichever
+// SAFETY: `playing`, `retiring`, `unsaid` and `last_current` belong to whichever
 // single thread runs `process`; all other shared state is atomic or a `Ring`.
 unsafe impl Sync for Io {}
 unsafe impl Send for Io {}
@@ -350,13 +349,13 @@ impl Io {
             if self.latch_stamps.load(Relaxed) {
                 let now = [current, adc, if input_only { current } else { dac }];
                 // SAFETY: the caller's contract.
-                let before = unsafe { &mut *self.stamps.get() };
+                let before = unsafe { &mut *self.last_current.get() };
                 if now.iter().any(|x| !x.is_finite()) {
                     reason |= NON_FINITE;
-                } else if before.is_some_and(|b| now.iter().zip(b).any(|(x, y)| *x < y)) {
+                } else if before.is_some_and(|b| current < b) {
                     reason |= BACKSTEP;
                 }
-                *before = Some(now);
+                *before = Some(current);
             }
             if reason == 0 {
                 return false;
@@ -648,7 +647,7 @@ impl AudioIo {
                 latch_stamps: AtomicBool::new(false),
                 latched: AtomicU32::new(0),
                 silent_from: AtomicI64::new(UNSET),
-                stamps: UnsafeCell::new(None),
+                last_current: UnsafeCell::new(None),
                 entered: AtomicU64::new(f64::NAN.to_bits()),
                 epoch: (epoch.0, epoch.1),
                 waiter: AtomicPtr::new(null_mut()),
@@ -747,7 +746,7 @@ impl AudioIo {
     }
 
     /// Latch silence on any of `mask`'s status bits and, with `stamps`, on a
-    /// timestamp that is not finite or steps back. Before the stream starts.
+    /// non-finite stamp or a backward step of the callback clock.
     fn latch_on(&self, mask: u32, stamps: bool) {
         self.io.latch_mask.store(mask, Relaxed);
         self.io.latch_stamps.store(stamps, Relaxed);

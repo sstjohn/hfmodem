@@ -152,17 +152,22 @@ def get_radiopost():
 
 
 def from_radiopost(text):
-    rows = {mode: [] for mode in CODES}
+    rows = {mode: [] for mode in modes.KNOWN}
     try:
         for station in json.loads(text)['gateways']:
             for row in station['channels']:
                 mode = row['modem']
                 if mode not in rows or row.get('mode', 'USB') != 'USB':
                     continue
-                bw, dial = row['bandwidth_hz'], row['dial_hz']
-                if type(dial) is not int or type(bw) is not int or bw not in operator.WIDTHS[mode]:
+                bw, dial = row.get('bandwidth_hz'), row['dial_hz']
+                if type(dial) is not int:
                     continue
-                peer = channel(mode, station['callsign'], dial + DIAL_OFFSET_HZ, f'{NAMES[mode]} {bw}',
+                advertised = NAMES[mode]
+                if mode != 'pactor':
+                    if type(bw) is not int or bw not in operator.WIDTHS[mode]:
+                        continue
+                    advertised += f' {bw}'
+                peer = channel(mode, station['callsign'], dial + DIAL_OFFSET_HZ, advertised,
                                grid=station.get('grid') or '', qth=station.get('place') or '',
                                hours=station.get('hours') or '')
                 if peer:
@@ -183,8 +188,8 @@ def systems(peer):
     A list from before the RadioPost directory has no `sources`, and one the operator wrote is in neither.
     """
     sources = set(peer.get('sources', ()))
-    return (*(['wl'] if from_listing(peer) and sources != {RADIOPOST} else []),
-            *(['rp'] if RADIOPOST in sources else []))
+    winlink = bool(sources & {RADAR, WINLINK}) or (from_listing(peer) and sources != {RADIOPOST})
+    return (('wl',) if winlink else ()) + (('rp',) if RADIOPOST in sources else ())
 
 
 def service(peer):
@@ -350,7 +355,7 @@ def merge(mode, peers, found, *, complete, now, post_complete=True):
         if peer.pop('inactive_since', None):
             said['added'].append(peer['call'])
         elif (any(field in listed and peer.get(field) != listed[field] for field in LISTED)
-              or mode in CODES and previous != (service(listed), listed.get('scan_s', peer.get('scan_s')))):
+              or previous != (service(listed), listed.get('scan_s', peer.get('scan_s')))):
             said['changed'].append(peer['call'])
         if peer['id'] != ident(peer['call'], peer['band_m'], peer['centre_hz'], peer.get('bw_hz')):
             listed['id'] = peer['id']
@@ -542,7 +547,7 @@ def refresh(names=modes.KNOWN, *, winlink=False, spots=False, csv_path=None):
         downloaded[name] = when
         return found
     post = (extra(RADIOPOST, 'radiopost-directory.json', get_radiopost, from_radiopost)
-            if set(names) & CODES.keys() else None)
+            if names and not csv_path else None)
     boards = (extra(HUBS, 'tprfn-hubs.html', get_hubs, from_hubs, HUBS_CACHE_S)
               if {'vara', 'ardop'} & set(names) and not csv_path else None)
     heard, own_boards = from_own_chat() if {'vara', 'pactor'} & set(names) and not csv_path else ([], set())
@@ -595,7 +600,7 @@ def refresh(names=modes.KNOWN, *, winlink=False, spots=False, csv_path=None):
                             complete=all(name in sources for name in feeds) and not partial,
                             post_complete=post is not None)
         for peer in peers:
-            if from_listing(peer) and (code := other(peer)):
+            if from_listing(peer) and RADIOPOST not in peer.get('sources', ()) and (code := other(peer)):
                 peer['service_code'] = code
                 if not peer.get('inactive_since'):
                     peer['inactive_since'] = now.isoformat(timespec='seconds')
@@ -612,7 +617,7 @@ def refresh(names=modes.KNOWN, *, winlink=False, spots=False, csv_path=None):
         operator.write_roster(target, saved)
         export(mode, peers)
         updated += 1
-        if mode in CODES and (summary := services(peers)):
+        if summary := services(peers):
             notes.append(summary)
         notes = ['a short reply, so no station was marked gone'] * partial + notes
         lines.append(f'{mode.upper():7} {sum(not peer.get("inactive_since") for peer in peers)} active channels: '

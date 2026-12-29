@@ -33,6 +33,7 @@ from hfmodem.core.recording import control_fds
 from hfmodem.core import config as station_config
 from hfmodem.core.rigs import mode_passband, resolve_profile
 from hfmodem.core.rig import RigError
+from hfmodem.core.cat import power_scale
 
 ROOT = Path(__file__).resolve().parents[2]
 ONAIR = ROOT / 'tools/onair.sh'
@@ -725,12 +726,13 @@ def prepare_radio(plan, *, descriptor=None):
     watts, warning = station_config.clamp_power(cfg.rig.power_w, cfg.rig.power_clamp_w, '[rig] power_w')
     if warning:
         print(warning, flush=True)
+    scale = known_scale_w(selection, descriptor=descriptor)
     print(f'Preparing {selection.RIG_NAME.upper()} data audio and {watts:g} W power…', flush=True)
     # Hamlib has no set_vfo for a rig without the VS command, and answers V with an
     # error; there MD0 and EX already address the main VFO.
     commands = [*(['V VFOA'] if selection.RIG_PROFILE['answers_vs'] else []), 'w MD0C;',
                 *(f'w EX{item}{value};' for item, value in settings.items()),
-                f'L RFPOWER {watts / full_scale_w(selection):g}', 'q']
+                f'L RFPOWER {watts / scale:g}', 'q']
     try:
         result = native_command(list(selection.RIGCTL), input='\n'.join(commands) + '\n', timeout=25, descriptor=descriptor)
     except claim.ClaimError as exc:
@@ -752,7 +754,7 @@ def prepare_radio(plan, *, descriptor=None):
     if not mode.startswith(('PKTUSB', 'DATA-U')):
         raise ValueError('DATA USB mode was not verified; nothing was keyed.')
     try:
-        power = float(reading.get('levels', {}).get('RFPOWER', '')) * full_scale_w(selection)
+        power = float(reading.get('levels', {}).get('RFPOWER', '')) * scale
     except (ValueError, TypeError):
         raise ValueError('The radio did not report its RF power; nothing was keyed.') from None
     if abs(power - watts) > 1:
@@ -779,7 +781,7 @@ def said_mode(mode):
     return MODE_NAMES.get(mode, mode)
 
 
-NO_SCALE = 'Hamlib does not list the full power of this radio; [rig] max_watts in the station file gives it.'
+NO_SCALE = 'The radio did not report its full power. Check CAT and [rig] max_watts.'
 
 
 def set_by_hand(settings):
@@ -825,7 +827,7 @@ def prepare_any(plan, selection, *, descriptor=None):
     if plan['adjustments'].get('retune', True):
         write('F', str(dial))
     write('M', mode, str(mode_passband(selection.RIG_PROFILE, 3000)))
-    full = known_scale_w(selection)
+    full = known_scale_w(selection, descriptor=descriptor) if watts is not None else None
     if watts is not None and full:
         write('L', 'RFPOWER', f'{min(1., watts / full):g}')
     if not (cat('f', selection=selection, descriptor=descriptor) or '').isdigit():
@@ -845,34 +847,36 @@ def prepare_any(plan, selection, *, descriptor=None):
     if found != [mode]:
         by_hand.append(said_mode(mode) + (f' (it reads {said_mode(found[0])})' if found else ''))
     if watts is not None:
-        power = rfpower_w(selection, descriptor=descriptor) if full else None
+        power = rfpower_w(selection, scale=full, descriptor=descriptor) if full else None
         if power is None or abs(power - watts) > max(1, full / 50):
             by_hand.append(f'{watts:g} W power' + ('' if power is None else f' (it reads {power:.3g} W)'))
     print(set_by_hand(by_hand) if by_hand else 'Mode and power verified.' if watts is not None else 'Mode verified.',
           flush=True)
 
 
-def full_scale_w(selection):
-    """The watts RFPOWER 1.0 is read as: `known_scale_w`, else 100."""
-    return known_scale_w(selection) or 100
-
-
-def known_scale_w(selection):
-    """The watts RFPOWER 1.0 stands for: the station file's, else the rig profile's, else Hamlib's
-    figure for a generic radio. None where nothing gives it, and then no power may be written."""
+def known_scale_w(selection, *, descriptor=None):
     cfg, profile = selection._STATION_CONFIG, selection.RIG_PROFILE
-    if cfg and (not generic(profile) or cfg.rig.max_watts):
-        return cfg.full_scale_w
-    known = profile.get('max_watts')
-    if not known and generic(profile) and (facts := radio_facts(profile)):
-        known = facts.watts
-    return known
+
+    def listed():
+        return getattr(radio_facts(profile), 'watts', None)
+
+    def ask(line):
+        return cat(*line.lstrip('\\').split(), selection=selection, descriptor=descriptor)
+
+    saved = cfg.rig.max_watts if cfg else None
+    if generic(profile) and cat_ptt(profile):
+        with driver_session(selection, descriptor=descriptor) as driver:
+            return power_scale(profile, driver.command, saved=saved, listed=listed)
+    return power_scale(profile, ask, saved=saved, listed=listed)
 
 
-def rfpower_w(selection, *, descriptor=None):
+def rfpower_w(selection, *, scale=None, descriptor=None):
     """RFPOWER as the rig reads it, in watts, or None when it did not answer."""
+    scale = scale or known_scale_w(selection, descriptor=descriptor)
+    if scale is None:
+        return None
     try:
-        return float(cat('l', 'RFPOWER', selection=selection, descriptor=descriptor)) * full_scale_w(selection)
+        return float(cat('l', 'RFPOWER', selection=selection, descriptor=descriptor)) * scale
     except (TypeError, ValueError):
         return None
 
@@ -908,8 +912,17 @@ def hold_power(plan, *, descriptor=None):
     wanted = plan['adjustments'].get('power_w')
     if wanted is None and clamp_w is None:
         return
+    # Crossing a band can recall a different setting and change the RFPOWER scale.
+    if (generic(selection.RIG_PROFILE) and plan['adjustments'].get('retune')
+            and not plan['adjustments'].get('prepare_radio') and plan.get('dial_hz')):
+        dial = str(plan['dial_hz'])
+        if cat('f', selection=selection, descriptor=descriptor) != dial:
+            write_rig(['F', dial], selection, descriptor=descriptor)
+            if cat('f', selection=selection, descriptor=descriptor) != dial:
+                raise ValueError(f'The radio did not reach {dial} Hz. Power unchanged. Nothing was keyed.')
+    scale = known_scale_w(selection, descriptor=descriptor)
     if wanted is None:
-        found = rfpower_w(selection, descriptor=descriptor)
+        found = rfpower_w(selection, scale=scale, descriptor=descriptor) if scale else None
         if found is None:
             print(f'  !! RFPOWER did not read, so the {clamp_w:g} W station clamp is unchecked', flush=True)
             return
@@ -922,16 +935,16 @@ def hold_power(plan, *, descriptor=None):
         wanted, warning = station_config.clamp_power(wanted, clamp_w, '--power')
         if warning:
             print(warning, flush=True)
-    if generic(selection.RIG_PROFILE) and not known_scale_w(selection):
+    if not scale:
         print(f'  !! {set_by_hand([f"{wanted:g} W power"])} {NO_SCALE}', flush=True)
         return
     try:
-        refused = write_level('RFPOWER', wanted / full_scale_w(selection), selection, descriptor=descriptor)
+        refused = write_level('RFPOWER', wanted / scale, selection, descriptor=descriptor)
         if refused:
             print(f'  !! the rig refused RFPOWER {wanted:g} W ({refused})', flush=True)
     except (claim.ClaimError, subprocess.SubprocessError, OSError, RigError) as error:
         print(f'  !! RFPOWER {wanted:g} W was not written ({error}); the rig stays where it was', flush=True)
-    got = rfpower_w(selection, descriptor=descriptor)
+    got = rfpower_w(selection, scale=scale, descriptor=descriptor)
     print(power_said(wanted, got, clamp_w), flush=True)
 
 
@@ -970,8 +983,7 @@ def contact_drive(mode, plan):
     readings, adjustments = plan['readings'], plan['adjustments']
     sources = adjustments.setdefault('drive_sources', {})
     try:
-        watts = float(readings.get('rfpower')) * (
-            full_scale_w(selection) if cfg.selected_rig == 'generic' else cfg.full_scale_w)
+        watts = float(readings.get('rfpower')) * readings.get('power_scale_w', cfg.full_scale_w)
     except (TypeError, ValueError):
         watts = adjustments.get('power_w')
     if not watts or not math.isfinite(watts) or watts < 0:
@@ -1031,6 +1043,7 @@ def check_rig(plan, *, descriptor=None):
               f'`{shlex.join([*selection.RIGCTL, "F", str(plan["dial_hz"])])}` if that is not what you meant.',
               flush=True)
     return dict(dial_hz=int(dial), dial_off_by_hz=off_by,
+                power_scale_w=known_scale_w(selection, descriptor=descriptor),
                 rfpower=cat('l', 'RFPOWER', selection=selection, descriptor=descriptor),
                 codec_gain=read_codec_gain(selection=selection),
                 **read_environment(selection=selection, descriptor=descriptor))

@@ -1534,7 +1534,8 @@ def open_chat(args, rig, admission, bbs_service=None, *, output=None):
         from hfmodem.station.bursts import Bursts, Tap
 
         offset = dial_offset(args)
-        scale_w, clamp_w = config.power_limits()[:2]
+        scale_w = loaded.rig.max_watts if loaded else None
+        clamp_w = loaded.rig.power_clamp_w if loaded else None
         catalog = exported_files(held, args, bbs_service)
         tty = output if output is not None else line_terminal(held, args.session.parent.parent / 'history', 'line')
         transcript = held.enter_context((args.session / 'host.jsonl').open('w', encoding='utf-8'))
@@ -1685,7 +1686,9 @@ def open_chat(args, rig, admission, bbs_service=None, *, output=None):
                               identify=identify, idcall=idcall, ident_report=report,
                               id_interval_s=station.id_interval_s, id_reminder=station.id_reminder,
                               closing_cwid=station.closing_cwid,
-                              power=partial(rig.power_w, scale_w=scale_w), power_clamp_w=clamp_w,
+                              power=partial(rig.power_w, scale_w=scale_w,
+                                            profile=loaded.resolved_profile if loaded else None),
+                              power_clamp_w=clamp_w,
                               caller=lambda: getattr(host.runtime.modem, 'attempt_caller', None),
                               mailbox=Mailbox(args.session.parent.parent / 'vmail'), slots=slots,
                               band_tuner=lambda hz: change_band(rig, hz + offset, bandwidth, say),

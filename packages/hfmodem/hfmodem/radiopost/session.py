@@ -6,6 +6,7 @@ A session writes a whole turn at once, so a half-duplex modem changes direction
 as seldom as the protocol allows. It never waits: `tick` tells it time passes,
 and `done` tells its driver to hang up.
 """
+import json
 import os
 import sqlite3
 import time
@@ -14,8 +15,8 @@ from hfmodem.core import cbor
 from .errors import Code, RadioPostError, code_name, malformed
 from .identity import (RECEIVE, SEND, station_call, base_call, callsign, check_statement,
                        check_time, lowercase, statement)
-from .message import COMPRESSIONS, id_text, open_air
-from .store import Proof
+from .message import COMPRESSIONS, id_bytes, id_text, open_air
+from .store import Proof, Store
 from .wire import (MAX_PDU, MIN_PDU, READY, SEND_CREDENTIAL, SIGN, Frames, Pdu, cut_subject, decode, encode)
 
 VERSION = 1
@@ -235,6 +236,18 @@ class Session:
         return {1: list(COMPRESSIONS), 2: MAX_PDU} | ({3: True} if renew else {})
 
 
+def gateway(operator, called, receive=''):
+    from hfmodem.core.public_data import data_root
+    options = json.loads(receive or '{}')
+    held = Store(data_root() / 'radiopost' / 'station.db')
+    try:
+        return Caller(held, called, operator=operator, direct=False, auto=options.get('auto', AUTO),
+                      want=[id_bytes(value) for value in options.get('want', ())], send=options.get('send', True))
+    except BaseException:
+        held.close()
+        raise
+
+
 class Caller(Session):
     """The calling client: to another station, or to a gateway.
 
@@ -243,7 +256,7 @@ class Caller(Session):
     `want` names larger ones, by content ID, to fetch as well.
     """
 
-    def __init__(self, store, called, *, operator=None, direct=True, auto=AUTO, want=(), **kwargs):
+    def __init__(self, store, called, *, operator=None, direct=True, auto=AUTO, want=(), send=True, **kwargs):
         super().__init__(store, **kwargs)
         self.called = station_call(called)
         self.operator = callsign(operator or self.credential.operator)
@@ -254,7 +267,7 @@ class Caller(Session):
         # HELLO holds some forty offers, so those for whoever answers under this call come first.
         known = store.accounts(self.called) if direct else ()
         self._mail = {item.id: item for item in sorted(
-            store.queued(), key=lambda item: bool(known) and not any(map(item.message.addressed_to, known)))}
+            store.queued() if send else (), key=lambda item: bool(known) and not any(map(item.message.addressed_to, known)))}
         self._offers = [[item.id, len(item.air), item.priority] for item in self._mail.values()]
         self._accepted, self._pending, self._claimed, self._more = {}, set(), {}, 0
         self._asked_more = self._proved = self._gave_credential = False

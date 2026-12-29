@@ -254,3 +254,12 @@ def test_a_silent_cat_still_names_the_power_the_operator_set(alc):
     assert "at RFPOWER as set: the entry's knee is -6.7" in text
     assert "at RFPOWER 1.0 (by hand): the entry's knee is -6.9" in text
     assert "highest linear drive for the P3 phases at RFPOWER 1.0: 0.18" in text
+
+
+def test_the_knee_reads_watts_at_the_current_band_scale(alc, monkeypatch):
+    from hfmodem.core import keying
+    monkeypatch.setattr(keying, "station", lambda: None)
+    replies = {("l", "RFPOWER", "f"): ["0.263636", "7101500"], ("m",): ["USB", "2700"],
+               ("power2mW", "1.0", "7101500", "USB"): ["110000"]}
+    monkeypatch.setattr(alc, "_ask", lambda argv, *words: replies[words])
+    assert alc.read_power(["rigctl"], "generic").watts == pytest.approx(29, abs=.001)

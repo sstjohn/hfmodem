@@ -63,7 +63,9 @@ def find_device(name_or_index, kind: str, *, required: bool = False):
                         "python -m hfmodem.core.audio_endpoints migrate --help")
                 raise EndpointError("legacy index may have changed; enumerate and bind an endpoint "
                     "with python -m hfmodem.core.audio_endpoints")
-            return resolve_endpoint(name_or_index, kind)
+            # The Windows mix rate does not establish the exclusive format.
+            # StreamPolicy checks the actual format at open.
+            return resolve_endpoint(name_or_index, kind, rate=None)
         except EndpointError as exc:
             raise SystemExit(str(exc)) from exc
     try:

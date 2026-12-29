@@ -2,14 +2,15 @@
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
 """Which mail system a call uses.
 
-`--mail` decides, then a mode that carries one system, then the station lists when they have
+`--mail` decides, then the station lists when they have
 the peer for one system alone, then `[station] mail_system`.
 """
+import json
+from pathlib import Path
 import sys
 
 from hfmodem.core import ending
 from hfmodem.core.config import MAIL_SYSTEMS, load
-from hfmodem.operator.report.contacts import MODES
 
 from . import gateways, operator
 
@@ -17,7 +18,20 @@ from . import gateways, operator
 def add_choice(parser):
     parser.add_argument('--mail', choices=tuple(MAIL_SYSTEMS),
                         help='the mail system: ' + ', '.join(f'{short} is {name}' for short, name in MAIL_SYSTEMS.items())
-                             + '; default the only one the mode carries or the station is listed for, else [station] mail_system')
+                             + '. Otherwise use the only system listed for this channel, then [station] mail_system. '
+                               'RadioPost sends queued messages and fetches waiting mail.')
+
+
+def post_flags(args):
+    options = dict(getattr(args, 'post_receive', {}))
+    if getattr(args, 'direction', None) == 'rx':
+        options['send'] = False
+    return ['--mail-radiopost'] + (['--mail-receive', json.dumps(options)] if options else [])
+
+
+def password_file(args):
+    if args.mail_password_file and getattr(args, 'mail_system', None) != 'rp':
+        return str(Path(args.mail_password_file).expanduser().resolve())
 
 
 def setting():
@@ -35,19 +49,14 @@ def choose(mode, peer, args):
     listed, saved, ends = gateways.systems(peer), setting(), None
     if system := args.mail:
         why = 'chosen with --mail'
-    elif len(mode.mail) == 1:
-        system, = mode.mail
-        why = f'the one system over {MODES[mode.name]}'
     elif len(listed) == 1:
         system, why = listed[0], f'the only system {peer["call"]} is listed for'
-    elif saved and (not listed or saved in listed):
+    elif saved:
         system, why = saved, 'set in the station file'
     elif row := ending.default('--mail'):
         system, why, ends = row.new.split()[1], 'because none was chosen', ending.after(row)
     else:
         raise ValueError('No mail system is chosen for this call: ' + ', or '.join(ways(mode)) + '.')
-    if system not in mode.mail:
-        raise ValueError(f'console {mode.name} fly does not carry {MAIL_SYSTEMS[system]} mail yet.')
     if system != 'wl' and (named := names_winlink(args)):
         raise ValueError(f'--{named} works on Winlink messages. A {MAIL_SYSTEMS[system]} call sends what '
                          f'`hfmodem {system} mail list` shows and fetches what waits.')

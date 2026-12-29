@@ -274,7 +274,7 @@ def plan(mode, args, now):
         name += '-p4-mail-' + (getattr(args, 'p4_arm', None) or 'replica')
     directory = mode.arms / name
     named_send = args.send
-    if mode.name == 'vara' and args.direction == 'tx' and not named_send:
+    if mode.name == 'vara' and args.mail_system == 'wl' and args.direction == 'tx' and not named_send:
         named_send = mail.DELIVERY
     profile = dict(bw_hz=args.bw) if mode.name == 'vara' else None
     source, git = source_evidence(), git_head()
@@ -288,7 +288,8 @@ def plan(mode, args, now):
                            "for the callsign, grid, rig and audio of this arm")
     present = station_file if Path(station_file).is_file() else None
     sid = getattr(args, 'client_sid', '')
-    args.client_sid = config.client_sid(sid, path=present)
+    if args.mail_system != 'rp':
+        args.client_sid = config.client_sid(sid, path=present)
     identity = None
     if mode.name in modes.KNOWN:
         from hfmodem.core import identification
@@ -320,13 +321,15 @@ def plan(mode, args, now):
     words, adjustments = mode.flags(peer, level, args, directory, send)
     if receiver.enabled(selected_cfg, getattr(args, 'rf_gain', None)):
         adjustments['auto_rf_gain'] = True
-    if sid:
+    if sid and args.mail_system != 'rp':
         adjustments['client_sid'] = sid
     selected = any((getattr(args, 'check', False), getattr(args, 'fetch', None),
                     getattr(args, 'choose', False)))
     if selected and '--mail-fetch' not in words:
         raise ValueError('Receive selection requires a Winlink mail flight.')
-    command += words + (mail.receive_flags(args) if '--mail-fetch' in words else [])
+    command += words
+    if '--mail-fetch' in words:
+        command += mail.receive_flags(args)
     if selected_cfg and mode.name == 'pactor':
         level = dict(level, tx_drive=args.tx_drive, p1_drive=args.p1_drive,
                      note='selected station chain; calibration remains advisory')
@@ -585,10 +588,15 @@ def unsaid(reached):
 def ready(mode, plan):
     """What a mode must have in place before its launcher starts, and only then.
 
-    The credential is the whole of it today: a Winlink password belongs in the
-    environment of one arm and never in a plan that is written to disk, so it is
-    put there around the flight rather than carried in the record.
+    Check the local RadioPost account or put the Winlink password in the
+    environment of one arm. Neither belongs in the saved plan.
     """
+    if plan.get('mail_system', {}).get('system') == 'rp':
+        if not mailsystem.has_account():
+            raise ValueError('No RadioPost account. Run hfmodem rp apply to get one.')
+        if mode.name == 'ardop':
+            roster.burst_known()
+        return nullcontext()
     return mode.ready(mode, plan) if mode.ready else nullcontext()
 
 
@@ -704,8 +712,7 @@ def pump(launcher, sink, screen, *, deadline=None):
             if admission is not None and admission.fd is not None:
                 launcher._admission_warning = (
                     f'CLAIM NOT ADMITTED: launcher exited {code} without acknowledgement')
-                sink.write(launcher._admission_warning + '\n')
-                print('  ' + launcher._admission_warning, flush=True)
+                tell(launcher._admission_warning, sink, screen)
             return launcher.wait()
         try:
             # A slice never outlasts a deadline: a line landing after it is not read.
@@ -737,7 +744,7 @@ def pump(launcher, sink, screen, *, deadline=None):
                 or 'NOT CONFIRMED' in line or line.strip() == 'CLEANUP COMPLETE'):
             launcher._cleanup_lines.append(line)
         sink.write(line)
-        if not pending:         # that is the launcher's word to this wait
+        if not pending or os.environ.get('ONAIR_VIEW') == 'full':
             put(screen.feed(line), sink, line)
 
 
@@ -900,7 +907,11 @@ def fly(mode, plan, qualify=None):
     # Callers retain this plan across normal return and KeyboardInterrupt.
     # Publish the allocated output identity before any arm work can interrupt.
     plan.update(allocated)
-    state = {'writers': [], 'returned': False, 'results': []}
+    guided = mail.GUIDED.get()
+    operation = None
+    if plan.get('mail_system'):
+        operation = guided if isinstance(guided, view.Operation) else view.Operation()
+    state = {'writers': [], 'returned': False, 'results': [], 'operation': operation}
     try:
         result = _fly(mode, plan, qualify, capture=capture, capture_state=state)
         state['returned'] = True
@@ -927,13 +938,22 @@ def fly(mode, plan, qualify=None):
                     if trouble is None:
                         trouble = error
         with _preserve_primary_failure():
+            log = Path(plan['directory']) / 'arm.log'
+            if operation and log.is_file():
+                print(f'Session log: {log}', flush=True)
             if state['results']:
                 print(''.join(state['results']), end='', flush=True)
-            if not mail.GUIDED.get() and (plan.get('delivery') or plan.get('outbox') or plan.get('named_mail')):
+            if not guided and (plan.get('delivery') or plan.get('outbox') or plan.get('named_mail')):
                 record = logbook.read_metadata(Path(plan['directory']) / 'provenance.json')
-                if record and record.get('ended_utc') and mail.pending(record):
+                if operation and not operation.launched and plan.get('outbox') and not record:
+                    print(mail.unsent(plan))
+                elif record and record.get('ended_utc') and mail.pending(record):
+                    if operation and not operation.keyed and not state['results'] and not mail.may_have_arrived(record):
+                        print(mail.unsent(record))
                     print('  send again: ' + mail.resend_command(mode.name, record), flush=True)
             mailsystem.warn(mode, plan.get('mail_system'))
+            if operation and operation.failure and not guided:
+                print(operation.failure, flush=True)
         if capture is not None and trouble is not None and not primary:
             raise trouble
 
@@ -959,10 +979,12 @@ def _fly(mode, plan, qualify=None, *, capture=None, capture_state=None):
         sink = SessionTranscript(output)
         path = directory / 'arm.log'
         plan = dict(plan, env=dict(plan['env'], **{ENVIRONMENT: str(path.resolve())}))
-        with view.terminal(), sink.console(path.resolve()):
+        state = capture_state or {}
+        screen = view.View(results=state.get('results'), operation=state.get('operation'))
+        with view.terminal(mail=bool(screen.operation and not screen.operation.full)), sink.console(path.resolve()):
             try:
                 return _fly_session(mode, plan, qualify, directory, resided, now,
-                                    writer, provenance, sink, (capture_state or {}).get('results'))
+                                    writer, provenance, sink, screen)
             except KeyboardInterrupt:
                 # console.main prints this after fly has restored its streams.
                 sink.write('\ninterrupted.\n')
@@ -1026,11 +1048,11 @@ def recorded_drive(plan):
                 return
 
 
-def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenance, sink, results):
+def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenance, sink, screen):
     with claim.lease(mode, env=plan.get('env')) as descriptor, ready(mode, plan) as password:
         tap = launcher = admission = gain = None
         code, interrupted = None, False
-        screen = view.View(results=results)
+        operation = screen.operation
         plan = dict(plan, started_utc=now.isoformat(), residency=resided)
         if plan.get('delivery') or plan.get('outbox') or plan.get('named_mail'):
             plan['mail_owner'] = dict(pid=os.getpid(), started=claim.hardware.process_started(os.getpid()))
@@ -1074,6 +1096,8 @@ def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenanc
             admission = claim.hardware.inherited(descriptor, launch=True)
             with claim.defer_interrupts():
                 env, passed = control_launch(dict(os.environ, **plan['env']))
+                if operation:
+                    operation.launched = True
                 launcher = spawn_launcher(descriptor, plan['command'], cwd=station.ROOT, env=env,
                                           stderr=subprocess.STDOUT, **passed)
                 station.close_attached_controls(plan)
@@ -1180,15 +1204,22 @@ def _fly_session(mode, plan, qualify, directory, resided, now, writer, provenanc
                             'cleanup': plan['cleanup']}, indent=2) + '\n', encoding='utf-8')
                     except OSError:
                         pass
-        print(f'  {plan["arm"]}: {", ".join(plan["verdict"]["reached"]) or "no milestone"} '
-              f'-- {plan["verdict"]["line"]}', flush=True)
+        summary = (f'  {plan["arm"]}: {", ".join(plan["verdict"]["reached"]) or "no milestone"} '
+                   f'-- {plan["verdict"]["line"]}')
         found = faults(directory, code)
+        concise = operation and not operation.full
+        print(summary, file=sink if concise else None, flush=True)
         for line in found:
-            print('  ' + line, flush=True)
+            print('  ' + line, file=sink if concise else None, flush=True)
+        if concise:
+            operation.keyed |= bool(set(plan['verdict']['reached']) & {'keyed', 'connect', 'greeting', 'mail'})
+            if not interrupted and (code or operation.refused) and (operation.detail or not screen.results):
+                operation.unkeyed = plan['cleanup']['complete']
+                operation.failure = operation.stopped('Mail call', code)
         if password and login_refused(directory):
             print(f'  The gateway refused the Winlink login. The password was {password}.', flush=True)
         if found or contact_failed(directory):
-            print('  ' + REPORT_HINT, flush=True)
+            print('  ' + REPORT_HINT, file=sink if concise and operation.failure else None, flush=True)
         if interrupted:
             raise KeyboardInterrupt
         if plan['cleanup']['complete'] and plan.get('readings'):

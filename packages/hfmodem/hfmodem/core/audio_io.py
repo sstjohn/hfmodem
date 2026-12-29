@@ -135,7 +135,7 @@ class PyIo:
         self.frames = 0
         self.entered = math.nan
         self.latched, self.silent_from = 0, None
-        self._latch_mask, self._latch_stamps, self._stamps = 0, False, None
+        self._latch_mask, self._latch_stamps, self._last_current = 0, False, None
         self._blocks: deque = deque()
         self._armed = self._playing = None
         self._cancelled = 0
@@ -177,9 +177,9 @@ class PyIo:
                 now = (current, adc, current if input_only else dac)
                 if not all(map(math.isfinite, now)):
                     reason |= NON_FINITE
-                elif self._stamps is not None and any(x < y for x, y in zip(now, self._stamps)):
+                elif self._last_current is not None and current < self._last_current:
                     reason |= BACKSTEP
-                self._stamps = now
+                self._last_current = current
             if not reason:
                 return False
             self.latched = reason

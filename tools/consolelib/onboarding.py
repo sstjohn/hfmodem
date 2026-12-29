@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""One guided path from a connected radio to a Winlink mail session."""
+"""Station setup and guided Winlink calls."""
 from __future__ import annotations
 import argparse
 from collections import Counter
@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 from hfmodem.core import hamlib
 from hfhost import executables, windows_hamlib, windows_tools
@@ -109,7 +110,7 @@ def dependencies(install=False):
                 # package has no newer version. HRESULT may be signed or unsigned.
                 # https://github.com/microsoft/winget-cli/blob/master/doc/windows/package-manager/winget/returnCodes.md
                 if not windows or (exc.returncode & 0xFFFFFFFF) != 0x8A15002B:
-                    raise ValueError('The system installer did not finish. Complete the command above, then run hfmodem wl mail again.') from exc
+                    raise ValueError('The system installer did not finish. Complete the command above, then repeat the command that stopped.') from exc
         if windows:
             if any(name in missing for name in ('rigctl', 'rigctld')):
                 print(f'Downloading and installing Hamlib {windows_hamlib.HAMLIB_VERSION} '
@@ -124,7 +125,7 @@ def dependencies(install=False):
             return
     action = '). Setup can install: ' if windows else '). Run: '
     raise ValueError('Radio tools are missing (' + ', '.join(missing) + action + instruction +
-                     '\nThen run hfmodem wl mail again, or use hfmodem console setup --install-system-deps.')
+                     '\nThen repeat your command, or use hfmodem console setup --install-system-deps.')
 
 
 #: FTDI chips with several ports, whose Windows driver ends each port's serial number in its letter.
@@ -187,16 +188,82 @@ def audio_choices(kind, devices=None):
     return [(name, name) for name in names]
 
 
+def windows_sound(audio_in, audio_out, **buffer):
+    from hfmodem.core.audio import choose_wasapi
+    from hfmodem.core.audio_endpoints import bind_endpoint, enumerate_endpoints, resolve_endpoint
+    endpoints = enumerate_endpoints()
+    selected = [bind_endpoint(name, kind, rate=None, endpoints=endpoints)
+                for name, kind in ((audio_in, 'in'), (audio_out, 'out'))]
+    devices = [resolve_endpoint(name, kind, rate=None, endpoints=endpoints)
+               for name, kind in zip(selected, ('in', 'out'))]
+    return *selected, choose_wasapi(*devices, **buffer)
+
+
+def sound_changed(cfg, policy):
+    return (cfg.audio.wasapi_mode, cfg.audio.wasapi_auto_convert) != (policy.mode, policy.auto_convert)
+
+
+def sound_saved(policy, rebench):
+    print(f'Saved {policy.label} at 48 kHz.')
+    if rebench:
+        print('Sound mode changed. Timing cleared. Run hfmodem console rig bench again.')
+
+
+def recheck_sound(path):
+    from hfmodem.core import config
+    from . import rigprofile
+
+    text = path.read_text(encoding='utf-8')
+    raw = tomllib.loads(text)
+    cfg = config.parse(raw)
+    audio = cfg.audio
+    inp, out, policy = windows_sound(audio.input, audio.output, blocksize=audio.blocksize,
+                                     latency=audio.latency)
+    values = dict(wasapi_mode=policy.mode, wasapi_auto_convert=policy.auto_convert)
+    if (inp, out) != (audio.input, audio.output):
+        values.update(input=inp, output=out)
+    rebench = False
+    if sound_changed(cfg, policy):
+        rig = raw.get('rig', {})
+        profile = rig.get('profiles', {}).get(cfg.selected_rig, {})
+        reset = {}
+        if profile.get('calibration_evidence', '').startswith(rigprofile.BENCHED):
+            reset.update(settle=None, tr_switch_s=None, calibration_evidence=None,
+                         calibration_status='PROVISIONAL')
+            if 'settle' in profile and rig.get('ptt', {}).get('settle_s') == profile['settle']:
+                text = rigprofile.edited(text, 'rig.ptt', dict(settle_s=None))
+        if 'tx_latency_ms' in profile:
+            reset['tx_latency_ms'] = None
+        if reset:
+            text = rigprofile.edited(text, 'rig.profiles.' + cfg.selected_rig, reset)
+        if audio.tx_latency_ms is not None:
+            values['tx_latency_ms'] = None
+        rebench = bool(reset) or audio.tx_latency_ms is not None
+    text = rigprofile.edited(text, rigprofile.drive_table(cfg), values)
+    rigprofile.save_station(path, text)
+    sound_saved(policy, rebench)
+
+
 def write_station(path, *, rig, call, grid, cat, ptt, audio_in, audio_out, licence,
                   regulatory, because, drive, power, transmit, pskreporter=False, radio=None, keying='rts'):
     """`radio` is a generic rig's own facts: model, baud, mode, identity and, for a daemon
     somebody else runs, its host and port. One without CAT has cat = "none" and no model."""
     from hfmodem.core import config
+    policy = None
+    rebench = False
     if sys.platform == 'win32':
-        from hfmodem.core.audio_endpoints import bind_endpoint, enumerate_endpoints
-        endpoints = enumerate_endpoints()
-        audio_in = bind_endpoint(audio_in, 'in', endpoints=endpoints)
-        audio_out = bind_endpoint(audio_out, 'out', endpoints=endpoints)
+        audio_in, audio_out, policy = windows_sound(audio_in, audio_out)
+        if path.is_file():
+            from . import rigprofile
+            try:
+                old = config.load(path)
+            except ValueError:
+                pass
+            else:
+                measured = old.resolved_profile.get('calibration_evidence', '').startswith(rigprofile.BENCHED)
+                rebench = sound_changed(old, policy) and (
+                    measured or old.audio.tx_latency_ms is not None
+                    or old.resolution_sources.get('tx_latency_ms') == 'station-toml')
     quote = json.dumps
     radio = dict(radio or {})
     line = keying if keying in ('rts', 'dtr') else None
@@ -216,10 +283,12 @@ def write_station(path, *, rig, call, grid, cat, ptt, audio_in, audio_out, licen
             + (f'model = {radio["model"]}\nbaud = {radio["baud"]}\n' if 'model' in radio else '')
             + f'\n[audio]\ninput = {quote(audio_in)}\noutput = {quote(audio_out)}\n'
             f'rate = 48000\ntx_drive = {drive:g}\n'
+            + (f'wasapi_mode = {quote(policy.mode)}\nwasapi_auto_convert = {quote(policy.auto_convert)}\n'
+               if policy else '')
             + (f'\n[audio.chains.{"generic" if rig == "generic" else "ftdx10_usb"}]\ninput = {quote(audio_in)}\noutput = {quote(audio_out)}\n'
                f'rate = 48000\ntx_drive = {drive:g}\ncalibration_status = "PROVISIONAL"\n' if rig in ('ftdx10', 'generic') else '')
             + ('\n[pskreporter]\nreport = true\n' if pskreporter else ''))
-    config.parse(__import__('tomllib').loads(body))
+    config.parse(tomllib.loads(body))
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix='.station-', dir=path.parent)
     try:
@@ -229,6 +298,8 @@ def write_station(path, *, rig, call, grid, cat, ptt, audio_in, audio_out, licen
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
+    if policy:
+        sound_saved(policy, rebench)
 
 
 def setup_parser():
@@ -390,6 +461,9 @@ def setup(argv=None):
     capability.check('setup', 'dependencies')
     path = operator.station_file()
     if path.is_file() and not args.replace:
+        if sys.platform == 'win32':
+            recheck_sound(path)
+            return 0
         print(f'Station already configured: {path}\nUse --replace to run setup again.')
         return 0
     if not 0 < args.drive <= 1 or not 0 < args.power <= 100:
@@ -615,7 +689,7 @@ def call_plan(cfg, mode, peer, send=None):
                  f'and key the radio by {cfg.rig.ptt.line.upper()}.']
     else:
         setup = any_radio_plan(cfg, peer)
-    return [f'{mode.upper()} mail via {peer["call"]}, {peer["dial_hz"]/1000:.3f}kHz USB. '
+    return [f'Winlink · {mode.upper()} mail via {peer["call"]}, {peer["dial_hz"]/1000:.3f}kHz USB. '
             + ('Send and receive.' if send else 'Receive mail.'),
             *setup,
             *(['After connecting, ARDOP can wait about 20 seconds to learn whether the gateway has Burst, '
@@ -693,7 +767,7 @@ def winlink(argv, verbs=()):
     send, message = args.send, None
     recipient = args.to
     if not send and not recipient and sys.stdin.isatty():
-        action = choose('Mail task', [('Receive mail', 'receive'), ('Send a text message and receive mail', 'send')])
+        action = choose('Winlink mail task', [('Receive mail', 'receive'), ('Send a text message and receive mail', 'send')])
         if action == 'send':
             recipient = ask('To (callsign or email address)')
     if recipient:
@@ -733,11 +807,14 @@ def winlink(argv, verbs=()):
     elif send and send not in (mail.OUTBOX, mail.AGAIN):
         send = Path(send).expanduser().resolve()
     since = datetime.now(timezone.utc)
-    guided = mail.GUIDED.set(True)
+    from . import view
+    operation = view.Operation()
+    guided = mail.GUIDED.set(operation)
     try:
         from hfmodem.operator.bootstrap import console
         result = console(call_words(mode, peer, send, client_sid, args.rx_width) + ['--execute'])
-        print('Read saved mail with: hfmodem wl mail --inbox')
+        if not result and not operation.failure:
+            print('Read saved mail with: hfmodem wl mail --inbox')
         return result
     finally:
         mail.GUIDED.reset(guided)
@@ -746,6 +823,16 @@ def winlink(argv, verbs=()):
             os.environ.pop(config.PASSWORD_TYPED_ENV, None)
         if send:
             records = logbook.records(profile, call=peer['call'])
-            if records and logbook.started(records[0]) >= since and mail.pending(records[0]):
-                said = mail.UNCONFIRMED if mail.may_have_arrived(records[0]) else mail.UNSENT
-                print(said.format('This command') + f':\n  {resend_command(mode, args, peer)}')
+            record = records[0] if records and logbook.started(records[0]) >= since else None
+            if record and mail.pending(record):
+                if mail.may_have_arrived(record):
+                    print(mail.UNCONFIRMED.format('This command') + ':')
+                else:
+                    print(mail.unsent(record) + ' To try again, run')
+                print('  ' + resend_command(mode, args, peer))
+            elif not record and not operation.launched and (queued or send == mail.OUTBOX):
+                waiting = [queued] if queued else mail.queued()
+                if waiting:
+                    print(mail.unsent({'outbox': waiting}))
+        if operation.failure:
+            print(operation.failure)

@@ -325,6 +325,7 @@ def test_anything_unconfirmed_ends_the_contact(bench, change):
     contact(bench)
     bench.world.unplug()
     done = send(bench)
+    until(lambda: bench.told)
     vars(bench.world).update(change)
     bench.world.plug()
     assert done() is None

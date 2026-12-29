@@ -77,7 +77,7 @@ def draining(tmp_path):
     answer(tx, 0, s.host.arq.p3_tx_ack)
     answer(tx, 1, arq.CS_ACK)
     s.host.app = SimpleNamespace(done=False, session=B2FSession('W9SSJ', target='DL6MAA'),
-                                 screen=SimpleNamespace(finish=lambda: None))
+                                 finish=lambda outdir: None)
     return s, tx
 
 

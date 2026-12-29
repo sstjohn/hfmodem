@@ -293,7 +293,7 @@ def test_short_max_key_refuses_before_playback(tmp_path, capsys):
 @pytest.mark.parametrize("ending", [SystemExit("SIGTERM"), KeyboardInterrupt(), None])
 def test_session_shutdown_closes_devices_and_writes_mail_without_keying_id(
         tmp_path, monkeypatch, capsys, ending):
-    from hfmodem import winlink
+    from hfmodem.winlink import client
     clock = Clock()
     rig = _Rig()
     stopped, mail_written, ids = [], [], []
@@ -304,7 +304,7 @@ def test_session_shutdown_closes_devices_and_writes_mail_without_keying_id(
     monkeypatch.setattr(onair, "find_device", lambda *a, **kw: 0)
     monkeypatch.setattr(onair, "_LiveInput", lambda *a, **kw: clock)
     monkeypatch.setattr(onair, "_save_capture_async", lambda *a, **kw: None)
-    monkeypatch.setattr(winlink, "write_inbox", lambda *a: mail_written.append(True) or [])
+    monkeypatch.setattr(client, "write_inbox", lambda *a: mail_written.append(True) or [])
     original = onair.RadioTx.identify
 
     def identify(tx, call, **order):

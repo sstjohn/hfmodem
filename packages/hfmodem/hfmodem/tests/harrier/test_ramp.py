@@ -145,6 +145,19 @@ def test_a_ramp_needs_a_radio_that_can_be_set_and_goes_as_high():
     assert "this radio to 10 W" in W.unreachable(low(max_watts=10), (10, 20), 14095600)
 
 
+def test_generic_ramp_waits_for_the_band_scale():
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from hfmodem.core.rigs import RIGS
+    cfg = replace(low(max_watts=10), selected_rig="generic", resolved_profile=dict(RIGS["generic"], model=2029))
+    answers = {"f": "14095600", "m": "USB", "\\power2mW 1.0 14095600 USB": "110000"}
+    rig = SimpleNamespace(cat=SimpleNamespace(clock=lambda: 0, command=answers.get),
+                          operations=SimpleNamespace(lease=nullcontext), hold=lambda deadline: nullcontext(True))
+    assert W.unreachable(cfg, (10, 20), 14095600) is None
+    assert W.unreachable(cfg, (10, 20), 14095600, rig=rig) is None
+    assert "this radio to 110 W" in W.unreachable(cfg, (10, 120), 14095600, rig=rig)
+
+
 def test_a_radio_that_does_not_say_its_power_sends_no_ramp(flown, monkeypatch):  # noqa: F811
     monkeypatch.setattr(W.power, "hold", lambda *a, **kw: None)
     with pytest.raises(RigError, match="did not say that it is on 5 W"):

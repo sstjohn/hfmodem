@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""Robust Packet Winlink arms run the station's own mail client over AX.25."""
+"""Robust Packet arms run the station's own mail client over AX.25."""
 from pathlib import Path
 import re
 
@@ -10,7 +10,7 @@ from hfmodem.core.tx_events import read_line
 from hfmodem.winlink import limit
 
 from .mail import send_flags
-from . import ardop, vara
+from . import ardop, mailsystem, vara
 from .modes import CLEARED, Mode
 from .roster import retrieved_utc
 from .station import launcher_command, ONAIR, winlink_password
@@ -54,11 +54,14 @@ def head(mode, peer, args, name):
 
 
 def flags(peer, level, args, directory, send):
-    words = ['--mail-fetch', '--mail-timeout', str(args.mail_timeout),
-             '--mail-sid', args.client_sid]
+    if getattr(args, 'mail_system', None) == 'rp':
+        words = mailsystem.post_flags(args) + ['--mail-timeout', str(args.mail_timeout)]
+    else:
+        words = ['--mail-fetch', '--mail-timeout', str(args.mail_timeout),
+                 '--mail-sid', args.client_sid]
     if send:
         words += send_flags(send)
-    password = str(Path(args.mail_password_file).expanduser().resolve()) if args.mail_password_file else None
+    password = mailsystem.password_file(args)
     if password:
         words += ['--mail-password-file', password]
     return words, dict(bw_hz=500, called_centre_hz=ardop.called(peer),

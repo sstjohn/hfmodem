@@ -337,7 +337,13 @@ class Rig:
     def set_freq(self, hz):    return self._cmd("F", str(int(hz)))
     def set_mode(self, m, passband=FILTER_HZ):
         return self._cmd("M", m, str(int(passband)))
-    def set_power(self, level): return self._cmd("L", "RFPOWER", f"{level:.2f}")
+    def set_power(self, level): return self._cmd("L", "RFPOWER", f"{level:g}")
+
+    def power_command(self, line):
+        try:
+            return self._once(*line.lstrip("\\").split()).stdout
+        except (ClaimError, subprocess.TimeoutExpired):
+            return ""
 
     def _once(self, *cmd):
         """One invocation of its own, after the interactive child hands the port back."""
@@ -356,7 +362,7 @@ class Rig:
             timeout = within_deadman(8)
             if timeout <= 0:
                 return False
-            return cat_once(self._argv("L", "RFPOWER", f"{level:.2f}"), timeout,
+            return cat_once(self._argv("L", "RFPOWER", f"{level:g}"), timeout,
                             own_session=True, descriptor=self.descriptor).returncode == 0
         except (ClaimError, subprocess.TimeoutExpired):
             return False

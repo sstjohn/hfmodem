@@ -20,6 +20,7 @@ import numpy as np
 from hfmodem.core import timecheck
 from hfmodem.core.audio import BurstInvalidated, StreamLane
 from hfmodem.core.band import AMATEUR_HF_BANDS, QSY_TOLERANCE_HZ
+from hfmodem.core.cat import power_scale
 from hfmodem.core.config import clamp_power, spell_power
 from hfmodem.core.levels import dithered
 from hfmodem.core.rates import CARD_RATE_HZ
@@ -204,12 +205,21 @@ def over_limit(cfg, ramp: Sequence[float]) -> str | None:
             f"To allow it, set {' and '.join(f'[rig] {name}' for name, _ in low)} to {top:g} in the station file")
 
 
-def unreachable(cfg, ramp: Sequence[float], dial_hz: int | None) -> str | None:
+def unreachable(cfg, ramp: Sequence[float], dial_hz: int | None, *, rig=None) -> str | None:
     """Which steps of a ramp this station cannot send on a dial, and why, or None."""
     if cfg.rig.cat == "none":
         return "a power ramp needs CAT to set the radio with"
-    if (top := max(ramp)) > cfg.full_scale_w * 1.01:
-        return f"the ramp goes to {spell_power(top)}, and this radio to {spell_power(cfg.full_scale_w)}"
+    scale = cfg.full_scale_w
+    if cfg.selected_rig == "generic":
+        scale = None
+        if rig is not None:
+            with power.cat_lease(rig) as held:
+                if held:
+                    scale = power_scale(cfg.resolved_profile, rig.cat.command, saved=cfg.rig.max_watts)
+            if scale is None:
+                return "the radio did not report its full power for the ramp"
+    if scale and (top := max(ramp)) > scale * 1.01:
+        return f"the ramp goes to {spell_power(top)}, and this radio to {spell_power(scale)}"
     whys = {spell_power(watts): why for watts in sorted(set(ramp)) if (why := too_low(cfg, watts, dial_hz))}
     if not whys:
         return None
@@ -683,7 +693,7 @@ def fly(cfg, path, mode: Mode, session, *, dial_hz: int | None, watts: float | N
                         guard_ms / 1000 if guard_ms else cfg.resolved_profile.get("key_ceiling_s"))
         if dial_hz is not None:
             retune(station, dial_hz, protocol=mode.name)
-        if why := unreachable(cfg, ramp, rig.dial()) if ramp else too_low(cfg, watts, rig.dial()):
+        if why := unreachable(cfg, ramp, rig.dial(), rig=rig) if ramp else too_low(cfg, watts, rig.dial()):
             raise RigError(why)
         if sets and station.found is None:
             was = power.found(rig, cfg)

@@ -80,7 +80,8 @@ def resolve_endpoint(selection, kind, *, rate=48000, endpoints=None):
     endpoint = hits[0]
     if endpoint.direction != kind:
         raise EndpointError(f'endpoint direction {endpoint.direction} cannot be used for {kind}; rebind')
-    _rate(endpoint, rate)
+    if rate is not None:
+        _rate(endpoint, rate)
     return endpoint.index
 
 

@@ -848,7 +848,7 @@ def test_shrike_cat_one_shots_carry_their_own_admission(monkeypatch):
     assert rig.get_freq() == "7100000"
     assert rig.set_power_once(0.5)
     assert calls == [("f", dict(claim_fd=rig.descriptor, own_session=False, timeout=8)), 8,
-                     ("0.50", dict(claim_fd=rig.descriptor, own_session=True, timeout=8)), 8]
+                     ("0.5", dict(claim_fd=rig.descriptor, own_session=True, timeout=8)), 8]
 
     def refused(argv, **kw):
         raise claim.ClaimError("cleanup in progress (pid 1)")

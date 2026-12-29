@@ -196,7 +196,8 @@ def main() -> int:
     print(f'Recording: {selected.policy} ({selected.source})', file=sys.stderr)
     args.recording_selection = selected
     args.run_dir = args.record if args.record is not None else args.run_dir
-    args.mail_password = config.mail_password(args.mail_password, args.mail_password_file)
+    from hfmodem.winlink.receive import prepare_mail
+    prepare_mail(ap, args)
 
     if args.list_audio:
         from ...core.devices import list_devices
@@ -402,7 +403,7 @@ def _mail_observer(*, burst_only=False, known=False):
 
 
 def _run_mail(args, modem) -> int:
-    """One Winlink B2F exchange over the live ARQ link, then exit.
+    """One mail exchange over the live ARQ link, then exit.
 
     The observer starts mail on connection, or on Burst agreement when required.
     Delivered ARQ payload feeds the session in arrival order, and
@@ -411,20 +412,11 @@ def _run_mail(args, modem) -> int:
     here — an IRS with data queued BREAKs — so this loop only watches the clock
     and tears the link down when the exchange is over.
     """
-    from ...winlink import (B2FSession, MailClient, MailLimit, MailMeter, MailScreen, load_outbound, say_written,
-                            summarize, write_inbox)
-
-    from hfmodem.winlink.receive import session_options
-    outbox = [load_outbound(p, args.mycall, to=args.mail_to,
-                            subject=args.mail_subject)
-              for p in (args.mail_send or [])]
-    session = B2FSession(args.mycall, role="calling", target=args.call,
-                         password=args.mail_password, outbox=outbox,
-                         client_sid=config.client_sid(args.mail_sid),
-                         **session_options(args))
+    from ...winlink import B2FSession, MailClient, MailLimit, MailMeter
+    from ...winlink.receive import calling_session
+    session = calling_session(args, args.call)
     client = MailClient(session, modem.transmit, modem.purge_buffer)
-    screen = MailScreen(client, lambda: modem.confirmed, lambda: modem.in_flight,
-                        ahead=lambda: modem.ahead).start()
+    client.start_screen(lambda: modem.confirmed, lambda: modem.in_flight, ahead=lambda: modem.ahead)
     burst_only = getattr(args, 'burst_only', False)
     known = getattr(modem, 'burst_known', None)
     obs = _mail_observer(burst_only=burst_only, known=known is not None and args.call in known)(client)
@@ -438,7 +430,7 @@ def _run_mail(args, modem) -> int:
     ended = "the run was cut short before the link was decided"
     try:
         print(f"mail: {args.mycall.upper()} -> {args.call.upper()} — connecting "
-              f"as {session.sid}", flush=True)
+              f"as {session.sid if isinstance(session, B2FSession) else 'RadioPost'}", flush=True)
         if not leaving.requested:
             options = {name: True for name in ('burst_only', 'try_burst_more') if getattr(args, name, False)}
             if getattr(args, 'burst_call', False):
@@ -511,16 +503,15 @@ def _run_mail(args, modem) -> int:
             ended += closed
         elif closing:
             ended += f" and {args.call.upper()} did not answer the disconnect"
-        clean = client.linked and complete and len(session.sent_mids) == len(outbox)
+        clean = client.linked and complete and (not isinstance(session, B2FSession)
+                                                or len(session.sent_mids) == len(args.mail_send or ()))
         return 0 if clean else 1
     finally:
         unwinding = sys.exc_info()[1]
         try:
             modem.stop()
             print(f"session ended: {ended}", flush=True)
-            screen.finish()
-            print(summarize(session), flush=True)
-            say_written(write_inbox(session, args.mail_out))
+            client.finish(args.mail_out)
         except BaseException:
             if unwinding is not None and not isinstance(unwinding, Exception):
                 raise unwinding

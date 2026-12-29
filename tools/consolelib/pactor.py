@@ -31,7 +31,7 @@ from hfmodem.shrike.p3trial import reply_offsets
 
 from .modes import (ANSWERED, CLEARED, NOT_ATTEMPTED, NO_REPLY, Assessment, Mode, Readout,
                     highest, spoken)
-from . import claim, roster, station
+from . import claim, mailsystem, roster, station
 from .station import ROOT
 
 from .mail import send_flags
@@ -132,7 +132,7 @@ def _arguments(air):
                            'body turn request, QRM guard off, fetching mail client; --level p4-bench by default; '
                            'explicit flags and --modem-arg override')
     mail.add_argument('--p3-mail', action='store_true',
-                      help='PACTOR-3 mail: robust call, long cycles, confirmed close; fetches, and uploads with --send. '
+                      help='PACTOR-3 mail: robust call, long cycles, confirmed close. '
                            'The default; a station listed with PACTOR-1 or PACTOR-2 only gets that mail preset '
                            'unless this is named')
     mail.add_argument('--p2-mail', action='store_true',
@@ -1001,10 +1001,7 @@ def flags(peer, level, args, directory, send):
     # banner it was holding had nowhere to go. Forward the explicit override
     # so the P3 mail preset cannot restore its default greeting wait.
     if mails(args):
-        words += ['--mail-fetch', '--no-mail-wait-greeting' if args.no_wait_greeting
-                  else '--mail-wait-greeting']
-        words += ['--mail-sid', args.client_sid,
-                  '--mail-out', str(directory / 'mail')]
+        words += _mail_flags(args, directory)
     if send:
         words += send_flags(send)
     if any(group[0] == '--mail-fetch' for group in mail_words(words)):
@@ -1025,7 +1022,7 @@ def flags(peer, level, args, directory, send):
                        pactor1_only=args.pactor1_only, setup_phase=args.setup_phase,
                        p1_mail=args.p1_mail, unannounced=args.unannounced,
                        tx_drive=args.tx_drive, p1_drive=args.p1_drive,
-                       mail='none' if no_mail else ('send' if send else 'fetch-only'),
+                       mail='none' if no_mail else _mail_action(words, send),
                        send_file=([str(p) for p in send] if isinstance(send, list) else str(send)) if send else None,
                        observe_after_link_down=args.observe_after_link_down)
     if link_retries is not None:
@@ -1065,7 +1062,7 @@ def flags(peer, level, args, directory, send):
     if p3_mail:
         adjustments.update(p3_mail=True, speed_up=speed_up,
                            initial_reply_rotation_ms=603.125,
-                           mail_wait_greeting=not args.no_wait_greeting)
+                           mail_wait_greeting='--mail-wait-greeting' in words)
     if entry_trial:
         adjustments.update(entry_timing_trial=entry_trial, mail='none', speed_up='hold',
                            entry_delay_ms=0 if entry_trial == 'A' else 4.875,
@@ -1235,11 +1232,10 @@ def _p2_mail_flags(level, args, directory, send):
              '--p2-mail', '--announce-lower',
              '--p3-speed-up', args.speed_up,
              '--tx-drive', f'{args.tx_drive:g}', '--p1-drive', f'{args.p1_drive:g}',
-             '--long-cycle' if args.long_cycle else '--no-long-cycle',
-             '--mail-fetch', '--no-mail-wait-greeting' if args.no_wait_greeting
-             else '--mail-wait-greeting', '--mail-sid', args.client_sid,
-             '--mail-out', str(directory / 'mail')]
-    words += _password_flags(args)
+             '--long-cycle' if args.long_cycle else '--no-long-cycle']
+    words += _mail_flags(args, directory)
+    if '--mail-fetch' in words:
+        words += _password_flags(args)
     for flag, watts in (('--p1-watts', level['p1_watts']), ('--p3-watts', level['p3_watts'])):
         if watts is not None:
             words += [flag, f'{watts:g}']
@@ -1259,9 +1255,9 @@ def _p2_mail_flags(level, args, directory, send):
                        long_cycle=args.long_cycle, link_retries=retries,
                        tx_drive=args.tx_drive, p1_drive=args.p1_drive,
                        qrm_guard=_qrm_guard(args),
-                       mail='send' if send else 'fetch-only',
+                       mail=_mail_action(words, send),
                        send_file=([str(p) for p in send] if isinstance(send, list) else str(send)) if send else None,
-                       mail_wait_greeting=not args.no_wait_greeting,
+                       mail_wait_greeting='--mail-wait-greeting' in words,
                        observe_after_link_down=False)
 
 
@@ -1512,6 +1508,19 @@ def readout(mode, record, text):
         anomalies=tuple((many, what) for what, pattern in ANOMALIES
                         if (many := len(pattern.findall(text)))),
         caveats=tuple(caveats))
+
+
+def _mail_action(words, send):
+    if '--mail-radiopost' in words:
+        return 'exchange'
+    return 'send' if send else 'fetch-only'
+
+
+def _mail_flags(args, directory):
+    if getattr(args, 'mail_system', None) == 'rp':
+        return mailsystem.post_flags(args) + ['--no-mail-wait-greeting']
+    return ['--mail-fetch', '--no-mail-wait-greeting' if args.no_wait_greeting else '--mail-wait-greeting',
+            '--mail-sid', args.client_sid, '--mail-out', str(directory / 'mail')]
 
 
 def _password_flags(args):

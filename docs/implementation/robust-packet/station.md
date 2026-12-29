@@ -64,8 +64,8 @@ installed, the timer handler needs interpreter progress; the software tests do n
 cover physical unkeying. [T: fake resources and subprocess tests]
 
 Connected sessions use the Tracker and AGWPE hosts described above; `host = "mail"`
-runs hfmodem's own Winlink client over such a session, in process and with no
-network endpoint. See [the console](../../CONSOLE.md#robust-packet-winlink).
+runs hfmodem's Winlink or RadioPost client over such a session, in process and with no
+network endpoint. See [the console](../../CONSOLE.md#robust-packet-mail).
 `console chat` attaches its own host in process, whatever `host` says: it answers
 the plain call and up to four SSIDs, calls through up to eight digipeaters, and
 rests the receiver while another mode is in contact. A frame the transmitter turns

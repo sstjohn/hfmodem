@@ -10,10 +10,12 @@ import signal
 import subprocess
 import sys
 import textwrap
+import time
 from types import SimpleNamespace
 
 import pytest
 
+from hfhost.waits import sleep_until
 from hfmodem.core import posix
 from hfmodem.core.native import KILL_WAIT_S, REAP_GRACE_S
 from hfmodem.tests import hermetic
@@ -238,6 +240,17 @@ def held(harness, source="owned = claim.acquire('legacy', 'row')", point='held')
     assert_claim_possession(harness.observer.latest, pid=event['pid'],
                             claim_path=harness.root / 'rig.claim', nonce=nonce)
     return child
+
+
+def orphan_gone(pid):
+    """Wait for what a killed parent had started: nothing else does, and it has the claim until it exits."""
+    def gone():
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        return False
+    assert sleep_until(gone, time.monotonic() + 5)
 
 
 def finish(harness):
@@ -1068,6 +1081,8 @@ os.close(9)
                for fd in snapshot.descriptors[event['pid']])
     harness.release('reopen-refused')
     completed(guardian)
+    if fate == 'killed':
+        orphan_gone(event['pid'])
     evidence = finish(harness)
     if evidence.trace:
         assert not any(record['pid'] == event['pid'] and record['syscall'] == 'flock'
@@ -1532,6 +1547,8 @@ def test_inherited_launch_admitted_before_cleanup(harness, request, with_line, p
             harness.release(barrier)
     # The launcher's own closing `down` runs here; its duration under strace is not what this checks.
     completed(guardian, timeout=45)
+    if kill_launcher:
+        orphan_gone(barrier_event['pid'])
     evidence = finish(harness)
     for event in evidence.events:
         if event['event'] == 'device_open' and event['path'] == str(harness.audio):

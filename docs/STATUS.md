@@ -155,8 +155,8 @@ with the Ion HF program in simulation, with either one calling. It has not yet b
 ## Robust Packet (brubru)
 
 brubru sends and receives Robust Packet, with KISS, Tracker and AGWPE hosts for other programs.
-It carries Winlink mail, chat and the BBS. It decodes four published frames from three
-stations. Chat and mail are tested in simulation, the mail with Pat.
+It carries Winlink and RadioPost mail, chat and the BBS. It decodes four published frames from three
+stations. Chat and mail are tested in simulation, including Winlink with Pat.
 
 [Mode guide](viz/robust-packet-explained.html) ·
 [Waveform](protocols/robust-packet/waveform.md) ·

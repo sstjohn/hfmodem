@@ -344,10 +344,11 @@ if probe or child:
             print('WITNESS COVERAGE: contact-only; retained 32 samples')
         elif busy:
             index(Path(session), 'working/busy/stream.wav')
-    with Path(os.environ['POLICY_TRACE']).open('a') as out:
-        out.write(json.dumps({'kind': args[1] if probe else 'child', 'argv': args,
-                              'env': dict(os.environ), 'inherited': inherited, 'policy': resolved.policy,
-                              'session': session, 'registry': registry, 'busy': busy}) + '\\n')
+    # One write: a witness and a sense run side by side, and a buffered line over 8 KiB goes out in two.
+    trace = os.open(os.environ['POLICY_TRACE'], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    os.write(trace, (json.dumps({'kind': args[1] if probe else 'child', 'argv': args,
+                                 'env': dict(os.environ), 'inherited': inherited, 'policy': resolved.policy,
+                                 'session': session, 'registry': registry, 'busy': busy}) + '\\n').encode())
     sys.exit(1 if busy else 0)
 os.execv(sys.executable, [sys.executable, *args])
 ''')

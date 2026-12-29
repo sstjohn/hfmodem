@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # SPDX-FileCopyrightText: 2026 Saul St John (W9SSJ)
-"""One Winlink exchange on a private station: Robust Packet, Mercury, Data2G, Aether HF or Ion HF."""
+"""One mail exchange on a private station: Robust Packet, Mercury, Data2G, Aether HF or Ion HF."""
 import argparse
 from contextlib import nullcontext
 from dataclasses import replace
@@ -175,14 +175,10 @@ def run_station(path, gateway, *, mail_send=None, mail_fetch=False, mail_to='',
     mail_out = Path(mail_out) if mail_out else Path(path).resolve().parent/'mail'
     held, receive = None, {}
     if mail_radiopost:
-        from consolelib.radiopost import account, store
-        from hfmodem.radiopost.message import id_bytes
-        from hfmodem.radiopost.session import AUTO, Caller
-        options = json.loads(mail_receive or '{}')
-        held = store()
-        account(held)
-        session = Caller(held, gateway, operator=cfg.station.mycall, direct=False, auto=options.get('auto', AUTO),
-                         want=[id_bytes(value) for value in options.get('want', ())])
+        from hfmodem.radiopost.session import gateway as post_gateway
+        session = post_gateway(cfg.station.mycall, gateway, mail_receive)
+        if mode != 'rpr':
+            held = session.store
     else:
         receive = session_options(SimpleNamespace(mail_receive=mail_receive, mail_timeout=mail_timeout,
                                                   mail_out=mail_out))
@@ -204,7 +200,7 @@ def run_station(path, gateway, *, mail_send=None, mail_fetch=False, mail_to='',
         try:
             if width:
                 width.call(mode, bandwidth)
-            if mail_radiopost:
+            if mail_radiopost and mode != 'rpr':
                 from hfmodem.station.mail_call import run_radiopost
                 result = run_radiopost(station.lanes[mode], session, bandwidth, timeout=mail_timeout, scan_s=mail_scan,
                                        stopped=shared['stopped'], burst_limit=shared['burst_limit'],
@@ -300,7 +296,6 @@ def mail_flags(parser):
     add_receive_argument(parser)
     parser.add_argument('--mail-send', type=Path, action='append', default=[])
     parser.add_argument('--mail-fetch', action='store_true')
-    parser.add_argument('--mail-radiopost', action='store_true', help='call a RadioPost gateway, not a Winlink one')
     parser.add_argument('--mail-to', default='')
     parser.add_argument('--mail-subject', default='')
     parser.add_argument('--mail-sid', default='')

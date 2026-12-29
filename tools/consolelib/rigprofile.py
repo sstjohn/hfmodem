@@ -88,17 +88,23 @@ def spelled(value):
 
 
 def edited(text, table, values):
-    """`text` with these keys set in `[table]`, and every other line as it was."""
+    """Set keys in `[table]`, removing those given as None."""
     lines = text.splitlines()
+    def field(key):
+        return rf"""(?:{re.escape(key)}|"{re.escape(key)}"|'{re.escape(key)}')"""
+    name = r'\s*\.\s*'.join(map(field, table.split('.')))
     head = next((i for i, line in enumerate(lines)
-                 if re.fullmatch(rf'\s*\[\s*{re.escape(table)}\s*\]\s*(#.*)?', line)), None)
+                 if re.fullmatch(rf'\s*\[\s*{name}\s*\]\s*(#.*)?', line)), None)
     if head is None:
         lines += ['', f'[{table}]']
         head = len(lines) - 1
     for key, value in values.items():
         end = next((i for i in range(head + 1, len(lines)) if lines[i].lstrip().startswith('[')), len(lines))
-        at = next((i for i in range(head + 1, end) if re.match(rf'\s*{re.escape(key)}\s*=', lines[i])), None)
-        if at is None:
+        at = next((i for i in range(head + 1, end) if re.match(rf'\s*{field(key)}\s*=', lines[i])), None)
+        if value is None:
+            if at is not None:
+                lines.pop(at)
+        elif at is None:
             lines.insert(head + 1, f'{key} = {spelled(value)}')
         else:
             lines[at] = f'{key} = {spelled(value)}'
@@ -179,34 +185,25 @@ def report(found, given):
 
 
 def bench(args):
-    from . import station as launcher
     path, cfg = station()
     if not cfg.station.transmit:
         raise ValueError('This station file does not permit transmission. Set [station] transmit = true for the bench.')
-    print(f'This keys your {cfg.rig.identity or "radio"} 15 times, for a quarter of a second each, to time how it\n'
-          'switches. Some of those send a 1500 Hz tone, so there is RF.\n'
-          '  1. Connect a dummy load in place of the antenna.\n'
-          '  2. Set the lowest RF power. Where CAT can, the bench lowers it too, and puts it back at the end.\n'
-          '  3. Leave the receiver on, with its noise audible and AGC as you use it.\n'
-          'Ctrl-C stops it and unkeys.')
-    if ask('Is the radio on a dummy load, and may it transmit now? Type yes', '').lower() != 'yes':
+    print(f'To time your {cfg.rig.identity or "radio"}, the bench keys it 15 times for a quarter second each.\n'
+          'The test transmits a 1500 Hz tone. Ctrl-C stops the test and unkeys the radio.\n'
+          'Connect a dummy load, set the lowest RF power and leave receiver noise audible.\n'
+          'Keep your usual AGC setting.')
+    if ask('Is the dummy load connected? Type yes to transmit').lower() != 'yes':
         print('Nothing was keyed.')
         return 0
-    with tempfile.TemporaryDirectory() as directory:
-        out = Path(directory) / 'bench.json'
-        command = launcher.launcher_command('bench', '--out', str(out),
-                                            *(['--receiver', args.receiver] if args.receiver else []))
-        code = subprocess.run(command, env=dict(os.environ, HFMODEM_STATION=str(path))).returncode
-        if code or not out.is_file():
-            print('The bench did not finish, and the station file is as it was.')
-            return code or 1
-        found = json.loads(out.read_text(encoding='utf-8'))
+    found = tones(path, *(['--receiver', args.receiver] if args.receiver else []))
+    if isinstance(found, int):
+        return found
     given = results(found, date.today().isoformat())
     report(found, given)
     if ask(f'\nSave these to {path}? (y/n)', 'y').lower() not in ('y', 'yes'):
         return 0
     write(path, given, 'MEASURED')
-    print('Saved. ' + given['evidence'] + '.')
+    print('Saved the measurements in the station file.')
     return 0
 
 
@@ -216,13 +213,36 @@ def drive_table(cfg):
 
 def tones(path, *options):
     """Run the bench worker with these options; what it measured, or its exit code."""
-    from . import station as launcher
+    from . import station, view
+    drive = '--find-drive' in options or '--low-power' in options
+    what = 'Drive test' if drive else 'Bench'
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
+    log = operator.data_root() / 'rig-bench' / f'{stamp}-{"drive" if drive else "bench"}.log'
+    log.parent.mkdir(parents=True, exist_ok=True)
+    screen = view.Operation()
     with tempfile.TemporaryDirectory() as directory:
-        out = Path(directory) / 'level.json'
-        command = launcher.launcher_command('bench', '--out', str(out), *options)
-        code = subprocess.run(command, env=dict(os.environ, HFMODEM_STATION=str(path))).returncode
+        out = Path(directory) / ('level.json' if drive else 'bench.json')
+        command = station.launcher_command('bench', '--out', str(out), *options)
+        with log.open('x', encoding='utf-8', buffering=1) as sink, subprocess.Popen(
+                command, env=dict(os.environ, HFMODEM_STATION=str(path)), stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, encoding='utf-8', errors='replace') as child:
+            # Ctrl-C reaches the launcher too. Keep its pipe open through the unkey.
+            while True:
+                try:
+                    for line in child.stdout:
+                        sink.write(line)
+                        if screen.bench_line(line):
+                            print(line, end='', flush=True)
+                    code = child.wait()
+                    break
+                except KeyboardInterrupt:
+                    print('Stopping. Waiting for the radio to unkey.', flush=True)
+        print(f'Session log: {log}')
         if code or not out.is_file():
+            print(screen.stopped(what, code or 1))
             return code or 1
+        if screen.unkeyed and not screen.unsafe:
+            print('The radio is unkeyed.')
         return json.loads(out.read_text(encoding='utf-8'))
 
 
